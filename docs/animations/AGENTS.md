@@ -16,8 +16,8 @@ diagrams at 1760 × 983.
 - Every word is HTML text, and the README says the same in prose, so nothing is only in a
   picture. A label names a thing the way the code and the docs do.
 - Colours, the cut corner, durations and easings are CSS variables in `theme.css`, named
-  after the design system's tokens (`crates/style/src/tokens.rs`, on the `ui` branch until it merges). Change a colour there,
-  not in a composition.
+  after the design system's tokens (`app/src/theme/tokens.rs`). Change a colour there, not in
+  a composition.
 - `board-evidence.json` holds the issue and agent changes the clip replays, taken from the
   daemon's event log. A new clip takes its issues, agents and times from the log, never
   invented ones.

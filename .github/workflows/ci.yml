@@ -78,8 +78,8 @@ jobs:
         run: scripts/check-mixes
 
   # The desktop app is a workspace of its own (docs/ui.md), so the job above does not
-  # build it. It runs when app/ or a crate the app builds with (the core, the style
-  # crate) changed, so a change to those that breaks the app fails on its own pull request.
+  # build it. It runs when app/ or a crate the app builds with (the core) changed, so a
+  # change to those that breaks the app fails on its own pull request.
   app:
     needs: changes
     if: needs.changes.outputs.app == 'true'
