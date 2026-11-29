@@ -1,5 +1,4 @@
-//! Button (`blueprint-button`): an action, as text, an icon, or both, in a variant, an intent
-//! and a size.
+//! Button: an action, as text, an icon, or both, in a variant, an intent and a size.
 
 use std::rc::Rc;
 

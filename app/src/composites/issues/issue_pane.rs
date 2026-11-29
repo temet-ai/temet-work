@@ -1,10 +1,10 @@
-//! IssuePane (`temet-issuepane`): the right column: the selected issue's title, key and stage
+//! IssuePane: the right column: the selected issue's title, key and stage
 //! with its round, its actions menu behind a button, then its facts, plan, pull request, review
 //! rounds and decisions as tabs, each with its count; with only one of those it shows it with no
 //! tab row. A tab shows only when its data is given.
 //!
 //! The head stays put with a quiet rule under it, and the facts, tabs and content scroll in
-//! their own area under it (`tm-issue-scroll`), so the close button is always in view and nothing
+//! their own area under it, so the close button is always in view and nothing
 //! passes under the head. With `on_close` the head has a close button, and q closes the pane
 //! unless the focus is in a text field, where q is typed. It goes in AppShell's `side_fit`.
 

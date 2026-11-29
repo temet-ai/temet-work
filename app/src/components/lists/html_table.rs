@@ -1,6 +1,5 @@
-//! HTMLTable (`blueprint-htmltable`): Blueprint's table, with column heads over rows of cells.
-//! Its rows are TableRows. The columns take the widths given in `colgroup`, as the design
-//! system's tables do with `table-layout: fixed`.
+//! HTMLTable: a table with column heads over rows of cells, its rows TableRows. The columns take
+//! the widths given in `colgroup`.
 
 use gpui::{App, IntoElement, ParentElement, Pixels, RenderOnce, Styled, Window, div};
 

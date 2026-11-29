@@ -1,5 +1,5 @@
-//! RailArea (`.tm-sidenav-rail-area`, SideNav's rail): one area's project tiles in a column; after
-//! the first, apart from the one above by a quiet rule.
+//! RailArea: one area's project tiles in a column on the rail; after the first, apart from the one
+//! above by a quiet rule.
 
 use gpui::{AnyElement, App, IntoElement, ParentElement, RenderOnce, Styled, Window, div};
 

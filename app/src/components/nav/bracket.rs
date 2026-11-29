@@ -1,7 +1,7 @@
-//! Bracket (`.tm-sidenav-link`, SideNav): Herdr's Raster joins tab-mates with a bracket in the
-//! gutter, and SideNav joins a group's agents the same way, in the project's colour: a rounded
-//! corner at the group's name (`First`), a line with a tick in to each agent but the last
-//! (`Mid`), and a rounded corner at the last (`Last`). Each piece sits in its row's gutter.
+//! Bracket: the line in the project's colour that joins a group's agents in the navigation
+//! column: a rounded corner at the group's name (`First`), a line with a tick in to each agent
+//! but the last (`Mid`), and a rounded corner at the last (`Last`). Each piece sits in its row's
+//! gutter.
 
 use gpui::{App, IntoElement, ParentElement, RenderOnce, Styled, Window, div};
 

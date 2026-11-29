@@ -1,5 +1,5 @@
-//! Icon (`blueprint-icon`): one of Blueprint's icons, drawn from the SVG files embedded in the
-//! app (`app/assets/icons`, served by `crate::assets`).
+//! Icon: one of Blueprint's icons, drawn from the SVG files embedded in the app
+//! (`app/assets/icons`, served by `crate::assets`).
 
 use gpui::{App, Hsla, IntoElement, Pixels, RenderOnce, SharedString, Styled, Window, svg};
 

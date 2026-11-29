@@ -1,5 +1,5 @@
-//! Heading (`temet-heading`): a heading at one of three sizes from the theme's type scale, with
-//! an optional muted note at the right end of its line.
+//! Heading: a heading at one of three sizes from the theme's type scale, with an optional muted
+//! note at the right end of its line.
 
 use gpui::{
     AnyElement, App, IntoElement, ParentElement, RenderOnce, SharedString, Styled, Window, div,

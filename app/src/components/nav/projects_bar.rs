@@ -1,5 +1,4 @@
-//! ProjectsBar (`.tm-sidenav-bar`, SideNav): "Projects" over the list, small and muted, where
-//! Herdr's Raster has "Spaces".
+//! ProjectsBar: "Projects" over the navigation column's list, small and muted.
 
 use gpui::{App, IntoElement, ParentElement, RenderOnce, Styled, Window, div};
 

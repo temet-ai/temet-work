@@ -1,6 +1,6 @@
-//! Callout (`blueprint-callout`): a block of text on the faint ground of its intent, with an
-//! optional title and an icon at the left. temet-work uses it where a screen has something to
-//! tell the person that is not an issue, such as the daemon not answering.
+//! Callout: a block of text on the faint ground of its intent, with an optional title and an
+//! icon at the left, where a screen has something to tell the person that is not an issue, such
+//! as the daemon not answering.
 
 use gpui::{
     AnyElement, App, IntoElement, ParentElement, RenderOnce, SharedString, Styled, Window, div,

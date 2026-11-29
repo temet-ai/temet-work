@@ -1,7 +1,6 @@
-//! Tooltip (`blueprint-tooltip`): a short label shown on hover, for the name of an icon-only
-//! control or the full text of a cut-short value, on the side of its trigger that `placement`
-//! names, with an arrow pointing at the trigger. `compact` is the smaller tooltip the design uses
-//! everywhere.
+//! Tooltip: a short label shown on hover, for the name of an icon-only control or the full text of
+//! a cut-short value, on the side of its trigger that `placement` names, with an arrow pointing
+//! at the trigger. `compact` is the smaller tooltip the window uses everywhere.
 //!
 //! GPUI's own `.tooltip()` places its view at the pointer, and gpui-component's tooltips, which
 //! place theirs by side, are not open to the app; so the tooltip notes its trigger's bounds and

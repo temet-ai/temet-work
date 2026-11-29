@@ -1,6 +1,5 @@
-//! Section and SectionCard (`temet-section`): Blueprint's Section without `collapsible`. In
-//! temet's apps a Section sits in a CutPanel, which draws its border, so it has no ground or
-//! border of its own.
+//! Section and SectionCard: a titled group of content in a CutPanel, which draws its border, so
+//! it has no ground or border of its own.
 
 use gpui::{
     AnyElement, App, IntoElement, ParentElement, RenderOnce, SharedString, Styled, Window, div,

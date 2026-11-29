@@ -1,5 +1,5 @@
-//! ProjectHeading (`.tm-sidenav-heading`, SideNav): a project's tile, its name in capitals in the
-//! code face and a rule in its colour to the row's end: faint on the rest, full on the project on
+//! ProjectHeading: a project in the navigation column: its tile, its name in capitals in the code
+//! face and a rule in its colour to the row's end, faint on the rest and full on the project on
 //! screen (`shown`), whose name is brighter. After the rule, what a folded project holds, the
 //! count of what waits on the person, and its fold. A click shows the project.
 

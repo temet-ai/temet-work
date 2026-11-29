@@ -1,5 +1,4 @@
-//! SideNav (`temet-sidenav`): temet-work's left column, and only that, drawn as Herdr's Raster
-//! sidebar: the projects in their areas, and under each project the groups working on it with
+//! SideNav: temet-work's left column, and only that, in the look of Herdr's sidebar: the projects in their areas, and under each project the groups working on it with
 //! their agents. It takes no children: the daemon's hold has its place in the StatusBar, and what
 //! a person does to an agent is in its issue's menu.
 //!

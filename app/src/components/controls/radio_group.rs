@@ -1,7 +1,5 @@
-//! RadioGroup and Radio (`blueprint-radiogroup`): options of which the person picks one, such
-//! as the option to switch a decision to. The design system measured no look for a radio; its
-//! circle and fill follow Blueprint's rules for `.bp6-control.bp6-radio` with the theme's
-//! tokens (`docs/ui.md`).
+//! RadioGroup and Radio: options of which the person picks one, such as the option to switch a
+//! decision to. Its circle and fill take the theme's tokens.
 
 use std::rc::Rc;
 

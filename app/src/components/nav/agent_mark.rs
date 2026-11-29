@@ -1,9 +1,8 @@
-//! AgentMark (`.tm-sidenav-mark`, SideNav): an agent's state as Herdr's Raster draws it, a small
-//! mark that changes shape with the state, the state's word on hover: a spinner while it runs, a
-//! ring when idle, a clock while it waits, a dot when it passed, and the icon and word, in the
-//! warning or danger colour, when it is blocked or failed. Each mark is as wide as a 12 px icon,
-//! so the times before them line up. The spinner stands still, as Button's does: no motion token
-//! holds Blueprint's turn.
+//! AgentMark: an agent's state in the navigation column, a small mark that changes shape with the
+//! state, the state's word on hover: a spinner while it runs, a ring when idle, a clock while it
+//! waits, a dot when it passed, and the icon and word, in the warning or danger colour, when it
+//! is blocked or failed. Each mark is as wide as a 12 px icon, so the times before them line up.
+//! The spinner stands still, as Button's does: no motion token holds a turn.
 
 use gpui::{App, IntoElement, ParentElement, RenderOnce, SharedString, Styled, Window, div};
 

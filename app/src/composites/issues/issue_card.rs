@@ -1,4 +1,4 @@
-//! IssueCard (`temet-issuecard`): an issue as a card on a StageBoard: its key, its title and how
+//! IssueCard: an issue as a card on a StageBoard: its key, its title and how
 //! long ago it changed. A click, or Enter or Space on the focused card, opens it in the pane; the
 //! button at the top right opens its actions menu. A movable card is dragged to another stage, and
 //! an agent from the left column is dropped on it to assign it. With `decisions`, its foot says

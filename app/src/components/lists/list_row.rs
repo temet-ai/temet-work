@@ -1,5 +1,5 @@
-//! ListRow (`temet-listrow`): one row of a list, with a quiet rule above it. The title says
-//! what the row is, `meta` adds muted detail, `end` holds its status or its one action.
+//! ListRow: one row of a list, with a quiet rule above it. The title says what the row is,
+//! `meta` adds muted detail, `end` holds its status or its one action.
 
 use gpui::{
     AnyElement, App, InteractiveElement, IntoElement, ParentElement, Pixels, RenderOnce, Styled,

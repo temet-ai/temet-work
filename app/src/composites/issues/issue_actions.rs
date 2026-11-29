@@ -1,13 +1,11 @@
-//! IssueActions (`temet-issueactions`): what a person can do to an issue, as one menu. The design
-//! system's menu has Open, Refine, Move to a stage, Assign and Unassign, and shows an item only
-//! when its handler is given; the daemon has commands for Refine (`temet-work refine`), Move to
-//! (`temet-work move`), Assign (`temet-work assign`) and Unassign (`temet-work unassign`), so those
-//! are the ones the window gives, Refine first and a divider after it. Refine opens RefineDialog.
-//! Move to opens a submenu of the stages the issue may move to, each with its stage's icon and
-//! name. Assign and Unassign show only with agents to list, each opening a submenu of agents.
-//! Stop (`temet-work stop AGENT`) opens a submenu of the agents on the issue, as Unassign does;
-//! once a person has stopped one, Start again (`temet-work start ISSUE`) lets agents start on the
-//! issue again. Each agent's name stays on one line, and the menu widens to it.
+//! IssueActions: what a person can do to an issue, as one menu: the daemon's commands for Refine
+//! (`temet-work refine`), Move to (`temet-work move`), Assign (`temet-work assign`) and Unassign
+//! (`temet-work unassign`), Refine first and a divider after it. Refine opens RefineDialog. Move
+//! to opens a submenu of the stages the issue may move to, each with its stage's icon and name.
+//! Assign and Unassign show only with agents to list, each opening a submenu of agents. Stop
+//! (`temet-work stop AGENT`) opens a submenu of the agents on the issue, as Unassign does; once a
+//! person has stopped one, Start again (`temet-work start ISSUE`) lets agents start on the issue
+//! again. Each agent's name stays on one line, and the menu widens to it.
 
 use std::rc::Rc;
 

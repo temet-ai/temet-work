@@ -1,4 +1,4 @@
-//! GroupList (`temet-grouplist`): agent groups in a side column, each group's name and
+//! GroupList: agent groups in a side column, each group's name and
 //! milestone over one row per agent with its role, where it runs and its status. A group with
 //! no agents says so.
 

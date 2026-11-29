@@ -1,7 +1,6 @@
-//! CutPanel (`temet-cutpanel`): a panel with its corners cut at top left and bottom right, the
-//! border following the cut. Every panel and card in temet's apps is one. `here` marks the one
-//! panel for the item the person is in with a moving hue edge; `attention` marks the one panel
-//! that asks for the person, and wins when both are set.
+//! CutPanel: a panel with its corners cut at top left and bottom right, the border following the
+//! cut. `here` marks the one panel for the item the person is in with a moving hue edge;
+//! `attention` marks the one panel that asks for the person, and wins when both are set.
 
 use std::sync::OnceLock;
 use std::time::Instant;

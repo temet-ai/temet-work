@@ -1,4 +1,4 @@
-//! PageHeader (`temet-pageheader`): the head of a screen's main column, the page title and a
+//! PageHeader: the head of a screen's main column, the page title and a
 //! wrapping line of facts about what is shown.
 
 use gpui::{

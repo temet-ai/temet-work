@@ -1,4 +1,4 @@
-//! NeedsYou (`temet-needsyou`): the agents' decisions for the person to read, in one attention
+//! NeedsYou: the agents' decisions for the person to read, in one attention
 //! panel at the top of the middle column, costliest to undo first. Nothing waits on them; each
 //! can be overturned until its deadline. It draws nothing when there are no decisions.
 

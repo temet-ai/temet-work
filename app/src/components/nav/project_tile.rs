@@ -1,5 +1,5 @@
-//! ProjectTile (`.tm-sidenav-tile`, SideNav): a project's square tile in its colour, with its
-//! logo or its letters in white, on its heading and on the rail.
+//! ProjectTile: a project's square tile in its colour, with its logo or its letters in white, on
+//! its heading and on the rail.
 
 use gpui::{App, IntoElement, ParentElement, RenderOnce, SharedString, Styled, Window, div};
 

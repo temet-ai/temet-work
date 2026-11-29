@@ -1,6 +1,6 @@
-//! PlusMinusTree (`temet-plusminustree`): Blueprint's Tree with plus and minus in place of its
-//! chevron caret. A group opens and closes by clicking its row, and its label is set as a muted
-//! heading. The selected node is an accent wash with a line above and below.
+//! PlusMinusTree: a tree with plus and minus to open and close its groups. A group opens and
+//! closes by clicking its row, and its label is set as a muted heading. The selected node is an
+//! accent wash with a line above and below.
 
 use std::collections::HashSet;
 use std::rc::Rc;

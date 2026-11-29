@@ -1,4 +1,4 @@
-//! RefineDialog (`temet-refinedialog`): an issue's title and the checks of its plan, for the
+//! RefineDialog: an issue's title and the checks of its plan, for the
 //! person to edit. Each check is what has to be true and what proves it; checks are added and
 //! deleted in place. Save keeps the edit; Save and send to refiner also hands the issue to a
 //! refiner. Its close button, Escape and Cancel close it unsaved. Each time it opens it starts

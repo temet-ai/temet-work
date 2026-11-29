@@ -1,6 +1,4 @@
-//! FormGroup (`blueprint-formgroup`): a field with its label above it, such as RefineDialog's
-//! Title. The design system measured no look for it; it follows Blueprint's rules for
-//! `.bp6-form-group` and `label.bp6-label`.
+//! FormGroup: a field with its label above it, such as RefineDialog's Title.
 
 use gpui::{
     AnyElement, App, IntoElement, ParentElement, RenderOnce, SharedString, Styled, Window, div,

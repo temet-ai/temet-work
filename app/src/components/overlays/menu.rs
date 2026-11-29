@@ -1,14 +1,7 @@
-//! Menu, MenuItem and MenuDivider (`blueprint-menu`): a list of actions on the raised surface,
-//! each item with its icon, its text and an optional muted label at the right, and an item with items of its own opening them as a submenu
-//! beside it, with a caret at its end, as Blueprint's `<MenuItem>` with children does. A divider
-//! is a rule between groups of items.
-//!
-//! No look was measured for a menu, so it follows Blueprint's rules with the theme's roles: the
-//! menu on the raised surface (`--tm-surface-raised`, which menus take) in the text colour, an
-//! item's icon and caret muted, an item under the pointer on the hover surface. A submenu opens on
-//! a click on its item, and to the item's left: IssueActions sits in the pane at the window's
-//! right edge, where Blueprint's popover turns a submenu that has no room on the right to the
-//! left. It stays open until its item is clicked again or the menu closes.
+//! Menu: a list of actions on the raised surface in the text colour, its items and the dividers
+//! between their groups. A submenu opens on a click on its item, to the item's left, since
+//! IssueActions sits in the pane at the window's right edge; it stays open until its item is
+//! clicked again or the menu closes.
 
 use gpui::{AnyElement, App, IntoElement, ParentElement, RenderOnce, Styled, Window, div};
 

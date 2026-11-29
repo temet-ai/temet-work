@@ -1,5 +1,5 @@
-//! NavHead (`.tm-sidenav-head`, SideNav): the app's name at the top of the column, and the
-//! button that collapses it to the rail; on the rail, that button alone.
+//! NavHead: the app's name at the top of the navigation column, and the button that collapses it
+//! to the rail; on the rail, that button alone.
 
 use gpui::{
     AnyElement, App, IntoElement, ParentElement, RenderOnce, SharedString, Styled, Window, div,

@@ -1,6 +1,6 @@
-//! GroupHead (`.tm-sidenav-group-head`, SideNav): a group's name in capitals in its project's
-//! colour, in the code face, and its note, such as the milestones it takes; with agents under
-//! it, the top of the bracket that joins them.
+//! GroupHead: a group's name in the navigation column, in capitals in its project's colour, in
+//! the code face, and its note, such as the milestones it takes; with agents under it, the top of
+//! the bracket that joins them.
 
 use gpui::{App, IntoElement, ParentElement, RenderOnce, SharedString, Styled, Window, div};
 

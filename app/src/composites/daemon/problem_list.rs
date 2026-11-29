@@ -1,4 +1,4 @@
-//! ProblemList (`temet-problemlist`): what is wrong now, as the daemon reports it, in a panel
+//! ProblemList: what is wrong now, as the daemon reports it, in a panel
 //! above Needs you: one row each with what it is about and what is wrong. It draws nothing when
 //! there is no problem. Its rows' Send to session buttons come with temet-work#256.
 

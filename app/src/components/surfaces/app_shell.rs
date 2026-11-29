@@ -1,8 +1,7 @@
-//! AppShell (`temet-appshell`): temet-work's frame, a left column, the main column and an
-//! optional right pane, with an optional status row across the bottom. It fills the window and
-//! each column scrolls on its own. The left column takes the theme's width for the window's
-//! width until the person sizes it (`nav_width`), or the rail's when it is folded
-//! (`nav_collapsed`).
+//! AppShell: temet-work's frame, a left column, the main column and an optional right pane, with
+//! an optional status row across the bottom. It fills the window and each column scrolls on its
+//! own. The left column takes the theme's width for the window's width until the person sizes it
+//! (`nav_width`), or the rail's when it is folded (`nav_collapsed`).
 //!
 //! With `on_nav_width_change` the left column's right edge is a strip that drags, or moves with
 //! the arrow keys once it has the focus, between `--tm-col-left-min` and `--tm-col-left-max`.

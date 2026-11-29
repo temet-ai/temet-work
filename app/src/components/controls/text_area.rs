@@ -1,6 +1,6 @@
-//! TextArea (`blueprint-textarea`): a field of several lines, such as a check's done-when or the
-//! reason for overturning a decision. Its text is edited by gpui-component's multi-line input,
-//! held in the window between frames under the field's id; its box is the design system's.
+//! TextArea: a field of several lines, such as a check's done-when or the reason for overturning
+//! a decision. Its text is edited by gpui-component's multi-line input, held in the window
+//! between frames under the field's id.
 
 use std::rc::Rc;
 

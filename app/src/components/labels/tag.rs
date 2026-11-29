@@ -1,6 +1,4 @@
-//! Tag (`temet-tag`): Blueprint's Tag without `round`, since temet has no pills. A tag that
-//! shows a status is a StatusTag. temet-work uses the minimal tag only (`docs/ui.md`), the
-//! variant the design system measured.
+//! Tag: a short label with square corners, minimal. A tag that shows a status is a StatusTag.
 
 use gpui::{App, Div, IntoElement, ParentElement, RenderOnce, SharedString, Styled, Window, div};
 

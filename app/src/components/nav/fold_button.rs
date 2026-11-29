@@ -1,5 +1,5 @@
-//! FoldButton (`.tm-sidenav-fold`, SideNav): the minus that folds an area or a project, or the
-//! plus that opens it again, in a square a SideNav line tall.
+//! FoldButton: the minus that folds an area or a project in the navigation column, or the plus
+//! that opens it again, in a square one line tall.
 
 use std::rc::Rc;
 

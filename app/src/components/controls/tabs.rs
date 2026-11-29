@@ -1,7 +1,6 @@
-//! Tabs and Tab (`blueprint-tabs`): a row of tabs over panels that share one place, such as an
-//! issue's Plan, Pull request, Review and Decisions. Only the open tab's panel is drawn
-//! (`renderActiveTabPanelOnly`). A tab may carry a count after its title (`tagContent`), a
-//! minimal tag in the accent while the tab is open.
+//! Tabs and Tab: a row of tabs over panels that share one place, such as an issue's Plan, Pull
+//! request, Review and Decisions. Only the open tab's panel is drawn. A tab may carry a count
+//! after its title, a minimal tag in the accent while the tab is open.
 
 use std::rc::Rc;
 

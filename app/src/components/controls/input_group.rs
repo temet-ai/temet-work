@@ -1,7 +1,6 @@
-//! InputGroup (`temet-inputgroup`): a single-line field, as Blueprint's InputGroup without
-//! `round`, such as an issue's title in RefineDialog or a search. Its text is edited by
-//! gpui-component's input, held in the window between frames under the field's id; its box is
-//! the design system's.
+//! InputGroup: a single-line field, such as an issue's title in RefineDialog or a search. Its
+//! text is edited by gpui-component's input, held in the window between frames under the
+//! field's id.
 
 use std::rc::Rc;
 

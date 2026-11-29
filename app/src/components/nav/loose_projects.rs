@@ -1,6 +1,6 @@
-//! LooseProjects (`.tm-sidenav-loose`, SideNav): the projects in no area, after the cards and
-//! outside any card, their tiles lined up with the cards' projects. While a project from a card
-//! is dragged and none is loose, it holds "No area", where the project can be dropped.
+//! LooseProjects: the projects in no area, after the area cards and outside any card, their
+//! tiles lined up with the cards' projects. While a project from a card is dragged and none is
+//! loose, it holds "No area", where the project can be dropped.
 
 use std::cell::Cell;
 use std::rc::Rc;

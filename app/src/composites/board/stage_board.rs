@@ -1,4 +1,4 @@
-//! StageBoard (`temet-stageboard`): temet-work's issues as a board: a column per stage, a lane
+//! StageBoard: temet-work's issues as a board: a column per stage, a lane
 //! per milestone, a card per issue. A card is dragged to another stage of its own lane, an agent
 //! from the left column is dropped on a card, and every card has the same actions by its menu.
 //! A lane opens and closes with plus and minus and shows its count per stage while closed; a cell
@@ -7,7 +7,7 @@
 //! holds across the lanes. The column heads stay at the top while the page scrolls, and the lanes'
 //! names stay at the board's left edge while it scrolls sideways.
 //!
-//! How it moves (travel, leave, arrive in the design system's motion plan): a card moved to
+//! How it moves (travel, leave, arrive): a card moved to
 //! another stage travels there over the others, from where it was let go when it was dropped,
 //! while the cards it leaves and joins make room, and a column that gains its first card or loses
 //! its last eases to its width. A closing lane's cards, and the cards "Show fewer" hides, close

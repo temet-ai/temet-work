@@ -1,5 +1,5 @@
-//! AttentionButton (`temet-attentionbutton`): an outlined button in the attention colour, for
-//! the action on something that asks for the person, such as Overturn on an agent's decision.
+//! AttentionButton: an outlined button in the attention colour, for the action on something
+//! that asks for the person, such as Overturn on an agent's decision.
 
 use std::rc::Rc;
 

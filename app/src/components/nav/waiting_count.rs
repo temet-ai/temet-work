@@ -1,5 +1,5 @@
-//! WaitingCount (`.tm-sidenav-waiting`, SideNav): the Notifications icon and how many things wait
-//! on the person, in the attention colour, with "N waiting on you" on hover.
+//! WaitingCount: the Notifications icon and how many things wait on the person, in the attention
+//! colour, with "N waiting on you" on hover.
 
 use gpui::{App, IntoElement, ParentElement, RenderOnce, SharedString, Styled, Window, div};
 

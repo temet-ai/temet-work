@@ -1,5 +1,5 @@
-//! StatusTag (`temet-statustag`): a status as icon, word and colour together, never colour
-//! alone. It never shrinks, so the word is never cut short beside long text.
+//! StatusTag: a status as icon, word and colour together, never colour alone. It never shrinks,
+//! so the word is never cut short beside long text.
 
 use gpui::{App, IntoElement, ParentElement, RenderOnce, SharedString, Styled, Window, div};
 

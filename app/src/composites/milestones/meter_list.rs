@@ -1,4 +1,4 @@
-//! MeterList (`temet-meterlist`): a titled group of meters in a side column, such as every
+//! MeterList: a titled group of meters in a side column, such as every
 //! machine's build slots or every account's limits.
 
 use gpui::{App, IntoElement, ParentElement, RenderOnce, SharedString, Window, div};

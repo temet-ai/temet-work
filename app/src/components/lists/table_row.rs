@@ -1,6 +1,5 @@
-//! TableRow (`temet-tablerow`): a row of an HTMLTable that can be the selected one, drawn as an
-//! accent wash with a line above and below. This file also holds the row's cells, `Th` and
-//! `Td`, which the design system writes as `<th>` and `<td>`.
+//! TableRow: a row of an HTMLTable that can be the selected one, drawn as an accent wash with a
+//! line above and below. This file also holds the row's cells, `Th` and `Td`.
 
 use std::rc::Rc;
 

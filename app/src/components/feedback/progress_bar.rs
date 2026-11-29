@@ -1,5 +1,4 @@
-//! ProgressBar (`blueprint-progressbar`): how far along something is, as a filled bar. Drawn
-//! without stripes or animation, as every story in the design system sets it.
+//! ProgressBar: how far along something is, as a filled bar, without stripes or animation.
 
 use gpui::{App, IntoElement, ParentElement, RenderOnce, Styled, Window, div, relative};
 

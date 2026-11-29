@@ -1,6 +1,6 @@
-//! PropertyList (`temet-propertylist`): labels and values in two columns, such as an issue's
-//! milestone, agent and round. Labels are muted and share one column width, so lists line up
-//! from panel to panel. A value that is a set of tags wraps under itself.
+//! PropertyList: labels and values in two columns, such as an issue's milestone, agent and
+//! round. Labels are muted and share one column width, so lists line up from panel to panel. A
+//! value that is a set of tags wraps under itself.
 
 use std::rc::Rc;
 

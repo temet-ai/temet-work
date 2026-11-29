@@ -1,4 +1,4 @@
-//! HoldControl (`temet-holdcontrol`): whether temet-work's daemon is running or held, and the one
+//! HoldControl: whether temet-work's daemon is running or held, and the one
 //! control that holds or resumes it. Holding stops new work in every project (agents at work
 //! finish their turn), so it sits with what spans the window, in a StatusBar.
 //!

@@ -1,6 +1,6 @@
-//! Alert (`blueprint-alert`): a modal question with a confirm and a cancel button, for an action
-//! that is hard to undo, such as Overturn. It covers the window with the backdrop and centres the
-//! question over it.
+//! Alert: a modal question with a confirm and a cancel button, for an action that is hard to
+//! undo, such as Overturn. It covers the window with the backdrop and centres the question over
+//! it.
 
 use std::rc::Rc;
 

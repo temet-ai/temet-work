@@ -1,6 +1,6 @@
-//! RailCell (`.tm-sidenav-cell`, SideNav's rail): a project's tile in a cell of the rail, with the
-//! selected wash on the project on screen and the Notifications mark at the top right of one
-//! that waits; its name, and what waits, on hover.
+//! RailCell: a project's tile in a cell of the rail, with the selected wash on the project on
+//! screen and the Notifications mark at the top right of one that waits; its name, and what
+//! waits, on hover.
 
 use std::rc::Rc;
 

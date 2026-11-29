@@ -1,4 +1,4 @@
-//! DecisionRow (`temet-decisionrow`): one decision an agent made, with the deadline for
+//! DecisionRow: one decision an agent made, with the deadline for
 //! overturning it and the Overturn button. With only the decision it is a short row with the
 //! button at the right, as in NeedsYou. With the agent's question, what was weighed or why, it
 //! lists them, and the deadline and button sit under the list, as in an issue's pane.

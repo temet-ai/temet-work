@@ -1,6 +1,5 @@
-//! StageTag (`temet-stagetag`): an issue's stage as its icon and name, in the default colour. A
-//! stage has no status colour; a status uses StatusTag. The eleven stages and their order are the
-//! daemon's.
+//! StageTag: an issue's stage as its icon and name, in the default colour. A stage has no status
+//! colour; a status uses StatusTag. The eleven stages and their order are the daemon's.
 
 use gpui::{App, IntoElement, ParentElement, RenderOnce, SharedString, Styled, Window, div};
 

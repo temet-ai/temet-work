@@ -1,4 +1,4 @@
-//! MilestonePanel (`temet-milestonepanel`): a cut-corner panel for a milestone and its issues,
+//! MilestonePanel: a cut-corner panel for a milestone and its issues,
 //! with the name, how many are done and when it is due, a progress bar, and an IssueTable
 //! below. Without `done` and `total` it has no bar.
 

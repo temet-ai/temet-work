@@ -1,5 +1,5 @@
-//! SegmentedControl (`blueprint-segmentedcontrol`): a row of options of which one is chosen,
-//! such as Group by Milestone, Stage or Group.
+//! SegmentedControl: a row of options of which one is chosen, such as Group by Milestone, Stage
+//! or Group.
 
 use std::rc::Rc;
 

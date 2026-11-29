@@ -1,5 +1,5 @@
-//! NavNote (`.tm-sidenav-note`, SideNav): small muted text after a name, such as what a folded
-//! area or project holds, or a group's milestones (`tiny` in a group's head).
+//! NavNote: small muted text after a name in the navigation column, such as what a folded area or
+//! project holds, or a group's milestones (`tiny` in a group's head).
 
 use gpui::{App, IntoElement, ParentElement, RenderOnce, SharedString, Styled, Window, div};
 

@@ -1,4 +1,4 @@
-//! CheckList (`temet-checklist`): the checks of an issue's plan: for each, what done means, what
+//! CheckList: the checks of an issue's plan: for each, what done means, what
 //! proves it and its status. A long done-when or proven-by shows its first lines; a click on its
 //! row opens it whole and another closes it, and its plus or minus, for the keyboard, shows on the
 //! row under the pointer and while the row is open. A check that has not run has no status tag.

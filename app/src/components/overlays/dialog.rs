@@ -1,7 +1,7 @@
-//! Dialog (`blueprint-dialog`): a modal window over the page, for a task that needs the
-//! person's full attention, such as editing an issue's plan. A header with its icon, title and
-//! close button, the body, and a footer with its actions at the right, over the backdrop. It
-//! closes on its close button, on Escape and on a click on the backdrop, through `on_close`.
+//! Dialog: a modal window over the page, for a task that needs the person's full attention, such
+//! as editing an issue's plan. A header with its icon, title and close button, the body, and a
+//! footer with its actions at the right, over the backdrop. It closes on its close button, on
+//! Escape and on a click on the backdrop, through `on_close`.
 
 use std::rc::Rc;
 

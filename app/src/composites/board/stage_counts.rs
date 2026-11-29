@@ -1,5 +1,4 @@
-//! StageCounts (`temet-stagecounts`): a stand-in with the agreed API until the part lands from
-//! the board branch.
+//! StageCounts: every stage in the daemon's order with how many issues are at it.
 
 use gpui::{App, IntoElement, ParentElement, RenderOnce, Window, div};
 

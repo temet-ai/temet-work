@@ -1,4 +1,4 @@
-//! IssueTable (`temet-issuetable`): issues as a table of key, title, stage, agent and last
+//! IssueTable: issues as a table of key, title, stage, agent and last
 //! change, and the milestone when asked. Every table takes the theme's column widths, so columns
 //! line up from panel to panel. A narrow table leaves out the Updated column, and a narrower one
 //! the Agent column too. Grouped, each group's row says how many issues it holds. A row says

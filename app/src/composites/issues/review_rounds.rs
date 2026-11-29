@@ -1,4 +1,4 @@
-//! ReviewRounds (`temet-reviewrounds`): an issue's review rounds: for each round its reviewer
+//! ReviewRounds: an issue's review rounds: for each round its reviewer
 //! and status, then every point with the author's reply. Only a point in the other state than
 //! most of its round's (open or resolved) says which it is in. With no rounds it says "Not
 //! reviewed yet".

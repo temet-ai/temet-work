@@ -1,4 +1,4 @@
-//! Project (`pages-temet-work-radar`): one project. The left column is SideNav: the projects in
+//! Project: one project. The left column is SideNav: the projects in
 //! their areas, and under each project its groups and their agents; a click on a project shows
 //! it, and a click on an agent opens its issue. The column keeps the width the person dragged it
 //! to and folds to the rail, for the life of the window. The middle has the page head with View

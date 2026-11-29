@@ -1,6 +1,6 @@
-//! AgentRow (`.tm-sidenav-agent`, SideNav): an agent under its group. Its name and what it is on
-//! wrap in the first column; at the right of the first line, how long it has been in its state
-//! and its [`AgentMark`], or what became of the person's stop of it; a failed stop's reason runs
+//! AgentRow: an agent under its group in the navigation column. Its name and what it is on wrap
+//! in the first column; at the right of the first line, how long it has been in its state and
+//! its [`AgentMark`], or what became of the person's stop of it; a failed stop's reason runs
 //! under both, in the danger colour. Its piece of the group's [`Bracket`] sits in the gutter. The
 //! agent switched to takes a wash of its project's colour from one side of the card to the other.
 

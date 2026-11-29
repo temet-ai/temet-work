@@ -1,5 +1,4 @@
-//! Popover (`blueprint-popover`): content, such as a menu, floating beside its target, here
-//! controlled as Blueprint's `isOpen` and `onInteraction` control it: the page holds whether it is
+//! Popover: content, such as a menu, floating beside its target. The page holds whether it is
 //! open, a click on the target asks to open or close it, and a press anywhere outside it asks to
 //! close it.
 //!

@@ -1,6 +1,6 @@
-//! Meter (`temet-meter`): a labelled figure over a bar, for how much of something is in use, such
-//! as a machine's build slots or an account's limit. The figure states the amount in words or
-//! numbers, so the bar never carries meaning by length alone.
+//! Meter: a labelled figure over a bar, for how much of something is in use, such as a machine's
+//! build slots or an account's limit. The figure states the amount in words or numbers, so the
+//! bar never carries meaning by length alone.
 
 use gpui::{App, IntoElement, ParentElement, RenderOnce, SharedString, Styled, Window, div};
 

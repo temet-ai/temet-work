@@ -1,8 +1,8 @@
-//! AreaCard (`.tm-sidenav-card`, SideNav): an area as a rounded card with a quiet edge and a
-//! faint fill, as Herdr's Raster draws a space. Its head has a folder tile, the area's name and
-//! its fold; folded, it says how many projects it holds and how many things in them wait on the
-//! person. The card holding the project on screen has the moving hue edge (`here`), as
-//! CutPanel's here does, still under reduced motion.
+//! AreaCard: an area of the navigation column as a rounded card with a quiet edge and a faint
+//! fill. Its head has a folder tile, the area's name and its fold; folded, it says how many
+//! projects it holds and how many things in them wait on the person. The card holding the
+//! project on screen has the moving hue edge (`here`), as CutPanel's here does, still under
+//! reduced motion.
 
 use std::cell::Cell;
 use std::f32::consts::FRAC_PI_2;

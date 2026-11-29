@@ -1,7 +1,5 @@
-//! Toast and OverlayToaster (`blueprint-toast`): a short message at the window's bottom right,
-//! with an icon in its intent's colour and a close button, such as "Overturned on WATCH-51:
-//! ...". It stays until it is closed: a timeout would need a duration the design system's
-//! tokens do not have.
+//! Toast: a short message at the window's bottom right, with an icon in its intent's colour and
+//! a close button, such as "Overturned on WATCH-51: ...". It stays until it is closed.
 
 use std::rc::Rc;
 

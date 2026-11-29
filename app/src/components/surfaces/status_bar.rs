@@ -1,7 +1,7 @@
-//! StatusBar (`temet-statusbar`): a bar across the bottom of the window, as Herdr's status bar
-//! is, for what holds for the whole window rather than for one project: the daemon's state and
-//! its hold, and how many agents run. One line in the small size; items at the left (`start`)
-//! and at the right (`end`). It goes in AppShell's `status`.
+//! StatusBar: a bar across the bottom of the window for what holds for the whole window rather
+//! than for one project: the daemon's state and its hold, and how many agents run. One line in
+//! the small size; items at the left (`start`) and at the right (`end`). It goes in AppShell's
+//! `status`.
 
 use gpui::{
     AnyElement, App, InteractiveElement, IntoElement, ParentElement, RenderOnce, Styled, Window,
