@@ -1,21 +1,23 @@
-//! Motion: how the window's parts move, as the design system's motion plan describes each
-//! movement (`docs/plans/motion.md` in temet-design, `MOVEMENTS` in `ui/src/motion/movements.ts`).
-//! `temet-work-style` does not carry the movements yet, so each one here is written from the plan
-//! with the theme's durations and curves (`--tm-d-*`, `--tm-ease-*`).
+//! Motion: how the window's parts move. Each movement is one of the design system's
+//! (`MOVEMENTS` in its `ui/src/motion/movements.ts`), which `scripts/sync-tokens` writes into
+//! `temet-work-style` from the design system's export: every duration, delay, curve, from and to
+//! value and reduced-motion rule played here is read from that table, through the theme module.
+//! This module holds only the code that plays them in GPUI.
 //!
 //! - [`Places`] and [`Travel`]: items that change place in a layout move from where they were
 //!   drawn to where they are now; the item the person moved goes over the others, and an item new
 //!   to the layout arrives once the others have made room (travel).
 //! - [`Clip`]: an item closes upward to its top edge before it leaves (leave), or draws in from
-//!   its left edge (join), without changing the layout around it.
+//!   its left edge and leaves back to it (join), without changing the layout around it.
 //! - [`Tick`]: a number or a short phrase changes in place: the old value rises out of its box
-//!   and the new one rises in.
+//!   and the new one rises in (tick).
+//! - [`Change`]: a region's content changes in place: the old closes, then the new opens (change).
 //! - [`Tween`]: a size that eases from the value it is drawn at to a new one, such as a board
-//!   column's width.
+//!   column's width (travel's columns).
 //!
 //! A movement goes on from where things are drawn when another starts during it, and nothing
-//! waits on one: what a click changes is in force at once. Under reduced motion nothing moves:
-//! what appears or leaves fades over `--tm-d-state`, and a change of size or place is at once.
+//! waits on one: what a click changes is in force at once. Under reduced motion each movement does
+//! what its `reduced` rule says: fades what appears or leaves, or takes its end state at once.
 //! Times come from the app's clock, which tests advance by hand.
 
 use std::cell::RefCell;
@@ -25,11 +27,11 @@ use std::time::{Duration, Instant};
 
 use gpui::{
     AnyElement, App, Bounds, ContentMask, Element, ElementId, GlobalElementId, InspectorElementId,
-    IntoElement, LayoutId, ParentElement, Pixels, Point, RenderOnce, SharedString, Size, Styled,
-    Window, div, point,
+    IntoElement, LayoutId, ParentElement, Pixels, Point, RenderOnce, SharedString, Styled, Window,
+    div, point,
 };
 
-use crate::theme::motion as token;
+use crate::theme::motion::{self as token, MotionValue, Movement, ReducedKind, Step};
 
 /// The time now on the app's clock.
 pub fn now(cx: &App) -> Instant {
@@ -41,76 +43,178 @@ pub fn reduced(cx: &App) -> bool {
     cx.reduce_motion()
 }
 
-/// A movement's curve, as the plan names it for each step.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Curve {
-    /// `--tm-ease-out`: arriving, settling.
-    Out,
-    /// `--tm-ease-in`: leaving.
-    In,
-    /// `--tm-ease-state`: a change of state, such as a fade under reduced motion.
-    State,
+/// The steps of the design system's movements the window plays, each by its movement's name and
+/// its place among the movement's open or close steps. `theme::tests` checks that each is in the
+/// export and moves what this module plays it on.
+pub mod steps {
+    /// travel: the item the person moved, from where it was drawn or let go.
+    pub const TRAVEL_LEAD: (&str, bool, usize) = ("travel", false, 0);
+    /// travel: each other item that changed place.
+    pub const TRAVEL_OTHER: (&str, bool, usize) = ("travel", false, 1);
+    /// travel: each item new to the layout, once the others have made room.
+    pub const TRAVEL_ARRIVE: (&str, bool, usize) = ("travel", false, 2);
+    /// travel: grid columns that change width.
+    pub const TRAVEL_COLUMNS: (&str, bool, usize) = ("travel", false, 3);
+    /// leave: each item that leaves, closing to its top edge.
+    pub const LEAVE: (&str, bool, usize) = ("leave", true, 0);
+    /// join: an item drawing in from its left edge.
+    pub const JOIN_IN: (&str, bool, usize) = ("join", false, 0);
+    /// join: an item leaving back to its left edge.
+    pub const JOIN_OUT: (&str, bool, usize) = ("join", true, 0);
+    /// tick: the old value rising out.
+    pub const TICK_OLD: (&str, bool, usize) = ("tick", false, 0);
+    /// tick: the new value rising in.
+    pub const TICK_NEW: (&str, bool, usize) = ("tick", false, 1);
+    /// change: the old content closing to its top edge.
+    pub const CHANGE_OLD: (&str, bool, usize) = ("change", false, 0);
+    /// change: the new content opening from its top edge, once the old has closed.
+    pub const CHANGE_NEW: (&str, bool, usize) = ("change", false, 1);
+    /// Every step above.
+    pub const ALL: [(&str, bool, usize); 11] = [
+        TRAVEL_LEAD,
+        TRAVEL_OTHER,
+        TRAVEL_ARRIVE,
+        TRAVEL_COLUMNS,
+        LEAVE,
+        JOIN_IN,
+        JOIN_OUT,
+        TICK_OLD,
+        TICK_NEW,
+        CHANGE_OLD,
+        CHANGE_NEW,
+    ];
 }
 
-fn eased(curve: Curve, t: f32, cx: &App) -> f32 {
-    match curve {
-        Curve::Out => token::ease_out(cx)(t),
-        Curve::In => token::ease_in(cx)(t),
-        Curve::State => token::ease_state(cx)(t),
-    }
+/// A step of the export's movements, as [`steps`] names it.
+pub fn step((movement, close, n): (&str, bool, usize)) -> &'static Step {
+    let m = token::movement(movement);
+    let list = if close { m.close } else { m.open };
+    list.get(n).unwrap_or_else(|| {
+        panic!(
+            "the design system's {movement} has no {} step {n}",
+            if close { "close" } else { "open" }
+        )
+    })
 }
 
-/// A duration the plan names.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Length {
-    /// `--tm-d-state`.
-    State,
-    /// `--tm-d-small`.
-    Small,
-    /// `--tm-d-panel`.
-    Panel,
+/// The movement a step of [`steps`] belongs to.
+fn movement_of((movement, _, _): (&str, bool, usize)) -> &'static Movement {
+    token::movement(movement)
 }
 
-pub fn length(length: Length, cx: &App) -> Duration {
-    match length {
-        Length::State => token::state(cx),
-        Length::Small => token::small(cx),
-        Length::Panel => token::panel(cx),
-    }
+/// When a step ends, from its movement's start: its delay, then its duration.
+pub fn ends(step: &Step) -> Duration {
+    step.delay.unwrap_or_default() + step.duration
 }
 
-/// `n` staggers, `--tm-d-stagger` each: the gap between items that arrive one after another.
-pub fn stagger(n: usize, cx: &App) -> Duration {
-    token::stagger(cx) * u32::try_from(n).unwrap_or(u32::MAX)
+/// How far `step` of a movement that started at `start` has got, from 0 to 1 on its curve, after
+/// its delay. While it runs the window draws the next frame.
+pub fn play(step: &Step, start: Instant, window: &Window, cx: &App) -> f32 {
+    eased(
+        step.delay.unwrap_or_default(),
+        step.duration,
+        step.curve,
+        start,
+        window,
+        cx,
+    )
 }
 
-/// How far a step that started at `start` has got, from 0 to 1 on its curve, after `delay`, over
-/// `length`. While it runs the window draws the next frame.
-pub fn progress(
-    start: Instant,
+fn eased(
     delay: Duration,
-    length: Length,
-    curve: Curve,
+    duration: Duration,
+    curve: token::Curve,
+    start: Instant,
     window: &Window,
     cx: &App,
 ) -> f32 {
-    let total = self::length(length, cx);
     let gone = now(cx).saturating_duration_since(start);
     if gone < delay {
         window.request_animation_frame();
         return 0.;
     }
-    let t = (gone - delay).as_secs_f32() / total.as_secs_f32().max(f32::EPSILON);
+    let t = (gone - delay).as_secs_f32() / duration.as_secs_f32().max(f32::EPSILON);
     if t >= 1. {
         return 1.;
     }
     window.request_animation_frame();
-    eased(curve, t, cx)
+    token::ease(curve)(t)
 }
 
-/// Whether a step that started at `start` is over.
-pub fn over(start: Instant, delay: Duration, length: Length, cx: &App) -> bool {
-    now(cx).saturating_duration_since(start) >= delay + self::length(length, cx)
+/// Whether `step` of a movement that started at `start` is over.
+pub fn played(step: &Step, start: Instant, cx: &App) -> bool {
+    now(cx).saturating_duration_since(start) >= ends(step)
+}
+
+/// Under reduced motion, how far `movement`'s fade has got since `start`, from 0 to 1, when its
+/// rule is to fade; `None` when it takes its end state at once.
+fn fade(movement: &Movement, start: Instant, window: &Window, cx: &App) -> Option<f32> {
+    let r = movement.reduced;
+    match (r.kind, r.duration, r.curve) {
+        (ReducedKind::Fade, Some(duration), Some(curve)) => {
+            Some(eased(Duration::ZERO, duration, curve, start, window, cx))
+        }
+        _ => None,
+    }
+}
+
+/// How long `movement`'s fade takes under reduced motion; nothing when it is at once.
+fn fade_time(movement: &Movement) -> Duration {
+    match movement.reduced {
+        r if r.kind == ReducedKind::Fade => r.duration.unwrap_or_default(),
+        _ => Duration::ZERO,
+    }
+}
+
+/// A step's value for `property` on one side, `from` or `to`.
+fn value(side: &[(&str, MotionValue)], property: &str) -> Option<MotionValue> {
+    side.iter().find(|(p, _)| *p == property).map(|(_, v)| *v)
+}
+
+/// A value as a number: itself, or a share of the element's own size for a word such as `100%`.
+/// `current` and other words have no number.
+fn number(v: MotionValue) -> Option<f32> {
+    match v {
+        MotionValue::Number(n) => Some(n),
+        MotionValue::Word(w) => w.strip_suffix('%')?.parse::<f32>().ok().map(|n| n / 100.),
+    }
+}
+
+/// Where `property` stands a share `p` of the way through `step`; `current` stands for the
+/// value it is drawn at when the step starts.
+fn along(step: &Step, property: &str, p: f32, current: f32) -> f32 {
+    let at =
+        |side: &[(&str, MotionValue)]| value(side, property).and_then(number).unwrap_or(current);
+    let (from, to) = (at(step.from), at(step.to));
+    from + (to - from) * p
+}
+
+/// The edge a step clips its element to or from, and how much of the element shows a share `p`
+/// of the way through it. A clip's word is the edge the element is hidden from: `bottom` closes
+/// it to its top edge, `right` to its left edge; `none` shows it whole.
+fn clipped(step: &Step, p: f32) -> (Edge, f32) {
+    let word = |side: &[(&str, MotionValue)]| match value(side, "clip") {
+        Some(MotionValue::Word(w)) => w,
+        _ => "none",
+    };
+    let (from, to) = (word(step.from), word(step.to));
+    let edge = |w: &str| if w == "right" { Edge::Left } else { Edge::Top };
+    if from == "none" {
+        (edge(to), 1. - p)
+    } else {
+        (edge(from), p)
+    }
+}
+
+/// How long an item that leaves a layout takes to close (leave), or to fade under reduced
+/// motion: a layout keeps it until then.
+pub fn leave_time(cx: &App) -> Duration {
+    let movement = movement_of(steps::LEAVE);
+    if reduced(cx) {
+        fade_time(movement)
+    } else {
+        ends(step(steps::LEAVE))
+    }
 }
 
 /// Where each keyed item of one layout was laid out and drawn in the last frame, relative to the
@@ -195,10 +299,10 @@ impl Places {
     }
 }
 
-/// Whether an item that came into a layout at `at` has finished arriving: the others make room
-/// for `--tm-d-small`, then it opens downward for `--tm-d-small`.
+/// Whether an item that came into a layout at `at` has finished arriving: travel's step for an
+/// item new to the layout, which waits for the others to make room.
 fn arrived(at: Instant, cx: &App) -> bool {
-    over(at, length(Length::Small, cx), Length::Small, cx)
+    played(step(steps::TRAVEL_ARRIVE), at, cx)
 }
 
 /// The content of a layout whose items travel: see [`Places::area`].
@@ -269,9 +373,9 @@ impl Element for Area {
 }
 
 /// One item of a layout that travels when its place changes (travel). An item the person moved
-/// (`lead`) goes over the others, on `--tm-d-panel`; the others on `--tm-d-small`. An item new to
-/// the layout opens downward from its top edge once the others have made room. Under reduced
-/// motion it takes its new place at once and fades in.
+/// (`lead`) goes over the others, on travel's step for it; the others on the step for each other
+/// item. An item new to the layout opens downward from its top edge once the others have made
+/// room. Under reduced motion it takes its new place at once and fades in as travel's rule says.
 pub struct Travel {
     key: SharedString,
     places: Places,
@@ -317,7 +421,7 @@ impl Travel {
                 .get(&key)
                 .and_then(|p| p.arrived)
                 .filter(|_| reduced(cx))
-                .map(|at| progress(at, Duration::ZERO, Length::State, Curve::State, window, cx))
+                .and_then(|at| fade(movement_of(steps::TRAVEL_ARRIVE), at, window, cx))
         };
         let child = match fade {
             Some(shown) if shown < 1. => div().opacity(shown).child(child).into_any_element(),
@@ -406,16 +510,25 @@ impl Element for Travel {
             place.frame = frame;
             let mut offset = Point::default();
             if let Some((from, start, lead)) = place.moving {
-                let length = if lead { Length::Panel } else { Length::Small };
+                let travel = step(if lead {
+                    steps::TRAVEL_LEAD
+                } else {
+                    steps::TRAVEL_OTHER
+                });
+                // Under reduced motion a change of place is at once.
                 let p = if still {
                     1.
                 } else {
-                    progress(start, Duration::ZERO, length, Curve::Out, window, cx)
+                    play(travel, start, window, cx)
                 };
                 if p >= 1. {
                     place.moving = None;
                 } else {
-                    offset = point(from.x * (1. - p), from.y * (1. - p));
+                    // From where it was drawn (`current`) to its place.
+                    offset = point(
+                        Pixels::from(along(travel, "translateX", p, f32::from(from.x))),
+                        Pixels::from(along(travel, "translateY", p, f32::from(from.y))),
+                    );
                 }
             }
             place.drawn = rel + offset;
@@ -424,21 +537,15 @@ impl Element for Travel {
                 if still {
                     return None;
                 }
-                let p = progress(
-                    at,
-                    length(Length::Small, cx),
-                    Length::Small,
-                    Curve::Out,
-                    window,
-                    cx,
-                );
+                let arrive = step(steps::TRAVEL_ARRIVE);
+                let p = play(arrive, at, window, cx);
                 if p >= 1. {
                     place.arrived = None;
                     return None;
                 }
-                let mut shown = bounds;
-                shown.size.height = bounds.size.height * p;
-                Some(ContentMask { bounds: shown })
+                Some(ContentMask {
+                    bounds: shown_part(bounds, clipped(arrive, p)),
+                })
             });
             (offset, mask)
         };
@@ -500,63 +607,49 @@ impl Clip {
         }
     }
 
-    /// An item leaving since `since`: it closes to `edge` on `--tm-d-small` and `--tm-ease-in`,
-    /// or fades out over `--tm-d-state` under reduced motion. `None` once it has left.
-    pub fn leaving(
-        edge: Edge,
+    /// An item playing one of the clip steps of [`steps`] since `since`: closing to an edge, as an
+    /// item that leaves does, or opening from one, as an item that arrives does. Under reduced
+    /// motion it does what the step's movement says: fades, or takes its end state at once.
+    /// `None` once a closing item has gone.
+    pub fn playing(
+        id: (&str, bool, usize),
         since: Instant,
         child: impl IntoElement,
         window: &Window,
         cx: &App,
     ) -> Option<AnyElement> {
+        let step = step(id);
+        let closes = !matches!(value(step.to, "clip"), Some(MotionValue::Word("none")));
         if reduced(cx) {
-            let p = progress(
-                since,
-                Duration::ZERO,
-                Length::State,
-                Curve::State,
-                window,
-                cx,
-            );
-            let shown = 1. - p;
-            return (p < 1.).then(|| div().opacity(shown).child(child).into_any_element());
-        }
-        let p = progress(since, Duration::ZERO, Length::Small, Curve::In, window, cx);
-        (p < 1.).then(|| Self::new(edge, 1. - p, child).into_any_element())
-    }
-
-    /// An item arriving since `since`, after `delay`: it opens from `edge` on `--tm-d-small` and
-    /// `--tm-ease-out`, or fades in over `--tm-d-state` under reduced motion.
-    pub fn arriving(
-        edge: Edge,
-        since: Instant,
-        delay: Duration,
-        child: impl IntoElement,
-        window: &Window,
-        cx: &App,
-    ) -> AnyElement {
-        if reduced(cx) {
-            let p = progress(
-                since,
-                Duration::ZERO,
-                Length::State,
-                Curve::State,
-                window,
-                cx,
-            );
-            return if p < 1. {
-                div().opacity(p).child(child).into_any_element()
-            } else {
-                child.into_any_element()
+            return match fade(movement_of(id), since, window, cx) {
+                Some(p) if p < 1. => {
+                    let shown = if closes { 1. - p } else { p };
+                    Some(div().opacity(shown).child(child).into_any_element())
+                }
+                _ if closes => None,
+                _ => Some(child.into_any_element()),
             };
         }
-        let p = progress(since, delay, Length::Small, Curve::Out, window, cx);
-        if p < 1. {
-            Self::new(edge, p, child).into_any_element()
-        } else {
-            child.into_any_element()
+        let p = play(step, since, window, cx);
+        match (p >= 1., closes) {
+            (true, true) => None,
+            (true, false) => Some(child.into_any_element()),
+            (false, _) => {
+                let (edge, shown) = clipped(step, p);
+                Some(Self::new(edge, shown, child).into_any_element())
+            }
         }
     }
+}
+
+/// The part of `bounds` that shows when it is clipped to `edge` with a share `shown` left.
+fn shown_part(bounds: Bounds<Pixels>, (edge, shown): (Edge, f32)) -> Bounds<Pixels> {
+    let mut part = bounds;
+    match edge {
+        Edge::Top => part.size.height = bounds.size.height * shown,
+        Edge::Left => part.size.width = bounds.size.width * shown,
+    }
+    part
 }
 
 impl Element for Clip {
@@ -591,12 +684,9 @@ impl Element for Clip {
         window: &mut Window,
         cx: &mut App,
     ) -> ContentMask<Pixels> {
-        let mut shown = bounds;
-        match self.edge {
-            Edge::Top => shown.size.height = bounds.size.height * self.shown,
-            Edge::Left => shown.size.width = bounds.size.width * self.shown,
-        }
-        let mask = ContentMask { bounds: shown };
+        let mask = ContentMask {
+            bounds: shown_part(bounds, (self.edge, self.shown)),
+        };
         if let Some(child) = self.child.as_mut() {
             window.with_content_mask(Some(mask), |window| child.prepaint(window, cx));
         }
@@ -698,10 +788,10 @@ struct Ticked {
     old: Option<(SharedString, Instant)>,
 }
 
-/// A number or a short phrase that changes in place (tick): the old value rises out of its box on
-/// `--tm-d-small` and `--tm-ease-in` while the new one rises in on `--tm-ease-out`. While both
-/// show, the box is as wide as the longer, so nothing beside it moves. Under reduced motion the
-/// new value is there at once. Its text takes the look of the element around it.
+/// A number or a short phrase that changes in place (tick): the old value rises out of its box
+/// while the new one rises in, as tick's steps say. While both show, the box is as wide as the
+/// longer, so nothing beside it moves. Under reduced motion it does what tick's rule says. Its
+/// text takes the look of the element around it.
 #[derive(IntoElement)]
 pub struct Tick {
     id: ElementId,
@@ -732,18 +822,35 @@ impl RenderOnce for Tick {
                 s.old = Some((old, at));
             }
         });
-        let old = state.read(cx).old.clone();
-        let Some((old, since)) = old.filter(|_| !reduced(cx)) else {
+        let Some((old, since)) = state.read(cx).old.clone() else {
             return div().child(self.value).into_any_element();
         };
-        if over(since, Duration::ZERO, Length::Small, cx) {
+        let (out_step, in_step) = (step(steps::TICK_OLD), step(steps::TICK_NEW));
+        let still = reduced(cx);
+        let done = if still {
+            // Under reduced motion the value changes as tick's rule says: at once, or by a fade.
+            fade(movement_of(steps::TICK_NEW), since, window, cx).is_none_or(|p| p >= 1.)
+        } else {
+            played(out_step, since, cx) && played(in_step, since, cx)
+        };
+        if done {
             state.update(cx, |s, _| s.old = None);
             return div().child(self.value).into_any_element();
         }
-        let rise_out = progress(since, Duration::ZERO, Length::Small, Curve::In, window, cx);
-        let rise_in = progress(since, Duration::ZERO, Length::Small, Curve::Out, window, cx);
-        // How much of the old value still shows as it rises out.
-        let left = 1. - rise_out;
+        // Where each value stands, as shares of its own height, and how much of it shows.
+        let (old_y, old_shown, new_y, new_shown) = if still {
+            let p = fade(movement_of(steps::TICK_NEW), since, window, cx).unwrap_or(1.);
+            (0., 1. - p, 0., p)
+        } else {
+            let out = play(out_step, since, window, cx);
+            let rise = play(in_step, since, window, cx);
+            (
+                along(out_step, "translateY", out, 0.),
+                along(out_step, "opacity", out, 1.),
+                along(in_step, "translateY", rise, 0.),
+                along(in_step, "opacity", rise, 1.),
+            )
+        };
         // The longer value holds the box's width; it takes no height.
         let long = if old.len() > self.value.len() {
             old.clone()
@@ -756,21 +863,21 @@ impl RenderOnce for Tick {
             .child(div().h(Pixels::ZERO).invisible().child(long))
             .child(Shift::new(
                 0.,
-                1. - rise_in,
-                div().opacity(rise_in).child(self.value),
+                new_y,
+                div().opacity(new_shown).child(self.value),
             ))
             .child(div().absolute().top_0().left_0().child(Shift::new(
                 0.,
-                -rise_out,
-                div().opacity(left).child(old),
+                old_y,
+                div().opacity(old_shown).child(old),
             )))
             .into_any_element()
     }
 }
 
-/// A size that eases from where it is drawn to a new value on `--tm-d-small` and
-/// `--tm-ease-out`, such as a board column's width; at once under reduced motion. A layout keeps
-/// one across frames.
+/// A size that eases from where it is drawn to a new value, as travel's step for grid columns
+/// that change width says, such as a board column's width; at once under reduced motion, which
+/// makes a change of size at once. A layout keeps one across frames.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Tween {
     from: Pixels,
@@ -800,25 +907,12 @@ impl Tween {
         let Some(start) = self.start.filter(|_| !reduced(cx)) else {
             return to;
         };
-        let p = progress(start, Duration::ZERO, Length::Small, Curve::Out, window, cx);
+        let p = play(step(steps::TRAVEL_COLUMNS), start, window, cx);
         if p >= 1. {
             self.start = None;
             return to;
         }
         self.from + (to - self.from) * p
-    }
-}
-
-/// The size a [`Size`] eases to: both sides, each its own [`Tween`].
-pub fn size_at(
-    tweens: &mut (Tween, Tween),
-    to: Size<Pixels>,
-    window: &Window,
-    cx: &App,
-) -> Size<Pixels> {
-    Size {
-        width: tweens.0.at(to.width, window, cx),
-        height: tweens.1.at(to.height, window, cx),
     }
 }
 
@@ -830,9 +924,9 @@ struct Changed {
 }
 
 /// A region whose content changes in place (change), such as the issue pane when another issue
-/// is picked: the frame stays, the old content closes upward to its top edge on
-/// `--tm-d-small`, then the new content opens downward from it. Under reduced motion the old
-/// content fades out over `--tm-d-state` and the new one fades in.
+/// is picked: the frame stays, the old content closes upward to its top edge, then the new
+/// content opens downward from it, as change's steps say. Under reduced motion each fades as
+/// change's rule says.
 #[derive(IntoElement)]
 pub struct Change {
     id: ElementId,
@@ -882,30 +976,96 @@ impl RenderOnce for Change {
         let Some((old, since)) = state.read(cx).old.clone() else {
             return self.content;
         };
-        let small = length(Length::Small, cx);
-        let (closing, opening) = if reduced(cx) {
-            (length(Length::State, cx), length(Length::State, cx))
+        // First the old content closes, then the new one opens, as change's steps say; under
+        // reduced motion each fades as its rule says, one after the other.
+        let (old_step, new_step) = (step(steps::CHANGE_OLD), step(steps::CHANGE_NEW));
+        let still = reduced(cx);
+        let (closing, total) = if still {
+            let f = fade_time(movement_of(steps::CHANGE_NEW));
+            (f, f + f)
         } else {
-            (small, small)
+            (ends(old_step), ends(old_step).max(ends(new_step)))
         };
-        if now(cx).saturating_duration_since(since) >= closing + opening {
+        let gone = now(cx).saturating_duration_since(since);
+        if gone >= total {
             state.update(cx, |s, _| s.old = None);
             return self.content;
         }
-        // First the old content closes, then the new one opens.
-        if now(cx).saturating_duration_since(since) < closing
+        if gone < closing
             && let Some((_, before)) = self.before.filter(|(k, _)| *k == old)
-            && let Some(el) = Clip::leaving(Edge::Top, since, before, window, cx)
+            && let Some(el) = Clip::playing(steps::CHANGE_OLD, since, before, window, cx)
         {
             return el;
         }
-        Clip::arriving(
-            Edge::Top,
-            since + closing,
-            Duration::ZERO,
-            self.content,
-            window,
-            cx,
-        )
+        // The new content's step waits for the old to close; a fade starts once it has.
+        let start = if still { since + closing } else { since };
+        Clip::playing(steps::CHANGE_NEW, start, self.content, window, cx)
+            .unwrap_or_else(|| div().into_any_element())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A step's property and its value on one side, as a word or a number.
+    fn has(side: &[(&str, MotionValue)], property: &str) -> Option<MotionValue> {
+        value(side, property)
+    }
+
+    #[test]
+    fn every_step_the_window_plays_is_in_the_export_and_moves_what_it_plays() {
+        for id in steps::ALL {
+            let s = step(id);
+            assert!(!s.duration.is_zero(), "{id:?} takes no time");
+        }
+        let word = |w: &'static str| Some(MotionValue::Word(w));
+        for id in [steps::TRAVEL_LEAD, steps::TRAVEL_OTHER] {
+            let s = step(id);
+            assert_eq!(has(s.from, "translateX"), word("current"), "{id:?}");
+            assert_eq!(
+                has(s.to, "translateY"),
+                Some(MotionValue::Number(0.)),
+                "{id:?}"
+            );
+        }
+        for (id, from, to) in [
+            (steps::TRAVEL_ARRIVE, "bottom", "none"),
+            (steps::LEAVE, "none", "bottom"),
+            (steps::JOIN_IN, "right", "none"),
+            (steps::JOIN_OUT, "none", "right"),
+            (steps::CHANGE_OLD, "none", "bottom"),
+            (steps::CHANGE_NEW, "bottom", "none"),
+        ] {
+            let s = step(id);
+            assert_eq!(has(s.from, "clip"), word(from), "{id:?}");
+            assert_eq!(has(s.to, "clip"), word(to), "{id:?}");
+        }
+        assert!(has(step(steps::TRAVEL_COLUMNS).to, "width").is_some());
+        for id in [steps::TICK_OLD, steps::TICK_NEW] {
+            let s = step(id);
+            assert!(has(s.to, "translateY").is_some() && has(s.to, "opacity").is_some());
+        }
+    }
+
+    #[test]
+    fn a_step_is_read_from_its_values() {
+        // tick's old value rises out by its own height and fades; the new one rises in.
+        let out = step(steps::TICK_OLD);
+        assert_eq!(along(out, "translateY", 1., 0.), -1.);
+        assert_eq!(along(out, "opacity", 1., 1.), 0.);
+        let rise = step(steps::TICK_NEW);
+        assert_eq!(along(rise, "translateY", 0., 0.), 1.);
+        // travel moves from where the item is drawn (`current`) to its place.
+        assert_eq!(
+            along(step(steps::TRAVEL_OTHER), "translateX", 0.25, 40.),
+            30.
+        );
+        // leave closes to the top edge; join draws in from the left edge.
+        assert_eq!(clipped(step(steps::LEAVE), 0.25), (Edge::Top, 0.75));
+        assert_eq!(clipped(step(steps::JOIN_IN), 0.25), (Edge::Left, 0.25));
+        // The new content of a change waits for the old to close.
+        let (old, new) = (step(steps::CHANGE_OLD), step(steps::CHANGE_NEW));
+        assert!(new.delay.unwrap_or_default() >= old.duration);
     }
 }

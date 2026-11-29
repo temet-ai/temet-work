@@ -618,6 +618,8 @@ pub mod motion {
     use std::time::Duration;
 
     use gpui::App;
+    use temet_work_style::tokens;
+    pub use temet_work_style::{Curve, MotionValue, Movement, ReducedKind, Step};
 
     use super::active;
 
@@ -633,37 +635,21 @@ pub mod motion {
         gpui_base::animation::cubic_bezier(c.0, c.1, c.2, c.3)
     }
 
-    /// A change of state, such as a revealed action showing (`--tm-d-state`).
-    pub fn state(cx: &App) -> Duration {
-        active(cx).tm_d_state
+    /// One of the design system's movements, by its name in its `MOVEMENTS`, from the export
+    /// `scripts/sync-tokens` wrote into `temet-work-style`. The movements are the same in every
+    /// theme. A name the export does not have is a bug in the window: `tests` checks every name
+    /// the window plays.
+    pub fn movement(name: &str) -> &'static Movement {
+        tokens::MOVEMENTS
+            .iter()
+            .find(|m| m.name == name)
+            .unwrap_or_else(|| panic!("the design system has no movement named {name}"))
     }
-    /// A small movement: an item that makes room, a row that arrives, a value that ticks
-    /// (`--tm-d-small`).
-    pub fn small(cx: &App) -> Duration {
-        active(cx).tm_d_small
-    }
-    /// A panel's movement: the pane sliding in, the item the person moved (`--tm-d-panel`).
-    pub fn panel(cx: &App) -> Duration {
-        active(cx).tm_d_panel
-    }
-    /// The gap between items that arrive one after another (`--tm-d-stagger`).
-    pub fn stagger(cx: &App) -> Duration {
-        active(cx).tm_d_stagger
-    }
-    /// Something arriving or settling, `--tm-ease-out`.
-    pub fn ease_out(cx: &App) -> impl Fn(f32) -> f32 + use<> {
-        let c = active(cx).tm_ease_out;
-        gpui_base::animation::cubic_bezier(c.0, c.1, c.2, c.3)
-    }
-    /// Something leaving, `--tm-ease-in`.
-    pub fn ease_in(cx: &App) -> impl Fn(f32) -> f32 + use<> {
-        let c = active(cx).tm_ease_in;
-        gpui_base::animation::cubic_bezier(c.0, c.1, c.2, c.3)
-    }
-    /// A change of state, `--tm-ease-state`.
-    pub fn ease_state(cx: &App) -> impl Fn(f32) -> f32 + use<> {
-        let c = active(cx).tm_ease_state;
-        gpui_base::animation::cubic_bezier(c.0, c.1, c.2, c.3)
+
+    /// A step's curve as a function: how far along it is for the share of its time gone, each
+    /// from 0 to 1.
+    pub fn ease(curve: Curve) -> impl Fn(f32) -> f32 {
+        gpui_base::animation::cubic_bezier(curve.0, curve.1, curve.2, curve.3)
     }
 }
 

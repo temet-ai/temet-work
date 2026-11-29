@@ -35,7 +35,7 @@ use gpui::{
 use super::issue_card::{Dismiss, IssueCard, IssueCardAgent, IssueDrag, decisions_phrase};
 use crate::components::button::{Button, Size, Variant};
 use crate::components::icon::{Icon, IconName};
-use crate::components::motion::{self, Clip, Edge, Places, Tick, Travel, Tween};
+use crate::components::motion::{self, Clip, Places, Tick, Travel, Tween, steps};
 use crate::components::stage_tag::{Stage, StageTag};
 use crate::components::tooltip::{Placement, Tooltip};
 use crate::components::{Class, apply, classed};
@@ -462,7 +462,7 @@ impl RenderOnce for StageBoard {
             }
         }
         // What has gone from the cells closes before it goes; what comes back stays.
-        let small = motion::length(motion::Length::Small, cx);
+        let leaving_for = motion::leave_time(cx);
         let leaving: Vec<(SharedString, Leaving)> = state.update(cx, |s, _| {
             let keys: HashSet<&SharedString> = slots.iter().map(|(k, ..)| k).collect();
             for (key, lane, stage, slot) in s.shown.drain(..) {
@@ -482,7 +482,7 @@ impl RenderOnce for StageBoard {
             }
             s.leaving.retain(|k, _| !keys.contains(k));
             s.leaving
-                .retain(|_, l| at.saturating_duration_since(l.since) < small);
+                .retain(|_, l| at.saturating_duration_since(l.since) < leaving_for);
             s.shown = slots.clone();
             s.leaving
                 .iter()
@@ -744,7 +744,7 @@ impl RenderOnce for StageBoard {
                             })
                             .into_any_element(),
                     };
-                    if let Some(el) = Clip::leaving(Edge::Top, l.since, el, window, cx) {
+                    if let Some(el) = Clip::playing(steps::LEAVE, l.since, el, window, cx) {
                         let held = div().occlude().child(el);
                         items.push(
                             Travel::new(key.clone(), &places, held, window, cx).into_any_element(),

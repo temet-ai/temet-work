@@ -78,8 +78,8 @@ names the commit it came from. Each theme is one `Tokens` value, `DARK` or `LIGH
 per token named after it: `--tm-edge-quiet` is `tm_edge_quiet`. Both themes set the same tokens,
 or the sync fails. A theme also holds its parts' looks: each part, variant and state as the
 design system's stories draw it, measured by its build. `tokens.rs` also holds the status and
-stage maps, the design system's part list, the tokens a user may change (`SETTINGS`) and the
-font files.
+stage maps, the design system's part list, the tokens a user may change (`SETTINGS`), the
+font files and the movements (`MOVEMENTS`, from the export's `motion`).
 
 Each value in `tokens.rs` is a theme's default. The user picks the theme and can change the
 tokens in `SETTINGS`, the attention colour and the accent (not built yet).
@@ -102,7 +102,7 @@ design system's Theme pages. Nothing in the app bakes a token's value in.
 | Spacing and sizes | `--bp-surface-spacing` | |
 | Shape | `--bp-surface-border-radius` (2 px), `--tm-cut` (8 px) | |
 | Icons | `@blueprintjs/icons`, 16 and 20 px | SVG files embedded in the app |
-| Motion | `--tm-d-*` durations, `--tm-ease-*` curves, `--tm-rise`, `--tm-slide`; the movements of the design system's motion plan (`docs/plans/motion.md`, `MOVEMENTS` in `ui/src/motion/movements.ts`) | the hue edge drifts one way over `--tm-d-drift` (16 s) at `--tm-ease-linear` and back, and stays still under reduced motion. `tokens.rs` does not carry `MOVEMENTS`: `scripts/sync-tokens` does not read the export's `motion`. So `app/src/components/motion/` writes each movement the window uses from the plan with the duration and curve tokens: travel (an item that changes place moves from where it was drawn, the one the person moved on `--tm-d-panel` over the others, the rest on `--tm-d-small`, an item new to the layout opening downward once they have made room), leave (closing upward to its top edge before the layout changes), join (drawing in from its left edge), tick (a value rising out of its box as the new one rises in) and a size easing to a new value. A movement that starts during another goes on from where things are drawn, and what a click changes is in force at once. Under reduced motion nothing moves: what appears or leaves fades over `--tm-d-state`, and a change of place or size is at once |
+| Motion | `--tm-d-*` durations, `--tm-ease-*` curves, `--tm-rise`, `--tm-slide`; the movements of the design system's motion plan (`docs/plans/motion.md`, `MOVEMENTS` in `ui/src/motion/movements.ts`) | the hue edge drifts one way over `--tm-d-drift` (16 s) at `--tm-ease-linear` and back, and stays still under reduced motion. `scripts/sync-tokens` writes the export's `motion` into `tokens.rs` as `MOVEMENTS`: each movement's steps (what moves, from and to which values, duration, curve, delay, stagger) and its rule under reduced motion, every token resolved. `app/src/components/motion/` plays the ones the window uses and takes every number from that table: travel (an item that changes place moves from where it was drawn, the one the person moved on `--tm-d-panel` over the others, the rest on `--tm-d-small`, an item new to the layout opening downward once they have made room), leave (closing upward to its top edge before the layout changes), join (drawing in from its left edge), tick (a value rising out of its box as the new one rises in) and a size easing to a new value. A movement that starts during another goes on from where things are drawn, and what a click changes is in force at once. Under reduced motion each does what its rule says: what appears or leaves fades, and a change of place or size is at once |
 | Status words | StatusTag's map: each status's word, icon and intent | 9 statuses |
 | Stages | StageTag's map: each stage's icon | the daemon's 11 stages, in its order |
 

@@ -20,7 +20,7 @@ use gpui::{
 use super::group_list::AgentDrag;
 use crate::components::button::{Button, Size, Variant};
 use crate::components::icon::IconName;
-use crate::components::motion::{self, Clip, Edge, Places, Tick};
+use crate::components::motion::{self, Clip, Places, Tick, steps};
 use crate::components::popover::Popover;
 use crate::components::stage_tag::Stage;
 use crate::components::status_tag::{Status, StatusTag};
@@ -279,20 +279,13 @@ impl RenderOnce for IssueCard {
             let el = StatusTag::new(tag.agent.status).children(tag.agent.label.clone());
             let el = match (tag.leaving, tag.joined) {
                 (Some(since), _) => {
-                    let gone = Clip::leaving(Edge::Left, since, el, window, cx);
+                    let gone = Clip::playing(steps::JOIN_OUT, since, el, window, cx);
                     if gone.is_none() {
                         left_one = true;
                     }
                     gone
                 }
-                (None, Some(since)) => Some(Clip::arriving(
-                    Edge::Left,
-                    since,
-                    std::time::Duration::ZERO,
-                    el,
-                    window,
-                    cx,
-                )),
+                (None, Some(since)) => Clip::playing(steps::JOIN_IN, since, el, window, cx),
                 (None, None) => Some(el.into_any_element()),
             };
             if let Some(el) = el {

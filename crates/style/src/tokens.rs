@@ -15,7 +15,10 @@
 
 use std::time::Duration;
 
-use crate::{Curve, FontFile, Intent, Look, Px, Rgba, Shadow, StageView, State, StatusView};
+use crate::{
+    BlueprintWait, Curve, FontFile, Intent, Look, MotionValue, Movement, Px, Reduced, ReducedKind,
+    Rgba, Shadow, StageView, State, StatusView, Step,
+};
 
 /// One theme: a value for every token, and its parts' measured looks.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -4107,5 +4110,322 @@ pub const FONTS: [FontFile; 9] = [
         weight: 600.0,
         file: "ibm-plex-mono/IBMPlexMono-SemiBold.ttf",
         licence: "ibm-plex-mono/LICENSE.txt",
+    },
+];
+
+/// The design system's movements (`MOVEMENTS` in its `ui/src/motion/movements.ts`), from the
+/// export's `motion`, every duration, delay, stagger and curve resolved from its tokens. Each
+/// step's values are as `movements.ts` describes them: `current` is where an element is drawn
+/// now, `100%` a share of its own size, a clip's word the edge it is hidden from.
+#[rustfmt::skip]
+pub const MOVEMENTS: [Movement; 26] = [
+    Movement {
+        name: "arrive",
+        purpose: "Rows arrive one after another from the top: the last step of every build-up. A group of rows, such as a board's lane, arrives together, one stagger after the group before.",
+        open: &[
+            Step { what: "each row, or each group of rows together", from: &[("clip", MotionValue::Word("bottom"))], to: &[("clip", MotionValue::Word("none"))], duration: Duration::from_millis(200), curve: Curve(0.0, 0.0, 0.0, 1.0), delay: None, stagger: Some(Duration::from_millis(60)) },
+        ],
+        close: &[],
+        reduced: Reduced { kind: ReducedKind::Fade, duration: Some(Duration::from_millis(100)), curve: Some(Curve(0.2, 0.0, 0.0, 1.0)) },
+        blueprint: None,
+    },
+    Movement {
+        name: "grow",
+        purpose: "A body grows to its height or closes, from the height it has now, so a second click reverses it.",
+        open: &[
+            Step { what: "body", from: &[("height", MotionValue::Word("current"))], to: &[("height", MotionValue::Word("auto"))], duration: Duration::from_millis(250), curve: Curve(0.0, 0.0, 0.0, 1.0), delay: None, stagger: None },
+            Step { what: "each row in the body", from: &[("clip", MotionValue::Word("bottom"))], to: &[("clip", MotionValue::Word("none"))], duration: Duration::from_millis(200), curve: Curve(0.0, 0.0, 0.0, 1.0), delay: None, stagger: Some(Duration::from_millis(60)) },
+        ],
+        close: &[
+            Step { what: "body", from: &[("height", MotionValue::Word("current"))], to: &[("height", MotionValue::Word("rest"))], duration: Duration::from_millis(200), curve: Curve(0.3, 0.0, 1.0, 1.0), delay: None, stagger: None },
+        ],
+        reduced: Reduced { kind: ReducedKind::Instant, duration: None, curve: None },
+        blueprint: None,
+    },
+    Movement {
+        name: "unfold",
+        purpose: "A popout (menu, select list, popover) opens downward from its control, then its items arrive one after another.",
+        open: &[
+            Step { what: "surface", from: &[("clip", MotionValue::Word("bottom"))], to: &[("clip", MotionValue::Word("none"))], duration: Duration::from_millis(200), curve: Curve(0.0, 0.0, 0.0, 1.0), delay: None, stagger: None },
+            Step { what: "each item", from: &[("clip", MotionValue::Word("bottom"))], to: &[("clip", MotionValue::Word("none"))], duration: Duration::from_millis(200), curve: Curve(0.0, 0.0, 0.0, 1.0), delay: None, stagger: Some(Duration::from_millis(60)) },
+        ],
+        close: &[],
+        reduced: Reduced { kind: ReducedKind::Fade, duration: Some(Duration::from_millis(100)), curve: Some(Curve(0.2, 0.0, 0.0, 1.0)) },
+        blueprint: None,
+    },
+    Movement {
+        name: "fold",
+        purpose: "A popout closes faster than it opened.",
+        open: &[
+            Step { what: "surface", from: &[("opacity", MotionValue::Number(1.0))], to: &[("opacity", MotionValue::Number(0.0))], duration: Duration::from_millis(100), curve: Curve(0.3, 0.0, 1.0, 1.0), delay: None, stagger: None },
+        ],
+        close: &[],
+        reduced: Reduced { kind: ReducedKind::Fade, duration: Some(Duration::from_millis(100)), curve: Some(Curve(0.2, 0.0, 0.0, 1.0)) },
+        blueprint: None,
+    },
+    Movement {
+        name: "show",
+        purpose: "Something small appears in place, such as a tooltip: it fades, it does not move.",
+        open: &[
+            Step { what: "tooltip", from: &[("opacity", MotionValue::Number(0.0))], to: &[("opacity", MotionValue::Number(1.0))], duration: Duration::from_millis(200), curve: Curve(0.0, 0.0, 0.0, 1.0), delay: None, stagger: None },
+        ],
+        close: &[],
+        reduced: Reduced { kind: ReducedKind::Fade, duration: Some(Duration::from_millis(100)), curve: Some(Curve(0.2, 0.0, 0.0, 1.0)) },
+        blueprint: None,
+    },
+    Movement {
+        name: "hide",
+        purpose: "Something small leaves in place.",
+        open: &[
+            Step { what: "tooltip", from: &[("opacity", MotionValue::Number(1.0))], to: &[("opacity", MotionValue::Number(0.0))], duration: Duration::from_millis(100), curve: Curve(0.3, 0.0, 1.0, 1.0), delay: None, stagger: None },
+        ],
+        close: &[],
+        reduced: Reduced { kind: ReducedKind::Fade, duration: Some(Duration::from_millis(100)), curve: Some(Curve(0.2, 0.0, 0.0, 1.0)) },
+        blueprint: None,
+    },
+    Movement {
+        name: "pane",
+        purpose: "A side pane slides in from its edge, and its contents arrive once it is in place; it leaves the same way, faster. When the pane takes a column of its grid rather than lying over the main column, the column before it gives up or takes back the same width while the pane keeps its own width at the column's right end, so the main column's edge stays on the pane's edge.",
+        open: &[
+            Step { what: "pane", from: &[("translateX", MotionValue::Word("100%"))], to: &[("translateX", MotionValue::Number(0.0))], duration: Duration::from_millis(250), curve: Curve(0.0, 0.0, 0.0, 1.0), delay: None, stagger: None },
+            Step { what: "each part of the pane", from: &[("clip", MotionValue::Word("bottom"))], to: &[("clip", MotionValue::Word("none"))], duration: Duration::from_millis(200), curve: Curve(0.0, 0.0, 0.0, 1.0), delay: Some(Duration::from_millis(250)), stagger: Some(Duration::from_millis(60)) },
+            Step { what: "the pane's column", from: &[("width", MotionValue::Number(0.0))], to: &[("width", MotionValue::Word("auto"))], duration: Duration::from_millis(250), curve: Curve(0.0, 0.0, 0.0, 1.0), delay: None, stagger: None },
+        ],
+        close: &[
+            Step { what: "pane", from: &[("translateX", MotionValue::Number(0.0))], to: &[("translateX", MotionValue::Word("100%"))], duration: Duration::from_millis(200), curve: Curve(0.3, 0.0, 1.0, 1.0), delay: None, stagger: None },
+            Step { what: "the pane's column", from: &[("width", MotionValue::Word("auto"))], to: &[("width", MotionValue::Number(0.0))], duration: Duration::from_millis(200), curve: Curve(0.3, 0.0, 1.0, 1.0), delay: None, stagger: None },
+        ],
+        reduced: Reduced { kind: ReducedKind::Fade, duration: Some(Duration::from_millis(100)), curve: Some(Curve(0.2, 0.0, 0.0, 1.0)) },
+        blueprint: None,
+    },
+    Movement {
+        name: "edge",
+        purpose: "Something arrives over an edge from a short way off, such as a notice, and leaves the way it came.",
+        open: &[
+            Step { what: "notice", from: &[("opacity", MotionValue::Number(0.0)), ("translateX", MotionValue::Number(24.0))], to: &[("opacity", MotionValue::Number(1.0)), ("translateX", MotionValue::Number(0.0))], duration: Duration::from_millis(200), curve: Curve(0.0, 0.0, 0.0, 1.0), delay: None, stagger: None },
+        ],
+        close: &[
+            Step { what: "notice", from: &[("opacity", MotionValue::Number(1.0)), ("translateX", MotionValue::Number(0.0))], to: &[("opacity", MotionValue::Number(0.0)), ("translateX", MotionValue::Number(24.0))], duration: Duration::from_millis(200), curve: Curve(0.3, 0.0, 1.0, 1.0), delay: None, stagger: None },
+        ],
+        reduced: Reduced { kind: ReducedKind::Fade, duration: Some(Duration::from_millis(100)), curve: Some(Curve(0.2, 0.0, 0.0, 1.0)) },
+        blueprint: None,
+    },
+    Movement {
+        name: "collapse",
+        purpose: "An item leaves a list for good: it closes upward to its top edge, then its space closes and what follows moves up. It comes back the other way: its space opens, then it arrives. Its space is a block's height, padding and the gap after it. For a table row it is the box around the table, while the rows and content after the row move up by the row's height; there the space starts closing only when the row has closed, since those rows move over it.",
+        open: &[
+            Step { what: "its space", from: &[("height", MotionValue::Number(0.0))], to: &[("height", MotionValue::Word("auto"))], duration: Duration::from_millis(200), curve: Curve(0.0, 0.0, 0.0, 1.0), delay: None, stagger: None },
+            Step { what: "item", from: &[("clip", MotionValue::Word("bottom"))], to: &[("clip", MotionValue::Word("none"))], duration: Duration::from_millis(200), curve: Curve(0.0, 0.0, 0.0, 1.0), delay: Some(Duration::from_millis(100)), stagger: Some(Duration::from_millis(60)) },
+        ],
+        close: &[
+            Step { what: "item", from: &[("clip", MotionValue::Word("none"))], to: &[("clip", MotionValue::Word("bottom"))], duration: Duration::from_millis(200), curve: Curve(0.3, 0.0, 1.0, 1.0), delay: None, stagger: None },
+            Step { what: "its space", from: &[("height", MotionValue::Word("auto"))], to: &[("height", MotionValue::Number(0.0))], duration: Duration::from_millis(200), curve: Curve(0.0, 0.0, 0.0, 1.0), delay: Some(Duration::from_millis(100)), stagger: None },
+        ],
+        reduced: Reduced { kind: ReducedKind::Fade, duration: Some(Duration::from_millis(100)), curve: Some(Curve(0.2, 0.0, 0.0, 1.0)) },
+        blueprint: None,
+    },
+    Movement {
+        name: "buildUp",
+        purpose: "A cut-corner panel builds up: its area opens from the top, then its border draws along the cut, then its rows arrive.",
+        open: &[
+            Step { what: "area", from: &[("clip", MotionValue::Word("bottom"))], to: &[("clip", MotionValue::Word("none"))], duration: Duration::from_millis(250), curve: Curve(0.0, 0.0, 0.0, 1.0), delay: None, stagger: None },
+            Step { what: "border", from: &[("draw", MotionValue::Number(0.0))], to: &[("draw", MotionValue::Number(1.0))], duration: Duration::from_millis(350), curve: Curve(0.0, 0.0, 0.0, 1.0), delay: Some(Duration::from_millis(125)), stagger: None },
+            Step { what: "each row", from: &[("clip", MotionValue::Word("bottom"))], to: &[("clip", MotionValue::Word("none"))], duration: Duration::from_millis(200), curve: Curve(0.0, 0.0, 0.0, 1.0), delay: Some(Duration::from_millis(300)), stagger: Some(Duration::from_millis(60)) },
+        ],
+        close: &[],
+        reduced: Reduced { kind: ReducedKind::Fade, duration: Some(Duration::from_millis(100)), curve: Some(Curve(0.2, 0.0, 0.0, 1.0)) },
+        blueprint: None,
+    },
+    Movement {
+        name: "change",
+        purpose: "The content of a region changes in place: the old content closes upward to its top edge, then the new rows open downward one after another from the top. The frame stays where it is; when its height follows its content, its edge eases to the new height.",
+        open: &[
+            Step { what: "old content", from: &[("clip", MotionValue::Word("none"))], to: &[("clip", MotionValue::Word("bottom"))], duration: Duration::from_millis(200), curve: Curve(0.3, 0.0, 1.0, 1.0), delay: None, stagger: None },
+            Step { what: "each new row", from: &[("clip", MotionValue::Word("bottom"))], to: &[("clip", MotionValue::Word("none"))], duration: Duration::from_millis(200), curve: Curve(0.0, 0.0, 0.0, 1.0), delay: Some(Duration::from_millis(200)), stagger: Some(Duration::from_millis(60)) },
+            Step { what: "frame, when its height follows the content", from: &[("height", MotionValue::Word("current"))], to: &[("height", MotionValue::Word("auto"))], duration: Duration::from_millis(200), curve: Curve(0.0, 0.0, 0.0, 1.0), delay: Some(Duration::from_millis(200)), stagger: None },
+        ],
+        close: &[],
+        reduced: Reduced { kind: ReducedKind::Fade, duration: Some(Duration::from_millis(100)), curve: Some(Curve(0.2, 0.0, 0.0, 1.0)) },
+        blueprint: None,
+    },
+    Movement {
+        name: "swap",
+        purpose: "An icon changes inside the same square, such as a spinner that becomes a tick, so the words beside it never move.",
+        open: &[
+            Step { what: "old icon", from: &[("opacity", MotionValue::Number(1.0))], to: &[("opacity", MotionValue::Number(0.0))], duration: Duration::from_millis(200), curve: Curve(0.3, 0.0, 1.0, 1.0), delay: None, stagger: None },
+            Step { what: "new icon", from: &[("opacity", MotionValue::Number(0.0))], to: &[("opacity", MotionValue::Number(1.0))], duration: Duration::from_millis(200), curve: Curve(0.0, 0.0, 0.0, 1.0), delay: None, stagger: None },
+        ],
+        close: &[],
+        reduced: Reduced { kind: ReducedKind::Fade, duration: Some(Duration::from_millis(100)), curve: Some(Curve(0.2, 0.0, 0.0, 1.0)) },
+        blueprint: None,
+    },
+    Movement {
+        name: "tick",
+        purpose: "A number or a short value changes in place, such as a count going from 99 to 100 or a status word from Running to Held: the old value rises out of its box and the new rises in. The box is as wide as the longest value it holds, so the text beside it stays where it is.",
+        open: &[
+            Step { what: "old value", from: &[("text", MotionValue::Word("current")), ("translateY", MotionValue::Number(0.0)), ("opacity", MotionValue::Number(1.0))], to: &[("translateY", MotionValue::Word("-100%")), ("opacity", MotionValue::Number(0.0))], duration: Duration::from_millis(200), curve: Curve(0.3, 0.0, 1.0, 1.0), delay: None, stagger: None },
+            Step { what: "new value", from: &[("text", MotionValue::Word("next")), ("translateY", MotionValue::Word("100%")), ("opacity", MotionValue::Number(0.0))], to: &[("translateY", MotionValue::Number(0.0)), ("opacity", MotionValue::Number(1.0))], duration: Duration::from_millis(200), curve: Curve(0.0, 0.0, 0.0, 1.0), delay: None, stagger: None },
+        ],
+        close: &[],
+        reduced: Reduced { kind: ReducedKind::Instant, duration: None, curve: None },
+        blueprint: None,
+    },
+    Movement {
+        name: "fill",
+        purpose: "A bar fills from its old value to its new one along its own track; its label does not move.",
+        open: &[
+            Step { what: "bar", from: &[("width", MotionValue::Word("current"))], to: &[("width", MotionValue::Word("next"))], duration: Duration::from_millis(250), curve: Curve(0.0, 0.0, 0.0, 1.0), delay: None, stagger: None },
+        ],
+        close: &[],
+        reduced: Reduced { kind: ReducedKind::Instant, duration: None, curve: None },
+        blueprint: None,
+    },
+    Movement {
+        name: "travel",
+        purpose: "Items change place in a layout, such as a card moved to another stage: each moves from where it was drawn to where it is now. The item the person moved goes over the others; an item new to the layout arrives once the others have made room. An item inside another that moves goes with it and moves only by its own change of place. Grid columns that change width, such as a board's stage that gets its first card or loses its last, ease from the width they are drawn with to the width the layout gives them, starting with the change; items move and resize with their columns, and only an item that changed cell travels.",
+        open: &[
+            Step { what: "the item the person moved, from where it was drawn or let go", from: &[("translateX", MotionValue::Word("current")), ("translateY", MotionValue::Word("current"))], to: &[("translateX", MotionValue::Number(0.0)), ("translateY", MotionValue::Number(0.0))], duration: Duration::from_millis(250), curve: Curve(0.0, 0.0, 0.0, 1.0), delay: None, stagger: None },
+            Step { what: "each other item that changed place", from: &[("translateX", MotionValue::Word("current")), ("translateY", MotionValue::Word("current"))], to: &[("translateX", MotionValue::Number(0.0)), ("translateY", MotionValue::Number(0.0))], duration: Duration::from_millis(200), curve: Curve(0.0, 0.0, 0.0, 1.0), delay: None, stagger: None },
+            Step { what: "each item new to the layout", from: &[("clip", MotionValue::Word("bottom"))], to: &[("clip", MotionValue::Word("none"))], duration: Duration::from_millis(200), curve: Curve(0.0, 0.0, 0.0, 1.0), delay: Some(Duration::from_millis(200)), stagger: Some(Duration::from_millis(60)) },
+            Step { what: "grid columns that change width", from: &[("width", MotionValue::Word("current"))], to: &[("width", MotionValue::Word("auto"))], duration: Duration::from_millis(200), curve: Curve(0.0, 0.0, 0.0, 1.0), delay: None, stagger: None },
+        ],
+        close: &[],
+        reduced: Reduced { kind: ReducedKind::Fade, duration: Some(Duration::from_millis(100)), curve: Some(Curve(0.2, 0.0, 0.0, 1.0)) },
+        blueprint: None,
+    },
+    Movement {
+        name: "leave",
+        purpose: "Items leave a layout before it changes, such as a closing lane's cards or the cards Show fewer hides: each closes upward to its top edge, all at once, and is removed; then travel moves what is left into the room. Items that come back arrive (arrive).",
+        open: &[],
+        close: &[
+            Step { what: "each item that leaves", from: &[("clip", MotionValue::Word("none"))], to: &[("clip", MotionValue::Word("bottom"))], duration: Duration::from_millis(200), curve: Curve(0.3, 0.0, 1.0, 1.0), delay: None, stagger: None },
+        ],
+        reduced: Reduced { kind: ReducedKind::Fade, duration: Some(Duration::from_millis(100)), curve: Some(Curve(0.2, 0.0, 0.0, 1.0)) },
+        blueprint: None,
+    },
+    Movement {
+        name: "join",
+        purpose: "A small item joins a line of items, such as an agent's tag arriving on an issue card: it draws in from its left edge into the place it takes. It leaves the same way, back to its left edge, and is removed.",
+        open: &[
+            Step { what: "item", from: &[("clip", MotionValue::Word("right"))], to: &[("clip", MotionValue::Word("none"))], duration: Duration::from_millis(200), curve: Curve(0.0, 0.0, 0.0, 1.0), delay: None, stagger: None },
+        ],
+        close: &[
+            Step { what: "item", from: &[("clip", MotionValue::Word("none"))], to: &[("clip", MotionValue::Word("right"))], duration: Duration::from_millis(200), curve: Curve(0.3, 0.0, 1.0, 1.0), delay: None, stagger: None },
+        ],
+        reduced: Reduced { kind: ReducedKind::Fade, duration: Some(Duration::from_millis(100)), curve: Some(Curve(0.2, 0.0, 0.0, 1.0)) },
+        blueprint: None,
+    },
+    Movement {
+        name: "stream",
+        purpose: "Text arrives word by word, in reading order, into space it already holds, so nothing below moves.",
+        open: &[
+            Step { what: "each word", from: &[("clip", MotionValue::Word("right"))], to: &[("clip", MotionValue::Word("none"))], duration: Duration::from_millis(100), curve: Curve(0.0, 0.0, 0.0, 1.0), delay: None, stagger: Some(Duration::from_millis(60)) },
+        ],
+        close: &[],
+        reduced: Reduced { kind: ReducedKind::Instant, duration: None, curve: None },
+        blueprint: None,
+    },
+    Movement {
+        name: "popover",
+        purpose: "Blueprint's Popover with a menu: unfold, then fold.",
+        open: &[
+            Step { what: ".bp6-popover", from: &[("clip", MotionValue::Word("bottom"))], to: &[("clip", MotionValue::Word("none"))], duration: Duration::from_millis(200), curve: Curve(0.0, 0.0, 0.0, 1.0), delay: None, stagger: None },
+            Step { what: ".bp6-menu > li", from: &[("clip", MotionValue::Word("bottom"))], to: &[("clip", MotionValue::Word("none"))], duration: Duration::from_millis(200), curve: Curve(0.0, 0.0, 0.0, 1.0), delay: None, stagger: Some(Duration::from_millis(60)) },
+        ],
+        close: &[
+            Step { what: ".bp6-popover", from: &[("opacity", MotionValue::Number(1.0))], to: &[("opacity", MotionValue::Number(0.0))], duration: Duration::from_millis(100), curve: Curve(0.3, 0.0, 1.0, 1.0), delay: None, stagger: None },
+        ],
+        reduced: Reduced { kind: ReducedKind::Fade, duration: Some(Duration::from_millis(100)), curve: Some(Curve(0.2, 0.0, 0.0, 1.0)) },
+        blueprint: Some(BlueprintWait { component: "Popover", wait: Duration::from_millis(260), fixed_wait: None }),
+    },
+    Movement {
+        name: "tooltip",
+        purpose: "Blueprint's Tooltip and minimal Popover: show, then hide.",
+        open: &[
+            Step { what: ".bp6-popover-transition-container", from: &[("opacity", MotionValue::Number(0.0))], to: &[("opacity", MotionValue::Number(1.0))], duration: Duration::from_millis(200), curve: Curve(0.0, 0.0, 0.0, 1.0), delay: None, stagger: None },
+        ],
+        close: &[
+            Step { what: ".bp6-popover-transition-container", from: &[("opacity", MotionValue::Number(1.0))], to: &[("opacity", MotionValue::Number(0.0))], duration: Duration::from_millis(100), curve: Curve(0.3, 0.0, 1.0, 1.0), delay: None, stagger: None },
+        ],
+        reduced: Reduced { kind: ReducedKind::Fade, duration: Some(Duration::from_millis(100)), curve: Some(Curve(0.2, 0.0, 0.0, 1.0)) },
+        blueprint: Some(BlueprintWait { component: "Tooltip", wait: Duration::from_millis(260), fixed_wait: None }),
+    },
+    Movement {
+        name: "dialog",
+        purpose: "Blueprint's Dialog: the backdrop dims, the dialog opens from its top edge, then its header, body and footer arrive.",
+        open: &[
+            Step { what: ".bp6-overlay-backdrop", from: &[("opacity", MotionValue::Number(0.0))], to: &[("opacity", MotionValue::Number(1.0))], duration: Duration::from_millis(200), curve: Curve(0.0, 0.0, 0.0, 1.0), delay: None, stagger: None },
+            Step { what: ".bp6-dialog", from: &[("clip", MotionValue::Word("bottom"))], to: &[("clip", MotionValue::Word("none"))], duration: Duration::from_millis(250), curve: Curve(0.0, 0.0, 0.0, 1.0), delay: None, stagger: None },
+            Step { what: ".bp6-dialog > *", from: &[("clip", MotionValue::Word("bottom"))], to: &[("clip", MotionValue::Word("none"))], duration: Duration::from_millis(200), curve: Curve(0.0, 0.0, 0.0, 1.0), delay: Some(Duration::from_millis(125)), stagger: Some(Duration::from_millis(60)) },
+        ],
+        close: &[
+            Step { what: ".bp6-dialog", from: &[("opacity", MotionValue::Number(1.0))], to: &[("opacity", MotionValue::Number(0.0))], duration: Duration::from_millis(200), curve: Curve(0.3, 0.0, 1.0, 1.0), delay: None, stagger: None },
+            Step { what: ".bp6-overlay-backdrop", from: &[("opacity", MotionValue::Number(1.0))], to: &[("opacity", MotionValue::Number(0.0))], duration: Duration::from_millis(200), curve: Curve(0.3, 0.0, 1.0, 1.0), delay: None, stagger: None },
+        ],
+        reduced: Reduced { kind: ReducedKind::Fade, duration: Some(Duration::from_millis(100)), curve: Some(Curve(0.2, 0.0, 0.0, 1.0)) },
+        blueprint: Some(BlueprintWait { component: "Dialog, Overlay2", wait: Duration::from_millis(310), fixed_wait: None }),
+    },
+    Movement {
+        name: "drawer",
+        purpose: "Blueprint's Drawer: pane, from whichever edge it is placed on.",
+        open: &[
+            Step { what: ".bp6-overlay-backdrop", from: &[("opacity", MotionValue::Number(0.0))], to: &[("opacity", MotionValue::Number(1.0))], duration: Duration::from_millis(200), curve: Curve(0.0, 0.0, 0.0, 1.0), delay: None, stagger: None },
+            Step { what: ".bp6-drawer", from: &[("translateX", MotionValue::Word("100%"))], to: &[("translateX", MotionValue::Number(0.0))], duration: Duration::from_millis(250), curve: Curve(0.0, 0.0, 0.0, 1.0), delay: None, stagger: None },
+            Step { what: ".bp6-drawer > *", from: &[("clip", MotionValue::Word("bottom"))], to: &[("clip", MotionValue::Word("none"))], duration: Duration::from_millis(200), curve: Curve(0.0, 0.0, 0.0, 1.0), delay: Some(Duration::from_millis(250)), stagger: Some(Duration::from_millis(60)) },
+        ],
+        close: &[
+            Step { what: ".bp6-drawer", from: &[("translateX", MotionValue::Number(0.0))], to: &[("translateX", MotionValue::Word("100%"))], duration: Duration::from_millis(200), curve: Curve(0.3, 0.0, 1.0, 1.0), delay: None, stagger: None },
+            Step { what: ".bp6-overlay-backdrop", from: &[("opacity", MotionValue::Number(1.0))], to: &[("opacity", MotionValue::Number(0.0))], duration: Duration::from_millis(200), curve: Curve(0.3, 0.0, 1.0, 1.0), delay: None, stagger: None },
+        ],
+        reduced: Reduced { kind: ReducedKind::Fade, duration: Some(Duration::from_millis(100)), curve: Some(Curve(0.2, 0.0, 0.0, 1.0)) },
+        blueprint: Some(BlueprintWait { component: "Drawer", wait: Duration::from_millis(310), fixed_wait: None }),
+    },
+    Movement {
+        name: "toast",
+        purpose: "Blueprint's Toast: it comes in over the toaster's edge and leaves the way it came; the toasts beside it move to make room.",
+        open: &[
+            Step { what: ".bp6-toast", from: &[("opacity", MotionValue::Number(0.0)), ("translateY", MotionValue::Number(-24.0))], to: &[("opacity", MotionValue::Number(1.0)), ("translateY", MotionValue::Number(0.0))], duration: Duration::from_millis(200), curve: Curve(0.0, 0.0, 0.0, 1.0), delay: None, stagger: None },
+            Step { what: ".bp6-toast ~ .bp6-toast", from: &[("translateY", MotionValue::Number(-24.0))], to: &[("translateY", MotionValue::Number(0.0))], duration: Duration::from_millis(200), curve: Curve(0.0, 0.0, 0.0, 1.0), delay: None, stagger: None },
+        ],
+        close: &[
+            Step { what: ".bp6-toast", from: &[("opacity", MotionValue::Number(1.0)), ("translateY", MotionValue::Number(0.0))], to: &[("opacity", MotionValue::Number(0.0)), ("translateY", MotionValue::Number(-24.0))], duration: Duration::from_millis(200), curve: Curve(0.3, 0.0, 1.0, 1.0), delay: None, stagger: None },
+            Step { what: ".bp6-toast ~ .bp6-toast", from: &[("translateY", MotionValue::Number(0.0))], to: &[("translateY", MotionValue::Number(-24.0))], duration: Duration::from_millis(100), curve: Curve(0.0, 0.0, 0.0, 1.0), delay: Some(Duration::from_millis(60)), stagger: None },
+        ],
+        reduced: Reduced { kind: ReducedKind::Fade, duration: Some(Duration::from_millis(100)), curve: Some(Curve(0.2, 0.0, 0.0, 1.0)) },
+        blueprint: Some(BlueprintWait { component: "OverlayToaster", wait: Duration::from_millis(260), fixed_wait: Some(Duration::from_millis(350)) }),
+    },
+    Movement {
+        name: "collapseBlueprint",
+        purpose: "Blueprint's Collapse: its height opens and closes on one duration, because Collapse waits the same time either way.",
+        open: &[
+            Step { what: ".bp6-collapse", from: &[("height", MotionValue::Number(0.0))], to: &[("height", MotionValue::Word("auto"))], duration: Duration::from_millis(200), curve: Curve(0.2, 0.0, 0.0, 1.0), delay: None, stagger: None },
+        ],
+        close: &[
+            Step { what: ".bp6-collapse", from: &[("height", MotionValue::Word("auto"))], to: &[("height", MotionValue::Number(0.0))], duration: Duration::from_millis(200), curve: Curve(0.2, 0.0, 0.0, 1.0), delay: None, stagger: None },
+        ],
+        reduced: Reduced { kind: ReducedKind::Instant, duration: None, curve: None },
+        blueprint: Some(BlueprintWait { component: "Collapse", wait: Duration::from_millis(260), fixed_wait: None }),
+    },
+    Movement {
+        name: "panelStack",
+        purpose: "Blueprint's PanelStack: the next panel slides in from the right over the one before; back slides it out again.",
+        open: &[
+            Step { what: ".bp6-panel-stack2-enter", from: &[("translateX", MotionValue::Word("100%"))], to: &[("translateX", MotionValue::Number(0.0))], duration: Duration::from_millis(250), curve: Curve(0.0, 0.0, 0.0, 1.0), delay: None, stagger: None },
+        ],
+        close: &[
+            Step { what: ".bp6-panel-stack2-exit", from: &[("translateX", MotionValue::Number(0.0))], to: &[("translateX", MotionValue::Word("100%"))], duration: Duration::from_millis(200), curve: Curve(0.3, 0.0, 1.0, 1.0), delay: None, stagger: None },
+        ],
+        reduced: Reduced { kind: ReducedKind::Fade, duration: Some(Duration::from_millis(100)), curve: Some(Curve(0.2, 0.0, 0.0, 1.0)) },
+        blueprint: Some(BlueprintWait { component: "PanelStack", wait: Duration::from_millis(310), fixed_wait: Some(Duration::from_millis(400)) }),
+    },
+    Movement {
+        name: "meter",
+        purpose: "Blueprint's ProgressBar: fill, through a CSS transition on the meter's width.",
+        open: &[
+            Step { what: ".bp6-progress-meter", from: &[("width", MotionValue::Word("current"))], to: &[("width", MotionValue::Word("next"))], duration: Duration::from_millis(250), curve: Curve(0.0, 0.0, 0.0, 1.0), delay: None, stagger: None },
+        ],
+        close: &[],
+        reduced: Reduced { kind: ReducedKind::Instant, duration: None, curve: None },
+        blueprint: None,
     },
 ];

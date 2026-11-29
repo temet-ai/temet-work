@@ -4,6 +4,8 @@
 //! The tokens come from the design system, @temet-ai/design, through `scripts/sync-tokens`. This
 //! crate holds them as plain values; the front end turns them into its UI library's types.
 
+use std::time::Duration;
+
 use temet_work_core::Part;
 
 pub mod ban;
@@ -160,6 +162,72 @@ pub struct FontFile {
     pub file: &'static str,
     /// Its licence's path under `app/assets/fonts/`.
     pub licence: &'static str,
+}
+
+/// A value a movement's step moves a property from or to, as the design system's motion export
+/// writes it: a number, such as an opacity or a length in pixels, or a word, such as `current`,
+/// `auto`, `100%` (a share of the element's own size) or `bottom` (the edge a clip hides it from).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum MotionValue {
+    Number(f32),
+    Word(&'static str),
+}
+
+/// One property of one element changing once, in one of the design system's movements.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Step {
+    /// The element that moves, in words.
+    pub what: &'static str,
+    /// Each property it moves, and the value it moves it from.
+    pub from: &'static [(&'static str, MotionValue)],
+    /// Each property it moves, and the value it moves it to.
+    pub to: &'static [(&'static str, MotionValue)],
+    pub duration: Duration,
+    pub curve: Curve,
+    /// How long after the movement starts this step starts.
+    pub delay: Option<Duration>,
+    /// When several elements take the step one after another: the gap between them.
+    pub stagger: Option<Duration>,
+}
+
+/// What a movement does under reduced motion.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ReducedKind {
+    /// What appears or leaves fades over the given duration without moving.
+    Fade,
+    /// It takes its end state at once.
+    Instant,
+}
+
+/// A movement under reduced motion: its kind, and the duration and curve of a fade.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Reduced {
+    pub kind: ReducedKind,
+    pub duration: Option<Duration>,
+    pub curve: Option<Curve>,
+}
+
+/// For a movement the design system gives a Blueprint component: the component, and how long its
+/// JavaScript waits before it unmounts the content.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct BlueprintWait {
+    pub component: &'static str,
+    pub wait: Duration,
+    pub fixed_wait: Option<Duration>,
+}
+
+/// One of the design system's movements (`MOVEMENTS` in its `ui/src/motion/movements.ts`), with
+/// every token resolved: what it is for, its steps when it opens or arrives and when it closes or
+/// leaves, and what it does under reduced motion.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Movement {
+    pub name: &'static str,
+    /// What it is for, as the design system says it.
+    pub purpose: &'static str,
+    pub open: &'static [Step],
+    pub close: &'static [Step],
+    pub reduced: Reduced,
+    pub blueprint: Option<BlueprintWait>,
 }
 
 #[cfg(test)]
