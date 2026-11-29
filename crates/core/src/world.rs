@@ -610,7 +610,9 @@ impl World {
                 }
             }
             // Its terminal never ran, so it is no try at the step: its end is
-            // counted toward no limit, and a fresh agent takes its place.
+            // counted toward no limit, and a fresh agent takes its place. An
+            // investigator's investigation goes on with a fresh id, which
+            // `missing` asks to start, as it does for one never started.
             Event::AgentNotStarted { agent, .. } => {
                 if let Some(a) = self.agents.get_mut(agent)
                     && a.state != AgentState::Ended
@@ -618,6 +620,17 @@ impl World {
                     a.state = AgentState::Ended;
                     a.ended_waited_on = false;
                     a.lost_waited_on = false;
+                }
+                let investigating = self
+                    .investigations
+                    .values()
+                    .find(|i| i.running() && !i.done && &i.agent == agent)
+                    .map(|i| i.group.clone());
+                if let Some(group) = investigating {
+                    let fresh = AgentId::new(self.next_investigator(&[]));
+                    if let Some(i) = self.investigations.get_mut(&group) {
+                        i.agent = fresh;
+                    }
                 }
             }
             Event::Continued { agent, resets_ms } => {

@@ -146,19 +146,7 @@ impl World {
         if !start || self.held {
             return out;
         }
-        let used: BTreeSet<&str> = self
-            .agents
-            .keys()
-            .map(|a| a.0.as_str())
-            .chain(self.investigations.values().map(|i| i.agent.0.as_str()))
-            .collect();
         let mut names: Vec<String> = Vec::new();
-        let mut n = self
-            .agents
-            .values()
-            .filter(|a| a.role == Role::Investigator)
-            .count()
-            + 1;
         for g in self.groups.values() {
             if g.projects.is_empty() && g.areas.is_empty() {
                 continue;
@@ -173,13 +161,7 @@ impl World {
             if !rested || self.queue(g) >= self.queue_low(g) {
                 continue;
             }
-            let agent = loop {
-                let name = format!("{}-{n}", Role::Investigator.name());
-                n += 1;
-                if !used.contains(name.as_str()) && !names.contains(&name) {
-                    break name;
-                }
-            };
+            let agent = self.next_investigator(&names);
             names.push(agent.clone());
             out.push(Event::InvestigationStarted {
                 group: g.id.clone(),
@@ -188,6 +170,31 @@ impl World {
             });
         }
         out
+    }
+
+    /// The id for a new investigator: the first after the number of
+    /// investigators started that no agent, no investigation and no name in
+    /// `taken` has.
+    pub(crate) fn next_investigator(&self, taken: &[String]) -> String {
+        let used: BTreeSet<&str> = self
+            .agents
+            .keys()
+            .map(|a| a.0.as_str())
+            .chain(self.investigations.values().map(|i| i.agent.0.as_str()))
+            .collect();
+        let mut n = self
+            .agents
+            .values()
+            .filter(|a| a.role == Role::Investigator)
+            .count()
+            + 1;
+        loop {
+            let name = format!("{}-{n}", Role::Investigator.name());
+            n += 1;
+            if !used.contains(name.as_str()) && !taken.contains(&name) {
+                return name;
+            }
+        }
     }
 
     /// When a group short of work may next start an investigation, if it waits
