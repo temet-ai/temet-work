@@ -1,0 +1,15 @@
+All faces are embedded locally and distributed under the SIL Open Font License 1.1.
+
+Archivo Variable / Archivo
+https://github.com/google/fonts/tree/main/ofl/archivo
+Archivo[wdth,wght].ttf; licence: archivo-OFL.txt
+
+Big Shoulders Display
+https://github.com/google/fonts/tree/main/ofl/bigshouldersdisplay
+BigShouldersDisplay[wght].ttf; licence: bigshouldersdisplay-OFL.txt
+
+IBM Plex Mono
+https://github.com/google/fonts/tree/main/ofl/ibmplexmono
+IBMPlexMono-Regular.ttf, IBMPlexMono-SemiBold.ttf; licence: ibmplexmono-OFL.txt
+
+Downloaded 2026-11-27. The three stacks match ui:crates/style/src/tokens.rs.

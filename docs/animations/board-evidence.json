@@ -1,0 +1,4305 @@
+{
+ "project": "temet-work",
+ "repository": "temet-ai/temet-work",
+ "group": "core",
+ "date": "2026-11-27",
+ "timezone": "SAST (UTC+2)",
+ "start": "13:16",
+ "end": "19:10",
+ "duration_s": 21217,
+ "work_folders": 2,
+ "source": "the daemon's event log, ~/.local/state/temet-work/events.jsonl, replayed through the same stage rules as crates/core/src/world.rs; the end state matches temet-work status",
+ "titles": {
+  "temet-work#1": "Settings at every level, from global down to one task",
+  "temet-work#2": "The Codex runtime",
+  "temet-work#3": "Agents on other machines",
+  "temet-work#7": "A new work folder's first agent starts without a person",
+  "temet-work#8": "temet-work deploys itself after a merge",
+  "temet-work#9": "A step command only from the agent whose step it is",
+  "temet-work#10": "A command retries a failed deploy",
+  "temet-work#11": "Overturning a decision, and rules proposed from overturns",
+  "temet-work#12": "Areas, stage 2: one issue across several repositories",
+  "temet-work#13": "A Jira tracker",
+  "temet-work#14": "A GitLab code host",
+  "temet-work#15": "Choose the machine through the settings chain",
+  "temet-work#16": "A pull request that conflicts with main goes back to its author",
+  "temet-work#24": "An SSH hop to the daemon has no time limit",
+  "temet-work#25": "A client on another machine can be a different build from the daemon",
+  "temet-work#26": "docs/privacy.md misses the SSH hop, the request log and the write to Claude Code's user file",
+  "temet-work#27": "A work folder on another machine still stops at the trust prompt",
+  "temet-work#28": "An agent can pass the step check by naming another agent or no agent",
+  "temet-work#29": "A handed-off deploy never reaches three tries, and one that fails after the handoff is stuck",
+  "temet-work#30": "Two deploys of one project run at once, and the earlier merge stays stuck in Deploying",
+  "temet-work#31": "docs/commands.md lists the wrong MCP tools at read and act",
+  "temet-work#32": "An agent can set the deploy and verify commands and Claude's permission mode for its own issue",
+  "temet-work#33": "A model set for Claude is passed to Codex, so the documented example starts Codex with --model sonnet",
+  "temet-work#34": "A per-role value is accepted for settings never read per role, and shown as in effect",
+  "temet-work#35": "The tracker and code-host families have no two-adapter tests, and two docs describe the settings chain wrongly",
+  "temet-work#36": "A reviewer who approved is still reminded and replaced while CI runs",
+  "temet-work#37": "A conflict during arbitration leaves the arbiter running, and a second one starts",
+  "temet-work#38": "temet-work --version prints the version",
+  "temet-work#40": "A Jira issue's description never reaches the agents working it",
+  "temet-work#41": "Closing a Jira issue can take a Cancelled or Won't Do transition",
+  "temet-work#42": "Depends on lines drop Jira keys whose project key has a digit or underscore",
+  "temet-work#43": "An agent whose turn ends in an error, such as a usage limit, shows as working and waits for good",
+  "temet-work#47": "GitLab reads CI from a pipeline for an older commit, so it can pass a commit CI never ran on",
+  "temet-work#48": "A GitLab merge refusal is retried every minute instead of going back to the author",
+  "temet-work#51": "A partly merged issue that the tracker shows closed writes an event to the log every minute",
+  "temet-work#52": "After a failed verify, ready demands a new pull request in every repository of the plan",
+  "temet-work#53": "Areas stage 2 has had no real run across two repositories",
+  "temet-work#54": "The build check compares the client with the relay's own build, not the daemon's",
+  "temet-work#55": "An unpinned issue takes the only folder a machine-pinned issue could use",
+  "temet-work#58": "An old temet-work on another machine fails the trust step with a misleading usage line",
+  "temet-work#59": "After a deploy, temet-work on every other machine is refused until a person reinstalls it"
+ },
+ "changes": [
+  {
+   "t_s": 0,
+   "clock": "13:16",
+   "issue": "temet-work#1",
+   "stage": "new"
+  },
+  {
+   "t_s": 0,
+   "clock": "13:16",
+   "issue": "temet-work#1",
+   "stage": "refining"
+  },
+  {
+   "t_s": 0,
+   "clock": "13:16",
+   "agent": "refiner-1",
+   "role": "refiner",
+   "issue": "temet-work#1",
+   "state": "idle"
+  },
+  {
+   "t_s": 0,
+   "clock": "13:16",
+   "issue": "temet-work#2",
+   "stage": "new"
+  },
+  {
+   "t_s": 3,
+   "clock": "13:16",
+   "agent": "refiner-1",
+   "role": "refiner",
+   "issue": "temet-work#1",
+   "state": "blocked"
+  },
+  {
+   "t_s": 51,
+   "clock": "13:17",
+   "agent": "refiner-1",
+   "role": "refiner",
+   "issue": "temet-work#1",
+   "state": "idle"
+  },
+  {
+   "t_s": 53,
+   "clock": "13:17",
+   "agent": "refiner-1",
+   "role": "refiner",
+   "issue": "temet-work#1",
+   "state": "working"
+  },
+  {
+   "t_s": 85,
+   "clock": "13:18",
+   "issue": "temet-work#1",
+   "stage": "ready"
+  },
+  {
+   "t_s": 85,
+   "clock": "13:18",
+   "agent": "refiner-1",
+   "state": "ended"
+  },
+  {
+   "t_s": 85,
+   "clock": "13:18",
+   "issue": "temet-work#2",
+   "stage": "refining"
+  },
+  {
+   "t_s": 85,
+   "clock": "13:18",
+   "agent": "refiner-2",
+   "role": "refiner",
+   "issue": "temet-work#2",
+   "state": "idle"
+  },
+  {
+   "t_s": 85,
+   "clock": "13:18",
+   "issue": "temet-work#1",
+   "stage": "working"
+  },
+  {
+   "t_s": 85,
+   "clock": "13:18",
+   "agent": "author-1",
+   "role": "author",
+   "issue": "temet-work#1",
+   "state": "idle"
+  },
+  {
+   "t_s": 91,
+   "clock": "13:18",
+   "agent": "author-1",
+   "role": "author",
+   "issue": "temet-work#1",
+   "state": "working"
+  },
+  {
+   "t_s": 93,
+   "clock": "13:18",
+   "agent": "refiner-2",
+   "role": "refiner",
+   "issue": "temet-work#2",
+   "state": "working"
+  },
+  {
+   "t_s": 141,
+   "clock": "13:19",
+   "issue": "temet-work#2",
+   "stage": "ready"
+  },
+  {
+   "t_s": 141,
+   "clock": "13:19",
+   "agent": "refiner-2",
+   "state": "ended"
+  },
+  {
+   "t_s": 550,
+   "clock": "13:26",
+   "issue": "temet-work#3",
+   "stage": "new"
+  },
+  {
+   "t_s": 550,
+   "clock": "13:26",
+   "issue": "temet-work#3",
+   "stage": "refining"
+  },
+  {
+   "t_s": 550,
+   "clock": "13:26",
+   "agent": "refiner-3",
+   "role": "refiner",
+   "issue": "temet-work#3",
+   "state": "idle"
+  },
+  {
+   "t_s": 554,
+   "clock": "13:26",
+   "agent": "refiner-3",
+   "role": "refiner",
+   "issue": "temet-work#3",
+   "state": "working"
+  },
+  {
+   "t_s": 600,
+   "clock": "13:26",
+   "issue": "temet-work#3",
+   "stage": "ready"
+  },
+  {
+   "t_s": 600,
+   "clock": "13:26",
+   "agent": "refiner-3",
+   "state": "ended"
+  },
+  {
+   "t_s": 600,
+   "clock": "13:26",
+   "issue": "temet-work#3",
+   "stage": "working"
+  },
+  {
+   "t_s": 600,
+   "clock": "13:26",
+   "agent": "author-2",
+   "role": "author",
+   "issue": "temet-work#3",
+   "state": "idle"
+  },
+  {
+   "t_s": 605,
+   "clock": "13:26",
+   "agent": "author-2",
+   "role": "author",
+   "issue": "temet-work#3",
+   "state": "working"
+  },
+  {
+   "t_s": 994,
+   "clock": "13:33",
+   "issue": "temet-work#1",
+   "stage": "in review, round 1"
+  },
+  {
+   "t_s": 994,
+   "clock": "13:33",
+   "agent": "reviewer-1",
+   "role": "reviewer",
+   "issue": "temet-work#1",
+   "state": "idle"
+  },
+  {
+   "t_s": 997,
+   "clock": "13:33",
+   "agent": "author-2",
+   "role": "author",
+   "issue": "temet-work#3",
+   "state": "idle"
+  },
+  {
+   "t_s": 997,
+   "clock": "13:33",
+   "agent": "reviewer-1",
+   "role": "reviewer",
+   "issue": "temet-work#1",
+   "state": "working"
+  },
+  {
+   "t_s": 1001,
+   "clock": "13:33",
+   "agent": "author-1",
+   "role": "author",
+   "issue": "temet-work#1",
+   "state": "idle"
+  },
+  {
+   "t_s": 1108,
+   "clock": "13:35",
+   "issue": "temet-work#1",
+   "stage": "merging"
+  },
+  {
+   "t_s": 1108,
+   "clock": "13:35",
+   "issue": "temet-work#1",
+   "stage": "deploying"
+  },
+  {
+   "t_s": 1108,
+   "clock": "13:35",
+   "issue": "temet-work#1",
+   "stage": "verifying"
+  },
+  {
+   "t_s": 1108,
+   "clock": "13:35",
+   "issue": "temet-work#1",
+   "stage": "done"
+  },
+  {
+   "t_s": 1108,
+   "clock": "13:35",
+   "issue": "temet-work#2",
+   "stage": "working"
+  },
+  {
+   "t_s": 1108,
+   "clock": "13:35",
+   "agent": "author-3",
+   "role": "author",
+   "issue": "temet-work#2",
+   "state": "idle"
+  },
+  {
+   "t_s": 1108,
+   "clock": "13:35",
+   "agent": "author-1",
+   "state": "ended"
+  },
+  {
+   "t_s": 1108,
+   "clock": "13:35",
+   "agent": "reviewer-1",
+   "state": "ended"
+  },
+  {
+   "t_s": 1119,
+   "clock": "13:35",
+   "agent": "author-3",
+   "role": "author",
+   "issue": "temet-work#2",
+   "state": "working"
+  },
+  {
+   "t_s": 1297,
+   "clock": "13:38",
+   "agent": "author-3",
+   "role": "author",
+   "issue": "temet-work#2",
+   "state": "idle"
+  },
+  {
+   "t_s": 1600,
+   "clock": "13:43",
+   "agent": "author-2",
+   "role": "author",
+   "issue": "temet-work#3",
+   "state": "working"
+  },
+  {
+   "t_s": 1610,
+   "clock": "13:43",
+   "agent": "author-2",
+   "role": "author",
+   "issue": "temet-work#3",
+   "state": "idle"
+  },
+  {
+   "t_s": 1648,
+   "clock": "13:44",
+   "issue": "temet-work#7",
+   "stage": "new"
+  },
+  {
+   "t_s": 1648,
+   "clock": "13:44",
+   "issue": "temet-work#7",
+   "stage": "refining"
+  },
+  {
+   "t_s": 1648,
+   "clock": "13:44",
+   "agent": "refiner-4",
+   "role": "refiner",
+   "issue": "temet-work#7",
+   "state": "idle"
+  },
+  {
+   "t_s": 1648,
+   "clock": "13:44",
+   "issue": "temet-work#8",
+   "stage": "new"
+  },
+  {
+   "t_s": 1648,
+   "clock": "13:44",
+   "issue": "temet-work#9",
+   "stage": "new"
+  },
+  {
+   "t_s": 1648,
+   "clock": "13:44",
+   "issue": "temet-work#10",
+   "stage": "new"
+  },
+  {
+   "t_s": 1648,
+   "clock": "13:44",
+   "issue": "temet-work#11",
+   "stage": "new"
+  },
+  {
+   "t_s": 1648,
+   "clock": "13:44",
+   "issue": "temet-work#12",
+   "stage": "new"
+  },
+  {
+   "t_s": 1648,
+   "clock": "13:44",
+   "issue": "temet-work#13",
+   "stage": "new"
+  },
+  {
+   "t_s": 1648,
+   "clock": "13:44",
+   "issue": "temet-work#14",
+   "stage": "new"
+  },
+  {
+   "t_s": 1653,
+   "clock": "13:44",
+   "agent": "refiner-4",
+   "role": "refiner",
+   "issue": "temet-work#7",
+   "state": "working"
+  },
+  {
+   "t_s": 1699,
+   "clock": "13:45",
+   "issue": "temet-work#7",
+   "stage": "ready"
+  },
+  {
+   "t_s": 1699,
+   "clock": "13:45",
+   "agent": "refiner-4",
+   "state": "ended"
+  },
+  {
+   "t_s": 1699,
+   "clock": "13:45",
+   "issue": "temet-work#8",
+   "stage": "refining"
+  },
+  {
+   "t_s": 1699,
+   "clock": "13:45",
+   "agent": "refiner-5",
+   "role": "refiner",
+   "issue": "temet-work#8",
+   "state": "idle"
+  },
+  {
+   "t_s": 1707,
+   "clock": "13:45",
+   "agent": "refiner-5",
+   "role": "refiner",
+   "issue": "temet-work#8",
+   "state": "working"
+  },
+  {
+   "t_s": 1752,
+   "clock": "13:46",
+   "issue": "temet-work#8",
+   "stage": "ready"
+  },
+  {
+   "t_s": 1752,
+   "clock": "13:46",
+   "agent": "refiner-5",
+   "state": "ended"
+  },
+  {
+   "t_s": 1752,
+   "clock": "13:46",
+   "issue": "temet-work#9",
+   "stage": "refining"
+  },
+  {
+   "t_s": 1752,
+   "clock": "13:46",
+   "agent": "refiner-6",
+   "role": "refiner",
+   "issue": "temet-work#9",
+   "state": "idle"
+  },
+  {
+   "t_s": 1756,
+   "clock": "13:46",
+   "agent": "refiner-6",
+   "role": "refiner",
+   "issue": "temet-work#9",
+   "state": "working"
+  },
+  {
+   "t_s": 1783,
+   "clock": "13:46",
+   "agent": "author-2",
+   "role": "author",
+   "issue": "temet-work#3",
+   "state": "working"
+  },
+  {
+   "t_s": 1783,
+   "clock": "13:46",
+   "agent": "author-3",
+   "role": "author",
+   "issue": "temet-work#2",
+   "state": "working"
+  },
+  {
+   "t_s": 1788,
+   "clock": "13:46",
+   "issue": "temet-work#9",
+   "stage": "ready"
+  },
+  {
+   "t_s": 1788,
+   "clock": "13:46",
+   "agent": "refiner-6",
+   "state": "ended"
+  },
+  {
+   "t_s": 1788,
+   "clock": "13:46",
+   "issue": "temet-work#10",
+   "stage": "refining"
+  },
+  {
+   "t_s": 1788,
+   "clock": "13:46",
+   "agent": "refiner-7",
+   "role": "refiner",
+   "issue": "temet-work#10",
+   "state": "idle"
+  },
+  {
+   "t_s": 1793,
+   "clock": "13:46",
+   "agent": "refiner-7",
+   "role": "refiner",
+   "issue": "temet-work#10",
+   "state": "working"
+  },
+  {
+   "t_s": 1830,
+   "clock": "13:47",
+   "issue": "temet-work#10",
+   "stage": "ready"
+  },
+  {
+   "t_s": 1830,
+   "clock": "13:47",
+   "agent": "refiner-7",
+   "state": "ended"
+  },
+  {
+   "t_s": 1830,
+   "clock": "13:47",
+   "issue": "temet-work#11",
+   "stage": "refining"
+  },
+  {
+   "t_s": 1830,
+   "clock": "13:47",
+   "agent": "refiner-8",
+   "role": "refiner",
+   "issue": "temet-work#11",
+   "state": "idle"
+  },
+  {
+   "t_s": 1835,
+   "clock": "13:47",
+   "agent": "refiner-8",
+   "role": "refiner",
+   "issue": "temet-work#11",
+   "state": "working"
+  },
+  {
+   "t_s": 1883,
+   "clock": "13:48",
+   "issue": "temet-work#11",
+   "stage": "ready"
+  },
+  {
+   "t_s": 1883,
+   "clock": "13:48",
+   "agent": "refiner-8",
+   "state": "ended"
+  },
+  {
+   "t_s": 1883,
+   "clock": "13:48",
+   "issue": "temet-work#12",
+   "stage": "refining"
+  },
+  {
+   "t_s": 1883,
+   "clock": "13:48",
+   "agent": "refiner-9",
+   "role": "refiner",
+   "issue": "temet-work#12",
+   "state": "idle"
+  },
+  {
+   "t_s": 1889,
+   "clock": "13:48",
+   "agent": "refiner-9",
+   "role": "refiner",
+   "issue": "temet-work#12",
+   "state": "working"
+  },
+  {
+   "t_s": 1918,
+   "clock": "13:48",
+   "issue": "temet-work#12",
+   "stage": "ready"
+  },
+  {
+   "t_s": 1918,
+   "clock": "13:48",
+   "agent": "refiner-9",
+   "state": "ended"
+  },
+  {
+   "t_s": 1918,
+   "clock": "13:48",
+   "issue": "temet-work#13",
+   "stage": "refining"
+  },
+  {
+   "t_s": 1918,
+   "clock": "13:48",
+   "agent": "refiner-10",
+   "role": "refiner",
+   "issue": "temet-work#13",
+   "state": "idle"
+  },
+  {
+   "t_s": 1923,
+   "clock": "13:48",
+   "agent": "refiner-10",
+   "role": "refiner",
+   "issue": "temet-work#13",
+   "state": "working"
+  },
+  {
+   "t_s": 1951,
+   "clock": "13:49",
+   "issue": "temet-work#13",
+   "stage": "ready"
+  },
+  {
+   "t_s": 1951,
+   "clock": "13:49",
+   "agent": "refiner-10",
+   "state": "ended"
+  },
+  {
+   "t_s": 1951,
+   "clock": "13:49",
+   "issue": "temet-work#14",
+   "stage": "refining"
+  },
+  {
+   "t_s": 1951,
+   "clock": "13:49",
+   "agent": "refiner-11",
+   "role": "refiner",
+   "issue": "temet-work#14",
+   "state": "idle"
+  },
+  {
+   "t_s": 1956,
+   "clock": "13:49",
+   "agent": "refiner-11",
+   "role": "refiner",
+   "issue": "temet-work#14",
+   "state": "working"
+  },
+  {
+   "t_s": 1997,
+   "clock": "13:50",
+   "issue": "temet-work#14",
+   "stage": "ready"
+  },
+  {
+   "t_s": 1997,
+   "clock": "13:50",
+   "agent": "refiner-11",
+   "state": "ended"
+  },
+  {
+   "t_s": 2186,
+   "clock": "13:53",
+   "issue": "temet-work#2",
+   "stage": "in review, round 1"
+  },
+  {
+   "t_s": 2186,
+   "clock": "13:53",
+   "agent": "reviewer-2",
+   "role": "reviewer",
+   "issue": "temet-work#2",
+   "state": "idle"
+  },
+  {
+   "t_s": 2190,
+   "clock": "13:53",
+   "agent": "reviewer-2",
+   "role": "reviewer",
+   "issue": "temet-work#2",
+   "state": "working"
+  },
+  {
+   "t_s": 2192,
+   "clock": "13:53",
+   "agent": "author-3",
+   "role": "author",
+   "issue": "temet-work#2",
+   "state": "idle"
+  },
+  {
+   "t_s": 2314,
+   "clock": "13:55",
+   "agent": "reviewer-2",
+   "role": "reviewer",
+   "issue": "temet-work#2",
+   "state": "idle"
+  },
+  {
+   "t_s": 2836,
+   "clock": "14:04",
+   "issue": "temet-work#3",
+   "stage": "in review, round 1"
+  },
+  {
+   "t_s": 2836,
+   "clock": "14:04",
+   "agent": "reviewer-3",
+   "role": "reviewer",
+   "issue": "temet-work#3",
+   "state": "idle"
+  },
+  {
+   "t_s": 2840,
+   "clock": "14:04",
+   "agent": "reviewer-3",
+   "role": "reviewer",
+   "issue": "temet-work#3",
+   "state": "working"
+  },
+  {
+   "t_s": 2856,
+   "clock": "14:04",
+   "agent": "author-2",
+   "role": "author",
+   "issue": "temet-work#3",
+   "state": "idle"
+  },
+  {
+   "t_s": 2873,
+   "clock": "14:04",
+   "issue": "temet-work#15",
+   "stage": "new"
+  },
+  {
+   "t_s": 2873,
+   "clock": "14:04",
+   "issue": "temet-work#15",
+   "stage": "refining"
+  },
+  {
+   "t_s": 2873,
+   "clock": "14:04",
+   "agent": "refiner-12",
+   "role": "refiner",
+   "issue": "temet-work#15",
+   "state": "idle"
+  },
+  {
+   "t_s": 2878,
+   "clock": "14:04",
+   "agent": "refiner-12",
+   "role": "refiner",
+   "issue": "temet-work#15",
+   "state": "working"
+  },
+  {
+   "t_s": 2886,
+   "clock": "14:04",
+   "issue": "temet-work#3",
+   "stage": "fixing, round 1"
+  },
+  {
+   "t_s": 2886,
+   "clock": "14:04",
+   "agent": "author-2",
+   "role": "author",
+   "issue": "temet-work#3",
+   "state": "working"
+  },
+  {
+   "t_s": 2894,
+   "clock": "14:05",
+   "agent": "reviewer-3",
+   "role": "reviewer",
+   "issue": "temet-work#3",
+   "state": "idle"
+  },
+  {
+   "t_s": 2917,
+   "clock": "14:05",
+   "issue": "temet-work#15",
+   "stage": "ready"
+  },
+  {
+   "t_s": 2917,
+   "clock": "14:05",
+   "agent": "refiner-12",
+   "state": "ended"
+  },
+  {
+   "t_s": 2918,
+   "clock": "14:05",
+   "agent": "reviewer-2",
+   "role": "reviewer",
+   "issue": "temet-work#2",
+   "state": "working"
+  },
+  {
+   "t_s": 2924,
+   "clock": "14:05",
+   "agent": "reviewer-2",
+   "role": "reviewer",
+   "issue": "temet-work#2",
+   "state": "idle"
+  },
+  {
+   "t_s": 3355,
+   "clock": "14:12",
+   "issue": "temet-work#3",
+   "stage": "in review, round 2"
+  },
+  {
+   "t_s": 3356,
+   "clock": "14:12",
+   "agent": "reviewer-3",
+   "role": "reviewer",
+   "issue": "temet-work#3",
+   "state": "working"
+  },
+  {
+   "t_s": 3361,
+   "clock": "14:12",
+   "agent": "author-2",
+   "role": "author",
+   "issue": "temet-work#3",
+   "state": "idle"
+  },
+  {
+   "t_s": 3376,
+   "clock": "14:13",
+   "agent": "reviewer-3",
+   "role": "reviewer",
+   "issue": "temet-work#3",
+   "state": "idle"
+  },
+  {
+   "t_s": 3528,
+   "clock": "14:15",
+   "agent": "reviewer-2",
+   "role": "reviewer",
+   "issue": "temet-work#2",
+   "state": "working"
+  },
+  {
+   "t_s": 3534,
+   "clock": "14:15",
+   "agent": "reviewer-2",
+   "role": "reviewer",
+   "issue": "temet-work#2",
+   "state": "idle"
+  },
+  {
+   "t_s": 3576,
+   "clock": "14:16",
+   "agent": "author-2",
+   "role": "author",
+   "issue": "temet-work#3",
+   "state": "working"
+  },
+  {
+   "t_s": 3578,
+   "clock": "14:16",
+   "agent": "author-3",
+   "role": "author",
+   "issue": "temet-work#2",
+   "state": "working"
+  },
+  {
+   "t_s": 3580,
+   "clock": "14:16",
+   "agent": "reviewer-2",
+   "role": "reviewer",
+   "issue": "temet-work#2",
+   "state": "working"
+  },
+  {
+   "t_s": 3584,
+   "clock": "14:16",
+   "agent": "reviewer-3",
+   "role": "reviewer",
+   "issue": "temet-work#3",
+   "state": "working"
+  },
+  {
+   "t_s": 3588,
+   "clock": "14:16",
+   "agent": "author-2",
+   "role": "author",
+   "issue": "temet-work#3",
+   "state": "idle"
+  },
+  {
+   "t_s": 3591,
+   "clock": "14:16",
+   "agent": "author-3",
+   "role": "author",
+   "issue": "temet-work#2",
+   "state": "idle"
+  },
+  {
+   "t_s": 3591,
+   "clock": "14:16",
+   "agent": "reviewer-2",
+   "role": "reviewer",
+   "issue": "temet-work#2",
+   "state": "idle"
+  },
+  {
+   "t_s": 3595,
+   "clock": "14:16",
+   "agent": "reviewer-3",
+   "role": "reviewer",
+   "issue": "temet-work#3",
+   "state": "idle"
+  },
+  {
+   "t_s": 3597,
+   "clock": "14:16",
+   "agent": "author-2",
+   "role": "author",
+   "issue": "temet-work#3",
+   "state": "working"
+  },
+  {
+   "t_s": 3601,
+   "clock": "14:16",
+   "agent": "author-2",
+   "role": "author",
+   "issue": "temet-work#3",
+   "state": "idle"
+  },
+  {
+   "t_s": 3622,
+   "clock": "14:17",
+   "agent": "author-2",
+   "role": "author",
+   "issue": "temet-work#3",
+   "state": "working"
+  },
+  {
+   "t_s": 3622,
+   "clock": "14:17",
+   "agent": "author-2",
+   "role": "author",
+   "issue": "temet-work#3",
+   "state": "idle"
+  },
+  {
+   "t_s": 3643,
+   "clock": "14:17",
+   "agent": "author-3",
+   "role": "author",
+   "issue": "temet-work#2",
+   "state": "working"
+  },
+  {
+   "t_s": 3643,
+   "clock": "14:17",
+   "agent": "author-3",
+   "role": "author",
+   "issue": "temet-work#2",
+   "state": "idle"
+  },
+  {
+   "t_s": 3654,
+   "clock": "14:17",
+   "agent": "reviewer-2",
+   "role": "reviewer",
+   "issue": "temet-work#2",
+   "state": "working"
+  },
+  {
+   "t_s": 3654,
+   "clock": "14:17",
+   "agent": "reviewer-2",
+   "role": "reviewer",
+   "issue": "temet-work#2",
+   "state": "idle"
+  },
+  {
+   "t_s": 3662,
+   "clock": "14:17",
+   "agent": "reviewer-3",
+   "role": "reviewer",
+   "issue": "temet-work#3",
+   "state": "working"
+  },
+  {
+   "t_s": 3662,
+   "clock": "14:17",
+   "agent": "reviewer-3",
+   "role": "reviewer",
+   "issue": "temet-work#3",
+   "state": "idle"
+  },
+  {
+   "t_s": 3688,
+   "clock": "14:18",
+   "agent": "author-2",
+   "role": "author",
+   "issue": "temet-work#3",
+   "state": "working"
+  },
+  {
+   "t_s": 3690,
+   "clock": "14:18",
+   "agent": "author-3",
+   "role": "author",
+   "issue": "temet-work#2",
+   "state": "working"
+  },
+  {
+   "t_s": 3692,
+   "clock": "14:18",
+   "agent": "reviewer-2",
+   "role": "reviewer",
+   "issue": "temet-work#2",
+   "state": "working"
+  },
+  {
+   "t_s": 3692,
+   "clock": "14:18",
+   "agent": "reviewer-3",
+   "role": "reviewer",
+   "issue": "temet-work#3",
+   "state": "working"
+  },
+  {
+   "t_s": 3696,
+   "clock": "14:18",
+   "agent": "author-2",
+   "role": "author",
+   "issue": "temet-work#3",
+   "state": "idle"
+  },
+  {
+   "t_s": 3698,
+   "clock": "14:18",
+   "agent": "author-3",
+   "role": "author",
+   "issue": "temet-work#2",
+   "state": "idle"
+  },
+  {
+   "t_s": 3698,
+   "clock": "14:18",
+   "agent": "reviewer-2",
+   "role": "reviewer",
+   "issue": "temet-work#2",
+   "state": "idle"
+  },
+  {
+   "t_s": 3701,
+   "clock": "14:18",
+   "agent": "reviewer-3",
+   "role": "reviewer",
+   "issue": "temet-work#3",
+   "state": "idle"
+  },
+  {
+   "t_s": 4302,
+   "clock": "14:28",
+   "agent": "reviewer-2",
+   "role": "reviewer",
+   "issue": "temet-work#2",
+   "state": "working"
+  },
+  {
+   "t_s": 4304,
+   "clock": "14:28",
+   "agent": "reviewer-3",
+   "role": "reviewer",
+   "issue": "temet-work#3",
+   "state": "working"
+  },
+  {
+   "t_s": 4309,
+   "clock": "14:28",
+   "agent": "reviewer-3",
+   "role": "reviewer",
+   "issue": "temet-work#3",
+   "state": "idle"
+  },
+  {
+   "t_s": 4311,
+   "clock": "14:28",
+   "agent": "reviewer-2",
+   "role": "reviewer",
+   "issue": "temet-work#2",
+   "state": "idle"
+  },
+  {
+   "t_s": 4631,
+   "clock": "14:34",
+   "agent": "reviewer-2",
+   "role": "reviewer",
+   "issue": "temet-work#2",
+   "state": "working"
+  },
+  {
+   "t_s": 4642,
+   "clock": "14:34",
+   "agent": "author-3",
+   "role": "author",
+   "issue": "temet-work#2",
+   "state": "working"
+  },
+  {
+   "t_s": 4644,
+   "clock": "14:34",
+   "agent": "reviewer-2",
+   "role": "reviewer",
+   "issue": "temet-work#2",
+   "state": "idle"
+  },
+  {
+   "t_s": 4684,
+   "clock": "14:34",
+   "agent": "reviewer-2",
+   "role": "reviewer",
+   "issue": "temet-work#2",
+   "state": "working"
+  },
+  {
+   "t_s": 4690,
+   "clock": "14:35",
+   "agent": "reviewer-2",
+   "role": "reviewer",
+   "issue": "temet-work#2",
+   "state": "idle"
+  },
+  {
+   "t_s": 4692,
+   "clock": "14:35",
+   "agent": "author-3",
+   "role": "author",
+   "issue": "temet-work#2",
+   "state": "idle"
+  },
+  {
+   "t_s": 4913,
+   "clock": "14:38",
+   "agent": "reviewer-3",
+   "role": "reviewer",
+   "issue": "temet-work#3",
+   "state": "working"
+  },
+  {
+   "t_s": 4921,
+   "clock": "14:38",
+   "agent": "reviewer-3",
+   "role": "reviewer",
+   "issue": "temet-work#3",
+   "state": "idle"
+  },
+  {
+   "t_s": 5120,
+   "clock": "14:42",
+   "agent": "author-3",
+   "role": "author",
+   "issue": "temet-work#2",
+   "state": "working"
+  },
+  {
+   "t_s": 5120,
+   "clock": "14:42",
+   "agent": "author-2",
+   "role": "author",
+   "issue": "temet-work#3",
+   "state": "working"
+  },
+  {
+   "t_s": 5140,
+   "clock": "14:42",
+   "agent": "reviewer-2",
+   "role": "reviewer",
+   "issue": "temet-work#2",
+   "state": "working"
+  },
+  {
+   "t_s": 5147,
+   "clock": "14:42",
+   "agent": "author-3",
+   "role": "author",
+   "issue": "temet-work#2",
+   "state": "idle"
+  },
+  {
+   "t_s": 5151,
+   "clock": "14:42",
+   "agent": "author-3",
+   "role": "author",
+   "issue": "temet-work#2",
+   "state": "working"
+  },
+  {
+   "t_s": 5154,
+   "clock": "14:42",
+   "agent": "reviewer-2",
+   "role": "reviewer",
+   "issue": "temet-work#2",
+   "state": "idle"
+  },
+  {
+   "t_s": 5164,
+   "clock": "14:42",
+   "agent": "reviewer-2",
+   "role": "reviewer",
+   "issue": "temet-work#2",
+   "state": "working"
+  },
+  {
+   "t_s": 5166,
+   "clock": "14:42",
+   "agent": "reviewer-2",
+   "role": "reviewer",
+   "issue": "temet-work#2",
+   "state": "idle"
+  },
+  {
+   "t_s": 5169,
+   "clock": "14:43",
+   "agent": "author-3",
+   "role": "author",
+   "issue": "temet-work#2",
+   "state": "idle"
+  },
+  {
+   "t_s": 5205,
+   "clock": "14:43",
+   "issue": "temet-work#16",
+   "stage": "new"
+  },
+  {
+   "t_s": 5205,
+   "clock": "14:43",
+   "issue": "temet-work#16",
+   "stage": "refining"
+  },
+  {
+   "t_s": 5205,
+   "clock": "14:43",
+   "agent": "refiner-13",
+   "role": "refiner",
+   "issue": "temet-work#16",
+   "state": "idle"
+  },
+  {
+   "t_s": 5209,
+   "clock": "14:43",
+   "agent": "refiner-13",
+   "role": "refiner",
+   "issue": "temet-work#16",
+   "state": "working"
+  },
+  {
+   "t_s": 5232,
+   "clock": "14:44",
+   "issue": "temet-work#16",
+   "stage": "ready"
+  },
+  {
+   "t_s": 5232,
+   "clock": "14:44",
+   "agent": "refiner-13",
+   "state": "ended"
+  },
+  {
+   "t_s": 5238,
+   "clock": "14:44",
+   "agent": "author-2",
+   "role": "author",
+   "issue": "temet-work#3",
+   "state": "idle"
+  },
+  {
+   "t_s": 5246,
+   "clock": "14:44",
+   "issue": "temet-work#2",
+   "stage": "merging"
+  },
+  {
+   "t_s": 5246,
+   "clock": "14:44",
+   "issue": "temet-work#2",
+   "stage": "deploying"
+  },
+  {
+   "t_s": 5246,
+   "clock": "14:44",
+   "issue": "temet-work#2",
+   "stage": "verifying"
+  },
+  {
+   "t_s": 5246,
+   "clock": "14:44",
+   "issue": "temet-work#2",
+   "stage": "done"
+  },
+  {
+   "t_s": 5246,
+   "clock": "14:44",
+   "agent": "author-3",
+   "state": "ended"
+  },
+  {
+   "t_s": 5246,
+   "clock": "14:44",
+   "agent": "reviewer-2",
+   "state": "ended"
+  },
+  {
+   "t_s": 5246,
+   "clock": "14:44",
+   "issue": "temet-work#7",
+   "stage": "working"
+  },
+  {
+   "t_s": 5246,
+   "clock": "14:44",
+   "agent": "author-4",
+   "role": "author",
+   "issue": "temet-work#7",
+   "state": "idle"
+  },
+  {
+   "t_s": 5259,
+   "clock": "14:44",
+   "agent": "author-4",
+   "role": "author",
+   "issue": "temet-work#7",
+   "state": "working"
+  },
+  {
+   "t_s": 5291,
+   "clock": "14:45",
+   "issue": "temet-work#3",
+   "stage": "fixing, round 2"
+  },
+  {
+   "t_s": 5294,
+   "clock": "14:45",
+   "agent": "author-2",
+   "role": "author",
+   "issue": "temet-work#3",
+   "state": "working"
+  },
+  {
+   "t_s": 5354,
+   "clock": "14:46",
+   "issue": "temet-work#3",
+   "stage": "in review, round 2"
+  },
+  {
+   "t_s": 5355,
+   "clock": "14:46",
+   "agent": "reviewer-3",
+   "role": "reviewer",
+   "issue": "temet-work#3",
+   "state": "working"
+  },
+  {
+   "t_s": 5358,
+   "clock": "14:46",
+   "agent": "author-2",
+   "role": "author",
+   "issue": "temet-work#3",
+   "state": "idle"
+  },
+  {
+   "t_s": 5370,
+   "clock": "14:46",
+   "agent": "reviewer-3",
+   "role": "reviewer",
+   "issue": "temet-work#3",
+   "state": "idle"
+  },
+  {
+   "t_s": 5497,
+   "clock": "14:48",
+   "agent": "author-2",
+   "role": "author",
+   "issue": "temet-work#3",
+   "state": "working"
+  },
+  {
+   "t_s": 5503,
+   "clock": "14:48",
+   "agent": "author-2",
+   "role": "author",
+   "issue": "temet-work#3",
+   "state": "idle"
+  },
+  {
+   "t_s": 5863,
+   "clock": "14:54",
+   "issue": "temet-work#7",
+   "stage": "in review, round 1"
+  },
+  {
+   "t_s": 5863,
+   "clock": "14:54",
+   "agent": "reviewer-4",
+   "role": "reviewer",
+   "issue": "temet-work#7",
+   "state": "idle"
+  },
+  {
+   "t_s": 5867,
+   "clock": "14:54",
+   "agent": "reviewer-4",
+   "role": "reviewer",
+   "issue": "temet-work#7",
+   "state": "working"
+  },
+  {
+   "t_s": 5973,
+   "clock": "14:56",
+   "agent": "reviewer-3",
+   "role": "reviewer",
+   "issue": "temet-work#3",
+   "state": "working"
+  },
+  {
+   "t_s": 5980,
+   "clock": "14:56",
+   "agent": "reviewer-3",
+   "role": "reviewer",
+   "issue": "temet-work#3",
+   "state": "idle"
+  },
+  {
+   "t_s": 6073,
+   "clock": "14:58",
+   "agent": "reviewer-4",
+   "role": "reviewer",
+   "issue": "temet-work#7",
+   "state": "idle"
+  },
+  {
+   "t_s": 6297,
+   "clock": "15:01",
+   "agent": "author-4",
+   "role": "author",
+   "issue": "temet-work#7",
+   "state": "idle"
+  },
+  {
+   "t_s": 6584,
+   "clock": "15:06",
+   "agent": "reviewer-3",
+   "role": "reviewer",
+   "issue": "temet-work#3",
+   "state": "working"
+  },
+  {
+   "t_s": 6590,
+   "clock": "15:06",
+   "agent": "reviewer-3",
+   "role": "reviewer",
+   "issue": "temet-work#3",
+   "state": "idle"
+  },
+  {
+   "t_s": 6677,
+   "clock": "15:08",
+   "agent": "reviewer-4",
+   "role": "reviewer",
+   "issue": "temet-work#7",
+   "state": "working"
+  },
+  {
+   "t_s": 6679,
+   "clock": "15:08",
+   "agent": "reviewer-4",
+   "role": "reviewer",
+   "issue": "temet-work#7",
+   "state": "idle"
+  },
+  {
+   "t_s": 7104,
+   "clock": "15:15",
+   "agent": "reviewer-4",
+   "role": "reviewer",
+   "issue": "temet-work#7",
+   "state": "working"
+  },
+  {
+   "t_s": 7106,
+   "clock": "15:15",
+   "agent": "reviewer-4",
+   "role": "reviewer",
+   "issue": "temet-work#7",
+   "state": "idle"
+  },
+  {
+   "t_s": 7106,
+   "clock": "15:15",
+   "agent": "reviewer-3",
+   "role": "reviewer",
+   "issue": "temet-work#3",
+   "state": "working"
+  },
+  {
+   "t_s": 7110,
+   "clock": "15:15",
+   "agent": "reviewer-3",
+   "role": "reviewer",
+   "issue": "temet-work#3",
+   "state": "idle"
+  },
+  {
+   "t_s": 7110,
+   "clock": "15:15",
+   "agent": "author-4",
+   "role": "author",
+   "issue": "temet-work#7",
+   "state": "working"
+  },
+  {
+   "t_s": 7113,
+   "clock": "15:15",
+   "agent": "author-4",
+   "role": "author",
+   "issue": "temet-work#7",
+   "state": "idle"
+  },
+  {
+   "t_s": 7113,
+   "clock": "15:15",
+   "agent": "author-2",
+   "role": "author",
+   "issue": "temet-work#3",
+   "state": "working"
+  },
+  {
+   "t_s": 7115,
+   "clock": "15:15",
+   "agent": "author-2",
+   "role": "author",
+   "issue": "temet-work#3",
+   "state": "idle"
+  },
+  {
+   "t_s": 7710,
+   "clock": "15:25",
+   "agent": "reviewer-4",
+   "role": "reviewer",
+   "issue": "temet-work#7",
+   "state": "working"
+  },
+  {
+   "t_s": 7714,
+   "clock": "15:25",
+   "agent": "reviewer-3",
+   "role": "reviewer",
+   "issue": "temet-work#3",
+   "state": "working"
+  },
+  {
+   "t_s": 7716,
+   "clock": "15:25",
+   "agent": "reviewer-4",
+   "role": "reviewer",
+   "issue": "temet-work#7",
+   "state": "idle"
+  },
+  {
+   "t_s": 7720,
+   "clock": "15:25",
+   "issue": "temet-work#3",
+   "stage": "fixing, round 2"
+  },
+  {
+   "t_s": 7720,
+   "clock": "15:25",
+   "agent": "author-2",
+   "role": "author",
+   "issue": "temet-work#3",
+   "state": "working"
+  },
+  {
+   "t_s": 7724,
+   "clock": "15:25",
+   "agent": "reviewer-3",
+   "role": "reviewer",
+   "issue": "temet-work#3",
+   "state": "idle"
+  },
+  {
+   "t_s": 7775,
+   "clock": "15:26",
+   "issue": "temet-work#3",
+   "stage": "in review, round 3"
+  },
+  {
+   "t_s": 7777,
+   "clock": "15:26",
+   "agent": "reviewer-3",
+   "role": "reviewer",
+   "issue": "temet-work#3",
+   "state": "working"
+  },
+  {
+   "t_s": 7780,
+   "clock": "15:26",
+   "agent": "author-2",
+   "role": "author",
+   "issue": "temet-work#3",
+   "state": "idle"
+  },
+  {
+   "t_s": 7788,
+   "clock": "15:26",
+   "agent": "reviewer-3",
+   "role": "reviewer",
+   "issue": "temet-work#3",
+   "state": "idle"
+  },
+  {
+   "t_s": 7840,
+   "clock": "15:27",
+   "issue": "temet-work#3",
+   "stage": "merging"
+  },
+  {
+   "t_s": 7840,
+   "clock": "15:27",
+   "issue": "temet-work#3",
+   "stage": "deploying"
+  },
+  {
+   "t_s": 7840,
+   "clock": "15:27",
+   "issue": "temet-work#3",
+   "stage": "verifying"
+  },
+  {
+   "t_s": 7840,
+   "clock": "15:27",
+   "issue": "temet-work#3",
+   "stage": "done"
+  },
+  {
+   "t_s": 7840,
+   "clock": "15:27",
+   "agent": "author-2",
+   "state": "ended"
+  },
+  {
+   "t_s": 7840,
+   "clock": "15:27",
+   "agent": "reviewer-3",
+   "state": "ended"
+  },
+  {
+   "t_s": 7840,
+   "clock": "15:27",
+   "issue": "temet-work#8",
+   "stage": "working"
+  },
+  {
+   "t_s": 7840,
+   "clock": "15:27",
+   "agent": "author-5",
+   "role": "author",
+   "issue": "temet-work#8",
+   "state": "idle"
+  },
+  {
+   "t_s": 7854,
+   "clock": "15:27",
+   "agent": "author-5",
+   "role": "author",
+   "issue": "temet-work#8",
+   "state": "working"
+  },
+  {
+   "t_s": 8320,
+   "clock": "15:35",
+   "agent": "reviewer-4",
+   "role": "reviewer",
+   "issue": "temet-work#7",
+   "state": "working"
+  },
+  {
+   "t_s": 8329,
+   "clock": "15:35",
+   "issue": "temet-work#8",
+   "stage": "in review, round 1"
+  },
+  {
+   "t_s": 8329,
+   "clock": "15:35",
+   "agent": "reviewer-5",
+   "role": "reviewer",
+   "issue": "temet-work#8",
+   "state": "idle"
+  },
+  {
+   "t_s": 8334,
+   "clock": "15:35",
+   "agent": "reviewer-5",
+   "role": "reviewer",
+   "issue": "temet-work#8",
+   "state": "working"
+  },
+  {
+   "t_s": 8336,
+   "clock": "15:35",
+   "agent": "reviewer-4",
+   "role": "reviewer",
+   "issue": "temet-work#7",
+   "state": "idle"
+  },
+  {
+   "t_s": 8338,
+   "clock": "15:35",
+   "agent": "author-5",
+   "role": "author",
+   "issue": "temet-work#8",
+   "state": "idle"
+  },
+  {
+   "t_s": 8481,
+   "clock": "15:38",
+   "issue": "temet-work#8",
+   "stage": "merging"
+  },
+  {
+   "t_s": 8481,
+   "clock": "15:38",
+   "issue": "temet-work#8",
+   "stage": "deploying"
+  },
+  {
+   "t_s": 8481,
+   "clock": "15:38",
+   "issue": "temet-work#8",
+   "stage": "verifying"
+  },
+  {
+   "t_s": 8481,
+   "clock": "15:38",
+   "issue": "temet-work#8",
+   "stage": "done"
+  },
+  {
+   "t_s": 8481,
+   "clock": "15:38",
+   "agent": "author-5",
+   "state": "ended"
+  },
+  {
+   "t_s": 8481,
+   "clock": "15:38",
+   "agent": "reviewer-5",
+   "state": "ended"
+  },
+  {
+   "t_s": 8481,
+   "clock": "15:38",
+   "issue": "temet-work#9",
+   "stage": "working"
+  },
+  {
+   "t_s": 8481,
+   "clock": "15:38",
+   "agent": "author-6",
+   "role": "author",
+   "issue": "temet-work#9",
+   "state": "idle"
+  },
+  {
+   "t_s": 8495,
+   "clock": "15:38",
+   "agent": "author-6",
+   "role": "author",
+   "issue": "temet-work#9",
+   "state": "working"
+  },
+  {
+   "t_s": 8705,
+   "clock": "15:41",
+   "issue": "temet-work#9",
+   "stage": "in review, round 1"
+  },
+  {
+   "t_s": 8705,
+   "clock": "15:41",
+   "agent": "reviewer-6",
+   "role": "reviewer",
+   "issue": "temet-work#9",
+   "state": "idle"
+  },
+  {
+   "t_s": 8708,
+   "clock": "15:42",
+   "agent": "reviewer-6",
+   "role": "reviewer",
+   "issue": "temet-work#9",
+   "state": "working"
+  },
+  {
+   "t_s": 8713,
+   "clock": "15:42",
+   "agent": "author-6",
+   "role": "author",
+   "issue": "temet-work#9",
+   "state": "idle"
+  },
+  {
+   "t_s": 8876,
+   "clock": "15:44",
+   "issue": "temet-work#9",
+   "stage": "merging"
+  },
+  {
+   "t_s": 8876,
+   "clock": "15:44",
+   "issue": "temet-work#9",
+   "stage": "deploying"
+  },
+  {
+   "t_s": 8876,
+   "clock": "15:44",
+   "issue": "temet-work#9",
+   "stage": "verifying"
+  },
+  {
+   "t_s": 8876,
+   "clock": "15:44",
+   "issue": "temet-work#9",
+   "stage": "done"
+  },
+  {
+   "t_s": 8876,
+   "clock": "15:44",
+   "agent": "author-6",
+   "state": "ended"
+  },
+  {
+   "t_s": 8876,
+   "clock": "15:44",
+   "agent": "reviewer-6",
+   "state": "ended"
+  },
+  {
+   "t_s": 8876,
+   "clock": "15:44",
+   "issue": "temet-work#10",
+   "stage": "working"
+  },
+  {
+   "t_s": 8876,
+   "clock": "15:44",
+   "agent": "author-7",
+   "role": "author",
+   "issue": "temet-work#10",
+   "state": "idle"
+  },
+  {
+   "t_s": 8889,
+   "clock": "15:45",
+   "agent": "author-7",
+   "role": "author",
+   "issue": "temet-work#10",
+   "state": "working"
+  },
+  {
+   "t_s": 8939,
+   "clock": "15:45",
+   "agent": "reviewer-4",
+   "role": "reviewer",
+   "issue": "temet-work#7",
+   "state": "working"
+  },
+  {
+   "t_s": 8955,
+   "clock": "15:46",
+   "agent": "reviewer-4",
+   "role": "reviewer",
+   "issue": "temet-work#7",
+   "state": "idle"
+  },
+  {
+   "t_s": 9055,
+   "clock": "15:47",
+   "issue": "temet-work#10",
+   "stage": "in review, round 1"
+  },
+  {
+   "t_s": 9055,
+   "clock": "15:47",
+   "agent": "reviewer-7",
+   "role": "reviewer",
+   "issue": "temet-work#10",
+   "state": "idle"
+  },
+  {
+   "t_s": 9059,
+   "clock": "15:47",
+   "agent": "reviewer-7",
+   "role": "reviewer",
+   "issue": "temet-work#10",
+   "state": "working"
+  },
+  {
+   "t_s": 9061,
+   "clock": "15:47",
+   "agent": "author-7",
+   "role": "author",
+   "issue": "temet-work#10",
+   "state": "idle"
+  },
+  {
+   "t_s": 9100,
+   "clock": "15:48",
+   "issue": "temet-work#10",
+   "stage": "fixing, round 1"
+  },
+  {
+   "t_s": 9101,
+   "clock": "15:48",
+   "agent": "author-7",
+   "role": "author",
+   "issue": "temet-work#10",
+   "state": "working"
+  },
+  {
+   "t_s": 9106,
+   "clock": "15:48",
+   "agent": "reviewer-7",
+   "role": "reviewer",
+   "issue": "temet-work#10",
+   "state": "idle"
+  },
+  {
+   "t_s": 9183,
+   "clock": "15:49",
+   "issue": "temet-work#10",
+   "stage": "in review, round 2"
+  },
+  {
+   "t_s": 9184,
+   "clock": "15:49",
+   "agent": "reviewer-7",
+   "role": "reviewer",
+   "issue": "temet-work#10",
+   "state": "working"
+  },
+  {
+   "t_s": 9187,
+   "clock": "15:50",
+   "agent": "author-7",
+   "role": "author",
+   "issue": "temet-work#10",
+   "state": "idle"
+  },
+  {
+   "t_s": 9248,
+   "clock": "15:51",
+   "issue": "temet-work#10",
+   "stage": "merging"
+  },
+  {
+   "t_s": 9248,
+   "clock": "15:51",
+   "issue": "temet-work#10",
+   "stage": "deploying"
+  },
+  {
+   "t_s": 9248,
+   "clock": "15:51",
+   "issue": "temet-work#10",
+   "stage": "verifying"
+  },
+  {
+   "t_s": 9248,
+   "clock": "15:51",
+   "issue": "temet-work#10",
+   "stage": "done"
+  },
+  {
+   "t_s": 9248,
+   "clock": "15:51",
+   "agent": "author-7",
+   "state": "ended"
+  },
+  {
+   "t_s": 9248,
+   "clock": "15:51",
+   "agent": "reviewer-7",
+   "state": "ended"
+  },
+  {
+   "t_s": 9248,
+   "clock": "15:51",
+   "issue": "temet-work#11",
+   "stage": "working"
+  },
+  {
+   "t_s": 9248,
+   "clock": "15:51",
+   "agent": "author-8",
+   "role": "author",
+   "issue": "temet-work#11",
+   "state": "idle"
+  },
+  {
+   "t_s": 9263,
+   "clock": "15:51",
+   "agent": "author-8",
+   "role": "author",
+   "issue": "temet-work#11",
+   "state": "working"
+  },
+  {
+   "t_s": 9560,
+   "clock": "15:56",
+   "agent": "reviewer-4",
+   "role": "reviewer",
+   "issue": "temet-work#7",
+   "state": "working"
+  },
+  {
+   "t_s": 9566,
+   "clock": "15:56",
+   "agent": "reviewer-4",
+   "role": "reviewer",
+   "issue": "temet-work#7",
+   "state": "idle"
+  },
+  {
+   "t_s": 9601,
+   "clock": "15:56",
+   "issue": "temet-work#11",
+   "stage": "in review, round 1"
+  },
+  {
+   "t_s": 9601,
+   "clock": "15:56",
+   "agent": "reviewer-8",
+   "role": "reviewer",
+   "issue": "temet-work#11",
+   "state": "idle"
+  },
+  {
+   "t_s": 9605,
+   "clock": "15:56",
+   "agent": "reviewer-8",
+   "role": "reviewer",
+   "issue": "temet-work#11",
+   "state": "working"
+  },
+  {
+   "t_s": 9609,
+   "clock": "15:57",
+   "agent": "author-8",
+   "role": "author",
+   "issue": "temet-work#11",
+   "state": "idle"
+  },
+  {
+   "t_s": 9683,
+   "clock": "15:58",
+   "issue": "temet-work#11",
+   "stage": "fixing, round 1"
+  },
+  {
+   "t_s": 9684,
+   "clock": "15:58",
+   "agent": "author-8",
+   "role": "author",
+   "issue": "temet-work#11",
+   "state": "working"
+  },
+  {
+   "t_s": 9690,
+   "clock": "15:58",
+   "agent": "reviewer-8",
+   "role": "reviewer",
+   "issue": "temet-work#11",
+   "state": "idle"
+  },
+  {
+   "t_s": 9737,
+   "clock": "15:59",
+   "issue": "temet-work#11",
+   "stage": "in review, round 2"
+  },
+  {
+   "t_s": 9737,
+   "clock": "15:59",
+   "agent": "author-4",
+   "role": "author",
+   "issue": "temet-work#7",
+   "state": "working"
+  },
+  {
+   "t_s": 9737,
+   "clock": "15:59",
+   "agent": "reviewer-8",
+   "role": "reviewer",
+   "issue": "temet-work#11",
+   "state": "working"
+  },
+  {
+   "t_s": 9740,
+   "clock": "15:59",
+   "agent": "author-8",
+   "role": "author",
+   "issue": "temet-work#11",
+   "state": "idle"
+  },
+  {
+   "t_s": 9841,
+   "clock": "16:00",
+   "agent": "author-4",
+   "role": "author",
+   "issue": "temet-work#7",
+   "state": "idle"
+  },
+  {
+   "t_s": 9843,
+   "clock": "16:00",
+   "issue": "temet-work#11",
+   "stage": "merging"
+  },
+  {
+   "t_s": 9843,
+   "clock": "16:00",
+   "issue": "temet-work#11",
+   "stage": "deploying"
+  },
+  {
+   "t_s": 9843,
+   "clock": "16:00",
+   "agent": "author-8",
+   "state": "ended"
+  },
+  {
+   "t_s": 9843,
+   "clock": "16:00",
+   "agent": "reviewer-8",
+   "state": "ended"
+  },
+  {
+   "t_s": 9843,
+   "clock": "16:00",
+   "issue": "temet-work#16",
+   "stage": "working"
+  },
+  {
+   "t_s": 9843,
+   "clock": "16:00",
+   "agent": "author-9",
+   "role": "author",
+   "issue": "temet-work#16",
+   "state": "idle"
+  },
+  {
+   "t_s": 9856,
+   "clock": "16:01",
+   "agent": "author-9",
+   "role": "author",
+   "issue": "temet-work#16",
+   "state": "working"
+  },
+  {
+   "t_s": 9865,
+   "clock": "16:01",
+   "issue": "temet-work#11",
+   "stage": "verifying"
+  },
+  {
+   "t_s": 9869,
+   "clock": "16:01",
+   "issue": "temet-work#11",
+   "stage": "done"
+  },
+  {
+   "t_s": 9928,
+   "clock": "16:02",
+   "issue": "temet-work#7",
+   "stage": "merging"
+  },
+  {
+   "t_s": 9928,
+   "clock": "16:02",
+   "issue": "temet-work#7",
+   "stage": "deploying"
+  },
+  {
+   "t_s": 9928,
+   "clock": "16:02",
+   "agent": "author-4",
+   "state": "ended"
+  },
+  {
+   "t_s": 9928,
+   "clock": "16:02",
+   "agent": "reviewer-4",
+   "state": "ended"
+  },
+  {
+   "t_s": 9958,
+   "clock": "16:02",
+   "issue": "temet-work#7",
+   "stage": "verifying"
+  },
+  {
+   "t_s": 9961,
+   "clock": "16:02",
+   "issue": "temet-work#7",
+   "stage": "done"
+  },
+  {
+   "t_s": 10001,
+   "clock": "16:03",
+   "issue": "temet-work#16",
+   "stage": "in review, round 1"
+  },
+  {
+   "t_s": 10001,
+   "clock": "16:03",
+   "agent": "reviewer-9",
+   "role": "reviewer",
+   "issue": "temet-work#16",
+   "state": "idle"
+  },
+  {
+   "t_s": 10004,
+   "clock": "16:03",
+   "agent": "reviewer-9",
+   "role": "reviewer",
+   "issue": "temet-work#16",
+   "state": "working"
+  },
+  {
+   "t_s": 10006,
+   "clock": "16:03",
+   "agent": "author-9",
+   "role": "author",
+   "issue": "temet-work#16",
+   "state": "idle"
+  },
+  {
+   "t_s": 10112,
+   "clock": "16:05",
+   "issue": "temet-work#16",
+   "stage": "merging"
+  },
+  {
+   "t_s": 10112,
+   "clock": "16:05",
+   "issue": "temet-work#16",
+   "stage": "deploying"
+  },
+  {
+   "t_s": 10112,
+   "clock": "16:05",
+   "agent": "author-9",
+   "state": "ended"
+  },
+  {
+   "t_s": 10112,
+   "clock": "16:05",
+   "agent": "reviewer-9",
+   "state": "ended"
+  },
+  {
+   "t_s": 10132,
+   "clock": "16:05",
+   "issue": "temet-work#16",
+   "stage": "verifying"
+  },
+  {
+   "t_s": 10135,
+   "clock": "16:05",
+   "issue": "temet-work#16",
+   "stage": "done"
+  },
+  {
+   "t_s": 10135,
+   "clock": "16:05",
+   "issue": "temet-work#12",
+   "stage": "working"
+  },
+  {
+   "t_s": 10135,
+   "clock": "16:05",
+   "agent": "author-10",
+   "role": "author",
+   "issue": "temet-work#12",
+   "state": "idle"
+  },
+  {
+   "t_s": 10135,
+   "clock": "16:05",
+   "issue": "temet-work#13",
+   "stage": "working"
+  },
+  {
+   "t_s": 10135,
+   "clock": "16:05",
+   "agent": "author-11",
+   "role": "author",
+   "issue": "temet-work#13",
+   "state": "idle"
+  },
+  {
+   "t_s": 10140,
+   "clock": "16:05",
+   "agent": "author-10",
+   "role": "author",
+   "issue": "temet-work#12",
+   "state": "working"
+  },
+  {
+   "t_s": 10140,
+   "clock": "16:05",
+   "agent": "author-11",
+   "role": "author",
+   "issue": "temet-work#13",
+   "state": "working"
+  },
+  {
+   "t_s": 10350,
+   "clock": "16:09",
+   "issue": "temet-work#13",
+   "stage": "in review, round 1"
+  },
+  {
+   "t_s": 10350,
+   "clock": "16:09",
+   "agent": "reviewer-10",
+   "role": "reviewer",
+   "issue": "temet-work#13",
+   "state": "idle"
+  },
+  {
+   "t_s": 10351,
+   "clock": "16:09",
+   "issue": "temet-work#13",
+   "stage": "fixing, round 1"
+  },
+  {
+   "t_s": 10354,
+   "clock": "16:09",
+   "agent": "reviewer-10",
+   "role": "reviewer",
+   "issue": "temet-work#13",
+   "state": "working"
+  },
+  {
+   "t_s": 10358,
+   "clock": "16:09",
+   "agent": "author-11",
+   "role": "author",
+   "issue": "temet-work#13",
+   "state": "idle"
+  },
+  {
+   "t_s": 10360,
+   "clock": "16:09",
+   "agent": "author-11",
+   "role": "author",
+   "issue": "temet-work#13",
+   "state": "working"
+  },
+  {
+   "t_s": 10395,
+   "clock": "16:10",
+   "agent": "reviewer-10",
+   "role": "reviewer",
+   "issue": "temet-work#13",
+   "state": "idle"
+  },
+  {
+   "t_s": 10437,
+   "clock": "16:10",
+   "issue": "temet-work#24",
+   "stage": "new"
+  },
+  {
+   "t_s": 10437,
+   "clock": "16:10",
+   "issue": "temet-work#24",
+   "stage": "refining"
+  },
+  {
+   "t_s": 10437,
+   "clock": "16:10",
+   "agent": "refiner-14",
+   "role": "refiner",
+   "issue": "temet-work#24",
+   "state": "idle"
+  },
+  {
+   "t_s": 10437,
+   "clock": "16:10",
+   "issue": "temet-work#25",
+   "stage": "new"
+  },
+  {
+   "t_s": 10437,
+   "clock": "16:10",
+   "issue": "temet-work#26",
+   "stage": "new"
+  },
+  {
+   "t_s": 10437,
+   "clock": "16:10",
+   "issue": "temet-work#27",
+   "stage": "new"
+  },
+  {
+   "t_s": 10437,
+   "clock": "16:10",
+   "issue": "temet-work#28",
+   "stage": "new"
+  },
+  {
+   "t_s": 10440,
+   "clock": "16:10",
+   "issue": "temet-work#13",
+   "stage": "in review, round 1"
+  },
+  {
+   "t_s": 10440,
+   "clock": "16:10",
+   "agent": "reviewer-10",
+   "role": "reviewer",
+   "issue": "temet-work#13",
+   "state": "working"
+  },
+  {
+   "t_s": 10444,
+   "clock": "16:10",
+   "agent": "refiner-14",
+   "role": "refiner",
+   "issue": "temet-work#24",
+   "state": "working"
+  },
+  {
+   "t_s": 10444,
+   "clock": "16:10",
+   "agent": "author-11",
+   "role": "author",
+   "issue": "temet-work#13",
+   "state": "idle"
+  },
+  {
+   "t_s": 10454,
+   "clock": "16:11",
+   "agent": "reviewer-10",
+   "role": "reviewer",
+   "issue": "temet-work#13",
+   "state": "idle"
+  },
+  {
+   "t_s": 10470,
+   "clock": "16:11",
+   "issue": "temet-work#24",
+   "stage": "ready"
+  },
+  {
+   "t_s": 10470,
+   "clock": "16:11",
+   "agent": "refiner-14",
+   "state": "ended"
+  },
+  {
+   "t_s": 10470,
+   "clock": "16:11",
+   "issue": "temet-work#25",
+   "stage": "refining"
+  },
+  {
+   "t_s": 10470,
+   "clock": "16:11",
+   "agent": "refiner-15",
+   "role": "refiner",
+   "issue": "temet-work#25",
+   "state": "idle"
+  },
+  {
+   "t_s": 10475,
+   "clock": "16:11",
+   "agent": "refiner-15",
+   "role": "refiner",
+   "issue": "temet-work#25",
+   "state": "working"
+  },
+  {
+   "t_s": 10499,
+   "clock": "16:11",
+   "issue": "temet-work#29",
+   "stage": "new"
+  },
+  {
+   "t_s": 10499,
+   "clock": "16:11",
+   "issue": "temet-work#30",
+   "stage": "new"
+  },
+  {
+   "t_s": 10499,
+   "clock": "16:11",
+   "issue": "temet-work#31",
+   "stage": "new"
+  },
+  {
+   "t_s": 10504,
+   "clock": "16:11",
+   "issue": "temet-work#13",
+   "stage": "merging"
+  },
+  {
+   "t_s": 10504,
+   "clock": "16:11",
+   "issue": "temet-work#13",
+   "stage": "deploying"
+  },
+  {
+   "t_s": 10504,
+   "clock": "16:11",
+   "agent": "author-11",
+   "state": "ended"
+  },
+  {
+   "t_s": 10504,
+   "clock": "16:11",
+   "agent": "reviewer-10",
+   "state": "ended"
+  },
+  {
+   "t_s": 10504,
+   "clock": "16:11",
+   "issue": "temet-work#14",
+   "stage": "working"
+  },
+  {
+   "t_s": 10504,
+   "clock": "16:11",
+   "agent": "author-12",
+   "role": "author",
+   "issue": "temet-work#14",
+   "state": "idle"
+  },
+  {
+   "t_s": 10516,
+   "clock": "16:12",
+   "agent": "author-12",
+   "role": "author",
+   "issue": "temet-work#14",
+   "state": "working"
+  },
+  {
+   "t_s": 10517,
+   "clock": "16:12",
+   "issue": "temet-work#25",
+   "stage": "ready"
+  },
+  {
+   "t_s": 10517,
+   "clock": "16:12",
+   "agent": "refiner-15",
+   "state": "ended"
+  },
+  {
+   "t_s": 10517,
+   "clock": "16:12",
+   "issue": "temet-work#26",
+   "stage": "refining"
+  },
+  {
+   "t_s": 10517,
+   "clock": "16:12",
+   "agent": "refiner-16",
+   "role": "refiner",
+   "issue": "temet-work#26",
+   "state": "idle"
+  },
+  {
+   "t_s": 10522,
+   "clock": "16:12",
+   "agent": "refiner-16",
+   "role": "refiner",
+   "issue": "temet-work#26",
+   "state": "working"
+  },
+  {
+   "t_s": 10522,
+   "clock": "16:12",
+   "issue": "temet-work#13",
+   "stage": "verifying"
+  },
+  {
+   "t_s": 10525,
+   "clock": "16:12",
+   "issue": "temet-work#13",
+   "stage": "done"
+  },
+  {
+   "t_s": 10552,
+   "clock": "16:12",
+   "issue": "temet-work#26",
+   "stage": "ready"
+  },
+  {
+   "t_s": 10552,
+   "clock": "16:12",
+   "agent": "refiner-16",
+   "state": "ended"
+  },
+  {
+   "t_s": 10552,
+   "clock": "16:12",
+   "issue": "temet-work#27",
+   "stage": "refining"
+  },
+  {
+   "t_s": 10552,
+   "clock": "16:12",
+   "agent": "refiner-17",
+   "role": "refiner",
+   "issue": "temet-work#27",
+   "state": "idle"
+  },
+  {
+   "t_s": 10558,
+   "clock": "16:12",
+   "agent": "refiner-17",
+   "role": "refiner",
+   "issue": "temet-work#27",
+   "state": "working"
+  },
+  {
+   "t_s": 10584,
+   "clock": "16:13",
+   "issue": "temet-work#32",
+   "stage": "new"
+  },
+  {
+   "t_s": 10584,
+   "clock": "16:13",
+   "issue": "temet-work#33",
+   "stage": "new"
+  },
+  {
+   "t_s": 10584,
+   "clock": "16:13",
+   "issue": "temet-work#34",
+   "stage": "new"
+  },
+  {
+   "t_s": 10584,
+   "clock": "16:13",
+   "issue": "temet-work#35",
+   "stage": "new"
+  },
+  {
+   "t_s": 10584,
+   "clock": "16:13",
+   "issue": "temet-work#36",
+   "stage": "new"
+  },
+  {
+   "t_s": 10584,
+   "clock": "16:13",
+   "issue": "temet-work#37",
+   "stage": "new"
+  },
+  {
+   "t_s": 10584,
+   "clock": "16:13",
+   "issue": "temet-work#38",
+   "stage": "new"
+  },
+  {
+   "t_s": 10609,
+   "clock": "16:13",
+   "issue": "temet-work#27",
+   "stage": "ready"
+  },
+  {
+   "t_s": 10609,
+   "clock": "16:13",
+   "agent": "refiner-17",
+   "state": "ended"
+  },
+  {
+   "t_s": 10609,
+   "clock": "16:13",
+   "issue": "temet-work#28",
+   "stage": "refining"
+  },
+  {
+   "t_s": 10609,
+   "clock": "16:13",
+   "agent": "refiner-18",
+   "role": "refiner",
+   "issue": "temet-work#28",
+   "state": "idle"
+  },
+  {
+   "t_s": 10616,
+   "clock": "16:13",
+   "agent": "refiner-18",
+   "role": "refiner",
+   "issue": "temet-work#28",
+   "state": "working"
+  },
+  {
+   "t_s": 10640,
+   "clock": "16:14",
+   "agent": "author-10",
+   "role": "author",
+   "issue": "temet-work#12",
+   "state": "idle"
+  },
+  {
+   "t_s": 10644,
+   "clock": "16:14",
+   "agent": "author-12",
+   "role": "author",
+   "issue": "temet-work#14",
+   "state": "idle"
+  },
+  {
+   "t_s": 11244,
+   "clock": "16:24",
+   "agent": "author-10",
+   "role": "author",
+   "issue": "temet-work#12",
+   "state": "working"
+  },
+  {
+   "t_s": 11246,
+   "clock": "16:24",
+   "agent": "author-12",
+   "role": "author",
+   "issue": "temet-work#14",
+   "state": "working"
+  },
+  {
+   "t_s": 11500,
+   "clock": "16:28",
+   "issue": "temet-work#31",
+   "stage": "done"
+  },
+  {
+   "t_s": 11744,
+   "clock": "16:32",
+   "issue": "temet-work#40",
+   "stage": "new"
+  },
+  {
+   "t_s": 11744,
+   "clock": "16:32",
+   "issue": "temet-work#41",
+   "stage": "new"
+  },
+  {
+   "t_s": 11744,
+   "clock": "16:32",
+   "issue": "temet-work#42",
+   "stage": "new"
+  },
+  {
+   "t_s": 13938,
+   "clock": "17:09",
+   "issue": "temet-work#43",
+   "stage": "new"
+  },
+  {
+   "t_s": 16088,
+   "clock": "17:45",
+   "issue": "temet-work#28",
+   "stage": "ready"
+  },
+  {
+   "t_s": 16088,
+   "clock": "17:45",
+   "agent": "refiner-18",
+   "state": "ended"
+  },
+  {
+   "t_s": 16088,
+   "clock": "17:45",
+   "issue": "temet-work#29",
+   "stage": "refining"
+  },
+  {
+   "t_s": 16088,
+   "clock": "17:45",
+   "agent": "refiner-19",
+   "role": "refiner",
+   "issue": "temet-work#29",
+   "state": "idle"
+  },
+  {
+   "t_s": 16095,
+   "clock": "17:45",
+   "agent": "refiner-19",
+   "role": "refiner",
+   "issue": "temet-work#29",
+   "state": "working"
+  },
+  {
+   "t_s": 16195,
+   "clock": "17:46",
+   "issue": "temet-work#14",
+   "stage": "in review, round 1"
+  },
+  {
+   "t_s": 16195,
+   "clock": "17:46",
+   "agent": "reviewer-11",
+   "role": "reviewer",
+   "issue": "temet-work#14",
+   "state": "idle"
+  },
+  {
+   "t_s": 16202,
+   "clock": "17:46",
+   "agent": "author-12",
+   "role": "author",
+   "issue": "temet-work#14",
+   "state": "idle"
+  },
+  {
+   "t_s": 16202,
+   "clock": "17:46",
+   "agent": "reviewer-11",
+   "role": "reviewer",
+   "issue": "temet-work#14",
+   "state": "working"
+  },
+  {
+   "t_s": 16247,
+   "clock": "17:47",
+   "issue": "temet-work#29",
+   "stage": "ready"
+  },
+  {
+   "t_s": 16247,
+   "clock": "17:47",
+   "agent": "refiner-19",
+   "state": "ended"
+  },
+  {
+   "t_s": 16247,
+   "clock": "17:47",
+   "issue": "temet-work#30",
+   "stage": "refining"
+  },
+  {
+   "t_s": 16247,
+   "clock": "17:47",
+   "agent": "refiner-20",
+   "role": "refiner",
+   "issue": "temet-work#30",
+   "state": "idle"
+  },
+  {
+   "t_s": 16252,
+   "clock": "17:47",
+   "agent": "refiner-20",
+   "role": "refiner",
+   "issue": "temet-work#30",
+   "state": "working"
+  },
+  {
+   "t_s": 16284,
+   "clock": "17:48",
+   "issue": "temet-work#12",
+   "stage": "in review, round 1"
+  },
+  {
+   "t_s": 16284,
+   "clock": "17:48",
+   "agent": "reviewer-12",
+   "role": "reviewer",
+   "issue": "temet-work#12",
+   "state": "idle"
+  },
+  {
+   "t_s": 16289,
+   "clock": "17:48",
+   "agent": "author-12",
+   "role": "author",
+   "issue": "temet-work#14",
+   "state": "working"
+  },
+  {
+   "t_s": 16293,
+   "clock": "17:48",
+   "agent": "reviewer-12",
+   "role": "reviewer",
+   "issue": "temet-work#12",
+   "state": "working"
+  },
+  {
+   "t_s": 16299,
+   "clock": "17:48",
+   "agent": "author-12",
+   "role": "author",
+   "issue": "temet-work#14",
+   "state": "idle"
+  },
+  {
+   "t_s": 16470,
+   "clock": "17:51",
+   "issue": "temet-work#14",
+   "stage": "merging"
+  },
+  {
+   "t_s": 16470,
+   "clock": "17:51",
+   "issue": "temet-work#14",
+   "stage": "deploying"
+  },
+  {
+   "t_s": 16470,
+   "clock": "17:51",
+   "agent": "author-12",
+   "state": "ended"
+  },
+  {
+   "t_s": 16470,
+   "clock": "17:51",
+   "agent": "reviewer-11",
+   "state": "ended"
+  },
+  {
+   "t_s": 16470,
+   "clock": "17:51",
+   "issue": "temet-work#15",
+   "stage": "working"
+  },
+  {
+   "t_s": 16470,
+   "clock": "17:51",
+   "agent": "author-13",
+   "role": "author",
+   "issue": "temet-work#15",
+   "state": "idle"
+  },
+  {
+   "t_s": 16485,
+   "clock": "17:51",
+   "agent": "author-13",
+   "role": "author",
+   "issue": "temet-work#15",
+   "state": "working"
+  },
+  {
+   "t_s": 16492,
+   "clock": "17:51",
+   "issue": "temet-work#12",
+   "stage": "fixing, round 1"
+  },
+  {
+   "t_s": 16492,
+   "clock": "17:51",
+   "issue": "temet-work#14",
+   "stage": "verifying"
+  },
+  {
+   "t_s": 16496,
+   "clock": "17:51",
+   "issue": "temet-work#14",
+   "stage": "done"
+  },
+  {
+   "t_s": 16501,
+   "clock": "17:51",
+   "issue": "temet-work#30",
+   "stage": "ready"
+  },
+  {
+   "t_s": 16501,
+   "clock": "17:51",
+   "agent": "refiner-20",
+   "state": "ended"
+  },
+  {
+   "t_s": 16501,
+   "clock": "17:51",
+   "issue": "temet-work#32",
+   "stage": "refining"
+  },
+  {
+   "t_s": 16501,
+   "clock": "17:51",
+   "agent": "refiner-21",
+   "role": "refiner",
+   "issue": "temet-work#32",
+   "state": "idle"
+  },
+  {
+   "t_s": 16507,
+   "clock": "17:52",
+   "agent": "refiner-21",
+   "role": "refiner",
+   "issue": "temet-work#32",
+   "state": "working"
+  },
+  {
+   "t_s": 16622,
+   "clock": "17:53",
+   "agent": "reviewer-12",
+   "role": "reviewer",
+   "issue": "temet-work#12",
+   "state": "idle"
+  },
+  {
+   "t_s": 16711,
+   "clock": "17:55",
+   "issue": "temet-work#32",
+   "stage": "ready"
+  },
+  {
+   "t_s": 16711,
+   "clock": "17:55",
+   "agent": "refiner-21",
+   "state": "ended"
+  },
+  {
+   "t_s": 16711,
+   "clock": "17:55",
+   "issue": "temet-work#33",
+   "stage": "refining"
+  },
+  {
+   "t_s": 16711,
+   "clock": "17:55",
+   "agent": "refiner-22",
+   "role": "refiner",
+   "issue": "temet-work#33",
+   "state": "idle"
+  },
+  {
+   "t_s": 16717,
+   "clock": "17:55",
+   "agent": "refiner-22",
+   "role": "refiner",
+   "issue": "temet-work#33",
+   "state": "working"
+  },
+  {
+   "t_s": 16768,
+   "clock": "17:56",
+   "issue": "temet-work#12",
+   "stage": "in review, round 1"
+  },
+  {
+   "t_s": 16770,
+   "clock": "17:56",
+   "agent": "reviewer-12",
+   "role": "reviewer",
+   "issue": "temet-work#12",
+   "state": "working"
+  },
+  {
+   "t_s": 16780,
+   "clock": "17:56",
+   "agent": "author-10",
+   "role": "author",
+   "issue": "temet-work#12",
+   "state": "idle"
+  },
+  {
+   "t_s": 16783,
+   "clock": "17:56",
+   "agent": "author-10",
+   "role": "author",
+   "issue": "temet-work#12",
+   "state": "working"
+  },
+  {
+   "t_s": 16795,
+   "clock": "17:56",
+   "agent": "author-10",
+   "role": "author",
+   "issue": "temet-work#12",
+   "state": "idle"
+  },
+  {
+   "t_s": 16831,
+   "clock": "17:57",
+   "issue": "temet-work#12",
+   "stage": "fixing, round 1"
+  },
+  {
+   "t_s": 16831,
+   "clock": "17:57",
+   "agent": "author-10",
+   "role": "author",
+   "issue": "temet-work#12",
+   "state": "working"
+  },
+  {
+   "t_s": 16864,
+   "clock": "17:57",
+   "agent": "reviewer-12",
+   "role": "reviewer",
+   "issue": "temet-work#12",
+   "state": "idle"
+  },
+  {
+   "t_s": 17031,
+   "clock": "18:00",
+   "issue": "temet-work#33",
+   "stage": "ready"
+  },
+  {
+   "t_s": 17031,
+   "clock": "18:00",
+   "agent": "refiner-22",
+   "state": "ended"
+  },
+  {
+   "t_s": 17031,
+   "clock": "18:00",
+   "issue": "temet-work#34",
+   "stage": "refining"
+  },
+  {
+   "t_s": 17031,
+   "clock": "18:00",
+   "agent": "refiner-23",
+   "role": "refiner",
+   "issue": "temet-work#34",
+   "state": "idle"
+  },
+  {
+   "t_s": 17036,
+   "clock": "18:00",
+   "agent": "refiner-23",
+   "role": "refiner",
+   "issue": "temet-work#34",
+   "state": "working"
+  },
+  {
+   "t_s": 17210,
+   "clock": "18:03",
+   "issue": "temet-work#34",
+   "stage": "ready"
+  },
+  {
+   "t_s": 17210,
+   "clock": "18:03",
+   "agent": "refiner-23",
+   "state": "ended"
+  },
+  {
+   "t_s": 17210,
+   "clock": "18:03",
+   "issue": "temet-work#35",
+   "stage": "refining"
+  },
+  {
+   "t_s": 17210,
+   "clock": "18:03",
+   "agent": "refiner-24",
+   "role": "refiner",
+   "issue": "temet-work#35",
+   "state": "idle"
+  },
+  {
+   "t_s": 17217,
+   "clock": "18:03",
+   "agent": "refiner-24",
+   "role": "refiner",
+   "issue": "temet-work#35",
+   "state": "working"
+  },
+  {
+   "t_s": 17224,
+   "clock": "18:03",
+   "issue": "temet-work#26",
+   "stage": "done"
+  },
+  {
+   "t_s": 17395,
+   "clock": "18:06",
+   "issue": "temet-work#12",
+   "stage": "in review, round 2"
+  },
+  {
+   "t_s": 17396,
+   "clock": "18:06",
+   "agent": "reviewer-12",
+   "role": "reviewer",
+   "issue": "temet-work#12",
+   "state": "working"
+  },
+  {
+   "t_s": 17398,
+   "clock": "18:06",
+   "agent": "author-10",
+   "role": "author",
+   "issue": "temet-work#12",
+   "state": "idle"
+  },
+  {
+   "t_s": 17439,
+   "clock": "18:07",
+   "issue": "temet-work#35",
+   "stage": "ready"
+  },
+  {
+   "t_s": 17439,
+   "clock": "18:07",
+   "agent": "refiner-24",
+   "state": "ended"
+  },
+  {
+   "t_s": 17439,
+   "clock": "18:07",
+   "issue": "temet-work#36",
+   "stage": "refining"
+  },
+  {
+   "t_s": 17439,
+   "clock": "18:07",
+   "agent": "refiner-25",
+   "role": "refiner",
+   "issue": "temet-work#36",
+   "state": "idle"
+  },
+  {
+   "t_s": 17445,
+   "clock": "18:07",
+   "agent": "refiner-25",
+   "role": "refiner",
+   "issue": "temet-work#36",
+   "state": "working"
+  },
+  {
+   "t_s": 17499,
+   "clock": "18:08",
+   "issue": "temet-work#12",
+   "stage": "merging"
+  },
+  {
+   "t_s": 17499,
+   "clock": "18:08",
+   "issue": "temet-work#12",
+   "stage": "deploying"
+  },
+  {
+   "t_s": 17499,
+   "clock": "18:08",
+   "agent": "author-10",
+   "state": "ended"
+  },
+  {
+   "t_s": 17499,
+   "clock": "18:08",
+   "agent": "reviewer-12",
+   "state": "ended"
+  },
+  {
+   "t_s": 17499,
+   "clock": "18:08",
+   "issue": "temet-work#24",
+   "stage": "working"
+  },
+  {
+   "t_s": 17499,
+   "clock": "18:08",
+   "agent": "author-14",
+   "role": "author",
+   "issue": "temet-work#24",
+   "state": "idle"
+  },
+  {
+   "t_s": 17512,
+   "clock": "18:08",
+   "agent": "author-14",
+   "role": "author",
+   "issue": "temet-work#24",
+   "state": "working"
+  },
+  {
+   "t_s": 17524,
+   "clock": "18:08",
+   "issue": "temet-work#12",
+   "stage": "verifying"
+  },
+  {
+   "t_s": 17527,
+   "clock": "18:09",
+   "issue": "temet-work#12",
+   "stage": "done"
+  },
+  {
+   "t_s": 17586,
+   "clock": "18:09",
+   "issue": "temet-work#47",
+   "stage": "new"
+  },
+  {
+   "t_s": 17586,
+   "clock": "18:09",
+   "issue": "temet-work#48",
+   "stage": "new"
+  },
+  {
+   "t_s": 17696,
+   "clock": "18:11",
+   "issue": "temet-work#36",
+   "stage": "ready"
+  },
+  {
+   "t_s": 17696,
+   "clock": "18:11",
+   "agent": "refiner-25",
+   "state": "ended"
+  },
+  {
+   "t_s": 17696,
+   "clock": "18:11",
+   "issue": "temet-work#37",
+   "stage": "refining"
+  },
+  {
+   "t_s": 17696,
+   "clock": "18:11",
+   "agent": "refiner-26",
+   "role": "refiner",
+   "issue": "temet-work#37",
+   "state": "idle"
+  },
+  {
+   "t_s": 17702,
+   "clock": "18:11",
+   "agent": "refiner-26",
+   "role": "refiner",
+   "issue": "temet-work#37",
+   "state": "working"
+  },
+  {
+   "t_s": 17881,
+   "clock": "18:14",
+   "issue": "temet-work#24",
+   "stage": "in review, round 1"
+  },
+  {
+   "t_s": 17881,
+   "clock": "18:14",
+   "agent": "reviewer-13",
+   "role": "reviewer",
+   "issue": "temet-work#24",
+   "state": "idle"
+  },
+  {
+   "t_s": 17886,
+   "clock": "18:14",
+   "agent": "reviewer-13",
+   "role": "reviewer",
+   "issue": "temet-work#24",
+   "state": "working"
+  },
+  {
+   "t_s": 17888,
+   "clock": "18:15",
+   "agent": "author-14",
+   "role": "author",
+   "issue": "temet-work#24",
+   "state": "idle"
+  },
+  {
+   "t_s": 17921,
+   "clock": "18:15",
+   "issue": "temet-work#37",
+   "stage": "ready"
+  },
+  {
+   "t_s": 17921,
+   "clock": "18:15",
+   "agent": "refiner-26",
+   "state": "ended"
+  },
+  {
+   "t_s": 17921,
+   "clock": "18:15",
+   "issue": "temet-work#38",
+   "stage": "refining"
+  },
+  {
+   "t_s": 17921,
+   "clock": "18:15",
+   "agent": "refiner-27",
+   "role": "refiner",
+   "issue": "temet-work#38",
+   "state": "idle"
+  },
+  {
+   "t_s": 17927,
+   "clock": "18:15",
+   "agent": "refiner-27",
+   "role": "refiner",
+   "issue": "temet-work#38",
+   "state": "working"
+  },
+  {
+   "t_s": 18048,
+   "clock": "18:17",
+   "issue": "temet-work#38",
+   "stage": "ready"
+  },
+  {
+   "t_s": 18048,
+   "clock": "18:17",
+   "agent": "refiner-27",
+   "state": "ended"
+  },
+  {
+   "t_s": 18048,
+   "clock": "18:17",
+   "issue": "temet-work#40",
+   "stage": "refining"
+  },
+  {
+   "t_s": 18048,
+   "clock": "18:17",
+   "agent": "refiner-28",
+   "role": "refiner",
+   "issue": "temet-work#40",
+   "state": "idle"
+  },
+  {
+   "t_s": 18053,
+   "clock": "18:17",
+   "agent": "refiner-28",
+   "role": "refiner",
+   "issue": "temet-work#40",
+   "state": "working"
+  },
+  {
+   "t_s": 18056,
+   "clock": "18:17",
+   "issue": "temet-work#15",
+   "stage": "in review, round 1"
+  },
+  {
+   "t_s": 18056,
+   "clock": "18:17",
+   "agent": "reviewer-14",
+   "role": "reviewer",
+   "issue": "temet-work#15",
+   "state": "idle"
+  },
+  {
+   "t_s": 18060,
+   "clock": "18:17",
+   "agent": "reviewer-14",
+   "role": "reviewer",
+   "issue": "temet-work#15",
+   "state": "working"
+  },
+  {
+   "t_s": 18083,
+   "clock": "18:18",
+   "agent": "author-13",
+   "role": "author",
+   "issue": "temet-work#15",
+   "state": "idle"
+  },
+  {
+   "t_s": 18214,
+   "clock": "18:20",
+   "issue": "temet-work#24",
+   "stage": "merging"
+  },
+  {
+   "t_s": 18214,
+   "clock": "18:20",
+   "issue": "temet-work#24",
+   "stage": "deploying"
+  },
+  {
+   "t_s": 18214,
+   "clock": "18:20",
+   "agent": "author-14",
+   "state": "ended"
+  },
+  {
+   "t_s": 18214,
+   "clock": "18:20",
+   "agent": "reviewer-13",
+   "state": "ended"
+  },
+  {
+   "t_s": 18214,
+   "clock": "18:20",
+   "issue": "temet-work#25",
+   "stage": "working"
+  },
+  {
+   "t_s": 18214,
+   "clock": "18:20",
+   "agent": "author-15",
+   "role": "author",
+   "issue": "temet-work#25",
+   "state": "idle"
+  },
+  {
+   "t_s": 18226,
+   "clock": "18:20",
+   "agent": "author-15",
+   "role": "author",
+   "issue": "temet-work#25",
+   "state": "working"
+  },
+  {
+   "t_s": 18230,
+   "clock": "18:20",
+   "issue": "temet-work#24",
+   "stage": "verifying"
+  },
+  {
+   "t_s": 18234,
+   "clock": "18:20",
+   "issue": "temet-work#24",
+   "stage": "done"
+  },
+  {
+   "t_s": 18305,
+   "clock": "18:21",
+   "issue": "temet-work#40",
+   "stage": "ready"
+  },
+  {
+   "t_s": 18305,
+   "clock": "18:21",
+   "agent": "refiner-28",
+   "state": "ended"
+  },
+  {
+   "t_s": 18305,
+   "clock": "18:21",
+   "issue": "temet-work#41",
+   "stage": "refining"
+  },
+  {
+   "t_s": 18305,
+   "clock": "18:21",
+   "agent": "refiner-29",
+   "role": "refiner",
+   "issue": "temet-work#41",
+   "state": "idle"
+  },
+  {
+   "t_s": 18310,
+   "clock": "18:22",
+   "agent": "refiner-29",
+   "role": "refiner",
+   "issue": "temet-work#41",
+   "state": "working"
+  },
+  {
+   "t_s": 18410,
+   "clock": "18:23",
+   "issue": "temet-work#15",
+   "stage": "merging"
+  },
+  {
+   "t_s": 18410,
+   "clock": "18:23",
+   "issue": "temet-work#15",
+   "stage": "deploying"
+  },
+  {
+   "t_s": 18410,
+   "clock": "18:23",
+   "agent": "author-13",
+   "state": "ended"
+  },
+  {
+   "t_s": 18410,
+   "clock": "18:23",
+   "agent": "reviewer-14",
+   "state": "ended"
+  },
+  {
+   "t_s": 18410,
+   "clock": "18:23",
+   "issue": "temet-work#28",
+   "stage": "working"
+  },
+  {
+   "t_s": 18410,
+   "clock": "18:23",
+   "agent": "author-16",
+   "role": "author",
+   "issue": "temet-work#28",
+   "state": "idle"
+  },
+  {
+   "t_s": 18424,
+   "clock": "18:23",
+   "agent": "author-16",
+   "role": "author",
+   "issue": "temet-work#28",
+   "state": "working"
+  },
+  {
+   "t_s": 18430,
+   "clock": "18:24",
+   "issue": "temet-work#41",
+   "stage": "ready"
+  },
+  {
+   "t_s": 18430,
+   "clock": "18:24",
+   "agent": "refiner-29",
+   "state": "ended"
+  },
+  {
+   "t_s": 18430,
+   "clock": "18:24",
+   "issue": "temet-work#42",
+   "stage": "refining"
+  },
+  {
+   "t_s": 18430,
+   "clock": "18:24",
+   "agent": "refiner-30",
+   "role": "refiner",
+   "issue": "temet-work#42",
+   "state": "idle"
+  },
+  {
+   "t_s": 18434,
+   "clock": "18:24",
+   "agent": "refiner-30",
+   "role": "refiner",
+   "issue": "temet-work#42",
+   "state": "working"
+  },
+  {
+   "t_s": 18434,
+   "clock": "18:24",
+   "issue": "temet-work#15",
+   "stage": "verifying"
+  },
+  {
+   "t_s": 18437,
+   "clock": "18:24",
+   "issue": "temet-work#15",
+   "stage": "done"
+  },
+  {
+   "t_s": 18562,
+   "clock": "18:26",
+   "issue": "temet-work#42",
+   "stage": "ready"
+  },
+  {
+   "t_s": 18562,
+   "clock": "18:26",
+   "agent": "refiner-30",
+   "state": "ended"
+  },
+  {
+   "t_s": 18562,
+   "clock": "18:26",
+   "issue": "temet-work#43",
+   "stage": "refining"
+  },
+  {
+   "t_s": 18562,
+   "clock": "18:26",
+   "agent": "refiner-31",
+   "role": "refiner",
+   "issue": "temet-work#43",
+   "state": "idle"
+  },
+  {
+   "t_s": 18567,
+   "clock": "18:26",
+   "agent": "refiner-31",
+   "role": "refiner",
+   "issue": "temet-work#43",
+   "state": "working"
+  },
+  {
+   "t_s": 18594,
+   "clock": "18:26",
+   "issue": "temet-work#25",
+   "stage": "in review, round 1"
+  },
+  {
+   "t_s": 18594,
+   "clock": "18:26",
+   "agent": "reviewer-15",
+   "role": "reviewer",
+   "issue": "temet-work#25",
+   "state": "idle"
+  },
+  {
+   "t_s": 18598,
+   "clock": "18:26",
+   "agent": "reviewer-15",
+   "role": "reviewer",
+   "issue": "temet-work#25",
+   "state": "working"
+  },
+  {
+   "t_s": 18667,
+   "clock": "18:28",
+   "agent": "author-15",
+   "role": "author",
+   "issue": "temet-work#25",
+   "state": "idle"
+  },
+  {
+   "t_s": 18740,
+   "clock": "18:29",
+   "issue": "temet-work#51",
+   "stage": "new"
+  },
+  {
+   "t_s": 18740,
+   "clock": "18:29",
+   "issue": "temet-work#52",
+   "stage": "new"
+  },
+  {
+   "t_s": 18740,
+   "clock": "18:29",
+   "issue": "temet-work#53",
+   "stage": "new"
+  },
+  {
+   "t_s": 18754,
+   "clock": "18:29",
+   "issue": "temet-work#25",
+   "stage": "merging"
+  },
+  {
+   "t_s": 18754,
+   "clock": "18:29",
+   "issue": "temet-work#25",
+   "stage": "deploying"
+  },
+  {
+   "t_s": 18754,
+   "clock": "18:29",
+   "agent": "author-15",
+   "state": "ended"
+  },
+  {
+   "t_s": 18754,
+   "clock": "18:29",
+   "agent": "reviewer-15",
+   "state": "ended"
+  },
+  {
+   "t_s": 18754,
+   "clock": "18:29",
+   "issue": "temet-work#27",
+   "stage": "working"
+  },
+  {
+   "t_s": 18754,
+   "clock": "18:29",
+   "agent": "author-17",
+   "role": "author",
+   "issue": "temet-work#27",
+   "state": "idle"
+  },
+  {
+   "t_s": 18767,
+   "clock": "18:29",
+   "agent": "author-17",
+   "role": "author",
+   "issue": "temet-work#27",
+   "state": "working"
+  },
+  {
+   "t_s": 18769,
+   "clock": "18:29",
+   "issue": "temet-work#25",
+   "stage": "verifying"
+  },
+  {
+   "t_s": 18772,
+   "clock": "18:29",
+   "issue": "temet-work#25",
+   "stage": "done"
+  },
+  {
+   "t_s": 18845,
+   "clock": "18:30",
+   "issue": "temet-work#43",
+   "stage": "ready"
+  },
+  {
+   "t_s": 18845,
+   "clock": "18:30",
+   "agent": "refiner-31",
+   "state": "ended"
+  },
+  {
+   "t_s": 18845,
+   "clock": "18:30",
+   "issue": "temet-work#47",
+   "stage": "refining"
+  },
+  {
+   "t_s": 18845,
+   "clock": "18:30",
+   "agent": "refiner-32",
+   "role": "refiner",
+   "issue": "temet-work#47",
+   "state": "idle"
+  },
+  {
+   "t_s": 18851,
+   "clock": "18:31",
+   "agent": "refiner-32",
+   "role": "refiner",
+   "issue": "temet-work#47",
+   "state": "working"
+  },
+  {
+   "t_s": 19149,
+   "clock": "18:36",
+   "issue": "temet-work#47",
+   "stage": "ready"
+  },
+  {
+   "t_s": 19149,
+   "clock": "18:36",
+   "agent": "refiner-32",
+   "state": "ended"
+  },
+  {
+   "t_s": 19149,
+   "clock": "18:36",
+   "issue": "temet-work#48",
+   "stage": "refining"
+  },
+  {
+   "t_s": 19149,
+   "clock": "18:36",
+   "agent": "refiner-33",
+   "role": "refiner",
+   "issue": "temet-work#48",
+   "state": "idle"
+  },
+  {
+   "t_s": 19155,
+   "clock": "18:36",
+   "agent": "refiner-33",
+   "role": "refiner",
+   "issue": "temet-work#48",
+   "state": "working"
+  },
+  {
+   "t_s": 19337,
+   "clock": "18:39",
+   "issue": "temet-work#48",
+   "stage": "ready"
+  },
+  {
+   "t_s": 19337,
+   "clock": "18:39",
+   "agent": "refiner-33",
+   "state": "ended"
+  },
+  {
+   "t_s": 19337,
+   "clock": "18:39",
+   "issue": "temet-work#51",
+   "stage": "refining"
+  },
+  {
+   "t_s": 19337,
+   "clock": "18:39",
+   "agent": "refiner-34",
+   "role": "refiner",
+   "issue": "temet-work#51",
+   "state": "idle"
+  },
+  {
+   "t_s": 19343,
+   "clock": "18:39",
+   "agent": "refiner-34",
+   "role": "refiner",
+   "issue": "temet-work#51",
+   "state": "working"
+  },
+  {
+   "t_s": 19648,
+   "clock": "18:44",
+   "issue": "temet-work#51",
+   "stage": "ready"
+  },
+  {
+   "t_s": 19648,
+   "clock": "18:44",
+   "agent": "refiner-34",
+   "state": "ended"
+  },
+  {
+   "t_s": 19648,
+   "clock": "18:44",
+   "issue": "temet-work#52",
+   "stage": "refining"
+  },
+  {
+   "t_s": 19648,
+   "clock": "18:44",
+   "agent": "refiner-35",
+   "role": "refiner",
+   "issue": "temet-work#52",
+   "state": "idle"
+  },
+  {
+   "t_s": 19654,
+   "clock": "18:44",
+   "agent": "refiner-35",
+   "role": "refiner",
+   "issue": "temet-work#52",
+   "state": "working"
+  },
+  {
+   "t_s": 19867,
+   "clock": "18:48",
+   "issue": "temet-work#54",
+   "stage": "new"
+  },
+  {
+   "t_s": 19867,
+   "clock": "18:48",
+   "issue": "temet-work#55",
+   "stage": "new"
+  },
+  {
+   "t_s": 19873,
+   "clock": "18:48",
+   "issue": "temet-work#52",
+   "stage": "ready"
+  },
+  {
+   "t_s": 19873,
+   "clock": "18:48",
+   "agent": "refiner-35",
+   "state": "ended"
+  },
+  {
+   "t_s": 19873,
+   "clock": "18:48",
+   "issue": "temet-work#53",
+   "stage": "refining"
+  },
+  {
+   "t_s": 19873,
+   "clock": "18:48",
+   "agent": "refiner-36",
+   "role": "refiner",
+   "issue": "temet-work#53",
+   "state": "idle"
+  },
+  {
+   "t_s": 19878,
+   "clock": "18:48",
+   "agent": "refiner-36",
+   "role": "refiner",
+   "issue": "temet-work#53",
+   "state": "working"
+  },
+  {
+   "t_s": 19994,
+   "clock": "18:50",
+   "issue": "temet-work#27",
+   "stage": "in review, round 1"
+  },
+  {
+   "t_s": 19994,
+   "clock": "18:50",
+   "agent": "reviewer-16",
+   "role": "reviewer",
+   "issue": "temet-work#27",
+   "state": "idle"
+  },
+  {
+   "t_s": 19997,
+   "clock": "18:50",
+   "agent": "reviewer-16",
+   "role": "reviewer",
+   "issue": "temet-work#27",
+   "state": "working"
+  },
+  {
+   "t_s": 20007,
+   "clock": "18:50",
+   "agent": "author-17",
+   "role": "author",
+   "issue": "temet-work#27",
+   "state": "idle"
+  },
+  {
+   "t_s": 20115,
+   "clock": "18:52",
+   "issue": "temet-work#53",
+   "stage": "ready"
+  },
+  {
+   "t_s": 20115,
+   "clock": "18:52",
+   "agent": "refiner-36",
+   "state": "ended"
+  },
+  {
+   "t_s": 20115,
+   "clock": "18:52",
+   "issue": "temet-work#54",
+   "stage": "refining"
+  },
+  {
+   "t_s": 20115,
+   "clock": "18:52",
+   "agent": "refiner-37",
+   "role": "refiner",
+   "issue": "temet-work#54",
+   "state": "idle"
+  },
+  {
+   "t_s": 20122,
+   "clock": "18:52",
+   "agent": "refiner-37",
+   "role": "refiner",
+   "issue": "temet-work#54",
+   "state": "working"
+  },
+  {
+   "t_s": 20370,
+   "clock": "18:56",
+   "issue": "temet-work#27",
+   "stage": "merging"
+  },
+  {
+   "t_s": 20370,
+   "clock": "18:56",
+   "issue": "temet-work#27",
+   "stage": "deploying"
+  },
+  {
+   "t_s": 20370,
+   "clock": "18:56",
+   "agent": "author-17",
+   "state": "ended"
+  },
+  {
+   "t_s": 20370,
+   "clock": "18:56",
+   "agent": "reviewer-16",
+   "state": "ended"
+  },
+  {
+   "t_s": 20370,
+   "clock": "18:56",
+   "issue": "temet-work#29",
+   "stage": "working"
+  },
+  {
+   "t_s": 20370,
+   "clock": "18:56",
+   "agent": "author-18",
+   "role": "author",
+   "issue": "temet-work#29",
+   "state": "idle"
+  },
+  {
+   "t_s": 20379,
+   "clock": "18:56",
+   "issue": "temet-work#54",
+   "stage": "ready"
+  },
+  {
+   "t_s": 20379,
+   "clock": "18:56",
+   "agent": "refiner-37",
+   "state": "ended"
+  },
+  {
+   "t_s": 20379,
+   "clock": "18:56",
+   "issue": "temet-work#55",
+   "stage": "refining"
+  },
+  {
+   "t_s": 20379,
+   "clock": "18:56",
+   "agent": "refiner-38",
+   "role": "refiner",
+   "issue": "temet-work#55",
+   "state": "idle"
+  },
+  {
+   "t_s": 20384,
+   "clock": "18:56",
+   "agent": "author-18",
+   "role": "author",
+   "issue": "temet-work#29",
+   "state": "working"
+  },
+  {
+   "t_s": 20390,
+   "clock": "18:56",
+   "agent": "refiner-38",
+   "role": "refiner",
+   "issue": "temet-work#55",
+   "state": "working"
+  },
+  {
+   "t_s": 20394,
+   "clock": "18:56",
+   "issue": "temet-work#27",
+   "stage": "verifying"
+  },
+  {
+   "t_s": 20397,
+   "clock": "18:56",
+   "issue": "temet-work#27",
+   "stage": "done"
+  },
+  {
+   "t_s": 20535,
+   "clock": "18:59",
+   "issue": "temet-work#55",
+   "stage": "ready"
+  },
+  {
+   "t_s": 20535,
+   "clock": "18:59",
+   "agent": "refiner-38",
+   "state": "ended"
+  },
+  {
+   "t_s": 20543,
+   "clock": "18:59",
+   "issue": "temet-work#29",
+   "stage": "in review, round 1"
+  },
+  {
+   "t_s": 20543,
+   "clock": "18:59",
+   "agent": "reviewer-17",
+   "role": "reviewer",
+   "issue": "temet-work#29",
+   "state": "idle"
+  },
+  {
+   "t_s": 20547,
+   "clock": "18:59",
+   "agent": "reviewer-17",
+   "role": "reviewer",
+   "issue": "temet-work#29",
+   "state": "working"
+  },
+  {
+   "t_s": 20648,
+   "clock": "19:01",
+   "agent": "author-18",
+   "role": "author",
+   "issue": "temet-work#29",
+   "state": "idle"
+  },
+  {
+   "t_s": 20692,
+   "clock": "19:01",
+   "issue": "temet-work#29",
+   "stage": "merging"
+  },
+  {
+   "t_s": 20692,
+   "clock": "19:01",
+   "issue": "temet-work#29",
+   "stage": "deploying"
+  },
+  {
+   "t_s": 20692,
+   "clock": "19:01",
+   "agent": "author-18",
+   "state": "ended"
+  },
+  {
+   "t_s": 20692,
+   "clock": "19:01",
+   "agent": "reviewer-17",
+   "state": "ended"
+  },
+  {
+   "t_s": 20692,
+   "clock": "19:01",
+   "issue": "temet-work#30",
+   "stage": "working"
+  },
+  {
+   "t_s": 20692,
+   "clock": "19:01",
+   "agent": "author-19",
+   "role": "author",
+   "issue": "temet-work#30",
+   "state": "idle"
+  },
+  {
+   "t_s": 20705,
+   "clock": "19:01",
+   "agent": "author-19",
+   "role": "author",
+   "issue": "temet-work#30",
+   "state": "working"
+  },
+  {
+   "t_s": 20709,
+   "clock": "19:02",
+   "issue": "temet-work#29",
+   "stage": "verifying"
+  },
+  {
+   "t_s": 20712,
+   "clock": "19:02",
+   "issue": "temet-work#29",
+   "stage": "done"
+  },
+  {
+   "t_s": 21015,
+   "clock": "19:07",
+   "issue": "temet-work#58",
+   "stage": "new"
+  },
+  {
+   "t_s": 21015,
+   "clock": "19:07",
+   "issue": "temet-work#58",
+   "stage": "refining"
+  },
+  {
+   "t_s": 21015,
+   "clock": "19:07",
+   "agent": "refiner-39",
+   "role": "refiner",
+   "issue": "temet-work#58",
+   "state": "idle"
+  },
+  {
+   "t_s": 21030,
+   "clock": "19:07",
+   "agent": "refiner-39",
+   "role": "refiner",
+   "issue": "temet-work#58",
+   "state": "working"
+  },
+  {
+   "t_s": 21137,
+   "clock": "19:09",
+   "issue": "temet-work#59",
+   "stage": "new"
+  }
+ ]
+}

@@ -1,6 +1,7 @@
 # Working on temet-work
 
-temet-work runs groups of coding-agent sessions through tickets, from refining to merged
+temet-work is an autonomous agent run system to organize and work through major features and work. It works from plans, issues,
+to coding and reviewing to merging and continuing with word.
 and deployed code. How the code is divided and why: `docs/architecture.md`. Read it
 before you change code.
 

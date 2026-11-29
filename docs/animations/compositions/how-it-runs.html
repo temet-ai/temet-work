@@ -1,0 +1,42 @@
+<template>
+<style>
+#root{position:absolute;inset:0}
+.how-heading{position:absolute;left:32px;top:30px}.how-subtitle{position:absolute;right:32px;top:38px;color:var(--bp-typography-color-muted);font-size:16px}
+.how-wire{position:absolute;inset:0;width:960px;height:600px;fill:none;stroke:var(--bp-typography-color-muted);stroke-width:1.4}.how-wire .quiet{stroke:var(--tm-edge)}.how-wire .future-route{stroke-dasharray:4 5}
+.how-client{position:absolute;left:32px;width:218px}.how-client h2{font-family:var(--tm-font-code);font-size:19px}.how-client p{margin-top:6px;font-size:16px;color:var(--bp-typography-color-muted)}.how-client.future h2{font-family:var(--tm-font-text);font-size:19px}.how-client.future{color:var(--bp-typography-color-muted)}
+.how-path{position:absolute;font-size:16px;color:var(--bp-typography-color-muted);padding:0}.how-endpoint{position:absolute;left:716px;width:212px}.how-endpoint h2{font-size:20px}.how-endpoint p{font-size:16px;margin-top:8px;line-height:1.45}
+.how-core{position:absolute;left:296px;top:166px;width:286px;height:236px}.how-core .inside{padding:22px 24px}.how-core h2{font-family:var(--tm-font-code);font-size:24px}.how-core .core-caption{font-size:16px;color:var(--bp-typography-color-muted);margin-top:6px}.how-core .core-state{margin-top:22px;display:grid;grid-template-columns:1fr 1fr;gap:18px;font-size:18px}.how-core .core-state span{display:block;font-size:16px;color:var(--bp-typography-color-muted);margin-top:5px}.how-core .core-log{font-size:16px;border-top:1px solid var(--tm-edge);padding-top:16px;margin-top:19px}.how-core .core-log span{float:right;color:var(--bp-typography-color-muted);font-size:16px}
+.how-remote{position:absolute;left:32px;top:468px;width:896px;height:100px;border-top:1px solid var(--bp-typography-color-muted);border-bottom:1px solid var(--tm-edge);padding:14px 0}.how-remote h2{font-size:19px}.how-remote .remote-kind{font-size:16px;color:var(--bp-typography-color-muted);margin-left:18px;font-weight:400}.how-remote .remote-flow{display:flex;align-items:center;justify-content:flex-start;gap:16px;margin-top:17px;font-size:16px}.how-remote .remote-flow code{font-size:16px}.how-remote .remote-arrow{width:24px;height:16px;flex:none;fill:none;stroke:var(--bp-typography-color-muted);stroke-width:1.5}
+</style>
+<div id="root" data-composition-id="how-it-runs" data-duration="1" data-width="960" data-height="600" data-no-timeline>
+<div class="board">
+
+<svg class="how-wire" aria-hidden="true" viewBox="0 0 960 600">
+<path d="M234 196H260V284H296M234 284H260"/>
+<path class="future-route" d="M234 372H260V284"/>
+<path d="m290 279 6 5-6 5"/>
+<path d="M582 224H608V126H704m-6-5 6 5-6 5"/>
+<path d="M582 270H644V234H704m-6-5 6 5-6 5"/>
+<path d="M582 314H620V332H704m-6-5 6 5-6 5"/>
+<path d="M582 360H596V432H704m-6-5 6 5-6 5"/>
+<path d="M440 468V402m-5 6 5-6 5 6"/>
+</svg>
+<div class="how-client" style="top:166px"><h2>temet-work</h2><p>CLI</p></div>
+<div class="how-client" style="top:254px"><h2>temet-work mcp</h2><p>MCP server</p></div>
+<div class="how-client future" style="top:342px"><h2>Desktop app</h2><p>Not built yet</p></div>
+
+<div class="how-path" style="left:213px;top:261px">JSON</div>
+<div class="how-core panel"><div class="inside"><h2>temet-workd</h2><p class="core-caption">Local socket</p><div class="core-state"><div>State<span>Issues · agents</span></div><div>Work loop<span>Next step</span></div></div><div class="core-log">Event log<span>Replay on restart</span></div></div></div>
+<div class="how-path" style="left:598px;top:93px">Start sessions</div>
+<div class="how-endpoint" style="top:96px"><h2>herdr-core</h2><p>Terminals<br>Claude Code · Codex</p></div>
+<div class="how-path" style="left:641px;top:202px">Sync</div>
+<div class="how-endpoint" style="top:204px"><h2>Trackers</h2><p>GitHub · <code>gh</code><br>Jira · <code>curl</code></p></div>
+<div class="how-path" style="left:630px;top:300px">PR · CI</div>
+<div class="how-endpoint" style="top:302px"><h2>Code hosts</h2><p>GitHub · <code>gh</code><br>GitLab · <code>glab</code></p></div>
+<div class="how-path" style="left:635px;top:399px">Run</div>
+<div class="how-endpoint" style="top:402px"><h2>Project commands</h2><p class="mono">deploy · verify</p></div>
+<div class="how-path" style="left:452px;top:424px">SSH</div>
+
+<div class="how-remote"><h2>Remote agent<span class="remote-kind">Work folder on another machine</span></h2><div class="remote-flow"><code>temet-work</code><svg class="remote-arrow" viewBox="0 0 24 16" aria-hidden="true"><path d="M0 8H22m-6-5 6 5-6 5"/></svg><code>SSH</code><svg class="remote-arrow" viewBox="0 0 24 16" aria-hidden="true"><path d="M0 8H22m-6-5 6 5-6 5"/></svg><code>temet-work relay</code><svg class="remote-arrow" viewBox="0 0 24 16" aria-hidden="true"><path d="M0 8H22m-6-5 6 5-6 5"/></svg><span>Daemon socket</span></div></div>
+</div></div>
+</template>

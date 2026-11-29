@@ -1,0 +1,12 @@
+{
+  "name": "animations",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build:board": "node build-board.mjs",
+    "dev": "npx --yes hyperframes@0.9.102 preview",
+    "check": "npx --yes hyperframes@0.9.102 check",
+    "render": "npx --yes hyperframes@0.9.102 render --format gif --fps 15 --start 0 --end 26 --quality delivery --gif-loop 0 --output ../images/board.gif",
+    "render:stills": "npx --yes hyperframes@0.9.102 snapshot --at 26.5,27.5,28.5 --zoom 0,64,960,536 --zoom-scale 1.8333333333333333 --no-end --output .hyperframes/export-stills && node export-stills.mjs"
+  }
+}

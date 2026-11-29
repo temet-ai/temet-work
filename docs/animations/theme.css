@@ -1,0 +1,202 @@
+/* @temet-ai/design dark tokens, ui 181bb94:crates/style/src/tokens.rs. Recolour here. */
+:root {
+  --bp-emphasis-ease-bounce: cubic-bezier(0.54, 1.12, 0.38, 1.11);
+  --bp-emphasis-ease-default: cubic-bezier(0.4, 1, 0.75, 0.9);
+  --bp-emphasis-focus-color: #f77cb3;
+  --bp-emphasis-focus-offset: 2px;
+  --bp-emphasis-focus-width: 2px;
+  --bp-emphasis-motion-reduced: 0;
+  --bp-emphasis-transition-duration: 100ms;
+  --bp-intent-danger-active: #8e292c;
+  --bp-intent-danger-disabled: #e76a6e;
+  --bp-intent-danger-foreground: #ffffff;
+  --bp-intent-danger-hover: #ac2f33;
+  --bp-intent-danger-rest: #cd4246;
+  --bp-intent-default-active: #3a3146;
+  --bp-intent-default-disabled: #8d849b;
+  --bp-intent-default-foreground: #ffffff;
+  --bp-intent-default-hover: #473d55;
+  --bp-intent-default-rest: #685e78;
+  --bp-intent-primary-active: #8f1049;
+  --bp-intent-primary-disabled: #e24a8e;
+  --bp-intent-primary-foreground: #ffffff;
+  --bp-intent-primary-hover: #b5155c;
+  --bp-intent-primary-rest: #d41b6f;
+  --bp-intent-success-active: #184a90;
+  --bp-intent-success-disabled: #4c90f0;
+  --bp-intent-success-foreground: #ffffff;
+  --bp-intent-success-hover: #215db0;
+  --bp-intent-success-rest: #2d72d2;
+  --bp-intent-warning-active: #c4a51f;
+  --bp-intent-warning-disabled: #e6c935;
+  --bp-intent-warning-foreground: #14101a;
+  --bp-intent-warning-hover: #e6c935;
+  --bp-intent-warning-rest: #dcbb2a;
+  --bp-palette-black: #14101a;
+  --bp-palette-blue-1: #8f1049;
+  --bp-palette-blue-2: #b5155c;
+  --bp-palette-blue-3: #d41b6f;
+  --bp-palette-blue-4: #e24a8e;
+  --bp-palette-blue-5: #f77cb3;
+  --bp-palette-blue-6: #f99bc5;
+  --bp-palette-dark-gray-1: #1b1622;
+  --bp-palette-dark-gray-2: #241d2d;
+  --bp-palette-dark-gray-3: #2e2638;
+  --bp-palette-dark-gray-4: #3a3146;
+  --bp-palette-dark-gray-5: #473d55;
+  --bp-palette-gray-1: #685e78;
+  --bp-palette-gray-2: #7a7089;
+  --bp-palette-gray-3: #8d849b;
+  --bp-palette-gray-4: #a8a0b4;
+  --bp-palette-gray-5: #bdb6c7;
+  --bp-palette-green-1: #184a90;
+  --bp-palette-green-2: #215db0;
+  --bp-palette-green-3: #2d72d2;
+  --bp-palette-green-4: #4c90f0;
+  --bp-palette-green-5: #8abbff;
+  --bp-palette-green-6: #99c4ff;
+  --bp-palette-light-gray-1: #d6d1dc;
+  --bp-palette-light-gray-2: #dfdbe4;
+  --bp-palette-light-gray-3: #e8e5ec;
+  --bp-palette-light-gray-4: #efedf2;
+  --bp-palette-light-gray-5: #f7f6f9;
+  --bp-palette-orange-1: #a88d1a;
+  --bp-palette-orange-2: #c4a51f;
+  --bp-palette-orange-3: #dcbb2a;
+  --bp-palette-orange-4: #e6c935;
+  --bp-palette-orange-5: #f0d455;
+  --bp-palette-orange-6: #f6e28c;
+  --bp-palette-red-1: #8e292c;
+  --bp-palette-red-2: #ac2f33;
+  --bp-palette-red-3: #cd4246;
+  --bp-palette-red-4: #e76a6e;
+  --bp-palette-red-5: #fa999c;
+  --bp-palette-red-6: #ffa1a4;
+  --bp-palette-white: #ffffff;
+  --bp-surface-background-color-danger-active: #8e292c;
+  --bp-surface-background-color-danger-disabled: #e76a6e;
+  --bp-surface-background-color-danger-hover: #ac2f33;
+  --bp-surface-background-color-danger-rest: #cd4246;
+  --bp-surface-background-color-default-active: #2e2638;
+  --bp-surface-background-color-default-disabled: #1b1622;
+  --bp-surface-background-color-default-hover: #241d2d;
+  --bp-surface-background-color-default-rest: #1b1622;
+  --bp-surface-background-color-primary-active: #8f1049;
+  --bp-surface-background-color-primary-disabled: #e24a8e;
+  --bp-surface-background-color-primary-hover: #b5155c;
+  --bp-surface-background-color-primary-rest: #d41b6f;
+  --bp-surface-background-color-success-active: #184a90;
+  --bp-surface-background-color-success-disabled: #4c90f0;
+  --bp-surface-background-color-success-hover: #215db0;
+  --bp-surface-background-color-success-rest: #2d72d2;
+  --bp-surface-background-color-warning-active: #c4a51f;
+  --bp-surface-background-color-warning-disabled: #e6c935;
+  --bp-surface-background-color-warning-hover: #e6c935;
+  --bp-surface-background-color-warning-rest: #dcbb2a;
+  --bp-surface-border-color-default: color-mix(in srgb, #ffffff 14%, transparent);
+  --bp-surface-border-color-strong: color-mix(in srgb, #ffffff 24%, transparent);
+  --bp-surface-border-radius: 2px;
+  --bp-surface-border-width: 1px;
+  --bp-surface-color-code: color-mix(in srgb, #14101a 30%, transparent);
+  --bp-surface-layer-color-danger: color-mix(in srgb, #cd4246 5%, transparent);
+  --bp-surface-layer-color-default: color-mix(in srgb, #685e78 5%, transparent);
+  --bp-surface-layer-color-primary: color-mix(in srgb, #d41b6f 5%, transparent);
+  --bp-surface-layer-color-success: color-mix(in srgb, #2d72d2 5%, transparent);
+  --bp-surface-layer-color-warning: color-mix(in srgb, #dcbb2a 5%, transparent);
+  --bp-surface-layer-opacity: 0.05;
+  --bp-surface-spacing: 4px;
+  --bp-surface-z-index-0: 0;
+  --bp-surface-z-index-1: 10;
+  --bp-surface-z-index-2: 20;
+  --bp-surface-z-index-3: 30;
+  --bp-surface-z-index-4: 40;
+  --bp-typography-color-danger-active: #ffa1a4;
+  --bp-typography-color-danger-disabled: #e76a6e;
+  --bp-typography-color-danger-hover: #fa999c;
+  --bp-typography-color-danger-rest: #fa999c;
+  --bp-typography-color-default-active: #efedf2;
+  --bp-typography-color-default-disabled: color-mix(in srgb, #a8a0b4 60%, transparent);
+  --bp-typography-color-default-hover: #ffffff;
+  --bp-typography-color-default-rest: #f7f6f9;
+  --bp-typography-color-muted: #a8a0b4;
+  --bp-typography-color-primary-active: #f99bc5;
+  --bp-typography-color-primary-disabled: #e24a8e;
+  --bp-typography-color-primary-hover: #f77cb3;
+  --bp-typography-color-primary-rest: #f77cb3;
+  --bp-typography-color-success-active: #99c4ff;
+  --bp-typography-color-success-disabled: #4c90f0;
+  --bp-typography-color-success-hover: #8abbff;
+  --bp-typography-color-success-rest: #8abbff;
+  --bp-typography-color-warning-active: #f6e28c;
+  --bp-typography-color-warning-disabled: #e6c935;
+  --bp-typography-color-warning-hover: #f0d455;
+  --bp-typography-color-warning-rest: #f0d455;
+  --bp-typography-family-default: "Archivo Variable", Archivo, system-ui, sans-serif;
+  --bp-typography-family-mono: "IBM Plex Mono", ui-monospace, monospace;
+  --bp-typography-line-height-default: 1.28581;
+  --bp-typography-line-height-large: 1.5;
+  --bp-typography-size-body-large: 16px;
+  --bp-typography-size-body-medium: 13px;
+  --bp-typography-size-body-small: 12px;
+  --bp-typography-size-body-x-small: 10px;
+  --bp-typography-size-code-large: 14px;
+  --bp-typography-size-code-medium: 13px;
+  --bp-typography-size-code-small: 12px;
+  --bp-typography-size-heading-display: 46px;
+  --bp-typography-size-heading-large: 24px;
+  --bp-typography-size-heading-medium: 20px;
+  --bp-typography-size-heading-small: 16px;
+  --bp-typography-size-heading-x-large: 28px;
+  --bp-typography-weight-bold: 600;
+  --bp-typography-weight-default: 400;
+  --tm-attention: #ff9e4a;
+  --tm-cut: 8px;
+  --tm-d-loop: 1200ms;
+  --tm-d-panel: 250ms;
+  --tm-d-small: 200ms;
+  --tm-d-stage: 350ms;
+  --tm-d-stagger: 60ms;
+  --tm-d-state: 100ms;
+  --tm-ease-in: cubic-bezier(0.3, 0, 1, 1);
+  --tm-ease-out: cubic-bezier(0, 0, 0, 1);
+  --tm-ease-spatial: cubic-bezier(0.27, 1.06, 0.18, 1);
+  --tm-ease-state: cubic-bezier(0.2, 0, 0, 1);
+  --tm-edge: color-mix(in srgb, #ffffff 18%, transparent);
+  --tm-edge-quiet: color-mix(in srgb, #ffffff 8%, transparent);
+  --tm-font-code: "IBM Plex Mono", ui-monospace, monospace;
+  --tm-font-figure: "Big Shoulders Display", "Archivo Variable", sans-serif;
+  --tm-font-text: "Archivo Variable", Archivo, system-ui, sans-serif;
+  --tm-rise: 4px;
+  --tm-selected-fill: color-mix(in srgb, #d41b6f 20%, transparent);
+  --tm-selected-line: #d41b6f;
+  --tm-slide: 24px;
+  --tm-text-body: 13px;
+  --tm-text-code: 12px;
+  --tm-text-page: 20px;
+  --tm-text-pane: 16px;
+  --tm-text-section: 14px;
+  --tm-text-small: 12px;
+  --tm-weight-heading: 600;
+}
+
+*{box-sizing:border-box}html,body{margin:0;width:960px;height:600px;overflow:hidden;background:var(--bp-palette-black)}
+body{font-family:var(--bp-typography-family-default);color:var(--bp-typography-color-default-rest);font-size:18px;line-height:1.35}
+h1,h2,h3,p{margin:0}h1{font-size:26px;font-weight:600;letter-spacing:-.4px}h2{font-size:21px;font-weight:600}h3{font-size:18px;font-weight:600}
+.board{position:absolute;inset:0;background:var(--bp-palette-black);padding:32px}
+.header{display:flex;justify-content:space-between;align-items:baseline;margin-bottom:22px}.kicker,.muted{color:var(--bp-typography-color-muted)}.kicker{font-size:16px}.mono,code{font-family:var(--bp-typography-family-mono);font-size:16px}.small{font-size:16px}.tiny{font-size:16px}
+.panel{position:relative;background:var(--tm-edge);padding:1px;clip-path:polygon(var(--tm-cut) 0,100% 0,100% calc(100% - var(--tm-cut)),calc(100% - var(--tm-cut)) 100%,0 100%,0 var(--tm-cut))}
+.inside{height:100%;padding:20px;background:var(--bp-surface-background-color-default-rest);clip-path:polygon(var(--tm-cut) 0,100% 0,100% calc(100% - var(--tm-cut)),calc(100% - var(--tm-cut)) 100%,0 100%,0 var(--tm-cut))}
+.accent{color:var(--bp-typography-color-primary-rest)}.success{color:var(--bp-typography-color-success-rest)}.warning{color:var(--bp-typography-color-warning-rest)}
+.tag{display:inline-flex;align-items:center;gap:8px;padding:5px 10px;background:var(--bp-surface-background-color-default-hover);border:1px solid var(--tm-edge);border-radius:var(--bp-surface-border-radius);font-size:17px;color:var(--bp-typography-color-default-rest)}
+.status{display:inline-flex;gap:8px;align-items:center;font-size:17px}.icon{width:17px;height:17px;fill:none;stroke:currentColor;stroke-width:1.6;flex:none;vertical-align:-3px}
+.rule{height:1px;background:var(--tm-edge);margin:16px 0}.line{position:absolute;background:var(--tm-edge)}.connector{position:absolute;overflow:visible;pointer-events:none;fill:none;stroke:var(--tm-edge);stroke-width:1.5}.flow-label{font-size:16px;color:var(--bp-typography-color-muted);position:absolute;background:var(--bp-palette-black);padding:2px 5px}
+.step-label{width:28px;height:28px;border:1px solid var(--tm-edge);display:inline-grid;place-items:center;font-size:16px;margin-right:8px}
+@font-face{font-family:"blueprint-icons-16";src:url("assets/fonts/blueprint-icons-16.woff2")}
+
+@font-face{font-family:"Archivo Variable";src:url("assets/fonts/Archivo[wdth,wght].ttf") format("truetype");font-style:normal;font-weight:100 900;font-stretch:62% 125%;font-display:block}
+@font-face{font-family:"Archivo";src:url("assets/fonts/Archivo[wdth,wght].ttf") format("truetype");font-style:normal;font-weight:100 900;font-stretch:62% 125%;font-display:block}
+@font-face{font-family:"Big Shoulders Display";src:url("assets/fonts/BigShouldersDisplay[wght].ttf") format("truetype");font-style:normal;font-weight:100 900;font-display:block}
+@font-face{font-family:"IBM Plex Mono";src:url("assets/fonts/IBMPlexMono-Regular.ttf") format("truetype");font-style:normal;font-weight:400;font-display:block}
+@font-face{font-family:"IBM Plex Mono";src:url("assets/fonts/IBMPlexMono-SemiBold.ttf") format("truetype");font-style:normal;font-weight:600;font-display:block}
+.mono,code,.group-current{font-family:var(--tm-font-code)}
+.figure{font-family:var(--tm-font-figure);font-size:24px;font-weight:600;font-variant-numeric:tabular-nums}
