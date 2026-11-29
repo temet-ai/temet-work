@@ -31,7 +31,7 @@ pub trait Harness {
 
     /// Returns once the updates for what was just done can be read. A runner
     /// that reports asynchronously waits here; the fake returns at once.
-    fn settle(&mut self, runner: &mut dyn Runner);
+    fn settle(&mut self, runner: &dyn Runner);
 }
 
 fn start(argv: Vec<String>, item: &str, cwd: std::path::PathBuf, machine: Option<String>) -> Start {
@@ -55,7 +55,7 @@ fn ensure(ok: bool, what: &str) -> Result<(), String> {
 
 /// Runs the contract on this machine, and again on the harness's other machine
 /// when it has one. Returns the first step that failed, in words.
-pub fn check(runner: &mut dyn Runner, harness: &mut dyn Harness) -> Result<(), String> {
+pub fn check(runner: &dyn Runner, harness: &mut dyn Harness) -> Result<(), String> {
     check_on(runner, harness, None)?;
     if let Some(machine) = harness.machine() {
         check_on(runner, harness, Some(machine))?;
@@ -65,7 +65,7 @@ pub fn check(runner: &mut dyn Runner, harness: &mut dyn Harness) -> Result<(), S
 
 /// Runs the contract with every start on `machine`.
 pub fn check_on(
-    runner: &mut dyn Runner,
+    runner: &dyn Runner,
     harness: &mut dyn Harness,
     machine: Option<String>,
 ) -> Result<(), String> {

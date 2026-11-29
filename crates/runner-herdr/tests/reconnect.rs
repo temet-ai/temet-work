@@ -74,7 +74,7 @@ fn after_a_restart(case: &str, after: Value) -> Vec<Update> {
         }
     });
 
-    let mut herdr = Herdr::default().socket(&socket);
+    let herdr = Herdr::default().socket(&socket);
     let feed = herdr.feed();
     let (woke, woken) = std::sync::mpsc::channel();
     feed.wake_with(Wake::new(move || {

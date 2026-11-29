@@ -7,16 +7,16 @@
 //! this crate only.
 //!
 //! The family decides on the daemon's loop and calls a runner only from
-//! [`Work`], which the daemon runs away from the loop. Each runner sits behind
-//! a lock that only work takes, so its calls run one at a time; what it has
-//! seen comes in through its feed, which the loop reads without that lock. A
-//! call that waits on a terminal service holds up that runner's other calls,
-//! and nothing on the loop.
+//! [`Work`], which the daemon runs away from the loop. A runner takes its
+//! calls on `&self` and keeps them apart itself, so several run at once, as
+//! five agents' starts do; what it has seen comes in through its feed, which
+//! the loop reads without waiting on any call. A call that waits on a
+//! terminal service holds up nothing on the loop.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::path::PathBuf;
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::Arc;
 
 use temet_work_core::brief;
 use temet_work_core::ids::{AgentId, IssueId};
@@ -158,8 +158,9 @@ pub enum RunnerError {
     /// The runner could not be reached, so nothing was sent and the call
     /// changed nothing; the text says why. A call that may have reached the
     /// runner before it failed is [`RunnerError::Other`]. Callers treat it as
-    /// they treat `Other`, except the stop after an agent's last reminder
-    /// ([`Runners`]), which needs to know whether its kill may have landed.
+    /// they treat `Other`, except a stop ([`Runners`]), which needs to know
+    /// whether its kill may have landed, and a start, whose terminal may have
+    /// come up.
     Unreached(String),
     /// Anything else, as the runner reported it.
     Other(String),
@@ -181,8 +182,10 @@ impl fmt::Display for RunnerError {
 impl std::error::Error for RunnerError {}
 
 /// One runner, added by an adapter crate. Its calls may wait on a terminal
-/// service: the family makes them from work only, one at a time.
-pub trait Runner: Send {
+/// service: the family makes them from work only, and several at once, so a
+/// runner keeps what its calls share safe itself, and lets a call that waits
+/// hold up no other.
+pub trait Runner: Send + Sync {
     /// A short, stable id, the adapter's feature name after `runner-`.
     fn id(&self) -> &'static str;
 
@@ -192,15 +195,18 @@ pub trait Runner: Send {
         false
     }
 
-    /// Starts a program in a new labelled terminal.
-    fn start(&mut self, start: &Start) -> Result<TerminalId, RunnerError>;
+    /// Starts a program in a new labelled terminal. A start that fails after
+    /// it may have reached the runner, as one that got no answer, is
+    /// [`RunnerError::Other`]: the family ends the agent and stops a terminal
+    /// that reports for it later.
+    fn start(&self, start: &Start) -> Result<TerminalId, RunnerError>;
 
     /// Runs `program` to its end on `machine` (this one when `None`), with no
     /// terminal, its arguments as given and no shell. A program that cannot be
     /// started, ends with a nonzero exit or runs out of time is an error that
     /// says why in one line: what happened, with the first line it wrote to
     /// standard error, or what to do about it.
-    fn exec(&mut self, machine: Option<&str>, program: &Program) -> Result<(), RunnerError> {
+    fn exec(&self, machine: Option<&str>, program: &Program) -> Result<(), RunnerError> {
         let _ = (machine, program);
         Err(RunnerError::NotBuilt(
             "running a program to its end without a terminal".into(),
@@ -211,24 +217,24 @@ pub trait Runner: Send {
     /// refuses with [`RunnerError::Busy`]; otherwise the text waits for the next
     /// turn. A terminal at a prompt always refuses with [`RunnerError::Blocked`].
     fn send(
-        &mut self,
+        &self,
         terminal: &TerminalId,
         text: &str,
         only_if_idle: bool,
     ) -> Result<(), RunnerError>;
 
     /// The visible screen, as text. Cheap; history is not included.
-    fn screen(&mut self, terminal: &TerminalId) -> Result<String, RunnerError>;
+    fn screen(&self, terminal: &TerminalId) -> Result<String, RunnerError>;
 
     /// Ends the terminal's program and removes the terminal.
-    fn stop(&mut self, terminal: &TerminalId) -> Result<(), RunnerError>;
+    fn stop(&self, terminal: &TerminalId) -> Result<(), RunnerError>;
 
     /// Opens what brings this runner's updates into its feed when it is not
     /// open, such as an event subscription. The family calls it from work when
     /// the feed says its updates are not coming in ([`Feed::following`]), and
     /// again [`FOLLOW_AGAIN_MS`] after each try while it still says so. A
     /// runner whose updates need nothing opened does nothing.
-    fn follow(&mut self) -> Result<(), RunnerError> {
+    fn follow(&self) -> Result<(), RunnerError> {
         Ok(())
     }
 
@@ -299,18 +305,14 @@ pub fn latest_of(updates: &[Update], terminal: &TerminalId) -> Option<Status> {
     newest.cloned()
 }
 
-/// A runner, shared with the work that calls it, which holds it for one call
-/// at a time.
-type Held = Arc<Mutex<Box<dyn Runner>>>;
+/// A runner, shared with the work that calls it. Work that panics brings its
+/// part a failed call ([`Work::blocking_or`]), so nothing stays in flight.
+type Held = Arc<dyn Runner>;
 
-/// Calls the runner `held`, from work: a call that panics fails as an error.
-fn call<T>(
-    held: &Held,
-    f: impl FnOnce(&mut dyn Runner) -> Result<T, RunnerError>,
-) -> Result<T, RunnerError> {
-    let mut runner = held.lock().unwrap_or_else(PoisonError::into_inner);
-    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| f(runner.as_mut())))
-        .unwrap_or_else(|_| Err(RunnerError::Other("the runner call panicked".into())))
+/// The error a call that panicked fails with: it may have reached the
+/// runner.
+fn panicked(why: String) -> RunnerError {
+    RunnerError::Other(why)
 }
 
 /// A runner in the family.
@@ -464,7 +466,7 @@ enum Called {
         agent: String,
         runner: usize,
         machine: Option<String>,
-        result: Result<TerminalId, String>,
+        result: Result<TerminalId, NotUp>,
     },
     /// A stop of an agent's terminal.
     Stopped(Stopped),
@@ -578,6 +580,9 @@ pub struct Runners {
     refused: BTreeMap<String, Refused>,
     /// The agents whose terminal is starting, by the runner starting it.
     starting: BTreeMap<String, usize>,
+    /// The agents recorded as not started whose start reached the runner and
+    /// failed with no answer: a terminal reported for one later is stopped.
+    unknown: BTreeSet<String>,
     /// The agents whose terminal a stop's work is stopping.
     stopping: BTreeSet<String>,
     /// The agents a send's work is typing into.
@@ -622,7 +627,7 @@ impl Runners {
         self.adapters.push(Adapter {
             id: adapter.id(),
             default: adapter.is_default(),
-            runner: Arc::new(Mutex::new(adapter)),
+            runner: Arc::from(adapter),
             feed,
             following: false,
             follow_again_ms: 0,
@@ -685,16 +690,29 @@ impl Runners {
         self.stopping.insert(agent.to_string());
         let held = Arc::clone(&self.adapters[runner].runner);
         let agent = agent.to_string();
-        Work::blocking(move || {
-            let result = call(&held, |r| r.stop(&terminal));
-            Called::Stopped(Stopped {
-                agent,
-                runner,
-                terminal,
-                stop,
-                result,
-            })
-        })
+        let lost = (agent.clone(), terminal.clone());
+        Work::blocking_or(
+            move || {
+                let result = held.stop(&terminal);
+                Called::Stopped(Stopped {
+                    agent,
+                    runner,
+                    terminal,
+                    stop,
+                    result,
+                })
+            },
+            move |why| {
+                let (agent, terminal) = lost;
+                Called::Stopped(Stopped {
+                    agent,
+                    runner,
+                    terminal,
+                    stop,
+                    result: Err(panicked(why)),
+                })
+            },
+        )
     }
 
     /// Work that types `text` into `agent`'s terminal, only if it is idle; the
@@ -711,16 +729,29 @@ impl Runners {
         let heard = self.heard.get(agent).copied().unwrap_or_default();
         let held = Arc::clone(&self.adapters[runner].runner);
         let agent = agent.to_string();
-        Work::blocking(move || {
-            let result = call(&held, |r| r.send(&terminal, &text, true));
-            Called::Sent(Sent {
-                agent,
-                terminal,
-                what,
-                heard,
-                result,
-            })
-        })
+        let lost = (agent.clone(), terminal.clone());
+        Work::blocking_or(
+            move || {
+                let result = held.send(&terminal, &text, true);
+                Called::Sent(Sent {
+                    agent,
+                    terminal,
+                    what,
+                    heard,
+                    result,
+                })
+            },
+            move |why| {
+                let (agent, terminal) = lost;
+                Called::Sent(Sent {
+                    agent,
+                    terminal,
+                    what,
+                    heard,
+                    result: Err(panicked(why)),
+                })
+            },
+        )
     }
 
     /// Whether `agent` takes no send now: a send or a stop of it is running,
@@ -1266,10 +1297,13 @@ impl Runners {
             a.following = true;
             let held = Arc::clone(&a.runner);
             // A runner's feed says what stops its updates.
-            work.push(Work::blocking(move || {
-                let _ = call(&held, |r| r.follow());
-                Called::Followed { runner: i }
-            }));
+            work.push(Work::blocking_or(
+                move || {
+                    let _ = held.follow();
+                    Called::Followed { runner: i }
+                },
+                move |_| Called::Followed { runner: i },
+            ));
         }
         work
     }
@@ -1362,15 +1396,28 @@ impl Runners {
         self.started_here.insert(agent.clone());
         let held = Arc::clone(&self.adapters[chosen].runner);
         let before = before.cloned();
-        let work = Work::blocking(move || {
-            let result = start_terminal(&held, &agent, &start, before.as_ref());
-            Called::Started {
-                agent,
-                runner: chosen,
-                machine,
-                result,
-            }
-        });
+        let lost = (agent.clone(), machine.clone());
+        let work = Work::blocking_or(
+            move || {
+                let result = start_terminal(&held, &agent, &start, before.as_ref());
+                Called::Started {
+                    agent,
+                    runner: chosen,
+                    machine,
+                    result,
+                }
+            },
+            // Whether its terminal started is not known.
+            move |why| {
+                let (agent, machine) = lost;
+                Called::Started {
+                    agent,
+                    runner: chosen,
+                    machine,
+                    result: Err(NotUp { why, sent: true }),
+                }
+            },
+        );
         Outcome::Later {
             events: vec![Event::AgentStarted {
                 agent: launch.agent.clone(),
@@ -1421,13 +1468,17 @@ impl Runners {
     /// that has ended meanwhile, as when the loop asked for its stop, is
     /// stopped, so nothing runs under its labels. A terminal that did not start
     /// ends its agent as not started, and holds back the next start on that
-    /// runner and machine for [`START_AGAIN_MS`].
+    /// runner and machine for [`START_AGAIN_MS`]. One whose start reached the
+    /// runner and failed with no answer, as on a timeout, may be up all the
+    /// same: if its terminal has reported already it stands, and otherwise
+    /// the agent ends as not started and a terminal later reported for it is
+    /// stopped, so a fresh agent is not the second session in its folder.
     fn after_start(
         &mut self,
         agent: String,
         runner: usize,
         machine: Option<String>,
-        result: Result<TerminalId, String>,
+        result: Result<TerminalId, NotUp>,
         world: &World,
         now_ms: u64,
     ) -> Outcome {
@@ -1447,7 +1498,14 @@ impl Runners {
                 self.started_here.insert(agent);
                 Outcome::done()
             }
-            Err(why) => {
+            // Its terminal has reported to the feed: it is up.
+            Err(NotUp { sent: true, .. }) if !ended && self.terminals.contains_key(&agent) => {
+                Outcome::done()
+            }
+            Err(NotUp { why, sent }) => {
+                if sent {
+                    self.unknown.insert(agent.clone());
+                }
                 self.started_here.remove(&agent);
                 self.start_failed.insert(
                     (runner, machine),
@@ -1495,6 +1553,7 @@ impl Runners {
                 Ok(_) => {
                     self.unstopped.remove(&agent);
                     self.refused.remove(&agent);
+                    self.unknown.remove(&agent);
                     self.end_session(&agent);
                 }
                 Err(e) => {
@@ -1746,32 +1805,40 @@ impl Runners {
             .get(agent)
             .cloned()
             .ok_or_else(|| RunnerError::Unknown(TerminalId(agent.to_string())))?;
-        call(&self.adapters[i].runner, |r| r.screen(&terminal))
+        self.adapters[i].runner.screen(&terminal)
     }
+}
+
+/// Why a terminal did not start.
+struct NotUp {
+    why: String,
+    /// Whether the start reached the runner, which may then have started the
+    /// terminal although the call failed: any refusal of the start but
+    /// [`RunnerError::Unreached`], and a start that panicked.
+    sent: bool,
 }
 
 /// Starts `start`'s terminal for `agent` through `held`, after running
 /// `before` to its end on its machine when there is one: the terminal, or why
-/// it did not start. Run in work: both calls may wait on the runner, and each
-/// holds it only for itself.
+/// it did not start. Run in work: both calls may wait on the runner.
 fn start_terminal(
     held: &Held,
     agent: &str,
     start: &Start,
     before: Option<&Program>,
-) -> Result<TerminalId, String> {
+) -> Result<TerminalId, NotUp> {
     let place = start.machine.as_deref().unwrap_or("this machine");
     // The folder is trusted on its own machine first; an agent started in a
     // folder that is not would stop at the runtime's prompt.
     if let Some(before) = before {
-        if let Err(e) = call(held, |r| r.exec(start.machine.as_deref(), before)) {
+        if let Err(e) = held.exec(start.machine.as_deref(), before) {
             let why = format!("cannot trust {} on {place}: {e}", start.cwd.display());
             eprintln!("not started: {agent}: {why}");
-            return Err(why);
+            return Err(NotUp { why, sent: false });
         }
         eprintln!("trusted: {} on {place}, for {agent}", start.cwd.display());
     }
-    match call(held, |r| r.start(start)) {
+    match held.start(start) {
         Ok(terminal) => {
             eprintln!(
                 "started: {agent} on {place} in {} (terminal {terminal})",
@@ -1781,7 +1848,10 @@ fn start_terminal(
         }
         Err(e) => {
             eprintln!("not started: {agent} on {place}: {e}");
-            Err(e.to_string())
+            Err(NotUp {
+                why: e.to_string(),
+                sent: !matches!(e, RunnerError::Unreached(_)),
+            })
         }
     }
 }
@@ -1906,7 +1976,9 @@ impl Part for Runners {
         };
         let held = Arc::clone(&self.adapters[i].runner);
         Some(Ok(Answer::Later(Box::new(move || {
-            call(&held, |r| r.screen(&terminal)).map_err(|e| e.to_string())
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| held.screen(&terminal)))
+                .unwrap_or_else(|_| Err(panicked("the screen read panicked".into())))
+                .map_err(|e| e.to_string())
         }))))
     }
 
@@ -1968,8 +2040,11 @@ impl Part for Runners {
                 if ended {
                     // A gone or lost terminal of an agent that has ended, which
                     // this daemon has not stopped, as when a restart lost the
-                    // stop of a shell herdr-core put in place of its program.
-                    if matches!(u.status, Status::Gone | Status::Lost)
+                    // stop of a shell herdr-core put in place of its program;
+                    // and any terminal of one whose start may have come up
+                    // after it was recorded as not started.
+                    if (matches!(u.status, Status::Gone | Status::Lost)
+                        || self.unknown.contains(&agent))
                         && !self.stopped.contains(&agent)
                         && !self.unstopped.contains_key(&agent)
                         && !self.stopping.contains(&agent)
@@ -2039,18 +2114,29 @@ impl Part for Runners {
                                 self.reading.insert(agent.clone(), read);
                                 let held = Arc::clone(&self.adapters[i].runner);
                                 let terminal = u.terminal.clone();
-                                work.push(Work::blocking(move || {
-                                    let line = call(&held, |r| r.screen(&terminal))
-                                        .ok()
-                                        .and_then(|screen| reset::error_line(&screen))
-                                        .unwrap_or_default();
-                                    Called::Read {
-                                        agent,
+                                let lost = agent.clone();
+                                work.push(Work::blocking_or(
+                                    move || {
+                                        let line = held
+                                            .screen(&terminal)
+                                            .ok()
+                                            .and_then(|screen| reset::error_line(&screen))
+                                            .unwrap_or_default();
+                                        Called::Read {
+                                            agent,
+                                            read,
+                                            seen_ms: now_ms,
+                                            line,
+                                        }
+                                    },
+                                    // The line could not be read: the error has none.
+                                    move |_| Called::Read {
+                                        agent: lost,
                                         read,
                                         seen_ms: now_ms,
-                                        line,
-                                    }
-                                }));
+                                        line: String::new(),
+                                    },
+                                ));
                                 continue;
                             }
                         }
@@ -2260,6 +2346,7 @@ impl Part for Runners {
 mod tests {
     use super::*;
     use crate::fake::FakeRunner;
+    use std::sync::Mutex;
     use temet_work_core::Reported;
     use temet_work_core::host::{carry_out_here, due_here};
 
@@ -2620,21 +2707,16 @@ mod tests {
         fn is_default(&self) -> bool {
             true
         }
-        fn start(&mut self, start: &Start) -> Result<TerminalId, RunnerError> {
+        fn start(&self, start: &Start) -> Result<TerminalId, RunnerError> {
             self.fake.lock().expect("fake").start(start)
         }
-        fn send(
-            &mut self,
-            t: &TerminalId,
-            text: &str,
-            only_if_idle: bool,
-        ) -> Result<(), RunnerError> {
+        fn send(&self, t: &TerminalId, text: &str, only_if_idle: bool) -> Result<(), RunnerError> {
             self.fake.lock().expect("fake").send(t, text, only_if_idle)
         }
-        fn screen(&mut self, t: &TerminalId) -> Result<String, RunnerError> {
+        fn screen(&self, t: &TerminalId) -> Result<String, RunnerError> {
             self.fake.lock().expect("fake").screen(t)
         }
-        fn stop(&mut self, t: &TerminalId) -> Result<(), RunnerError> {
+        fn stop(&self, t: &TerminalId) -> Result<(), RunnerError> {
             let mut fake = self.fake.lock().expect("fake");
             if let Some(lost) = self.lose_on_stop.lock().expect("lose").take() {
                 fake.lose_to_shell(&lost);
@@ -3304,27 +3386,27 @@ mod tests {
         fn id(&self) -> &'static str {
             "ignores-machine"
         }
-        fn start(&mut self, start: &Start) -> Result<TerminalId, RunnerError> {
+        fn start(&self, start: &Start) -> Result<TerminalId, RunnerError> {
             self.0.start(&Start {
                 machine: None,
                 ..start.clone()
             })
         }
         fn send(
-            &mut self,
+            &self,
             terminal: &TerminalId,
             text: &str,
             only_if_idle: bool,
         ) -> Result<(), RunnerError> {
             self.0.send(terminal, text, only_if_idle)
         }
-        fn screen(&mut self, terminal: &TerminalId) -> Result<String, RunnerError> {
+        fn screen(&self, terminal: &TerminalId) -> Result<String, RunnerError> {
             self.0.screen(terminal)
         }
-        fn stop(&mut self, terminal: &TerminalId) -> Result<(), RunnerError> {
+        fn stop(&self, terminal: &TerminalId) -> Result<(), RunnerError> {
             self.0.stop(terminal)
         }
-        fn exec(&mut self, _machine: Option<&str>, program: &Program) -> Result<(), RunnerError> {
+        fn exec(&self, _machine: Option<&str>, program: &Program) -> Result<(), RunnerError> {
             self.0.exec(None, program)
         }
         fn feed(&self) -> Arc<dyn Feed> {
@@ -3334,9 +3416,9 @@ mod tests {
 
     #[test]
     fn the_contract_rejects_a_runner_that_ignores_the_machine() {
-        let mut runner = IgnoresMachine(FakeRunner::default());
+        let runner = IgnoresMachine(FakeRunner::default());
         let mut harness = fake::FakeHarness;
-        let err = contract::check(&mut runner, &mut harness).expect_err("must fail");
+        let err = contract::check(&runner, &mut harness).expect_err("must fail");
         assert!(err.contains("machine"), "{err}");
     }
 
@@ -3651,9 +3733,9 @@ mod tests {
 
     #[test]
     fn the_fake_passes_the_contract() {
-        let mut runner = FakeRunner::default();
+        let runner = FakeRunner::default();
         let mut harness = fake::FakeHarness;
-        assert_eq!(contract::check(&mut runner, &mut harness), Ok(()));
+        assert_eq!(contract::check(&runner, &mut harness), Ok(()));
     }
 
     /// A runner that types into a prompt: the contract must reject it.
@@ -3663,11 +3745,11 @@ mod tests {
         fn id(&self) -> &'static str {
             "types-into-prompts"
         }
-        fn start(&mut self, start: &Start) -> Result<TerminalId, RunnerError> {
+        fn start(&self, start: &Start) -> Result<TerminalId, RunnerError> {
             self.0.start(start)
         }
         fn send(
-            &mut self,
+            &self,
             terminal: &TerminalId,
             text: &str,
             only_if_idle: bool,
@@ -3677,13 +3759,13 @@ mod tests {
                 other => other,
             }
         }
-        fn screen(&mut self, terminal: &TerminalId) -> Result<String, RunnerError> {
+        fn screen(&self, terminal: &TerminalId) -> Result<String, RunnerError> {
             self.0.screen(terminal)
         }
-        fn stop(&mut self, terminal: &TerminalId) -> Result<(), RunnerError> {
+        fn stop(&self, terminal: &TerminalId) -> Result<(), RunnerError> {
             self.0.stop(terminal)
         }
-        fn exec(&mut self, machine: Option<&str>, program: &Program) -> Result<(), RunnerError> {
+        fn exec(&self, machine: Option<&str>, program: &Program) -> Result<(), RunnerError> {
             self.0.exec(machine, program)
         }
         fn feed(&self) -> Arc<dyn Feed> {
@@ -3693,10 +3775,10 @@ mod tests {
 
     #[test]
     fn the_contract_rejects_a_runner_that_types_into_a_prompt() {
-        let mut runner = TypesIntoPrompts(FakeRunner::default());
+        let runner = TypesIntoPrompts(FakeRunner::default());
         let mut harness = fake::FakeHarness;
         assert_eq!(
-            contract::check(&mut runner, &mut harness),
+            contract::check(&runner, &mut harness),
             Err("a send to a terminal at a prompt is refused, and nothing is typed".into())
         );
     }
@@ -6092,16 +6174,11 @@ mod tests {
         fn is_default(&self) -> bool {
             true
         }
-        fn start(&mut self, start: &Start) -> Result<TerminalId, RunnerError> {
+        fn start(&self, start: &Start) -> Result<TerminalId, RunnerError> {
             self.called();
             self.fake.start(start)
         }
-        fn send(
-            &mut self,
-            t: &TerminalId,
-            text: &str,
-            only_if_idle: bool,
-        ) -> Result<(), RunnerError> {
+        fn send(&self, t: &TerminalId, text: &str, only_if_idle: bool) -> Result<(), RunnerError> {
             self.called();
             if let Some((begun, go)) = self.held.lock().expect("held").as_ref() {
                 let _ = begun.send(());
@@ -6109,19 +6186,19 @@ mod tests {
             }
             self.fake.send(t, text, only_if_idle)
         }
-        fn screen(&mut self, t: &TerminalId) -> Result<String, RunnerError> {
+        fn screen(&self, t: &TerminalId) -> Result<String, RunnerError> {
             self.called();
             self.fake.screen(t)
         }
-        fn stop(&mut self, t: &TerminalId) -> Result<(), RunnerError> {
+        fn stop(&self, t: &TerminalId) -> Result<(), RunnerError> {
             self.called();
             self.fake.stop(t)
         }
-        fn exec(&mut self, machine: Option<&str>, program: &Program) -> Result<(), RunnerError> {
+        fn exec(&self, machine: Option<&str>, program: &Program) -> Result<(), RunnerError> {
             self.called();
             self.fake.exec(machine, program)
         }
-        fn follow(&mut self) -> Result<(), RunnerError> {
+        fn follow(&self) -> Result<(), RunnerError> {
             self.called();
             self.follows
                 .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
@@ -6727,5 +6804,283 @@ mod tests {
         let polled = step(&mut part, &mut w, 2);
         assert!(working(&w.agents[&author].state), "{polled:?}");
         assert_eq!(settle_all(&mut part, &w, 3, read), [], "out of date");
+    }
+
+    /// A fake runner whose start reaches it and starts the terminal, then fails
+    /// as a request herdr-core never answered does.
+    #[derive(Clone, Default)]
+    struct Unanswered(FakeRunner);
+
+    impl Runner for Unanswered {
+        fn id(&self) -> &'static str {
+            "unanswered"
+        }
+        fn is_default(&self) -> bool {
+            true
+        }
+        fn start(&self, start: &Start) -> Result<TerminalId, RunnerError> {
+            self.0.start(start)?;
+            Err(RunnerError::Other(
+                "herdr-core: no answer to terminal.run within 10 s (io)".into(),
+            ))
+        }
+        fn send(&self, t: &TerminalId, text: &str, only_if_idle: bool) -> Result<(), RunnerError> {
+            self.0.send(t, text, only_if_idle)
+        }
+        fn screen(&self, t: &TerminalId) -> Result<String, RunnerError> {
+            self.0.screen(t)
+        }
+        fn stop(&self, t: &TerminalId) -> Result<(), RunnerError> {
+            self.0.stop(t)
+        }
+        fn feed(&self) -> Arc<dyn Feed> {
+            self.0.feed()
+        }
+    }
+
+    /// `run_events`'s start of author-1 on ankh#1, as an effect.
+    fn author_run(w: &World) -> Effect {
+        let launch = w
+            .launch(
+                &GroupId::new("watch"),
+                Role::Author,
+                &IssueId::new("ankh", "1"),
+                Some(&FolderId::new("f1")),
+            )
+            .expect("launch");
+        Effect::Run {
+            launch: Box::new(launch),
+            before: None,
+            program: Program {
+                argv: vec!["claude".into()],
+                env: vec![],
+            },
+            runtime: "fake".into(),
+        }
+    }
+
+    #[test]
+    fn a_terminal_that_comes_up_after_its_start_went_unanswered_is_stopped() {
+        let runner = Unanswered::default();
+        let calls = runner.0.calls();
+        let mut part = Runners::default();
+        part.add(Box::new(runner));
+        let mut w = world();
+        at_stage(&mut w, temet_work_core::model::Stage::Working);
+        let events = run_events(&mut part, &mut w, &["claude"]);
+        let author = AgentId::new("author-1");
+        assert!(
+            matches!(events.as_slice(), [
+                Event::AgentStarted { .. },
+                Event::AgentNotStarted { agent, why },
+            ] if *agent == author && why.contains("no answer")),
+            "{events:?}"
+        );
+        // Its terminal reports: it is stopped, and nothing is said of it.
+        let polled = step(&mut part, &mut w, 0);
+        assert_eq!(polled, [], "nothing to report: author-1 has ended");
+        let stopped: Vec<fake::Call> = calls
+            .lock()
+            .expect("calls")
+            .iter()
+            .filter(|c| matches!(c, fake::Call::Stop(_)))
+            .cloned()
+            .collect();
+        assert_eq!(stopped, [fake::Call::Stop(TerminalId("t1".into()))]);
+        assert!(!part.unknown.contains("author-1"), "forgotten once stopped");
+        assert!(step(&mut part, &mut w, 1).is_empty());
+    }
+
+    #[test]
+    fn a_start_that_went_unanswered_stands_when_its_terminal_has_reported_already() {
+        let runner = Unanswered::default();
+        let mut part = Runners::default();
+        part.add(Box::new(runner));
+        let mut w = world();
+        at_stage(&mut w, temet_work_core::model::Stage::Working);
+        let run = author_run(&w);
+        let Outcome::Later { events, work } = part.carry_out(&run, &w) else {
+            panic!("the start is work");
+        };
+        apply(&mut w, &events);
+        let note = work.wait();
+        // The terminal reported before the start came back.
+        step(&mut part, &mut w, 0);
+        assert_eq!(part.settled(note, &w, 0), Outcome::done());
+        assert_eq!(
+            part.terminals.get("author-1").map(|(_, t)| t.0.as_str()),
+            Some("t1")
+        );
+        assert!(part.unknown.is_empty());
+        assert_eq!(w.agents[&AgentId::new("author-1")].state, AgentState::Idle);
+    }
+
+    /// A fake runner whose next stop and next start panic, as code that fails
+    /// in the middle of a call does.
+    #[derive(Clone, Default)]
+    struct Panics {
+        fake: FakeRunner,
+        stop: Arc<std::sync::atomic::AtomicBool>,
+        start: Arc<std::sync::atomic::AtomicBool>,
+    }
+
+    impl Runner for Panics {
+        fn id(&self) -> &'static str {
+            "panics"
+        }
+        fn is_default(&self) -> bool {
+            true
+        }
+        fn start(&self, start: &Start) -> Result<TerminalId, RunnerError> {
+            if self.start.swap(false, std::sync::atomic::Ordering::SeqCst) {
+                panic!("the octarine fuse blew mid-start");
+            }
+            self.fake.start(start)
+        }
+        fn send(&self, t: &TerminalId, text: &str, only_if_idle: bool) -> Result<(), RunnerError> {
+            self.fake.send(t, text, only_if_idle)
+        }
+        fn screen(&self, t: &TerminalId) -> Result<String, RunnerError> {
+            self.fake.screen(t)
+        }
+        fn stop(&self, t: &TerminalId) -> Result<(), RunnerError> {
+            if self.stop.swap(false, std::sync::atomic::Ordering::SeqCst) {
+                panic!("the octarine fuse blew mid-stop");
+            }
+            self.fake.stop(t)
+        }
+        fn feed(&self) -> Arc<dyn Feed> {
+            self.fake.feed()
+        }
+    }
+
+    #[test]
+    fn a_runner_call_that_panics_clears_what_its_work_held() {
+        let runner = Panics::default();
+        let mut part = Runners::default();
+        part.add(Box::new(runner.clone()));
+        let mut w = world();
+        let agent = run(&mut part, &mut w, &["cat"]);
+        // The stop panics: it fails, nothing stays stopping, and it is tried
+        // again a minute later.
+        runner.stop.store(true, std::sync::atomic::Ordering::SeqCst);
+        let stop = Effect::StopAgent {
+            agent: agent.clone(),
+        };
+        let Outcome::Failed(why) = carry(&mut part, &stop, &w) else {
+            panic!("the stop fails");
+        };
+        assert!(why.contains("the octarine fuse blew mid-stop"), "{why}");
+        assert!(part.stopping.is_empty());
+        let again = part.due(&w, STOP_AGAIN_MS);
+        let [work] = <[Work; 1]>::try_from(again.work).expect("the stop again");
+        assert!(
+            ended(&settle_all(&mut part, &w, STOP_AGAIN_MS, work), &agent),
+            "the second try ends it"
+        );
+        // A start that panics ends its agent as not started and frees the
+        // start; it may have reached the runner, so a terminal reported for
+        // it later is to be stopped.
+        runner
+            .start
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+        let mut w = world();
+        let events = run_events(&mut part, &mut w, &["cat"]);
+        assert!(
+            matches!(events.as_slice(), [
+                Event::AgentStarted { .. },
+                Event::AgentNotStarted { why, .. },
+            ] if why.contains("the octarine fuse blew mid-start")),
+            "{events:?}"
+        );
+        assert!(part.starting.is_empty());
+        assert!(part.unknown.contains("author-1"));
+    }
+
+    /// A fake runner whose starts each wait until `of` starts have arrived,
+    /// for a few seconds at most: starts made one after another fail.
+    #[derive(Clone)]
+    struct Gathering {
+        fake: FakeRunner,
+        of: usize,
+        arrived: Arc<(Mutex<usize>, std::sync::Condvar)>,
+    }
+
+    impl Runner for Gathering {
+        fn id(&self) -> &'static str {
+            "gathering"
+        }
+        fn is_default(&self) -> bool {
+            true
+        }
+        fn start(&self, start: &Start) -> Result<TerminalId, RunnerError> {
+            let (count, all_in) = &*self.arrived;
+            let mut n = count.lock().expect("count");
+            *n += 1;
+            all_in.notify_all();
+            let (n, waited) = all_in
+                .wait_timeout_while(n, std::time::Duration::from_secs(5), |n| *n < self.of)
+                .expect("count");
+            if waited.timed_out() {
+                return Err(RunnerError::Other(format!(
+                    "only {} of {} starts arrived together",
+                    *n, self.of
+                )));
+            }
+            drop(n);
+            self.fake.start(start)
+        }
+        fn send(&self, t: &TerminalId, text: &str, only_if_idle: bool) -> Result<(), RunnerError> {
+            self.fake.send(t, text, only_if_idle)
+        }
+        fn screen(&self, t: &TerminalId) -> Result<String, RunnerError> {
+            self.fake.screen(t)
+        }
+        fn stop(&self, t: &TerminalId) -> Result<(), RunnerError> {
+            self.fake.stop(t)
+        }
+        fn feed(&self) -> Arc<dyn Feed> {
+            self.fake.feed()
+        }
+    }
+
+    #[test]
+    fn five_starts_handed_out_together_run_at_the_same_time() {
+        let runner = Gathering {
+            fake: FakeRunner::default(),
+            of: 5,
+            arrived: Arc::default(),
+        };
+        let starts = runner.fake.starts();
+        let mut runners = Runners::default();
+        runners.add(Box::new(runner));
+        let mut h = temet_work_core::Host::new(
+            World::default(),
+            vec![Box::new(Programs), Box::new(runners)],
+            Box::new(temet_work_core::host::Memory::default()),
+        )
+        .defer();
+        for e in group_of(5, &["1", "2", "3", "4", "5"]) {
+            h.handle(0, e).expect("setup");
+        }
+        let jobs = h.flush(0).expect("flush").jobs;
+        assert_eq!(jobs.len(), 5);
+        let running: Vec<_> = jobs
+            .into_iter()
+            .map(|job| std::thread::spawn(move || job.run()))
+            .collect();
+        for finished in running {
+            h.settle(1, finished.join().expect("a start"))
+                .expect("settle");
+        }
+        assert_eq!(starts.lock().expect("starts").len(), 5);
+        assert!(
+            h.world()
+                .agents
+                .values()
+                .all(|a| a.state != AgentState::Ended),
+            "each start came back with its terminal: {:?}",
+            h.world().agents
+        );
     }
 }

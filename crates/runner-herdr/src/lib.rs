@@ -17,7 +17,7 @@
 //! reached the core from one whose kill may have landed.
 //!
 //! The subscription's reader runs on a thread of its own and keeps what it
-//! takes in apart from the control connection, in what the client hands the
+//! takes in apart from the control connections, in what the client hands the
 //! runner family as its feed ([`Runner::feed`]): the family reads it on the
 //! daemon's loop while a request may be waiting on the core, and the reader
 //! calls the family's wake after each event or list it takes in, and when the
@@ -725,10 +725,16 @@ fn read_events(mut conn: Conn, shared: Arc<Mutex<Shared>>) {
     }
 }
 
-/// The herdr adapter.
+/// The herdr adapter. Each request takes a control connection of its own,
+/// one left idle by an earlier request or a new one, so requests run at once:
+/// five agents' starts do not wait on each other.
 #[derive(Default)]
 pub struct Herdr {
-    control: Option<Conn>,
+    /// Control connections no request is using, kept for the next ones.
+    idle: Mutex<Vec<Conn>>,
+    /// Held while the event subscription is being opened, so two calls that
+    /// find it closed do not open two.
+    subscribing: Mutex<()>,
     shared: Arc<Mutex<Shared>>,
     /// The build of the daemon this runner is part of.
     build: Option<String>,
@@ -738,6 +744,10 @@ pub struct Herdr {
 
 /// How long a request waits for its answer.
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// How many idle control connections are kept for later requests; one more
+/// that comes free is closed.
+const IDLE_KEPT: usize = 4;
 
 /// How long a program run to its end may take. Under [`REQUEST_TIMEOUT`], so the
 /// core ends it and answers before the request stops waiting.
@@ -785,8 +795,17 @@ impl Herdr {
     /// the daemon are known again, and one this client knew that it leaves out
     /// is lost ([`List::Subscribed`]). Every failure here is
     /// [`RunnerError::Unreached`].
-    fn subscribe(&mut self) -> Result<(), RunnerError> {
-        if self.shared.lock().map(|s| s.alive).unwrap_or(false) {
+    fn subscribe(&self) -> Result<(), RunnerError> {
+        let alive = || self.shared.lock().map(|s| s.alive).unwrap_or(false);
+        if alive() {
+            return Ok(());
+        }
+        let _one = self
+            .subscribing
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        // Another call may have opened it while this one waited.
+        if alive() {
             return Ok(());
         }
         let mut events = Conn::open(&self.path()?, EVENTS_TIMEOUT)?;
@@ -808,36 +827,52 @@ impl Herdr {
         Ok(())
     }
 
-    /// Sends one request on the control connection, opening it when needed. A
-    /// broken connection is dropped, so the next request opens a new one. A
-    /// connection kept from an earlier request may have closed with a core
-    /// that has since restarted: when the line cannot be written on it, nothing
-    /// was sent, so the request goes once more on a new connection. When the
-    /// event subscription or the control connection cannot be opened, or the
-    /// request's line cannot be written, the error is [`UNSENT`].
-    fn request(&mut self, method: &str, params: Value) -> Result<Value, RpcError> {
+    /// Sends one request on a control connection of its own: one left idle by
+    /// an earlier request, else a new one. A connection that broke is dropped,
+    /// and one that answered is kept for the next request. A kept connection
+    /// may have closed with a core that has since restarted: when the line
+    /// cannot be written on it, nothing was sent, so the request goes once
+    /// more on a new connection. When the event subscription or the control
+    /// connection cannot be opened, or the request's line cannot be written,
+    /// the error is [`UNSENT`].
+    fn request(&self, method: &str, params: Value) -> Result<Value, RpcError> {
         self.subscribe().map_err(|e| unsent(&e))?;
-        let kept = self.control.is_some();
-        let result = self.control_call(method, &params);
-        if kept && matches!(&result, Err(e) if e.kind == UNSENT) {
-            return self.control_call(method, &params);
+        let kept = self.idle().pop();
+        let had = kept.is_some();
+        let result = self.control_call(kept, method, &params);
+        if had && matches!(&result, Err(e) if e.kind == UNSENT) {
+            return self.control_call(None, method, &params);
         }
         result
     }
 
-    /// Sends one request on the control connection, opening it when needed,
-    /// and drops a connection that broke.
-    fn control_call(&mut self, method: &str, params: &Value) -> Result<Value, RpcError> {
-        if self.control.is_none() {
-            let path = self.path().map_err(|e| unsent(&e))?;
-            self.control = Some(Conn::open(&path, REQUEST_TIMEOUT).map_err(|e| unsent(&e))?);
-        }
-        let Some(conn) = self.control.as_mut() else {
-            return Err(unsent(&RunnerError::Unreached("no connection".into())));
+    fn idle(&self) -> std::sync::MutexGuard<'_, Vec<Conn>> {
+        self.idle
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// Sends one request on `conn`, or on a new connection, and keeps the
+    /// connection for later unless it broke.
+    fn control_call(
+        &self,
+        conn: Option<Conn>,
+        method: &str,
+        params: &Value,
+    ) -> Result<Value, RpcError> {
+        let mut conn = match conn {
+            Some(conn) => conn,
+            None => {
+                let path = self.path().map_err(|e| unsent(&e))?;
+                Conn::open(&path, REQUEST_TIMEOUT).map_err(|e| unsent(&e))?
+            }
         };
         let result = conn.call(method, params.clone());
-        if matches!(&result, Err(e) if e.kind == "io" || e.kind == UNSENT) {
-            self.control = None;
+        if !matches!(&result, Err(e) if e.kind == "io" || e.kind == UNSENT) {
+            let mut idle = self.idle();
+            if idle.len() < IDLE_KEPT {
+                idle.push(conn);
+            }
         }
         result
     }
@@ -872,7 +907,7 @@ impl Runner for Herdr {
         true
     }
 
-    fn start(&mut self, start: &Start) -> Result<TerminalId, RunnerError> {
+    fn start(&self, start: &Start) -> Result<TerminalId, RunnerError> {
         let params = run_params(start);
         let result = self.request("terminal.run", params).map_err(rpc)?;
         result
@@ -884,13 +919,13 @@ impl Runner for Herdr {
             })
     }
 
-    fn exec(&mut self, machine: Option<&str>, program: &Program) -> Result<(), RunnerError> {
+    fn exec(&self, machine: Option<&str>, program: &Program) -> Result<(), RunnerError> {
         let result = self.request("machine.exec", exec_params(machine, program));
         exec_outcome(self.build.as_deref(), machine, &program.argv, result)
     }
 
     fn send(
-        &mut self,
+        &self,
         terminal: &TerminalId,
         text: &str,
         only_if_idle: bool,
@@ -913,7 +948,7 @@ impl Runner for Herdr {
         .map_err(|e| mapped(terminal, e))
     }
 
-    fn screen(&mut self, terminal: &TerminalId) -> Result<String, RunnerError> {
+    fn screen(&self, terminal: &TerminalId) -> Result<String, RunnerError> {
         let result = self
             .request("terminal.read", json!({"terminal": terminal.0, "lines": 0}))
             .map_err(|e| mapped(terminal, e))?;
@@ -930,7 +965,7 @@ impl Runner for Herdr {
     /// such as no answer to the kill, the connection closing, or `rm`
     /// refusing or finding the terminal still live, may follow a kill that
     /// ended the program, and is [`RunnerError::Other`].
-    fn stop(&mut self, terminal: &TerminalId) -> Result<(), RunnerError> {
+    fn stop(&self, terminal: &TerminalId) -> Result<(), RunnerError> {
         match self.request("terminal.kill", json!({"terminal": terminal.0})) {
             Ok(_) => {}
             Err(e) if e.kind == "finished" => {}
@@ -955,7 +990,7 @@ impl Runner for Herdr {
     /// being started or sent, as after a restart; its feed says why it could
     /// not. In the sandbox, with no socket of its own, there is nothing to
     /// follow.
-    fn follow(&mut self) -> Result<(), RunnerError> {
+    fn follow(&self) -> Result<(), RunnerError> {
         if self.socket.is_none() && sandboxed() {
             if let Ok(mut s) = self.shared.lock() {
                 s.quiet = true;
@@ -1792,7 +1827,7 @@ mod tests {
         if !sandboxed() {
             return;
         }
-        let mut h = Herdr::default();
+        let h = Herdr::default();
         let events = h.feed();
         assert!(!events.following(), "not followed yet");
         assert_eq!(h.follow(), Ok(()));
@@ -1829,7 +1864,7 @@ mod tests {
         if !sandboxed() {
             return;
         }
-        let mut h = Herdr::default();
+        let h = Herdr::default();
         assert!(matches!(
             h.screen(&TerminalId("t1".into())),
             Err(RunnerError::Unreached(_))

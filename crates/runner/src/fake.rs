@@ -501,18 +501,18 @@ impl Runner for FakeRunner {
         true
     }
 
-    fn start(&mut self, start: &Start) -> Result<TerminalId, RunnerError> {
+    fn start(&self, start: &Start) -> Result<TerminalId, RunnerError> {
         self.fake().start(start)
     }
 
     /// Runs nothing: it records the call, and fails as told to by
     /// [`FakeRunner::exec_fails`], or when the program is [`FAIL_PROGRAM`].
-    fn exec(&mut self, machine: Option<&str>, program: &Program) -> Result<(), RunnerError> {
+    fn exec(&self, machine: Option<&str>, program: &Program) -> Result<(), RunnerError> {
         self.fake().exec(machine, program)
     }
 
     fn send(
-        &mut self,
+        &self,
         terminal: &TerminalId,
         text: &str,
         only_if_idle: bool,
@@ -520,11 +520,11 @@ impl Runner for FakeRunner {
         self.fake().send(terminal, text, only_if_idle)
     }
 
-    fn screen(&mut self, terminal: &TerminalId) -> Result<String, RunnerError> {
+    fn screen(&self, terminal: &TerminalId) -> Result<String, RunnerError> {
         self.fake().screen(terminal)
     }
 
-    fn stop(&mut self, terminal: &TerminalId) -> Result<(), RunnerError> {
+    fn stop(&self, terminal: &TerminalId) -> Result<(), RunnerError> {
         self.fake().stop(terminal)
     }
 
@@ -587,5 +587,5 @@ impl Harness for FakeHarness {
         terminal.0.starts_with(&format!("{machine}/"))
     }
 
-    fn settle(&mut self, _runner: &mut dyn Runner) {}
+    fn settle(&mut self, _runner: &dyn Runner) {}
 }

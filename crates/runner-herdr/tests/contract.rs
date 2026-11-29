@@ -44,7 +44,7 @@ impl Harness for Live {
         terminal.0.starts_with(&format!("{machine}/"))
     }
 
-    fn settle(&mut self, _runner: &mut dyn Runner) {
+    fn settle(&mut self, _runner: &dyn Runner) {
         std::thread::sleep(Duration::from_millis(1500));
     }
 }
@@ -52,6 +52,6 @@ impl Harness for Live {
 #[test]
 #[ignore = "reaches herdr-core: run with --run-ignored only and TEMET_WORK_SANDBOX unset"]
 fn passes_the_runner_contract_against_the_local_core() {
-    let mut runner = Herdr::default();
-    assert_eq!(contract::check(&mut runner, &mut Live), Ok(()));
+    let runner = Herdr::default();
+    assert_eq!(contract::check(&runner, &mut Live), Ok(()));
 }
