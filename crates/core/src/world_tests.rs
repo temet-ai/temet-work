@@ -1871,6 +1871,55 @@ mod lost_to_a_shell {
         assert_eq!(missing.given_up, [THREE_AUTHORS]);
     }
 
+    /// The end of `agent` whose terminal never started.
+    fn not_started(agent: &str) -> Event {
+        Event::AgentNotStarted {
+            agent: AgentId::new(agent),
+            why: "the runner could not be reached".into(),
+        }
+    }
+
+    #[test]
+    fn an_author_whose_terminal_never_started_ends_and_counts_toward_neither_limit() {
+        let ends = [not_started as fn(&str) -> Event; 9];
+        let w = authors_ending(&ends);
+        for n in 1..=9 {
+            let a = &w.agents[&AgentId::new(format!("author-{n}"))];
+            assert_eq!(a.state, crate::model::AgentState::Ended, "{}", a.id);
+            assert!(!a.ended_waited_on && !a.lost_waited_on, "{}", a.id);
+        }
+        let missing = w.missing();
+        assert_eq!(
+            missing.start,
+            vec![author("1", "f1")],
+            "a tenth, in its folder"
+        );
+        assert_eq!(missing.given_up, Vec::<String>::new());
+    }
+
+    #[test]
+    fn terminals_that_never_started_leave_the_ends_and_losses_counted_as_before() {
+        let missing = authors_ending(&[not_started, ended, lost, not_started, ended]).missing();
+        assert_eq!(missing.start, vec![author("1", "f1")], "two ended: a sixth");
+        let missing =
+            authors_ending(&[not_started, ended, not_started, ended, not_started, ended]).missing();
+        assert_eq!(missing.start, vec![]);
+        assert_eq!(missing.given_up, [THREE_AUTHORS]);
+    }
+
+    #[test]
+    fn a_not_started_that_comes_after_an_agent_ended_changes_nothing() {
+        let mut w = working_on_one();
+        w.apply(&started("author-1", Role::Author, "1"));
+        w.apply(&ended("author-1"));
+        let before = w.agents[&AgentId::new("author-1")].clone();
+        assert!(before.ended_waited_on);
+        w.apply(&not_started("author-1"));
+        assert_eq!(w.agents[&AgentId::new("author-1")], before);
+        w.apply(&not_started("author-9"));
+        assert!(!w.agents.contains_key(&AgentId::new("author-9")));
+    }
+
     /// What `missing` says once the programs of `n` authors of issue 1 were
     /// lost while it waited on them.
     fn lost_authors(n: u32) -> String {

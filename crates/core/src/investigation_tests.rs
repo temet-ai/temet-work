@@ -1112,6 +1112,35 @@ fn one_starts_again_after_investigate_every_when_still_short() {
 }
 
 #[test]
+fn the_next_investigation_is_due_when_investigate_every_has_passed_since_the_last_end() {
+    let mut w = short(None);
+    assert_eq!(
+        w.investigation_due_ms(0),
+        None,
+        "never investigated: it starts at once, it does not wait on the time"
+    );
+    tick(&mut w, 0);
+    assert_eq!(w.investigation_due_ms(MINUTE), None, "one runs");
+    end(&mut w, 10 * MINUTE);
+    assert_eq!(
+        w.investigation_due_ms(11 * MINUTE),
+        Some(130 * MINUTE),
+        "two hours from the end"
+    );
+    assert_eq!(
+        w.investigation_due_ms(130 * MINUTE),
+        None,
+        "due now: the host starts it, it is not waited for"
+    );
+    w.apply(&Event::Held);
+    assert_eq!(w.investigation_due_ms(11 * MINUTE), None, "held");
+    let mut full = short(Some(1));
+    full.apply(&sync("1", Some("First")));
+    full.apply(&sync("2", Some("First")));
+    assert_eq!(full.investigation_due_ms(0), None, "not short of work");
+}
+
+#[test]
 fn no_investigator_at_or_above_queue_low() {
     let mut w = short(Some(1));
     w.apply(&sync("1", Some("First")));
@@ -1223,6 +1252,85 @@ fn an_investigation_whose_investigator_never_started_asks_for_it_again() {
         launch.agent,
         AgentId::new("investigator-1"),
         "the id it recorded"
+    );
+}
+
+#[test]
+fn an_investigator_whose_terminal_never_started_gives_way_to_a_fresh_one_in_the_same_investigation()
+{
+    let mut w = short(None);
+    let first = next(&mut w, 0).agent;
+    let not_started = Event::AgentNotStarted {
+        agent: first.clone(),
+        why: "the runner could not be reached".into(),
+    };
+    w.apply(&not_started);
+    assert_eq!(w.agents[&first].state, AgentState::Ended);
+    assert_eq!(
+        w.investigation_events(MINUTE, false),
+        [],
+        "its investigation does not end"
+    );
+    let i = w.investigating(&watch()).expect("still running");
+    assert_eq!(i.agent, AgentId::new("investigator-2"));
+    assert_eq!(i.started_ms, 0, "the same investigation");
+    assert_eq!(
+        w.missing().start,
+        [Effect::Investigate { group: watch() }],
+        "its fresh investigator is asked for"
+    );
+    assert_eq!(
+        w.launch_investigator(&watch()).expect("launch").agent,
+        AgentId::new("investigator-2")
+    );
+    // Replayed from the log, the world says the same.
+    let started = Event::AgentStarted {
+        agent: first,
+        group: watch(),
+        role: Role::Investigator,
+        issue: None,
+        machine: MachineId::new(LOCAL),
+        folder: None,
+        secret_digest: None,
+        runtime: None,
+        model: None,
+    };
+    let (replayed, _) = World::replay(&[
+        project("ankh", "city/ankh"),
+        folder("f1", "ankh"),
+        group(&["First"], None, None),
+        Event::InvestigationStarted {
+            group: watch(),
+            agent: AgentId::new("investigator-1"),
+            at_ms: 0,
+        },
+        started,
+        not_started,
+    ]);
+    assert_eq!(replayed.investigations, w.investigations);
+}
+
+#[test]
+fn a_not_started_agent_that_was_no_investigator_leaves_the_investigation_alone() {
+    let mut w = short(None);
+    let investigator = next(&mut w, 0).agent;
+    w.apply(&Event::AgentNotStarted {
+        agent: AgentId::new("refiner-4"),
+        why: "the runner could not be reached".into(),
+    });
+    assert_eq!(
+        w.investigating(&watch()).expect("running").agent,
+        investigator
+    );
+    investigated(&mut w);
+    w.apply(&Event::AgentNotStarted {
+        agent: investigator.clone(),
+        why: "too late".into(),
+    });
+    assert_eq!(
+        w.investigations[&watch()].agent,
+        investigator,
+        "a done investigation keeps its investigator"
     );
 }
 

@@ -12,7 +12,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
-use temet_work_runner::{Runner, Status, TerminalId, Update};
+use temet_work_runner::{Runner, Status, TerminalId, Update, Wake};
 use temet_work_runner_herdr::Herdr;
 
 /// The labels the runner family and the client give an author's terminal.
@@ -51,8 +51,8 @@ fn answer(stream: UnixStream, subscribes: &AtomicUsize, after: &Value) {
     }
 }
 
-/// The updates the client gives for t7 once it has subscribed again to a
-/// stand-in whose second list is `after`.
+/// The updates the client's feed gives for t7 once it has subscribed again to
+/// a stand-in whose second list is `after`.
 fn after_a_restart(case: &str, after: Value) -> Vec<Update> {
     // mike-keep: rust-temp-dir the folder is made new with mode 0700 below; a path that exists fails the test
     let folder = std::env::temp_dir().join(format!(
@@ -74,20 +74,28 @@ fn after_a_restart(case: &str, after: Value) -> Vec<Update> {
         }
     });
 
-    let mut herdr = Herdr::default().socket(&socket);
-    let first = herdr.updates();
-    // The client sees the subscription end, then subscribes again at the
-    // next call to `updates`.
+    let herdr = Herdr::default().socket(&socket);
+    let feed = herdr.feed();
+    let (woke, woken) = std::sync::mpsc::channel();
+    feed.wake_with(Wake::new(move || {
+        let _ = woke.send(());
+    }));
+    let followed = herdr.follow();
+    let first = feed.updates();
+    // The reader wakes the family when the subscription ends, and the family
+    // opens it again.
     let deadline = Instant::now() + Duration::from_secs(2);
-    let later = loop {
-        let updates = herdr.updates();
-        if !updates.is_empty() || Instant::now() > deadline {
-            break updates;
-        }
-        std::thread::sleep(Duration::from_millis(1));
-    };
+    while feed.following() && Instant::now() < deadline {
+        let _ = woken.recv_timeout(Duration::from_millis(50));
+    }
+    let ended = !feed.following();
+    let again = herdr.follow();
+    let later = feed.updates();
     let _ = std::fs::remove_dir_all(&folder);
 
+    assert_eq!(followed, Ok(()));
+    assert!(ended, "the first subscription ended");
+    assert_eq!(again, Ok(()));
     assert_eq!(first.len(), 1, "{first:?}");
     assert_eq!(first[0].status, Status::Between);
     later

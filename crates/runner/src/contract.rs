@@ -31,7 +31,7 @@ pub trait Harness {
 
     /// Returns once the updates for what was just done can be read. A runner
     /// that reports asynchronously waits here; the fake returns at once.
-    fn settle(&mut self, runner: &mut dyn Runner);
+    fn settle(&mut self, runner: &dyn Runner);
 }
 
 fn start(argv: Vec<String>, item: &str, cwd: std::path::PathBuf, machine: Option<String>) -> Start {
@@ -55,7 +55,7 @@ fn ensure(ok: bool, what: &str) -> Result<(), String> {
 
 /// Runs the contract on this machine, and again on the harness's other machine
 /// when it has one. Returns the first step that failed, in words.
-pub fn check(runner: &mut dyn Runner, harness: &mut dyn Harness) -> Result<(), String> {
+pub fn check(runner: &dyn Runner, harness: &mut dyn Harness) -> Result<(), String> {
     check_on(runner, harness, None)?;
     if let Some(machine) = harness.machine() {
         check_on(runner, harness, Some(machine))?;
@@ -65,10 +65,11 @@ pub fn check(runner: &mut dyn Runner, harness: &mut dyn Harness) -> Result<(), S
 
 /// Runs the contract with every start on `machine`.
 pub fn check_on(
-    runner: &mut dyn Runner,
+    runner: &dyn Runner,
     harness: &mut dyn Harness,
     machine: Option<String>,
 ) -> Result<(), String> {
+    let feed = runner.feed();
     let t = runner
         .start(&start(
             harness.echo_program(),
@@ -84,7 +85,7 @@ pub fn check_on(
             "the machine of a start reaches the runner: a terminal started on another machine is on that machine",
         )?;
     }
-    let updates = runner.updates();
+    let updates = feed.updates();
     ensure(
         updates.iter().any(|u| {
             u.terminal == t && u.labels.get("item").map(String::as_str) == Some("contract-1")
@@ -105,8 +106,7 @@ pub fn check_on(
     runner.stop(&t).map_err(|e| format!("stop: {e}"))?;
     harness.settle(runner);
     ensure(
-        runner
-            .updates()
+        feed.updates()
             .iter()
             .any(|u| u.terminal == t && u.status == Status::Gone),
         "stopping a terminal reports it gone",

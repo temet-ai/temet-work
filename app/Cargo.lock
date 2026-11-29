@@ -6514,6 +6514,7 @@ name = "temet-work-app"
 version = "0.0.1"
 dependencies = [
  "futures-channel",
+ "futures-core",
  "gpui-base",
  "gpui-component",
  "gpui-pre",

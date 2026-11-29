@@ -198,6 +198,7 @@ impl Command {
         match self {
             Self::Status => "status",
             Self::View => "view",
+            Self::Watch => "watch",
             Self::Issue { .. } => "issue",
             Self::Closed { .. } => "closed",
             Self::Screen { .. } => "screen",
@@ -236,6 +237,7 @@ impl Command {
             self,
             Self::Status
                 | Self::View
+                | Self::Watch
                 | Self::Issue { .. }
                 | Self::Closed { .. }
                 | Self::Screen { .. }

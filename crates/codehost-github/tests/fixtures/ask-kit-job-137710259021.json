@@ -1,0 +1,63 @@
+{
+ "id": 137710259021,
+ "name": "test (macos-latest, 22.x)",
+ "conclusion": "failure",
+ "steps": [
+  {
+   "number": 1,
+   "name": "Set up job",
+   "conclusion": "success",
+   "started_at": "2026-11-23T13:01:19Z",
+   "completed_at": "2026-11-23T13:01:20Z"
+  },
+  {
+   "number": 2,
+   "name": "Run actions/checkout@v7",
+   "conclusion": "success",
+   "started_at": "2026-11-23T13:01:20Z",
+   "completed_at": "2026-11-23T13:01:22Z"
+  },
+  {
+   "number": 3,
+   "name": "Run actions/setup-node@v7",
+   "conclusion": "success",
+   "started_at": "2026-11-23T13:01:22Z",
+   "completed_at": "2026-11-23T13:01:24Z"
+  },
+  {
+   "number": 4,
+   "name": "Run npm ci",
+   "conclusion": "success",
+   "started_at": "2026-11-23T13:01:24Z",
+   "completed_at": "2026-11-23T13:01:27Z"
+  },
+  {
+   "number": 5,
+   "name": "Run npm test",
+   "conclusion": "failure",
+   "started_at": "2026-11-23T13:01:27Z",
+   "completed_at": "2026-11-23T13:02:12Z"
+  },
+  {
+   "number": 9,
+   "name": "Post Run actions/setup-node@v7",
+   "conclusion": "skipped",
+   "started_at": "2026-11-23T13:02:12Z",
+   "completed_at": "2026-11-23T13:02:12Z"
+  },
+  {
+   "number": 10,
+   "name": "Post Run actions/checkout@v7",
+   "conclusion": "success",
+   "started_at": "2026-11-23T13:02:12Z",
+   "completed_at": "2026-11-23T13:02:13Z"
+  },
+  {
+   "number": 11,
+   "name": "Complete job",
+   "conclusion": "success",
+   "started_at": "2026-11-23T13:02:13Z",
+   "completed_at": "2026-11-23T13:02:13Z"
+  }
+ ]
+}

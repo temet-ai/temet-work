@@ -1,0 +1,13 @@
+{
+ "number": 20,
+ "state": "closed",
+ "merged": true,
+ "mergeable": null,
+ "mergeable_state": "unknown",
+ "draft": false,
+ "merge_commit_sha": "1ea4a41d6438a3fabf6b361eb0fb845dce5f7670",
+ "head": {
+  "ref": "fix/imagegen-gallery-release",
+  "sha": "33329a7eac055c08d2cb90abeb2a9cac80c85587"
+ }
+}

@@ -238,6 +238,13 @@ give, is `null`. `--json` on any other command is refused
 with the usage; inside a value, a title, a body, a review point or a reason it is a word
 like any other.
 
+A front end follows the view instead of asking for it again and again: `watch`
+(`{"command":"watch"}` on the socket) is answered as `view` is, and the connection then
+carries a new `view` reply each time the daemon's state or its problems change, and nothing
+while they do not. The daemon builds that view once for every follower. A follower that reads
+slowly gets the latest view, not each one in between. The desktop app follows the view this
+way; the command line has no `watch`.
+
 `temet-work mcp [--allow read|act]` serves the same views and commands as MCP tools over
 standard input and output, for an agent's MCP client. At `read`, the default, it offers
 `status`, `issue`, `closed`, `screen`, `settings`, `change`, `show`, `search` and `ci`, each
@@ -302,8 +309,9 @@ the command line exits 1 on it.
   nothing matches it says so. The words after PROJECT make the pattern.
 - `ci ISSUE` prints each of the issue's pull requests with each of its checks and the
   check's state: `passed`, `failed`, `running`, `waiting`, `skipped` or `cancelled`.
-  After them comes the output of each failing check's failed steps, whole: on GitHub what
-  `gh run view --job JOB --log-failed` gives, on GitLab the failed job's log. A failing
+  After them comes the output of each failing check's failed steps, whole: on GitHub the
+  lines of the Actions job's log written while its failed steps ran, by the steps' start
+  and end times, on GitLab the failed job's log. A failing
   check the code host keeps no log of, such as one an outside app reports, prints its
   summary and web address instead.
 
@@ -365,7 +373,7 @@ Either move:
 
 - Stops every agent running on the issue: its refiner, author, reviewer and arbiter. Each
   one's step is over for good, also once a fresh agent works on the issue at the same
-  stage. The loop asks its stop again each round until it has ended, after a restart too.
+  stage. The loop asks its stop again after each batch until it has ended, after a restart too.
   It is not reminded, nothing more is typed into it (neither a fix or round queued for it
   before the move, nor `continue` after a usage limit), its end does not count toward
   `starts`, and its `plan`, `ready`, `review`, `rule`, `choose` or `set` is refused with a
@@ -461,7 +469,7 @@ as the window's Refine dialog does with Save, and hand it to a refiner, as it do
 when it changed, the person's checks when given, and whether it was sent.
 
 - The title is written to the issue in its tracker before anything is logged: GitHub
-  through `gh issue edit KEY --repo NAME --title TITLE`, Jira as the issue's summary. When
+  by setting the issue's title through its REST API, Jira as the issue's summary. When
   the tracker refuses it or cannot be reached, the refine is refused with the tracker's
   reason and nothing is logged. Once written, `status`, `issue` and `status --json` show
   it at once. It is stored with control characters dropped and each run of spaces and line
@@ -530,7 +538,7 @@ review with no approval in, an arbiter while it is with the arbiter with no ruli
 - AGENT is sent the brief a fresh agent of its role on ISSUE would start with, after a line
   saying that a person moved it from its old issue to ISSUE and that its commands for the
   old one are refused. The brief reaches it when its turn ends, as fixes and next-round
-  messages do. Until it has, the loop asks for it again each round, so a restart does not
+  messages do. Until it has, the loop asks for it again after each batch, so a restart does not
   lose it, and a moved reviewer's verdict is refused. A message still waiting for AGENT
   about its old issue is dropped.
 - The issue AGENT came from gets a fresh agent of that role at once, when its stage needs
@@ -563,7 +571,7 @@ does. From then on:
   author-2's: a person unassigned author-2 from it, and its session is being stopped`. So
   is a choice on it.
 - Nothing waits on it: it is not reminded, and its end does not count toward `starts`.
-- While its stop fails, the loop asks for it again each round and Problems lists `stop
+- While its stop fails, the loop asks for it again a minute after each try and Problems lists `stop
   AGENT`, as for any stop the loop asks for.
 - No fresh agent of its role starts on ISSUE while it runs, so two sessions never do one
   step and an author's folder never has two writers. Once it has ended, ISSUE's stage gets

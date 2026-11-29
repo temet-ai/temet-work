@@ -68,6 +68,8 @@ pub struct Log {
     path: PathBuf,
     file: File,
     next: u64,
+    /// Whether an entry was written since the last sync.
+    unsynced: bool,
 }
 
 impl Log {
@@ -92,6 +94,7 @@ impl Log {
                 path: path.to_path_buf(),
                 file,
                 next,
+                unsynced: false,
             },
             entries,
         ))
@@ -132,6 +135,15 @@ impl Log {
 
     /// Appends an event stamped `at_ms` and returns its entry once it is on disk.
     pub fn append(&mut self, at_ms: u64, event: &Event) -> Result<Entry, StoreError> {
+        let entry = self.write(at_ms, event)?;
+        self.sync()?;
+        Ok(entry)
+    }
+
+    /// Appends an event stamped `at_ms` and returns its entry, written to the
+    /// file but on disk only after the next [`Log::sync`]: the daemon syncs a
+    /// batch of events once.
+    pub fn write(&mut self, at_ms: u64, event: &Event) -> Result<Entry, StoreError> {
         let entry = Entry {
             seq: self.next,
             at_ms,
@@ -144,9 +156,18 @@ impl Log {
         line.push('\n');
         // One write, so the newline never lands apart from its line.
         self.file.write_all(line.as_bytes())?;
-        self.file.sync_data()?;
         self.next += 1;
+        self.unsynced = true;
         Ok(entry)
+    }
+
+    /// Puts every entry written so far on disk. Nothing to sync costs nothing.
+    pub fn sync(&mut self) -> Result<(), StoreError> {
+        if self.unsynced {
+            self.file.sync_data()?;
+            self.unsynced = false;
+        }
+        Ok(())
     }
 
     /// The file the log is in.
@@ -157,9 +178,13 @@ impl Log {
 
 impl Journal for Log {
     fn append(&mut self, at_ms: u64, event: &Event) -> Result<(), String> {
-        Log::append(self, at_ms, event)
+        Log::write(self, at_ms, event)
             .map(|_| ())
             .map_err(|e| e.to_string())
+    }
+
+    fn sync(&mut self) -> Result<(), String> {
+        Log::sync(self).map_err(|e| e.to_string())
     }
 }
 

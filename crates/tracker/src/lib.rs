@@ -7,10 +7,11 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
+use std::sync::{Arc, Mutex, PoisonError};
 
 use temet_work_core::ids::{IssueId, MilestoneId, ProjectId};
 use temet_work_core::model::{Addresses, Issue, Stage};
-use temet_work_core::{Effect, Event, IssueText, Outcome, Part, Polled, World};
+use temet_work_core::{Due, Effect, Event, IssueText, Note, Outcome, Part, Work, World};
 
 /// An issue as a tracker reports it.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -526,7 +527,12 @@ pub mod contract {
 /// and gives the address of each project's and area's issues.
 #[derive(Default)]
 pub struct Trackers {
-    adapters: Vec<Box<dyn Tracker>>,
+    adapters: Vec<Adapter>,
+    /// The sources whose sync is running, so a second does not start.
+    syncing: BTreeSet<ProjectId>,
+    /// The issues filed while their source's sync ran, by source: that sync's
+    /// list was read before they existed, so it does not close them.
+    filed_during: BTreeMap<ProjectId, BTreeSet<IssueId>>,
     /// Overrides the `sync_every` setting, for tests.
     every_ms: Option<u64>,
     synced_at: BTreeMap<ProjectId, u64>,
@@ -541,11 +547,112 @@ pub struct Trackers {
     /// The issues waiting on their reopen that a reopen call has reopened, and
     /// that no sync has listed since. The sync after the first such call comes
     /// at once; later ones wait for `sync_every`, so a tracker slow to list a
-    /// reopened issue is not asked again at every poll.
+    /// reopened issue is not asked again each time the family is asked what is due.
     reopened: BTreeSet<IssueId>,
     /// The titles a person's refine wrote, by issue, kept until a sync lists
     /// them or [`KEEP_WRITTEN_MS`] have passed ([`Trackers::keep_written`]).
     written: BTreeMap<IssueId, Written>,
+}
+
+/// A tracker adapter, shared with the work that calls it, which holds it for
+/// one call at a time.
+type Held = Arc<Mutex<Box<dyn Tracker>>>;
+
+/// A tracker adapter in the family, with the addresses it gave.
+struct Adapter {
+    id: &'static str,
+    tracker: Held,
+    /// The address of each name's issues, as the adapter gave it.
+    addresses: Mutex<BTreeMap<String, Option<String>>>,
+}
+
+impl Adapter {
+    fn new(tracker: Box<dyn Tracker>) -> Self {
+        Self {
+            id: tracker.id(),
+            tracker: Arc::new(Mutex::new(tracker)),
+            addresses: Mutex::default(),
+        }
+    }
+
+    /// The address of `name`'s issues. It is asked of the adapter once, when no
+    /// work holds it, and kept: it changes only with the configuration.
+    fn address(&self, name: &str) -> Option<String> {
+        let mut kept = self
+            .addresses
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        if let Some(a) = kept.get(name) {
+            return a.clone();
+        }
+        let given = self.tracker.try_lock().ok()?.address(name);
+        kept.insert(name.to_string(), given.clone());
+        given
+    }
+}
+
+/// Calls the tracker `held`, from work: a call that panics fails as an error.
+fn call<T>(
+    held: &Held,
+    f: impl FnOnce(&mut dyn Tracker) -> Result<T, TrackerError>,
+) -> Result<T, TrackerError> {
+    let mut tracker = held.lock().unwrap_or_else(PoisonError::into_inner);
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| f(tracker.as_mut())))
+        .unwrap_or_else(|_| Err(TrackerError::Other("the tracker call panicked".into())))
+}
+
+/// What a sync read from a source's tracker.
+struct Read {
+    source: ProjectId,
+    name: String,
+    open: Result<Vec<TrackedIssue>, TrackerError>,
+    milestones: Result<Vec<TrackedMilestone>, TrackerError>,
+}
+
+/// What a sync wrote and checked after its read, with what it read.
+struct Checked {
+    source: ProjectId,
+    name: String,
+    open: Vec<TrackedIssue>,
+    milestones: Result<Vec<TrackedMilestone>, TrackerError>,
+    /// Each close tried again, of an issue the loop closed that is still open.
+    closes: Vec<(IssueId, Result<(), TrackerError>)>,
+    /// Each reopen of an issue a failed verify sent back.
+    reopens: Vec<(IssueId, Result<(), TrackerError>)>,
+    /// Each dependency not listed, as written, and whether it is closed, or why
+    /// that cannot be known.
+    dependencies: Vec<(IssueId, String, Result<bool, String>)>,
+}
+
+/// The sync whose writes and checks were lost, as when their work panicked.
+struct SyncLost {
+    source: ProjectId,
+    name: String,
+}
+
+/// What the work that writes and checks after a sync's read brings back.
+type Checks = Result<Checked, (SyncLost, String)>;
+
+/// A dependency check to make: where to ask, or why it cannot be asked.
+type Route = Result<(Held, &'static str, String), String>;
+
+/// What a call an effect asked for did.
+enum Called {
+    Filed {
+        source: ProjectId,
+        name: String,
+        group: temet_work_core::ids::GroupId,
+        agent: temet_work_core::ids::AgentId,
+        created: Result<TrackedIssue, TrackerError>,
+    },
+    Closed(Result<(), TrackerError>),
+    Retitled {
+        issue: IssueId,
+        title: String,
+        tracker_id: &'static str,
+        name: String,
+        result: Result<(), TrackerError>,
+    },
 }
 
 /// How long the family keeps a title a person's refine wrote against a sync
@@ -557,8 +664,8 @@ pub const KEEP_WRITTEN_MS: u64 = 10 * 60 * 1000;
 /// A title a person's refine wrote to an issue's tracker.
 struct Written {
     title: String,
-    /// When it was written: the time of the first poll after the write, since
-    /// a carried-out effect has no time. None until that poll.
+    /// When it was written: the first time the family is asked what is due
+    /// after the write, since a carried-out effect has no time. None until then.
     at_ms: Option<u64>,
 }
 
@@ -751,13 +858,9 @@ pub fn unknown_dependencies(
 }
 
 impl Trackers {
-    /// Whether `issue` is closed, as the tracker of its project or area says, or
-    /// why that cannot be known, to follow "an issue depends on KEY".
-    fn ask(
-        &mut self,
-        sources: &[(ProjectId, String, String)],
-        issue: &IssueId,
-    ) -> Result<bool, String> {
+    /// Where to ask whether `issue` is closed, the tracker of its project or
+    /// area, or why that cannot be known, to follow "an issue depends on KEY".
+    fn route(&self, sources: &[(ProjectId, String, String)], issue: &IssueId) -> Route {
         // A dependency on a name nothing matches keeps that name in its key.
         if let Some((name, _)) = issue.key.split_once('#') {
             return Err(format!(
@@ -768,14 +871,17 @@ impl Trackers {
         let Some((_, tracker_id, name)) = sources.iter().find(|(id, _, _)| id == source) else {
             return Err(format!(", and {source} has no tracker configured"));
         };
-        let Some(tracker) = self.adapters.iter_mut().find(|a| a.id() == tracker_id) else {
+        let Some(adapter) = self.adapter(tracker_id) else {
             return Err(format!(
                 ", and no tracker \"{tracker_id}\" in this build reads {source}"
             ));
         };
-        tracker
-            .closed(name, &issue.key)
-            .map_err(|e| format!(", which the {tracker_id} tracker cannot confirm closed: {e}"))
+        Ok((Arc::clone(&adapter.tracker), adapter.id, name.clone()))
+    }
+
+    /// The adapter whose id is `id`.
+    fn adapter(&self, id: &str) -> Option<&Adapter> {
+        self.adapters.iter().find(|a| a.id == id)
     }
 
     /// `open`, the issues the tracker of `source` lists now, with the title a
@@ -809,12 +915,12 @@ impl Trackers {
 
     /// Adds a tracker. The root package calls this once per compiled-in adapter.
     pub fn add(&mut self, adapter: Box<dyn Tracker>) {
-        self.adapters.push(adapter);
+        self.adapters.push(Adapter::new(adapter));
     }
 
     /// The ids of the trackers in this build.
     pub fn ids(&self) -> Vec<&'static str> {
-        self.adapters.iter().map(|a| a.id()).collect()
+        self.adapters.iter().map(|a| a.id).collect()
     }
 
     /// Syncs every `ms` whatever the `sync_every` setting says.
@@ -832,7 +938,7 @@ impl Trackers {
         else {
             return Err(format!("{source} has no tracker configured"));
         };
-        if !self.adapters.iter().any(|a| a.id() == tracker_id) {
+        if self.adapter(&tracker_id).is_none() {
             return Err(format!(
                 "no tracker \"{tracker_id}\" in this build reads {source}"
             ));
@@ -873,8 +979,7 @@ impl Part for Trackers {
         "tracker"
     }
 
-    fn poll(&mut self, world: &World, now_ms: u64) -> Polled {
-        let mut events = Vec::new();
+    fn due(&mut self, world: &World, now_ms: u64) -> Due {
         let waiting = |id: &IssueId| world.issues.get(id).is_some_and(|i| i.reopen_due);
         self.tried.retain(waiting);
         self.reopened.retain(waiting);
@@ -885,154 +990,105 @@ impl Part for Trackers {
             w.at_ms
                 .is_none_or(|at| now_ms.saturating_sub(at) < KEEP_WRITTEN_MS)
         });
-        let sources = sources(world);
-        for (source, tracker_id, name) in sources.iter().cloned() {
+        let mut work = Vec::new();
+        let mut next_ms: Option<u64> = None;
+        for (source, tracker_id, name) in sources(world) {
+            if self.syncing.contains(&source) {
+                continue;
+            }
             let every = self
                 .every_ms
                 .unwrap_or_else(|| world.source_number(&source, "sync_every") * 1000);
-            let reopen: Vec<&Issue> = world
+            let reopen: Vec<IssueId> = world
                 .issues
                 .values()
                 .filter(|i| i.id.project == source && i.reopen_due)
+                .map(|i| i.id.clone())
                 .collect();
             // A failed verify syncs its issue's source at once, to reopen it.
-            let due = reopen.iter().any(|i| !self.tried.contains(&i.id))
-                || self
-                    .synced_at
-                    .get(&source)
-                    .is_none_or(|at| now_ms >= at + every);
+            let at = self.synced_at.get(&source).map(|at| at + every);
+            let due =
+                reopen.iter().any(|i| !self.tried.contains(i)) || at.is_none_or(|at| now_ms >= at);
             if !due {
+                next_ms = next_ms.min(at).or(at);
                 continue;
             }
             self.synced_at.insert(source.clone(), now_ms);
-            self.tried.extend(reopen.iter().map(|i| i.id.clone()));
-            let Some(tracker) = self.adapters.iter_mut().find(|a| a.id() == tracker_id) else {
+            self.tried.extend(reopen);
+            let next = (now_ms + every).max(now_ms + 1);
+            let Some(tracker) = self.adapter(&tracker_id).map(|a| Arc::clone(&a.tracker)) else {
                 self.errors.insert(
                     source.clone(),
                     format!("{source}: no tracker \"{tracker_id}\" in this build"),
                 );
+                next_ms = Some(next_ms.map_or(next, |n| n.min(next)));
                 continue;
             };
-            match tracker.issues(&name) {
-                Ok(open) => {
-                    let open = self.keep_written(&source, open, now_ms);
-                    let Some(tracker) = self.adapters.iter_mut().find(|a| a.id() == tracker_id)
-                    else {
-                        continue;
+            self.syncing.insert(source.clone());
+            let lost = (source.clone(), name.clone());
+            work.push(Work::blocking_or(
+                move || {
+                    let open = call(&tracker, |t| t.issues(&name));
+                    // The milestones are read only when the issues were.
+                    let milestones = match &open {
+                        Ok(_) => call(&tracker, |t| t.milestones(&name)),
+                        Err(_) => Ok(Vec::new()),
                     };
-                    self.errors.remove(&source);
-                    let mut unsure = Vec::new();
-                    // Closed by the loop, still open in the tracker: the close failed; try again.
-                    for t in &open {
-                        let id = IssueId::new(source.0.clone(), t.key.as_str());
-                        if world.issues.get(&id).is_some_and(|i| i.closed_by_loop)
-                            && let Err(e) = tracker.close(&name, &t.key)
-                        {
-                            unsure.push(format!("closing {id} failed: {e}"));
-                        }
+                    Read {
+                        source,
+                        name,
+                        open,
+                        milestones,
                     }
-                    // Sent back by a failed verify and not listed: the merge closed it,
-                    // the last reopen failed, or the tracker does not list the reopen
-                    // yet. The reopen counts once a sync lists the issue (`changes`
-                    // passes that on); until then a close of it stays held. After that,
-                    // its text is read at each sync, and a close there is a person's.
-                    let listed: BTreeSet<&str> = open.iter().map(|t| t.key.as_str()).collect();
-                    for i in reopen
-                        .iter()
-                        .filter(|i| !listed.contains(i.id.key.as_str()))
-                    {
-                        match tracker.reopen(&name, &i.id.key) {
-                            Ok(()) => {
-                                // Not news yet: a search such as Jira's may list the
-                                // issue only seconds or minutes after the write. The
-                                // first reopen brings the next sync forward.
-                                if self.reopened.insert(i.id.clone()) {
-                                    self.synced_at.remove(&source);
-                                }
-                            }
-                            Err(e) => unsure.push(format!(
-                                "{} failed its verify and cannot be reopened: {e}",
-                                i.id
-                            )),
-                        }
-                    }
-                    let milestones = match tracker.milestones(&name) {
-                        Ok(listed) => milestone_changes(world, &source, &listed),
-                        Err(e) => {
-                            unsure.push(format!("its milestones cannot be read: {e}"));
-                            Vec::new()
-                        }
-                    };
-                    // A dependency counts as done only once its tracker says it is
-                    // closed; until then the issue waits.
-                    for (issue, written) in unknown_dependencies(world, &source, &open) {
-                        // Another project's open issue is listed by its own sync,
-                        // unless that sync has worked and left it out, as it does an
-                        // open pull request or an issue past the list's limit.
-                        let listed_elsewhere = issue.project != source
-                            && self
-                                .texts
-                                .get(&issue.project)
-                                .is_none_or(|t| t.contains_key(&issue.key));
-                        match self.ask(&sources, &issue) {
-                            Ok(true) => events.push(Event::IssueSynced {
-                                issue,
-                                title: String::new(),
-                                milestone: None,
-                                depends_on: Vec::new(),
-                                order: 0,
-                                closed: true,
-                            }),
-                            Ok(false) if listed_elsewhere => {}
-                            Ok(false) => unsure.push(format!(
-                                "an issue depends on {written}, which is open but was not listed"
-                            )),
-                            Err(why) => unsure.push(format!("an issue depends on {written}{why}")),
-                        }
-                    }
-                    if !unsure.is_empty() {
-                        self.errors
-                            .insert(source.clone(), format!("{}: {}", name, unsure.join("; ")));
-                    }
-                    events.extend(changes(world, &source, &open));
-                    events.extend(milestones);
-                    let mut texts: BTreeMap<String, Kept> = open
-                        .into_iter()
-                        .map(|t| {
-                            let kept = Kept {
-                                text: t.body,
-                                listed_last: true,
-                            };
-                            (t.key, kept)
-                        })
-                        .collect();
-                    // An issue whose close is held keeps the text the last sync that
-                    // listed it read, so the fix after a failed verify can read it
-                    // until the reopen happens.
-                    if let Some(last) = self.texts.get(&source) {
-                        for i in world
-                            .issues
-                            .values()
-                            .filter(|i| i.id.project == source && held(i))
-                        {
-                            if let Some(kept) = last.get(&i.id.key) {
-                                texts.entry(i.id.key.clone()).or_insert_with(|| Kept {
-                                    listed_last: false,
-                                    ..kept.clone()
-                                });
-                            }
-                        }
-                    }
-                    self.texts.insert(source, texts);
-                }
-                Err(e) => {
-                    self.errors.insert(source.clone(), format!("{}: {e}", name));
-                }
-            }
+                },
+                move |why| Read {
+                    source: lost.0,
+                    name: lost.1,
+                    open: Err(TrackerError::Other(why)),
+                    milestones: Ok(Vec::new()),
+                },
+            ));
         }
-        let problem = (!self.errors.is_empty())
-            .then(|| self.errors.values().cloned().collect::<Vec<_>>().join("; "));
-        Polled { events, problem }
+        Due {
+            events: Vec::new(),
+            work,
+            next_ms,
+        }
+    }
+
+    fn problem(&self) -> Option<String> {
+        (!self.errors.is_empty())
+            .then(|| self.errors.values().cloned().collect::<Vec<_>>().join("; "))
+    }
+
+    fn settled(&mut self, note: Note, world: &World, now_ms: u64) -> Outcome {
+        let note = match note.downcast::<Read>() {
+            Ok(read) => return self.after_read(*read, world, now_ms),
+            Err(note) => note,
+        };
+        let note = match note.downcast::<Checks>() {
+            Ok(checked) => {
+                return match *checked {
+                    Ok(checked) => Outcome::Done {
+                        events: self.after_checks(checked, world),
+                        effects: Vec::new(),
+                    },
+                    // The sync ends with nothing changed, and says why.
+                    Err((SyncLost { source, name }, why)) => {
+                        self.syncing.remove(&source);
+                        self.errors.insert(source, format!("{name}: {why}"));
+                        Outcome::done()
+                    }
+                };
+            }
+            Err(note) => note,
+        };
+        match note.downcast::<Called>() {
+            Ok(called) => self.after_call(*called, world),
+            // Work that ended with nothing: every call here catches its panic,
+            // so this is not a sync's.
+            Err(_) => Outcome::done(),
+        }
     }
 
     fn issue_text(&self, world: &World, issue: &IssueId) -> Option<Result<IssueText, String>> {
@@ -1043,8 +1099,7 @@ impl Part for Trackers {
         sources(world)
             .into_iter()
             .filter_map(|(id, tracker, name)| {
-                let tracker = self.adapters.iter().find(|a| a.id() == tracker)?;
-                let issues = tracker.address(&name)?;
+                let issues = self.adapter(&tracker)?.address(&name)?;
                 Some((
                     id,
                     Addresses {
@@ -1067,30 +1122,354 @@ impl Part for Trackers {
         else {
             return Outcome::Failed(format!("{source} has no tracker configured"));
         };
-        let Some(tracker) = self.adapters.iter_mut().find(|a| a.id() == tracker_id) else {
+        let Some(adapter) = self.adapter(&tracker_id) else {
             return Outcome::Failed(format!("no tracker \"{tracker_id}\" in this build"));
         };
-        match effect {
+        let (tracker, tracker_id) = (Arc::clone(&adapter.tracker), adapter.id);
+        let filing = match effect {
             Effect::File {
+                source,
+                group,
+                agent,
+                ..
+            } => (source.clone(), name.clone(), group.clone(), agent.clone()),
+            _ => (
+                source.clone(),
+                name.clone(),
+                temet_work_core::ids::GroupId::new(""),
+                temet_work_core::ids::AgentId::new(""),
+            ),
+        };
+        let work = match effect.clone() {
+            Effect::File {
+                source,
                 group,
                 agent,
                 title,
                 body,
                 milestone,
                 ..
-            } => match tracker.create(&name, title, body, milestone.as_ref().map(|m| m.0.as_str()))
+            } => Work::blocking_or(
+                move || {
+                    let created = call(&tracker, |t| {
+                        t.create(
+                            &name,
+                            &title,
+                            &body,
+                            milestone.as_ref().map(|m| m.0.as_str()),
+                        )
+                    });
+                    Called::Filed {
+                        source,
+                        name,
+                        group,
+                        agent,
+                        created,
+                    }
+                },
+                {
+                    let (source, name, group, agent) = filing;
+                    move |why| Called::Filed {
+                        source,
+                        name,
+                        group,
+                        agent,
+                        created: Err(TrackerError::Other(why)),
+                    }
+                },
+            ),
+            Effect::Close { issue } => Work::blocking_or(
+                move || Called::Closed(call(&tracker, |t| t.close(&name, &issue.key))),
+                |why| Called::Closed(Err(TrackerError::Other(why))),
+            ),
+            Effect::Retitle { issue, title } => {
+                // A retitle whose work panicked was not written: the refine says so.
+                let lost = (issue.clone(), title.clone(), name.clone());
+                Work::blocking_or(
+                    move || {
+                        let result = call(&tracker, |t| t.retitle(&name, &issue.key, &title));
+                        Called::Retitled {
+                            issue,
+                            title,
+                            tracker_id,
+                            name,
+                            result,
+                        }
+                    },
+                    move |why| Called::Retitled {
+                        issue: lost.0,
+                        title: lost.1,
+                        tracker_id,
+                        name: lost.2,
+                        result: Err(TrackerError::Other(why)),
+                    },
+                )
+            }
+            _ => return Outcome::NotMine,
+        };
+        Outcome::later(work)
+    }
+}
+
+impl Trackers {
+    /// Takes in what a sync read: with nothing to write or check, its changes
+    /// now; otherwise the work that writes and checks what the read shows,
+    /// decided against the world as it is when the read comes back.
+    fn after_read(&mut self, read: Read, world: &World, now_ms: u64) -> Outcome {
+        let Read {
+            source,
+            name,
+            open,
+            milestones,
+        } = read;
+        let open = match open {
+            Ok(open) => open,
+            Err(e) => {
+                self.syncing.remove(&source);
+                self.errors.insert(source, format!("{name}: {e}"));
+                return Outcome::done();
+            }
+        };
+        let open = self.keep_written(&source, open, now_ms);
+        let sources = sources(world);
+        let tracker = sources
+            .iter()
+            .find(|(id, _, _)| id == &source)
+            .and_then(|(_, tracker_id, _)| self.adapter(tracker_id))
+            .map(|a| Arc::clone(&a.tracker));
+        let Some(tracker) = tracker else {
+            self.syncing.remove(&source);
+            return Outcome::done();
+        };
+        // Closed by the loop, still open in the tracker: the close failed; try again.
+        let closes: Vec<(IssueId, String)> = open
+            .iter()
+            .map(|t| {
+                (
+                    IssueId::new(source.0.clone(), t.key.as_str()),
+                    t.key.clone(),
+                )
+            })
+            .filter(|(id, _)| world.issues.get(id).is_some_and(|i| i.closed_by_loop))
+            .collect();
+        // Sent back by a failed verify and not listed: the merge closed it, the
+        // last reopen failed, or the tracker does not list the reopen yet. The
+        // reopen counts once a sync lists the issue (`changes` passes that on);
+        // until then a close of it stays held. After that, its text is read at
+        // each sync, and a close there is a person's.
+        let listed: BTreeSet<&str> = open.iter().map(|t| t.key.as_str()).collect();
+        let reopens: Vec<IssueId> = world
+            .issues
+            .values()
+            .filter(|i| {
+                i.id.project == source && i.reopen_due && !listed.contains(i.id.key.as_str())
+            })
+            .map(|i| i.id.clone())
+            .collect();
+        // A dependency counts as done only once its tracker says it is closed;
+        // until then the issue waits.
+        let dependencies: Vec<(IssueId, String, Route)> =
+            unknown_dependencies(world, &source, &open)
+                .into_iter()
+                .map(|(issue, written)| {
+                    let route = self.route(&sources, &issue);
+                    (issue, written, route)
+                })
+                .collect();
+        if closes.is_empty() && reopens.is_empty() && dependencies.is_empty() {
+            let checked = Checked {
+                source,
+                name,
+                open,
+                milestones,
+                closes: Vec::new(),
+                reopens: Vec::new(),
+                dependencies: Vec::new(),
+            };
+            return Outcome::Done {
+                events: self.after_checks(checked, world),
+                effects: Vec::new(),
+            };
+        }
+        let lost = SyncLost {
+            source: source.clone(),
+            name: name.clone(),
+        };
+        Outcome::later(Work::blocking_or(
+            move || {
+                let closes = closes
+                    .into_iter()
+                    .map(|(id, key)| (id, call(&tracker, |t| t.close(&name, &key))))
+                    .collect();
+                let reopens = reopens
+                    .into_iter()
+                    .map(|id| {
+                        let done = call(&tracker, |t| t.reopen(&name, &id.key));
+                        (id, done)
+                    })
+                    .collect();
+                let dependencies = dependencies
+                    .into_iter()
+                    .map(|(issue, written, route)| {
+                        let closed =
+                            route.and_then(|(held, tracker_id, name)| {
+                                call(&held, |t| t.closed(&name, &issue.key)).map_err(|e| {
+                            format!(", which the {tracker_id} tracker cannot confirm closed: {e}")
+                        })
+                            });
+                        (issue, written, closed)
+                    })
+                    .collect();
+                Ok::<Checked, (SyncLost, String)>(Checked {
+                    source,
+                    name,
+                    open,
+                    milestones,
+                    closes,
+                    reopens,
+                    dependencies,
+                })
+            },
+            move |why| Err((lost, why)),
+        ))
+    }
+
+    /// Takes in a whole sync: the changes it found, and what it could not do.
+    fn after_checks(&mut self, checked: Checked, world: &World) -> Vec<Event> {
+        let Checked {
+            source,
+            name,
+            open,
+            milestones,
+            closes,
+            reopens,
+            dependencies,
+        } = checked;
+        self.syncing.remove(&source);
+        self.errors.remove(&source);
+        let mut events = Vec::new();
+        let mut unsure = Vec::new();
+        for (id, done) in closes {
+            if let Err(e) = done {
+                unsure.push(format!("closing {id} failed: {e}"));
+            }
+        }
+        for (id, done) in reopens {
+            match done {
+                // Not news yet: a search such as Jira's may list the issue only
+                // seconds or minutes after the write. The first reopen brings the
+                // next sync forward.
+                Ok(()) => {
+                    if self.reopened.insert(id) {
+                        self.synced_at.remove(&source);
+                    }
+                }
+                Err(e) => unsure.push(format!(
+                    "{id} failed its verify and cannot be reopened: {e}"
+                )),
+            }
+        }
+        let milestones = match milestones {
+            Ok(listed) => milestone_changes(world, &source, &listed),
+            Err(e) => {
+                unsure.push(format!("its milestones cannot be read: {e}"));
+                Vec::new()
+            }
+        };
+        for (issue, written, closed) in dependencies {
+            // Another project's open issue is listed by its own sync, unless that
+            // sync has worked and left it out, as it does an open pull request or
+            // an issue past the list's limit.
+            let listed_elsewhere = issue.project != source
+                && self
+                    .texts
+                    .get(&issue.project)
+                    .is_none_or(|t| t.contains_key(&issue.key));
+            match closed {
+                Ok(true) => events.push(Event::IssueSynced {
+                    issue,
+                    title: String::new(),
+                    milestone: None,
+                    depends_on: Vec::new(),
+                    order: 0,
+                    closed: true,
+                }),
+                Ok(false) if listed_elsewhere => {}
+                Ok(false) => unsure.push(format!(
+                    "an issue depends on {written}, which is open but was not listed"
+                )),
+                Err(why) => unsure.push(format!("an issue depends on {written}{why}")),
+            }
+        }
+        if !unsure.is_empty() {
+            self.errors
+                .insert(source.clone(), format!("{}: {}", name, unsure.join("; ")));
+        }
+        // An issue filed while this sync ran is missing from its list because the
+        // list was read first, not because it closed.
+        let filed = self.filed_during.remove(&source).unwrap_or_default();
+        events.extend(changes(world, &source, &open).into_iter().filter(|e| {
+            !matches!(e, Event::IssueSynced { issue, closed: true, .. } if filed.contains(issue))
+        }));
+        events.extend(milestones);
+        let mut texts: BTreeMap<String, Kept> = open
+            .into_iter()
+            .map(|t| {
+                let kept = Kept {
+                    text: t.body,
+                    listed_last: true,
+                };
+                (t.key, kept)
+            })
+            .collect();
+        // An issue whose close is held keeps the text the last sync that listed
+        // it read, so the fix after a failed verify can read it until the reopen
+        // happens.
+        if let Some(last) = self.texts.get(&source) {
+            for i in world
+                .issues
+                .values()
+                .filter(|i| i.id.project == source && held(i))
             {
-                // Reported as synced at once, so the loop has it before the next
-                // sync; that sync then finds nothing changed.
+                if let Some(kept) = last.get(&i.id.key) {
+                    texts.entry(i.id.key.clone()).or_insert_with(|| Kept {
+                        listed_last: false,
+                        ..kept.clone()
+                    });
+                }
+            }
+        }
+        self.texts.insert(source, texts);
+        events
+    }
+
+    /// Takes in what a call an effect asked for did.
+    fn after_call(&mut self, called: Called, world: &World) -> Outcome {
+        match called {
+            // Reported as synced at once, so the loop has it before the next
+            // sync; that sync then finds nothing changed.
+            Called::Filed {
+                source,
+                name,
+                group,
+                agent,
+                created,
+            } => match created {
                 Ok(created) => {
-                    let synced = synced(world, source, &created);
+                    let synced = synced(world, &source, &created);
                     let issue = IssueId::new(source.0.clone(), created.key.as_str());
+                    if self.syncing.contains(&source) {
+                        self.filed_during
+                            .entry(source.clone())
+                            .or_default()
+                            .insert(issue.clone());
+                    }
                     Outcome::Done {
                         events: vec![
                             synced,
                             Event::IssueFiled {
-                                group: group.clone(),
-                                agent: agent.clone(),
+                                group,
+                                agent,
                                 issue,
                                 title: created.title,
                                 milestone: created.milestone.map(MilestoneId::new),
@@ -1101,19 +1480,17 @@ impl Part for Trackers {
                 }
                 Err(e) => Outcome::Failed(format!("filing in {name}: {e}")),
             },
-            Effect::Close { issue } => match tracker.close(&name, &issue.key) {
-                Ok(()) => Outcome::done(),
-                Err(e) => Outcome::Failed(e.to_string()),
-            },
-            Effect::Retitle { issue, title } => match tracker.retitle(&name, &issue.key, title) {
+            Called::Closed(Ok(())) => Outcome::done(),
+            Called::Closed(Err(e)) => Outcome::Failed(e.to_string()),
+            Called::Retitled {
+                issue,
+                title,
+                tracker_id,
+                name,
+                result,
+            } => match result {
                 Ok(()) => {
-                    self.written.insert(
-                        issue.clone(),
-                        Written {
-                            title: title.clone(),
-                            at_ms: None,
-                        },
-                    );
+                    self.written.insert(issue, Written { title, at_ms: None });
                     Outcome::done()
                 }
                 Err(e) => Outcome::Failed(format!(
@@ -1121,7 +1498,6 @@ impl Part for Trackers {
                     issue.key
                 )),
             },
-            _ => Outcome::NotMine,
         }
     }
 }
@@ -1130,6 +1506,7 @@ impl Part for Trackers {
 mod tests {
     use super::*;
     use temet_work_core::event::Verdict;
+    use temet_work_core::host::{carry_out_here, due_here};
     use temet_work_core::ids::{AgentId, FolderId, GroupId, MachineId};
     use temet_work_core::model::{AgentState, Plan, Role};
 
@@ -1190,11 +1567,38 @@ mod tests {
     }
 
     #[test]
+    fn a_sync_runs_as_work_one_per_source_at_a_time_and_names_when_the_next_is_due() {
+        let w = configured();
+        let mut part = Trackers::default().every(60_000);
+        part.add(Box::new(fake()));
+        let due = part.due(&w, 1_000);
+        assert!(due.events.is_empty(), "nothing is read on the loop");
+        assert_eq!(due.work.len(), 1, "one sync, as work");
+        assert_eq!(due.next_ms, None, "its source is syncing");
+        let again = part.due(&w, 2_000);
+        assert!(again.work.is_empty(), "no second sync while the first runs");
+        let mut events = Vec::new();
+        for work in due.work {
+            if let Outcome::Done { events: e, .. } = part.settled(work.wait(), &w, 3_000) {
+                events.extend(e);
+            }
+        }
+        assert!(
+            !events.is_empty(),
+            "the sync's changes come back with its work"
+        );
+        let after = part.due(&w, 4_000);
+        assert!(after.work.is_empty());
+        assert_eq!(after.next_ms, Some(61_000), "a minute after it started");
+        assert_eq!(part.due(&w, 61_000).work.len(), 1, "due again then");
+    }
+
+    #[test]
     fn a_milestones_due_date_is_logged_once_and_again_only_when_it_changes() {
         let mut w = configured();
         let mut part = Trackers::default().every(0);
         part.add(Box::new(fake()));
-        let first = part.poll(&w, 0).events;
+        let first = due_here(&mut part, &w, 0).events;
         assert_eq!(
             milestones_in(&first),
             [("Watch", Some("2026-12-12"), true), ("Snuff", None, true)]
@@ -1205,7 +1609,7 @@ mod tests {
             Some("2026-12-12")
         );
         assert_eq!(
-            part.poll(&w, 1).events,
+            due_here(&mut part, &w, 1).events,
             [],
             "an unchanged sync logs nothing"
         );
@@ -1215,13 +1619,13 @@ mod tests {
         moved.milestones.pop();
         let mut part = Trackers::default().every(0);
         part.add(Box::new(moved));
-        let next = part.poll(&w, 2).events;
+        let next = due_here(&mut part, &w, 2).events;
         assert_eq!(
             milestones_in(&next),
             [("Watch", Some("2026-12-19"), true), ("Snuff", None, false)]
         );
         apply(&mut w, &next);
-        assert_eq!(part.poll(&w, 3).events, []);
+        assert_eq!(due_here(&mut part, &w, 3).events, []);
     }
 
     #[test]
@@ -1279,13 +1683,21 @@ mod tests {
         let mut w = configured();
         let mut part = Trackers::default();
         part.add(Box::new(fake()));
-        let first = part.poll(&w, 0);
+        let first = due_here(&mut part, &w, 0);
         assert_eq!(first.problem, None);
         // Two issues and two milestones.
         assert_eq!(first.events.len(), 4);
         apply(&mut w, &first.events);
-        assert_eq!(part.poll(&w, 60_000 - 1).events, vec![], "not due yet");
-        assert_eq!(part.poll(&w, 60_000).events, vec![], "nothing changed");
+        assert_eq!(
+            due_here(&mut part, &w, 60_000 - 1).events,
+            vec![],
+            "not due yet"
+        );
+        assert_eq!(
+            due_here(&mut part, &w, 60_000).events,
+            vec![],
+            "nothing changed"
+        );
     }
 
     #[test]
@@ -1302,10 +1714,10 @@ mod tests {
         });
         let mut part = Trackers::default();
         part.add(Box::new(fake()));
-        part.poll(&w, 0);
-        part.poll(&w, 4_999);
+        due_here(&mut part, &w, 0);
+        due_here(&mut part, &w, 4_999);
         assert_eq!(part.synced_at[&source], 0, "five seconds have not passed");
-        part.poll(&w, 5_000);
+        due_here(&mut part, &w, 5_000);
         assert_eq!(part.synced_at[&source], 5_000);
     }
 
@@ -1314,13 +1726,13 @@ mod tests {
         let mut w = configured();
         let mut part = Trackers::default().every(0);
         part.add(Box::new(fake()));
-        let first = part.poll(&w, 0).events;
+        let first = due_here(&mut part, &w, 0).events;
         apply(&mut w, &first);
         let mut gone = fake();
         gone.issues.retain(|(_, i)| i.key != "2");
         let mut part = Trackers::default().every(0);
         part.add(Box::new(gone));
-        let events = part.poll(&w, 1).events;
+        let events = due_here(&mut part, &w, 1).events;
         assert!(
             matches!(events.as_slice(), [Event::IssueSynced { issue, closed: true, .. }] if issue.key == "2"),
             "{events:?}"
@@ -1564,7 +1976,7 @@ mod tests {
             queue_low: None,
             investigate_every: None,
         });
-        let first = part.poll(&w, 0).events;
+        let first = due_here(&mut part, &w, 0).events;
         apply(&mut w, &first);
         for issue in [&one, &two] {
             w.apply(&Event::PlanWritten {
@@ -1602,7 +2014,7 @@ mod tests {
         // The pull request said "Closes #1".
         shared.set_closed("1", true);
         assert_eq!(
-            part.poll(&w, 1).events,
+            due_here(&mut part, &w, 1).events,
             [],
             "a close while deploying is held"
         );
@@ -1634,7 +2046,7 @@ mod tests {
     /// Polls `part` at `now`, applies what it saw to `w`, and returns the events
     /// and the effects they led to.
     fn sync_and_apply(part: &mut Trackers, w: &mut World, now: u64) -> (Vec<Event>, Vec<Effect>) {
-        let events = part.poll(w, now).events;
+        let events = due_here(part, w, now).events;
         let effects = events.iter().flat_map(|e| w.apply(e)).collect();
         (events, effects)
     }
@@ -1738,7 +2150,7 @@ mod tests {
         };
         let (mut w, mut part, shared) = failed_verify(tracker);
         for now in [2, 3] {
-            let polled = part.poll(&w, now);
+            let polled = due_here(&mut part, &w, now);
             assert!(
                 !polled
                     .events
@@ -1772,7 +2184,7 @@ mod tests {
         assert_ne!(w.issues[&one].stage, Stage::Done);
 
         shared.fake().reopen_refused = None;
-        let polled = part.poll(&w, 4);
+        let polled = due_here(&mut part, &w, 4);
         assert_eq!(polled.events, []);
         assert_eq!(polled.problem, None);
         assert_eq!(shared.fake().closed("ankh/morpork", "1"), Ok(false));
@@ -1815,7 +2227,7 @@ mod tests {
         assert_eq!(read.map(|t| t.text), Ok(WIND.to_string()));
 
         // A tracker slow to list the reopen is not asked again before the next sync.
-        part.poll(&w, 4);
+        due_here(&mut part, &w, 4);
         assert_eq!(part.synced_at[&ankh], 3);
 
         // The next listing shows it: the reopen.
@@ -1839,16 +2251,16 @@ mod tests {
         let (w, mut part, _) = failed_verify(tracker);
         // Synced every minute: the last sync was at 1.
         part.every_ms = Some(60_000);
-        let tried = |part: &mut Trackers, now| part.poll(&w, now).problem.is_some();
+        let tried = |part: &mut Trackers, now| due_here(part, &w, now).problem.is_some();
         assert!(tried(&mut part, 2), "at once after the failed verify");
         assert_eq!(part.synced_at[&ProjectId::new("ankh")], 2);
-        part.poll(&w, 3);
+        due_here(&mut part, &w, 3);
         assert_eq!(
             part.synced_at[&ProjectId::new("ankh")],
             2,
             "not again before the next sync"
         );
-        part.poll(&w, 60_002);
+        due_here(&mut part, &w, 60_002);
         assert_eq!(part.synced_at[&ProjectId::new("ankh")], 60_002);
     }
 
@@ -1861,7 +2273,7 @@ mod tests {
         tracker.issues[0].1.depends_on = vec!["40".into(), "ENG-41".into()];
         let mut part = Trackers::default();
         part.add(Box::new(tracker));
-        let polled = part.poll(&configured(), 0);
+        let polled = due_here(&mut part, &configured(), 0);
         let closed: Vec<&str> = polled
             .events
             .iter()
@@ -1938,12 +2350,12 @@ mod tests {
             let mut part = Trackers::default().every(0);
             part.add(Box::new(tracker));
             let mut w = configured();
-            let polled = part.poll(&w, 0);
+            let polled = due_here(&mut part, &w, 0);
             assert_eq!(polled.problem, None, "{line}");
             assert_eq!(synced_closed(&polled.events), ["ankh#57"], "{line}");
             apply(&mut w, &polled.events);
             depends_on_done(&w, &IssueId::new("ankh", "57"));
-            assert_eq!(part.poll(&w, 1).events, [], "{line}");
+            assert_eq!(due_here(&mut part, &w, 1).events, [], "{line}");
         }
     }
 
@@ -1967,7 +2379,7 @@ mod tests {
             let mut part = Trackers::default().every(0);
             part.add(Box::new(ankh));
             part.add(Box::new(klatch));
-            let polled = part.poll(&w, 0);
+            let polled = due_here(&mut part, &w, 0);
             // An open one is listed by klatch's own sync, and is no problem.
             assert_eq!(polled.problem, None, "{line} {closed}");
             let expected: &[&str] = if closed { &["klatch#4"] } else { &[] };
@@ -1978,7 +2390,7 @@ mod tests {
             } else {
                 assert_ne!(w.issues[&IssueId::new("klatch", "4")].stage, Stage::Done);
             }
-            assert_eq!(part.poll(&w, 1).events, [], "{line} {closed}");
+            assert_eq!(due_here(&mut part, &w, 1).events, [], "{line} {closed}");
         }
     }
 
@@ -1995,13 +2407,13 @@ mod tests {
         part.add(Box::new(depending("Depends on klatch#4")));
         part.add(Box::new(klatch));
         // ankh syncs before klatch has: klatch's own sync may list it.
-        let first = part.poll(&w, 0);
+        let first = due_here(&mut part, &w, 0);
         assert_eq!(first.problem, None);
         apply(&mut w, &first.events);
         assert!(!w.issues.contains_key(&IssueId::new("klatch", "4")));
         // klatch's sync worked and left it out.
         assert_eq!(
-            part.poll(&w, 1).problem.as_deref(),
+            due_here(&mut part, &w, 1).problem.as_deref(),
             Some("ankh/morpork: an issue depends on klatch#4, which is open but was not listed")
         );
     }
@@ -2030,7 +2442,7 @@ mod tests {
         let mut part = Trackers::default();
         part.add(Box::new(ankh));
         part.add(Box::new(quirm));
-        let polled = part.poll(&w, 0);
+        let polled = due_here(&mut part, &w, 0);
         assert_eq!(synced_closed(&polled.events), Vec::<String>::new());
         let problem = polled.problem.expect("problems");
         for line in [
@@ -2045,7 +2457,7 @@ mod tests {
         }
         apply(&mut w, &polled.events);
         assert!(!w.issues.values().any(|i| i.stage == Stage::Done));
-        assert!(part.poll(&w, 1).problem.is_some(), "still shown");
+        assert!(due_here(&mut part, &w, 1).problem.is_some(), "still shown");
     }
 
     #[test]
@@ -2060,7 +2472,7 @@ mod tests {
         });
         let mut part = Trackers::default();
         part.add(Box::new(fake()));
-        let first = part.poll(&w, 0);
+        let first = due_here(&mut part, &w, 0);
         assert_eq!(first.events.len(), 4, "the project that works still syncs");
         assert!(
             first
@@ -2069,7 +2481,7 @@ mod tests {
                 .is_some_and(|p| p.contains("no-such/project"))
         );
         assert!(
-            part.poll(&w, 1).problem.is_some(),
+            due_here(&mut part, &w, 1).problem.is_some(),
             "still shown between syncs"
         );
     }
@@ -2079,7 +2491,7 @@ mod tests {
         let mut w = configured();
         let mut part = Trackers::default().every(0);
         part.add(Box::new(fake()));
-        let first = part.poll(&w, 0).events;
+        let first = due_here(&mut part, &w, 0).events;
         apply(&mut w, &first);
         // Issue 1 closed in the tracker earlier (so not by the loop); issue 2 the loop closed.
         for (key, by_loop) in [("1", false), ("2", true)] {
@@ -2088,7 +2500,7 @@ mod tests {
                 i.closed_by_loop = by_loop;
             }
         }
-        let polled = part.poll(&w, 1);
+        let polled = due_here(&mut part, &w, 1);
         let synced: Vec<&str> = polled
             .events
             .iter()
@@ -2113,11 +2525,93 @@ mod tests {
         let close = Effect::Close {
             issue: IssueId::new("ankh", "2"),
         };
-        assert_eq!(part.carry_out(&close, &w), Outcome::done());
+        assert_eq!(carry_out_here(&mut part, &close, &w, 0), Outcome::done());
         let unknown = Effect::Close {
             issue: IssueId::new("klatch", "1"),
         };
-        assert!(matches!(part.carry_out(&unknown, &w), Outcome::Failed(_)));
+        assert!(matches!(
+            carry_out_here(&mut part, &unknown, &w, 0),
+            Outcome::Failed(_)
+        ));
+    }
+
+    #[test]
+    fn a_sync_whose_checks_were_lost_ends_and_says_why() {
+        let w = configured();
+        let mut part = Trackers::default().every(0);
+        part.add(Box::new(fake()));
+        let source = ProjectId::new("ankh");
+        part.syncing.insert(source.clone());
+        let lost: Checks = Err((
+            SyncLost {
+                source: source.clone(),
+                name: "ankh/morpork".into(),
+            },
+            "the work panicked: no clacks".into(),
+        ));
+        assert_eq!(part.settled(Box::new(lost), &w, 1), Outcome::done());
+        assert!(part.syncing.is_empty(), "the next sync can start");
+        assert!(
+            part.problem().is_some_and(|p| p.contains("no clacks")),
+            "{:?}",
+            part.problem()
+        );
+        assert_eq!(part.due(&w, 2).work.len(), 1, "and does");
+    }
+
+    #[test]
+    fn an_issue_filed_while_a_sync_runs_is_not_closed_by_that_sync() {
+        let mut w = configured();
+        let mut part = Trackers::default().every(0);
+        part.add(Box::new(fake()));
+        let first = due_here(&mut part, &w, 0).events;
+        apply(&mut w, &first);
+        // The next sync reads its list, and before its answer is taken in an
+        // investigator files an issue.
+        let due = part.due(&w, 1);
+        let read: Vec<_> = due.work.into_iter().map(Work::wait).collect();
+        assert_eq!(read.len(), 1);
+        let file = Effect::File {
+            group: GroupId::new("watch"),
+            agent: AgentId::new("investigator-1"),
+            source: ProjectId::new("ankh"),
+            title: "Wind the clock".into(),
+            body: String::new(),
+            milestone: Some(MilestoneId::new("Watch")),
+        };
+        let Outcome::Done { events, .. } = carry_out_here(&mut part, &file, &w, 1) else {
+            panic!("not filed");
+        };
+        apply(&mut w, &events);
+        let filed = IssueId::new("ankh", "3");
+        let mut after = Vec::new();
+        for note in read {
+            if let Outcome::Done { events, .. } = settle(&mut part, note, &w) {
+                after.extend(events);
+            }
+        }
+        assert!(
+            !after.iter().any(
+                |e| matches!(e, Event::IssueSynced { issue, closed: true, .. } if *issue == filed)
+            ),
+            "the list was read before the issue existed: {after:?}"
+        );
+        apply(&mut w, &after);
+        assert_eq!(w.issues[&filed].stage, temet_work_core::model::Stage::New);
+        assert_eq!(
+            due_here(&mut part, &w, 2).events,
+            vec![],
+            "the sync after lists it"
+        );
+    }
+
+    /// Settles `note` with `part`, running any work it asks for next here.
+    fn settle(part: &mut Trackers, note: temet_work_core::Note, w: &World) -> Outcome {
+        let mut outcome = part.settled(note, w, 1);
+        while let Outcome::Later { work, .. } = outcome {
+            outcome = part.settled(work.wait(), w, 1);
+        }
+        outcome
     }
 
     #[test]
@@ -2125,7 +2619,7 @@ mod tests {
         let mut w = configured();
         let mut part = Trackers::default().every(0);
         part.add(Box::new(fake()));
-        let first = part.poll(&w, 0).events;
+        let first = due_here(&mut part, &w, 0).events;
         apply(&mut w, &first);
         let file = Effect::File {
             group: GroupId::new("watch"),
@@ -2135,7 +2629,7 @@ mod tests {
             body: "Depends on #1".into(),
             milestone: Some(MilestoneId::new("Watch")),
         };
-        let Outcome::Done { events, effects } = part.carry_out(&file, &w) else {
+        let Outcome::Done { events, effects } = carry_out_here(&mut part, &file, &w, 0) else {
             panic!("not filed");
         };
         assert!(effects.is_empty());
@@ -2162,7 +2656,7 @@ mod tests {
         );
         apply(&mut w, &events);
         assert_eq!(
-            part.poll(&w, 1).events,
+            due_here(&mut part, &w, 1).events,
             vec![],
             "the next sync changes nothing"
         );
@@ -2174,7 +2668,10 @@ mod tests {
             body: String::new(),
             milestone: None,
         };
-        assert!(matches!(part.carry_out(&elsewhere, &w), Outcome::Failed(_)));
+        assert!(matches!(
+            carry_out_here(&mut part, &elsewhere, &w, 0),
+            Outcome::Failed(_)
+        ));
     }
 
     /// A part whose one tracker is the fake with `body` as issue 1's text.
@@ -2197,7 +2694,7 @@ mod tests {
     fn an_issues_text_is_the_one_the_last_sync_listed() {
         let w = configured();
         let mut part = reading("Wind it.\nDone is a clock that strikes.");
-        part.poll(&w, 0);
+        due_here(&mut part, &w, 0);
         let read = part.issue_text(&w, &IssueId::new("ankh", "1"));
         assert_eq!(
             read,
@@ -2210,13 +2707,13 @@ mod tests {
         );
         // Edited in the tracker.
         part.adapters = reading("Wind it twice.").adapters;
-        part.poll(&w, 60_000 - 1);
+        due_here(&mut part, &w, 60_000 - 1);
         assert_eq!(
             text_of(&part, &w, "1").as_deref(),
             Ok("Wind it.\nDone is a clock that strikes."),
             "not synced since the edit"
         );
-        part.poll(&w, 60_000);
+        due_here(&mut part, &w, 60_000);
         assert_eq!(text_of(&part, &w, "1").as_deref(), Ok("Wind it twice."));
     }
 
@@ -2231,7 +2728,7 @@ mod tests {
         // A first sync that fails says why.
         let mut part = Trackers::default();
         part.add(Box::new(FakeTracker::default()));
-        part.poll(&w, 0);
+        due_here(&mut part, &w, 0);
         assert_eq!(
             text_of(&part, &w, "1"),
             Err(
@@ -2246,7 +2743,7 @@ mod tests {
     fn an_issue_the_last_sync_did_not_list_has_no_text() {
         let w = configured();
         let mut part = reading("Wind it.");
-        part.poll(&w, 0);
+        due_here(&mut part, &w, 0);
         assert_eq!(
             text_of(&part, &w, "9"),
             Err(
@@ -2258,8 +2755,8 @@ mod tests {
         // Closed in the tracker, so the next sync leaves it out.
         let mut gone = fake();
         gone.issues.retain(|(_, i)| i.key != "1");
-        part.adapters = vec![Box::new(gone)];
-        part.poll(&w, 60_000);
+        part.adapters = vec![Adapter::new(Box::new(gone))];
+        due_here(&mut part, &w, 60_000);
         assert!(text_of(&part, &w, "1").is_err_and(|why| why.contains("did not list issue 1")));
     }
 
@@ -2267,9 +2764,12 @@ mod tests {
     fn a_sync_that_fails_keeps_the_text_of_the_last_one_that_worked() {
         let w = configured();
         let mut part = reading("Wind it.");
-        part.poll(&w, 0);
-        part.adapters = vec![Box::new(FakeTracker::default())];
-        assert!(part.poll(&w, 60_000).problem.is_some(), "the sync failed");
+        due_here(&mut part, &w, 0);
+        part.adapters = vec![Adapter::new(Box::new(FakeTracker::default()))];
+        assert!(
+            due_here(&mut part, &w, 60_000).problem.is_some(),
+            "the sync failed"
+        );
         assert_eq!(text_of(&part, &w, "1").as_deref(), Ok("Wind it."));
     }
 
@@ -2277,7 +2777,7 @@ mod tests {
     fn an_empty_text_is_read_as_empty() {
         let w = configured();
         let mut part = reading("");
-        part.poll(&w, 0);
+        due_here(&mut part, &w, 0);
         assert_eq!(text_of(&part, &w, "1").as_deref(), Ok(""));
     }
 
@@ -2292,7 +2792,7 @@ mod tests {
             repo: None,
         });
         let mut part = two();
-        part.poll(&w, 0);
+        due_here(&mut part, &w, 0);
         let read = |source: &str| part.issue_text(&w, &IssueId::new(source, "1"));
         assert_eq!(
             read("klatch"),
@@ -2371,14 +2871,14 @@ mod tests {
     /// Whether issue 1 under `name` is closed, in "fake" and in "other".
     fn closed_in(part: &mut Trackers, name: &str) -> Vec<bool> {
         part.adapters
-            .iter_mut()
-            .map(|a| a.closed(name, "1").expect("there"))
+            .iter()
+            .map(|a| call(&a.tracker, |t| t.closed(name, "1")).expect("there"))
             .collect()
     }
 
     #[test]
     fn two_adapters_a_project_and_an_area_each_sync_from_their_own() {
-        let polled = two().poll(&two_sources(), 0);
+        let polled = due_here(&mut two(), &two_sources(), 0);
         assert_eq!(polled.problem, None);
         assert_eq!(
             synced(&polled.events),
@@ -2397,7 +2897,7 @@ mod tests {
             let close = Effect::Close {
                 issue: IssueId::new(source, "1"),
             };
-            assert_eq!(part.carry_out(&close, &w), Outcome::done());
+            assert_eq!(carry_out_here(&mut part, &close, &w, 0), Outcome::done());
             assert_eq!(closed_in(&mut part, name), closed, "{source}");
             for other in NAMES.into_iter().filter(|n| *n != name) {
                 assert_eq!(closed_in(&mut part, other), [false, false], "{other}");
@@ -2416,7 +2916,7 @@ mod tests {
             repo: None,
         });
         let mut part = two();
-        let polled = part.poll(&w, 0);
+        let polled = due_here(&mut part, &w, 0);
         assert_eq!(
             polled.problem.as_deref(),
             Some("klatch: no tracker \"nonesuch\" in this build")
@@ -2429,7 +2929,7 @@ mod tests {
             issue: IssueId::new("klatch", "1"),
         };
         assert_eq!(
-            part.carry_out(&close, &w),
+            carry_out_here(&mut part, &close, &w, 0),
             Outcome::Failed("no tracker \"nonesuch\" in this build".into())
         );
         assert_eq!(closed_in(&mut part, "desert/klatch"), [false, false]);
@@ -2488,7 +2988,7 @@ mod tests {
         let shared = Shared(std::sync::Arc::new(std::sync::Mutex::new(fake())));
         let mut part = Trackers::default().every(0);
         part.add(Box::new(shared.clone()));
-        let first = part.poll(&w, 0).events;
+        let first = due_here(&mut part, &w, 0).events;
         apply(&mut w, &first);
         assert_eq!(w.issues[&IssueId::new("ankh", "2")].title, "issue 2");
         (w, part, shared)
@@ -2504,7 +3004,10 @@ mod tests {
     /// Writes `title` to ankh#2 through the part, and applies the refine that
     /// follows, as the daemon does.
     fn write_title(w: &mut World, part: &mut Trackers, title: &str) {
-        assert_eq!(part.carry_out(&retitle("2", title), w), Outcome::done());
+        assert_eq!(
+            carry_out_here(part, &retitle("2", title), w, 0),
+            Outcome::done()
+        );
         w.apply(&Event::Refined {
             issue: IssueId::new("ankh", "2"),
             title: Some(title.into()),
@@ -2536,11 +3039,11 @@ mod tests {
                 .any(|t| t.key == "2" && t.title == "The gate shuts at dusk")
         );
         assert_eq!(
-            part.poll(&w, 1).events,
+            due_here(&mut part, &w, 1).events,
             vec![],
             "the next sync finds nothing changed"
         );
-        let Outcome::Failed(why) = part.carry_out(&retitle("9", "A lamp"), &w) else {
+        let Outcome::Failed(why) = carry_out_here(&mut part, &retitle("9", "A lamp"), &w, 0) else {
             panic!("an unknown issue is retitled");
         };
         assert_eq!(
@@ -2560,9 +3063,9 @@ mod tests {
             .push(("ankh/morpork".into(), "2".into(), "issue 2".into()));
         // The first poll after the write is when it was written.
         let start = 1_000;
-        assert_eq!(titles(&part.poll(&w, start).events), vec![]);
+        assert_eq!(titles(&due_here(&mut part, &w, start).events), vec![]);
         assert_eq!(
-            titles(&part.poll(&w, start + KEEP_WRITTEN_MS - 1).events),
+            titles(&due_here(&mut part, &w, start + KEEP_WRITTEN_MS - 1).events),
             vec![]
         );
         assert_eq!(
@@ -2570,7 +3073,7 @@ mod tests {
             "The gate shuts at dusk"
         );
         // Ten minutes on, the tracker's title counts again.
-        let events = part.poll(&w, start + KEEP_WRITTEN_MS).events;
+        let events = due_here(&mut part, &w, start + KEEP_WRITTEN_MS).events;
         assert_eq!(titles(&events), vec![("ankh#2".to_string(), "issue 2")]);
     }
 
@@ -2582,16 +3085,16 @@ mod tests {
             .fake()
             .stale_titles
             .push(("ankh/morpork".into(), "2".into(), "issue 2".into()));
-        assert_eq!(titles(&part.poll(&w, 10).events), vec![]);
+        assert_eq!(titles(&due_here(&mut part, &w, 10).events), vec![]);
         // The search catches up: the written title is listed.
         shared.fake().stale_titles.clear();
-        assert_eq!(titles(&part.poll(&w, 20).events), vec![]);
+        assert_eq!(titles(&due_here(&mut part, &w, 20).events), vec![]);
         // A person edits it in the tracker a minute later: it comes through.
         shared
             .fake()
             .retitle("ankh/morpork", "2", "The gate shuts at nine")
             .expect("edit");
-        let events = part.poll(&w, 60_020).events;
+        let events = due_here(&mut part, &w, 60_020).events;
         assert_eq!(
             titles(&events),
             vec![("ankh#2".to_string(), "The gate shuts at nine")]

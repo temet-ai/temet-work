@@ -1,0 +1,16 @@
+[package]
+name = "github-rest"
+description = "GitHub's REST API, as the daemon's GitHub adapters call it: conditional reads with ETags, writes sent once"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+reqwest.workspace = true
+tokio.workspace = true
+serde_json.workspace = true
+
+[lints]
+workspace = true

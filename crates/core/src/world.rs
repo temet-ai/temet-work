@@ -81,7 +81,7 @@ pub struct World {
     /// The open milestones each project's or area's tracker last listed, with
     /// each one's due date as `YYYY-MM-DD` when the tracker gives one.
     pub milestones: BTreeMap<ProjectId, BTreeMap<MilestoneId, Option<String>>>,
-    /// Each project's and area's web addresses, put in by the host each round
+    /// Each project's and area's web addresses, put in by the host after each batch
     /// from what the parts give. It is not built from events.
     pub addresses: BTreeMap<ProjectId, Addresses>,
     /// The daemon's folder that readers run in, beside its event log: a
@@ -607,6 +607,30 @@ impl World {
                     let ended = *state == AgentState::Ended && waited_on;
                     a.ended_waited_on = ended && !lost;
                     a.lost_waited_on = ended && *lost;
+                }
+            }
+            // Its terminal never ran, so it is no try at the step: its end is
+            // counted toward no limit, and a fresh agent takes its place. An
+            // investigator's investigation goes on with a fresh id, which
+            // `missing` asks to start, as it does for one never started.
+            Event::AgentNotStarted { agent, .. } => {
+                if let Some(a) = self.agents.get_mut(agent)
+                    && a.state != AgentState::Ended
+                {
+                    a.state = AgentState::Ended;
+                    a.ended_waited_on = false;
+                    a.lost_waited_on = false;
+                }
+                let investigating = self
+                    .investigations
+                    .values()
+                    .find(|i| i.running() && !i.done && &i.agent == agent)
+                    .map(|i| i.group.clone());
+                if let Some(group) = investigating {
+                    let fresh = AgentId::new(self.next_investigator(&[]));
+                    if let Some(i) = self.investigations.get_mut(&group) {
+                        i.agent = fresh;
+                    }
                 }
             }
             Event::Continued { agent, resets_ms } => {

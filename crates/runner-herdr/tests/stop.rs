@@ -164,7 +164,7 @@ fn a_stop_after_the_core_restarted_is_sent_again_on_a_new_connection() {
         }
     });
     let t7 = TerminalId("t7".into());
-    let mut herdr = Herdr::default().socket(&socket);
+    let herdr = Herdr::default().socket(&socket);
     let read = herdr.screen(&t7);
     let gone = restarted.recv_timeout(Duration::from_secs(1));
     let stopped = herdr.stop(&t7);

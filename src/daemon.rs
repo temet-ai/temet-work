@@ -1,0 +1,334 @@
+//! The daemon's event loop. One task owns the state and the event log and does
+//! no I/O. Everything comes to it through one inbox: a request from the socket,
+//! a part's work coming back, or a part's adapter saying it has news. The loop
+//! takes whatever is queued, applies it, and ends the batch with
+//! [`Host::flush`], which syncs the log once; only then does it send the
+//! batch's replies and start the work the batch decided on, each as a task of
+//! its own. With nothing queued it sleeps until the earliest time a part asked
+//! for, and with nothing due it sleeps until something comes in.
+//!
+//! The view a front end draws is built once per batch that changed something,
+//! and only while something follows it, and sent to every follower at once
+//! ([`Daemon::views`]).
+
+use std::collections::BTreeMap;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Duration;
+
+use temet_work_core::host::{Finished, Flushed, Job, Ticket};
+use temet_work_core::{Host, Reply, View, Wake, Work};
+use tokio::sync::{Semaphore, mpsc, watch};
+
+use crate::socket::{self, Answered, Pending, Then};
+
+/// What comes into the loop.
+pub enum Input {
+    /// A request from the socket, with where its reply goes.
+    Request(Box<Pending>),
+    /// A part's work came back.
+    Finished(Finished),
+    /// A part's adapter has news: the parts are asked what is due.
+    Wake(&'static str),
+    /// The socket stopped listening.
+    Closed,
+}
+
+/// How many inputs wait in the inbox before their senders wait too.
+const INBOX: usize = 1024;
+
+/// The most inputs one batch takes, so a flood still ends in a sync.
+const BATCH: usize = 256;
+
+/// How many pieces of blocking work run at once, across every part.
+const BLOCKING: usize = 32;
+
+/// Where a connection that follows the view subscribes to it: the latest view
+/// as a reply line, for every follower at once; `None` until one is built.
+#[derive(Clone)]
+pub struct Views(Arc<watch::Sender<Option<Arc<str>>>>);
+
+impl Views {
+    /// A follower of the view from now on: any view built after this is sent
+    /// to it, even one built before the follower's first reply is written.
+    pub fn follow(&self) -> watch::Receiver<Option<Arc<str>>> {
+        self.0.subscribe()
+    }
+}
+
+/// What a view was built from: the events applied, the problems, and the web
+/// addresses the parts gave, which no event carries.
+type Viewed = (
+    u64,
+    BTreeMap<String, String>,
+    BTreeMap<temet_work_core::ids::ProjectId, temet_work_core::model::Addresses>,
+);
+
+/// The loop, with its host and inbox.
+pub struct Daemon {
+    host: Host,
+    tx: mpsc::Sender<Input>,
+    rx: mpsc::Receiver<Input>,
+    /// Commands waiting on a part's work, by the ticket that answers them.
+    waiting: BTreeMap<Ticket, (Pending, Then)>,
+    /// Per part, whether a wake is already in the inbox.
+    woken: BTreeMap<&'static str, Arc<AtomicBool>>,
+    views: Arc<watch::Sender<Option<Arc<str>>>>,
+    /// What the last view was built from: the events applied and the problems.
+    viewed: Option<Viewed>,
+    /// The problems last printed.
+    shown: BTreeMap<String, String>,
+    blocking: Arc<Semaphore>,
+    clock: fn() -> u64,
+}
+
+/// The time now, in milliseconds since the Unix epoch.
+pub fn now_ms() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
+        .unwrap_or(0)
+}
+
+impl Daemon {
+    /// The loop over `host`, which it makes defer its work, reading the time
+    /// from `clock`.
+    pub fn new(host: Host, clock: fn() -> u64) -> Self {
+        let (tx, rx) = mpsc::channel(INBOX);
+        let mut host = host.defer();
+        let mut woken = BTreeMap::new();
+        host.wake_with(|part| {
+            let flag = Arc::new(AtomicBool::new(false));
+            woken.insert(part, Arc::clone(&flag));
+            let tx = tx.clone();
+            Wake::new(move || {
+                // One wake in the inbox is enough; a full inbox means the loop is
+                // busy and asks every part what is due at the end of its batch.
+                if !flag.swap(true, Ordering::SeqCst) && tx.try_send(Input::Wake(part)).is_err() {
+                    flag.store(false, Ordering::SeqCst);
+                }
+            })
+        });
+        let views = Arc::new(watch::Sender::new(None));
+        Self {
+            host,
+            tx,
+            rx,
+            waiting: BTreeMap::new(),
+            woken,
+            views,
+            viewed: None,
+            shown: BTreeMap::new(),
+            blocking: Arc::new(Semaphore::new(BLOCKING)),
+            clock,
+        }
+    }
+
+    /// Where inputs go: the socket's requests and every part's work.
+    pub fn inbox(&self) -> mpsc::Sender<Input> {
+        self.tx.clone()
+    }
+
+    /// The latest view, for a connection that follows it (`watch`).
+    pub fn views(&self) -> Views {
+        Views(Arc::clone(&self.views))
+    }
+
+    /// The state, before the loop starts.
+    pub fn host(&mut self) -> &mut Host {
+        &mut self.host
+    }
+
+    /// Hands every request from `requests` to the loop, from a thread of its
+    /// own, and says when the socket stops listening.
+    pub fn take_requests(&self, requests: std::sync::mpsc::Receiver<Pending>) {
+        let tx = self.tx.clone();
+        std::thread::spawn(move || {
+            for pending in requests {
+                if tx.blocking_send(Input::Request(Box::new(pending))).is_err() {
+                    return;
+                }
+            }
+            let _ = tx.blocking_send(Input::Closed);
+        });
+    }
+
+    /// Runs the loop until the socket stops or an event cannot be logged.
+    pub async fn run(mut self) -> Result<(), String> {
+        let mut replies: Vec<(Pending, Reply)> = Vec::new();
+        loop {
+            let Flushed { jobs, next_ms } = self.host.flush((self.clock)())?;
+            // The batch is on disk: its view goes to every follower, then its
+            // replies go out and its work starts. The view goes first, so a
+            // follower whose first view is one of these replies is never sent an
+            // older one after it.
+            self.publish();
+            for (pending, reply) in replies.drain(..) {
+                answer(pending, reply);
+            }
+            for job in jobs {
+                self.start(job);
+            }
+            self.print_problems();
+            let first = match next_ms {
+                Some(at) => {
+                    let wait = Duration::from_millis(at.saturating_sub((self.clock)()).max(1));
+                    tokio::select! {
+                        input = self.rx.recv() => input,
+                        () = tokio::time::sleep(wait) => None,
+                    }
+                }
+                None => self.rx.recv().await,
+            };
+            let mut batch: Vec<Input> = first.into_iter().collect();
+            while batch.len() < BATCH {
+                match self.rx.try_recv() {
+                    Ok(input) => batch.push(input),
+                    Err(_) => break,
+                }
+            }
+            let now = (self.clock)();
+            for input in batch {
+                self.take(now, input, &mut replies)?;
+            }
+        }
+    }
+
+    /// Applies one input, keeping the replies it makes for after the sync.
+    fn take(
+        &mut self,
+        now_ms: u64,
+        input: Input,
+        replies: &mut Vec<(Pending, Reply)>,
+    ) -> Result<(), String> {
+        match input {
+            Input::Request(pending) => {
+                let pending = *pending;
+                let answered = socket::answer_or_defer(
+                    &mut self.host,
+                    now_ms,
+                    &pending.request,
+                    &pending.peer,
+                )?;
+                self.answered(pending, answered, replies);
+            }
+            Input::Finished(finished) => {
+                for (ticket, result) in self.host.settle(now_ms, finished)? {
+                    if let Some((pending, then)) = self.waiting.remove(&ticket) {
+                        let answered = then(&mut self.host, now_ms, result)?;
+                        self.answered(pending, answered, replies);
+                    }
+                }
+            }
+            Input::Wake(part) => {
+                if let Some(flag) = self.woken.get(part) {
+                    flag.store(false, Ordering::SeqCst);
+                }
+            }
+            Input::Closed => return Err("the socket stopped listening".into()),
+        }
+        Ok(())
+    }
+
+    /// Files an answer: a reply for after the sync, a read of code to run as a
+    /// task of its own (it changes nothing, so it needs no sync), or a command
+    /// that waits on a part's work.
+    fn answered(
+        &mut self,
+        pending: Pending,
+        answered: Answered,
+        replies: &mut Vec<(Pending, Reply)>,
+    ) {
+        match answered {
+            Answered::Now(reply) => replies.push((pending, reply)),
+            Answered::Later(work) => {
+                tokio::task::spawn_blocking(move || answer(pending, work()));
+            }
+            Answered::Waiting { ticket, then } => {
+                self.waiting.insert(ticket, (pending, then));
+            }
+        }
+    }
+
+    /// Starts a job's work as a task of its own; what it brings back comes in
+    /// through the inbox.
+    fn start(&self, job: Job) {
+        let tx = self.tx.clone();
+        let (work, back) = job.split();
+        match work {
+            Work::Blocking(f) => {
+                let permits = Arc::clone(&self.blocking);
+                tokio::spawn(async move {
+                    let _permit = permits.acquire_owned().await;
+                    let part = back.part();
+                    let note = match tokio::task::spawn_blocking(f).await {
+                        Ok(note) => note,
+                        Err(e) => Box::new(temet_work_core::work::Lost(format!(
+                            "the work of {part} ended without an answer: {e}"
+                        ))),
+                    };
+                    let _ = tx.send(Input::Finished(back.with(note))).await;
+                });
+            }
+            Work::Future(f) => {
+                tokio::spawn(async move {
+                    let part = back.part();
+                    // A future that panics still answers, so its part hears back.
+                    let note = match temet_work_core::work::caught(f).await {
+                        Ok(note) => note,
+                        Err(why) => Box::new(temet_work_core::work::Lost(format!(
+                            "the work of {part} ended without an answer: {why}"
+                        ))),
+                    };
+                    let _ = tx.send(Input::Finished(back.with(note))).await;
+                });
+            }
+        }
+    }
+
+    /// Builds the view and hands it to every follower, when something follows
+    /// it and the state or the problems changed since the last one. Each
+    /// follower holds one receiver, so the count is the followers'.
+    fn publish(&mut self) {
+        if self.views.receiver_count() == 0 {
+            return;
+        }
+        let world = self.host.world();
+        let key = (
+            world.applied,
+            self.host.problems().clone(),
+            world.addresses.clone(),
+        );
+        if self.viewed.as_ref() == Some(&key) {
+            return;
+        }
+        let reply = Reply::View {
+            view: View::new(self.host.world(), self.host.problems()),
+        };
+        if let Ok(line) = serde_json::to_string(&reply) {
+            self.views.send_replace(Some(line.into()));
+        }
+        self.viewed = Some(key);
+    }
+
+    /// Prints each problem that is new or changed since the last batch.
+    fn print_problems(&mut self) {
+        if self.host.problems() == &self.shown {
+            return;
+        }
+        for (from, what) in self.host.problems() {
+            if self.shown.get(from) != Some(what) {
+                eprintln!("problem: {from}: {what}");
+            }
+        }
+        self.shown = self.host.problems().clone();
+    }
+}
+
+/// Sends `reply` to whoever asked, and logs it when it says something changed.
+fn answer(pending: Pending, reply: Reply) {
+    if let Some(line) = socket::request_line(&pending.request, &reply) {
+        eprintln!("{line}");
+    }
+    pending.answer(reply);
+}

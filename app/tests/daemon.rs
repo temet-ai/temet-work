@@ -1,6 +1,6 @@
 //! The daemon entity against a Unix socket each test serves on a thread, in a temp folder of its
-//! own. The waits between asks and an ask's deadline run on gpui's fake clock, and no test opens
-//! a window. The core holds the real period and deadline; the durations written here are the
+//! own. The entity follows the view on one connection; the waits before it connects again and
+//! the first view's deadline run on gpui's fake clock, and no test opens a window. The core holds the real period and deadline; the durations written here are the
 //! tests' own.
 //!
 //! The app reads the socket on a thread of its own, so a test waits in real time for an answer
@@ -11,11 +11,12 @@ use std::cell::Cell;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::Shutdown;
 use std::os::unix::net::UnixListener;
+use std::os::unix::net::UnixStream;
 use std::path::PathBuf;
 use std::rc::Rc;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use gpui::{AppContext, Entity, TestAppContext};
@@ -60,6 +61,18 @@ enum Answer {
     Close,
     /// Holds the connection open and never writes.
     Silent,
+    /// Writes these lines and holds the connection open, as a daemon does for a follower: a
+    /// test sends it more ([`Socket::to_followers`]) or closes it ([`Socket::close_followers`]).
+    Follow(Vec<String>),
+}
+
+fn follow(views: &[&View]) -> Answer {
+    Answer::Follow(
+        views
+            .iter()
+            .map(|v| serde_json::to_string(&Reply::View { view: (*v).clone() }).expect("json"))
+            .collect(),
+    )
 }
 
 fn line(reply: &Reply) -> Answer {
@@ -101,6 +114,10 @@ struct Socket {
     /// A message for each request read, sent once it is counted.
     heard: mpsc::Receiver<()>,
     seen: mpsc::Receiver<Seen>,
+    /// The connections held open for followers.
+    followers: Arc<Mutex<Vec<UnixStream>>>,
+    /// How many followers' connections the app has closed.
+    ended: Arc<AtomicUsize>,
     _folder: Folder,
 }
 
@@ -113,6 +130,9 @@ impl Socket {
         let (hear, heard) = mpsc::channel();
         let (tx, seen) = mpsc::channel();
         let counted = asks.clone();
+        let followers: Arc<Mutex<Vec<UnixStream>>> = Arc::default();
+        let ended = Arc::new(AtomicUsize::new(0));
+        let (held_followers, counted_ends) = (followers.clone(), ended.clone());
         std::thread::spawn(move || {
             let mut held = Vec::new();
             for (n, stream) in listener.incoming().enumerate() {
@@ -136,6 +156,28 @@ impl Socket {
                         held.push(reader);
                         continue;
                     }
+                    Answer::Follow(lines) => {
+                        // Held before the first view goes out, so a test that has the
+                        // view can always reach the connection it came on.
+                        if let Ok(stream) = reader.get_ref().try_clone() {
+                            held_followers.lock().expect("followers").push(stream);
+                        }
+                        for text in lines {
+                            let _ = writeln!(reader.get_mut(), "{text}");
+                        }
+                        let _ = tx.send(Seen {
+                            request,
+                            rest: String::new(),
+                        });
+                        // Counts the follower's end, which the app makes by closing.
+                        let ends = counted_ends.clone();
+                        std::thread::spawn(move || {
+                            let mut rest = String::new();
+                            let _ = reader.read_to_string(&mut rest);
+                            ends.fetch_add(1, Ordering::SeqCst);
+                        });
+                        continue;
+                    }
                 }
                 let mut rest = String::new();
                 let _ = reader.read_to_string(&mut rest);
@@ -147,8 +189,29 @@ impl Socket {
             asks,
             heard,
             seen,
+            followers,
+            ended,
             _folder: folder,
         }
+    }
+
+    /// Sends `view` to every follower, as a daemon does when its state changes.
+    fn to_followers(&self, view: &View) {
+        let text = serde_json::to_string(&Reply::View { view: view.clone() }).expect("json");
+        for stream in self.followers.lock().expect("followers").iter_mut() {
+            let _ = writeln!(stream, "{text}");
+        }
+    }
+
+    /// Closes every follower's connection, as a daemon that stops does.
+    fn close_followers(&self) {
+        for stream in self.followers.lock().expect("followers").drain(..) {
+            let _ = stream.shutdown(Shutdown::Both);
+        }
+    }
+
+    fn ended(&self) -> usize {
+        self.ended.load(Ordering::SeqCst)
     }
 
     fn asks(&self) -> usize {
@@ -230,15 +293,19 @@ fn state(
 #[gpui::test]
 fn holds_the_view_the_socket_sends(cx: &mut TestAppContext) {
     let sent = view("the clacks are down");
-    let socket = Socket::serve(vec![view_reply(&sent)]);
+    let socket = Socket::serve(vec![follow(&[&sent])]);
     let daemon = start(cx, socket.path.clone());
 
-    let seen = answered(cx, &socket);
+    let seen = socket.next_seen();
+    until(cx, |cx| state(cx, &daemon).0.is_some());
     assert_eq!(state(cx, &daemon), (Some(sent), None, false));
     assert!(seen.request.ends_with('\n'), "{:?}", seen.request);
     let request: Request = serde_json::from_str(&seen.request).expect("a request");
-    assert_eq!(request, Request::new(None, Command::View));
-    assert_eq!(seen.rest, "", "the ask sent more than one line");
+    assert_eq!(
+        request,
+        Request::new(None, Command::Watch),
+        "it follows the view"
+    );
 }
 
 /// The view a daemon from before milestones, checks and reviews (#130) sends, as the core's
@@ -250,10 +317,10 @@ fn holds_the_view_an_older_daemon_sends(cx: &mut TestAppContext) {
     let sent: serde_json::Value = serde_json::from_str(OLDER_VIEW).expect("json");
     assert_eq!(sent.get("milestones"), None, "not an older view");
     let reply = serde_json::json!({"reply": "view", "view": sent});
-    let socket = Socket::serve(vec![Answer::Line(reply.to_string())]);
+    let socket = Socket::serve(vec![Answer::Follow(vec![reply.to_string()])]);
     let daemon = start(cx, socket.path.clone());
 
-    answered(cx, &socket);
+    until(cx, |cx| state(cx, &daemon).0.is_some());
     let want: View = serde_json::from_str(OLDER_VIEW).expect("a view");
     assert_eq!(state(cx, &daemon), (Some(want), None, false));
 }
@@ -351,99 +418,113 @@ fn an_unreadable_reply_says_why(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-fn a_good_reply_clears_the_stale_mark(cx: &mut TestAppContext) {
+fn takes_each_view_on_one_connection_and_asks_nothing_while_nothing_changes(
+    cx: &mut TestAppContext,
+) {
     let first = view("the clacks are down");
     let second = view("the clacks are slow");
-    let why = "the daemon is shutting down".to_string();
-    let socket = Socket::serve(vec![
-        view_reply(&first),
-        line(&Reply::Refused { why: why.clone() }),
-        view_reply(&second),
-    ]);
+    let socket = Socket::serve(vec![follow(&[&first])]);
     let daemon = start(cx, socket.path.clone());
-    answered(cx, &socket);
-    assert_eq!(state(cx, &daemon), (Some(first.clone()), None, false));
+    until(cx, |cx| state(cx, &daemon).0.is_some());
+    assert_eq!(socket.asks(), 1, "one connection as soon as it is made");
 
-    wait(cx, VIEW_PERIOD);
-    answered(cx, &socket);
-    assert_eq!(
-        state(cx, &daemon),
-        (Some(first), Some(Problem::Refused { why }), true)
-    );
+    wait(cx, VIEW_PERIOD * 5);
+    assert_eq!(socket.asks(), 1, "no ask while nothing changes");
+    assert_eq!(state(cx, &daemon), (Some(first), None, false));
 
-    wait(cx, VIEW_PERIOD);
-    answered(cx, &socket);
-    assert_eq!(state(cx, &daemon), (Some(second), None, false));
+    socket.to_followers(&second);
+    until(cx, |cx| state(cx, &daemon).0.as_ref() == Some(&second));
+    assert_eq!(socket.asks(), 1, "the change came on the same connection");
 }
 
 #[gpui::test]
-fn asks_once_a_second_and_stops_when_dropped(cx: &mut TestAppContext) {
-    let socket = Socket::serve(vec![view_reply(&view("the clacks are down"))]);
+fn dropping_the_entity_closes_its_connection(cx: &mut TestAppContext) {
+    let socket = Socket::serve(vec![follow(&[&view("the clacks are down")])]);
     let daemon = start(cx, socket.path.clone());
-    answered(cx, &socket);
-    assert_eq!(socket.asks(), 1, "it asks as soon as it is made");
-
-    wait(cx, VIEW_PERIOD - TICK);
-    assert_eq!(socket.asks(), 1, "before a second has passed");
-    wait(cx, TICK);
-    answered(cx, &socket);
-    assert_eq!(socket.asks(), 2, "once a second has passed");
+    until(cx, |cx| state(cx, &daemon).0.is_some());
 
     let weak = daemon.downgrade();
     drop(daemon);
     cx.update(|_| {});
     assert!(weak.upgrade().is_none(), "the entity is released");
+    // The dropped task's future, which holds the connection, goes when the executor runs.
+    until(cx, |_| socket.ended() == 1);
     wait(cx, VIEW_PERIOD * 5);
-    assert_eq!(socket.asks(), 2, "after the entity is released");
+    assert_eq!(socket.asks(), 1, "after the entity is released");
 }
 
 #[gpui::test]
 fn an_unchanged_view_does_not_notify(cx: &mut TestAppContext) {
-    let socket = Socket::serve(vec![view_reply(&view("the clacks are down"))]);
+    let same = view("the clacks are down");
+    let socket = Socket::serve(vec![follow(&[&same, &same])]);
     let daemon = new(cx, socket.path.clone());
     let notified = Rc::new(Cell::new(0));
     let _observing = cx.update(|cx| {
         let notified = notified.clone();
         cx.observe(&daemon, move |_, _| notified.set(notified.get() + 1))
     });
-
-    cx.run_until_parked();
-    answered(cx, &socket);
-    wait(cx, VIEW_PERIOD);
-    answered(cx, &socket);
-    wait(cx, VIEW_PERIOD);
-    answered(cx, &socket);
-    assert_eq!(socket.asks(), 3);
+    until(cx, |cx| state(cx, &daemon).0.is_some());
+    socket.to_followers(&same);
+    let marker = view("the clacks are slow");
+    socket.to_followers(&marker);
+    until(cx, |cx| state(cx, &daemon).0.as_ref() == Some(&marker));
     assert_eq!(
         notified.get(),
-        1,
-        "only the first answer changed the entity"
+        2,
+        "the first view and the marker changed the entity; the same view again did not"
     );
 }
 
 #[gpui::test]
-fn no_answer_in_time_marks_it_stale(cx: &mut TestAppContext) {
+fn a_closed_connection_marks_it_stale_and_the_next_view_clears_the_mark(cx: &mut TestAppContext) {
     let first = view("the clacks are down");
     let second = view("the clacks are slow");
-    let socket = Socket::serve(vec![
-        view_reply(&first),
-        Answer::Silent,
-        view_reply(&second),
-    ]);
+    let socket = Socket::serve(vec![follow(&[&first]), follow(&[&second])]);
     let daemon = start(cx, socket.path.clone());
-    answered(cx, &socket);
-    assert_eq!(state(cx, &daemon), (Some(first.clone()), None, false));
+    until(cx, |cx| state(cx, &daemon).0.is_some());
 
-    // The second ask: the socket reads it and never answers. Its deadline passes on the fake
-    // clock alone; the read's own timeout, in real time, does not run out during the test. The
-    // test waits until the socket has read it, so the third ask is the socket's third connection
-    // and gets the third answer.
+    // The daemon stops, as on a restart.
+    socket.close_followers();
+    until(cx, |cx| state(cx, &daemon).2);
+    assert_eq!(
+        state(cx, &daemon),
+        (
+            Some(first),
+            Some(Problem::Unreadable {
+                why: "the daemon closed the connection".into()
+            }),
+            true
+        )
+    );
+    assert_eq!(socket.asks(), 1, "not before the period has passed");
+
+    wait(cx, VIEW_PERIOD);
+    until(cx, |cx| state(cx, &daemon).0.as_ref() == Some(&second));
+    assert_eq!(state(cx, &daemon), (Some(second), None, false));
+    assert_eq!(socket.asks(), 2);
+}
+
+#[gpui::test]
+fn no_first_view_in_time_marks_it_stale(cx: &mut TestAppContext) {
+    let first = view("the clacks are down");
+    let second = view("the clacks are slow");
+    let socket = Socket::serve(vec![follow(&[&first]), Answer::Silent, follow(&[&second])]);
+    let daemon = start(cx, socket.path.clone());
+    until(cx, |cx| state(cx, &daemon).0.is_some());
+    socket.close_followers();
+    until(cx, |cx| state(cx, &daemon).2);
+
+    // The second connection: the socket reads its request and never answers. Its deadline
+    // passes on the fake clock alone; the read's own timeout, in real time, does not run out
+    // during the test.
     wait(cx, VIEW_PERIOD);
     socket.heard(2);
     wait(cx, VIEW_DEADLINE - TICK);
     assert_eq!(
-        state(cx, &daemon),
-        (Some(first.clone()), None, false),
+        state(cx, &daemon).1,
+        Some(Problem::Unreadable {
+            why: "the daemon closed the connection".into()
+        }),
         "before the deadline"
     );
     wait(cx, TICK);
@@ -466,8 +547,42 @@ fn no_answer_in_time_marks_it_stale(cx: &mut TestAppContext) {
     );
 
     wait(cx, VIEW_PERIOD);
-    answered(cx, &socket);
+    until(cx, |cx| state(cx, &daemon).0.as_ref() == Some(&second));
     assert_eq!(state(cx, &daemon), (Some(second), None, false));
+}
+
+#[gpui::test]
+fn a_daemon_from_before_watch_is_asked_for_the_view_once_a_second(cx: &mut TestAppContext) {
+    // What a daemon that does not know `watch` answers it with: its parser's refusal.
+    let refusal = serde_json::from_str::<Request>(r#"{"by":null,"command":{"command":"nope"}}"#)
+        .expect_err("not a request")
+        .to_string()
+        .replace("nope", "watch");
+    let sent = view("the clacks are down");
+    let socket = Socket::serve(vec![
+        line(&Reply::Refused {
+            why: format!("not a request: {refusal}"),
+        }),
+        view_reply(&sent),
+    ]);
+    let daemon = start(cx, socket.path.clone());
+    socket.next_seen();
+    // Refused, it asks for the view at once.
+    until(cx, |_| socket.asks() == 2);
+    let asked = answered(cx, &socket);
+    let request: Request = serde_json::from_str(&asked.request).expect("a request");
+    assert_eq!(
+        request,
+        Request::new(None, Command::View),
+        "it asks, as before watch"
+    );
+    assert_eq!(state(cx, &daemon), (Some(sent), None, false));
+
+    wait(cx, VIEW_PERIOD - TICK);
+    assert_eq!(socket.asks(), 2, "before a second has passed");
+    wait(cx, TICK);
+    answered(cx, &socket);
+    assert_eq!(socket.asks(), 3, "once a second has passed");
 }
 
 /// Sends `command` the way the window sends a person's command and waits for its answer.

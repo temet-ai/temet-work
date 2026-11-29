@@ -1,5 +1,5 @@
 //! The code-host contract against GitHub itself, reading the public repository
-//! temet-ai/radar through `gh`. It never writes. Runs only with the `live`
+//! temet-ai/radar through its REST API. It never writes. Runs only with the `live`
 //! feature and the sandbox off:
 //!
 //! ```sh

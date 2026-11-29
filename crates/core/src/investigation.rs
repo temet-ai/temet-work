@@ -2,7 +2,7 @@
 //! investigator for it, which reads the group's projects and files the next
 //! issues (`docs/configuration.md`, `docs/commands.md`).
 //!
-//! The clock comes in as the `now_ms` that [`crate::Host::tick`] takes, and the
+//! The clock comes in as the `now_ms` that [`crate::Host::advance`] takes, and the
 //! times it sets are carried on the events, so nothing here reads one and
 //! replaying the log gives the same state.
 
@@ -146,19 +146,7 @@ impl World {
         if !start || self.held {
             return out;
         }
-        let used: BTreeSet<&str> = self
-            .agents
-            .keys()
-            .map(|a| a.0.as_str())
-            .chain(self.investigations.values().map(|i| i.agent.0.as_str()))
-            .collect();
         let mut names: Vec<String> = Vec::new();
-        let mut n = self
-            .agents
-            .values()
-            .filter(|a| a.role == Role::Investigator)
-            .count()
-            + 1;
         for g in self.groups.values() {
             if g.projects.is_empty() && g.areas.is_empty() {
                 continue;
@@ -173,13 +161,7 @@ impl World {
             if !rested || self.queue(g) >= self.queue_low(g) {
                 continue;
             }
-            let agent = loop {
-                let name = format!("{}-{n}", Role::Investigator.name());
-                n += 1;
-                if !used.contains(name.as_str()) && !names.contains(&name) {
-                    break name;
-                }
-            };
+            let agent = self.next_investigator(&names);
             names.push(agent.clone());
             out.push(Event::InvestigationStarted {
                 group: g.id.clone(),
@@ -188,6 +170,53 @@ impl World {
             });
         }
         out
+    }
+
+    /// The id for a new investigator: the first after the number of
+    /// investigators started that no agent, no investigation and no name in
+    /// `taken` has.
+    pub(crate) fn next_investigator(&self, taken: &[String]) -> String {
+        let used: BTreeSet<&str> = self
+            .agents
+            .keys()
+            .map(|a| a.0.as_str())
+            .chain(self.investigations.values().map(|i| i.agent.0.as_str()))
+            .collect();
+        let mut n = self
+            .agents
+            .values()
+            .filter(|a| a.role == Role::Investigator)
+            .count()
+            + 1;
+        loop {
+            let name = format!("{}-{n}", Role::Investigator.name());
+            n += 1;
+            if !used.contains(name.as_str()) && !taken.contains(&name) {
+                return name;
+            }
+        }
+    }
+
+    /// When a group short of work may next start an investigation, if it waits
+    /// only for `investigate_every` to pass since its last one ended: the
+    /// earliest such time after `now_ms`, so the daemon is called then and not
+    /// on a clock. `None` while held, and when no group waits on the time.
+    pub fn investigation_due_ms(&self, now_ms: u64) -> Option<u64> {
+        if self.held {
+            return None;
+        }
+        self.groups
+            .values()
+            .filter(|g| !(g.projects.is_empty() && g.areas.is_empty()))
+            .filter_map(|g| {
+                let last = self.investigations.get(&g.id)?;
+                if last.running() {
+                    return None;
+                }
+                let at = last.ended_ms?.saturating_add(g.investigate_every * 60_000);
+                (at > now_ms && self.queue(g) < self.queue_low(g)).then_some(at)
+            })
+            .min()
     }
 
     /// The investigations whose investigator has not started, such as one whose

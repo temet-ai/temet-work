@@ -207,6 +207,16 @@ pub enum Event {
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         lost: bool,
     },
+    /// The terminal of an agent the daemon recorded as started did not start,
+    /// as when its runner could not be reached: the agent ends. It ran nothing,
+    /// so its end counts toward neither the `starts` limit nor the limit on
+    /// lost programs.
+    AgentNotStarted {
+        /// The agent.
+        agent: AgentId,
+        /// Why its terminal did not start, as the runner said.
+        why: String,
+    },
     /// The daemon typed `continue` into an agent whose turn ended on a limit,
     /// once that limit had reset; the agent is working again.
     Continued {

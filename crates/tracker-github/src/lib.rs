@@ -1,162 +1,169 @@
-//! GitHub issues and milestones, through the `gh` command, so it uses the
-//! sign-in `gh` already has. Tests replay `gh`'s recorded output through
-//! [`Transport`]; the live test reads a public repository and never writes.
+//! GitHub issues and milestones, through GitHub's REST API with temet-work's
+//! own client (`github-rest`), in the daemon's process. A read is sent with the
+//! ETag of the last answer to it, so one of something unchanged comes back 304,
+//! costs no rate limit and is answered from memory; a write is sent once. The
+//! token is `GITHUB_TOKEN` (or `GH_TOKEN`). Tests run against a fake of the API
+//! on a local socket; the live test reads a public repository and never writes.
 //!
 //! While `TEMET_WORK_SANDBOX` is set to anything but empty, as it is in every
-//! test run, the real transport runs nothing.
+//! test run, the adapter that [`GitHub::default`] makes calls nothing.
 
-use serde_json::Value;
+use github_rest::{GITHUB, Kind, web_host};
+use serde_json::{Value, json};
 use temet_work_tracker::{
     TrackedIssue, TrackedMilestone, Tracker, TrackerError, depends_on, is_date,
 };
 
-/// Runs `gh` with arguments and returns what it printed.
-pub trait Transport: Send {
-    /// Runs `gh args…`; the error is what `gh` printed to stderr.
-    fn gh(&mut self, args: &[&str]) -> Result<String, String>;
-}
+/// The most open issues read from one repository.
+const LIMIT: usize = 1000;
 
-/// The real `gh`.
-pub struct Cli;
+/// GitHub's REST API as the tracker calls it, with its answers in the
+/// tracker's errors.
+pub struct Api(github_rest::Api);
 
-impl Transport for Cli {
-    fn gh(&mut self, args: &[&str]) -> Result<String, String> {
-        if std::env::var_os("TEMET_WORK_SANDBOX").is_some_and(|v| !v.is_empty()) {
-            return Err("TEMET_WORK_SANDBOX is set: gh is not run".into());
-        }
-        let out = std::process::Command::new("gh")
-            .args(args)
-            .output()
-            .map_err(|e| format!("cannot run gh: {e}"))?;
-        if out.status.success() {
-            Ok(String::from_utf8_lossy(&out.stdout).into_owned())
-        } else {
-            Err(String::from_utf8_lossy(&out.stderr).trim().to_string())
-        }
+impl Api {
+    /// The API at `base` (`https://api.github.com`, `https://HOST/api/v3`, or a
+    /// local test server's address), signed in with `token` when there is one.
+    pub fn new(base: &str, token: Option<&str>) -> Result<Self, String> {
+        github_rest::Api::new(base, token)
+            .map(Self)
+            .map_err(|e| e.to_string())
+    }
+
+    /// The API the daemon's environment names ([`github_rest::Api::from_env`]).
+    pub fn from_env() -> Result<Self, String> {
+        github_rest::Api::from_env()
+            .map(Self)
+            .map_err(|e| e.to_string())
+    }
+
+    fn all(
+        &self,
+        route: &str,
+        query: &[(&str, &str)],
+        most: usize,
+    ) -> Result<Vec<Value>, TrackerError> {
+        let query: Vec<String> = query.iter().map(|(k, v)| format!("{k}={v}")).collect();
+        let route = format!("{route}?{}", query.join("&"));
+        self.0.list(&route, None, most).map_err(error)
+    }
+
+    fn get(&self, route: &str) -> Result<Value, TrackerError> {
+        self.0.get(route).map_err(error)
+    }
+
+    fn post(&self, route: &str, body: &Value) -> Result<Value, TrackerError> {
+        self.0.post(route, body).map_err(error)
+    }
+
+    fn patch(&self, route: &str, body: &Value) -> Result<Value, TrackerError> {
+        self.0.patch(route, body).map_err(error)
     }
 }
 
-/// The most open issues read from one repository.
-const LIMIT: usize = 1000;
-const LIMIT_ARG: &str = "1000";
-
-/// The host GitHub is on when `GH_HOST` names none.
-const GITHUB: &str = "github.com";
+/// What GitHub's answer means for the tracker: no such repository or issue,
+/// not allowed, or anything else, with GitHub's message and status.
+fn error(e: github_rest::Error) -> TrackerError {
+    let why = e.to_string();
+    match e.kind {
+        Kind::NotFound => TrackerError::NotFound(why),
+        Kind::Denied => TrackerError::Denied(why),
+        _ => TrackerError::Other(why),
+    }
+}
 
 /// The GitHub adapter.
 pub struct GitHub {
-    transport: Box<dyn Transport>,
-    /// The host `gh` reaches, which the web addresses name.
+    /// The API, or why there is none, as in the sandbox.
+    api: Result<Api, String>,
+    /// The host the web addresses name.
     host: String,
 }
 
 impl Default for GitHub {
-    /// Runs the real `gh`, on the host `GH_HOST` names when the daemon has it,
-    /// as `gh` does.
+    /// GitHub as the daemon's environment names it ([`Api::from_env`]). In the
+    /// sandbox it calls nothing.
     fn default() -> Self {
-        Self::with(Box::new(Cli)).host(&std::env::var("GH_HOST").unwrap_or_default())
+        Self {
+            api: Api::from_env(),
+            host: web_host(&std::env::var("GH_HOST").unwrap_or_default()),
+        }
     }
 }
 
 impl GitHub {
-    /// A GitHub tracker that runs `gh` through `transport`, on github.com.
-    pub fn with(transport: Box<dyn Transport>) -> Self {
+    /// A GitHub tracker that calls `api`, whose web addresses are on github.com.
+    pub fn with(api: Api) -> Self {
         Self {
-            transport,
+            api: Ok(api),
             host: GITHUB.into(),
         }
     }
 
-    /// The same tracker on `host`, such as a GitHub Enterprise server: a name,
-    /// or an address whose scheme is dropped. An empty one leaves it as it was.
+    /// The same tracker with web addresses on `host`, such as a GitHub
+    /// Enterprise server: a name, or an address whose scheme is dropped. An
+    /// empty one leaves it as it was.
     pub fn host(mut self, host: &str) -> Self {
-        let host = host
-            .trim()
-            .trim_start_matches("https://")
-            .trim_start_matches("http://")
-            .trim_end_matches('/');
-        if !host.is_empty() {
-            self.host = host.to_string();
+        if !host.trim().is_empty() {
+            self.host = web_host(host);
         }
         self
     }
 
-    fn run(&mut self, args: &[&str]) -> Result<String, TrackerError> {
-        self.transport.gh(args).map_err(|e| {
-            let lower = e.to_lowercase();
-            if lower.contains("could not resolve") || lower.contains("not found") {
-                TrackerError::NotFound(e)
-            } else if lower.contains("auth")
-                || lower.contains("permission")
-                || lower.contains("403")
-            {
-                TrackerError::Denied(e)
-            } else {
-                TrackerError::Other(e)
-            }
-        })
+    fn api(&self) -> Result<&Api, TrackerError> {
+        self.api
+            .as_ref()
+            .map_err(|why| TrackerError::Other(why.clone()))
     }
 }
 
-fn parse_issues(json: &str) -> Result<Vec<TrackedIssue>, TrackerError> {
-    let v: Value = serde_json::from_str(json)
-        .map_err(|e| TrackerError::Other(format!("gh issue list: {e}")))?;
-    let list = v
-        .as_array()
-        .ok_or_else(|| TrackerError::Other("gh issue list: not a list".into()))?;
-    Ok(list
-        .iter()
-        .filter_map(|i| {
-            let number = i.get("number")?.as_u64()?;
-            let body = i
-                .get("body")
-                .and_then(Value::as_str)
-                .unwrap_or_default()
-                .to_string();
-            Some(TrackedIssue {
-                key: number.to_string(),
-                title: i
-                    .get("title")
-                    .and_then(Value::as_str)
-                    .unwrap_or_default()
-                    .to_string(),
-                depends_on: depends_on(&body),
-                body,
-                milestone: i
-                    .pointer("/milestone/title")
-                    .and_then(Value::as_str)
-                    .map(String::from),
-                order: number,
-                closed: i.get("state").and_then(Value::as_str) == Some("CLOSED"),
-            })
-        })
-        .collect())
+/// An issue as GitHub's REST API lists it; `None` for a pull request, which
+/// the same list holds.
+fn issue_of(i: &Value) -> Option<TrackedIssue> {
+    if i.get("pull_request").is_some() {
+        return None;
+    }
+    let number = i.get("number")?.as_u64()?;
+    let body = i
+        .get("body")
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .to_string();
+    Some(TrackedIssue {
+        key: number.to_string(),
+        title: i
+            .get("title")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_string(),
+        depends_on: depends_on(&body),
+        body,
+        milestone: i
+            .pointer("/milestone/title")
+            .and_then(Value::as_str)
+            .map(String::from),
+        order: number,
+        closed: i.get("state").and_then(Value::as_str) == Some("closed"),
+    })
 }
 
-fn parse_milestones(jsonl: &str) -> Result<Vec<TrackedMilestone>, TrackerError> {
-    jsonl
-        .lines()
-        .filter(|l| !l.trim().is_empty())
-        .map(|l| {
-            let v: Value = serde_json::from_str(l)
-                .map_err(|e| TrackerError::Other(format!("milestones: {e}")))?;
-            Ok(TrackedMilestone {
-                title: v
-                    .get("title")
-                    .and_then(Value::as_str)
-                    .unwrap_or_default()
-                    .to_string(),
-                open: v.get("open").and_then(Value::as_u64).unwrap_or(0),
-                // GitHub gives a time (`2026-12-12T08:00:00Z`); the date is its day.
-                due: v
-                    .get("due")
-                    .and_then(Value::as_str)
-                    .and_then(|d| d.get(..10))
-                    .filter(|d| is_date(d))
-                    .map(String::from),
-            })
-        })
-        .collect()
+/// A milestone as GitHub's REST API lists it.
+fn milestone_of(m: &Value) -> TrackedMilestone {
+    TrackedMilestone {
+        title: m
+            .get("title")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_string(),
+        open: m.get("open_issues").and_then(Value::as_u64).unwrap_or(0),
+        // GitHub gives a time (`2026-12-12T08:00:00Z`); the date is its day.
+        due: m
+            .get("due_on")
+            .and_then(Value::as_str)
+            .and_then(|d| d.get(..10))
+            .filter(|d| is_date(d))
+            .map(String::from),
+    }
 }
 
 impl Tracker for GitHub {
@@ -165,38 +172,28 @@ impl Tracker for GitHub {
     }
 
     fn issues(&mut self, project: &str) -> Result<Vec<TrackedIssue>, TrackerError> {
-        let out = self.run(&[
-            "issue",
-            "list",
-            "-R",
-            project,
-            "--state",
-            "open",
-            "--limit",
-            LIMIT_ARG,
-            "--json",
-            "number,title,body,milestone,state",
-        ])?;
-        let issues = parse_issues(&out)?;
-        // A full page may be cut short; a cut-short list would read as issues closed.
-        if issues.len() >= LIMIT {
+        let listed = self.api()?.all(
+            &format!("/repos/{project}/issues"),
+            &[("state", "open"), ("per_page", "100")],
+            LIMIT,
+        )?;
+        // A list cut short at the limit would read as issues closed.
+        if listed.len() >= LIMIT {
             return Err(TrackerError::Other(format!(
-                "{project} has {LIMIT} or more open issues; temet-work reads at most {LIMIT}"
+                "{project} has {LIMIT} or more open issues and pull requests; temet-work reads at \
+                 most {LIMIT}"
             )));
         }
-        Ok(issues)
+        Ok(listed.iter().filter_map(issue_of).collect())
     }
 
     fn milestones(&mut self, project: &str) -> Result<Vec<TrackedMilestone>, TrackerError> {
-        let path = format!("repos/{project}/milestones?state=open");
-        let out = self.run(&[
-            "api",
-            &path,
-            "--paginate",
-            "--jq",
-            ".[] | {title: .title, open: .open_issues, due: .due_on}",
-        ])?;
-        parse_milestones(&out)
+        let listed = self.api()?.all(
+            &format!("/repos/{project}/milestones"),
+            &[("state", "open"), ("per_page", "100")],
+            usize::MAX,
+        )?;
+        Ok(listed.iter().map(milestone_of).collect())
     }
 
     fn address(&self, project: &str) -> Option<String> {
@@ -204,40 +201,55 @@ impl Tracker for GitHub {
     }
 
     fn closed(&mut self, project: &str, key: &str) -> Result<bool, TrackerError> {
-        let out = self.run(&["issue", "view", key, "-R", project, "--json", "state"])?;
-        let v: Value = serde_json::from_str(&out)
-            .map_err(|e| TrackerError::Other(format!("gh issue view: {e}")))?;
-        match v.get("state").and_then(Value::as_str) {
-            // `gh issue view` answers for a pull request's number too.
-            Some("CLOSED" | "MERGED") => Ok(true),
+        // The issues API answers for a pull request's number too, closed once it
+        // has merged.
+        let issue = self.api()?.get(&format!("/repos/{project}/issues/{key}"))?;
+        match issue.get("state").and_then(Value::as_str) {
+            Some("closed") => Ok(true),
             Some(_) => Ok(false),
-            None => Err(TrackerError::Other("gh issue view gave no state".into())),
+            None => Err(TrackerError::Other(format!(
+                "GitHub gave no state for issue {key} of {project}"
+            ))),
         }
     }
 
     fn comment(&mut self, project: &str, key: &str, text: &str) -> Result<(), TrackerError> {
-        self.run(&["issue", "comment", key, "-R", project, "--body", text])
+        self.api()?
+            .post(
+                &format!("/repos/{project}/issues/{key}/comments"),
+                &json!({ "body": text }),
+            )
             .map(|_| ())
     }
 
+    /// Closing an issue already closed, as a pull request that said "Closes #N"
+    /// closes it on merge, is not an error.
     fn close(&mut self, project: &str, key: &str) -> Result<(), TrackerError> {
-        match self.run(&["issue", "close", key, "-R", project]) {
-            // A pull request that said "Closes #N" closed it on merge.
-            Err(TrackerError::Other(e)) if e.to_lowercase().contains("already closed") => Ok(()),
-            other => other.map(|_| ()),
-        }
+        self.api()?
+            .patch(
+                &format!("/repos/{project}/issues/{key}"),
+                &json!({ "state": "closed" }),
+            )
+            .map(|_| ())
     }
 
+    /// Reopening an issue already open, as one a person reopened first, is not
+    /// an error.
     fn reopen(&mut self, project: &str, key: &str) -> Result<(), TrackerError> {
-        match self.run(&["issue", "reopen", key, "-R", project]) {
-            // A person reopened it first, or no merge closed it.
-            Err(TrackerError::Other(e)) if e.to_lowercase().contains("already open") => Ok(()),
-            other => other.map(|_| ()),
-        }
+        self.api()?
+            .patch(
+                &format!("/repos/{project}/issues/{key}"),
+                &json!({ "state": "open" }),
+            )
+            .map(|_| ())
     }
 
     fn retitle(&mut self, project: &str, key: &str, title: &str) -> Result<(), TrackerError> {
-        self.run(&["issue", "edit", key, "--repo", project, "--title", title])
+        self.api()?
+            .patch(
+                &format!("/repos/{project}/issues/{key}"),
+                &json!({ "title": title }),
+            )
             .map(|_| ())
     }
 
@@ -248,21 +260,26 @@ impl Tracker for GitHub {
         body: &str,
         milestone: Option<&str>,
     ) -> Result<TrackedIssue, TrackerError> {
-        let mut args = vec![
-            "issue", "create", "-R", project, "--title", title, "--body", body,
-        ];
+        let api = self.api()?;
+        let mut issue = json!({ "title": title, "body": body });
+        // GitHub files an issue in a milestone by its number.
         if let Some(m) = milestone {
-            args.extend(["--milestone", m]);
+            let listed = api.all(
+                &format!("/repos/{project}/milestones"),
+                &[("state", "all"), ("per_page", "100")],
+                usize::MAX,
+            )?;
+            let number = listed
+                .iter()
+                .find(|l| l.get("title").and_then(Value::as_str) == Some(m))
+                .and_then(|l| l.get("number").and_then(Value::as_u64))
+                .ok_or_else(|| TrackerError::NotFound(format!("no milestone {m} in {project}")))?;
+            issue["milestone"] = number.into();
         }
-        let out = self.run(&args)?;
-        // gh prints the new issue's address, which ends in its number.
-        let number = out
-            .lines()
-            .rev()
-            .find_map(|l| l.trim().rsplit('/').next()?.parse::<u64>().ok())
-            .ok_or_else(|| {
-                TrackerError::Other(format!("gh issue create named no issue: {}", out.trim()))
-            })?;
+        let filed = api.post(&format!("/repos/{project}/issues"), &issue)?;
+        let number = filed.get("number").and_then(Value::as_u64).ok_or_else(|| {
+            TrackerError::Other("GitHub named no number for the new issue".into())
+        })?;
         Ok(TrackedIssue {
             key: number.to_string(),
             title: title.to_string(),
@@ -278,33 +295,216 @@ impl Tracker for GitHub {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::collections::BTreeSet;
+    use std::io::{BufRead, BufReader, Read, Write};
+    use std::net::{TcpListener, TcpStream};
+    use std::sync::{Arc, Mutex};
 
-    /// Replays `gh` output recorded from temet-ai/radar on 26 November 2026;
-    /// its milestones with their due dates on 27 November 2026.
-    struct Recorded;
+    /// One request the fake was sent: its method, path and query, body, whether
+    /// it carried an ETag to compare, and the status it was answered with.
+    #[derive(Clone, Debug)]
+    struct Seen {
+        method: String,
+        path: String,
+        body: Value,
+        conditional: bool,
+        status: u16,
+    }
 
-    impl Transport for Recorded {
-        fn gh(&mut self, args: &[&str]) -> Result<String, String> {
-            match args.first().copied() {
-                Some("issue")
-                    if args.get(1) == Some(&"view") && args.contains(&"temet-ai/radar") =>
-                {
-                    // Recorded: every listed issue is open; anything else is unknown.
-                    let listed = ["11", "12", "19", "43", "44"];
-                    if listed.contains(&args[2]) {
-                        Ok(r#"{"state":"OPEN"}"#.into())
-                    } else {
-                        Err("GraphQL: Could not resolve to an issue or pull request".into())
+    /// What the fake holds: temet-ai/radar's open issues and milestones as
+    /// recorded from GitHub's REST API on 29 November 2026, cut to the fields
+    /// the adapter reads, with what writes change.
+    struct State {
+        issues: Vec<Value>,
+        milestones: Vec<Value>,
+        /// Issues whose writes GitHub refuses.
+        denied: BTreeSet<u64>,
+        seen: Vec<Seen>,
+    }
+
+    /// A fake of GitHub's REST API for temet-ai/radar on a local socket. It
+    /// gives every answer an ETag made from its body, and answers a request
+    /// that carries the same one with 304 and no body, as GitHub does.
+    #[derive(Clone)]
+    struct Fake {
+        state: Arc<Mutex<State>>,
+        base: String,
+    }
+
+    impl Fake {
+        fn new() -> Self {
+            let issues: Vec<Value> =
+                serde_json::from_str(include_str!("../tests/fixtures/radar-issues-rest.json"))
+                    .expect("recorded issues");
+            let milestones: Vec<Value> =
+                serde_json::from_str(include_str!("../tests/fixtures/radar-milestones-rest.json"))
+                    .expect("recorded milestones");
+            let state = Arc::new(Mutex::new(State {
+                issues,
+                milestones,
+                denied: BTreeSet::new(),
+                seen: Vec::new(),
+            }));
+            let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
+            let base = format!("http://{}", listener.local_addr().expect("address"));
+            let served = Arc::clone(&state);
+            std::thread::spawn(move || {
+                for stream in listener.incoming().flatten() {
+                    let state = Arc::clone(&served);
+                    std::thread::spawn(move || answer(stream, &state));
+                }
+            });
+            Self { state, base }
+        }
+
+        fn github(&self) -> GitHub {
+            GitHub::with(Api::new(&self.base, Some("a-test-token")).expect("api"))
+        }
+
+        fn seen(&self) -> Vec<Seen> {
+            self.state.lock().expect("state").seen.clone()
+        }
+    }
+
+    /// Reads one request from `stream`, answers it, and closes the connection.
+    fn answer(stream: TcpStream, state: &Mutex<State>) {
+        let mut reader = BufReader::new(stream.try_clone().expect("clone"));
+        let mut line = String::new();
+        if reader.read_line(&mut line).unwrap_or(0) == 0 {
+            return;
+        }
+        let mut words = line.split_whitespace();
+        let method = words.next().unwrap_or_default().to_string();
+        let path = words.next().unwrap_or_default().to_string();
+        let (mut length, mut etag) = (0, None);
+        loop {
+            let mut header = String::new();
+            if reader.read_line(&mut header).unwrap_or(0) == 0 || header.trim().is_empty() {
+                break;
+            }
+            let (name, value) = header.split_once(':').unwrap_or_default();
+            match name.trim().to_lowercase().as_str() {
+                "content-length" => length = value.trim().parse().unwrap_or(0),
+                "if-none-match" => etag = Some(value.trim().to_string()),
+                _ => {}
+            }
+        }
+        let mut body = vec![0; length];
+        let _ = reader.read_exact(&mut body);
+        let body: Value = serde_json::from_slice(&body).unwrap_or(Value::Null);
+        let mut state = state.lock().expect("state");
+        let (mut status, reply) = route(&mut state, &method, &path, &body);
+        let tag = {
+            use std::hash::{Hash, Hasher};
+            let mut h = std::collections::hash_map::DefaultHasher::new();
+            reply.to_string().hash(&mut h);
+            format!("\"{:x}\"", h.finish())
+        };
+        let unchanged = method == "GET" && status == 200 && etag.as_deref() == Some(tag.as_str());
+        if unchanged {
+            status = 304;
+        }
+        state.seen.push(Seen {
+            method,
+            path,
+            body,
+            conditional: etag.is_some(),
+            status,
+        });
+        let text = if unchanged {
+            String::new()
+        } else {
+            reply.to_string()
+        };
+        let mut stream = stream;
+        let _ = write!(
+            stream,
+            "HTTP/1.1 {status} X\r\ncontent-type: application/json\r\ncontent-length: {}\r\n\
+             etag: {tag}\r\nconnection: close\r\n\r\n{text}",
+            text.len()
+        );
+    }
+
+    /// The answer to one request, with its status.
+    fn route(state: &mut State, method: &str, path: &str, body: &Value) -> (u16, Value) {
+        let missing = (404, json!({ "message": "Not Found" }));
+        let Some(rest) = path.strip_prefix("/repos/temet-ai/radar/") else {
+            return missing;
+        };
+        let (rest, _query) = rest.split_once('?').unwrap_or((rest, ""));
+        let parts: Vec<&str> = rest.split('/').collect();
+        let number = |s: &str| s.parse::<u64>().ok();
+        let find = |state: &State, n: u64| {
+            state
+                .issues
+                .iter()
+                .position(|i| i["number"].as_u64() == Some(n))
+        };
+        match (method, parts.as_slice()) {
+            ("GET", ["issues"]) => (
+                200,
+                Value::Array(
+                    state
+                        .issues
+                        .iter()
+                        .filter(|i| i["state"] == "open")
+                        .cloned()
+                        .collect(),
+                ),
+            ),
+            ("GET", ["milestones"]) => (200, Value::Array(state.milestones.clone())),
+            ("GET", ["issues", n]) => match number(n).and_then(|n| find(state, n)) {
+                Some(at) => (200, state.issues[at].clone()),
+                None => missing,
+            },
+            ("PATCH", ["issues", n]) => {
+                let Some(n) = number(n) else { return missing };
+                if state.denied.contains(&n) {
+                    return (
+                        403,
+                        json!({ "message": "Resource not accessible by integration" }),
+                    );
+                }
+                let Some(at) = find(state, n) else {
+                    return missing;
+                };
+                for key in ["state", "title"] {
+                    if let Some(v) = body.get(key) {
+                        state.issues[at][key] = v.clone();
                     }
                 }
-                Some("issue") if args.contains(&"temet-ai/radar") => {
-                    Ok(include_str!("../tests/fixtures/radar-issues.json").into())
-                }
-                Some("api") if args.iter().any(|a| a.starts_with("repos/temet-ai/radar/")) => {
-                    Ok(include_str!("../tests/fixtures/radar-milestones.jsonl").into())
-                }
-                _ => Err("GraphQL: Could not resolve to a Repository".into()),
+                (200, state.issues[at].clone())
             }
+            ("POST", ["issues"]) => {
+                let next = state
+                    .issues
+                    .iter()
+                    .filter_map(|i| i["number"].as_u64())
+                    .max()
+                    .unwrap_or(0)
+                    + 1;
+                let milestone = body.get("milestone").and_then(Value::as_u64).and_then(|m| {
+                    state
+                        .milestones
+                        .iter()
+                        .find(|x| x["number"].as_u64() == Some(m))
+                        .map(|x| json!({ "title": x["title"], "number": m }))
+                });
+                let issue = json!({
+                    "number": next,
+                    "title": body["title"],
+                    "body": body["body"],
+                    "state": "open",
+                    "milestone": milestone,
+                });
+                state.issues.push(issue.clone());
+                (201, issue)
+            }
+            ("POST", ["issues", n, "comments"]) => match number(n).and_then(|n| find(state, n)) {
+                Some(_) => (201, json!({ "body": body["body"] })),
+                None => missing,
+            },
+            _ => missing,
         }
     }
 
@@ -320,8 +520,9 @@ mod tests {
     }
 
     #[test]
-    fn passes_the_tracker_contract_on_recorded_output() {
-        let mut gh = GitHub::with(Box::new(Recorded));
+    fn passes_the_tracker_contract_on_recorded_answers() {
+        let fake = Fake::new();
+        let mut gh = fake.github();
         assert_eq!(
             temet_work_tracker::contract::check(&mut gh, &ReadOnly),
             Ok(())
@@ -330,19 +531,27 @@ mod tests {
 
     #[test]
     fn a_milestones_due_date_is_the_day_of_github_due_on_and_none_without_one() {
-        let due = |jsonl: &str| -> Vec<(String, Option<String>)> {
-            parse_milestones(jsonl)
-                .expect("milestones")
-                .into_iter()
+        let due = |listed: Value| -> Vec<(String, Option<String>)> {
+            listed
+                .as_array()
+                .expect("a list")
+                .iter()
+                .map(milestone_of)
                 .map(|m| (m.title, m.due))
                 .collect()
         };
         assert_eq!(
-            due(include_str!("../tests/fixtures/radar-milestones.jsonl")),
+            due(
+                serde_json::from_str(include_str!("../tests/fixtures/radar-milestones-rest.json"))
+                    .expect("recorded")
+            ),
             [("Slack sign-in rework".to_string(), None)]
         );
         assert_eq!(
-            due(include_str!("../tests/fixtures/milestones-due.jsonl")),
+            due(json!([
+                { "title": "The Clacks", "open_issues": 3, "due_on": "2026-12-12T08:00:00Z" },
+                { "title": "Snuff", "open_issues": 1, "due_on": null },
+            ])),
             [
                 ("The Clacks".to_string(), Some("2026-12-12".to_string())),
                 ("Snuff".to_string(), None)
@@ -352,95 +561,87 @@ mod tests {
 
     #[test]
     fn the_issues_address_is_on_github_or_the_host_gh_host_names() {
-        let gh = GitHub::with(Box::new(Recorded));
+        let fake = Fake::new();
         assert_eq!(
-            gh.address("ankh-morpork/watch").as_deref(),
+            fake.github().address("ankh-morpork/watch").as_deref(),
             Some("https://github.com/ankh-morpork/watch/issues")
         );
         for host in ["git.example.com", "https://git.example.com/"] {
-            let gh = GitHub::with(Box::new(Recorded)).host(host);
             assert_eq!(
-                gh.address("ankh-morpork/watch").as_deref(),
+                fake.github()
+                    .host(host)
+                    .address("ankh-morpork/watch")
+                    .as_deref(),
                 Some("https://git.example.com/ankh-morpork/watch/issues")
             );
         }
-        let gh = GitHub::with(Box::new(Recorded)).host("");
         assert_eq!(
-            gh.address("ankh-morpork/watch").as_deref(),
+            fake.github()
+                .host("")
+                .address("ankh-morpork/watch")
+                .as_deref(),
             Some("https://github.com/ankh-morpork/watch/issues")
         );
     }
 
     #[test]
     fn reads_number_title_milestone_and_order() {
-        let mut gh = GitHub::with(Box::new(Recorded));
-        let issues = gh.issues("temet-ai/radar").expect("recorded issues");
+        let fake = Fake::new();
+        let issues = fake
+            .github()
+            .issues("temet-ai/radar")
+            .expect("recorded issues");
         let first = issues.iter().find(|i| i.key == "44").expect("issue 44");
         assert_eq!(first.milestone.as_deref(), Some("Slack sign-in rework"));
         assert_eq!(first.order, 44);
         assert!(issues.iter().any(|i| i.milestone.is_none()));
     }
 
-    /// Answers `issue view` with the state named by the key asked about.
-    struct States;
-
-    impl Transport for States {
-        fn gh(&mut self, args: &[&str]) -> Result<String, String> {
-            match args {
-                ["issue", "view", state, ..] => Ok(format!(r#"{{"state":"{state}"}}"#)),
-                _ => Err(format!("not expected: {args:?}")),
-            }
-        }
+    #[test]
+    fn a_pull_request_in_the_issues_list_is_not_an_issue() {
+        let fake = Fake::new();
+        fake.state.lock().expect("state").issues.push(json!({
+            "number": 46, "title": "Mend the clock", "body": "", "state": "open",
+            "milestone": null, "pull_request": {},
+        }));
+        let issues = fake.github().issues("temet-ai/radar").expect("issues");
+        assert!(issues.iter().all(|i| i.key != "46"), "{issues:?}");
+        assert_eq!(issues.len(), 5);
     }
 
     #[test]
-    fn a_merged_pull_request_counts_as_closed() {
-        let mut gh = GitHub::with(Box::new(States));
-        for (state, closed) in [("MERGED", true), ("CLOSED", true), ("OPEN", false)] {
-            assert_eq!(
-                gh.closed("ankh-morpork/watch", state),
-                Ok(closed),
-                "{state}"
-            );
-        }
+    fn a_second_read_of_an_unchanged_list_is_conditional_and_answered_304() {
+        let fake = Fake::new();
+        let mut gh = fake.github();
+        let first = gh.issues("temet-ai/radar").expect("first read");
+        let again = gh.issues("temet-ai/radar").expect("second read");
+        assert_eq!(
+            first, again,
+            "the same issues, from what the first read kept"
+        );
+        let reads: Vec<(bool, u16)> = fake
+            .seen()
+            .iter()
+            .filter(|s| s.method == "GET")
+            .map(|s| (s.conditional, s.status))
+            .collect();
+        assert_eq!(reads, [(false, 200), (true, 304)]);
     }
 
-    /// The recorded output, with an issue filed through it listed afterwards as
-    /// GitHub lists it.
-    #[derive(Clone, Default)]
-    struct Filing {
-        created: std::sync::Arc<std::sync::Mutex<Vec<Vec<String>>>>,
-    }
-
-    impl Transport for Filing {
-        fn gh(&mut self, args: &[&str]) -> Result<String, String> {
-            let mut created = self.created.lock().map_err(|e| e.to_string())?;
-            if args.starts_with(&["issue", "create"]) {
-                created.push(args.iter().map(ToString::to_string).collect());
-                return Ok("https://github.com/temet-ai/radar/issues/45\n".into());
-            }
-            let out = Recorded.gh(args)?;
-            let Some(new) = created.last().filter(|_| args.get(1) == Some(&"list")) else {
-                return Ok(out);
-            };
-            let arg = |flag: &str| {
-                new.iter()
-                    .position(|a| a == flag)
-                    .and_then(|i| new.get(i + 1))
-                    .cloned()
-            };
-            let mut list: Value = serde_json::from_str(&out).map_err(|e| e.to_string())?;
-            if let Some(items) = list.as_array_mut() {
-                items.push(serde_json::json!({
-                    "number": 45,
-                    "title": arg("--title"),
-                    "body": arg("--body"),
-                    "milestone": arg("--milestone").map(|m| serde_json::json!({"title": m})),
-                    "state": "OPEN",
-                }));
-            }
-            Ok(list.to_string())
-        }
+    #[test]
+    fn closed_reads_the_issue_and_a_merged_pull_request_counts_as_closed() {
+        let fake = Fake::new();
+        fake.state.lock().expect("state").issues.push(json!({
+            "number": 46, "title": "Mend the clock", "body": "", "state": "closed",
+            "milestone": null, "pull_request": {},
+        }));
+        let mut gh = fake.github();
+        assert_eq!(gh.closed("temet-ai/radar", "46"), Ok(true), "merged");
+        assert_eq!(gh.closed("temet-ai/radar", "44"), Ok(false), "open");
+        assert!(matches!(
+            gh.closed("temet-ai/radar", "999999999"),
+            Err(TrackerError::NotFound(_))
+        ));
     }
 
     struct MayFile;
@@ -458,9 +659,9 @@ mod tests {
     }
 
     #[test]
-    fn creates_an_issue_in_its_milestone_on_recorded_output() {
-        let filing = Filing::default();
-        let mut gh = GitHub::with(Box::new(filing.clone()));
+    fn creates_an_issue_in_its_milestone_by_number_on_recorded_answers() {
+        let fake = Fake::new();
+        let mut gh = fake.github();
         assert_eq!(
             temet_work_tracker::contract::check(&mut gh, &MayFile),
             Ok(())
@@ -479,75 +680,44 @@ mod tests {
                 created.order,
                 created.depends_on.as_slice()
             ),
-            ("45", 45, ["44".to_string()].as_slice())
+            ("46", 46, ["44".to_string()].as_slice()),
+            "the contract filed 45"
         );
-        let sent = filing.created.lock().expect("lock");
+        let milestone = fake.state.lock().expect("state").milestones[0]["number"].clone();
+        let filed = fake
+            .seen()
+            .into_iter()
+            .rfind(|s| s.method == "POST")
+            .expect("filed");
+        assert_eq!(filed.path, "/repos/temet-ai/radar/issues");
         assert_eq!(
-            sent.last().map(Vec::as_slice),
-            Some(
-                [
-                    "issue",
-                    "create",
-                    "-R",
-                    "temet-ai/radar",
-                    "--title",
-                    "Mend the clock",
-                    "--body",
-                    "Depends on #44",
-                    "--milestone",
-                    "Slack sign-in rework"
-                ]
-                .map(String::from)
-                .as_slice()
-            )
+            filed.body,
+            json!({ "title": "Mend the clock", "body": "Depends on #44", "milestone": milestone })
         );
-        let mut none = GitHub::with(Box::new(Filing::default()));
-        none.create("temet-ai/radar", "Mend the clock", "", None)
+        gh.create("temet-ai/radar", "Mend the clock", "", None)
             .expect("created with no milestone");
-    }
-
-    /// The recorded output, with every `gh issue reopen` noted and answered as
-    /// gh answers: issue 12 is already open, and issue 19 may not be reopened.
-    #[derive(Clone, Default)]
-    struct Reopening {
-        sent: std::sync::Arc<std::sync::Mutex<Vec<Vec<String>>>>,
-    }
-
-    impl Transport for Reopening {
-        fn gh(&mut self, args: &[&str]) -> Result<String, String> {
-            if !args.starts_with(&["issue", "reopen"]) {
-                return Recorded.gh(args);
-            }
-            self.sent
-                .lock()
-                .map_err(|e| e.to_string())?
-                .push(args.iter().map(ToString::to_string).collect());
-            match args.get(2).copied() {
-                Some("12") => {
-                    Err("! Issue temet-ai/radar#12 (Mend the clock) is already open".into())
-                }
-                Some("19") => Err("HTTP 403: Resource not accessible by integration".into()),
-                _ => Ok(String::new()),
-            }
-        }
+        assert!(matches!(
+            gh.create("temet-ai/radar", "Mend the clock", "", Some("Snuff")),
+            Err(TrackerError::NotFound(_))
+        ));
     }
 
     #[test]
-    fn reopens_with_gh_and_counts_an_issue_already_open_as_reopened() {
-        let reopening = Reopening::default();
-        let mut gh = GitHub::with(Box::new(reopening.clone()));
+    fn reopens_by_state_and_an_issue_already_open_counts_as_reopened() {
+        let fake = Fake::new();
+        fake.state.lock().expect("state").denied.insert(19);
+        let mut gh = fake.github();
         assert_eq!(gh.reopen("temet-ai/radar", "44"), Ok(()));
+        let sent = fake
+            .seen()
+            .into_iter()
+            .rfind(|s| s.method == "PATCH")
+            .expect("sent");
         assert_eq!(
-            reopening
-                .sent
-                .lock()
-                .expect("lock")
-                .last()
-                .map(Vec::as_slice),
-            Some(
-                ["issue", "reopen", "44", "-R", "temet-ai/radar"]
-                    .map(String::from)
-                    .as_slice()
+            (sent.path.as_str(), sent.body),
+            (
+                "/repos/temet-ai/radar/issues/44",
+                json!({ "state": "open" })
             )
         );
         assert_eq!(gh.reopen("temet-ai/radar", "12"), Ok(()), "already open");
@@ -555,78 +725,6 @@ mod tests {
             gh.reopen("temet-ai/radar", "19"),
             Err(TrackerError::Denied(_))
         ));
-    }
-
-    /// The recorded output, with `gh issue edit`, `comment`, `close` and
-    /// `reopen` answered as gh answers them and each change listed afterwards,
-    /// and every call that writes noted.
-    #[derive(Clone, Default)]
-    struct Writing {
-        state: std::sync::Arc<std::sync::Mutex<Written>>,
-    }
-
-    #[derive(Default)]
-    struct Written {
-        titles: std::collections::BTreeMap<String, String>,
-        closed: std::collections::BTreeSet<String>,
-        sent: Vec<Vec<String>>,
-    }
-
-    impl Transport for Writing {
-        fn gh(&mut self, args: &[&str]) -> Result<String, String> {
-            let mut state = self.state.lock().map_err(|e| e.to_string())?;
-            let listed = ["11", "12", "19", "43", "44"];
-            let key = args.get(2).copied().unwrap_or_default();
-            let unknown = || {
-                format!(
-                    "GraphQL: Could not resolve to an issue or pull request with the number of \
-                     {key}. (repository.issue)"
-                )
-            };
-            let verb = args.get(1).copied().unwrap_or_default();
-            if args.first() == Some(&"issue")
-                && ["edit", "comment", "close", "reopen"].contains(&verb)
-            {
-                state
-                    .sent
-                    .push(args.iter().map(ToString::to_string).collect());
-                if !listed.contains(&key) {
-                    return Err(unknown());
-                }
-                match verb {
-                    "edit" => {
-                        let title = args
-                            .iter()
-                            .position(|a| *a == "--title")
-                            .and_then(|i| args.get(i + 1))
-                            .ok_or("no title")?;
-                        state.titles.insert(key.into(), (*title).to_string());
-                    }
-                    "close" => {
-                        state.closed.insert(key.into());
-                    }
-                    "reopen" if !state.closed.remove(key) => {
-                        return Err(format!("! Issue temet-ai/radar#{key} is already open"));
-                    }
-                    _ => {}
-                }
-                return Ok(format!("https://github.com/temet-ai/radar/issues/{key}\n"));
-            }
-            let out = Recorded.gh(args)?;
-            if verb != "list" {
-                return Ok(out);
-            }
-            let mut list: Value = serde_json::from_str(&out).map_err(|e| e.to_string())?;
-            if let Some(items) = list.as_array_mut() {
-                items.retain(|i| !state.closed.contains(&i["number"].to_string()));
-                for i in items.iter_mut() {
-                    if let Some(t) = state.titles.get(&i["number"].to_string()) {
-                        i["title"] = t.clone().into();
-                    }
-                }
-            }
-            Ok(list.to_string())
-        }
     }
 
     struct MayWrite;
@@ -644,29 +742,31 @@ mod tests {
     }
 
     #[test]
-    fn retitles_with_gh_issue_edit_and_passes_the_contracts_writes_on_recorded_output() {
-        let writing = Writing::default();
-        let mut gh = GitHub::with(Box::new(writing.clone()));
+    fn retitles_and_passes_the_contracts_writes_on_recorded_answers() {
+        let fake = Fake::new();
+        let mut gh = fake.github();
         assert_eq!(
             temet_work_tracker::contract::check(&mut gh, &MayWrite),
             Ok(())
         );
-        let sent = writing.state.lock().expect("lock").sent.clone();
+        let first = fake
+            .seen()
+            .into_iter()
+            .find(|s| s.method == "PATCH")
+            .expect("sent");
         assert_eq!(
-            sent.first().map(Vec::as_slice),
-            Some(
-                [
-                    "issue",
-                    "edit",
-                    "44",
-                    "--repo",
-                    "temet-ai/radar",
-                    "--title",
-                    "Contract check: a new title"
-                ]
-                .map(String::from)
-                .as_slice()
+            (first.path.as_str(), first.body),
+            (
+                "/repos/temet-ai/radar/issues/44",
+                json!({ "title": "Contract check: a new title" })
             )
+        );
+        assert!(
+            fake.seen()
+                .iter()
+                .filter(|s| s.method != "GET")
+                .all(|s| !s.conditional),
+            "a write carries no ETag"
         );
         assert!(matches!(
             gh.retitle("temet-ai/radar", "999999999", "A lamp"),
@@ -675,9 +775,30 @@ mod tests {
     }
 
     #[test]
-    fn runs_nothing_in_the_sandbox() {
+    fn a_call_from_one_of_the_daemons_work_threads_is_answered() {
+        let fake = Fake::new();
+        let mut gh = fake.github();
+        // The daemon's runtime, as temet-workd builds it.
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .enable_time()
+            .build()
+            .expect("runtime");
+        let issues = runtime
+            .block_on(async {
+                tokio::task::spawn_blocking(move || gh.issues("temet-ai/radar")).await
+            })
+            .expect("the work ran");
+        assert_eq!(issues.map(|i| i.len()), Ok(5));
+    }
+
+    #[test]
+    fn calls_nothing_in_the_sandbox() {
         if std::env::var_os("TEMET_WORK_SANDBOX").is_some_and(|v| !v.is_empty()) {
-            assert!(Cli.gh(&["--version"]).is_err());
+            let mut gh = GitHub::default();
+            assert!(matches!(
+                gh.issues("temet-ai/radar"),
+                Err(TrackerError::Other(why)) if why.contains("TEMET_WORK_SANDBOX")
+            ));
         }
     }
 }

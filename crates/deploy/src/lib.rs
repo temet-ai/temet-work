@@ -1,7 +1,7 @@
 //! Deploy and verify: after a merge, the project's deploy command; after a
 //! deploy, its verify command. Each runs on its own thread, so a long deploy
-//! does not hold up the daemon, and the result is reported when the part is
-//! next polled. A project with no deploy command counts as deployed when it
+//! does not hold up the daemon; when it ends, the thread wakes the daemon
+//! ([`Wake`]), which takes the result in at once. A project with no deploy command counts as deployed when it
 //! merges, and one with no verify command as verified when it deploys.
 //!
 //! Commands run through `sh -c` in the project's `run_in` folder, with
@@ -14,7 +14,7 @@
 //! installed build with that checkout's commit, which a deploy moves. A command
 //! asked for while another of its project or folder runs, or while a deploy
 //! there waits for its restart, is reported done without starting, and runs
-//! when the loop asks again in a later round. Projects with different folders
+//! when the loop asks again after that one ends. Projects with different folders
 //! run side by side.
 //!
 //! A deploy may restart the daemon that is running it (temet-work deploying
@@ -42,7 +42,7 @@ use std::time::{Duration, Instant};
 
 use temet_work_core::ids::{IssueId, ProjectId};
 use temet_work_core::model::Stage;
-use temet_work_core::{Effect, Event, Outcome, Part, Polled, World};
+use temet_work_core::{Due, Effect, Event, Outcome, Part, Wake, World};
 
 /// Runs one command in a folder with extra environment, and says whether it
 /// succeeded; the error holds the end of what it printed.
@@ -109,6 +109,11 @@ impl Place {
     }
 }
 
+/// `d` in whole milliseconds, rounded up so a wait never ends early.
+fn duration_ms(d: Duration) -> u64 {
+    u64::try_from(d.as_micros().div_ceil(1000)).unwrap_or(u64::MAX)
+}
+
 /// How long after a failed deploy it is run again.
 pub const RETRY_AFTER: Duration = Duration::from_secs(600);
 
@@ -120,6 +125,8 @@ struct Failure {
     why: String,
     tries: u32,
     at: Instant,
+    /// Where it ran, so its retry waits while another command runs there.
+    place: Place,
 }
 
 /// A deploy that finished and handed the restart off: when, and where it ran.
@@ -195,6 +202,10 @@ pub struct Deploys {
     handoff: Option<(PathBuf, String)>,
     /// Deploys that finished and handed the restart off.
     pending: BTreeMap<IssueId, Handed>,
+    /// What a command's thread calls when it ends.
+    wake: Wake,
+    /// The issues deploying when the part last forgot what they left behind.
+    deploying: Vec<IssueId>,
 }
 
 impl Default for Deploys {
@@ -212,6 +223,8 @@ impl Deploys {
             failed: BTreeMap::new(),
             handoff: None,
             pending: BTreeMap::new(),
+            wake: Wake::none(),
+            deploying: Vec::new(),
         }
     }
 
@@ -290,6 +303,7 @@ impl Deploys {
             if handed.at.elapsed() < RETRY_AFTER {
                 return Some(Outcome::done());
             }
+            let place = handed.place.clone();
             self.pending.remove(issue);
             clear_lines(&file, issue);
             let tries = self.failed.get(issue).map_or(0, |f| f.tries) + 1;
@@ -299,6 +313,7 @@ impl Deploys {
                     why: "the restart was handed off but this daemon was not restarted".into(),
                     tries,
                     at: Instant::now(),
+                    place,
                 },
             );
             return None;
@@ -336,7 +351,11 @@ impl Part for Deploys {
         "deploy"
     }
 
-    fn poll(&mut self, world: &World, _now_ms: u64) -> Polled {
+    fn wake_with(&mut self, wake: Wake) {
+        self.wake = wake;
+    }
+
+    fn due(&mut self, world: &World, now_ms: u64) -> Due {
         let mut events = Vec::new();
         let mut still = Vec::new();
         for job in std::mem::take(&mut self.running) {
@@ -379,6 +398,7 @@ impl Part for Deploys {
                             why,
                             tries,
                             at: Instant::now(),
+                            place,
                         },
                     );
                 }
@@ -400,12 +420,36 @@ impl Part for Deploys {
         };
         self.failed.retain(|issue, _| deploying(issue));
         self.pending.retain(|issue, _| deploying(issue));
-        if let Some((file, _)) = &self.handoff {
-            keep_lines(&stale_file(file), deploying);
+        // The stale file is read only when an issue has stopped deploying.
+        let now_deploying: Vec<IssueId> = world
+            .issues
+            .values()
+            .filter(|i| i.stage == Stage::Deploying)
+            .map(|i| i.id.clone())
+            .collect();
+        if now_deploying != self.deploying {
+            if let Some((file, _)) = &self.handoff {
+                keep_lines(&stale_file(file), deploying);
+            }
+            self.deploying = now_deploying;
         }
-        Polled {
+        // A failed deploy runs again, and a handed-off restart is given up on,
+        // once RETRY_AFTER has passed: the loop asks again then.
+        let after = |at: Instant| now_ms + duration_ms(RETRY_AFTER.saturating_sub(at.elapsed()));
+        // A retry is not due while a command runs where it would run, its own
+        // rerun included: that command's end wakes the loop.
+        let next_ms = self
+            .failed
+            .values()
+            .filter(|f| f.tries < TRIES && !self.running.iter().any(|j| j.place.meets(&f.place)))
+            .map(|f| after(f.at))
+            .chain(self.pending.values().map(|h| after(h.at)))
+            .min()
+            .map(|at| at.max(now_ms + 1));
+        Due {
             events,
-            problem: None,
+            work: Vec::new(),
+            next_ms,
         }
     }
 
@@ -510,10 +554,12 @@ impl Part for Deploys {
         }
         let (tx, rx) = mpsc::channel();
         let shell = Arc::clone(&self.shell);
+        let wake = self.wake.clone();
         let spawned = std::thread::Builder::new()
             .name(format!("{} {issue}", step.name()))
             .spawn(move || {
                 let _ = tx.send(shell(&command, &cwd, &env));
+                wake.wake();
             });
         match spawned {
             Ok(_) => {
@@ -533,6 +579,8 @@ impl Part for Deploys {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use temet_work_core::Reported;
+    use temet_work_core::host::due_here;
     use temet_work_core::ids::ProjectId;
 
     fn world(deploy: Option<&str>, verify: Option<&str>) -> World {
@@ -582,11 +630,11 @@ mod tests {
     /// Polls until the running commands finish, giving way to their threads
     /// between polls: usually within a millisecond, at most two seconds when
     /// the machine is busy.
-    fn settle(part: &mut Deploys, w: &World) -> Polled {
-        let mut out = Polled::default();
+    fn settle(part: &mut Deploys, w: &World) -> Reported {
+        let mut out = Reported::default();
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
         loop {
-            let p = part.poll(w, 0);
+            let p = due_here(part, w, 0);
             out.events.extend(p.events);
             out.problem = p.problem;
             if part.running() == 0 || std::time::Instant::now() > deadline {
@@ -668,6 +716,88 @@ mod tests {
             "asked again at once, it says why and waits"
         );
         assert_eq!(part.running(), 0);
+    }
+
+    #[test]
+    fn a_command_that_ends_wakes_the_daemon() {
+        let w = world(Some("make deploy"), None);
+        let mut part = Deploys::with(shell());
+        let (tx, rx) = mpsc::channel();
+        let tx = std::sync::Mutex::new(tx);
+        part.wake_with(Wake::new(move || {
+            let _ = tx.lock().expect("tx").send(());
+        }));
+        assert_eq!(
+            part.carry_out(&Effect::Deploy { issue: issue() }, &w),
+            Outcome::done()
+        );
+        rx.recv_timeout(Duration::from_secs(2))
+            .expect("woken as the command ended");
+        assert_eq!(
+            due_here(&mut part, &w, 0).events,
+            [Event::Deployed { issue: issue() }]
+        );
+    }
+
+    #[test]
+    fn after_a_failed_deploy_the_part_is_due_when_it_may_run_again() {
+        let mut w = world(Some("make fail"), None);
+        if let Some(i) = w.issues.get_mut(&issue()) {
+            i.stage = Stage::Deploying;
+        }
+        let mut part = Deploys::with(shell());
+        assert_eq!(part.due(&w, 0).next_ms, None, "nothing failed: nothing due");
+        part.carry_out(&Effect::Deploy { issue: issue() }, &w);
+        settle(&mut part, &w);
+        let next = part.due(&w, 1_000).next_ms.expect("due again");
+        let ten_minutes = duration_ms(RETRY_AFTER);
+        assert!(
+            next > 1_000 + ten_minutes - 2_000 && next <= 1_000 + ten_minutes,
+            "{next}"
+        );
+    }
+
+    #[test]
+    fn a_deploy_due_again_is_not_asked_for_while_a_command_runs_where_it_would_run() {
+        let mut w = world(Some("make fail"), None);
+        if let Some(i) = w.issues.get_mut(&issue()) {
+            i.stage = Stage::Deploying;
+        }
+        let mut part = Deploys::with(shell());
+        let place = Place {
+            project: ProjectId::new("ankh"),
+            run_in: Some("/srv/ankh".into()),
+        };
+        let long_ago = Instant::now()
+            .checked_sub(RETRY_AFTER + Duration::from_secs(1))
+            .expect("an earlier instant");
+        part.failed.insert(
+            issue(),
+            Failure {
+                why: "exit status: 1".into(),
+                tries: 1,
+                at: long_ago,
+                place: place.clone(),
+            },
+        );
+        assert_eq!(
+            part.due(&w, 5_000).next_ms,
+            Some(5_001),
+            "due now: asked at once"
+        );
+        // Its rerun, or another command of the place, runs.
+        let (_tx, done) = mpsc::channel();
+        part.running.push(Job {
+            issue: issue(),
+            step: Step::Deploy,
+            place,
+            done,
+        });
+        assert_eq!(
+            part.due(&w, 5_000).next_ms,
+            None,
+            "the command's end wakes the loop; nothing is due meanwhile"
+        );
     }
 
     #[test]
@@ -813,7 +943,7 @@ mod tests {
         let mut part = Deploys::with(shell()).handoff(handoff.clone(), "new-build");
         let mut events = Vec::new();
         for _ in 0..2 {
-            // The loop asks again every round while the issue is deploying.
+            // The loop asks again after every batch while the issue is deploying.
             if w.issues[&issue()].stage != temet_work_core::model::Stage::Deploying {
                 continue;
             }
@@ -1016,7 +1146,7 @@ mod tests {
         }
         let other = add_issue(&mut w, "ankh", "2", Stage::Verifying);
         let mut part = Deploys::with(shell()).handoff(handoff.clone(), "Y");
-        part.poll(&w, 0);
+        due_here(&mut part, &w, 0);
         assert_eq!(
             std::fs::read_to_string(stale_file(&handoff)).expect("stale"),
             "ankh#1 X Y\n",
@@ -1147,7 +1277,7 @@ mod tests {
         // Every command that started has come in, and that is the first alone.
         assert_eq!(gate.came(part.running()), ["ankh#1"]);
         // A later round, while the first still runs: the second waits again.
-        assert_eq!(part.poll(&w, 1).events, []);
+        assert_eq!(due_here(&mut part, &w, 1).events, []);
         assert_eq!(part.carry_out(&deploy(&second), &w), Outcome::done());
         assert_eq!(part.running(), 1);
         gate.open();

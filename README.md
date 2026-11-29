@@ -7,7 +7,7 @@ can overturn them.
 
 The daemon, `temet-workd`, runs that loop today for projects on GitHub. It syncs their
 issues, starts Claude Code agents in [herdr-core](https://herdr.dev) terminals, merges
-pull requests through `gh` (GitLab merge requests through `glab`) and runs each project's
+pull requests through GitHub's REST API (GitLab merge requests through `glab`) and runs each project's
 deploy command. The `temet-work` command line and its MCP server send it commands
 (`docs/commands.md`). The desktop app (GPUI) and overturning a decision are not built yet;
 `docs/architecture.md` lists what works today and what does not.

@@ -10,6 +10,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
+use temet_work_core::host::{Performed, Ticket};
 use temet_work_core::{Host, Peer, Request};
 
 pub use temet_work_core::Reply;
@@ -61,6 +62,13 @@ pub fn listen(path: &Path) -> Result<Receiver<Pending>, String> {
 /// [`listen`], answering the build question with `build`: for a test that needs
 /// a daemon of another build.
 pub fn listen_as(path: &Path, build: &str) -> Result<Receiver<Pending>, String> {
+    Ok(listen_on_as(bind(path)?, build, None))
+}
+
+/// Binds the daemon's socket at `path`, making its folder. Refuses when a
+/// daemon already answers there, and takes the place of a socket left by one
+/// that stopped.
+pub fn bind(path: &Path) -> Result<UnixListener, String> {
     if UnixStream::connect(path).is_ok() {
         return Err(format!(
             "a daemon is already listening at {}",
@@ -72,8 +80,7 @@ pub fn listen_as(path: &Path, build: &str) -> Result<Receiver<Pending>, String> 
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
     }
-    let listener = UnixListener::bind(path).map_err(|e| format!("{}: {e}", path.display()))?;
-    Ok(listen_on_as(listener, build))
+    UnixListener::bind(path).map_err(|e| format!("{}: {e}", path.display()))
 }
 
 /// The listening socket a service manager opened for this daemon and handed it, as
@@ -91,23 +98,64 @@ pub fn passed() -> Result<Option<UnixListener>, String> {
 /// [`listen`] on a socket bound already, such as the one [`passed`] returns. It stays
 /// where its owner put it, and connections queued on it before this call are answered.
 pub fn listen_on(listener: UnixListener) -> Receiver<Pending> {
-    listen_on_as(listener, crate::BUILD)
+    listen_on_as(listener, crate::BUILD, None)
 }
 
-/// [`listen_on`], answering the build question with `build`.
-fn listen_on_as(listener: UnixListener, build: &str) -> Receiver<Pending> {
+/// [`listen_on`], where a connection that sends `watch` follows `views`: it is
+/// answered as `view` is, then sent each view the daemon builds after that.
+pub fn listen_on_with(listener: UnixListener, views: crate::daemon::Views) -> Receiver<Pending> {
+    listen_on_as(listener, crate::BUILD, Some(views))
+}
+
+/// [`listen_on`], answering the build question with `build`, and following
+/// `views` for `watch` when given.
+fn listen_on_as(
+    listener: UnixListener,
+    build: &str,
+    views: Option<crate::daemon::Views>,
+) -> Receiver<Pending> {
     let (tx, rx) = mpsc::channel();
     let build: Arc<str> = build.into();
     std::thread::spawn(move || {
         for stream in listener.incoming().flatten() {
-            let (tx, build) = (tx.clone(), Arc::clone(&build));
-            std::thread::spawn(move || serve(stream, &build, &tx));
+            let (tx, build, views) = (tx.clone(), Arc::clone(&build), views.clone());
+            std::thread::spawn(move || serve(stream, &build, &tx, views));
         }
     });
     rx
 }
 
-fn serve(stream: UnixStream, build: &str, tx: &Sender<Pending>) {
+/// Writes each view the daemon builds after `views` subscribed to `writer`,
+/// until the connection or the daemon goes; `sent` is the line already written,
+/// the follower's first view. A view the same as the last one written is not
+/// sent again, as the one built for the batch that answered the first. A
+/// follower that reads slowly misses the views built meanwhile and gets the
+/// latest.
+fn follow(
+    writer: &mut UnixStream,
+    mut views: tokio::sync::watch::Receiver<Option<Arc<str>>>,
+    sent: String,
+) {
+    let mut last: Arc<str> = sent.into();
+    while temet_work_core::work::block_on(views.changed()).is_ok() {
+        let line = views.borrow_and_update().clone();
+        let Some(line) = line else { continue };
+        if line == last {
+            continue;
+        }
+        if writeln!(writer, "{line}").is_err() {
+            return;
+        }
+        last = line;
+    }
+}
+
+fn serve(
+    stream: UnixStream,
+    build: &str,
+    tx: &Sender<Pending>,
+    views: Option<crate::daemon::Views>,
+) {
     // Who sent it, read once: the process at the other end of a connection
     // stays the same.
     let peer = crate::peer::of(&stream);
@@ -115,6 +163,7 @@ fn serve(stream: UnixStream, build: &str, tx: &Sender<Pending>) {
     let mut writer = stream;
     for line in BufReader::new(read).lines() {
         let Ok(line) = line else { return };
+        let mut following = None;
         let reply = match serde_json::from_str::<Request>(&line) {
             Err(e) => match serde_json::from_str::<Question>(&line) {
                 Ok(Question::Build) => Reply::Done { text: build.into() },
@@ -123,6 +172,11 @@ fn serve(stream: UnixStream, build: &str, tx: &Sender<Pending>) {
                 },
             },
             Ok(request) => {
+                // A follower subscribes before its request reaches the loop, so no
+                // view built after its first reply is missed.
+                if request.command == temet_work_core::Command::Watch {
+                    following = views.as_ref().map(crate::daemon::Views::follow);
+                }
                 let (reply, answered) = mpsc::channel();
                 if tx
                     .send(Pending {
@@ -143,6 +197,12 @@ fn serve(stream: UnixStream, build: &str, tx: &Sender<Pending>) {
             return;
         };
         if writeln!(writer, "{text}").is_err() {
+            return;
+        }
+        // A follower's first view is its reply; the views after it follow, and
+        // the connection carries nothing else.
+        if let (Some(following), Reply::View { .. }) = (following, &reply) {
+            follow(&mut writer, following, text);
             return;
         }
     }
@@ -580,6 +640,18 @@ fn send_within(path: &Path, request: &Request, deadline: Duration) -> Result<Rep
     serde_json::from_str(&reply).map_err(|e| format!("the daemon's reply is not readable: {e}"))
 }
 
+/// What finishes a command that waits on a part's work, once
+/// [`Host::settle`] answers its ticket: it takes the host, the time and the
+/// events the effect led to, or why it failed.
+pub type Then = Box<
+    dyn FnOnce(
+            &mut Host,
+            u64,
+            Result<Vec<temet_work_core::Event>, String>,
+        ) -> Result<Answered, String>
+        + Send,
+>;
+
 /// A reply, or the work that makes one away from the daemon's loop.
 pub enum Answered {
     /// The reply, made now.
@@ -587,15 +659,54 @@ pub enum Answered {
     /// A read of code that may fetch from a code host: run it on a thread of
     /// its own and send what it gives.
     Later(Box<dyn FnOnce() -> Reply + Send>),
+    /// A command waiting on a part's work, such as filing an issue: once the
+    /// host answers `ticket`, `then` makes the reply, or waits again.
+    Waiting {
+        /// What the host answers.
+        ticket: Ticket,
+        /// What makes the reply from the answer.
+        then: Then,
+    },
+}
+
+impl std::fmt::Debug for Answered {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Now(reply) => f.debug_tuple("Now").field(reply).finish(),
+            Self::Later(_) => f.write_str("Later(..)"),
+            Self::Waiting { ticket, .. } => f
+                .debug_struct("Waiting")
+                .field("ticket", ticket)
+                .finish_non_exhaustive(),
+        }
+    }
 }
 
 impl Answered {
-    /// The reply, making it now for [`Answered::Later`].
+    /// The reply, making it now for [`Answered::Later`]. A host that defers its
+    /// work can leave a command waiting, which this cannot finish: only a host
+    /// that runs work in place, as a test's does, is answered here.
     pub fn wait(self) -> Reply {
         match self {
             Self::Now(reply) => reply,
             Self::Later(work) => work(),
+            Self::Waiting { .. } => Reply::Refused {
+                why: "the command waits on work the daemon runs apart".into(),
+            },
         }
+    }
+}
+
+/// `then` once `performed` is answered: now, or when the host answers its ticket.
+fn after(
+    host: &mut Host,
+    now_ms: u64,
+    performed: Performed,
+    then: Then,
+) -> Result<Answered, String> {
+    match performed {
+        Performed::Now(result) => then(host, now_ms, result),
+        Performed::Later(ticket) => Ok(Answered::Waiting { ticket, then }),
     }
 }
 
@@ -627,9 +738,9 @@ pub fn answer(
 
 /// Answers one request against the host, from a sender the daemon learned
 /// `peer` about. The sender is checked first ([`temet_work_core::World::admit`]).
-/// `change`, `show` and `search` come back as work to run away from the loop,
-/// since they may fetch from a code host. The error stops the daemon: an event
-/// could not be logged.
+/// `change`, `show`, `search` and `screen` come back as work to run away from
+/// the loop, since they may fetch from a code host or ask a terminal's runner.
+/// The error stops the daemon: an event could not be logged.
 pub fn answer_or_defer(
     host: &mut Host,
     now_ms: u64,
@@ -637,7 +748,26 @@ pub fn answer_or_defer(
     peer: &Peer,
 ) -> Result<Answered, String> {
     let refused = |why| Ok(Answered::Now(Reply::Refused { why }));
-    if !request.command.reads_code() {
+    let waits = matches!(
+        request.command,
+        temet_work_core::Command::File { .. } | temet_work_core::Command::Refine { .. }
+    );
+    if waits {
+        if let Err(why) = host
+            .world()
+            .admit(&sender_of(request, peer), &request.command)
+        {
+            return refused(why);
+        }
+        return match &request.command {
+            temet_work_core::Command::File { .. } => file(host, now_ms, request),
+            _ => refine(host, now_ms, request),
+        };
+    }
+    // A screen asks the terminal's runner, so it is read away from the loop
+    // like code is.
+    let screen = matches!(request.command, temet_work_core::Command::Screen { .. });
+    if !request.command.reads_code() && !screen {
         return answer_here(host, now_ms, request, peer).map(Answered::Now);
     }
     if let Err(why) = host
@@ -650,7 +780,11 @@ pub fn answer_or_defer(
     if let Err(why) = host.world().events(request.by.as_ref(), &request.command) {
         return refused(why);
     }
-    Ok(match host.read(&request.command) {
+    let answer = match &request.command {
+        temet_work_core::Command::Screen { agent } => host.screen(agent),
+        command => host.read(command),
+    };
+    Ok(match answer {
         Ok(temet_work_core::Answer::Now(text)) => Answered::Now(Reply::Done { text }),
         Ok(temet_work_core::Answer::Later(work)) => {
             Answered::Later(Box::new(move || match work() {
@@ -673,12 +807,6 @@ fn answer_here(
     if let Err(why) = host.world().admit(&sender, &request.command) {
         return Ok(Reply::Refused { why });
     }
-    if let temet_work_core::Command::File { .. } = &request.command {
-        return file(host, now_ms, request);
-    }
-    if let temet_work_core::Command::Refine { .. } = &request.command {
-        return refine(host, now_ms, request);
-    }
     match host.world().events(request.by.as_ref(), &request.command) {
         Err(why) => Ok(Reply::Refused { why }),
         Ok(events) if events.is_empty() => Ok(match &request.command {
@@ -688,7 +816,7 @@ fn answer_here(
                     Err(why) => Reply::Refused { why },
                 }
             }
-            temet_work_core::Command::View => Reply::View {
+            temet_work_core::Command::View | temet_work_core::Command::Watch => Reply::View {
                 view: temet_work_core::View::new(host.world(), host.problems()),
             },
             temet_work_core::Command::Issue { issue } => Reply::Done {
@@ -697,10 +825,6 @@ fn answer_here(
             },
             temet_work_core::Command::Closed { group } => Reply::Done {
                 text: temet_work_core::text::closed(host.world(), group).unwrap_or_default(),
-            },
-            temet_work_core::Command::Screen { agent } => match host.screen(agent) {
-                Ok(text) => Reply::Done { text },
-                Err(why) => Reply::Refused { why },
             },
             _ => Reply::Done {
                 text: temet_work_core::text::text(host.world(), host.problems()),
@@ -941,57 +1065,97 @@ pub fn request_line(request: &Request, reply: &Reply) -> Option<String> {
 /// reached refuses the whole refine with its reason. The reply says what changed,
 /// and for a send which agents were stopped and which pull requests stay open on
 /// the code host.
-fn refine(host: &mut Host, now_ms: u64, request: &Request) -> Result<Reply, String> {
-    use temet_work_core::{Effect, Event};
+fn refine(host: &mut Host, now_ms: u64, request: &Request) -> Result<Answered, String> {
+    let now = |reply| Ok(Answered::Now(reply));
     let events = match host.world().events(request.by.as_ref(), &request.command) {
         Ok(events) => events,
-        Err(why) => return Ok(Reply::Refused { why }),
+        Err(why) => return now(Reply::Refused { why }),
     };
     let Some(issue) = request.command.issue().cloned() else {
-        return Ok(Reply::Refused {
+        return now(Reply::Refused {
             why: "refine names no issue".into(),
         });
     };
     if events.is_empty() {
-        return Ok(Reply::Done {
+        return now(Reply::Done {
             text: format!("nothing changed on {issue}"),
         });
     }
-    for event in &events {
-        if let Event::Refined {
-            issue,
-            title: Some(title),
-            ..
-        } = event
-        {
-            let retitle = Effect::Retitle {
-                issue: issue.clone(),
-                title: title.clone(),
-            };
-            if let Err(why) = host.perform(now_ms, &retitle)? {
-                return Ok(Reply::Refused { why });
-            }
+    retitle_then_refine(host, now_ms, events, issue, 0)
+}
+
+/// Sets in the tracker the title of each of `events` from the `from`th on that
+/// changes one, each once the one before is set, then logs `events` and
+/// answers what changed. A tracker that refuses a title refuses the refine,
+/// and nothing is logged.
+fn retitle_then_refine(
+    host: &mut Host,
+    now_ms: u64,
+    events: Vec<temet_work_core::Event>,
+    issue: temet_work_core::ids::IssueId,
+    from: usize,
+) -> Result<Answered, String> {
+    use temet_work_core::{Effect, Event};
+    let next = events
+        .iter()
+        .enumerate()
+        .skip(from)
+        .find_map(|(i, e)| match e {
+            Event::Refined {
+                issue,
+                title: Some(title),
+                ..
+            } => Some((
+                i,
+                Effect::Retitle {
+                    issue: issue.clone(),
+                    title: title.clone(),
+                },
+            )),
+            _ => None,
+        });
+    let Some((i, retitle)) = next else {
+        let before = host.world().clone();
+        for event in events {
+            host.handle(now_ms, event)?;
         }
-    }
-    let before = host.world().clone();
-    for event in events {
-        host.handle(now_ms, event)?;
-    }
-    Ok(Reply::Done {
-        text: temet_work_core::text::refined(&before, host.world(), &issue),
-    })
+        return Ok(Answered::Now(Reply::Done {
+            text: temet_work_core::text::refined(&before, host.world(), &issue),
+        }));
+    };
+    let performed = host.perform(now_ms, &retitle)?;
+    after(
+        host,
+        now_ms,
+        performed,
+        Box::new(move |host, now_ms, result| match result {
+            Err(why) => Ok(Answered::Now(Reply::Refused { why })),
+            Ok(_) => retitle_then_refine(host, now_ms, events, issue, i + 1),
+        }),
+    )
 }
 
 /// Files an issue for an investigator through the tracker, and answers with the
 /// new issue's id and how a later issue names it in a "Depends on" line.
-fn file(host: &mut Host, now_ms: u64, request: &Request) -> Result<Reply, String> {
+fn file(host: &mut Host, now_ms: u64, request: &Request) -> Result<Answered, String> {
     let effect = match host.world().filing(request.by.as_ref(), &request.command) {
         Ok(effect) => effect,
-        Err(why) => return Ok(Reply::Refused { why }),
+        Err(why) => return Ok(Answered::Now(Reply::Refused { why })),
     };
-    let events = match host.perform(now_ms, &effect)? {
+    let performed = host.perform(now_ms, &effect)?;
+    after(
+        host,
+        now_ms,
+        performed,
+        Box::new(|_, _, result| Ok(Answered::Now(filed(result)))),
+    )
+}
+
+/// The reply to a filing, from the events it led to or why it failed.
+fn filed(result: Result<Vec<temet_work_core::Event>, String>) -> Reply {
+    let events = match result {
         Ok(events) => events,
-        Err(why) => return Ok(Reply::Refused { why }),
+        Err(why) => return Reply::Refused { why },
     };
     let Some((issue, milestone)) = events.iter().find_map(|e| match e {
         temet_work_core::Event::IssueFiled {
@@ -999,9 +1163,9 @@ fn file(host: &mut Host, now_ms: u64, request: &Request) -> Result<Reply, String
         } => Some((issue, milestone)),
         _ => None,
     }) else {
-        return Ok(Reply::Refused {
+        return Reply::Refused {
             why: "the tracker filed nothing".into(),
-        });
+        };
     };
     // A number is written `#12` in a "Depends on" line; a key such as GLD-12 as it is.
     let named = if issue.key.chars().all(|c| c.is_ascii_digit()) {
@@ -1013,12 +1177,12 @@ fn file(host: &mut Host, now_ms: u64, request: &Request) -> Result<Reply, String
         || " with no milestone".to_string(),
         |m| format!(" in milestone {m}"),
     );
-    Ok(Reply::Done {
+    Reply::Done {
         text: format!(
             "filed {issue}{milestone}; an issue of {} that waits for it says: Depends on {named}",
             issue.project
         ),
-    })
+    }
 }
 
 /// What a `set` or `unset` is answered with, read from the event it was recorded

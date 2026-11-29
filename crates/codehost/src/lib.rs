@@ -6,14 +6,14 @@
 //! [`contract`] every code-host adapter runs. Adapter crates depend on this crate
 //! only.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use temet_work_core::ids::{IssueId, ProjectId};
 use temet_work_core::model::{Addresses, Issue, Stage};
-use temet_work_core::{Answer, At, Command, Effect, Event, Outcome, Part, Polled, World};
+use temet_work_core::{Answer, At, Command, Due, Effect, Event, Note, Outcome, Part, Work, World};
 
 pub mod copy;
 pub mod read;
@@ -441,7 +441,13 @@ pub const MERGE_RETRY_AFTER: Duration = Duration::from_secs(60);
 /// previous one's main pipeline passed.
 #[derive(Default)]
 pub struct CodeHosts {
-    adapters: Vec<Box<dyn CodeHost>>,
+    adapters: Vec<Adapter>,
+    /// The issues whose pull requests are being read, so a second read does
+    /// not start.
+    reading: BTreeSet<IssueId>,
+    /// The issues whose merge is running, so the loop asking again starts no
+    /// second one.
+    merging: BTreeSet<IssueId>,
     /// Overrides the `ci_every` setting, for tests.
     every_ms: Option<u64>,
     read_at: BTreeMap<IssueId, u64>,
@@ -459,8 +465,121 @@ pub struct CodeHosts {
     copies: Option<Arc<Copies>>,
 }
 
+/// A code-host adapter, shared with the work that calls it, which holds it for
+/// one call at a time.
+type Held = Arc<Mutex<Box<dyn CodeHost>>>;
+
+/// A code-host adapter in the family, with the addresses it gave.
+struct Adapter {
+    id: &'static str,
+    host: Held,
+    /// The address of each repository's code, as the adapter gave it.
+    addresses: Mutex<BTreeMap<String, Option<String>>>,
+}
+
+impl Adapter {
+    fn new(host: Box<dyn CodeHost>) -> Self {
+        Self {
+            id: host.id(),
+            host: Arc::new(Mutex::new(host)),
+            addresses: Mutex::default(),
+        }
+    }
+
+    /// The address of `repo`'s code. It is asked of the adapter once, when no
+    /// work holds it, and kept: it changes only with the configuration.
+    fn address(&self, repo: &str) -> Option<String> {
+        let mut kept = self
+            .addresses
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        if let Some(a) = kept.get(repo) {
+            return a.clone();
+        }
+        let given = self.host.try_lock().ok()?.address(repo);
+        kept.insert(repo.to_string(), given.clone());
+        given
+    }
+}
+
+/// Calls the code host `held`, from work: a call that panics fails as an
+/// error.
+fn call<T>(
+    held: &Held,
+    f: impl FnOnce(&mut dyn CodeHost) -> Result<T, String>,
+) -> Result<T, String> {
+    let mut host = held.lock().unwrap_or_else(PoisonError::into_inner);
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| f(host.as_mut())))
+        .unwrap_or_else(|_| Err("the code host call panicked".into()))
+}
+
+/// Where a read goes: the adapter, its id and its name for the repository.
+type Route = (Held, &'static str, String);
+
+/// The repository of `project` as a read needs it, asked of the adapter from
+/// the read's own work.
+fn repo_of(route: &Route, project: &ProjectId) -> Result<read::Repo, String> {
+    let (held, id, name) = route;
+    let url = call(held, |h| {
+        h.clone_address(name)
+            .ok_or_else(|| format!("code host \"{id}\" gives no address to clone {name} from"))
+    })?;
+    Ok(read::Repo {
+        project: project.clone(),
+        name: name.clone(),
+        host: (*id).to_string(),
+        url,
+    })
+}
+
+/// Where a read of code points before the adapter is asked: a pull request's
+/// head is named by its ref, which the adapter gives.
+enum Aim {
+    Default,
+    Commit(String),
+    Pull(String),
+}
+
+impl Aim {
+    fn point(self, held: &Held) -> Result<Point, String> {
+        Ok(match self {
+            Self::Default => Point::Default,
+            Self::Commit(id) => Point::Commit(id),
+            Self::Pull(number) => {
+                let head = call(held, |h| Ok(h.pull_ref(&number)))?;
+                Point::Pull { number, head }
+            }
+        })
+    }
+}
+
+/// What reading an issue's pull requests found: each one's repository, number
+/// and what the code host said.
+struct PullsRead {
+    issue: IssueId,
+    pulls: Vec<(ProjectId, String, Result<Pull, String>)>,
+}
+
+/// What reading the main pipeline before a merge found.
+struct MainRead {
+    issue: IssueId,
+    repo: ProjectId,
+    number: String,
+    checks: Result<Checks, String>,
+}
+
+/// What a try to merge found.
+struct MergeTried {
+    issue: IssueId,
+    repo: ProjectId,
+    number: String,
+    tried: Result<Tried, String>,
+}
+
 /// Why the next repository does not merge yet.
 enum Wait {
+    /// It passed: the next one merges.
+    Passed,
     /// The main pipeline is running.
     Running,
     /// No run for the merge: `again` once a later read still found none.
@@ -472,7 +591,7 @@ enum Wait {
 impl Wait {
     fn outcome(&self, issue: &IssueId, repo: &ProjectId) -> Outcome {
         match self {
-            Self::Running | Self::NoRun { again: false } => Outcome::done(),
+            Self::Passed | Self::Running | Self::NoRun { again: false } => Outcome::done(),
             Self::NoRun { again: true } => Outcome::Failed(format!(
                 "{issue} waits to merge after {repo}: still no CI run on the main branch of \
                  {repo} for its merge; set ci to false for {repo} if it runs none there"
@@ -508,12 +627,12 @@ fn refused(issue: &IssueId, reason: String) -> Outcome {
 impl CodeHosts {
     /// Adds a code host. The root package calls this once per compiled-in adapter.
     pub fn add(&mut self, adapter: Box<dyn CodeHost>) {
-        self.adapters.push(adapter);
+        self.adapters.push(Adapter::new(adapter));
     }
 
     /// The ids of the code hosts in this build.
     pub fn ids(&self) -> Vec<&'static str> {
-        self.adapters.iter().map(|a| a.id()).collect()
+        self.adapters.iter().map(|a| a.id).collect()
     }
 
     /// Reads CI every `ms` whatever the `ci_every` setting says.
@@ -534,24 +653,6 @@ impl CodeHosts {
         self.copies.clone()
     }
 
-    /// The repository of `project` as a read needs it: its code host's names
-    /// for it and where git clones it from.
-    fn repo_for(&mut self, world: &World, project: &ProjectId) -> Result<read::Repo, String> {
-        let (host, name) = self.host_for(world, project)?;
-        let url = host.clone_address(&name).ok_or_else(|| {
-            format!(
-                "code host \"{}\" gives no address to clone {name} from",
-                host.id()
-            )
-        })?;
-        Ok(read::Repo {
-            project: project.clone(),
-            name,
-            host: host.id().to_string(),
-            url,
-        })
-    }
-
     /// The copies, or why there are none.
     fn shared_copies(&self) -> Result<Arc<Copies>, String> {
         self.copies.clone().ok_or_else(|| {
@@ -562,15 +663,10 @@ impl CodeHosts {
     }
 
     /// Where `at` points in `project`, and the point in words.
-    fn point(
-        &mut self,
-        world: &World,
-        project: &ProjectId,
-        at: Option<&At>,
-    ) -> Result<(Point, String), String> {
+    fn aim(world: &World, project: &ProjectId, at: Option<&At>) -> Result<(Aim, String), String> {
         Ok(match at {
-            None => (Point::Default, "the default branch's head".into()),
-            Some(At::Commit(id)) => (Point::Commit(id.clone()), format!("commit {id}")),
+            None => (Aim::Default, "the default branch's head".into()),
+            Some(At::Commit(id)) => (Aim::Commit(id.clone()), format!("commit {id}")),
             Some(At::Issue(issue)) => {
                 let i = world
                     .issues
@@ -580,12 +676,8 @@ impl CodeHosts {
                     .pulls
                     .get(project)
                     .ok_or_else(|| format!("{issue} has no pull request in {project} on record"))?;
-                let (host, _) = self.host_for(world, project)?;
                 (
-                    Point::Pull {
-                        number: number.clone(),
-                        head: host.pull_ref(number),
-                    },
+                    Aim::Pull(number.clone()),
                     format!("the head of pull request {number} ({issue})"),
                 )
             }
@@ -629,27 +721,29 @@ impl CodeHosts {
                     }
                 };
                 let copies = self.shared_copies()?;
-                let mut pulls = Vec::new();
+                let mut wanted = Vec::new();
                 for (project, number) in picked {
-                    let repo = self.repo_for(world, &project)?;
-                    let (host, _) = self.host_for(world, &project)?;
-                    pulls.push(read::Pull {
-                        head: host.pull_ref(&number),
-                        repo,
-                        number,
-                    });
+                    wanted.push((self.host_for(world, &project)?, project, number));
                 }
                 let by_commit = *by_commit;
                 Ok(Answer::Later(Box::new(move || {
+                    let mut pulls = Vec::new();
+                    for (route, project, number) in wanted {
+                        let repo = repo_of(&route, &project)?;
+                        let head = call(&route.0, |h| Ok(h.pull_ref(&number)))?;
+                        pulls.push(read::Pull { head, repo, number });
+                    }
                     read::change(copies, pulls, by_commit)
                 })))
             }
             Command::Show { project, path, at } => {
-                let repo = self.repo_for(world, project)?;
-                let (point, words) = self.point(world, project, at.as_ref())?;
+                let route = self.host_for(world, project)?;
+                let (aim, words) = Self::aim(world, project, at.as_ref())?;
                 let copies = self.shared_copies()?;
-                let path = path.clone();
+                let (path, project) = (path.clone(), project.clone());
                 Ok(Answer::Later(Box::new(move || {
+                    let repo = repo_of(&route, &project)?;
+                    let point = aim.point(&route.0)?;
                     read::show(copies, repo, path, point, words)
                 })))
             }
@@ -658,11 +752,13 @@ impl CodeHosts {
                 pattern,
                 at,
             } => {
-                let repo = self.repo_for(world, project)?;
-                let (point, words) = self.point(world, project, at.as_ref())?;
+                let route = self.host_for(world, project)?;
+                let (aim, words) = Self::aim(world, project, at.as_ref())?;
                 let copies = self.shared_copies()?;
-                let pattern = pattern.clone();
+                let (pattern, project) = (pattern.clone(), project.clone());
                 Ok(Answer::Later(Box::new(move || {
+                    let repo = repo_of(&route, &project)?;
+                    let point = aim.point(&route.0)?;
                     read::search(copies, repo, pattern, point, words)
                 })))
             }
@@ -683,23 +779,29 @@ impl CodeHosts {
                         "{issue} has no pull request on record; its author names one with ready"
                     ));
                 }
-                let (mut parts, mut failed) = (Vec::new(), Vec::new());
+                let mut asked = Vec::new();
                 for (project, number, merged) in pulls {
-                    let (host, name) = self.host_for(world, &project)?;
-                    let what = format!("{project} ({name})");
-                    match host.ci(&name, &number) {
-                        Ok(runs) => parts.push(read::ci(&what, &number, merged, &runs)),
-                        Err(e) => {
-                            let why = format!("{what}: pull request {number}: {e}");
-                            parts.push(format!("{why}\n"));
-                            failed.push(why);
+                    asked.push((self.host_for(world, &project)?, project, number, merged));
+                }
+                // CI is read from the code host away from the loop.
+                Ok(Answer::Later(Box::new(move || {
+                    let (mut parts, mut failed) = (Vec::new(), Vec::new());
+                    for ((held, _, name), project, number, merged) in asked {
+                        let what = format!("{project} ({name})");
+                        match call(&held, |h| h.ci(&name, &number).map_err(|e| e.to_string())) {
+                            Ok(runs) => parts.push(read::ci(&what, &number, merged, &runs)),
+                            Err(e) => {
+                                let why = format!("{what}: pull request {number}: {e}");
+                                parts.push(format!("{why}\n"));
+                                failed.push(why);
+                            }
                         }
                     }
-                }
-                if failed.len() == parts.len() {
-                    return Err(failed.join("; "));
-                }
-                Ok(Answer::Now(parts.join("\n")))
+                    if failed.len() == parts.len() {
+                        return Err(failed.join("; "));
+                    }
+                    Ok(parts.join("\n"))
+                })))
             }
             other => Err(format!(
                 "the code-host family does not answer {}",
@@ -708,22 +810,19 @@ impl CodeHosts {
         }
     }
 
-    /// The adapter and the code host's name for the repository of project `repo`.
-    fn host_for(
-        &mut self,
-        world: &World,
-        repo: &ProjectId,
-    ) -> Result<(&mut Box<dyn CodeHost>, String), String> {
+    /// The adapter, its id and the code host's name for the repository of
+    /// project `repo`.
+    fn host_for(&self, world: &World, repo: &ProjectId) -> Result<Route, String> {
         let project = world
             .projects
             .get(repo)
             .ok_or_else(|| format!("{repo} has no repository configured"))?;
-        let host = self
+        let adapter = self
             .adapters
-            .iter_mut()
-            .find(|a| a.id() == project.code_host)
+            .iter()
+            .find(|a| a.id == project.code_host)
             .ok_or_else(|| format!("no code host \"{}\" in this build", project.code_host))?;
-        Ok((host, project.repo.clone()))
+        Ok((Arc::clone(&adapter.host), adapter.id, project.repo.clone()))
     }
 
     /// Reads every unmerged pull request of an issue, and says what to report:
@@ -732,22 +831,25 @@ impl CodeHosts {
     /// has not been reported, a failure in any at once, with the repository named
     /// when the issue has several, or a pass once every one has passed. A branch
     /// is compared with the world's, so a pull request read every `ci_every`
-    /// reports its branch once, and again only when it changes.
-    fn read_pulls(&mut self, world: &World, issue: &Issue) -> Result<Vec<Event>, String> {
+    /// reports its branch once, and again only when it changes. `read` is what
+    /// the code host said of each, in the order they were read.
+    fn found(
+        &mut self,
+        world: &World,
+        issue: &Issue,
+        read: Vec<(ProjectId, String, Result<Pull, String>)>,
+    ) -> Result<Vec<Event>, String> {
         let several = issue.pulls.len() > 1;
         let (mut failed, mut pending) = (Vec::new(), false);
         let mut events = Vec::new();
         let (mut conflict, mut closed) = (None, Vec::new());
-        for repo in world.repos_of(issue) {
-            let Some(number) = issue
-                .pulls
-                .get(&repo)
-                .filter(|_| !issue.merged.contains(&repo))
-            else {
+        for (repo, number, pull) in read {
+            // Merged or replaced since the read began: what it said is stale.
+            if issue.merged.contains(&repo) || issue.pulls.get(&repo) != Some(&number) {
                 continue;
-            };
-            let (host, name) = self.host_for(world, &repo)?;
-            let pull = host.pull(&name, number).map_err(|e| e.to_string())?;
+            }
+            let number = &number;
+            let pull = pull?;
             if !pull.branch.is_empty() && issue.branches.get(&repo) != Some(&pull.branch) {
                 events.push(Event::PullBranch {
                     issue: issue.id.clone(),
@@ -824,8 +926,9 @@ impl CodeHosts {
     }
 
     /// Whether the main pipeline of `repo`, after its pull request `number` merged,
-    /// lets the next repository merge: `None` when it does, else what to do instead.
-    /// It is read at most once each `ci_every`; in between the last answer stands.
+    /// lets the next repository merge: `None` when it does, the work that reads it
+    /// when no answer is fresh, else what to do instead. It is read at most once
+    /// each `ci_every`; in between the last answer stands.
     fn wait_for_main(
         &mut self,
         world: &World,
@@ -840,16 +943,52 @@ impl CodeHosts {
         if let Some((at, last)) = self.main_read.get(&key)
             && at.elapsed() < Duration::from_millis(every)
         {
-            return Some(last.outcome(issue, repo));
+            return match last {
+                Wait::Passed => None,
+                last => Some(last.outcome(issue, repo)),
+            };
         }
-        let read = self
-            .host_for(world, repo)
-            .and_then(|(host, name)| host.main_pipeline(&name, number).map_err(|e| e.to_string()));
-        let wait = match read {
-            Ok(Checks::Passed) => {
-                self.main_read.remove(&key);
-                return None;
-            }
+        let (held, _, name) = match self.host_for(world, repo) {
+            Ok(route) => route,
+            Err(e) => return self.waited(issue.clone(), repo.clone(), number.into(), Err(e)),
+        };
+        self.merging.insert(issue.clone());
+        let (issue, repo, number) = (issue.clone(), repo.clone(), number.to_string());
+        let lost = (issue.clone(), repo.clone(), number.clone());
+        Some(Outcome::later(Work::blocking_or(
+            move || {
+                let checks = call(&held, |h| {
+                    h.main_pipeline(&name, &number).map_err(|e| e.to_string())
+                });
+                MainRead {
+                    issue,
+                    repo,
+                    number,
+                    checks,
+                }
+            },
+            move |why| MainRead {
+                issue: lost.0,
+                repo: lost.1,
+                number: lost.2,
+                checks: Err(why),
+            },
+        )))
+    }
+
+    /// Takes in what the main pipeline of `repo` said after its pull request
+    /// `number` merged: `None` once it passed, so the next repository merges,
+    /// else the outcome for the issue's merge.
+    fn waited(
+        &mut self,
+        issue: IssueId,
+        repo: ProjectId,
+        number: String,
+        checks: Result<Checks, String>,
+    ) -> Option<Outcome> {
+        let key = (issue.clone(), repo.clone(), number);
+        let wait = match checks {
+            Ok(Checks::Passed) => Wait::Passed,
             Ok(Checks::Pending) => Wait::Running,
             // Read just after a merge, the run may not exist yet.
             Ok(Checks::None) => Wait::NoRun {
@@ -858,7 +997,7 @@ impl CodeHosts {
             Ok(Checks::Failed { failing }) => {
                 self.main_read.remove(&key);
                 return Some(refused(
-                    issue,
+                    &issue,
                     format!(
                         "the main pipeline of {repo} failed ({}); run it again, or fix it with \
                          a new pull request in {repo} and name that with ready",
@@ -868,14 +1007,16 @@ impl CodeHosts {
             }
             Err(e) => Wait::Stuck(e),
         };
-        let outcome = wait.outcome(issue, repo);
+        let outcome = (!matches!(wait, Wait::Passed)).then(|| wait.outcome(&issue, &repo));
         self.main_read.insert(key, (Instant::now(), wait));
-        Some(outcome)
+        outcome
     }
 
     /// Merges the next unmerged pull request of the issue, in the plan's order,
     /// once the one before it has a passing main pipeline.
-    fn merge_next(&mut self, world: &World, issue: &IssueId) -> Outcome {
+    /// `main_passed` when the main pipeline before it has just been read as
+    /// passing, so it is not read again.
+    fn merge_next(&mut self, world: &World, issue: &IssueId, main_passed: bool) -> Outcome {
         let Some(i) = world.issues.get(issue) else {
             return Outcome::Failed(format!("{issue} is not known"));
         };
@@ -910,6 +1051,7 @@ impl CodeHosts {
         }
         // The repository before this one must be passing on its main branch first.
         if let Some(before) = at.checked_sub(1).map(|b| &repos[b])
+            && !main_passed
             && world.repo_flag(issue, before, "ci")
             && let Some(prev) = i.pulls.get(before)
             && let Some(wait) = self.wait_for_main(world, issue, before, prev)
@@ -919,49 +1061,78 @@ impl CodeHosts {
         let how = world
             .setting_text(issue, None, "merge")
             .unwrap_or_else(|| "squash".into());
-        let (host, name) = match self.host_for(world, &repo) {
+        let (held, _, name) = match self.host_for(world, &repo) {
             Ok(found) => found,
             Err(e) => return Outcome::Failed(e),
         };
-        let tried = host
-            .pull(&name, &number)
-            .map_err(|e| e.to_string())
-            .and_then(|pull| {
-                match pull.state {
-                    // Merged already, by a person or an earlier try.
-                    PullState::Merged => Ok(Tried::Merged),
-                    // A person closed it: no merge is asked for, and the loop drops it.
-                    PullState::Closed => Ok(Tried::Closed),
-                    PullState::Open if pull.conflicting => Ok(Tried::Refused(format!(
-                        "pull request {number} conflicts with the branch it merges into"
-                    ))),
-                    // Asking to merge it would only fail, every time. The command is
-                    // `gh`'s: no other adapter reports drafts yet.
-                    PullState::Open if pull.draft => Ok(Tried::Refused(format!(
-                        "pull request {number} is a draft: mark it ready for review with \
+        self.merging.insert(issue.clone());
+        let issue = issue.clone();
+        // A merge whose work panicked is taken as failed and tried again later.
+        let lost = (issue.clone(), repo.clone(), number.clone());
+        Outcome::later(Work::blocking_or(
+            move || {
+                let tried = call(&held, |host| {
+                    let pull = host.pull(&name, &number).map_err(|e| e.to_string())?;
+                    Ok(match pull.state {
+                        // Merged already, by a person or an earlier try.
+                        PullState::Merged => Ok(Tried::Merged),
+                        // A person closed it: no merge is asked for, and the loop drops it.
+                        PullState::Closed => Ok(Tried::Closed),
+                        PullState::Open if pull.conflicting => Ok(Tried::Refused(format!(
+                            "pull request {number} conflicts with the branch it merges into"
+                        ))),
+                        // Asking to merge it would only fail, every time. The command is
+                        // `gh`'s: no other adapter reports drafts yet.
+                        PullState::Open if pull.draft => Ok(Tried::Refused(format!(
+                            "pull request {number} is a draft: mark it ready for review with \
                          `gh pr ready {number} -R {name}`"
-                    ))),
-                    PullState::Open => match host.merge(&name, &number, &how) {
-                        Ok(()) => Ok(Tried::Merged),
-                        Err(e)
-                            if ["not mergeable", "merge conflict", "conflicts"]
-                                .iter()
-                                .any(|w| e.to_string().to_lowercase().contains(w)) =>
-                        {
-                            Ok(Tried::Refused(format!(
-                                "pull request {number} is not mergeable: {e}"
-                            )))
-                        }
-                        Err(e) => Err(e.to_string()),
-                    },
+                        ))),
+                        PullState::Open => match host.merge(&name, &number, &how) {
+                            Ok(()) => Ok(Tried::Merged),
+                            Err(e)
+                                if ["not mergeable", "merge conflict", "conflicts"]
+                                    .iter()
+                                    .any(|w| e.to_string().to_lowercase().contains(w)) =>
+                            {
+                                Ok(Tried::Refused(format!(
+                                    "pull request {number} is not mergeable: {e}"
+                                )))
+                            }
+                            Err(e) => Err(e.to_string()),
+                        },
+                    })
+                })
+                .and_then(|tried| tried);
+                MergeTried {
+                    issue,
+                    repo,
+                    number,
+                    tried,
                 }
-            });
+            },
+            move |why| MergeTried {
+                issue: lost.0,
+                repo: lost.1,
+                number: lost.2,
+                tried: Err(why),
+            },
+        ))
+    }
+
+    /// Takes in what a try to merge found.
+    fn merge_tried(&mut self, tried: MergeTried) -> Outcome {
+        let MergeTried {
+            issue,
+            repo,
+            number,
+            tried,
+        } = tried;
         match tried {
             Ok(Tried::Merged) => {
-                self.merge_failed.remove(issue);
+                self.merge_failed.remove(&issue);
                 Outcome::Done {
                     events: vec![Event::Merged {
-                        issue: issue.clone(),
+                        issue,
                         repo: Some(repo),
                     }],
                     effects: Vec::new(),
@@ -969,21 +1140,23 @@ impl CodeHosts {
             }
             // Its author reopens it or opens another, and names that with ready.
             Ok(Tried::Closed) => {
-                self.merge_failed.remove(issue);
+                self.merge_failed.remove(&issue);
                 Outcome::Done {
                     events: vec![Event::PullClosed {
-                        issue: issue.clone(),
+                        issue,
                         repo,
                         number,
                     }],
                     effects: Vec::new(),
                 }
             }
-            // Only its author can fix it: back to work.
-            Ok(Tried::Refused(reason)) => refused(issue, reason),
+            // Only its author can fix it: back to work, and no retry is due.
+            Ok(Tried::Refused(reason)) => {
+                self.merge_failed.remove(&issue);
+                refused(&issue, reason)
+            }
             Err(e) => {
-                self.merge_failed
-                    .insert(issue.clone(), (e.clone(), Instant::now()));
+                self.merge_failed.insert(issue, (e.clone(), Instant::now()));
                 Outcome::Failed(e)
             }
         }
@@ -995,43 +1168,131 @@ impl Part for CodeHosts {
         "codehost"
     }
 
-    fn poll(&mut self, world: &World, now_ms: u64) -> Polled {
-        let mut events = Vec::new();
-        let waiting: Vec<Issue> = world
+    fn due(&mut self, world: &World, now_ms: u64) -> Due {
+        let waiting: Vec<&Issue> = world
             .issues
             .values()
             .filter(|i| {
                 matches!(i.stage, Stage::InReview { .. } | Stage::Arbitration { .. })
                     && !i.pulls.is_empty()
             })
-            .cloned()
             .collect();
         let still_waiting = |id: &IssueId| waiting.iter().any(|w| &w.id == id);
         self.errors.retain(|id, _| still_waiting(id));
         self.no_run.retain(|(id, ..), _| still_waiting(id));
+        let mut work = Vec::new();
+        let mut next_ms: Option<u64> = None;
         for i in waiting {
             let issue = i.id.clone();
+            if self.reading.contains(&issue) {
+                continue;
+            }
             let every = self
                 .every_ms
                 .unwrap_or_else(|| world.setting_number(&issue, None, "ci_every") * 1000);
-            let due = self
-                .read_at
-                .get(&issue)
-                .is_none_or(|at| now_ms >= at + every);
-            if !due {
+            if let Some(at) = self.read_at.get(&issue).map(|at| at + every)
+                && now_ms < at
+            {
+                next_ms = Some(next_ms.map_or(at, |n| n.min(at)));
                 continue;
             }
             self.read_at.insert(issue.clone(), now_ms);
-            match self.read_pulls(world, &i) {
-                Ok(found) => {
-                    self.errors.remove(&issue);
-                    events.extend(found);
-                }
-                Err(e) => {
-                    self.errors.insert(issue.clone(), format!("{issue}: {e}"));
+            let next = (now_ms + every).max(now_ms + 1);
+            let mut reads = Vec::new();
+            let mut missing = None;
+            for repo in world.repos_of(i) {
+                let Some(number) = i.pulls.get(&repo).filter(|_| !i.merged.contains(&repo)) else {
+                    continue;
+                };
+                match self.host_for(world, &repo) {
+                    Ok(route) => reads.push((repo, number.clone(), route)),
+                    Err(e) => {
+                        missing = Some(e);
+                        break;
+                    }
                 }
             }
+            if let Some(e) = missing {
+                self.errors.insert(issue.clone(), format!("{issue}: {e}"));
+                next_ms = Some(next_ms.map_or(next, |n| n.min(next)));
+                continue;
+            }
+            self.reading.insert(issue.clone());
+            // A read whose work panicked reads as failed for each pull request,
+            // so nothing is reported from it and the issue is read again.
+            let asked: Vec<(ProjectId, String)> = reads
+                .iter()
+                .map(|(repo, number, _)| (repo.clone(), number.clone()))
+                .collect();
+            let lost_issue = issue.clone();
+            work.push(Work::blocking_or(
+                move || PullsRead {
+                    issue,
+                    pulls: reads
+                        .into_iter()
+                        .map(|(repo, number, (held, _, name))| {
+                            let pull =
+                                call(&held, |h| h.pull(&name, &number).map_err(|e| e.to_string()));
+                            (repo, number, pull)
+                        })
+                        .collect(),
+                },
+                move |why| PullsRead {
+                    issue: lost_issue,
+                    pulls: asked
+                        .into_iter()
+                        .map(|(repo, number)| (repo, number, Err(why.clone())))
+                        .collect(),
+                },
+            ));
         }
+        // A failed merge and a main pipeline's answer matter only while their
+        // issue merges: once it has moved on they are forgotten.
+        let merging = |id: &IssueId| {
+            world
+                .issues
+                .get(id)
+                .is_some_and(|i| i.stage == Stage::Merging)
+        };
+        self.merge_failed.retain(|id, _| merging(id));
+        self.main_read
+            .retain(|(id, ..), (_, wait)| merging(id) && !matches!(wait, Wait::Passed));
+        // A failed merge is tried again a minute later, and a main pipeline that
+        // is not through yet is read again once its last answer is `ci_every`
+        // old: the loop asks for the merge again then. Not for a merge that runs
+        // now, whose answer brings the next step, nor for an issue the loop
+        // does not offer a merge while it is paused.
+        let offered = |id: &IssueId| {
+            !self.merging.contains(id) && world.issues.get(id).is_some_and(|i| !world.paused(i))
+        };
+        let left = |at: &Instant, wait: Duration| {
+            let ms = wait.saturating_sub(at.elapsed()).as_millis();
+            now_ms + u64::try_from(ms).unwrap_or(u64::MAX).max(1)
+        };
+        let retries = self
+            .merge_failed
+            .iter()
+            .filter(|(id, _)| offered(id))
+            .map(|(_, (_, at))| left(at, MERGE_RETRY_AFTER));
+        let rereads = self
+            .main_read
+            .iter()
+            .filter(|((id, ..), _)| offered(id))
+            .map(|((issue, ..), (at, _))| {
+                let every = self
+                    .every_ms
+                    .unwrap_or_else(|| world.setting_number(issue, None, "ci_every") * 1000);
+                left(at, Duration::from_millis(every))
+            });
+        let next_ms = next_ms.into_iter().chain(retries).chain(rereads).min();
+        Due {
+            events: Vec::new(),
+            work,
+            next_ms,
+        }
+    }
+
+    fn problem(&self) -> Option<String> {
         // Made from what the last reads found, so it stays listed between reads.
         let no_run = self.no_run.iter().filter(|(_, again)| **again);
         let problems: Vec<String> = self
@@ -1045,15 +1306,72 @@ impl Part for CodeHosts {
                 )
             }))
             .collect();
-        let problem = (!problems.is_empty()).then(|| problems.join("; "));
-        Polled { events, problem }
+        (!problems.is_empty()).then(|| problems.join("; "))
+    }
+
+    fn settled(&mut self, note: Note, world: &World, _now_ms: u64) -> Outcome {
+        let note = match note.downcast::<PullsRead>() {
+            Ok(read) => {
+                let PullsRead { issue, pulls } = *read;
+                self.reading.remove(&issue);
+                // Read for review: an issue that has left review since takes nothing
+                // from it.
+                let Some(i) = world.issues.get(&issue).filter(|i| {
+                    matches!(i.stage, Stage::InReview { .. } | Stage::Arbitration { .. })
+                }) else {
+                    return Outcome::done();
+                };
+                let i = i.clone();
+                return match self.found(world, &i, pulls) {
+                    Ok(events) => {
+                        self.errors.remove(&issue);
+                        Outcome::Done {
+                            events,
+                            effects: Vec::new(),
+                        }
+                    }
+                    Err(e) => {
+                        self.errors.insert(issue.clone(), format!("{issue}: {e}"));
+                        Outcome::done()
+                    }
+                };
+            }
+            Err(note) => note,
+        };
+        let note = match note.downcast::<MainRead>() {
+            Ok(read) => {
+                let MainRead {
+                    issue,
+                    repo,
+                    number,
+                    checks,
+                } = *read;
+                self.merging.remove(&issue);
+                return match self.waited(issue.clone(), repo, number, checks) {
+                    Some(outcome) => outcome,
+                    None => self.merge_next(world, &issue, true),
+                };
+            }
+            Err(note) => note,
+        };
+        match note.downcast::<MergeTried>() {
+            Ok(tried) => {
+                self.merging.remove(&tried.issue);
+                self.merge_tried(*tried)
+            }
+            Err(_) => Outcome::done(),
+        }
     }
 
     fn carry_out(&mut self, effect: &Effect, world: &World) -> Outcome {
         let Effect::Merge { issue } = effect else {
             return Outcome::NotMine;
         };
-        self.merge_next(world, issue)
+        // Asked again while its merge runs: it is being done.
+        if self.merging.contains(issue) {
+            return Outcome::done();
+        }
+        self.merge_next(world, issue, false)
     }
 
     /// A pull request's change, a file, a search, or CI's results. The first
@@ -1068,7 +1386,7 @@ impl Part for CodeHosts {
             .projects
             .values()
             .filter_map(|p| {
-                let host = self.adapters.iter().find(|a| a.id() == p.code_host)?;
+                let host = self.adapters.iter().find(|a| a.id == p.code_host)?;
                 let code = host.address(&p.repo)?;
                 Some((
                     p.id.clone(),
@@ -1085,6 +1403,7 @@ impl Part for CodeHosts {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use temet_work_core::host::{carry_out_here, due_here};
     use temet_work_core::ids::ProjectId;
     use temet_work_core::settings::{Scope, Value};
 
@@ -1217,7 +1536,7 @@ mod tests {
         let w = in_review();
         let mut part = CodeHosts::default();
         part.add(Box::new(fake()));
-        let polled = part.poll(&w, 0);
+        let polled = due_here(&mut part, &w, 0);
         assert_eq!(polled.problem, None);
         assert_eq!(
             polled.events,
@@ -1234,7 +1553,11 @@ mod tests {
                 },
             ]
         );
-        assert_eq!(part.poll(&w, 30_000 - 1).events, vec![], "not due yet");
+        assert_eq!(
+            due_here(&mut part, &w, 30_000 - 1).events,
+            vec![],
+            "not due yet"
+        );
     }
 
     #[test]
@@ -1251,12 +1574,11 @@ mod tests {
             issue: IssueId::new("ankh", "1"),
             repo: Some(ProjectId::new("ankh")),
         };
-        assert!(part.poll(&w, 0).events.contains(&conflict));
+        assert!(due_here(&mut part, &w, 0).events.contains(&conflict));
         let mut clean = CodeHosts::default();
         clean.add(Box::new(fake()));
         assert!(
-            !clean
-                .poll(&w, 0)
+            !due_here(&mut clean, &w, 0)
                 .events
                 .iter()
                 .any(|e| matches!(e, Event::PullConflicts { .. }))
@@ -1278,8 +1600,12 @@ mod tests {
             }],
             effects: vec![],
         };
-        assert_eq!(part.carry_out(&merge, &w), merged);
-        assert_eq!(part.carry_out(&merge, &w), merged, "already merged");
+        assert_eq!(carry_out_here(&mut part, &merge, &w, 0), merged);
+        assert_eq!(
+            carry_out_here(&mut part, &merge, &w, 0),
+            merged,
+            "already merged"
+        );
     }
 
     #[test]
@@ -1293,7 +1619,7 @@ mod tests {
             issue: IssueId::new("ankh", "1"),
         };
         assert!(matches!(
-            part.carry_out(&merge, &w),
+            carry_out_here(&mut part, &merge, &w, 0),
             Outcome::Done { events, .. } if matches!(events.as_slice(), [Event::MergeRefused { reason, .. }] if reason.contains("conflicts"))
         ));
     }
@@ -1314,7 +1640,7 @@ mod tests {
             issue: issue.clone(),
         };
         // The second try comes at once: a draft is not held back like a failed merge.
-        let refusals = [(); 2].map(|()| part.carry_out(&merge, &w));
+        let refusals = [(); 2].map(|()| carry_out_here(&mut part, &merge, &w, 0));
         for outcome in &refusals {
             let Outcome::Done { events, .. } = outcome else {
                 panic!("expected a refusal, got {outcome:?}");
@@ -1398,7 +1724,7 @@ mod tests {
             }],
             effects: vec![],
         };
-        assert_eq!(part.carry_out(&merge, &w), closed);
+        assert_eq!(carry_out_here(&mut part, &merge, &w, 0), closed);
         assert!(
             merges.lock().expect("lock").is_empty(),
             "no merge asked for"
@@ -1425,7 +1751,7 @@ mod tests {
             };
             events.iter().flat_map(|e| w.apply(e)).collect()
         };
-        let closed = part.carry_out(&merge, &w);
+        let closed = carry_out_here(&mut part, &merge, &w, 0);
         apply(&mut w, closed);
         assert_eq!(w.issues[&watch_12()].stage, Stage::Fixing { round: 1 });
 
@@ -1436,7 +1762,7 @@ mod tests {
             pulls: [(ProjectId::new("watch"), "58".to_string())].into(),
             replies: Vec::new(),
         });
-        let read = part.poll(&w, 0);
+        let read = due_here(&mut part, &w, 0);
         assert!(
             read.events.contains(&Event::PullBranch {
                 issue: watch_12(),
@@ -1459,7 +1785,7 @@ mod tests {
         }
         assert_eq!(effects, vec![merge.clone()]);
 
-        let merged = part.carry_out(&merge, &w);
+        let merged = carry_out_here(&mut part, &merge, &w, 0);
         assert_eq!(
             merged,
             Outcome::Done {
@@ -1487,7 +1813,7 @@ mod tests {
                 ..Default::default()
             };
             host.pulls[0].1.checks = Checks::Pending;
-            part.adapters = vec![Box::new(host)];
+            part.adapters = vec![Adapter::new(Box::new(host))];
         };
         let reported = |branch: &str| {
             vec![Event::PullBranch {
@@ -1499,24 +1825,28 @@ mod tests {
         };
         let held = |w: &World| w.issues[&watch_12()].branches[&ProjectId::new("watch")].clone();
         on(&mut part, "watch-12-night-shift");
-        let first = part.poll(&w, 0).events;
+        let first = due_here(&mut part, &w, 0).events;
         assert_eq!(first, reported("watch-12-night-shift"));
         for e in &first {
             w.apply(e);
         }
         assert_eq!(held(&w), "watch-12-night-shift");
-        assert_eq!(part.poll(&w, 1).events, vec![], "the world holds it");
+        assert_eq!(
+            due_here(&mut part, &w, 1).events,
+            vec![],
+            "the world holds it"
+        );
 
         // The branch changes: it is reported again, once.
         on(&mut part, "watch-12-night-shift-2");
-        let changed = part.poll(&w, 2).events;
+        let changed = due_here(&mut part, &w, 2).events;
         assert_eq!(changed, reported("watch-12-night-shift-2"));
         for e in &changed {
             w.apply(e);
         }
         assert_eq!(held(&w), "watch-12-night-shift-2");
         assert_eq!(
-            part.poll(&w, 3).events,
+            due_here(&mut part, &w, 3).events,
             vec![],
             "the world holds the new one"
         );
@@ -1544,7 +1874,7 @@ mod tests {
             pulls: vec![(repo, p)],
             ..Default::default()
         }));
-        let read = part.poll(&w, 0);
+        let read = due_here(&mut part, &w, 0);
         assert_eq!(read.problem, None);
         assert_eq!(
             read.events,
@@ -1586,16 +1916,16 @@ mod tests {
         let mut part = CodeHosts::default().every(0);
         part.add(Box::new(host(PullState::Closed)));
         for now in [0, 1] {
-            let read = part.poll(&w, now);
+            let read = due_here(&mut part, &w, now);
             assert_eq!(read.events, vec![closed_57()], "read {now}");
             assert_eq!(read.problem, None, "read {now}");
         }
         // Open, the same pull request is waited on, and a second read lists it.
         let mut open = CodeHosts::default().every(0);
         open.add(Box::new(host(PullState::Open)));
-        assert_eq!(open.poll(&w, 0).events, vec![]);
+        assert_eq!(due_here(&mut open, &w, 0).events, vec![]);
         assert!(
-            open.poll(&w, 1)
+            due_here(&mut open, &w, 1)
                 .problem
                 .is_some_and(|p| p.contains("still no CI run on pull request 57"))
         );
@@ -1628,7 +1958,10 @@ mod tests {
             let merge = Effect::Merge {
                 issue: IssueId::new("ankh", key),
             };
-            assert!(matches!(part.carry_out(&merge, &w), Outcome::Done { .. }));
+            assert!(matches!(
+                carry_out_here(&mut part, &merge, &w, 0),
+                Outcome::Done { .. }
+            ));
         }
         assert_eq!(*merges.lock().expect("lock"), ["rebase", "squash"]);
     }
@@ -1649,12 +1982,12 @@ mod tests {
                 .iter()
                 .any(|e| matches!(e, Event::ChecksFinished { issue, .. } if issue.key == key))
         };
-        assert!(finished(&part.poll(&w, 0).events, "1"));
+        assert!(finished(&due_here(&mut part, &w, 0).events, "1"));
         // ankh#3 is read again after the default 30 seconds; ankh#1 after 300.
-        let at_31s = part.poll(&w, 31_000).events;
+        let at_31s = due_here(&mut part, &w, 31_000).events;
         assert!(finished(&at_31s, "3"));
         assert!(!finished(&at_31s, "1"));
-        assert!(finished(&part.poll(&w, 300_000).events, "1"));
+        assert!(finished(&due_here(&mut part, &w, 300_000).events, "1"));
     }
 
     #[test]
@@ -1670,7 +2003,7 @@ mod tests {
                 .find(|e| matches!(e, Event::ChecksFinished { issue, .. } if issue.key == "1"))
         };
         assert_eq!(
-            first(part.poll(&w, 0).events),
+            first(due_here(&mut part, &w, 0).events),
             None,
             "CI may not have started"
         );
@@ -1681,7 +2014,7 @@ mod tests {
             Value::Flag(false),
         );
         assert!(matches!(
-            first(part.poll(&w, 1).events),
+            first(due_here(&mut part, &w, 1).events),
             Some(Event::ChecksFinished { passed: true, .. })
         ));
     }
@@ -1694,7 +2027,8 @@ mod tests {
         )
     }
 
-    /// A part whose every poll reads again, and where pull request 57 has no run.
+    /// A part that reads again each time it is asked what is due, and where pull
+    /// request 57 has no run.
     fn watching_57() -> CodeHosts {
         let mut part = CodeHosts::default().every(0);
         set_57(&mut part, Checks::None);
@@ -1705,7 +2039,7 @@ mod tests {
     fn set_57(part: &mut CodeHosts, checks: Checks) {
         let mut host = fake();
         host.pulls[0].1.checks = checks;
-        part.adapters = vec![Box::new(host)];
+        part.adapters = vec![Adapter::new(Box::new(host))];
     }
 
     /// Whether the checks of ankh#1 were reported, and as what.
@@ -1722,7 +2056,7 @@ mod tests {
         let mut part = watching_57();
         let mut read = |now, found: Checks| {
             set_57(&mut part, found);
-            let polled = part.poll(&w, now);
+            let polled = due_here(&mut part, &w, now);
             (polled.problem, reported_for_1(&polled.events))
         };
         let listed = (Some(no_run("1", "57")), None);
@@ -1745,25 +2079,25 @@ mod tests {
         host.pulls[0].1.checks = Checks::None;
         let mut part = CodeHosts::default().every(60_000);
         part.add(Box::new(host));
-        assert_eq!(part.poll(&w, 0).problem, None);
+        assert_eq!(due_here(&mut part, &w, 0).problem, None);
         let listed = Some(no_run("1", "57"));
-        assert_eq!(part.poll(&w, 60_000).problem, listed);
-        assert_eq!(part.poll(&w, 60_001).problem, listed, "not due");
+        assert_eq!(due_here(&mut part, &w, 60_000).problem, listed);
+        assert_eq!(due_here(&mut part, &w, 60_001).problem, listed, "not due");
     }
 
     #[test]
     fn setting_ci_to_false_clears_a_pull_request_without_checks() {
         let mut w = in_review();
         let mut part = watching_57();
-        part.poll(&w, 0);
-        assert_eq!(part.poll(&w, 1).problem, Some(no_run("1", "57")));
+        due_here(&mut part, &w, 0);
+        assert_eq!(due_here(&mut part, &w, 1).problem, Some(no_run("1", "57")));
         set(
             &mut w,
             Scope::Project(ProjectId::new("ankh")),
             "ci",
             Value::Flag(false),
         );
-        let polled = part.poll(&w, 2);
+        let polled = due_here(&mut part, &w, 2);
         assert_eq!(polled.problem, None);
         assert_eq!(reported_for_1(&polled.events), Some(true));
     }
@@ -1777,17 +2111,17 @@ mod tests {
                 let issue = IssueId::new("ankh", "1");
                 w.issues.get_mut(&issue).expect("issue").stage = stage;
             };
-            part.poll(&w, 0);
-            assert_eq!(part.poll(&w, 1).problem, Some(no_run("1", "57")));
+            due_here(&mut part, &w, 0);
+            assert_eq!(due_here(&mut part, &w, 1).problem, Some(no_run("1", "57")));
             stage(&mut w, left);
-            assert_eq!(part.poll(&w, 2).problem, None);
+            assert_eq!(due_here(&mut part, &w, 2).problem, None);
             stage(&mut w, Stage::InReview { round: 2 });
             assert_eq!(
-                part.poll(&w, 3).problem,
+                due_here(&mut part, &w, 3).problem,
                 None,
                 "the new commit's first read"
             );
-            assert_eq!(part.poll(&w, 4).problem, Some(no_run("1", "57")));
+            assert_eq!(due_here(&mut part, &w, 4).problem, Some(no_run("1", "57")));
         }
     }
 
@@ -1797,18 +2131,18 @@ mod tests {
         add_in_review(&mut w, "lancre", "hills/lancre", Some("nonesuch"));
         let mut part = watching_57();
         let error = "lancre#1: no code host \"nonesuch\" in this build";
-        assert_eq!(part.poll(&w, 0).problem.as_deref(), Some(error));
+        assert_eq!(due_here(&mut part, &w, 0).problem.as_deref(), Some(error));
         assert_eq!(
-            part.poll(&w, 1).problem,
+            due_here(&mut part, &w, 1).problem,
             Some(format!("{error}; {}", no_run("1", "57")))
         );
         set_57(&mut part, Checks::Pending);
-        assert_eq!(part.poll(&w, 2).problem.as_deref(), Some(error));
+        assert_eq!(due_here(&mut part, &w, 2).problem.as_deref(), Some(error));
         set_57(&mut part, Checks::None);
-        part.poll(&w, 3);
-        part.poll(&w, 4);
+        due_here(&mut part, &w, 3);
+        due_here(&mut part, &w, 4);
         w.issues.remove(&IssueId::new("lancre", "1"));
-        assert_eq!(part.poll(&w, 5).problem, Some(no_run("1", "57")));
+        assert_eq!(due_here(&mut part, &w, 5).problem, Some(no_run("1", "57")));
     }
 
     #[test]
@@ -1822,7 +2156,10 @@ mod tests {
         let merge = Effect::Merge {
             issue: IssueId::new("ankh", "1"),
         };
-        assert!(matches!(part.carry_out(&merge, &w), Outcome::Failed(_)));
+        assert!(matches!(
+            carry_out_here(&mut part, &merge, &w, 0),
+            Outcome::Failed(_)
+        ));
     }
 
     /// Code hosts "fake" and "other", in that order. Each has pull request 1 in
@@ -1918,7 +2255,7 @@ mod tests {
 
     #[test]
     fn two_adapters_each_project_has_its_ci_read_from_its_own() {
-        let polled = part_of(two(&REPOS)).poll(&on_two_hosts(), 0);
+        let polled = due_here(&mut part_of(two(&REPOS)), &on_two_hosts(), 0);
         assert_eq!(polled.problem, None);
         assert_eq!(
             polled.events,
@@ -1937,7 +2274,7 @@ mod tests {
                 issue: IssueId::new(project, "1"),
             };
             assert!(matches!(
-                part_of(hosts).carry_out(&merge, &w),
+                carry_out_here(&mut part_of(hosts), &merge, &w, 0),
                 Outcome::Done { events, .. } if matches!(events.as_slice(), [Event::Merged { .. }])
             ));
             assert_eq!(*merges[own].lock().expect("lock"), ["squash"], "{project}");
@@ -1956,7 +2293,7 @@ mod tests {
         let hosts = two(&REPOS);
         let merges = hosts.each_ref().map(|h| h.merges.clone());
         let mut part = part_of(hosts);
-        let polled = part.poll(&w, 0);
+        let polled = due_here(&mut part, &w, 0);
         assert_eq!(
             polled.problem.as_deref(),
             Some("lancre#1: no code host \"nonesuch\" in this build")
@@ -1969,7 +2306,7 @@ mod tests {
             issue: IssueId::new("lancre", "1"),
         };
         assert_eq!(
-            part.carry_out(&merge, &w),
+            carry_out_here(&mut part, &merge, &w, 0),
             Outcome::Failed("no code host \"nonesuch\" in this build".into())
         );
         for m in merges {
@@ -2058,7 +2395,7 @@ mod tests {
         #[test]
         fn ci_must_pass_on_every_pull_request_and_a_failure_names_its_repository() {
             let w = world(Stage::InReview { round: 1 });
-            let polled = part(host(Checks::Passed, failed("rust"))).poll(&w, 0);
+            let polled = due_here(&mut part(host(Checks::Passed, failed("rust"))), &w, 0);
             assert_eq!(
                 polled.events,
                 vec![Event::ChecksFinished {
@@ -2067,19 +2404,19 @@ mod tests {
                     failing: vec!["rust (svc)".into()],
                 }]
             );
-            let polled = part(host(Checks::Passed, Checks::Passed)).poll(&w, 0);
+            let polled = due_here(&mut part(host(Checks::Passed, Checks::Passed)), &w, 0);
             assert!(matches!(
                 polled.events.as_slice(),
                 [Event::ChecksFinished { passed: true, .. }]
             ));
-            let polled = part(host(Checks::Passed, Checks::Pending)).poll(&w, 0);
+            let polled = due_here(&mut part(host(Checks::Passed, Checks::Pending)), &w, 0);
             assert_eq!(polled.events, vec![], "svc is still running");
         }
 
         #[test]
         fn the_loop_sends_the_author_back_with_the_failing_repository_named() {
             let mut w = world(Stage::InReview { round: 1 });
-            let polled = part(host(Checks::Passed, failed("rust"))).poll(&w, 0);
+            let polled = due_here(&mut part(host(Checks::Passed, failed("rust"))), &w, 0);
             for e in &polled.events {
                 w.apply(e);
             }
@@ -2109,7 +2446,7 @@ mod tests {
             let repos = fake.merged_repos.clone();
             let mains = fake.mains.clone();
             let mut part = part(fake);
-            assert_eq!(part.carry_out(&merge(), &w), merged("ui"));
+            assert_eq!(carry_out_here(&mut part, &merge(), &w, 0), merged("ui"));
             w.apply(&Event::Merged {
                 issue: gld(),
                 repo: Some(pid("ui")),
@@ -2119,13 +2456,13 @@ mod tests {
                 .lock()
                 .expect("lock")
                 .insert("group/ui".into(), Checks::Pending);
-            assert_eq!(part.carry_out(&merge(), &w), Outcome::done());
+            assert_eq!(carry_out_here(&mut part, &merge(), &w, 0), Outcome::done());
             assert_eq!(*repos.lock().expect("lock"), ["group/ui"]);
             mains
                 .lock()
                 .expect("lock")
                 .insert("group/ui".into(), Checks::Passed);
-            assert_eq!(part.carry_out(&merge(), &w), merged("svc"));
+            assert_eq!(carry_out_here(&mut part, &merge(), &w, 0), merged("svc"));
             assert_eq!(*repos.lock().expect("lock"), ["group/ui", "group/svc"]);
             let effects = w.apply(&Event::Merged {
                 issue: gld(),
@@ -2139,6 +2476,78 @@ mod tests {
         }
 
         #[test]
+        fn a_review_read_that_was_lost_reports_nothing_and_is_read_again() {
+            let w = world(Stage::InReview { round: 1 });
+            let mut part = part(host(Checks::Passed, Checks::Passed));
+            part.reading.insert(gld());
+            let lost = PullsRead {
+                issue: gld(),
+                pulls: vec![(pid("ui"), "1".into(), Err("the work panicked".into()))],
+            };
+            assert_eq!(
+                part.settled(Box::new(lost), &w, 1),
+                Outcome::done(),
+                "no CI result"
+            );
+            assert!(part.reading.is_empty());
+            assert!(
+                part.problem()
+                    .is_some_and(|p| p.contains("the work panicked"))
+            );
+        }
+
+        #[test]
+        fn once_every_repository_has_merged_nothing_is_due_any_more() {
+            let mut w = world(Stage::Merging);
+            let mut part = part(host(Checks::Passed, Checks::Passed));
+            assert_eq!(carry_out_here(&mut part, &merge(), &w, 0), merged("ui"));
+            w.apply(&Event::Merged {
+                issue: gld(),
+                repo: Some(pid("ui")),
+            });
+            assert_eq!(carry_out_here(&mut part, &merge(), &w, 0), merged("svc"));
+            w.apply(&Event::Merged {
+                issue: gld(),
+                repo: Some(pid("svc")),
+            });
+            assert_ne!(w.issues[&gld()].stage, Stage::Merging);
+            assert_eq!(
+                part.due(&w, 1).next_ms,
+                None,
+                "no main pipeline answer keeps the loop asking"
+            );
+            assert!(part.main_read.is_empty());
+        }
+
+        #[test]
+        fn a_failed_merge_is_due_a_minute_later_only_while_its_issue_merges_and_is_not_paused() {
+            let mut w = world(Stage::Merging);
+            let mut part = part(host(Checks::Passed, Checks::Passed));
+            part.merge_failed
+                .insert(gld(), ("Base branch was modified".into(), Instant::now()));
+            let next = part.due(&w, 1_000).next_ms.expect("a retry is due");
+            assert!(next > 1_000 + 59_000 && next <= 1_000 + 60_000, "{next}");
+            part.merging.insert(gld());
+            assert_eq!(part.due(&w, 1_000).next_ms, None, "not while a merge runs");
+            part.merging.clear();
+            w.apply(&Event::Held);
+            assert_eq!(
+                part.due(&w, 1_000).next_ms,
+                None,
+                "held, the loop offers no merge, so none is due"
+            );
+            w.apply(&Event::Resumed);
+            if let Some(i) = w.issues.get_mut(&gld()) {
+                i.stage = Stage::Ready;
+            }
+            assert_eq!(part.due(&w, 1_000).next_ms, None);
+            assert!(
+                part.merge_failed.is_empty(),
+                "forgotten once it left merging"
+            );
+        }
+
+        #[test]
         fn a_failed_main_pipeline_merges_nothing_further_and_goes_back_to_the_author() {
             let mut w = world(Stage::Merging);
             let fake = host(Checks::Passed, Checks::Passed);
@@ -2148,12 +2557,12 @@ mod tests {
                 .expect("lock")
                 .insert("group/ui".into(), failed("deploy-tests"));
             let mut part = part(fake);
-            assert_eq!(part.carry_out(&merge(), &w), merged("ui"));
+            assert_eq!(carry_out_here(&mut part, &merge(), &w, 0), merged("ui"));
             w.apply(&Event::Merged {
                 issue: gld(),
                 repo: Some(pid("ui")),
             });
-            let Outcome::Done { events, .. } = part.carry_out(&merge(), &w) else {
+            let Outcome::Done { events, .. } = carry_out_here(&mut part, &merge(), &w, 0) else {
                 panic!("expected the loop to hear it");
             };
             assert!(
@@ -2183,12 +2592,12 @@ mod tests {
                 .expect("lock")
                 .insert("group/ui".into(), Checks::Pending);
             let mut part = part(fake);
-            assert_eq!(part.carry_out(&merge(), &w), merged("ui"));
+            assert_eq!(carry_out_here(&mut part, &merge(), &w, 0), merged("ui"));
             w.apply(&Event::Merged {
                 issue: gld(),
                 repo: Some(pid("ui")),
             });
-            assert_eq!(part.carry_out(&merge(), &w), merged("svc"));
+            assert_eq!(carry_out_here(&mut part, &merge(), &w, 0), merged("svc"));
         }
 
         #[test]
@@ -2201,7 +2610,7 @@ mod tests {
                 code_host: Some("other".into()),
                 repo: None,
             });
-            let read = part_of(two_with_pulls()).poll(&w, 0);
+            let read = due_here(&mut part_of(two_with_pulls()), &w, 0);
             assert_eq!(read.problem, None);
             assert_eq!(
                 read.events,
@@ -2222,12 +2631,12 @@ mod tests {
                 .expect("lock")
                 .insert("group/ui".into(), failed("other"));
             let mut part = part_of(hosts);
-            assert_eq!(part.carry_out(&merge(), &w), merged("ui"));
+            assert_eq!(carry_out_here(&mut part, &merge(), &w, 0), merged("ui"));
             w.apply(&Event::Merged {
                 issue: gld(),
                 repo: Some(pid("ui")),
             });
-            assert_eq!(part.carry_out(&merge(), &w), merged("svc"));
+            assert_eq!(carry_out_here(&mut part, &merge(), &w, 0), merged("svc"));
             assert_eq!(*repos[0].lock().expect("lock"), ["group/ui"]);
             assert_eq!(*repos[1].lock().expect("lock"), ["group/svc"]);
         }
@@ -2264,7 +2673,7 @@ mod tests {
                 let mut fake = host(Checks::Passed, Checks::Passed);
                 fake.pulls[0].1.state = ui;
                 fake.pulls[1].1.state = svc;
-                let read = part(fake).poll(&world(Stage::InReview { round: 1 }), 0);
+                let read = due_here(&mut part(fake), &world(Stage::InReview { round: 1 }), 0);
                 assert_eq!(read.events, reported, "ui {ui:?}, svc {svc:?}");
             }
             // Both closed: the author is told of both, in the round it had.
@@ -2291,7 +2700,7 @@ mod tests {
             let mut fake = host(Checks::Passed, Checks::Passed);
             fake.pulls[0].1.conflicting = true;
             fake.pulls[1].1.state = PullState::Closed;
-            let read = part(fake).poll(&w, 0);
+            let read = due_here(&mut part(fake), &w, 0);
             assert_eq!(
                 read.events,
                 vec![
@@ -2323,7 +2732,7 @@ mod tests {
             let w = world(Stage::InReview { round: 1 });
             let mut fake = host(Checks::Passed, Checks::Passed);
             fake.pulls[1].1.conflicting = true;
-            let events = part(fake).poll(&w, 0).events;
+            let events = due_here(&mut part(fake), &w, 0).events;
             let conflict = Event::PullConflicts {
                 issue: gld(),
                 repo: Some(pid("svc")),
@@ -2335,7 +2744,7 @@ mod tests {
         fn each_repository_says_whether_it_runs_ci() {
             let mut w = world(Stage::InReview { round: 1 });
             set(&mut w, Scope::Project(pid("svc")), "ci", Value::Flag(false));
-            let polled = part(host(Checks::Passed, Checks::None)).poll(&w, 0);
+            let polled = due_here(&mut part(host(Checks::Passed, Checks::None)), &w, 0);
             assert!(matches!(
                 polled.events.as_slice(),
                 [Event::ChecksFinished { passed: true, .. }]
@@ -2347,9 +2756,9 @@ mod tests {
             let mut w = world(Stage::InReview { round: 1 });
             set(&mut w, Scope::Project(pid("svc")), "ci", Value::Flag(false));
             let mut part = part(host(Checks::None, Checks::None));
-            assert_eq!(part.poll(&w, 0).problem, None);
+            assert_eq!(due_here(&mut part, &w, 0).problem, None);
             assert_eq!(
-                part.poll(&w, 1).problem.as_deref(),
+                due_here(&mut part, &w, 1).problem.as_deref(),
                 Some(
                     "guild#GLD-1: still no CI run on pull request 1 in ui; set ci to false for ui \
                      if it runs none there"
@@ -2367,24 +2776,24 @@ mod tests {
                 .expect("lock")
                 .insert("group/ui".into(), Checks::None);
             let mut part = part(fake);
-            assert_eq!(part.carry_out(&merge(), &w), merged("ui"));
+            assert_eq!(carry_out_here(&mut part, &merge(), &w, 0), merged("ui"));
             w.apply(&Event::Merged {
                 issue: gld(),
                 repo: Some(pid("ui")),
             });
             assert_eq!(
-                part.carry_out(&merge(), &w),
+                carry_out_here(&mut part, &merge(), &w, 0),
                 Outcome::done(),
                 "just merged: the run may not exist yet"
             );
             for _ in 0..2 {
                 assert!(matches!(
-                    part.carry_out(&merge(), &w),
+                    carry_out_here(&mut part, &merge(), &w, 0),
                     Outcome::Failed(why) if why.contains("no CI run on the main branch of ui")
                 ));
             }
             mains.lock().expect("lock").clear();
-            assert_eq!(part.carry_out(&merge(), &w), merged("svc"));
+            assert_eq!(carry_out_here(&mut part, &merge(), &w, 0), merged("svc"));
         }
 
         #[test]
@@ -2396,13 +2805,13 @@ mod tests {
                 .expect("lock")
                 .insert("group/ui".into(), Checks::None);
             let mut part = part(fake).every(60_000);
-            assert_eq!(part.carry_out(&merge(), &w), merged("ui"));
+            assert_eq!(carry_out_here(&mut part, &merge(), &w, 0), merged("ui"));
             w.apply(&Event::Merged {
                 issue: gld(),
                 repo: Some(pid("ui")),
             });
             for _ in 0..2 {
-                assert_eq!(part.carry_out(&merge(), &w), Outcome::done());
+                assert_eq!(carry_out_here(&mut part, &merge(), &w, 0), Outcome::done());
             }
         }
 
@@ -2415,7 +2824,7 @@ mod tests {
                 .pulls
                 .remove(&pid("svc"));
             let mut part = part(host(Checks::Passed, Checks::Passed));
-            assert_eq!(part.carry_out(&merge(), &w), merged("ui"));
+            assert_eq!(carry_out_here(&mut part, &merge(), &w, 0), merged("ui"));
             let effects = w.apply(&Event::Merged {
                 issue: gld(),
                 repo: Some(pid("ui")),
@@ -2435,7 +2844,7 @@ mod tests {
             fake.pulls[0].1.state = PullState::Merged;
             let repos = fake.merged_repos.clone();
             let mut part = part(fake);
-            assert_eq!(part.carry_out(&merge(), &w), merged("svc"));
+            assert_eq!(carry_out_here(&mut part, &merge(), &w, 0), merged("svc"));
             assert_eq!(*repos.lock().expect("lock"), ["group/svc"]);
         }
     }

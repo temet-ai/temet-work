@@ -31,7 +31,7 @@ only crate that may use a UI library (`tests/parts.rs`). Each part is one file n
 StatusTag is `app/src/components/status_tag.rs`, declaring `pub struct StatusTag`. The theme
 module, `app/src/theme.rs`, is the one file that reads `temet-work-style`. Every other file
 outside the layer folders is plumbing and draws nothing: `app/src/daemon.rs` reads the
-daemon's view once a second into an entity the window observes and sends the person's commands,
+daemon's view as it changes (`watch`, one connection) into an entity the window observes and sends the person's commands,
 such as RefineDialog's `refine`, over the same socket, and `app/src/view_map.rs` maps
 that view into the Project page's props; the page's notice about the daemon (no answer, a stale
 view) is a Callout.

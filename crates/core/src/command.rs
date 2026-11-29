@@ -28,6 +28,10 @@ pub enum Command {
     Status,
     /// The state as data ([`View`](crate::View)), for a front end.
     View,
+    /// The state as data, then again each time it changes, on the same
+    /// connection: a front end follows it instead of asking for `view` again and
+    /// again. Admitted as `view` is.
+    Watch,
     /// One issue in full, as text.
     Issue {
         /// The issue.
@@ -345,6 +349,7 @@ impl Command {
         match self {
             Self::Status
             | Self::View
+            | Self::Watch
             | Self::Closed { .. }
             | Self::Screen { .. }
             | Self::Show { .. }
@@ -1023,7 +1028,9 @@ impl World {
             ));
         }
         let event = match command {
-            Command::Status | Command::View | Command::Screen { .. } => return Ok(None),
+            Command::Status | Command::View | Command::Watch | Command::Screen { .. } => {
+                return Ok(None);
+            }
             Command::Closed { group } => {
                 if !self.groups.contains_key(group) {
                     return Err(format!("there is no group {group}"));
@@ -1929,6 +1936,21 @@ mod tests {
         assert!(!Command::View.changes());
         assert_eq!(Command::View.issue(), None);
         assert_eq!(Command::View.name(), "view");
+    }
+
+    #[test]
+    fn watch_is_a_read_admitted_as_view_is_and_written_as_one_word() {
+        let line = r#"{"command":"watch"}"#;
+        assert_eq!(serde_json::to_string(&Command::Watch).expect("json"), line);
+        assert_eq!(
+            serde_json::from_str::<Command>(line).expect("parses"),
+            Command::Watch
+        );
+        assert!(!Command::Watch.changes());
+        assert_eq!(Command::Watch.issue(), None);
+        assert_eq!(Command::Watch.name(), "watch");
+        let w = World::default();
+        assert_eq!(w.events(None, &Command::Watch), Ok(Vec::new()));
     }
 
     #[test]
