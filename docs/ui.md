@@ -33,6 +33,10 @@ token that applies each rule; use it instead of drawing the thing again.
 A caret on a menu item with a submenu, or on a select button, marks a submenu or a list that
 opens below; it stays.
 
+SideNav is drawn as Herdr's Raster sidebar (Dawid, 29 Nov: "it should follow the appearance of
+what we have in herdr app"). Raster's area cards, rows and tiles are rounded, so SideNav's are too,
+with the `--tm-nav-*-radius` tokens, rather than cut.
+
 ### Colour
 
 | Rule | How |
