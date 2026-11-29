@@ -157,11 +157,13 @@ impl Socket {
                         continue;
                     }
                     Answer::Follow(lines) => {
-                        for text in lines {
-                            let _ = writeln!(reader.get_mut(), "{text}");
-                        }
+                        // Held before the first view goes out, so a test that has the
+                        // view can always reach the connection it came on.
                         if let Ok(stream) = reader.get_ref().try_clone() {
                             held_followers.lock().expect("followers").push(stream);
+                        }
+                        for text in lines {
+                            let _ = writeln!(reader.get_mut(), "{text}");
                         }
                         let _ = tx.send(Seen {
                             request,
