@@ -60,7 +60,7 @@ fn a_project_in_no_area_is_listed_at_the_top_level_with_its_open_decisions() {
     assert_eq!(
         areas,
         [("Ankh-Morpork".to_string(), vec![("watch".to_string(), 0)])],
-        "watch is on screen: Needs you counts its decisions, not a badge"
+        "watch is on screen: its issues count their decisions, not a badge"
     );
     let loose: Vec<_> = page
         .projects
@@ -69,7 +69,7 @@ fn a_project_in_no_area_is_listed_at_the_top_level_with_its_open_decisions() {
         .collect();
     assert_eq!(
         loose,
-        [("unseen".to_string(), Some(IconName::GitRepo), 0)],
+        [("unseen".to_string(), None, 0)],
         "unseen is in no area: at the top level, not under a No area row"
     );
     // Seen from unseen, watch counts the decisions that wait on a person: 3, as 1 is low to
@@ -112,11 +112,22 @@ fn the_title_and_facts_come_from_the_project() {
     );
 }
 
+/// The shown project's row in the left column, with its groups.
+fn nav_row(page: &ProjectView) -> &temet_work_app::composites::side_nav::SideNavProject {
+    page.areas
+        .iter()
+        .flat_map(|a| &a.projects)
+        .chain(&page.projects)
+        .find(|p| p.id == page.project)
+        .expect("the shown project is in the left column")
+}
+
 #[test]
-fn groups_list_their_running_agents_by_id_and_issue_and_count_the_ended_ones() {
+fn a_projects_groups_list_their_running_agents_by_id_and_issue() {
     let page = watch(&parse(CURRENT));
-    assert_eq!(page.groups.len(), 1);
-    let group = &page.groups[0];
+    let groups = &nav_row(&page).groups;
+    assert_eq!(groups.len(), 1);
+    let group = &groups[0];
     assert_eq!(group.name.as_ref(), "Night Watch");
     assert_eq!(group.note.as_deref(), Some("The Clacks"));
     let agents: Vec<_> = group
@@ -124,8 +135,8 @@ fn groups_list_their_running_agents_by_id_and_issue_and_count_the_ended_ones() {
         .iter()
         .map(|a| {
             (
-                a.role.to_string(),
-                a.r#where.clone().map(|w| w.to_string()),
+                a.name.to_string(),
+                a.on.clone().map(|w| w.to_string()),
                 a.detail.clone().map(|d| d.to_string()),
                 a.status,
             )
@@ -136,13 +147,13 @@ fn groups_list_their_running_agents_by_id_and_issue_and_count_the_ended_ones() {
         [
             (
                 "author-2".into(),
-                Some("watch#3 \u{b7} anthill".into()),
+                Some("watch#3".into()),
                 Some("working: winding the clock \u{b7} pseudopolis \u{b7} anthill".into()),
                 Status::Running
             ),
             (
                 "author-4".into(),
-                Some("watch#5 \u{b7} anthill".into()),
+                Some("watch#5".into()),
                 Some("error: usage limit reached \u{b7} pseudopolis \u{b7} anthill".into()),
                 Status::Failed
             ),
@@ -154,29 +165,26 @@ fn groups_list_their_running_agents_by_id_and_issue_and_count_the_ended_ones() {
             ),
             (
                 "reviewer-3".into(),
-                Some("watch#4 \u{b7} anthill".into()),
+                Some("watch#4".into()),
                 Some("blocked: permission \u{b7} pseudopolis \u{b7} anthill".into()),
                 Status::Blocked
             ),
         ],
         "the ended author-5 is not listed"
     );
-    assert_eq!(
-        group.empty.as_deref(),
-        Some("No agents running \u{b7} 1 ended"),
-        "shown only when no agent runs"
-    );
-    // With every agent ended, the group says how many have.
+    // With every agent ended, the group keeps only an agent a person stopped, which stays until
+    // its issue is started again.
     let mut view = parse(CURRENT);
     for agent in &mut view.agents {
         agent.state = temet_work_core::view::StateWord::Ended;
     }
     let page = watch(&view);
-    assert!(page.groups[0].agents.is_empty());
-    assert_eq!(
-        page.groups[0].empty.as_deref(),
-        Some("No agents running \u{b7} 5 ended")
-    );
+    let left: Vec<_> = nav_row(&page).groups[0]
+        .agents
+        .iter()
+        .map(|a| (a.name.to_string(), a.stopped))
+        .collect();
+    assert!(left.iter().all(|(_, stopped)| *stopped), "{left:?}");
 }
 
 #[test]
@@ -407,41 +415,43 @@ fn each_card_has_its_open_decisions_and_names_no_agent() {
 }
 
 #[test]
-fn needs_you_lists_only_open_decisions_high_to_undo() {
+fn only_open_decisions_high_to_undo_wait_on_a_person() {
     let view = parse(CURRENT);
-    let page = watch(&view);
-    let ids: Vec<_> = page.needs.iter().map(|n| n.id.to_string()).collect();
+    let ids: Vec<_> = view_map::waiting(&view)
+        .iter()
+        .map(|d| d.id.to_string())
+        .collect();
     assert_eq!(
         ids,
         ["3"],
         "1 is low to undo, 2 is overturned and 4 is on an issue that is past its merge"
     );
-    let first = &page.needs[0].decision;
-    assert_eq!(first.cost, Some(UndoCost::High));
-    assert_eq!(first.took.as_ref(), "merge");
-    assert_eq!(first.by.as_ref(), "arbiter-6");
-    assert_eq!(first.issue.as_deref(), Some("watch#4"));
-    assert_eq!(first.overturn_before.as_deref(), Some("its issue's merge"));
-    assert!(
-        first.question.is_none() && first.weighed.is_empty() && first.why.is_none(),
-        "Needs you draws the short row; the pane has the question and why"
-    );
-    // Every project's open decisions high to undo, as on main.
+    // The project on screen says it on its issues; another project's row counts it.
+    assert_eq!(nav_row(&watch(&view)).waiting, 0);
     let unseen = project_view(&view, None, NOW).expect("a project");
-    assert_eq!(unseen.needs.len(), 1);
+    let row = unseen
+        .areas
+        .iter()
+        .flat_map(|a| &a.projects)
+        .chain(&unseen.projects)
+        .find(|p| p.id.as_ref() == "watch")
+        .expect("watch is in the left column");
+    assert_eq!(row.waiting, 1);
 }
 
 #[test]
-fn a_decision_with_no_cost_is_not_in_needs_you() {
+fn a_decision_with_no_cost_does_not_wait_on_a_person() {
     for text in [BEFORE_COSTS, BEFORE_STATES] {
-        let page = watch(&parse(text));
-        let ids: Vec<_> = page.needs.iter().map(|n| n.id.to_string()).collect();
+        let view = parse(text);
+        let ids: Vec<_> = view_map::waiting(&view)
+            .iter()
+            .map(|d| d.id.to_string())
+            .collect();
         assert_eq!(
             ids,
             ["3"],
             "1 has no cost; 2 is overturned; 4 is on a closed issue"
         );
-        assert_eq!(page.needs[0].decision.cost, Some(UndoCost::High));
     }
 }
 
@@ -549,18 +559,6 @@ fn the_panes_facts_are_group_waits_for_pull_request_and_tracker() {
         page.details["watch#1"].facts[0].value,
         text("None yet"),
         "an issue no group has taken"
-    );
-}
-
-#[test]
-fn the_deadline_every_decision_in_needs_you_shares_is_the_panes_to_leave_out() {
-    let page = watch(&parse(CURRENT));
-    assert_eq!(page.shared_deadline.as_deref(), Some("merge"));
-    // A ruling from an older log has no cost, so it is not in Needs you and the one listed
-    // sets the deadline.
-    assert_eq!(
-        watch(&parse(BEFORE_COSTS)).shared_deadline.as_deref(),
-        Some("merge")
     );
 }
 
@@ -692,9 +690,7 @@ fn a_project_with_no_milestones_maps_with_its_issues_under_none() {
     let empty = watch(&view);
     assert!(empty.milestones.is_empty());
     assert!(empty.lanes.is_empty());
-    assert!(empty.needs.is_empty());
     assert!(empty.details.is_empty());
-    assert_eq!(empty.shared_deadline, None);
 }
 
 #[test]
@@ -1000,7 +996,7 @@ fn unassign_lists_the_agents_on_the_issue_but_not_one_taken_off_ended_or_an_inve
     let page = watch(&with_assignments());
     assert_eq!(
         listed(&page.details["watch#4"].assigned),
-        [("reviewer-3".to_string(), "watch#4".to_string())]
+        [("reviewer-3".to_string(), "pseudopolis \u{b7} anthill".to_string())]
     );
     // watch#1 is new: nobody is on it.
     assert!(page.details["watch#1"].assigned.is_empty());
@@ -1015,6 +1011,6 @@ fn a_view_without_assignments_lists_no_agent_to_assign() {
     let page = watch(&parse(CURRENT));
     assert_eq!(
         listed(&page.details["watch#3"].assigned),
-        [("author-2".to_string(), "watch#3".to_string())]
+        [("author-2".to_string(), "pseudopolis \u{b7} anthill".to_string())]
     );
 }

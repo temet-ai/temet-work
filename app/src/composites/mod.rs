@@ -5,6 +5,7 @@
 pub mod check_list;
 pub mod decision_row;
 pub mod group_list;
+pub mod hold_control;
 pub mod issue_actions;
 pub mod issue_card;
 pub mod issue_pane;

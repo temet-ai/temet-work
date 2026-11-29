@@ -1,19 +1,32 @@
 //! AppShell (`temet-appshell`): temet-work's frame, a left column, the main column and an
-//! optional right pane. It fills the window and each column scrolls on its own. The left column
-//! takes the theme's width for the window's width, so the middle keeps its room.
+//! optional right pane, with an optional status row across the bottom. It fills the window and
+//! each column scrolls on its own. The left column takes the theme's width for the window's
+//! width until the person sizes it (`nav_width`), or the rail's when it is folded
+//! (`nav_collapsed`).
+//!
+//! With `on_nav_width_change` the left column's right edge is a strip that drags, or moves with
+//! the arrow keys once it has the focus, between `--tm-col-left-min` and `--tm-col-left-max`.
+//! Dragged under the point between the rail and the narrowest width it folds to the rail, and the
+//! rail dragged out past it unfolds (`place`); the page holds both and passes them back.
 //!
 //! With `side_over` the pane lies over the right of the main column instead of taking a column
 //! of its own, for a main column that needs its full width, such as a StageBoard; only a child
 //! added with `wide_child` runs under the pane, and the others keep the width left of it.
 
+use std::rc::Rc;
+
 use gpui::{
-    AnyElement, App, InteractiveElement, IntoElement, ParentElement, Pixels, RenderOnce,
-    StatefulInteractiveElement, Styled, Window, div,
+    AnyElement, App, AppContext, Context, CursorStyle, Empty, FocusHandle, InteractiveElement,
+    IntoElement, KeyDownEvent, MouseButton, MouseDownEvent, ParentElement, Pixels, Render,
+    RenderOnce, StatefulInteractiveElement, Styled, Window, div,
 };
 
 use super::{box_of, type_of};
 use crate::theme::look::{self, State};
-use crate::theme::{size, space, text};
+use crate::theme::{colour, size, space, text};
+
+type OnWidth = Rc<dyn Fn(Pixels, &mut Window, &mut App)>;
+type OnCollapsed = Rc<dyn Fn(bool, &mut Window, &mut App)>;
 
 /// What the right column holds and how it holds it.
 enum Side {
@@ -35,8 +48,13 @@ enum Child {
 #[derive(IntoElement)]
 pub struct AppShell {
     nav: AnyElement,
+    nav_width: Option<Pixels>,
+    nav_collapsed: bool,
+    on_nav_width_change: Option<OnWidth>,
+    on_nav_collapsed_change: Option<OnCollapsed>,
     side: Option<Side>,
     side_over: bool,
+    status: Option<AnyElement>,
     children: Vec<Child>,
 }
 
@@ -45,10 +63,55 @@ impl AppShell {
     pub fn new(nav: impl IntoElement) -> Self {
         Self {
             nav: nav.into_any_element(),
+            nav_width: None,
+            nav_collapsed: false,
+            on_nav_width_change: None,
+            on_nav_collapsed_change: None,
             side: None,
             side_over: false,
+            status: None,
             children: Vec::new(),
         }
+    }
+
+    /// The left column's width as the person dragged it. Without it the column takes the theme's
+    /// width for the window's width.
+    pub fn nav_width(mut self, width: Option<Pixels>) -> Self {
+        self.nav_width = width;
+        self
+    }
+
+    /// The left column is the rail, `--tm-col-rail` wide; give the SideNav `collapsed` too.
+    pub fn nav_collapsed(mut self, collapsed: bool) -> Self {
+        self.nav_collapsed = collapsed;
+        self
+    }
+
+    /// Called with the width as the person drags the left column's edge or moves it with the
+    /// arrow keys, kept between `--tm-col-left-min` and `--tm-col-left-max`. Without it the edge
+    /// does not move.
+    pub fn on_nav_width_change(
+        mut self,
+        handler: impl Fn(Pixels, &mut Window, &mut App) + 'static,
+    ) -> Self {
+        self.on_nav_width_change = Some(Rc::new(handler));
+        self
+    }
+
+    /// Called with true when the edge is dragged under the narrowest width, and with false when
+    /// the rail is dragged out past it.
+    pub fn on_nav_collapsed_change(
+        mut self,
+        handler: impl Fn(bool, &mut Window, &mut App) + 'static,
+    ) -> Self {
+        self.on_nav_collapsed_change = Some(Rc::new(handler));
+        self
+    }
+
+    /// A bar across the bottom of all three columns: a StatusBar.
+    pub fn status(mut self, status: impl IntoElement) -> Self {
+        self.status = Some(status.into_any_element());
+        self
     }
 
     /// The right column: the selected item. The column pads it and scrolls it.
@@ -88,6 +151,75 @@ impl ParentElement for AppShell {
 /// left of it: `@media (min-width: 1100px)` in the design system's rules.
 const ROOM_BESIDE_PANE: f32 = 1100.;
 
+/// Where the left column goes for the width the person `wanted`: `None`, the rail, under the
+/// point between the rail and the narrowest width; else the width kept between the narrowest and
+/// the widest, in whole pixels. The design system's AppShell `place()`.
+pub fn place(wanted: Pixels, rail: Pixels, min: Pixels, max: Pixels) -> Option<Pixels> {
+    if wanted < (rail + min) / 2. {
+        None
+    } else {
+        Some(wanted.round().clamp(min, max))
+    }
+}
+
+/// What a drag of the left column's edge carries, and draws while it moves: nothing; where the
+/// press started is in [`EdgePress`].
+#[derive(Clone)]
+struct EdgeDrag;
+
+impl Render for EdgeDrag {
+    fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+        Empty
+    }
+}
+
+/// Where a press on the edge started: the pointer's x and the column's width then.
+#[derive(Clone, Copy, Default)]
+struct EdgePress {
+    x: Pixels,
+    width: Pixels,
+}
+
+/// Puts the column where the person wants it, as [`place`] says, telling the page what changed.
+#[derive(Clone)]
+struct Placer {
+    collapsed: bool,
+    rail: Pixels,
+    min: Pixels,
+    max: Pixels,
+    on_width: Option<OnWidth>,
+    on_collapsed: Option<OnCollapsed>,
+}
+
+impl Placer {
+    fn to(&self, wanted: Pixels, window: &mut Window, cx: &mut App) {
+        let placed = place(wanted, self.rail, self.min, self.max);
+        let fold = placed.is_none();
+        if fold != self.collapsed
+            && let Some(handler) = &self.on_collapsed
+        {
+            handler(fold, window, cx);
+        }
+        if let (Some(width), Some(handler)) = (placed, &self.on_width) {
+            handler(width, window, cx);
+        }
+    }
+
+    /// An arrow key on the edge: a step out or in; from the rail one step out opens the column at
+    /// its narrowest, and from the narrowest one step in folds it.
+    fn key(&self, right: bool, now: Pixels, step: Pixels, window: &mut Window, cx: &mut App) {
+        if self.collapsed {
+            if right {
+                self.to(self.min, window, cx);
+            }
+        } else if !right && now - step < self.min {
+            self.to(self.rail, window, cx);
+        } else {
+            self.to(if right { now + step } else { now - step }, window, cx);
+        }
+    }
+}
+
 impl RenderOnce for AppShell {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let rest = State::Rest;
@@ -111,7 +243,11 @@ impl RenderOnce for AppShell {
             rest,
         );
         let width = window.viewport_size().width;
-        let left = size::col_left(cx, width);
+        let left = if self.nav_collapsed {
+            size::col_rail(cx)
+        } else {
+            self.nav_width.unwrap_or_else(|| size::col_left(cx, width))
+        };
         let right = size::col_right(cx, width);
         let over = self.side_over && self.side.is_some();
         // The content box of the main column, and what a narrow child may take of it beside a
@@ -173,13 +309,83 @@ impl RenderOnce for AppShell {
                     .gap(space::s5(cx))
                     .children(children),
             );
-        type_of(div(), &shell)
-            .size_full()
+        let resizable =
+            self.on_nav_width_change.is_some() || self.on_nav_collapsed_change.is_some();
+        let (min, max) = size::col_left_range(cx);
+        let placer = Placer {
+            collapsed: self.nav_collapsed,
+            rail: size::col_rail(cx),
+            min,
+            max,
+            on_width: self.on_nav_width_change,
+            on_collapsed: self.on_nav_collapsed_change,
+        };
+        let press = window.use_keyed_state("shell-edge-press", cx, |_, _| EdgePress::default());
+        let edge = resizable.then(|| {
+            let focus: FocusHandle = window
+                .use_keyed_state("shell-edge-focus", cx, |_, cx| {
+                    cx.focus_handle().tab_stop(true)
+                })
+                .read(cx)
+                .clone();
+            let grip = size::edge_grip(cx);
+            let line = space::s1(cx);
+            let step = space::s6(cx);
+            let focus_colour = colour::focus(cx);
+            let mut mark = div()
+                .absolute()
+                .top_0()
+                .bottom_0()
+                .left((grip - line) / 2.)
+                .w(line)
+                .group_hover("shell-edge", move |style| style.bg(focus_colour));
+            if focus.is_focused(window) {
+                mark = mark.bg(focus_colour);
+            }
+            let pressed = press.clone();
+            let keys = placer.clone();
+            div()
+                .id("shell-edge")
+                .debug_selector(|| "shell-edge".to_string())
+                .group("shell-edge")
+                .absolute()
+                .top_0()
+                .bottom_0()
+                .left(left - grip / 2.)
+                .w(grip)
+                .cursor(CursorStyle::ResizeLeftRight)
+                .track_focus(&focus)
+                .child(mark)
+                .on_mouse_down(MouseButton::Left, move |e: &MouseDownEvent, _, cx| {
+                    pressed.update(cx, |p, _| {
+                        *p = EdgePress {
+                            x: e.position.x,
+                            width: left,
+                        }
+                    });
+                })
+                .on_drag(EdgeDrag, |drag, _, _, cx| cx.new(|_| drag.clone()))
+                .on_key_down(move |e: &KeyDownEvent, window, cx| {
+                    let right = match e.keystroke.key.as_str() {
+                        "right" => true,
+                        "left" => false,
+                        _ => return,
+                    };
+                    cx.stop_propagation();
+                    keys.key(right, left, step, window, cx);
+                })
+        });
+        let columns = div()
+            .relative()
             .flex()
             .items_start()
-            .bg(shell.background)
-            .font_family(text::family(cx))
-            .line_height(text::line_height(cx))
+            .flex_1()
+            .min_h_0()
+            .w_full()
+            .on_drag_move::<EdgeDrag>(move |e, window, cx| {
+                let from = *press.read(cx);
+                placer.to(from.width + e.event.position.x - from.x, window, cx);
+            })
             .child(
                 box_of(div().id("nav"), &nav)
                     .flex_none()
@@ -202,5 +408,39 @@ impl RenderOnce for AppShell {
                 main_column.into_any_element()
             })
             .children(beside_main)
+            .children(edge);
+        type_of(div(), &shell)
+            .size_full()
+            .flex()
+            .flex_col()
+            .bg(shell.background)
+            .font_family(text::family(cx))
+            .line_height(text::line_height(cx))
+            .child(columns)
+            .children(self.status)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use gpui::px;
+
+    use super::place;
+
+    #[test]
+    fn the_edge_keeps_the_column_in_range_and_folds_it_under_the_midpoint() {
+        let (rail, min, max) = (px(48.), px(200.), px(480.));
+        assert_eq!(place(px(321.4), rail, min, max), Some(px(321.)));
+        assert_eq!(
+            place(px(900.), rail, min, max),
+            Some(max),
+            "past the widest"
+        );
+        assert_eq!(
+            place(px(150.), rail, min, max),
+            Some(min),
+            "over the midpoint, 124"
+        );
+        assert_eq!(place(px(123.), rail, min, max), None, "under it: the rail");
     }
 }

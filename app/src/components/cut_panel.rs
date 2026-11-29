@@ -11,6 +11,7 @@ use gpui::{
     RenderOnce, Rgba, Styled, Window, canvas, div, linear_color_stop, linear_gradient, point,
 };
 
+use super::Class;
 use crate::theme::look::{self, State};
 use crate::theme::{colour, motion, shape};
 
@@ -19,6 +20,7 @@ pub struct CutPanel {
     attention: bool,
     here: bool,
     padded: bool,
+    class_name: Option<Class>,
     children: Vec<AnyElement>,
 }
 
@@ -45,6 +47,13 @@ impl CutPanel {
     /// Pads the body. Leave it off when the child is a Section, which pads itself.
     pub fn padded(mut self, padded: bool) -> Self {
         self.padded = padded;
+        self
+    }
+
+    /// A class of the design system's own, such as `SidenavArea`, which pads the body as an
+    /// area of SideNav.
+    pub fn class_name(mut self, class: Class) -> Self {
+        self.class_name = Some(class);
         self
     }
 }
@@ -189,10 +198,21 @@ impl RenderOnce for CutPanel {
         } else {
             plain.clone()
         };
-        let body = match (self.padded, here) {
-            (true, true) => look::get(cx, "CutPanel", "tm-cut tm-cut-body tm-here tm-padded", rest),
-            (true, false) => look::get(cx, "CutPanel", "tm-cut tm-cut-body tm-padded", rest),
-            (false, _) => look::get(cx, "CutPanel", "tm-cut tm-cut-body", rest),
+        let body = match (self.class_name, self.padded, here) {
+            (Some(Class::SidenavArea), _, true) => look::get(
+                cx,
+                "SideNav",
+                "tm-cut tm-cut-body tm-here tm-sidenav-area",
+                rest,
+            ),
+            (Some(Class::SidenavArea), _, false) => {
+                look::get(cx, "SideNav", "tm-cut tm-cut-body tm-sidenav-area", rest)
+            }
+            (_, true, true) => {
+                look::get(cx, "CutPanel", "tm-cut tm-cut-body tm-here tm-padded", rest)
+            }
+            (_, true, false) => look::get(cx, "CutPanel", "tm-cut tm-cut-body tm-padded", rest),
+            (_, false, _) => look::get(cx, "CutPanel", "tm-cut tm-cut-body", rest),
         };
         let border = outer.padding.top;
         // The here edge is wider and grows outward, so the content and the panels around it stay

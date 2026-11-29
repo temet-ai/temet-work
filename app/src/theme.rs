@@ -392,6 +392,30 @@ pub mod colour {
     pub fn focus(cx: &App) -> Hsla {
         c(active(cx).bp_emphasis_focus_color)
     }
+    /// The nth project colour, from 1 to 4 (`--tm-project-1` to `-4`): a project's tile, the
+    /// rule after its name, its groups' names and their bracket in SideNav.
+    pub fn project(cx: &App, n: u8) -> Hsla {
+        let t = active(cx);
+        c(match n {
+            1 => t.tm_project_1,
+            2 => t.tm_project_2,
+            3 => t.tm_project_3,
+            _ => t.tm_project_4,
+        })
+    }
+    /// The letters on a project's tile (`--tm-project-ink`).
+    pub fn project_ink(cx: &App) -> Hsla {
+        c(active(cx).tm_project_ink)
+    }
+    /// A project colour mixed with transparent, as SideNav's rule and bracket mix it:
+    /// `color-mix(in srgb, var(--tm-project) P%, transparent)`.
+    pub fn project_mixed(cx: &App, n: u8, percent: f32) -> Hsla {
+        let p = project(cx, n);
+        Hsla {
+            a: p.a * percent / 100.,
+            ..p
+        }
+    }
     /// What asks for the person: labels, borders and buttons. A theme setting.
     pub fn attention(cx: &App) -> Hsla {
         c(active(cx).tm_attention)
@@ -726,6 +750,32 @@ pub mod size {
     pub fn board_col_empty(cx: &App) -> Pixels {
         size_of(active(cx).tm_board_col_empty)
     }
+    /// The left column folded to the rail (`--tm-col-rail`).
+    pub fn col_rail(cx: &App) -> Pixels {
+        size_of(active(cx).tm_col_rail)
+    }
+    /// The narrowest and widest the person can drag the left column (`--tm-col-left-min`,
+    /// `--tm-col-left-max`).
+    pub fn col_left_range(cx: &App) -> (Pixels, Pixels) {
+        let t = active(cx);
+        (size_of(t.tm_col_left_min), size_of(t.tm_col_left_max))
+    }
+    /// The width of the strip over the left column's edge that drags it (`--tm-edge-grip`).
+    pub fn edge_grip(cx: &App) -> Pixels {
+        size_of(active(cx).tm_edge_grip)
+    }
+    /// A project's tile in SideNav, square (`--tm-project-tile`).
+    pub fn project_tile(cx: &App) -> Pixels {
+        size_of(active(cx).tm_project_tile)
+    }
+    /// The thickness of the rule after a project's name (`--tm-project-rule`).
+    pub fn project_rule(cx: &App) -> Pixels {
+        size_of(active(cx).tm_project_rule)
+    }
+    /// A project's cell on the rail (`--tm-rail-cell`).
+    pub fn rail_cell(cx: &App) -> Pixels {
+        size_of(active(cx).tm_rail_cell)
+    }
     /// A label column, as in a PropertyList.
     pub fn label(cx: &App) -> Pixels {
         size_of(active(cx).tm_label_width)
@@ -754,6 +804,16 @@ pub mod size {
     /// An icon: Blueprint's `IconSize.STANDARD`, the 16 px grid, four spacing steps.
     pub fn icon(cx: &App) -> Pixels {
         steps(cx, 4.)
+    }
+    /// A small icon in a side row, as SideNav draws its plus, minus, stop and waiting icons with
+    /// `size={12}`: three spacing steps.
+    pub fn small_icon(cx: &App) -> Pixels {
+        steps(cx, 3.)
+    }
+    /// The Notifications mark on a waiting tile on the rail, `size={10}`: two and a half spacing
+    /// steps.
+    pub fn rail_mark(cx: &App) -> Pixels {
+        steps(cx, 2.5)
     }
     /// A large icon: `IconSize.LARGE`, the 20 px grid, five spacing steps.
     pub fn icon_large(cx: &App) -> Pixels {

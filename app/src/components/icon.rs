@@ -60,11 +60,20 @@ pub enum IconName {
     Cross,
     // A project in SideNav.
     GitRepo,
+    // SideNav's Collapse and Expand.
+    MenuClosed,
+    MenuOpen,
+    // IssueActions' Stop, and an agent a person stopped in SideNav.
+    Stop,
+    // A stop, hold or resume that failed.
+    Error,
+    // HoldControl's Resume, and IssueActions' Start again.
+    Play,
 }
 
 impl IconName {
     /// Every icon the app embeds.
-    pub const ALL: [IconName; 40] = [
+    pub const ALL: [IconName; 45] = [
         Self::TickCircle,
         Self::Refresh,
         Self::Time,
@@ -105,6 +114,11 @@ impl IconName {
         Self::Person,
         Self::Cross,
         Self::GitRepo,
+        Self::MenuClosed,
+        Self::MenuOpen,
+        Self::Stop,
+        Self::Error,
+        Self::Play,
     ];
 
     /// Blueprint's name for the icon, such as `tick-circle`.
@@ -150,6 +164,11 @@ impl IconName {
             Self::Person => "person",
             Self::Cross => "cross",
             Self::GitRepo => "git-repo",
+            Self::MenuClosed => "menu-closed",
+            Self::MenuOpen => "menu-open",
+            Self::Stop => "stop",
+            Self::Error => "error",
+            Self::Play => "play",
         }
     }
 
@@ -209,6 +228,14 @@ impl Icon {
     /// `font-size`, such as the Alert's, twice the large size.
     pub(crate) fn large_at(mut self, side: Pixels) -> Self {
         self.size = IconSize::Large;
+        self.side = Some(side);
+        self
+    }
+
+    /// Draws a standard icon at another side, as Blueprint's `size={12}` draws the 16 px paths
+    /// smaller, such as SideNav's plus and minus at the small text's size.
+    pub(crate) fn standard_at(mut self, side: Pixels) -> Self {
+        self.size = IconSize::Standard;
         self.side = Some(side);
         self
     }

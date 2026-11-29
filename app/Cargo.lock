@@ -6513,6 +6513,7 @@ dependencies = [
 name = "temet-work-app"
 version = "0.0.1"
 dependencies = [
+ "chrono",
  "futures-channel",
  "futures-core",
  "gpui-base",

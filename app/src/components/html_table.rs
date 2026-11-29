@@ -73,7 +73,7 @@ impl RenderOnce for HTMLTable {
             let cell = layout.head(i, false, cx);
             match th.content {
                 Content::Text(text) => cell.child(text),
-                Content::Element(element) => cell.child(element),
+                Content::Element(element) | Content::Lines(element) => cell.child(element),
             }
         });
         let rows = self.tbody.into_iter().flat_map(|body| {

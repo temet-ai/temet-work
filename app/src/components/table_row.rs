@@ -44,6 +44,7 @@ pub struct Td {
 pub(crate) enum Content {
     Text(SharedString),
     Element(AnyElement),
+    Lines(AnyElement),
 }
 
 impl Td {
@@ -61,6 +62,16 @@ impl Td {
     pub fn element(element: impl IntoElement) -> Self {
         Self {
             content: Content::Element(element.into_any_element()),
+            class_name: Vec::new(),
+            col_span: false,
+        }
+    }
+
+    /// A cell holding lines of text of its own, such as an issue's title over how many of its
+    /// decisions are open: drawn where text is, not raised as a tag is.
+    pub fn lines(element: impl IntoElement) -> Self {
+        Self {
+            content: Content::Lines(element.into_any_element()),
             class_name: Vec::new(),
             col_span: false,
         }
@@ -232,7 +243,7 @@ impl RenderOnce for TableRow {
                         .h(tag_line)
                         .child(div().flex().mt(-raise).child(element)),
                 ),
-                Content::Element(element) => cell.child(element),
+                Content::Element(element) | Content::Lines(element) => cell.child(element),
             }
         });
 
@@ -244,7 +255,7 @@ impl RenderOnce for TableRow {
             let cell = layout.head(0, true, cx);
             match th.content {
                 Content::Text(text) => cell.child(text),
-                Content::Element(element) => cell.child(element),
+                Content::Element(element) | Content::Lines(element) => cell.child(element),
             }
         });
         let selector = format!("{}", self.id);

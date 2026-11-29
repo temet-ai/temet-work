@@ -1,7 +1,9 @@
 //! IssueTable (`temet-issuetable`): issues as a table of key, title, stage, agent and last
 //! change, and the milestone when asked. Every table takes the theme's column widths, so columns
 //! line up from panel to panel. A narrow table leaves out the Updated column, and a narrower one
-//! the Agent column too. With no issues it draws no table and no head row, only "No issues".
+//! the Agent column too. Grouped, each group's row says how many issues it holds. A row says
+//! under its title how many of the issue's decisions are open. With no issues it draws no table
+//! and no head row, only "No issues".
 
 use std::rc::Rc;
 
@@ -32,6 +34,18 @@ pub struct IssueSummary {
     pub agent: Option<SharedString>,
     /// How long ago it changed, such as "4 min ago".
     pub updated: SharedString,
+    /// How many decisions the agents took on it are still open to overturn, said under its
+    /// title ("11 decisions"); nothing when none are.
+    pub decisions: usize,
+}
+
+/// "1 decision" or "11 decisions".
+pub fn decisions(n: usize) -> String {
+    if n == 1 {
+        "1 decision".into()
+    } else {
+        format!("{n} decisions")
+    }
 }
 
 type OnSelect = Rc<dyn Fn(&SharedString, &mut Window, &mut App)>;
@@ -276,7 +290,18 @@ impl RenderOnce for IssueTable {
                         .class_name(Class::Mono)
                         .class_name(Class::IssueKey),
                 )
-                .child(Td::new(issue.title).class_name(Class::IssueTitle));
+                .child(if issue.decisions > 0 {
+                    Td::lines(
+                        div()
+                            .child(classed(Class::IssueTitle, cx).child(issue.title))
+                            .child(
+                                classed(Class::IssueDecisions, cx)
+                                    .child(decisions(issue.decisions)),
+                            ),
+                    )
+                } else {
+                    Td::new(issue.title).class_name(Class::IssueTitle)
+                });
             if show_stage {
                 row = row.child(Td::element(StageTag::new(issue.stage)));
             }
@@ -308,12 +333,9 @@ impl RenderOnce for IssueTable {
                         .into_any_element(),
                     None => name.clone().into_any_element(),
                 };
-                // A stage's count is StageCounts' to say; a group's is said only here.
-                let tally = stage
-                    .is_none()
-                    .then(|| classed(Class::IssueCount, cx).child(count(issues.len())));
+                let tally = classed(Class::IssueCount, cx).child(count(issues.len()));
                 let head = TableRow::new(SharedString::from(format!("group-{name}"))).head(
-                    Th::element(classed(Class::IssueGroup, cx).child(label).children(tally)),
+                    Th::element(classed(Class::IssueGroup, cx).child(label).child(tally)),
                 );
                 table = table.tbody(std::iter::once(head).chain(issues.into_iter().map(row)));
             }

@@ -18,6 +18,7 @@ use gpui::{
 };
 
 use super::icon::{Icon, IconName};
+use super::{Class, apply};
 use crate::theme::look::{self, State};
 use crate::theme::{colour, shape, size, text};
 
@@ -97,6 +98,7 @@ pub struct MenuItem {
     text: SharedString,
     icon: Option<IconName>,
     label: Option<SharedString>,
+    text_class_name: Option<Class>,
     items: Vec<MenuItem>,
     on_click: Option<OnClick>,
 }
@@ -109,6 +111,7 @@ impl MenuItem {
             text: text.into(),
             icon: None,
             label: None,
+            text_class_name: None,
             items: Vec::new(),
             on_click: None,
         }
@@ -122,6 +125,13 @@ impl MenuItem {
     /// Muted text at the right, as Blueprint's `labelElement`, such as the issue an agent is on.
     pub fn label(mut self, label: impl Into<SharedString>) -> Self {
         self.label = Some(label.into());
+        self
+    }
+
+    /// A class of the design system's own on the item's text, as Blueprint's `textClassName`:
+    /// `MenuName` keeps an agent's name on one line, and the menu widens to it.
+    pub fn text_class_name(mut self, class: Class) -> Self {
+        self.text_class_name = Some(class);
         self
     }
 
@@ -193,7 +203,13 @@ impl RenderOnce for MenuItem {
             .cursor_pointer()
             .hover(move |style| style.bg(hover))
             .children(icon)
-            .child(div().flex_1().min_w_0().child(self.text))
+            .child({
+                let text = div().flex_1().min_w_0().child(self.text);
+                match self.text_class_name {
+                    Some(class) => apply(text, class, cx),
+                    None => text,
+                }
+            })
             .children(label)
             .children(caret);
         if is_open {

@@ -5,11 +5,15 @@
 //! are the ones the window gives, Refine first and a divider after it. Refine opens RefineDialog.
 //! Move to opens a submenu of the stages the issue may move to, each with its stage's icon and
 //! name. Assign and Unassign show only with agents to list, each opening a submenu of agents.
+//! Stop (`temet-work stop AGENT`) opens a submenu of the agents on the issue, as Unassign does;
+//! once a person has stopped one, Start again (`temet-work start ISSUE`) lets agents start on the
+//! issue again. Each agent's name stays on one line, and the menu widens to it.
 
 use std::rc::Rc;
 
 use gpui::{App, IntoElement, RenderOnce, SharedString, Window};
 
+use crate::components::Class;
 use crate::components::icon::IconName;
 use crate::components::menu::{Menu, MenuItem};
 use crate::components::stage_tag::Stage;
@@ -39,6 +43,8 @@ pub struct IssueActions {
     on_assign: Option<OnAgent>,
     assigned: Vec<IssueActionsAgent>,
     on_unassign: Option<OnAgent>,
+    on_stop: Option<OnAgent>,
+    on_start_again: Option<OnRefine>,
 }
 
 impl IssueActions {
@@ -53,6 +59,8 @@ impl IssueActions {
             on_assign: None,
             assigned: Vec::new(),
             on_unassign: None,
+            on_stop: None,
+            on_start_again: None,
         }
     }
 
@@ -107,6 +115,23 @@ impl IssueActions {
         self
     }
 
+    /// Stops an agent on the issue (`temet-work stop AGENT`), picked from the agents in
+    /// `assigned`. Without it, or with no agent on the issue, there is no Stop.
+    pub fn on_stop(
+        mut self,
+        handler: impl Fn(&SharedString, &mut Window, &mut App) + 'static,
+    ) -> Self {
+        self.on_stop = Some(Rc::new(handler));
+        self
+    }
+
+    /// Lets agents start on the issue again after a person stopped one (`temet-work start
+    /// ISSUE`). Give it only while the issue has a stopped agent.
+    pub fn on_start_again(mut self, handler: impl Fn(&mut Window, &mut App) + 'static) -> Self {
+        self.on_start_again = Some(Rc::new(handler));
+        self
+    }
+
     /// The stages Move to offers, in order.
     pub fn stages(&self) -> Vec<Stage> {
         self.move_to.clone().unwrap_or_else(|| {
@@ -126,7 +151,8 @@ pub fn move_to_id(stage: Stage) -> SharedString {
 /// The submenu item for `agent`, which calls `handler` with its id.
 fn agent_item(prefix: &str, agent: IssueActionsAgent, handler: OnAgent) -> MenuItem {
     let id = agent.id;
-    let mut item = MenuItem::new(SharedString::from(format!("{prefix}-{id}")), agent.label);
+    let mut item = MenuItem::new(SharedString::from(format!("{prefix}-{id}")), agent.label)
+        .text_class_name(Class::MenuName);
     if let Some(detail) = agent.detail {
         item = item.label(detail);
     }
@@ -137,9 +163,10 @@ impl RenderOnce for IssueActions {
     fn render(self, _window: &mut Window, _cx: &mut App) -> impl IntoElement {
         let stages = self.stages();
         let mut menu = Menu::new();
-        let refine = self.on_refine.is_some();
+        let first = self.on_refine.is_some() || self.on_start_again.is_some();
         let assign = self.on_assign.filter(|_| !self.assignable.is_empty());
         let unassign = self.on_unassign.filter(|_| !self.assigned.is_empty());
+        let stop = self.on_stop.filter(|_| !self.assigned.is_empty());
         if let Some(on_refine) = self.on_refine {
             menu = menu.child(
                 MenuItem::new("issue-actions-refine", "Refine")
@@ -147,7 +174,16 @@ impl RenderOnce for IssueActions {
                     .on_click(move |_, window, cx| on_refine(window, cx)),
             );
         }
-        if refine && (self.on_move.is_some() || assign.is_some() || unassign.is_some()) {
+        if let Some(on_start) = self.on_start_again {
+            menu = menu.child(
+                MenuItem::new("issue-actions-start-again", "Start again")
+                    .icon(IconName::Play)
+                    .on_click(move |_, window, cx| on_start(window, cx)),
+            );
+        }
+        let second =
+            self.on_move.is_some() || assign.is_some() || unassign.is_some() || stop.is_some();
+        if first && second {
             menu = menu.divider();
         }
         if let Some(on_move) = self.on_move {
@@ -180,8 +216,20 @@ impl RenderOnce for IssueActions {
                     .icon(IconName::Cross)
                     .children(
                         self.assigned
-                            .into_iter()
+                            .iter()
+                            .cloned()
                             .map(|a| agent_item("unassign", a, handler.clone())),
+                    ),
+            );
+        }
+        if let Some(handler) = stop {
+            menu = menu.child(
+                MenuItem::new("issue-actions-stop", "Stop")
+                    .icon(IconName::Stop)
+                    .children(
+                        self.assigned
+                            .into_iter()
+                            .map(|a| agent_item("stop", a, handler.clone())),
                     ),
             );
         }

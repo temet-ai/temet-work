@@ -24,6 +24,9 @@ gpui-base = "=0.11.0"
 futures-channel = "0.3"
 futures-core = "0.3"
 serde_json = "1"
+# The time a hold began as the wall clock shows it, in the zone the app runs in. gpui already
+# builds chrono with its clock, so this adds no crate.
+chrono = { version = "0.4", default-features = false, features = ["clock"] }
 temet-work-core = { path = "../crates/core" }
 temet-work-style = { path = "../crates/style" }
 # GPUI's text system and offscreen renderer, for the screenshot tool only (feature `shots`).

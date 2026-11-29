@@ -10,6 +10,7 @@ use gpui::{
 };
 
 use super::icon::{Icon, IconName};
+use super::tooltip::Tooltip;
 use super::{Class, apply, box_of, type_of};
 use crate::theme::look::{self, Look, State};
 use crate::theme::{Intent, colour, size};
@@ -45,6 +46,7 @@ pub struct Button {
     disabled: bool,
     loading: bool,
     focus: Option<FocusHandle>,
+    tooltip: Option<SharedString>,
     on_click: Option<OnClick>,
 }
 
@@ -62,8 +64,15 @@ impl Button {
             disabled: false,
             loading: false,
             focus: None,
+            tooltip: None,
             on_click: None,
         }
+    }
+
+    /// A Tooltip on the button, such as an icon button's name: SideNav's "Collapse".
+    pub fn tooltip(mut self, text: impl Into<SharedString>) -> Self {
+        self.tooltip = Some(text.into());
+        self
     }
 
     /// The action, such as Overturn.
@@ -253,20 +262,31 @@ fn variant_look(cx: &App, variant: Variant, intent: Intent, state: State) -> Loo
 
 impl RenderOnce for Button {
     fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let tip_id = SharedString::from(format!("{}-tip", self.id));
         let off = self.disabled || self.loading;
+        // `.bp6-button.bp6-outlined.tm-attention:not(.bp6-disabled)`: AttentionButton's looks.
+        let attention = self.class_name == Some(Class::Attention) && !off;
+        let look_in = |state| {
+            if attention {
+                look::get(cx, "AttentionButton", "outlined small", state)
+            } else {
+                button_look(cx, self.variant, self.intent, self.size, state)
+            }
+        };
         let rest = if off {
             disabled_look(cx, self.variant, self.intent, self.size)
         } else {
-            button_look(cx, self.variant, self.intent, self.size, State::Rest)
+            look_in(State::Rest)
         };
-        let hover = button_look(cx, self.variant, self.intent, self.size, State::Hover);
-        let active = button_look(cx, self.variant, self.intent, self.size, State::Active);
+        let hover = look_in(State::Hover);
+        let active = look_in(State::Active);
         let selector = format!("{}", self.id);
         let icon_only = self.text.is_none();
         // `.bp6-button .bp6-icon` is muted; an intent's button draws its icon in its text colour,
         // and a disabled one in its text's (`color: inherit`).
         let intent = self.intent;
         let icon = self.icon.map(|icon| match (intent, off) {
+            _ if attention => Icon::new(icon).color(rest.text),
             (Intent::None, false) => Icon::new(icon).color(colour::muted(cx)),
             _ => Icon::new(icon),
         });
@@ -323,6 +343,12 @@ impl RenderOnce for Button {
         if let Some(handler) = self.on_click.filter(|_| !off) {
             button = button.on_click(move |event, window, cx| handler(event, window, cx));
         }
-        button
+        match self.tooltip {
+            Some(text) => Tooltip::new(tip_id, text)
+                .compact(true)
+                .child(button)
+                .into_any_element(),
+            None => button.into_any_element(),
+        }
     }
 }

@@ -1,21 +1,26 @@
-//! Project (`pages-temet-work-radar`): one project. The left column has the projects, the
-//! issues' stages and the agent groups; the middle has the page head with View and Group by, the
-//! daemon's problems, Needs you, and the issues as a board of stages or a list of milestones; the
-//! right has the issue open in the pane. On the board the pane lies over the board's right, so
-//! its columns keep their width.
+//! Project (`pages-temet-work-radar`): one project. The left column is SideNav: the projects in
+//! their areas, and under each project its groups and their agents; a click on a project shows
+//! it, and a click on an agent opens its issue. The column keeps the width the person dragged it
+//! to and folds to the rail, for the life of the window. The middle has the page head with View
+//! and Group by, the daemon's problems, and the issues as a board of stages or a list of
+//! milestones, each issue saying how many of its decisions are open; the right has the issue open
+//! in the pane. On the board the pane lies over the board's right, so its columns keep their
+//! width. The status row says whether the daemon answers and is held, with Hold or Resume, and how
+//! many agents run.
 //!
 //! The pane's actions menu sends the daemon a person's request: Move to sends `temet-work move`,
-//! Assign and Unassign send `temet-work assign` and `unassign`, and each answer shows in a toast,
-//! a refusal in a danger toast. Refine opens RefineDialog, whose Save sends `temet-work refine`
-//! and shows a refusal in the dialog. An overturn waits for #238's command, so the page passes
-//! DecisionRow no handler.
+//! Assign and Unassign send `temet-work assign` and `unassign`, Start again sends `temet-work
+//! start`, and each answer shows in a toast, a refusal in a danger toast. Stop sends `temet-work
+//! stop`, and the agent's row in SideNav says what became of it. Refine opens RefineDialog, whose
+//! Save sends `temet-work refine` and shows a refusal in the dialog. An overturn waits for #238's
+//! command, so the page passes DecisionRow no handler.
 
 use std::collections::HashMap;
 use std::rc::Rc;
 
 use gpui::{
-    App, Context, FocusHandle, IntoElement, ParentElement, Render, SharedString, Task, WeakEntity,
-    Window,
+    App, Context, FocusHandle, IntoElement, ParentElement, Pixels, Render, SharedString, Task,
+    WeakEntity, Window,
 };
 use temet_work_core::Command;
 use temet_work_core::ids::{AgentId, IssueId};
@@ -30,10 +35,11 @@ use crate::components::motion::Change;
 use crate::components::property_list::{PropertyItem, PropertyLink};
 use crate::components::segmented_control::{SegmentedControl, SegmentedControlOption};
 use crate::components::stage_tag::Stage;
+use crate::components::status_bar::StatusBar;
 use crate::components::status_tag::{Status, StatusTag};
 use crate::components::toast::{OverlayToaster, Toast};
 use crate::components::{Class, classed};
-use crate::composites::group_list::{GroupList, GroupListGroup};
+use crate::composites::hold_control::{HoldCommand, HoldControl};
 use crate::composites::issue_actions::{IssueActions, IssueActionsAgent};
 use crate::composites::issue_card::Dismiss;
 use crate::composites::issue_pane::{
@@ -41,14 +47,12 @@ use crate::composites::issue_pane::{
 };
 use crate::composites::issue_table::{GroupBy, IssueSummary, IssueTable};
 use crate::composites::milestone_panel::MilestonePanel;
-use crate::composites::needs_you::{NeedsYou, NeedsYouDecision};
 use crate::composites::page_header::{PageFact, PageHeader};
 use crate::composites::problem_list::{Problem, ProblemList};
 use crate::composites::refine_dialog::{RefineCheck, RefineDialog, Sending};
 use crate::composites::review_rounds::ReviewRound;
-use crate::composites::side_nav::{SideNav, SideNavArea, SideNavProject};
+use crate::composites::side_nav::{SideNav, SideNavAgent, SideNavArea, SideNavProject};
 use crate::composites::stage_board::{BoardLane, StageBoard};
-use crate::composites::stage_counts::StageCounts;
 
 /// What the Project page shows, in the shape of its parts' props.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -59,8 +63,8 @@ pub struct ProjectView {
     pub projects: Vec<SideNavProject>,
     /// The id of the project on screen.
     pub project: SharedString,
-    pub groups: Vec<GroupListGroup>,
     /// How many of the project's issues are at each stage, every stage in the daemon's order.
+    /// The page draws no StageCounts now; the board's lanes say their own.
     pub stages: Vec<(Stage, usize)>,
     /// The page title: the project's name.
     pub title: SharedString,
@@ -68,16 +72,46 @@ pub struct ProjectView {
     pub facts: Vec<PageFact>,
     /// What the daemon reports wrong now.
     pub problems: Vec<Problem>,
-    /// The agents' decisions for the person to read, costliest to undo first.
-    pub needs: Vec<NeedsYouDecision>,
     /// The milestones with open issues, for the list.
     pub milestones: Vec<Milestone>,
     /// The same issues as the board's lanes.
     pub lanes: Vec<BoardLane>,
     /// What each issue's pane shows beyond its row, by key.
     pub details: HashMap<SharedString, IssueDetail>,
-    /// The deadline every decision in Needs you shares, which the pane's decisions leave out.
-    pub shared_deadline: Option<SharedString>,
+    /// What the status row says of the daemon.
+    pub daemon: DaemonView,
+}
+
+/// What the status row says of the daemon: whether it answers, whether a person holds it, since
+/// when and for how long, and how many agents run and how many of them work.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct DaemonView {
+    /// False while no daemon answers on its socket, or the view is stale.
+    pub answering: bool,
+    pub held: bool,
+    /// When the hold began, such as 14:52.
+    pub held_since: Option<SharedString>,
+    /// How long it has held, such as "38 min".
+    pub held_for: Option<SharedString>,
+    /// The agents that run: not ended, and not stopped by a person.
+    pub agents: usize,
+    /// Those of them at work on an issue.
+    pub working: usize,
+}
+
+impl DaemonView {
+    /// "7 agents · 5 working", "1 agent · none working".
+    pub fn agents_line(&self) -> String {
+        let agents = match self.agents {
+            1 => "1 agent".to_string(),
+            n => format!("{n} agents"),
+        };
+        let working = match self.working {
+            0 => "none".to_string(),
+            n => n.to_string(),
+        };
+        format!("{agents} \u{b7} {working} working")
+    }
 }
 
 /// Something to tell the person about where the page's data comes from, such as the daemon not
@@ -141,8 +175,11 @@ pub struct IssueDetail {
     pub moves: Vec<Stage>,
     /// The agents a person may assign to it now, each with the issue it is on now.
     pub assignable: Vec<IssueActionsAgent>,
-    /// The agents on it now, which a person may unassign.
+    /// The agents on it now, which a person may unassign or stop.
     pub assigned: Vec<IssueActionsAgent>,
+    /// The agent a person stopped on it, while nothing starts on it until a person starts it
+    /// again: Start again is in its menu.
+    pub stopped: Option<SharedString>,
     /// The review round it is in; 0 before its first review.
     pub round: usize,
     pub facts: Vec<IssueFact>,
@@ -325,6 +362,25 @@ pub struct Refining {
 /// it was not done, such as its refusal.
 pub type Sender = Rc<dyn Fn(Command, &mut App) -> Task<Result<String, String>>>;
 
+/// Maps the daemon's last view for the project a person chose, or the first project for none;
+/// `None` when the view lists no projects. The plumbing that reads the daemon sets it.
+pub type Source = Rc<dyn Fn(Option<&SharedString>) -> Option<ProjectView>>;
+
+/// What became of a person's stop of an agent: on its way, or why it failed.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct StopState {
+    pub pending: bool,
+    pub error: Option<SharedString>,
+}
+
+/// A hold or resume the person sent: on its way, or which failed and why.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct HoldState {
+    pub pending: Option<HoldCommand>,
+    pub failed: Option<HoldCommand>,
+    pub error: Option<SharedString>,
+}
+
 /// A toast: its message, and its intent, danger for a command the daemon did not do.
 #[derive(Clone, Debug, PartialEq)]
 struct Toasted {
@@ -384,6 +440,19 @@ pub struct Project {
     refining: Option<Refining>,
     /// The issue the pane held before the one it holds now, which closes while the new one opens.
     previous: Option<SharedString>,
+    /// The project the person chose in SideNav; none until they choose, when the page shows the
+    /// first.
+    chosen: Option<SharedString>,
+    /// Maps the daemon's last view for another project.
+    source: Option<Source>,
+    /// The left column's width as the person dragged it.
+    nav_width: Option<Pixels>,
+    /// Whether the left column is folded to the rail.
+    nav_collapsed: bool,
+    /// The person's stops of agents, by agent id, while on their way or after they failed.
+    stops: HashMap<SharedString, StopState>,
+    /// The person's last hold or resume.
+    hold: HoldState,
 }
 
 impl Project {
@@ -405,6 +474,12 @@ impl Project {
             actions_focus: None,
             refining: None,
             previous: None,
+            chosen: None,
+            source: None,
+            nav_width: None,
+            nav_collapsed: false,
+            stops: HashMap::new(),
+            hold: HoldState::default(),
         };
         if let Some(key) = selected {
             page.select(&key);
@@ -440,6 +515,244 @@ impl Project {
                 self.select(&key);
             }
         }
+    }
+
+    /// The project the person chose in SideNav, if they have chosen one.
+    pub fn chosen(&self) -> Option<&SharedString> {
+        self.chosen.as_ref()
+    }
+
+    /// How the page maps the daemon's last view for another project, or nothing on sample data.
+    pub fn set_source(&mut self, source: Option<Source>) {
+        self.source = source;
+    }
+
+    /// Shows the project `id`, as a click on it in SideNav does: the pane closes, and the page
+    /// maps the daemon's last view for it. Returns whether anything changed.
+    pub fn choose_project(&mut self, id: &SharedString) -> bool {
+        if self.chosen.as_ref() == Some(id) && &self.view.project == id {
+            return false;
+        }
+        self.chosen = Some(id.clone());
+        if &self.view.project != id {
+            self.close();
+            self.actions_open = false;
+            if let Some(source) = self.source.clone() {
+                let view = source(Some(id));
+                self.set_view(view);
+            }
+        }
+        true
+    }
+
+    /// Opens the issue the agent `id` is on, as a click on its row in SideNav does, showing the
+    /// issue's project first when it is another. Returns whether anything changed.
+    pub fn open_agent(&mut self, id: &SharedString) -> bool {
+        let on = self
+            .view
+            .areas
+            .iter()
+            .flat_map(|a| a.projects.iter())
+            .chain(self.view.projects.iter())
+            .flat_map(|p| p.groups.iter())
+            .flat_map(|g| g.agents.iter())
+            .find(|a| &a.id == id)
+            .and_then(|a| a.on.clone());
+        let Some(issue) = on else {
+            return false;
+        };
+        let project: SharedString = issue
+            .split_once('#')
+            .map_or(issue.as_ref(), |(p, _)| p)
+            .to_string()
+            .into();
+        let moved = project != self.view.project && self.choose_project(&project);
+        self.select(&issue) || moved
+    }
+
+    /// The left column's width as the person dragged it.
+    pub fn nav_width(&self) -> Option<Pixels> {
+        self.nav_width
+    }
+
+    pub fn set_nav_width(&mut self, width: Pixels) {
+        self.nav_width = Some(width);
+    }
+
+    /// Whether the left column is folded to the rail.
+    pub fn nav_collapsed(&self) -> bool {
+        self.nav_collapsed
+    }
+
+    pub fn set_nav_collapsed(&mut self, collapsed: bool) {
+        self.nav_collapsed = collapsed;
+    }
+
+    /// The person's stop of agent `id`: on its way, or why it failed.
+    pub fn stop_state(&self, id: &str) -> Option<&StopState> {
+        self.stops.get(id)
+    }
+
+    /// The person's last hold or resume.
+    pub fn hold_state(&self) -> &HoldState {
+        &self.hold
+    }
+
+    /// Sends Hold or Resume to the daemon; its button is busy until the answer. Done, the status
+    /// row says the new state at once; a refusal that the daemon is already as asked shows that
+    /// state; any other failure shows "Not held" or "Not resumed", its reason on hover.
+    pub fn send_hold(&mut self, command: HoldCommand, cx: &mut Context<Self>) {
+        if self.hold.pending.is_some() {
+            return;
+        }
+        let Some(sender) = self.sender.clone() else {
+            self.hold_answered(
+                command,
+                Err("no daemon to send it to: the window shows sample data".into()),
+            );
+            return;
+        };
+        self.hold = HoldState {
+            pending: Some(command),
+            ..HoldState::default()
+        };
+        let task = sender(
+            match command {
+                HoldCommand::Hold => Command::Hold,
+                HoldCommand::Resume => Command::Resume,
+            },
+            cx,
+        );
+        cx.spawn(async move |page, cx| {
+            let answer = task.await;
+            page.update(cx, |page, cx| {
+                page.hold_answered(command, answer);
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// The daemon's answer to a hold or resume.
+    pub fn hold_answered(&mut self, command: HoldCommand, answer: Result<String, String>) {
+        self.hold = HoldState::default();
+        let daemon = &mut self.view.daemon;
+        let held = match &answer {
+            Ok(_) => command == HoldCommand::Hold,
+            Err(why) if why.starts_with("the daemon is already held") => true,
+            Err(why) if why.starts_with("the daemon is not held") => false,
+            Err(why) => {
+                self.hold = HoldState {
+                    pending: None,
+                    failed: Some(command),
+                    error: Some(why.clone().into()),
+                };
+                return;
+            }
+        };
+        if daemon.held != held {
+            daemon.held = held;
+            daemon.held_since = None;
+            daemon.held_for = held.then(|| "under a minute".into());
+        }
+    }
+
+    /// Stops agent `id` (`temet-work stop`): the menu closes, its row says "Stopping" until the
+    /// daemon answers, then "Stopped by you", or "Not stopped" with the daemon's reason under it.
+    pub fn stop_agent(&mut self, id: &SharedString, cx: &mut Context<Self>) {
+        self.actions_open = false;
+        let Some(sender) = self.sender.clone() else {
+            self.stop_answered(
+                id,
+                Err("no daemon to send it to: the window shows sample data".into()),
+            );
+            return;
+        };
+        self.stops.insert(
+            id.clone(),
+            StopState {
+                pending: true,
+                error: None,
+            },
+        );
+        let task = sender(
+            Command::Stop {
+                agent: AgentId::new(id.to_string()),
+            },
+            cx,
+        );
+        let id = id.clone();
+        cx.spawn(async move |page, cx| {
+            let answer = task.await;
+            page.update(cx, |page, cx| {
+                page.stop_answered(&id, answer);
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// The daemon's answer to the stop of agent `id`.
+    pub fn stop_answered(&mut self, id: &SharedString, answer: Result<String, String>) {
+        match answer {
+            Ok(_) => {
+                self.stops.remove(id);
+                let agents = self
+                    .view
+                    .areas
+                    .iter_mut()
+                    .flat_map(|a| a.projects.iter_mut())
+                    .chain(self.view.projects.iter_mut())
+                    .flat_map(|p| p.groups.iter_mut())
+                    .flat_map(|g| g.agents.iter_mut());
+                for agent in agents.filter(|a| &a.id == id) {
+                    agent.stopped = true;
+                }
+            }
+            Err(why) => {
+                self.stops.insert(
+                    id.clone(),
+                    StopState {
+                        pending: false,
+                        error: Some(why.into()),
+                    },
+                );
+            }
+        }
+    }
+
+    /// Lets agents start again on the selected issue (`temet-work start`): the menu closes, and
+    /// the answer shows in a toast.
+    pub fn start_again(&mut self, key: &SharedString, cx: &mut Context<Self>) {
+        self.actions_open = false;
+        let Some(issue) = self.view.details.get(key).and_then(|d| d.id.clone()) else {
+            return;
+        };
+        let asked = format!("Start {issue} again");
+        self.send(Command::Start { issue }, Some(asked), cx);
+    }
+
+    /// SideNav's areas and projects, with each agent's row saying what became of the person's
+    /// stop of it.
+    fn nav(&self) -> (Vec<SideNavArea>, Vec<SideNavProject>) {
+        let mark = |agent: &mut SideNavAgent| {
+            if let Some(stop) = self.stops.get(&agent.id) {
+                agent.stopping = stop.pending;
+                agent.stop_error = stop.error.clone();
+            }
+        };
+        let mut areas = self.view.areas.clone();
+        let mut projects = self.view.projects.clone();
+        areas
+            .iter_mut()
+            .flat_map(|a| a.projects.iter_mut())
+            .chain(projects.iter_mut())
+            .flat_map(|p| p.groups.iter_mut())
+            .flat_map(|g| g.agents.iter_mut())
+            .for_each(mark);
+        (areas, projects)
     }
 
     /// Sets the notice above the page, or clears it.
@@ -881,6 +1194,7 @@ fn actions_for(
             },
         );
     }
+    actions = stop_and_start(actions, key, detail, page, &done);
     for (verb, agents) in [
         (Verb::Assign, detail.assignable.clone()),
         (Verb::Unassign, detail.assigned.clone()),
@@ -911,6 +1225,100 @@ fn open_url(url: &str, cx: &mut App) {
         return;
     }
     cx.open_url(url);
+}
+
+/// Stop, with the agents on the issue `key`, and Start again while a person's stop holds it, on
+/// its actions menu; `done` closes a card's menu once the item has done its work.
+fn stop_and_start(
+    actions: IssueActions,
+    key: &SharedString,
+    detail: &IssueDetail,
+    page: &WeakEntity<Project>,
+    done: &(impl Fn(&mut Window, &mut App) + Clone + 'static),
+) -> IssueActions {
+    let stop = page.clone();
+    let stop_done = done.clone();
+    let mut actions = actions.on_stop(
+        move |agent: &SharedString, window: &mut Window, cx: &mut App| {
+            stop_done(window, cx);
+            stop.update(cx, |p, cx| {
+                p.stop_agent(agent, cx);
+                cx.notify();
+            })
+            .ok();
+        },
+    );
+    if detail.stopped.is_some() {
+        let start = page.clone();
+        let key = key.clone();
+        let done = done.clone();
+        actions = actions.on_start_again(move |window: &mut Window, cx: &mut App| {
+            done(window, cx);
+            start
+                .update(cx, |p, cx| {
+                    p.start_again(&key, cx);
+                    cx.notify();
+                })
+                .ok();
+        });
+    }
+    actions
+}
+
+impl Project {
+    /// The frame, with `nav` in the left column at the width the person left it.
+    fn shell(&self, nav: SideNav, page: &gpui::WeakEntity<Project>) -> AppShell {
+        let width = page.clone();
+        let fold = page.clone();
+        AppShell::new(nav)
+            .nav_width(self.nav_width)
+            .nav_collapsed(self.nav_collapsed)
+            .on_nav_width_change(move |w, _: &mut Window, cx: &mut App| {
+                width
+                    .update(cx, |p, cx| {
+                        p.set_nav_width(w);
+                        cx.notify();
+                    })
+                    .ok();
+            })
+            .on_nav_collapsed_change(move |collapsed, _: &mut Window, cx: &mut App| {
+                fold.update(cx, |p, cx| {
+                    p.set_nav_collapsed(collapsed);
+                    cx.notify();
+                })
+                .ok();
+            })
+    }
+
+    /// The status row: the daemon's hold and how many agents run.
+    fn status_bar(&self, page: &gpui::WeakEntity<Project>) -> StatusBar {
+        let d = &self.view.daemon;
+        let answering = d.answering && !self.blank;
+        let press = |command: HoldCommand| {
+            let page = page.clone();
+            move |_: &mut Window, cx: &mut App| {
+                page.update(cx, |p, cx| {
+                    p.send_hold(command, cx);
+                    cx.notify();
+                })
+                .ok();
+            }
+        };
+        let hold = HoldControl::new(d.held)
+            .held_since(d.held_since.clone())
+            .held_for(d.held_for.clone())
+            .answering(answering)
+            .pending(self.hold.pending)
+            .failed(self.hold.failed)
+            .error(self.hold.error.clone())
+            .on_hold(press(HoldCommand::Hold))
+            .on_resume(press(HoldCommand::Resume));
+        let mut start = vec![hold.into_any_element()];
+        if answering {
+            start.push(SharedString::from(d.agents_line()).into_any_element());
+        }
+        StatusBar::new().start(start)
+    }
 }
 
 impl Render for Project {
@@ -986,20 +1394,55 @@ impl Render for Project {
                 callout
             })
             .collect();
+        let status = self.status_bar(&page);
         if self.blank {
-            return AppShell::new(SideNav::new(Vec::new()))
+            return self
+                .shell(SideNav::new(Vec::new()).product("temet-work"), &page)
+                .status(status)
                 .children(notice)
                 .into_any_element();
         }
 
-        let nav = SideNav::new(view.areas.clone())
-            .projects(view.projects.clone())
-            .selected(view.project.clone())
-            .child(StageCounts::new(view.stages.clone()))
-            .children((!view.groups.is_empty()).then(|| {
-                // On the board an agent is dragged from its row onto a card to assign it.
-                GroupList::new(view.groups.clone()).draggable_agents(true)
-            }));
+        let (areas, projects) = self.nav();
+        let nav = {
+            let choose = page.clone();
+            let agent = page.clone();
+            let collapse = page.clone();
+            SideNav::new(areas)
+                .product("temet-work")
+                .projects(projects)
+                .selected(view.project.clone())
+                // The pane's facts panel has the hue edge while it is open: one panel has it.
+                .here(self.shown().is_none())
+                .draggable_agents(true)
+                .collapsed(self.nav_collapsed)
+                .on_select(move |id: &SharedString, _: &mut Window, cx: &mut App| {
+                    choose
+                        .update(cx, |p, cx| {
+                            if p.choose_project(id) {
+                                cx.notify();
+                            }
+                        })
+                        .ok();
+                })
+                .on_select_agent(move |id: &SharedString, _: &mut Window, cx: &mut App| {
+                    agent
+                        .update(cx, |p, cx| {
+                            if p.open_agent(id) {
+                                cx.notify();
+                            }
+                        })
+                        .ok();
+                })
+                .on_collapsed_change(move |collapsed, _: &mut Window, cx: &mut App| {
+                    collapse
+                        .update(cx, |p, cx| {
+                            p.set_nav_collapsed(collapsed);
+                            cx.notify();
+                        })
+                        .ok();
+                })
+        };
 
         let control = |id: &'static str, options: Vec<SegmentedControlOption>, value| {
             SegmentedControl::new(id, options)
@@ -1047,18 +1490,16 @@ impl Render for Project {
             .facts(view.facts.clone())
             .actions_label("View")
             .actions(actions);
-        let needs = NeedsYou::new(view.needs.clone())
-            .note(format!("{}, costliest to undo first", view.needs.len()));
-
         let board = self.mode == ViewMode::Board;
-        let mut shell = AppShell::new(nav)
+        let mut shell = self
+            .shell(nav, &page)
+            .status(status)
             .side_over(board)
             .children(notice)
             .child(header)
             // With no problem the list draws nothing, and takes no room between the head and the
             // issues either.
-            .children((!view.problems.is_empty()).then(|| ProblemList::new(view.problems.clone())))
-            .child(needs);
+            .children((!view.problems.is_empty()).then(|| ProblemList::new(view.problems.clone())));
         if board {
             // A card's drag, an agent dropped on it and its menu send the same commands as the
             // pane's menu, for the card's issue.
@@ -1198,7 +1639,6 @@ impl Render for Project {
                 .plan(detail.plan)
                 .rounds(detail.rounds)
                 .decisions(detail.decisions)
-                .shared_deadline(view.shared_deadline.clone())
                 .on_tab_change(on_tab.clone())
                 .on_close(on_close.clone());
             if let Some(tab) = tab {

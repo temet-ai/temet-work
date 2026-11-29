@@ -74,6 +74,11 @@ pub const FILES: &[(&str, &[u8])] = icons![
     "person",
     "cross",
     "git-repo",
+    "menu-closed",
+    "menu-open",
+    "stop",
+    "error",
+    "play",
 ];
 
 /// The embedded files as GPUI's asset source.

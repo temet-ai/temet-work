@@ -57,26 +57,21 @@ fn the_sample_has_the_shape_of_the_radar_pages_data() {
     );
     let names: Vec<&str> = view.milestones.iter().map(|m| m.name.as_ref()).collect();
     assert_eq!(names, ["0.4", "0.5", "Backlog"], "0.3 has nothing open");
-    // Needs you lists only decisions high to undo, and the sample's 33 are low or medium.
-    assert!(
-        view.needs.is_empty(),
-        "no decision in the sample is high to undo"
-    );
     assert_eq!(view.stages.last(), Some(&(Stage::Done, 91)));
     assert_eq!(view.areas.len(), 0, "no areas");
     assert_eq!(view.projects.len(), 1);
     assert_eq!(
         view.projects[0].waiting, 0,
-        "the project on screen: Needs you counts its decisions"
+        "no decision in the sample is high to undo, so nothing waits on the person"
     );
-    assert_eq!(
-        view.groups[0].empty.as_deref(),
-        Some("No agents running \u{b7} 324 ended")
+    let groups = &view.projects[0].groups;
+    assert!(
+        !groups.is_empty(),
+        "the project lists the groups that work on it"
     );
-    assert!(view.groups[0].agents.is_empty());
-    assert_eq!(
-        view.shared_deadline, None,
-        "Needs you is empty, so no deadline is shared"
+    assert!(
+        groups.iter().all(|g| g.agents.is_empty()),
+        "no daemon answers, so no agent runs"
     );
     assert!(view.problems.is_empty(), "no daemon answers, so none");
     let keys: HashSet<_> = issues.iter().map(|i| &i.key).collect();
@@ -88,13 +83,14 @@ fn the_sample_has_the_shape_of_the_radar_pages_data() {
 #[test]
 fn with_the_daemon_running_seven_agents_work_and_two_new_issues_are_refining() {
     let view = sample::running_view();
-    let agents: Vec<_> = view.groups[0]
-        .agents
+    let agents: Vec<_> = view.projects[0]
+        .groups
         .iter()
+        .flat_map(|g| &g.agents)
         .map(|a| {
             (
-                a.role.to_string(),
-                a.r#where.clone().map(|w| w.to_string()),
+                a.name.to_string(),
+                a.on.clone().map(|w| w.to_string()),
                 a.status,
             )
         })
@@ -104,37 +100,37 @@ fn with_the_daemon_running_seven_agents_work_and_two_new_issues_are_refining() {
         [
             (
                 "author-71".into(),
-                Some("clacks#212 \u{b7} opus".into()),
+                Some("clacks#212".into()),
                 Status::Running
             ),
             (
                 "investigator-6".into(),
-                Some("clacks#212 \u{b7} sonnet".into()),
+                Some("clacks#212".into()),
                 Status::Running
             ),
             (
                 "author-69".into(),
-                Some("clacks#215 \u{b7} opus".into()),
+                Some("clacks#215".into()),
                 Status::Running
             ),
             (
                 "reviewer-74".into(),
-                Some("clacks#201 \u{b7} opus".into()),
+                Some("clacks#201".into()),
                 Status::Running
             ),
             (
                 "reviewer-75".into(),
-                Some("clacks#203 \u{b7} sonnet".into()),
+                Some("clacks#203".into()),
                 Status::Idle
             ),
             (
                 "refiner-82".into(),
-                Some("clacks#224 \u{b7} opus".into()),
+                Some("clacks#224".into()),
                 Status::Running
             ),
             (
                 "refiner-83".into(),
-                Some("clacks#226 \u{b7} sonnet".into()),
+                Some("clacks#226".into()),
                 Status::Blocked
             ),
         ]

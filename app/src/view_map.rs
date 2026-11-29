@@ -27,20 +27,18 @@ use crate::components::stage_tag::Stage;
 use crate::components::status_tag::Status;
 use crate::composites::check_list::PlanCheck;
 use crate::composites::decision_row::{Decision as RowDecision, DecisionOption, UndoCost};
-use crate::composites::group_list::{GroupListAgent, GroupListGroup};
 use crate::composites::issue_actions::IssueActionsAgent;
 use crate::composites::issue_pane::{IssueDecision, IssuePlan, IssuePullRequest};
 use crate::composites::issue_table::IssueSummary;
-use crate::composites::needs_you::NeedsYouDecision;
 use crate::composites::page_header::PageFact;
 use crate::composites::problem_list::Problem;
 use crate::composites::refine_dialog::RefineCheck;
 use crate::composites::review_rounds::{ReviewPoint, ReviewRound};
-use crate::composites::side_nav::{SideNavArea, SideNavProject};
+use crate::composites::side_nav::{SideNavAgent, SideNavArea, SideNavGroup, SideNavProject};
 use crate::composites::stage_board::{BoardIssue, BoardLane};
 use crate::daemon::{Daemon, Problem as DaemonProblem};
 use crate::pages::project::{
-    FactValue, IssueDetail, IssueFact, Milestone, Notice, Project, ProjectView,
+    DaemonView, FactValue, IssueDetail, IssueFact, Milestone, Notice, Project, ProjectView,
 };
 
 fn s(text: impl Into<String>) -> SharedString {
@@ -137,18 +135,6 @@ pub fn ago(now_ms: u64, then_ms: u64) -> SharedString {
     })
 }
 
-/// "role · runtime" for the agent `id`, as Needs you names who decided; the agent's id when the
-/// view does not list it, and the role alone when it has no runtime.
-fn who(agents: &[Agent], id: &str) -> SharedString {
-    match agents.iter().find(|a| a.id.0 == id) {
-        Some(a) => match &a.runtime {
-            Some(runtime) => s(format!("{} \u{b7} {runtime}", a.role)),
-            None => s(a.role.clone()),
-        },
-        None => s(id),
-    }
-}
-
 /// An address without its scheme, as the page header shows it.
 fn address(url: &str) -> SharedString {
     s(url.split_once("://").map_or(url, |(_, rest)| rest))
@@ -186,31 +172,6 @@ fn overturn_before(d: &Decision) -> Option<SharedString> {
     match &d.point {
         Some(point) if !point.passed && point.at == Point::Merge => Some(s("merge")),
         _ => None,
-    }
-}
-
-/// A decision as Needs you draws it, as on main: the short form, the option taken as its title,
-/// who decided as "role · runtime", and the issue it is about.
-fn need_decision(d: &Decision, agents: &[Agent]) -> RowDecision {
-    RowDecision {
-        question: None,
-        took: decision_took(d),
-        by: who(agents, &d.by.0),
-        issue: Some(s(d.issue.clone())),
-        at: None,
-        cost: undo_cost(d.cost),
-        weighed: Vec::new(),
-        why: None,
-        options: Vec::new(),
-        overturn_before: match &d.point {
-            Some(point) if !point.passed && point.at == Point::Merge => {
-                Some(s("its issue's merge"))
-            }
-            _ => None,
-        },
-        overturned: None,
-        overturned_to: None,
-        overturn_reason: None,
     }
 }
 
@@ -261,10 +222,11 @@ fn rank(cost: Option<UndoCost>) -> u8 {
     }
 }
 
-/// The decisions Needs you lists, oldest first: those an agent marked high to undo, not
+/// The decisions that wait on a person, oldest first: those an agent marked high to undo, not
 /// overturned, on an issue still open and not yet past the point where the loop acts on an
 /// overturn. A decision of low or medium cost, or a ruling with none, has gone ahead and needs
-/// no one; it is in its issue's pane, under Decisions.
+/// no one. SideNav counts them beside each project but the one on screen, whose issues each say
+/// how many of their decisions are open.
 pub fn waiting(view: &View) -> Vec<&Decision> {
     let mut waiting: Vec<&Decision> = view
         .decisions
@@ -295,8 +257,9 @@ pub fn open_decisions(view: &View) -> HashMap<&str, usize> {
 }
 
 /// The left column's projects: those in an area under it, those in no area at the top level, each
-/// with the count of its decisions that wait on a person, but for the project on screen, whose
-/// decisions Needs you counts.
+/// with its groups and their agents, and the count of its decisions that wait on a person, but for
+/// the project on screen, whose issues each say how many of their decisions are open. A tile shows
+/// the project's letters, so no project has an icon.
 fn projects(view: &View, shown: &ProjectId) -> (Vec<SideNavArea>, Vec<SideNavProject>) {
     let waiting = waiting(view);
     let mut areas: Vec<SideNavArea> = Vec::new();
@@ -305,7 +268,8 @@ fn projects(view: &View, shown: &ProjectId) -> (Vec<SideNavArea>, Vec<SideNavPro
         let item = SideNavProject {
             id: s(project.id.0.clone()),
             name: s(project.id.0.clone()),
-            icon: Some(IconName::GitRepo),
+            icon: None,
+            colour: None,
             waiting: if &project.id == shown {
                 0
             } else {
@@ -314,6 +278,7 @@ fn projects(view: &View, shown: &ProjectId) -> (Vec<SideNavArea>, Vec<SideNavPro
                     .filter(|d| project_of(&d.issue) == project.id.0)
                     .count()
             },
+            groups: nav_groups(view, &project.id),
         };
         let Some(area) = &project.area else {
             loose.push(item);
@@ -354,68 +319,70 @@ fn running_on<'a>(view: &'a View, issue: &'a str) -> impl Iterator<Item = &'a Ag
     running(view).filter(move |a| a.issue.as_deref() == Some(issue))
 }
 
-/// The groups that work on `project`, each with its agents that have not ended. An agent's row
-/// reads its id, then the issue it is on (or "free") and its model; its state, machine and model
-/// show on hover. A group with none running says how many have ended.
-fn groups(view: &View, project: &ProjectId) -> Vec<GroupListGroup> {
+/// An agent as SideNav lists it: its id, the issue it is on, its state (idle when it is on no
+/// issue), whether a person stopped it, and on hover what it is doing and where it runs.
+fn nav_agent(a: &Agent) -> SideNavAgent {
+    let status = match &a.issue {
+        Some(_) => agent_status(a.state).unwrap_or(Status::Idle),
+        None => Status::Idle,
+    };
+    let runs = [Some(a.machine.0.as_str()), a.model.as_deref()]
+        .into_iter()
+        .flatten()
+        .collect::<Vec<_>>()
+        .join(" \u{b7} ");
+    let detail = [a.state_text.as_str(), runs.as_str()]
+        .into_iter()
+        .filter(|part| !part.is_empty())
+        .collect::<Vec<_>>()
+        .join(" \u{b7} ");
+    SideNavAgent {
+        id: s(a.id.0.clone()),
+        name: s(a.id.0.clone()),
+        on: a.issue.clone().map(SharedString::from),
+        detail: (!detail.is_empty()).then(|| s(detail)),
+        status,
+        stopping: false,
+        stop_error: None,
+        stopped: a.stopped_by_person,
+    }
+}
+
+/// The groups that work on `project`, each with its agents under it: those that have not ended
+/// and are on one of the project's issues or on none, and the agent a person stopped on one of its
+/// issues, which stays, saying so, until a person starts the issue again.
+pub fn nav_groups(view: &View, project: &ProjectId) -> Vec<SideNavGroup> {
+    let stopped: Vec<&str> = view
+        .issues
+        .iter()
+        .filter(|i| project_of(&i.id) == project.0)
+        .filter_map(|i| i.stopped.as_ref().map(|a| a.0.as_str()))
+        .collect();
     groups_of(view, project)
         .into_iter()
-        .map(|g| {
-            let ended = view
+        .map(|g| SideNavGroup {
+            id: s(g.id.0.clone()),
+            name: s(g.name.clone()),
+            note: (!g.milestones.is_empty()).then(|| {
+                s(g.milestones
+                    .iter()
+                    .map(|m| m.0.as_str())
+                    .collect::<Vec<_>>()
+                    .join(", "))
+            }),
+            agents: view
                 .agents
                 .iter()
-                .filter(|a| a.group == g.id && a.state == StateWord::Ended)
-                .count();
-            GroupListGroup {
-                id: s(g.id.0.clone()),
-                name: s(g.name.clone()),
-                note: (!g.milestones.is_empty()).then(|| {
-                    s(g.milestones
-                        .iter()
-                        .map(|m| m.0.as_str())
-                        .collect::<Vec<_>>()
-                        .join(", "))
-                }),
-                agents: running(view)
-                    .filter(|a| a.group == g.id)
-                    .filter_map(|a| {
-                        let status = if a.issue.is_some() {
-                            agent_status(a.state)?
-                        } else {
-                            Status::Idle
-                        };
-                        let place = [
-                            Some(a.issue.as_deref().unwrap_or("free")),
-                            a.model.as_deref(),
-                        ]
-                        .into_iter()
-                        .flatten()
-                        .collect::<Vec<_>>()
-                        .join(" \u{b7} ");
-                        let runs = [Some(a.machine.0.as_str()), a.model.as_deref()]
-                            .into_iter()
-                            .flatten()
-                            .collect::<Vec<_>>()
-                            .join(" \u{b7} ");
-                        let detail = [a.state_text.as_str(), runs.as_str()]
-                            .into_iter()
-                            .filter(|part| !part.is_empty())
-                            .collect::<Vec<_>>()
-                            .join(" \u{b7} ");
-                        Some(GroupListAgent {
-                            id: s(a.id.0.clone()),
-                            role: s(a.id.0.clone()),
-                            r#where: Some(s(place)),
-                            detail: Some(s(detail)),
-                            status,
-                        })
-                    })
-                    .collect(),
-                empty: Some(s(match ended {
-                    0 => "No agents running".to_string(),
-                    n => format!("No agents running \u{b7} {n} ended"),
-                })),
-            }
+                .filter(|a| a.group == g.id)
+                .filter(|a| {
+                    let here = a
+                        .issue
+                        .as_deref()
+                        .is_none_or(|issue| project_of(issue) == project.0);
+                    (a.state != StateWord::Ended && here) || stopped.contains(&a.id.0.as_str())
+                })
+                .map(nav_agent)
+                .collect(),
         })
         .collect()
 }
@@ -453,6 +420,11 @@ fn summary(view: &View, issue: &Issue, now_ms: u64) -> IssueSummary {
         milestone: issue.milestone.as_ref().map(|m| s(m.0.clone())),
         agent: (!agents.is_empty()).then(|| s(agents.join(", "))),
         updated: issue.updated_ms.map_or_else(|| s(""), |t| ago(now_ms, t)),
+        decisions: view
+            .decisions
+            .iter()
+            .filter(|d| d.issue == issue.id && d.overturned_to.is_none())
+            .count(),
     }
 }
 
@@ -506,8 +478,8 @@ pub fn facts(view: &View, issue: &Issue) -> Vec<IssueFact> {
     out
 }
 
-/// An agent as IssueActions lists it: its id, and the issue it is on now, or "free" when it is
-/// on none. An agent the view does not list has its id alone.
+/// An agent as Assign lists it: its id, and the issue it is on now, or "free" when it is on none.
+/// An agent the view does not list has its id alone.
 fn actions_agent(view: &View, id: &str) -> IssueActionsAgent {
     let on = view
         .agents
@@ -533,15 +505,29 @@ pub fn assignable(view: &View, issue: &Issue) -> Vec<IssueActionsAgent> {
         .collect()
 }
 
-/// The agents on `issue` now, which a person may unassign: those whose issue it is, that have
-/// not ended and that no person has taken off it already. An investigator answers questions for
-/// the others and is on no issue's work, so it is not listed.
+/// The agents on `issue` now, which a person may unassign or stop: those whose issue it is, that
+/// have not ended, and that no person has taken off it or stopped already. An investigator answers
+/// questions for the others and is on no issue's work, so it is not listed. Each is on this issue,
+/// so the list says where it runs and on which model, "machine · model", to tell them apart.
 pub fn assigned(view: &View, issue: &Issue) -> Vec<IssueActionsAgent> {
     view.agents
         .iter()
         .filter(|a| a.issue.as_deref() == Some(issue.id.as_str()))
-        .filter(|a| a.state != StateWord::Ended && !a.unassigned && a.role != "investigator")
-        .map(|a| actions_agent(view, &a.id.0))
+        .filter(|a| {
+            a.state != StateWord::Ended
+                && !a.unassigned
+                && !a.stopped_by_person
+                && a.role != "investigator"
+        })
+        .map(|a| IssueActionsAgent {
+            id: s(a.id.0.clone()),
+            label: s(a.id.0.clone()),
+            detail: Some(s([Some(a.machine.0.as_str()), a.model.as_deref()]
+                .into_iter()
+                .flatten()
+                .collect::<Vec<_>>()
+                .join(" \u{b7} "))),
+        })
         .collect()
 }
 
@@ -637,6 +623,7 @@ fn detail(view: &View, issue: &Issue) -> IssueDetail {
             .collect(),
         assignable: assignable(view, issue),
         assigned: assigned(view, issue),
+        stopped: issue.stopped.as_ref().map(|a| s(a.0.clone())),
         round: usize::from(issue.round),
         facts: facts(view, issue),
         plan,
@@ -799,27 +786,14 @@ pub fn project_view(view: &View, project: Option<&ProjectId>, now_ms: u64) -> Op
             icon: Some(IconName::GitBranch),
         });
     }
-    // The board's columns hold the stages up to verifying; how many issues are done is said in
-    // the page's head, as the radar page says it.
     facts.push(PageFact {
         label: s("Done"),
-        value: s(if shown.done == 1 {
-            "1 issue".to_string()
-        } else {
-            format!("{} issues", shown.done)
+        value: s(match shown.done {
+            1 => "1 issue".to_string(),
+            n => format!("{n} issues"),
         }),
         icon: Some(IconName::Tick),
     });
-
-    // Needs you as on main: every decision that waits on a person, costliest first, in the
-    // short form. What was weighed and why are in the issue's pane, under Decisions.
-    let needs = waiting(view)
-        .into_iter()
-        .map(|d| NeedsYouDecision {
-            id: s(d.id.to_string()),
-            decision: need_decision(d, &view.agents),
-        })
-        .collect();
 
     let own: Vec<&Issue> = view
         .issues
@@ -832,19 +806,10 @@ pub fn project_view(view: &View, project: Option<&ProjectId>, now_ms: u64) -> Op
         .collect();
     let milestones = milestones(view, id, now_ms);
     let (areas, projects) = projects(view, id);
-    // The deadline every decision in Needs you shares, which the pane's rows then leave out.
-    let deadlines: Vec<Option<SharedString>> =
-        waiting(view).into_iter().map(overturn_before).collect();
-    let shared_deadline = deadlines
-        .first()
-        .cloned()
-        .flatten()
-        .filter(|first| deadlines.iter().all(|d| d.as_ref() == Some(first)));
     Some(ProjectView {
         areas,
         projects,
         project: s(id.0.clone()),
-        groups: groups(view, id),
         stages: stage_counts(view, &own),
         title: s(id.0.clone()),
         facts,
@@ -856,12 +821,54 @@ pub fn project_view(view: &View, project: Option<&ProjectId>, now_ms: u64) -> Op
                 text: s(text.clone()),
             })
             .collect(),
-        needs,
         lanes: lanes(view, &milestones),
         milestones,
         details,
-        shared_deadline,
+        daemon: daemon(view, now_ms),
     })
+}
+
+/// "38 min" for a hold of that long, "under a minute" for less, "2 h 5 min" past an hour.
+pub fn held_for(now_ms: u64, since_ms: u64) -> SharedString {
+    let minutes = now_ms.saturating_sub(since_ms) / 60_000;
+    s(match minutes {
+        0 => "under a minute".to_string(),
+        1..=59 => format!("{minutes} min"),
+        _ if minutes.is_multiple_of(60) => format!("{} h", minutes / 60),
+        _ => format!("{} h {} min", minutes / 60, minutes % 60),
+    })
+}
+
+/// A time as the clock on the wall shows it, such as 14:52, in the zone the app runs in (UTC under
+/// cargo, as `.cargo/config.toml` sets it).
+pub fn clock(at_ms: u64) -> SharedString {
+    use chrono::{Local, TimeZone};
+    let at = i64::try_from(at_ms).unwrap_or(i64::MAX);
+    s(Local
+        .timestamp_millis_opt(at)
+        .single()
+        .map_or_else(String::new, |t| t.format("%H:%M").to_string()))
+}
+
+/// What the StatusBar says of the daemon: it answers, whether a person holds it, since when and
+/// for how long, and how many agents run and work.
+fn daemon(view: &View, now_ms: u64) -> DaemonView {
+    let agents: Vec<&Agent> = running(view).filter(|a| !a.stopped_by_person).collect();
+    DaemonView {
+        answering: true,
+        held: view.held,
+        held_since: view.held.then_some(view.held_since).flatten().map(clock),
+        held_for: view
+            .held
+            .then_some(view.held_since)
+            .flatten()
+            .map(|since| held_for(now_ms, since)),
+        agents: agents.len(),
+        working: agents
+            .iter()
+            .filter(|a| a.issue.is_some() && a.state == StateWord::Working)
+            .count(),
+    }
 }
 
 /// What to tell the person about the daemon's last answer, or `None` when the view is current.
@@ -895,10 +902,12 @@ pub fn notice(view: Option<&View>, problem: Option<&DaemonProblem>, path: &Path)
     }
 }
 
-/// Puts the daemon's last answer on the page: the mapped view, kept through a failed ask as a
-/// stale one, and the notice. Without a view the page is blank and draws its notice alone. The
-/// person's choices stay (`Project::set_view`): the issue open in the pane, or the pane closed,
-/// View and Group by. The first view opens its first issue.
+/// Puts the daemon's last answer on the page: the mapped view of the project the person chose,
+/// kept through a failed ask as a stale one, and the notice. A stale view says the daemon is not
+/// answering. Without a view the page is blank and draws its notice alone. The page keeps the
+/// view to map another project from when the person picks one in SideNav. The person's choices
+/// stay (`Project::set_view`): the project, the issue open in the pane, or the pane closed, View
+/// and Group by. The first view opens its first issue.
 pub fn show(
     page: &mut Project,
     view: Option<&View>,
@@ -906,7 +915,20 @@ pub fn show(
     path: &Path,
     now_ms: u64,
 ) {
-    page.set_view(view.and_then(|v| project_view(v, None, now_ms)));
+    let answering = problem.is_none();
+    let map = move |view: &View, chosen: Option<&SharedString>| {
+        let chosen = chosen.map(|id| ProjectId::new(id.to_string()));
+        project_view(view, chosen.as_ref(), now_ms).map(|mut mapped| {
+            mapped.daemon.answering = answering;
+            mapped
+        })
+    };
+    page.set_view(view.and_then(|v| map(v, page.chosen())));
+    page.set_source(view.cloned().map(|view| {
+        let source: crate::pages::project::Source =
+            std::rc::Rc::new(move |chosen: Option<&SharedString>| map(&view, chosen));
+        source
+    }));
     page.set_notice(notice(view, problem, path));
 }
 

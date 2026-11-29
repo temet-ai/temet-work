@@ -921,6 +921,7 @@ fn in_the_shell(cx: &App) -> AnyElement {
         milestone: None,
         agent: Some(st(agent)),
         updated: st(updated),
+        decisions: 0,
     };
     AppShell::new(nav)
         .side_fit(pane(Story::IssuePaneDecisions))
@@ -987,6 +988,7 @@ fn radar_issues(id: &'static str) -> IssueTable {
         milestone: None,
         agent: Some(st(agent)),
         updated: st(updated),
+        decisions: 0,
     };
     IssueTable::new(
         id,
@@ -1028,6 +1030,7 @@ fn by_stage_with_milestone() -> IssueTable {
         milestone: Some(st(milestone)),
         agent: None,
         updated: st(updated),
+        decisions: 0,
     };
     IssueTable::new(
         "by-stage",
@@ -1082,7 +1085,9 @@ fn side_nav(story: Story) -> SideNav {
         id: st(id),
         name: st(id),
         icon: Some(icon),
+        colour: None,
         waiting,
+        groups: Vec::new(),
     };
     match story {
         Story::SideNavNoAreas => SideNav::new(Vec::new())
