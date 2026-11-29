@@ -261,7 +261,14 @@ impl Daemon {
             }
             Work::Future(f) => {
                 tokio::spawn(async move {
-                    let note = f.await;
+                    let part = back.part();
+                    // A future that panics still answers, so its part hears back.
+                    let note = match temet_work_core::work::caught(f).await {
+                        Ok(note) => note,
+                        Err(why) => Box::new(temet_work_core::work::Lost(format!(
+                            "the work of {part} ended without an answer: {why}"
+                        ))),
+                    };
                     let _ = tx.send(Input::Finished(back.with(note))).await;
                 });
             }

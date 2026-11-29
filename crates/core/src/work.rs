@@ -30,6 +30,35 @@ pub enum Work {
 }
 
 impl Work {
+    /// Work that blocks until `f` returns, bringing back `lost` with the reason
+    /// when `f` panics, so a part that holds something in flight for it always
+    /// hears back.
+    pub fn blocking_or<T: Any + Send>(
+        f: impl FnOnce() -> T + Send + 'static,
+        lost: impl FnOnce(String) -> T + Send + 'static,
+    ) -> Self {
+        Self::Blocking(Box::new(move || {
+            let brought = std::panic::catch_unwind(std::panic::AssertUnwindSafe(f))
+                .unwrap_or_else(|panic| lost(panic_text(panic.as_ref())));
+            Box::new(brought) as Note
+        }))
+    }
+
+    /// Work that ends when `f` does, bringing back `lost` with the reason when
+    /// `f` panics.
+    pub fn future_or<T: Any + Send>(
+        f: impl Future<Output = T> + Send + 'static,
+        lost: impl FnOnce(String) -> T + Send + 'static,
+    ) -> Self {
+        Self::Future(Box::pin(async move {
+            let brought = match caught(f).await {
+                Ok(value) => value,
+                Err(why) => lost(why),
+            };
+            Box::new(brought) as Note
+        }))
+    }
+
     /// Work that blocks until `f` returns.
     pub fn blocking<T: Any + Send>(f: impl FnOnce() -> T + Send + 'static) -> Self {
         Self::Blocking(Box::new(move || Box::new(f()) as Note))
@@ -60,11 +89,38 @@ impl std::fmt::Debug for Work {
     }
 }
 
-/// The note a part gets back when its work ended without bringing anything,
-/// as when it panicked: the reason. A part's `settled` treats it as the work
-/// failing, so nothing stays in flight for ever.
+/// The note a part gets back when work made with [`Work::blocking`] or
+/// [`Work::future`] ended without bringing anything, as when it panicked: the
+/// reason. Work a part holds something in flight for is made with
+/// [`Work::blocking_or`] or [`Work::future_or`], which bring back the part's own
+/// note instead.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Lost(pub String);
+
+/// What a panic said, as text.
+fn panic_text(panic: &(dyn Any + Send)) -> String {
+    panic
+        .downcast_ref::<&str>()
+        .map(|s| (*s).to_string())
+        .or_else(|| panic.downcast_ref::<String>().cloned())
+        .map_or_else(
+            || "the work panicked".into(),
+            |s| format!("the work panicked: {s}"),
+        )
+}
+
+/// `future`'s output, or what it said when it panicked.
+pub async fn caught<F: Future>(future: F) -> Result<F::Output, String> {
+    let mut future = std::pin::pin!(future);
+    std::future::poll_fn(move |cx| {
+        match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| future.as_mut().poll(cx))) {
+            Ok(Poll::Ready(out)) => Poll::Ready(Ok(out)),
+            Ok(Poll::Pending) => Poll::Pending,
+            Err(panic) => Poll::Ready(Err(panic_text(panic.as_ref()))),
+        }
+    })
+    .await
+}
 
 /// Polls `future` on this thread until it is ready, parking between polls: for
 /// a thread that waits on a channel's future with no runtime of its own.
@@ -220,6 +276,29 @@ mod tests {
         let note = Work::future(Recv(slot)).wait();
         thread.join().expect("thread");
         assert_eq!(note.downcast_ref::<u8>(), Some(&3));
+    }
+
+    #[test]
+    fn work_that_panics_brings_back_what_its_part_said_to() {
+        let note =
+            Work::blocking_or(|| -> Result<u8, String> { panic!("the clacks broke") }, Err).wait();
+        let brought = note
+            .downcast_ref::<Result<u8, String>>()
+            .expect("the part's own note");
+        assert_eq!(
+            brought.as_ref().map_err(String::as_str),
+            Err("the work panicked: the clacks broke")
+        );
+        async fn breaks() -> Result<u8, String> {
+            panic!("no semaphore")
+        }
+        let note = Work::future_or(breaks(), Err).wait();
+        assert!(
+            note.downcast_ref::<Result<u8, String>>()
+                .is_some_and(|r| r.as_ref().is_err_and(|e| e.contains("no semaphore")))
+        );
+        let fine = Work::blocking_or(|| 4_u8, |_| 0).wait();
+        assert_eq!(fine.downcast_ref::<u8>(), Some(&4));
     }
 
     #[test]
