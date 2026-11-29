@@ -19,8 +19,8 @@ before you change code.
 Test the crate you changed as you work. CI runs `scripts/check-changed` on every pull
 request and push to main, so a change that hits one crate runs that crate's checks: clippy
 and tests for the crates it touches and the crates that depend on them. The root package
-is the integration layer, which should be very small; it is checked when it or the core
-changed. The whole workspace, the mixes and `cargo deny` run when a shared file changed
+is the integration layer, which should be very small; on a pull request it is checked when
+it or the core changed, and on main after every change that lands. The whole workspace, the mixes and `cargo deny` run when a shared file changed
 (the root `Cargo.toml`, `Cargo.lock`, `.cargo/`, `.config/`, CI). CI builds with
 `--locked`, so commit a `Cargo.lock` that changed.
 

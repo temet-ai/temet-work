@@ -38,7 +38,11 @@ jobs:
         with:
           fetch-depth: 0
       - id: plan
-        run: scripts/check-changed --github-output "$GITHUB_OUTPUT" --base "${{ github.event.pull_request.base.sha || github.event.before }}"
+        # On main the root package, the integration layer, also runs for a change in any crate.
+        run: >-
+          scripts/check-changed --github-output "$GITHUB_OUTPUT"
+          --base "${{ github.event.pull_request.base.sha || github.event.before }}"
+          ${{ github.event_name == 'push' && '--integration' || '' }}
 
   rust:
     needs: changes

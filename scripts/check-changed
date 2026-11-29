@@ -4,6 +4,7 @@
     scripts/check-changed                  lint and test what this branch changed from origin/main
     scripts/check-changed --plan           say what it would run, and why
     scripts/check-changed --base REV       compare with REV instead
+    scripts/check-changed --integration    also check the root package, as CI does on main
     scripts/check-changed --github-output FILE   write the plan for CI's jobs to FILE
 
 The change is every file that differs between the base (the merge base with origin/main,
@@ -16,7 +17,8 @@ or REV) and the working tree, untracked files included. Each file counts as foll
 - src/, tests/ or build.rs: the root package, the integration layer.
 
 The root package is checked when its own files change or the core does, not for a change
-in any other crate. A crate's Cargo.toml also brings the mixes and cargo deny. The desktop
+in any other crate on a pull request. With --integration (CI on a push to main) it is
+checked whenever a crate changed, so its tests run once for every change that lands. A crate's Cargo.toml also brings the mixes and cargo deny. The desktop
 app, a workspace of its own in app/, is checked when app/ or a crate it uses changes.
 Anything else (scripts, .claude/, assets outside the crates) has no Rust check.
 """
@@ -72,7 +74,7 @@ def app_uses(crates):
     return used
 
 
-def plan(files, crates):
+def plan(files, crates, integration=False):
     root = next(n for n, c in crates.items() if c["folder"] == "")
     core = next((n for n in crates if n.endswith("-core")), None)
     reasons, touched, manifests, full, app = [], set(), False, False, False
@@ -103,7 +105,7 @@ def plan(files, crates):
             if n not in affected and n != root and c["deps"] & affected:
                 affected.add(n)
                 grew = True
-    if root in touched or (core and core in touched):
+    if root in touched or (core and core in touched) or (integration and affected):
         affected.add(root)
     app = app or full or bool(touched & app_uses(crates))
     for n in sorted(touched):
@@ -134,6 +136,8 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--base", help="compare with this commit (default: the merge base with origin/main)")
     ap.add_argument("--plan", action="store_true", help="say what would run, and run nothing")
+    ap.add_argument("--integration", action="store_true",
+                    help="also check the root package for a change in any crate (CI on main)")
     ap.add_argument("--github-output", metavar="FILE", help="write the plan as GitHub Actions outputs")
     a = ap.parse_args()
 
@@ -152,7 +156,7 @@ def main():
         p = plan(["Cargo.toml"], crates)
         p["reasons"] = ["no base to compare with, so the whole workspace"]
     else:
-        p = plan(changed_files(base), crates)
+        p = plan(changed_files(base), crates, a.integration)
 
     if a.github_output:
         with open(a.github_output, "a") as out:

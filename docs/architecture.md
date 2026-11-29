@@ -421,7 +421,7 @@ features.
 | Storage tests write a fresh log file per test under `CARGO_TARGET_TMPDIR`; there is no database tier. | |
 | Tests against live services run nightly, behind a feature. | |
 | A crate's tests test that crate with its own fixtures. A change that fails another crate's tests is a coupling fault to fix, not a snapshot to record again. | |
-| While working, run only the changed crate: `cargo nextest run -p <crate>`. CI runs the crates a change touches and the crates that depend on them, with the budget; the root package, the integration layer, when it or the core changed; the workspace, the mixes and `cargo deny` when a shared file changed; nothing for `.md` files and `docs/`. | `scripts/check-changed`, `.github/workflows/ci.yml` |
+| While working, run only the changed crate: `cargo nextest run -p <crate>`. CI runs the crates a change touches and the crates that depend on them, with the budget; the root package, the integration layer, when it or the core changed, and on main for every change; the workspace, the mixes and `cargo deny` when a shared file changed; nothing for `.md` files and `docs/`. | `scripts/check-changed`, `.github/workflows/ci.yml` |
 | Every test runs sandboxed (`TEMET_WORK_SANDBOX=1`) and in UTC. | `.cargo/config.toml` |
 
 ## What comes next
