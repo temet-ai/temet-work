@@ -66,6 +66,8 @@ expect refused "a session's code commit on main" session git commit -q -m "chang
 expect pass "a person's code commit on main" git commit -q -m "change"
 change docs/a.md
 expect pass "a session's docs commit on main" session git commit -q -m "docs"
+change crates/runner/README.md
+expect pass "a session's .md commit anywhere on main" session git commit -q -m "readme"
 expect refused "main takes no folders" session "$scope" src
 
 git checkout -q -b runner-work
@@ -88,6 +90,8 @@ change crates/runner/Cargo.toml
 expect pass "Cargo.lock with the folder's Cargo.toml" session git commit -q -m "change"
 change docs/b.md
 expect pass "docs/ is always open" session git commit -q -m "docs"
+change crates/core/NOTES.md
+expect pass "an .md file in another crate is open" session git commit -q -m "notes"
 change crates/core/b.rs
 expect pass "a person's commit outside them" git commit -q -m "change"
 git checkout -q main

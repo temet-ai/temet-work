@@ -1,11 +1,17 @@
 name: CI
 
 # Every pull request and push to main, Linux only: the full platform matrix runs
-# on release tags (release.yml), so a PR push costs minutes, not hours.
+# on release tags (release.yml), so a PR push costs minutes, not hours. A change to
+# .md files or docs/ alone runs nothing. Otherwise the changes job picks what to
+# check from the files that changed (scripts/check-changed): the crates touched and
+# the crates that depend on them, the root package when it or the core changed, the
+# whole workspace when a shared file changed.
 on:
   pull_request:
+    paths-ignore: ['**.md', 'docs/**']
   push:
     branches: [main]
+    paths-ignore: ['**.md', 'docs/**']
 
 permissions:
   contents: read
@@ -19,7 +25,24 @@ env:
   CARGO_TERM_COLOR: always
 
 jobs:
+  changes:
+    runs-on: ubuntu-22.04
+    outputs:
+      rust: ${{ steps.plan.outputs.rust }}
+      packages: ${{ steps.plan.outputs.packages }}
+      mixes: ${{ steps.plan.outputs.mixes }}
+      deny: ${{ steps.plan.outputs.deny }}
+      app: ${{ steps.plan.outputs.app }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - id: plan
+        run: scripts/check-changed --github-output "$GITHUB_OUTPUT" --base "${{ github.event.pull_request.base.sha || github.event.before }}"
+
   rust:
+    needs: changes
+    if: needs.changes.outputs.rust == 'true'
     runs-on: ubuntu-22.04
     steps:
       - uses: actions/checkout@v4
@@ -35,22 +58,27 @@ jobs:
       - name: Format
         run: cargo fmt --all --check
       - name: Licences, advisories and sources
+        if: needs.changes.outputs.deny == 'true'
         run: cargo deny check
       - name: Clippy
-        run: cargo clippy --workspace --all-features --all-targets --locked -- -D warnings
+        run: cargo clippy ${{ needs.changes.outputs.packages }} --all-features --all-targets --locked -- -D warnings
       - name: Tests
-        run: cargo nextest run --workspace --all-features --locked --profile ci
+        run: cargo nextest run ${{ needs.changes.outputs.packages }} --all-features --locked --profile ci
       # A crate whose suite passes 10 s fails the build (docs/architecture.md, "Tests").
       - name: Test time budget
         run: scripts/test-budget target/nextest/ci/junit.xml --seconds 10
-      # No parts, each part alone, all parts, each adapter with its family.
+      # No parts, each part alone, all parts, each adapter with its family: when the root
+      # package, a manifest or a shared file changed.
       - name: Mixes
+        if: needs.changes.outputs.mixes == 'true'
         run: scripts/check-mixes
 
   # The desktop app is a workspace of its own (docs/ui.md), so the job above does not
-  # build it. No path filter: a change to the core or the style crate that breaks the
-  # app fails here, on its own pull request.
+  # build it. It runs when app/ or a crate the app builds with (the core, the style
+  # crate) changed, so a change to those that breaks the app fails on its own pull request.
   app:
+    needs: changes
+    if: needs.changes.outputs.app == 'true'
     runs-on: ubuntu-22.04
     defaults:
       run:

@@ -9,17 +9,23 @@ before you change code.
 | What | Command |
 |---|---|
 | Name the folders a branch works in, before its first commit | `scripts/scope crates/<crate> ...` |
-| Test the crate you changed | `cargo nextest run -p <crate>` |
-| Test the workspace and its time budget | `cargo nextest run --workspace --all-features --profile ci && scripts/test-budget` |
+| Test the crate you changed, as you work | `cargo nextest run -p <crate>` |
+| Lint and test what the branch changed, as CI does | `scripts/check-changed` (`--plan` says what it would run) |
 | Check every mix of parts | `scripts/check-mixes` |
-| Lint | `cargo clippy --workspace --all-features --all-targets -- -D warnings` |
 | Licences and advisories | `cargo deny check` |
 | Check the desktop app, a workspace of its own in `app/` | `(cd app && cargo clippy --all-targets -- -D warnings && cargo nextest run)` |
 | See what the desktop app draws, offscreen | `(cd app && cargo run --example shots --features shots -- target/shots)` |
 
-Test the crate you changed as you work. CI runs the rest of the table, apart from the
-shots, on every pull request. It builds with `--locked`, so commit a `Cargo.lock` that
-changed.
+Test the crate you changed as you work. CI runs `scripts/check-changed` on every pull
+request and push to main, so a change that hits one crate runs that crate's checks: clippy
+and tests for the crates it touches and the crates that depend on them. The root package
+is the integration layer, which should be very small; it is checked when it or the core
+changed. The whole workspace, the mixes and `cargo deny` run when a shared file changed
+(the root `Cargo.toml`, `Cargo.lock`, `.cargo/`, `.config/`, CI). CI builds with
+`--locked`, so commit a `Cargo.lock` that changed.
+
+A change to `.md` files or `docs/` alone needs no pull request: commit it to main and
+push. CI does not run for it.
 
 ## Rules
 

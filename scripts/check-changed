@@ -1,0 +1,189 @@
+#!/usr/bin/env python3
+"""Lint and test only the crates a change touches, as CI does.
+
+    scripts/check-changed                  lint and test what this branch changed from origin/main
+    scripts/check-changed --plan           say what it would run, and why
+    scripts/check-changed --base REV       compare with REV instead
+    scripts/check-changed --github-output FILE   write the plan for CI's jobs to FILE
+
+The change is every file that differs between the base (the merge base with origin/main,
+or REV) and the working tree, untracked files included. Each file counts as follows:
+
+- a .md file anywhere, or anything under docs/: nothing to check;
+- a shared file (the root Cargo.toml, Cargo.lock, .cargo/, .config/, deny.toml, CI and the
+  check scripts): the whole workspace, its mixes, cargo deny and the desktop app;
+- a file in a crate's folder: that crate, and the workspace crates that depend on it;
+- src/, tests/ or build.rs: the root package, the integration layer.
+
+The root package is checked when its own files change or the core does, not for a change
+in any other crate. A crate's Cargo.toml also brings the mixes and cargo deny. The desktop
+app, a workspace of its own in app/, is checked when app/ or a crate it uses changes.
+Anything else (scripts, .claude/, assets outside the crates) has no Rust check.
+"""
+
+import argparse
+import json
+import subprocess
+import sys
+from pathlib import Path
+
+ROOT = Path(subprocess.run(["git", "rev-parse", "--show-toplevel"], check=True,
+                          capture_output=True, text=True).stdout.strip())
+SHARED_FILES = {"Cargo.toml", "Cargo.lock", "deny.toml", "rust-toolchain", "rust-toolchain.toml",
+                "clippy.toml", "rustfmt.toml", ".github/workflows/ci.yml",
+                "scripts/check-changed", "scripts/check-mixes", "scripts/test-budget"}
+SHARED_DIRS = (".cargo/", ".config/")
+ROOT_INPUTS = ("src/", "tests/", "build.rs")
+
+
+def git(*args):
+    return subprocess.run(["git", *args], cwd=ROOT, check=True, capture_output=True, text=True).stdout
+
+
+def changed_files(base):
+    files = set(git("diff", "--name-only", "--no-renames", base).split("\n"))
+    files |= set(git("ls-files", "--others", "--exclude-standard").split("\n"))
+    files.discard("")
+    return sorted(files)
+
+
+def workspace():
+    meta = json.loads(subprocess.run(
+        ["cargo", "metadata", "--format-version", "1", "--no-deps"],
+        cwd=ROOT, check=True, capture_output=True, text=True).stdout)
+    crates = {}
+    for p in meta["packages"]:
+        folder = Path(p["manifest_path"]).parent.relative_to(ROOT).as_posix()
+        deps = {d["name"] for d in p["dependencies"] if d.get("path")}
+        crates[p["name"]] = {"folder": "" if folder == "." else folder + "/", "deps": deps}
+    return crates
+
+
+def app_uses(crates):
+    """The workspace crates the desktop app builds with, through path dependencies."""
+    text = (ROOT / "app" / "Cargo.toml").read_text() if (ROOT / "app" / "Cargo.toml").exists() else ""
+    used = {name for name, c in crates.items() if c["folder"] and f'"../{c["folder"].rstrip("/")}"' in text}
+    todo = list(used)
+    while todo:
+        for d in crates[todo.pop()]["deps"]:
+            if d in crates and d not in used:
+                used.add(d)
+                todo.append(d)
+    return used
+
+
+def plan(files, crates):
+    root = next(n for n, c in crates.items() if c["folder"] == "")
+    core = next((n for n in crates if n.endswith("-core")), None)
+    reasons, touched, manifests, full, app = [], set(), False, False, False
+    for f in files:
+        if f.endswith(".md") or f.startswith("docs/"):
+            continue
+        if f in SHARED_FILES or f.startswith(SHARED_DIRS):
+            full = True
+            reasons.append(f"{f}: shared, so the whole workspace")
+            continue
+        if f.startswith("app/"):
+            app = True
+            continue
+        owner = max((n for n, c in crates.items() if c["folder"] and f.startswith(c["folder"])),
+                    key=lambda n: len(crates[n]["folder"]), default=None)
+        if owner is None and f.startswith(ROOT_INPUTS):
+            owner = root
+        if owner is None:
+            continue
+        touched.add(owner)
+        if f.endswith("/Cargo.toml"):
+            manifests = True
+    affected = set(touched)
+    grew = True
+    while grew:
+        grew = False
+        for n, c in crates.items():
+            if n not in affected and n != root and c["deps"] & affected:
+                affected.add(n)
+                grew = True
+    if root in touched or (core and core in touched):
+        affected.add(root)
+    app = app or full or bool(touched & app_uses(crates))
+    for n in sorted(touched):
+        reasons.append(f"{crates[n]['folder'] or 'the root package'}: changed")
+    for n in sorted(affected - touched):
+        reasons.append(f"{n}: depends on a changed crate")
+    return {
+        "rust": full or bool(affected),
+        "full": full,
+        "packages": sorted(affected),
+        "mixes": full or manifests or root in touched,
+        "deny": full or manifests,
+        "app": app,
+        "reasons": reasons,
+    }
+
+
+def args_for(p):
+    return ["--workspace"] if p["full"] else [a for n in p["packages"] for a in ("-p", n)]
+
+
+def run(cmd):
+    print("+ " + " ".join(cmd), flush=True)
+    return subprocess.run(cmd, cwd=ROOT).returncode == 0
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    ap.add_argument("--base", help="compare with this commit (default: the merge base with origin/main)")
+    ap.add_argument("--plan", action="store_true", help="say what would run, and run nothing")
+    ap.add_argument("--github-output", metavar="FILE", help="write the plan as GitHub Actions outputs")
+    a = ap.parse_args()
+
+    # A push that opens a branch has an all-zero "before": compare with main instead.
+    base = None if a.base and set(a.base) == {"0"} else a.base
+    if base is None:
+        try:
+            base = git("merge-base", "origin/main", "HEAD").strip()
+        except subprocess.CalledProcessError:
+            base = None
+    elif subprocess.run(["git", "cat-file", "-e", base + "^{commit}"], cwd=ROOT,
+                        capture_output=True).returncode != 0:
+        base = None
+    crates = workspace()
+    if base is None:
+        p = plan(["Cargo.toml"], crates)
+        p["reasons"] = ["no base to compare with, so the whole workspace"]
+    else:
+        p = plan(changed_files(base), crates)
+
+    if a.github_output:
+        with open(a.github_output, "a") as out:
+            for k in ("rust", "full", "mixes", "deny", "app"):
+                print(f"{k}={'true' if p[k] else 'false'}", file=out)
+            print(f"packages={' '.join(args_for(p))}", file=out)
+    if a.plan or a.github_output:
+        print("\n".join(p["reasons"]) or "nothing to check: only .md files, docs/ or files with no Rust check")
+        if p["rust"]:
+            print("crates: " + ("the whole workspace" if p["full"] else " ".join(p["packages"])))
+        print("mixes: %s, cargo deny: %s, desktop app: %s" % tuple(
+            "yes" if p[k] else "no" for k in ("mixes", "deny", "app")))
+        return 0
+
+    ok = True
+    if p["rust"]:
+        pkgs = args_for(p)
+        ok &= run(["cargo", "clippy", *pkgs, "--all-features", "--all-targets", "--", "-D", "warnings"])
+        ok &= run(["cargo", "nextest", "run", *pkgs, "--all-features"])
+        if p["mixes"]:
+            ok &= run(["scripts/check-mixes"])
+        if p["deny"]:
+            ok &= run(["cargo", "deny", "check"])
+    if p["app"]:
+        print("+ (cd app && cargo clippy --all-targets -- -D warnings && cargo nextest run)", flush=True)
+        ok &= subprocess.run("cargo clippy --all-targets -- -D warnings && cargo nextest run",
+                             shell=True, cwd=ROOT / "app").returncode == 0
+    if not p["rust"] and not p["app"]:
+        print("nothing to check: only .md files, docs/ or files with no Rust check")
+    return 0 if ok else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())
