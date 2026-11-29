@@ -1,0 +1,122 @@
+#!/usr/bin/env bash
+# The folders a branch's work is in, and the check that keeps a session's commits inside them.
+#
+#   scripts/scope crates/runner crates/runner-herdr   name this branch's folders, once
+#   scripts/scope                                      show this branch's folders
+#   scripts/scope --all                                show every branch's folders
+#   scripts/scope --check                              the pre-commit check (scripts/hooks/pre-commit)
+#
+# Paths are from the repository's top. The check applies to Claude Code sessions (CLAUDECODE
+# is set) and passes every other commit. A session's commit may touch only its branch's
+# folders and docs/, and Cargo.lock when a Cargo.toml in those folders changes with it.
+# A session names a branch's folders once and does not change them: work in another folder
+# goes on a branch of its own. On the default branch, or with no branch, a session commits
+# only docs/. Landing a branch (a merge, a squash, a rebase, a cherry-pick) is not checked.
+# The folders live in git config as branch.<name>.scope, so they go when the branch does.
+set -euo pipefail
+
+say() { printf '%s\n' "$*" >&2; }
+
+top=$(git rev-parse --show-toplevel)
+gitdir=$(git rev-parse --git-dir)
+branch=$(git symbolic-ref --quiet --short HEAD || true)
+default=$(git symbolic-ref --quiet --short refs/remotes/origin/HEAD 2>/dev/null || echo origin/main)
+default=${default#origin/}
+session=${CLAUDECODE:-}
+
+folders() { git config --get-all "branch.$1.scope" 2>/dev/null || true; }
+
+in_scope() { # PATH FOLDER...
+    local path=$1 f
+    shift
+    case $path in docs/*) return 0 ;; esac
+    for f in "$@"; do
+        [ "$path" = "$f" ] && return 0
+        case $path in "$f"/*) return 0 ;; esac
+    done
+    return 1
+}
+
+check() {
+    [ -n "$session" ] || exit 0
+    if git rev-parse -q --verify MERGE_HEAD >/dev/null ||
+        git rev-parse -q --verify CHERRY_PICK_HEAD >/dev/null ||
+        git rev-parse -q --verify REVERT_HEAD >/dev/null ||
+        [ -e "$gitdir/SQUASH_MSG" ] || [ -d "$gitdir/rebase-merge" ] || [ -d "$gitdir/rebase-apply" ]; then
+        exit 0
+    fi
+    local scope=() staged=() outside=() p
+    if [ -n "$branch" ] && [ "$branch" != "$default" ]; then
+        while IFS= read -r p; do scope+=("$p"); done < <(folders "$branch")
+        if [ ${#scope[@]} -eq 0 ]; then
+            say "pre-commit: refused, branch $branch names no folders yet. Name the folders its work"
+            say "is in, once: scripts/scope crates/runner [crates/runner-herdr ...]. docs/ is always"
+            say "open. The root Cargo.toml, crates/core, src/ and tests/ rebuild the whole workspace:"
+            say "name them only when this branch's work changes them."
+            exit 1
+        fi
+    fi
+    while IFS= read -r p; do staged+=("$p"); done < <(git diff --cached --name-only --no-renames --diff-filter=ACDMRT)
+    local toml=0
+    for p in ${staged[@]+"${staged[@]}"}; do
+        case $p in */Cargo.toml) in_scope "$p" ${scope[@]+"${scope[@]}"} && toml=1 ;; esac
+    done
+    for p in ${staged[@]+"${staged[@]}"}; do
+        in_scope "$p" ${scope[@]+"${scope[@]}"} && continue
+        [ "$p" = Cargo.lock ] && [ "$toml" -eq 1 ] && continue
+        outside+=("$p")
+    done
+    [ ${#outside[@]} -eq 0 ] && exit 0
+    if [ ${#scope[@]} -eq 0 ]; then
+        say "pre-commit: refused, a session commits only docs/ on ${branch:-a detached HEAD}."
+        say "Make a branch and worktree for this work and name its folders there with scripts/scope."
+    else
+        say "pre-commit: refused, this commit touches files outside branch $branch's folders"
+        say "(${scope[*]}, and docs/)."
+    fi
+    say "Outside:"
+    printf '  %s\n' "${outside[@]}" >&2
+    if [ ${#scope[@]} -gt 0 ]; then
+        say "Commit only the files inside them here. A change elsewhere is its own piece of work:"
+        say "make a branch and worktree for it and name its folders there with scripts/scope."
+    fi
+    exit 1
+}
+
+case ${1:-} in
+--check) check ;;
+--all)
+    git config --get-regexp '^branch\..*\.scope$' | sed -E 's/^branch\.(.*)\.scope /\1 /' || true
+    exit 0
+    ;;
+"")
+    [ -n "$branch" ] || { say "scope: no branch"; exit 1; }
+    folders "$branch"
+    exit 0
+    ;;
+-*) say "scope: unknown option $1"; exit 2 ;;
+esac
+
+[ -n "$branch" ] || { say "scope: a detached HEAD has no folders; make a branch first"; exit 1; }
+if [ "$branch" = "$default" ]; then
+    say "scope: $default takes no folders; a session commits only docs/ on it. Make a branch for this work."
+    exit 1
+fi
+if [ -n "$session" ] && [ -n "$(folders "$branch")" ]; then
+    say "scope: branch $branch already names its folders: $(folders "$branch" | tr '\n' ' ')"
+    say "A session does not change them. Work in another folder goes on a branch of its own."
+    exit 1
+fi
+names=()
+for f in "$@"; do
+    f=${f#./}
+    f=${f%/}
+    case $f in
+    "" | . | crates | /* | ..* | */..*) say "scope: $f is not one folder of this repository"; exit 1 ;;
+    esac
+    [ -e "$top/$f" ] || [ -d "$(dirname "$top/$f")" ] || { say "scope: no $f in this repository"; exit 1; }
+    names+=("$f")
+done
+git config --unset-all "branch.$branch.scope" 2>/dev/null || true
+for f in ${names[@]+"${names[@]}"}; do git config --add "branch.$branch.scope" "$f"; done
+say "scope: branch $branch works in ${names[*]} (and docs/)"

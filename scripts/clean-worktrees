@@ -1,0 +1,112 @@
+#!/usr/bin/env bash
+# Removes this repository's worktrees whose work is already on origin's default branch,
+# with their build folders, and deletes their local branches. Claude Code starts it in the
+# background when a session starts and when one ends (.claude/settings.json); it is safe to
+# run by hand. Each removal is logged to clean-worktrees.log in the repository's .git.
+#
+#   scripts/clean-worktrees              remove what is merged and idle
+#   scripts/clean-worktrees --dry-run    say what it would remove, and why it keeps the rest
+#   scripts/clean-worktrees --after PID  first wait, up to a minute, for process PID to end
+#                                        (the session that is ending)
+#
+# A worktree's work is on the default branch when merging its HEAD into it changes nothing,
+# which also holds after a squash merge. A worktree is kept when it is the main checkout, has
+# a tracked change or an untracked file that is not ignored, has a live process working in
+# it, was used in the last hour (git or a build), or is locked, unless the lock names a pid
+# that has ended, as Claude Code's agent worktrees do.
+set -euo pipefail
+
+dry=0 after=''
+while [ $# -gt 0 ]; do
+    case $1 in
+    --dry-run) dry=1 ;;
+    --after) after=${2:-}; shift ;;
+    *) echo "clean-worktrees: unknown argument $1" >&2; exit 2 ;;
+    esac
+    shift
+done
+if [ -n "$after" ]; then
+    for _ in $(seq 60); do kill -0 "$after" 2>/dev/null || break; sleep 1; done
+fi
+
+git rev-parse --git-dir >/dev/null 2>&1 || exit 0
+default=$(git symbolic-ref --quiet --short refs/remotes/origin/HEAD 2>/dev/null || echo origin/main)
+git rev-parse -q --verify "$default^{commit}" >/dev/null || exit 0
+main_tree=$(git rev-parse "$default^{tree}")
+log="$(git rev-parse --path-format=absolute --git-common-dir)/clean-worktrees.log"
+# Each live process's working directory, as "pid path" lines.
+cwds=$(lsof -n -d cwd -F pn 2>/dev/null | awk '/^p/ { pid = substr($0, 2) } /^n/ { print pid, substr($0, 2) }' || true)
+
+in_use() { # PATH
+    printf '%s\n' "$cwds" | while read -r pid path; do
+        [ "$pid" != "$$" ] || continue
+        if [ "$path" = "$1" ] || case $path in "$1"/*) true ;; *) false ;; esac; then
+            echo "$pid"
+            break
+        fi
+    done
+}
+
+first=1
+path='' head='' branch='' locked='' lockreason=''
+consider() {
+    [ -n "$path" ] || return 0
+    if [ "$first" -eq 1 ]; then first=0; return 0; fi
+    [ -d "$path" ] || return 0
+    local why='' pid wtgit
+    if [ -n "$locked" ]; then
+        pid=$(printf '%s' "$lockreason" | sed -n -E 's/.*pid ([0-9]+).*/\1/p')
+        if [ -z "$pid" ]; then
+            why="locked: $lockreason"
+        elif kill -0 "$pid" 2>/dev/null; then
+            why="locked by live pid $pid"
+        fi
+    fi
+    if [ -z "$why" ]; then
+        local tree
+        tree=$(git merge-tree --write-tree "$default" "$head" 2>/dev/null || true)
+        [ "$tree" = "$main_tree" ] || why="not on $default"
+    fi
+    if [ -z "$why" ]; then
+        # Before status, which may refresh the index.
+        wtgit=$(git -C "$path" rev-parse --absolute-git-dir)
+        if [ -n "$(find "$wtgit" -maxdepth 2 -mmin -60 -print 2>/dev/null | head -1)" ] ||
+            [ -n "$(find "$path/target" "$path/app/target" -maxdepth 3 -mmin -60 -print 2>/dev/null | head -1)" ]; then
+            why="used in the last hour"
+        fi
+    fi
+    if [ -z "$why" ] && [ -n "$(git --no-optional-locks -C "$path" status --porcelain 2>/dev/null | head -1)" ]; then
+        why="has changes"
+    fi
+    if [ -z "$why" ]; then
+        pid=$(in_use "$path")
+        [ -z "$pid" ] || why="pid $pid works in it"
+    fi
+    if [ -n "$why" ]; then
+        [ "$dry" -eq 1 ] && echo "keep   $path ($why)"
+        return 0
+    fi
+    if [ "$dry" -eq 1 ]; then
+        echo "remove $path${branch:+ and branch $branch}"
+        return 0
+    fi
+    [ -z "$locked" ] || git worktree unlock "$path"
+    git worktree remove --force "$path"
+    [ -z "$branch" ] || git branch -D "$branch" >/dev/null 2>&1 || true
+    echo "$(date '+%Y-%m-%d %H:%M') removed $path${branch:+ and branch $branch}, merged into $default" | tee -a "$log"
+}
+
+while IFS= read -r line; do
+    case $line in
+    "worktree "*)
+        consider
+        path=${line#worktree } head='' branch='' locked='' lockreason=''
+        ;;
+    "HEAD "*) head=${line#HEAD } ;;
+    "branch "*) branch=${line#branch refs/heads/} ;;
+    locked) locked=1 ;;
+    "locked "*) locked=1 lockreason=${line#locked } ;;
+    esac
+done < <(git worktree list --porcelain)
+consider
+[ "$dry" -eq 1 ] || git worktree prune
