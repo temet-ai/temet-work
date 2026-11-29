@@ -239,8 +239,8 @@ while the issue merges, deploys or is verified. Reopening a done issue clears th
 person who wants a listed issue built reopens it.
 
 When the verify check fails, the issue goes back to its author to be fixed, and the daemon
-reopens it in its tracker, since the merge may have closed it there: GitHub through
-`gh issue reopen`, Jira through the first transition out of the Done status category. It
+reopens it in its tracker, since the merge may have closed it there: GitHub
+by setting its state to open through its REST API, Jira through the first transition out of the Done status category. It
 posts no comment. It syncs the issue's project at once to do this, and tries again at each
 sync until a sync lists the issue as open. A failed reopen, such as a Jira workflow with no
 transition out of Done, is listed under Problems with the tracker's error, and the daemon

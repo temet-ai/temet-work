@@ -461,7 +461,7 @@ as the window's Refine dialog does with Save, and hand it to a refiner, as it do
 when it changed, the person's checks when given, and whether it was sent.
 
 - The title is written to the issue in its tracker before anything is logged: GitHub
-  through `gh issue edit KEY --repo NAME --title TITLE`, Jira as the issue's summary. When
+  by setting the issue's title through its REST API, Jira as the issue's summary. When
   the tracker refuses it or cannot be reached, the refine is refused with the tracker's
   reason and nothing is logged. Once written, `status`, `issue` and `status --json` show
   it at once. It is stored with control characters dropped and each run of spaces and line

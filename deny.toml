@@ -30,7 +30,9 @@ yanked = "deny"
 # Each ignore names the crate it is reached through, why it stays, and the date
 # it was checked, e.g.
 # { id = "RUSTSEC-2025-0141", reason = "bincode, through syntect; unmaintained, no replacement (checked 2026-10-15)" },
-ignore = []
+ignore = [
+    { id = "RUSTSEC-2026-0543", reason = "chrono, through octocrab (the GitHub adapters); unmaintained, not a vulnerability, no upgrade; octocrab is moving to jiff (checked 2026-11-29)" },
+]
 
 [bans]
 multiple-versions = "allow"
