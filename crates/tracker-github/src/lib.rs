@@ -1,16 +1,14 @@
-//! GitHub issues and milestones, through GitHub's REST API with octocrab, in
-//! the daemon's own process. Reads go through a client that keeps each
-//! answer's ETag and asks again with it, so a read of something unchanged comes
-//! back 304, costs no rate limit and is answered from memory. Writes go through
-//! a client that keeps nothing. The token is `GITHUB_TOKEN` (or `GH_TOKEN`).
-//! Tests run against a fake of the API on a local socket; the live test reads a
-//! public repository and never writes.
+//! GitHub issues and milestones, through GitHub's REST API with temet-work's
+//! own client (`github-rest`), in the daemon's process. A read is sent with the
+//! ETag of the last answer to it, so one of something unchanged comes back 304,
+//! costs no rate limit and is answered from memory; a write is sent once. The
+//! token is `GITHUB_TOKEN` (or `GH_TOKEN`). Tests run against a fake of the API
+//! on a local socket; the live test reads a public repository and never writes.
 //!
 //! While `TEMET_WORK_SANDBOX` is set to anything but empty, as it is in every
 //! test run, the adapter that [`GitHub::default`] makes calls nothing.
 
-use octocrab::service::middleware::cache::mem::InMemoryCache;
-use octocrab::{Octocrab, Page};
+use github_rest::{GITHUB, Kind, web_host};
 use serde_json::{Value, json};
 use temet_work_tracker::{
     TrackedIssue, TrackedMilestone, Tracker, TrackerError, depends_on, is_date,
@@ -19,134 +17,58 @@ use temet_work_tracker::{
 /// The most open issues read from one repository.
 const LIMIT: usize = 1000;
 
-/// The host GitHub is on when `GH_HOST` names none.
-const GITHUB: &str = "github.com";
-
-/// GitHub's REST API at one address: a client for reads that keeps ETags, one
-/// for writes, and the runtime their requests run on. A call blocks the thread
-/// it is made on, which in the daemon is one of its work threads.
-pub struct Api {
-    reads: Octocrab,
-    writes: Octocrab,
-    runtime: tokio::runtime::Runtime,
-}
+/// GitHub's REST API as the tracker calls it, with its answers in the
+/// tracker's errors.
+pub struct Api(github_rest::Api);
 
 impl Api {
-    /// The API at `base` (`https://api.github.com`, or `https://HOST/api/v3` on
-    /// a GitHub Enterprise server), signed in with `token` when there is one.
+    /// The API at `base` (`https://api.github.com`, `https://HOST/api/v3`, or a
+    /// local test server's address), signed in with `token` when there is one.
     pub fn new(base: &str, token: Option<&str>) -> Result<Self, String> {
-        let runtime = tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()
-            .map_err(|e| format!("cannot start a runtime for GitHub: {e}"))?;
-        let _in = runtime.enter();
-        let client = |cached: bool| -> Result<Octocrab, String> {
-            let mut builder = Octocrab::builder()
-                .base_uri(base)
-                .map_err(|e| format!("{base} is not an address GitHub is at: {e}"))?;
-            if let Some(token) = token {
-                builder = builder.personal_token(token.to_string());
-            }
-            if cached {
-                builder = builder.cache(InMemoryCache::new());
-            }
-            builder
-                .build()
-                .map_err(|e| format!("cannot make a GitHub client: {e}"))
-        };
-        Ok(Self {
-            reads: client(true)?,
-            writes: client(false)?,
-            runtime,
-        })
+        github_rest::Api::new(base, token)
+            .map(Self)
+            .map_err(|e| e.to_string())
     }
 
-    /// The API this daemon's environment names: the host `GH_HOST` names, or
-    /// github.com, with the token in `GITHUB_TOKEN` or `GH_TOKEN`.
+    /// The API the daemon's environment names ([`github_rest::Api::from_env`]).
     pub fn from_env() -> Result<Self, String> {
-        let var = |name: &str| std::env::var(name).ok().filter(|v| !v.is_empty());
-        let host = web_host(&var("GH_HOST").unwrap_or_default());
-        let base = if host == GITHUB {
-            "https://api.github.com".to_string()
-        } else {
-            format!("https://{host}/api/v3")
-        };
-        let token = var("GITHUB_TOKEN").or_else(|| var("GH_TOKEN"));
-        Self::new(&base, token.as_deref())
+        github_rest::Api::from_env()
+            .map(Self)
+            .map_err(|e| e.to_string())
     }
 
-    /// Every item of a list at `route`, page by page, up to `most`.
     fn all(
         &self,
         route: &str,
         query: &[(&str, &str)],
         most: usize,
     ) -> Result<Vec<Value>, TrackerError> {
-        self.runtime.block_on(async {
-            let mut page: Page<Value> = self.reads.get(route, Some(query)).await.map_err(error)?;
-            let mut all = page.take_items();
-            while all.len() < most {
-                let Some(next) = self
-                    .reads
-                    .get_page::<Value>(&page.next)
-                    .await
-                    .map_err(error)?
-                else {
-                    break;
-                };
-                page = next;
-                all.extend(page.take_items());
-            }
-            Ok(all)
-        })
+        let query: Vec<String> = query.iter().map(|(k, v)| format!("{k}={v}")).collect();
+        let route = format!("{route}?{}", query.join("&"));
+        self.0.list(&route, None, most).map_err(error)
     }
 
     fn get(&self, route: &str) -> Result<Value, TrackerError> {
-        self.runtime
-            .block_on(self.reads.get::<Value, _, ()>(route, None))
-            .map_err(error)
+        self.0.get(route).map_err(error)
     }
 
     fn post(&self, route: &str, body: &Value) -> Result<Value, TrackerError> {
-        self.runtime
-            .block_on(self.writes.post::<_, Value>(route, Some(body)))
-            .map_err(error)
+        self.0.post(route, body).map_err(error)
     }
 
     fn patch(&self, route: &str, body: &Value) -> Result<Value, TrackerError> {
-        self.runtime
-            .block_on(self.writes.patch::<Value, _, _>(route, Some(body)))
-            .map_err(error)
+        self.0.patch(route, body).map_err(error)
     }
 }
 
 /// What GitHub's answer means for the tracker: no such repository or issue,
 /// not allowed, or anything else, with GitHub's message and status.
-fn error(e: octocrab::Error) -> TrackerError {
-    if let octocrab::Error::GitHub { source, .. } = &e {
-        let status = source.status_code.as_u16();
-        let why = format!("{} (HTTP {status})", source.message);
-        return match status {
-            404 | 410 => TrackerError::NotFound(why),
-            401 | 403 => TrackerError::Denied(why),
-            _ => TrackerError::Other(why),
-        };
-    }
-    TrackerError::Other(e.to_string())
-}
-
-/// A host as a name, from a name or an address whose scheme and last slash are
-/// dropped; github.com when it is empty.
-fn web_host(host: &str) -> String {
-    let host = host
-        .trim()
-        .trim_start_matches("https://")
-        .trim_start_matches("http://")
-        .trim_end_matches('/');
-    if host.is_empty() {
-        GITHUB.into()
-    } else {
-        host.into()
+fn error(e: github_rest::Error) -> TrackerError {
+    let why = e.to_string();
+    match e.kind {
+        Kind::NotFound => TrackerError::NotFound(why),
+        Kind::Denied => TrackerError::Denied(why),
+        _ => TrackerError::Other(why),
     }
 }
 
@@ -162,14 +84,8 @@ impl Default for GitHub {
     /// GitHub as the daemon's environment names it ([`Api::from_env`]). In the
     /// sandbox it calls nothing.
     fn default() -> Self {
-        let sandbox = std::env::var_os("TEMET_WORK_SANDBOX").is_some_and(|v| !v.is_empty());
-        let api = if sandbox {
-            Err("TEMET_WORK_SANDBOX is set: GitHub is not called".into())
-        } else {
-            Api::from_env()
-        };
         Self {
-            api,
+            api: Api::from_env(),
             host: web_host(&std::env::var("GH_HOST").unwrap_or_default()),
         }
     }

@@ -42,7 +42,7 @@ fn github(seen: Seen) -> String {
                 "/repos/ankh-morpork/watch/commits/c0ffee/check-runs?per_page=100" => {
                     r#"{"total_count":1,"check_runs":[{"name":"rust","status":"completed","conclusion":"success"}]}"#
                 }
-                "/repos/ankh-morpork/watch/commits/c0ffee/status" => {
+                "/repos/ankh-morpork/watch/commits/c0ffee/status?per_page=100" => {
                     r#"{"state":"pending","statuses":[]}"#
                 }
                 _ => r#"{"message":"Not Found"}"#,
@@ -137,7 +137,7 @@ fn each_project_reads_its_pull_request_through_the_adapter_its_code_host_names()
         [
             "/repos/ankh-morpork/watch/pulls/5",
             "/repos/ankh-morpork/watch/commits/c0ffee/check-runs?per_page=100",
-            "/repos/ankh-morpork/watch/commits/c0ffee/status"
+            "/repos/ankh-morpork/watch/commits/c0ffee/status?per_page=100"
         ]
     );
     assert_eq!(

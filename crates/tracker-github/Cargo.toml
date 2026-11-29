@@ -9,7 +9,9 @@ publish.workspace = true
 [dependencies]
 temet-work-tracker.workspace = true
 serde_json.workspace = true
-octocrab.workspace = true
+github-rest.workspace = true
+
+[dev-dependencies]
 tokio.workspace = true
 
 [features]

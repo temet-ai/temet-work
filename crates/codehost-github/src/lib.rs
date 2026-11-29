@@ -1,207 +1,69 @@
-//! GitHub pull requests and their CI, through GitHub's REST API with octocrab,
-//! in the daemon's own process. Reads go through a client that keeps each
-//! answer's ETag and asks again with it, so a read of something unchanged comes
-//! back 304, costs no rate limit and is answered from memory; it keeps the last
-//! [`KEPT`] answers. Merges and job logs go through a client that keeps nothing.
-//! The token is `GITHUB_TOKEN` (or `GH_TOKEN`). Tests run against a fake of the
-//! API on a local socket; the live test reads a public repository and never
-//! writes.
+//! GitHub pull requests and their CI, through GitHub's REST API with
+//! temet-work's own client (`github-rest`), in the daemon's process. A read is
+//! sent with the ETag of the last answer to it, so one of something unchanged
+//! comes back 304, costs no rate limit and is answered from memory; a merge is
+//! sent once, and a job's log is read without keeping it. The token is
+//! `GITHUB_TOKEN` (or `GH_TOKEN`). Tests run against a fake of the API on a
+//! local socket; the live test reads a public repository and never writes.
 //!
 //! While `TEMET_WORK_SANDBOX` is set to anything but empty, as it is in every
 //! test run, the adapter that [`GitHub::default`] makes calls nothing.
 
-use std::collections::{HashMap, VecDeque};
-use std::sync::{Arc, Mutex, PoisonError};
-
-use http::{HeaderMap, Uri};
-use octocrab::Octocrab;
-use octocrab::service::middleware::cache::{CacheKey, CacheStorage, CacheWriter, CachedResponse};
+use github_rest::{GITHUB, Kind, web_host};
 use serde_json::{Value, json};
 use temet_work_codehost::{CheckRun, Checks, CodeHost, CodeHostError, Pull, PullState, RunState};
 
-/// The host GitHub is on when `GH_HOST` names none.
-const GITHUB: &str = "github.com";
+/// The most check runs, or statuses, read for one commit.
+const MOST_CHECKS: usize = 1000;
 
-/// How many answers the read client keeps, with their ETags. A pull request's
-/// checks are read at a new address for each commit, so the oldest go first.
-pub const KEPT: usize = 512;
-
-/// The read client's answers, the newest [`KEPT`] of them.
-#[derive(Clone, Default)]
-struct Kept(Arc<Mutex<KeptAnswers>>);
-
-#[derive(Default)]
-struct KeptAnswers {
-    answers: HashMap<Uri, (CacheKey, CachedResponse)>,
-    order: VecDeque<Uri>,
-}
-
-impl CacheStorage for Kept {
-    fn try_hit(&self, uri: &Uri) -> Option<CacheKey> {
-        let kept = self.0.lock().unwrap_or_else(PoisonError::into_inner);
-        kept.answers.get(uri).map(|(key, _)| key.clone())
-    }
-
-    fn load(&self, uri: &Uri) -> Option<CachedResponse> {
-        let kept = self.0.lock().unwrap_or_else(PoisonError::into_inner);
-        kept.answers.get(uri).map(|(_, answer)| answer.clone())
-    }
-
-    fn writer(&self, uri: &Uri, key: CacheKey, headers: HeaderMap) -> Box<dyn CacheWriter> {
-        Box::new(Keeping {
-            kept: self.clone(),
-            uri: uri.clone(),
-            key: Some(key),
-            answer: CachedResponse {
-                body: Vec::new(),
-                headers,
-            },
-        })
-    }
-}
-
-/// An answer being read, kept once the whole of it has been.
-struct Keeping {
-    kept: Kept,
-    uri: Uri,
-    key: Option<CacheKey>,
-    answer: CachedResponse,
-}
-
-impl CacheWriter for Keeping {
-    fn write_body(&mut self, data: &[u8]) {
-        self.answer.body.extend_from_slice(data);
-    }
-}
-
-impl Drop for Keeping {
-    fn drop(&mut self) {
-        let Some(key) = self.key.take() else { return };
-        let answer = std::mem::take(&mut self.answer);
-        let mut kept = self.kept.0.lock().unwrap_or_else(PoisonError::into_inner);
-        if kept
-            .answers
-            .insert(self.uri.clone(), (key, answer))
-            .is_none()
-        {
-            kept.order.push_back(self.uri.clone());
-        }
-        while kept.order.len() > KEPT {
-            if let Some(oldest) = kept.order.pop_front() {
-                kept.answers.remove(&oldest);
-            }
-        }
-    }
-}
-
-/// GitHub's REST API at one address: a client for reads that keeps ETags, one
-/// for writes and logs, and the runtime their requests run on. A call blocks the
-/// thread it is made on, which in the daemon is one of its work threads.
-pub struct Api {
-    reads: Octocrab,
-    writes: Octocrab,
-    runtime: tokio::runtime::Runtime,
-}
+/// GitHub's REST API as the code host calls it, with its answers in the code
+/// host's errors.
+pub struct Api(github_rest::Api);
 
 impl Api {
-    /// The API at `base` (`https://api.github.com`, or `https://HOST/api/v3` on
-    /// a GitHub Enterprise server), signed in with `token` when there is one.
+    /// The API at `base` (`https://api.github.com`, `https://HOST/api/v3`, or a
+    /// local test server's address), signed in with `token` when there is one.
     pub fn new(base: &str, token: Option<&str>) -> Result<Self, String> {
-        let runtime = tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()
-            .map_err(|e| format!("cannot start a runtime for GitHub: {e}"))?;
-        let _in = runtime.enter();
-        let client = |cached: bool| -> Result<Octocrab, String> {
-            let mut builder = Octocrab::builder()
-                .base_uri(base)
-                .map_err(|e| format!("{base} is not an address GitHub is at: {e}"))?;
-            if let Some(token) = token {
-                builder = builder.personal_token(token.to_string());
-            }
-            if cached {
-                builder = builder.cache(Kept::default());
-            }
-            builder
-                .build()
-                .map_err(|e| format!("cannot make a GitHub client: {e}"))
-        };
-        Ok(Self {
-            reads: client(true)?,
-            writes: client(false)?,
-            runtime,
-        })
+        github_rest::Api::new(base, token)
+            .map(Self)
+            .map_err(|e| e.to_string())
     }
 
-    /// The API this daemon's environment names: the host `GH_HOST` names, or
-    /// github.com, with the token in `GITHUB_TOKEN` or `GH_TOKEN`.
+    /// The API the daemon's environment names ([`github_rest::Api::from_env`]).
     pub fn from_env() -> Result<Self, String> {
-        let var = |name: &str| std::env::var(name).ok().filter(|v| !v.is_empty());
-        let host = web_host(&var("GH_HOST").unwrap_or_default());
-        let base = if host == GITHUB {
-            "https://api.github.com".to_string()
-        } else {
-            format!("https://{host}/api/v3")
-        };
-        let token = var("GITHUB_TOKEN").or_else(|| var("GH_TOKEN"));
-        Self::new(&base, token.as_deref())
+        github_rest::Api::from_env()
+            .map(Self)
+            .map_err(|e| e.to_string())
     }
 
     fn get(&self, route: &str) -> Result<Value, CodeHostError> {
-        self.runtime
-            .block_on(self.reads.get::<Value, _, ()>(route, None))
-            .map_err(error)
+        self.0.get(route).map_err(error)
+    }
+
+    fn list(&self, route: &str, key: &str) -> Result<Vec<Value>, CodeHostError> {
+        self.0.list(route, Some(key), MOST_CHECKS).map_err(error)
     }
 
     fn put(&self, route: &str, body: &Value) -> Result<Value, CodeHostError> {
-        self.runtime
-            .block_on(self.writes.put::<Value, _, _>(route, Some(body)))
-            .map_err(error)
+        self.0.put(route, body).map_err(error)
     }
 
     /// The whole log of the Actions job `job` of `repo`, as text.
     fn job_log(&self, repo: &str, job: u64) -> Result<String, CodeHostError> {
-        let (owner, name) = repo.split_once('/').unwrap_or((repo, ""));
-        let bytes = self
-            .runtime
-            .block_on(
-                self.writes
-                    .workflows(owner, name)
-                    .download_job_logs(job.into()),
-            )
-            .map_err(error)?;
-        let text = String::from_utf8_lossy(&bytes);
-        Ok(text.trim_start_matches('\u{feff}').to_string())
+        self.0
+            .text(&format!("/repos/{repo}/actions/jobs/{job}/logs"))
+            .map_err(error)
     }
 }
 
 /// What GitHub's answer means for the code host: no such repository or pull
 /// request, not allowed, or anything else, with GitHub's message and status.
-fn error(e: octocrab::Error) -> CodeHostError {
-    if let octocrab::Error::GitHub { source, .. } = &e {
-        let status = source.status_code.as_u16();
-        let why = format!("{} (HTTP {status})", source.message);
-        return match status {
-            404 | 410 => CodeHostError::NotFound(why),
-            401 | 403 => CodeHostError::Denied(why),
-            _ => CodeHostError::Other(why),
-        };
-    }
-    CodeHostError::Other(e.to_string())
-}
-
-/// A host as a name, from a name or an address whose scheme and last slash are
-/// dropped; github.com when it is empty.
-fn web_host(host: &str) -> String {
-    let host = host
-        .trim()
-        .trim_start_matches("https://")
-        .trim_start_matches("http://")
-        .trim_end_matches('/');
-    if host.is_empty() {
-        GITHUB.into()
-    } else {
-        host.into()
+fn error(e: github_rest::Error) -> CodeHostError {
+    let why = e.to_string();
+    match e.kind {
+        Kind::NotFound => CodeHostError::NotFound(why),
+        Kind::Denied => CodeHostError::Denied(why),
+        _ => CodeHostError::Other(why),
     }
 }
 
@@ -217,14 +79,8 @@ impl Default for GitHub {
     /// GitHub as the daemon's environment names it ([`Api::from_env`]). In the
     /// sandbox it calls nothing.
     fn default() -> Self {
-        let sandbox = std::env::var_os("TEMET_WORK_SANDBOX").is_some_and(|v| !v.is_empty());
-        let api = if sandbox {
-            Err("TEMET_WORK_SANDBOX is set: GitHub is not called".into())
-        } else {
-            Api::from_env()
-        };
         Self {
-            api,
+            api: Api::from_env(),
             host: web_host(&std::env::var("GH_HOST").unwrap_or_default()),
         }
     }
@@ -255,20 +111,19 @@ impl GitHub {
             .map_err(|why| CodeHostError::Other(why.clone()))
     }
 
-    /// The check runs and the commit statuses of commit `sha` of `repo`.
+    /// Every check run and commit status of commit `sha` of `repo`, page by
+    /// page, so a failing one past the first page is seen.
     fn checks_at(&self, repo: &str, sha: &str) -> Result<(Vec<Value>, Vec<Value>), CodeHostError> {
         let api = self.api()?;
-        let runs = api.get(&format!(
-            "/repos/{repo}/commits/{sha}/check-runs?per_page=100"
-        ))?;
-        let status = api.get(&format!("/repos/{repo}/commits/{sha}/status"))?;
-        let list = |v: &Value, key: &str| {
-            v.get(key)
-                .and_then(Value::as_array)
-                .cloned()
-                .unwrap_or_default()
-        };
-        Ok((list(&runs, "check_runs"), list(&status, "statuses")))
+        let runs = api.list(
+            &format!("/repos/{repo}/commits/{sha}/check-runs?per_page=100"),
+            "check_runs",
+        )?;
+        let statuses = api.list(
+            &format!("/repos/{repo}/commits/{sha}/status?per_page=100"),
+            "statuses",
+        )?;
+        Ok((runs, statuses))
     }
 }
 
@@ -589,6 +444,7 @@ mod tests {
     use std::collections::BTreeMap;
     use std::io::{BufRead, BufReader, Read, Write};
     use std::net::{TcpListener, TcpStream};
+    use std::sync::{Arc, Mutex};
 
     const RADAR_HEAD: &str = "52a2b12dd7f459d74062dfec6011b22a1f4515e9";
     const RADAR_MERGE: &str = "eb7f7a2ed029b4426d58361d4b10e4d3fff86aca";
@@ -648,7 +504,7 @@ mod tests {
                 recorded(include_str!("../tests/fixtures/radar-46-check-runs.json")),
             );
             put(
-                format!("/repos/temet-ai/radar/commits/{RADAR_HEAD}/status"),
+                format!("/repos/temet-ai/radar/commits/{RADAR_HEAD}/status?per_page=100"),
                 recorded(include_str!("../tests/fixtures/radar-46-status.json")),
             );
             put(
@@ -664,7 +520,7 @@ mod tests {
                 recorded(include_str!("../tests/fixtures/ask-kit-20-check-runs.json")),
             );
             put(
-                format!("/repos/temet-ai/ask-kit/commits/{ASK_KIT_HEAD}/status"),
+                format!("/repos/temet-ai/ask-kit/commits/{ASK_KIT_HEAD}/status?per_page=100"),
                 recorded(include_str!("../tests/fixtures/ask-kit-20-status.json")),
             );
             put(
@@ -1142,7 +998,7 @@ mod tests {
             Reply::Json(200, json!({ "total_count": 0, "check_runs": [] })),
         );
         fake.reply(
-            "/repos/temet-ai/radar/commits/c0ffee/status",
+            "/repos/temet-ai/radar/commits/c0ffee/status?per_page=100",
             Reply::Json(200, json!({ "state": "failure", "statuses": [{
                 "context": "deploy/preview", "state": "failure",
                 "description": "Preview build broke", "target_url": "https://ci.example.com/builds/12",
@@ -1197,7 +1053,7 @@ mod tests {
             Reply::Json(200, json!({ "total_count": 0, "check_runs": [] })),
         );
         fake.reply(
-            "/repos/temet-ai/radar/commits/c0ffee/status",
+            "/repos/temet-ai/radar/commits/c0ffee/status?per_page=100",
             Reply::Json(200, json!({ "state": "pending", "statuses": [] })),
         );
         let mut gh = fake.github();
@@ -1217,28 +1073,6 @@ mod tests {
         ] {
             assert_eq!(actions_job(other), None, "{other}");
         }
-    }
-
-    #[test]
-    fn the_read_client_keeps_the_newest_answers_and_lets_the_oldest_go() {
-        let kept = Kept::default();
-        let uri = |n: usize| -> Uri {
-            format!("https://api.github.com/x/{n}")
-                .parse()
-                .expect("uri")
-        };
-        for n in 0..=KEPT {
-            let mut writer = kept.writer(
-                &uri(n),
-                CacheKey::ETag(format!("\"{n}\"")),
-                HeaderMap::new(),
-            );
-            writer.write_body(b"{}");
-        }
-        assert!(kept.try_hit(&uri(0)).is_none(), "the oldest went");
-        assert!(kept.try_hit(&uri(1)).is_some());
-        assert!(kept.load(&uri(KEPT)).is_some_and(|a| a.body == b"{}"));
-        assert_eq!(kept.0.lock().expect("kept").answers.len(), KEPT);
     }
 
     #[test]
