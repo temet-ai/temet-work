@@ -185,8 +185,18 @@ pub(crate) fn disabled_look(cx: &App, variant: Variant, intent: Intent, size: Si
 /// Blueprint's spinner at the icon size, in place of a busy button's text: a faint ring and a
 /// quarter of it drawn from the top, as `.bp6-spinner` with no value draws it standing still.
 pub(crate) fn spinner(cx: &App) -> impl IntoElement {
+    let head = colour::spinner(cx).1;
+    spinner_at(cx, size::icon(cx), head)
+}
+
+/// Blueprint's spinner standing still at `side`, its moving arc in `head`: the ring and the arc
+/// scale with the side, as Blueprint's view box does (`Spinner size={12} intent="primary"` in
+/// SideNav's agent rows).
+pub(crate) fn spinner_at(cx: &App, side: Pixels, head: gpui::Hsla) -> impl IntoElement {
     let (radius, width) = size::spinner(cx);
-    let (track, head) = colour::spinner(cx);
+    let scale = side / size::icon(cx);
+    let (radius, width) = (radius * scale, width * scale);
+    let track = colour::spinner(cx).0;
     canvas(
         |_, _, _| {},
         move |bounds, _, window, _| {
@@ -220,7 +230,7 @@ pub(crate) fn spinner(cx: &App) -> impl IntoElement {
             }
         },
     )
-    .size(size::icon(cx))
+    .size(side)
 }
 
 /// The medium button's measured look in a variant, intent and state.

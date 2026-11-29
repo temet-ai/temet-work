@@ -342,6 +342,8 @@ fn nav_agent(a: &Agent) -> SideNavAgent {
         on: a.issue.clone().map(SharedString::from),
         detail: (!detail.is_empty()).then(|| s(detail)),
         status,
+        // The daemon's view gives no time an agent entered its state.
+        since: None,
         stopping: false,
         stop_error: None,
         stopped: a.stopped_by_person,

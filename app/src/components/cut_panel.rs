@@ -11,7 +11,6 @@ use gpui::{
     RenderOnce, Rgba, Styled, Window, canvas, div, linear_color_stop, linear_gradient, point,
 };
 
-use super::Class;
 use crate::theme::look::{self, State};
 use crate::theme::{colour, motion, shape};
 
@@ -20,7 +19,6 @@ pub struct CutPanel {
     attention: bool,
     here: bool,
     padded: bool,
-    class_name: Option<Class>,
     children: Vec<AnyElement>,
 }
 
@@ -49,13 +47,6 @@ impl CutPanel {
         self.padded = padded;
         self
     }
-
-    /// A class of the design system's own, such as `SidenavArea`, which pads the body as an
-    /// area of SideNav.
-    pub fn class_name(mut self, class: Class) -> Self {
-        self.class_name = Some(class);
-        self
-    }
 }
 
 impl ParentElement for CutPanel {
@@ -80,7 +71,7 @@ fn corners(b: Bounds<Pixels>, inset: Pixels, cut: Pixels) -> [Point<Pixels>; 6] 
 }
 
 /// A closed path through `points`.
-fn path(points: &[Point<Pixels>]) -> Option<gpui::Path> {
+pub(crate) fn path(points: &[Point<Pixels>]) -> Option<gpui::Path> {
     let (first, rest) = points.split_first()?;
     let mut p = PathBuilder::fill();
     p.move_to(*first);
@@ -131,7 +122,7 @@ static DRIFT_FROM: OnceLock<Instant> = OnceLock::new();
 /// How far along its strip the hue edge has drifted, from 0 to 1: one way over `--tm-d-drift`
 /// and back, as `animation: tm-here-drift var(--tm-d-drift) var(--tm-ease-linear) infinite
 /// alternate` moves it. Still at 0 under reduced motion.
-fn drift(cx: &App) -> f32 {
+pub(crate) fn drift(cx: &App) -> f32 {
     if cx.reduce_motion() {
         return 0.;
     }
@@ -153,7 +144,7 @@ fn drift(cx: &App) -> f32 {
 /// The hue edge: a strip twice the panel's width, through the six colours and back to the first,
 /// slid `drift` of a panel's width to the left, painted inside `outer` in bands of one colour
 /// step each (`.tm-cut.tm-here`).
-fn paint_here(
+pub(crate) fn paint_here(
     window: &mut Window,
     b: Bounds<Pixels>,
     outer: &[Point<Pixels>],
@@ -198,21 +189,10 @@ impl RenderOnce for CutPanel {
         } else {
             plain.clone()
         };
-        let body = match (self.class_name, self.padded, here) {
-            (Some(Class::SidenavArea), _, true) => look::get(
-                cx,
-                "SideNav",
-                "tm-cut tm-cut-body tm-here tm-sidenav-area",
-                rest,
-            ),
-            (Some(Class::SidenavArea), _, false) => {
-                look::get(cx, "SideNav", "tm-cut tm-cut-body tm-sidenav-area", rest)
-            }
-            (_, true, true) => {
-                look::get(cx, "CutPanel", "tm-cut tm-cut-body tm-here tm-padded", rest)
-            }
-            (_, true, false) => look::get(cx, "CutPanel", "tm-cut tm-cut-body tm-padded", rest),
-            (_, false, _) => look::get(cx, "CutPanel", "tm-cut tm-cut-body", rest),
+        let body = match (self.padded, here) {
+            (true, true) => look::get(cx, "CutPanel", "tm-cut tm-cut-body tm-here tm-padded", rest),
+            (true, false) => look::get(cx, "CutPanel", "tm-cut tm-cut-body tm-padded", rest),
+            (false, _) => look::get(cx, "CutPanel", "tm-cut tm-cut-body", rest),
         };
         let border = outer.padding.top;
         // The here edge is wider and grows outward, so the content and the panels around it stay

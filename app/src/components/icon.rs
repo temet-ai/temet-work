@@ -69,11 +69,14 @@ pub enum IconName {
     Error,
     // HoldControl's Resume, and IssueActions' Start again.
     Play,
+    // An area's tile in SideNav, open and folded.
+    FolderOpen,
+    FolderClose,
 }
 
 impl IconName {
     /// Every icon the app embeds.
-    pub const ALL: [IconName; 45] = [
+    pub const ALL: [IconName; 47] = [
         Self::TickCircle,
         Self::Refresh,
         Self::Time,
@@ -119,6 +122,8 @@ impl IconName {
         Self::Stop,
         Self::Error,
         Self::Play,
+        Self::FolderOpen,
+        Self::FolderClose,
     ];
 
     /// Blueprint's name for the icon, such as `tick-circle`.
@@ -169,6 +174,8 @@ impl IconName {
             Self::Stop => "stop",
             Self::Error => "error",
             Self::Play => "play",
+            Self::FolderOpen => "folder-open",
+            Self::FolderClose => "folder-close",
         }
     }
 

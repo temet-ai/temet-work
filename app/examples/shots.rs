@@ -52,7 +52,9 @@ use temet_work_app::composites::needs_you::{NeedsYou, NeedsYouDecision};
 use temet_work_app::composites::problem_list::{Problem as ListProblem, ProblemList};
 use temet_work_app::composites::refine_dialog::{RefineCheck, RefineDialog};
 use temet_work_app::composites::review_rounds::{ReviewPoint, ReviewRound};
-use temet_work_app::composites::side_nav::{SideNav, SideNavArea, SideNavProject};
+use temet_work_app::composites::side_nav::{
+    SideNav, SideNavAgent, SideNavArea, SideNavGroup, SideNavProject,
+};
 use temet_work_app::composites::stage_board::{BoardIssue, BoardLane, StageBoard};
 use temet_work_app::daemon::Problem;
 use temet_work_app::pages::project::{Grouping, Project, ViewMode};
@@ -391,7 +393,11 @@ enum Story {
     IssuePaneNoDecisions,
     IssuePaneInTheShell,
     SideNavProjects,
+    SideNavFoldedProject,
+    SideNavFoldedArea,
     SideNavNoAreas,
+    SideNavColours,
+    SideNavRail,
     IssueTableByStageWithMilestone,
     MilestonePanelNotTaken,
     ProblemListDefault,
@@ -466,8 +472,16 @@ const PARTS: &[(&str, Story, f32)] = &[
         Story::IssuePaneInTheShell,
         900.,
     ),
-    ("temet-sidenav--projects", Story::SideNavProjects, 300.),
-    ("temet-sidenav--no-areas", Story::SideNavNoAreas, 120.),
+    ("temet-sidenav--projects", Story::SideNavProjects, 760.),
+    (
+        "temet-sidenav--folded-project",
+        Story::SideNavFoldedProject,
+        760.,
+    ),
+    ("temet-sidenav--folded-area", Story::SideNavFoldedArea, 760.),
+    ("temet-sidenav--no-areas", Story::SideNavNoAreas, 760.),
+    ("temet-sidenav--colours", Story::SideNavColours, 760.),
+    ("temet-sidenav--rail", Story::SideNavRail, 760.),
     (
         "temet-issuetable--by-stage-with-milestone",
         Story::IssueTableByStageWithMilestone,
@@ -1079,42 +1093,133 @@ fn by_stage_with_milestone() -> IssueTable {
     .on_select(|_, _, _| {})
 }
 
-/// The SideNav stories' areas and projects.
-fn side_nav(story: Story) -> SideNav {
-    let project = |id: &str, icon, waiting| SideNavProject {
-        id: st(id),
-        name: st(id),
-        icon: Some(icon),
-        colour: None,
+/// An agent of the SideNav stories: its name, what it is on, its state and how long it has
+/// been in it.
+fn nav_agent(name: &str, on: &str, status: Status, since: &str) -> SideNavAgent {
+    SideNavAgent {
+        on: Some(st(on)),
+        since: Some(st(since)),
+        ..SideNavAgent::new(name.to_string(), status)
+    }
+}
+
+/// A SideNav story's project with its groups and how many things wait on the person.
+fn nav_project(id: &str, waiting: usize, groups: Vec<SideNavGroup>) -> SideNavProject {
+    SideNavProject {
         waiting,
-        groups: Vec::new(),
+        groups,
+        ..SideNavProject::new(id.to_string())
+    }
+}
+
+/// The SideNav stories' two areas: radar and mike with their groups and agents, two projects
+/// with none, and the three guild projects.
+fn nav_areas() -> Vec<SideNavArea> {
+    let group = |id: &str, name: &str, note: &str, agents| SideNavGroup {
+        id: st(id),
+        name: st(name),
+        note: Some(st(note)),
+        agents,
     };
-    match story {
+    vec![
+        SideNavArea {
+            id: st("temet"),
+            name: st("temet"),
+            projects: vec![
+                nav_project(
+                    "radar",
+                    2,
+                    vec![
+                        group(
+                            "sign-in",
+                            "sign-in",
+                            "radar 0.4",
+                            vec![
+                                nav_agent("refiner-12", "radar#47", Status::Idle, "2m"),
+                                nav_agent("author-71", "radar#44", Status::Running, "14m"),
+                                nav_agent("reviewer-9", "radar#44", Status::Waiting, "3m"),
+                                nav_agent("investigator-4", "radar#41", Status::Blocked, "1h"),
+                            ],
+                        ),
+                        group("unread", "unread counts", "radar 0.5", Vec::new()),
+                    ],
+                ),
+                nav_project(
+                    "mike",
+                    1,
+                    vec![group(
+                        "fleet",
+                        "fleet",
+                        "mike 1.2",
+                        vec![
+                            nav_agent("author-3", "mike#310", Status::Running, "<1m"),
+                            nav_agent("reviewer-8", "mike#305", Status::Passed, "6m"),
+                        ],
+                    )],
+                ),
+                nav_project("ask-kit", 0, Vec::new()),
+                nav_project("tether", 0, Vec::new()),
+            ],
+        },
+        SideNavArea {
+            id: st("guild"),
+            name: st("guild"),
+            projects: vec![
+                nav_project("guild-ui", 3, Vec::new()),
+                nav_project("guild-api", 0, Vec::new()),
+                nav_project("guild-base", 0, Vec::new()),
+            ],
+        },
+    ]
+}
+
+/// The SideNav stories, with their args.
+fn side_nav(story: Story) -> SideNav {
+    let named = |names: &[&str]| -> Vec<SideNavProject> {
+        names
+            .iter()
+            .map(|n| SideNavProject::new(n.to_string()))
+            .collect()
+    };
+    let nav = match story {
+        Story::SideNavProjects => SideNav::new(nav_areas())
+            .projects(named(&["dotfiles"]))
+            .selected("radar")
+            .selected_agent("author-71"),
+        Story::SideNavFoldedProject => SideNav::new(nav_areas())
+            .selected("radar")
+            .default_closed([st("radar")]),
+        Story::SideNavFoldedArea => SideNav::new(nav_areas())
+            .selected("mike")
+            .default_closed([st("guild")]),
         Story::SideNavNoAreas => SideNav::new(Vec::new())
-            .projects(vec![project("clacks", IconName::GitRepo, 33)])
+            .projects(vec![
+                nav_project("clacks", 4, Vec::new()),
+                nav_project("watch-rota", 0, Vec::new()),
+            ])
             .selected("clacks"),
-        _ => SideNav::new(vec![
-            SideNavArea {
-                id: st("temet"),
-                name: st("temet"),
-                projects: vec![
-                    project("radar", IconName::Console, 2),
-                    project("mike", IconName::Database, 1),
-                    project("ask-kit", IconName::Search, 0),
-                    project("tether", IconName::Link, 0),
-                ],
-            },
-            SideNavArea {
-                id: st("guild"),
-                name: st("guild"),
-                projects: vec![
-                    project("guild-ui", IconName::Layout, 1),
-                    project("guild-api", IconName::Desktop, 0),
-                    project("guild-base", IconName::Box, 0),
-                ],
-            },
-        ])
-        .selected("radar"),
+        Story::SideNavColours => SideNav::new(Vec::new())
+            .projects(named(&[
+                "clacks",
+                "semaphore-hub",
+                "tower-rota",
+                "watch-rota",
+                "grand-trunk",
+            ]))
+            .selected("clacks"),
+        _ => SideNav::new(nav_areas())
+            .projects(named(&["dotfiles"]))
+            .selected("radar")
+            .collapsed(true),
+    };
+    let nav = nav.on_select(|_, _, _| {});
+    // The Colours story has no collapse button.
+    if story == Story::SideNavColours {
+        nav.product("temet-work")
+    } else if story == Story::SideNavRail {
+        nav.on_collapsed_change(|_, _, _| {})
+    } else {
+        nav.product("temet-work").on_collapsed_change(|_, _, _| {})
     }
 }
 
@@ -1306,11 +1411,24 @@ impl Render for Gallery {
                 .child(pane(self.story))
                 .into_any_element(),
             Story::IssuePaneInTheShell => return in_the_shell(cx),
-            Story::SideNavProjects => div()
-                .max_w(px(260.))
+            // The stories draw the column as AppShell does: the left column's width (the rail's
+            // when collapsed), padded, on the panel surface.
+            Story::SideNavProjects
+            | Story::SideNavFoldedProject
+            | Story::SideNavFoldedArea
+            | Story::SideNavNoAreas
+            | Story::SideNavColours => div()
+                .w(theme::size::col_left(cx, window.viewport_size().width))
+                .p(space::s4(cx))
+                .bg(colour::panel(cx))
                 .child(side_nav(self.story))
                 .into_any_element(),
-            Story::SideNavNoAreas => side_nav(self.story).into_any_element(),
+            Story::SideNavRail => div()
+                .w(theme::size::col_rail(cx))
+                .py(space::s4(cx))
+                .bg(colour::panel(cx))
+                .child(side_nav(self.story))
+                .into_any_element(),
             Story::IssueTableByStageWithMilestone => CutPanel::new()
                 .child(by_stage_with_milestone())
                 .into_any_element(),

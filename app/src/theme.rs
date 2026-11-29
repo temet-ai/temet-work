@@ -396,7 +396,7 @@ pub mod colour {
     pub fn focus(cx: &App) -> Hsla {
         c(active(cx).bp_emphasis_focus_color)
     }
-    /// The nth project colour, from 1 to 4 (`--tm-project-1` to `-4`): a project's tile, the
+    /// The nth project colour, from 1 to 5 (`--tm-project-1` to `-5`): a project's tile, the
     /// rule after its name, its groups' names and their bracket in SideNav.
     pub fn project(cx: &App, n: u8) -> Hsla {
         let t = active(cx);
@@ -404,21 +404,46 @@ pub mod colour {
             1 => t.tm_project_1,
             2 => t.tm_project_2,
             3 => t.tm_project_3,
-            _ => t.tm_project_4,
+            4 => t.tm_project_4,
+            _ => t.tm_project_5,
         })
     }
     /// The letters on a project's tile (`--tm-project-ink`).
     pub fn project_ink(cx: &App) -> Hsla {
         c(active(cx).tm_project_ink)
     }
-    /// A project colour mixed with transparent, as SideNav's rule and bracket mix it:
-    /// `color-mix(in srgb, var(--tm-project) P%, transparent)`.
+    /// A project colour mixed with transparent, as SideNav's rule, bracket and the wash on the
+    /// agent switched to mix it: `color-mix(in srgb, var(--tm-project) P%, transparent)`.
     pub fn project_mixed(cx: &App, n: u8, percent: f32) -> Hsla {
         let p = project(cx, n);
         Hsla {
             a: p.a * percent / 100.,
             ..p
         }
+    }
+    /// A project colour mixed with the body text, as a group's name in SideNav is:
+    /// `color-mix(in srgb, var(--tm-project) P%, var(--bp-typography-color-default-rest))`.
+    pub fn project_on_text(cx: &App, n: u8, percent: f32) -> Hsla {
+        let (p, t) = (gpui::Rgba::from(project(cx, n)), gpui::Rgba::from(text(cx)));
+        let share = percent / 100.;
+        let at = |x: f32, y: f32| x * share + y * (1. - share);
+        gpui::Rgba {
+            r: at(p.r, t.r),
+            g: at(p.g, t.g),
+            b: at(p.b, t.b),
+            a: at(p.a, t.a),
+        }
+        .into()
+    }
+    /// An area card's ground in SideNav: `color-mix(in srgb, var(--tm-edge-quiet) 50%,
+    /// transparent)`.
+    pub fn card_ground(cx: &App) -> Hsla {
+        mixed(active(cx).tm_edge_quiet, 50.)
+    }
+    /// The ground of an area's folder tile in SideNav: `color-mix(in srgb,
+    /// var(--bp-typography-color-muted) 14%, transparent)`.
+    pub fn tile_ground(cx: &App) -> Hsla {
+        mixed(active(cx).bp_typography_color_muted, 14.)
     }
     /// What asks for the person: labels, borders and buttons. A theme setting.
     pub fn attention(cx: &App) -> Hsla {
@@ -564,6 +589,11 @@ pub mod text {
     pub fn small(cx: &App) -> Pixels {
         size_of(active(cx).tm_text_small)
     }
+    /// The smallest text: a project tile's letters, a group's name, an agent's time in state
+    /// in SideNav (`--tm-text-tiny`).
+    pub fn tiny(cx: &App) -> Pixels {
+        size_of(active(cx).tm_text_tiny)
+    }
     /// Code and keys, in the mono face.
     pub fn code(cx: &App) -> Pixels {
         size_of(active(cx).tm_text_code)
@@ -625,6 +655,20 @@ pub mod shape {
     /// A border's width.
     pub fn border(cx: &App) -> Pixels {
         size_of(active(cx).bp_surface_border_width)
+    }
+    /// The corners of SideNav's area cards, its rows and its tiles (`--tm-nav-card-radius`,
+    /// `--tm-nav-row-radius`, `--tm-nav-tile-radius`).
+    pub fn nav_radii(cx: &App) -> (Pixels, Pixels, Pixels) {
+        let t = active(cx);
+        (
+            size_of(t.tm_nav_card_radius),
+            size_of(t.tm_nav_row_radius),
+            size_of(t.tm_nav_tile_radius),
+        )
+    }
+    /// The width of the hue edge on the one panel the person is in (`--tm-here-width`).
+    pub fn here_width(cx: &App) -> Pixels {
+        size_of(active(cx).tm_here_width)
     }
     /// A CutPanel's cut corner.
     pub fn cut(cx: &App) -> Pixels {
@@ -771,6 +815,26 @@ pub mod size {
     pub fn project_tile(cx: &App) -> Pixels {
         size_of(active(cx).tm_project_tile)
     }
+    /// A SideNav row's first line (`--tm-nav-line`).
+    pub fn nav_line(cx: &App) -> Pixels {
+        size_of(active(cx).tm_nav_line)
+    }
+    /// The space above and below a SideNav row's first line (`--tm-nav-row-pad`).
+    pub fn nav_row_pad(cx: &App) -> Pixels {
+        size_of(active(cx).tm_nav_row_pad)
+    }
+    /// The indent of a group's name and agents in SideNav, past the bracket (`--tm-nav-indent`).
+    pub fn nav_indent(cx: &App) -> Pixels {
+        size_of(active(cx).tm_nav_indent)
+    }
+    /// The done dot and idle ring at an agent row's end, across (`--tm-nav-mark`).
+    pub fn nav_mark(cx: &App) -> Pixels {
+        size_of(active(cx).tm_nav_mark)
+    }
+    /// The line of the bracket that joins a group's agents (`--tm-nav-link`).
+    pub fn nav_link(cx: &App) -> Pixels {
+        size_of(active(cx).tm_nav_link)
+    }
     /// The thickness of the rule after a project's name (`--tm-project-rule`).
     pub fn project_rule(cx: &App) -> Pixels {
         size_of(active(cx).tm_project_rule)
@@ -812,6 +876,10 @@ pub mod size {
     /// `size={12}`: three spacing steps.
     pub fn small_icon(cx: &App) -> Pixels {
         steps(cx, 3.)
+    }
+    /// An area's folder icon on its tile in SideNav, `size={14}`: three and a half spacing steps.
+    pub fn folder_icon(cx: &App) -> Pixels {
+        steps(cx, 3.5)
     }
     /// The Notifications mark on a waiting tile on the rail, `size={10}`: two and a half spacing
     /// steps.
