@@ -28,8 +28,7 @@ const OUT = path.join(ROOT, "app", "src", "theme", "tokens.rs");
 const FONTS_OUT = path.join(ROOT, "app", "assets", "fonts");
 
 // The tokens the design system documents (Theme/Colours, Theme/Type, Theme/Motion, the ramps
-// table). Blueprint's other ramps stay out, and with them its turquoise, cerulean and sepia, which
-// the Rules leave unused.
+// table). Blueprint's other ramps are not among them, so they stay out.
 const KEEP = [
   /^--tm-/,
   /^--bp-palette-(blue|green|orange|red)-[1-6]$/,
@@ -54,15 +53,6 @@ const TYPES = {
   number: "f32",
   font: "&'static [&'static str]",
   shadow: "&'static [Shadow]",
-};
-const LISTS = {
-  colour: "colours",
-  px: "sizes",
-  duration: "durations",
-  curve: "curves",
-  number: "numbers",
-  font: "fonts",
-  shadow: "shadows",
 };
 
 function fail(message) {
@@ -333,13 +323,6 @@ function rust(data, from) {
   out.push(`pub const THEMES: [(&str, &Tokens); ${names.length}] = [${names.map((n) => `("${n}", &${n.toUpperCase()})`).join(", ")}];`);
   out.push("");
   out.push("impl Tokens {");
-  for (const kind of Object.keys(LISTS)) {
-    const of = tokens.filter((t) => t.kind === kind);
-    out.push(`    /// Every ${kind === "px" ? "size" : kind} token, by name.`);
-    out.push(`    pub fn ${LISTS[kind]}(&self) -> [(&'static str, ${TYPES[kind]}); ${of.length}] {`);
-    out.push(`        [${of.map((t) => `("${t.name}", self.${fieldName(t.name)})`).join(", ")}]`);
-    out.push("    }");
-  }
   out.push("    /// A part's look in one variant and state, as the design system names them.");
   out.push("    pub fn look(&self, component: &str, variant: &str, state: State) -> Option<&'static Look> {");
   out.push("        self.looks");

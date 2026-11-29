@@ -12,4 +12,4 @@ IBM Plex Mono
 https://github.com/google/fonts/tree/main/ofl/ibmplexmono
 IBMPlexMono-Regular.ttf, IBMPlexMono-SemiBold.ttf; licence: ibmplexmono-OFL.txt
 
-Downloaded 2026-11-27. The three stacks match ui:crates/style/src/tokens.rs.
+Downloaded 2026-11-27. The three stacks match app/src/theme/tokens.rs.

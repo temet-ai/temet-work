@@ -1,4 +1,4 @@
-/* @temet-ai/design dark tokens, ui 181bb94:crates/style/src/tokens.rs. Recolour here. */
+/* @temet-ai/design dark tokens, copied from the window's tokens.rs at ui 181bb94 (app/src/theme/tokens.rs on main). Recolour here. */
 :root {
   --bp-emphasis-ease-bounce: cubic-bezier(0.54, 1.12, 0.38, 1.11);
   --bp-emphasis-ease-default: cubic-bezier(0.4, 1, 0.75, 0.9);
