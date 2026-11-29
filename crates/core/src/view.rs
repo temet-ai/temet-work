@@ -1207,7 +1207,7 @@ mod tests {
             ..world()
         };
         let mut host = Host::new(world, Vec::new(), Box::new(Memory::default()));
-        host.tick(0).expect("tick");
+        host.advance(0).expect("tick");
         host
     }
 

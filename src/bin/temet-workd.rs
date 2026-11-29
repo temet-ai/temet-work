@@ -1,7 +1,7 @@
 //! `temet-workd`, the daemon: it reads the configuration, rebuilds its state
-//! from the event log, answers commands on its socket as they come, and every
-//! two seconds asks each part what it has seen and carries out what the loop
-//! asks for.
+//! from the event log, and runs the event loop (`temet_work::daemon`): it
+//! answers commands on its socket as they come, takes in what the parts see as
+//! they see it, and runs their work away from the loop.
 //!
 //! ```text
 //! temet-workd [--config FILE] [--log FILE] [--hold] [--once]
@@ -19,28 +19,18 @@
 //! `LISTEN_FDS`), it answers on that socket instead of binding its own; a client that
 //! connects while no daemon runs then starts one (docs/configuration.md).
 //!
-//! `--once` runs one round and prints the state as text. The configuration
+//! `--once` asks each part once what is due, runs that work to its end, and
+//! prints the state as text. The configuration
 //! defaults to `$XDG_CONFIG_HOME/temet-work/config.toml` and the log to
 //! `$XDG_STATE_HOME/temet-work/events.jsonl`.
 
-use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::process::ExitCode;
-use std::sync::mpsc::RecvTimeoutError;
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use temet_work::config::Config;
+use temet_work::daemon::{Daemon, now_ms};
 use temet_work::socket;
 use temet_work_core::Event;
-
-const EVERY: Duration = Duration::from_secs(2);
-
-fn now_ms() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
-        .unwrap_or(0)
-}
 
 /// `$var/rest`, or `$HOME/fallback/rest` when the variable is unset.
 fn xdg(var: &str, fallback: &str, rest: &str) -> PathBuf {
@@ -130,7 +120,7 @@ fn run() -> Result<(), String> {
         return Err(unready.join("; "));
     }
     if once {
-        host.tick(now_ms())?;
+        host.advance(now_ms())?;
         print!(
             "{}",
             temet_work_core::text::text(host.world(), host.problems())
@@ -138,7 +128,7 @@ fn run() -> Result<(), String> {
         return Ok(());
     }
     let socket_path = socket::path();
-    let requests = match passed {
+    let listener = match passed {
         // The service manager's socket: it stays where the manager put it, and whatever
         // connected before this daemon started is answered now.
         Some(listener) => {
@@ -157,58 +147,22 @@ fn run() -> Result<(), String> {
                     socket_path.display()
                 ),
             }
-            socket::listen_on(listener)
+            listener
         }
         None => {
-            let requests = socket::listen(&socket_path)?;
+            let listener = socket::bind(&socket_path)?;
             eprintln!("temet-workd: listening at {}", socket_path.display());
-            requests
+            listener
         }
     };
-    let mut shown: BTreeMap<String, String> = BTreeMap::new();
-    let mut next_round = Instant::now();
-    loop {
-        if Instant::now() >= next_round {
-            host.tick(now_ms())?;
-            next_round = Instant::now() + EVERY;
-            if host.problems() != &shown {
-                for (from, what) in host.problems() {
-                    if shown.get(from) != Some(what) {
-                        eprintln!("problem: {from}: {what}");
-                    }
-                }
-                shown = host.problems().clone();
-            }
-        }
-        match requests.recv_timeout(next_round.saturating_duration_since(Instant::now())) {
-            Ok(pending) => {
-                match socket::answer_or_defer(&mut host, now_ms(), &pending.request, &pending.peer)?
-                {
-                    socket::Answered::Now(reply) => {
-                        if let Some(line) = socket::request_line(&pending.request, &reply) {
-                            eprintln!("{line}");
-                        }
-                        pending.answer(reply);
-                    }
-                    // A read of code that may fetch runs on a thread of its own, so
-                    // the loop answers other requests and polls meanwhile.
-                    socket::Answered::Later(work) => {
-                        std::thread::spawn(move || {
-                            let reply = work();
-                            if let Some(line) = socket::request_line(&pending.request, &reply) {
-                                eprintln!("{line}");
-                            }
-                            pending.answer(reply);
-                        });
-                    }
-                }
-            }
-            Err(RecvTimeoutError::Timeout) => {}
-            Err(RecvTimeoutError::Disconnected) => {
-                return Err("the socket stopped listening".into());
-            }
-        }
-    }
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .enable_time()
+        .thread_name("temet-workd")
+        .build()
+        .map_err(|e| format!("cannot start the runtime: {e}"))?;
+    let daemon = Daemon::new(host, now_ms);
+    daemon.take_requests(socket::listen_on_with(listener, daemon.views()));
+    runtime.block_on(daemon.run())
 }
 
 fn main() -> ExitCode {

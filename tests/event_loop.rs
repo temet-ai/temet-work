@@ -1,0 +1,244 @@
+//! The daemon's event loop over a real socket, with parts made here: work runs
+//! away from the loop, so the socket answers while it runs; a part's adapter
+//! wakes the loop when it has news; a follower gets the view once per change.
+
+use std::io::{BufRead, BufReader, Write};
+use std::os::unix::net::UnixStream;
+use std::path::{Path, PathBuf};
+use std::sync::mpsc::{Receiver, Sender, channel};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use temet_work::daemon::{Daemon, now_ms};
+use temet_work::socket;
+use temet_work_core::host::Memory;
+use temet_work_core::{
+    Command, Due, Event, Host, Note, Outcome, Part, Reply, Request, Wake, Work, World,
+};
+
+/// A socket path of its own for one test.
+fn path(name: &str) -> PathBuf {
+    let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("event-loop");
+    std::fs::create_dir_all(&dir).expect("test folder");
+    let p = dir.join(format!("{name}.sock"));
+    let _ = std::fs::remove_file(&p);
+    p
+}
+
+/// Starts the loop over `parts` at `at`, on a thread of its own.
+fn start(at: &Path, parts: Vec<Box<dyn Part>>) {
+    let host = Host::new(World::default(), parts, Box::new(Memory::default()));
+    let daemon = Daemon::new(host, now_ms);
+    let listener = socket::bind(at).expect("bind");
+    daemon.take_requests(socket::listen_on_with(listener, daemon.views()));
+    std::thread::spawn(move || {
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .enable_time()
+            .build()
+            .expect("runtime");
+        let _ = runtime.block_on(daemon.run());
+    });
+}
+
+fn request(command: Command) -> Request {
+    Request {
+        by: None,
+        secret: None,
+        relayed: false,
+        command,
+    }
+}
+
+/// Sends `command` and returns the reply and how long it took.
+fn timed(at: &Path, command: Command) -> (Reply, Duration) {
+    let began = Instant::now();
+    let reply = socket::send(at, &request(command)).expect("a reply");
+    (reply, began.elapsed())
+}
+
+/// A part whose every read blocks until the test lets it go.
+struct Stuck {
+    /// Each read waits for one message here.
+    go: Arc<Mutex<Receiver<()>>>,
+    /// Whether a read is running, so only one is.
+    reading: bool,
+}
+
+impl Part for Stuck {
+    fn id(&self) -> &'static str {
+        "stuck"
+    }
+    fn due(&mut self, _world: &World, _now_ms: u64) -> Due {
+        if self.reading {
+            return Due::nothing();
+        }
+        self.reading = true;
+        let go = Arc::clone(&self.go);
+        Due {
+            work: vec![Work::blocking(move || {
+                let _ = go.lock().expect("go").recv();
+            })],
+            ..Due::nothing()
+        }
+    }
+    fn settled(&mut self, _note: Note, _world: &World, _now_ms: u64) -> Outcome {
+        self.reading = false;
+        Outcome::done()
+    }
+}
+
+fn stuck() -> (Sender<()>, Box<dyn Part>) {
+    let (tx, rx) = channel();
+    (
+        tx,
+        Box::new(Stuck {
+            go: Arc::new(Mutex::new(rx)),
+            reading: false,
+        }),
+    )
+}
+
+#[test]
+fn the_first_request_is_answered_while_a_parts_first_read_has_not_finished() {
+    let at = path("cold");
+    let (go, part) = stuck();
+    start(&at, vec![part]);
+    let (reply, took) = timed(&at, Command::Status);
+    assert!(matches!(reply, Reply::Done { .. }), "{reply:?}");
+    assert!(took < Duration::from_millis(100), "took {took:?}");
+    drop(go);
+}
+
+#[test]
+fn status_is_answered_in_under_100_ms_while_a_parts_work_blocks() {
+    let at = path("slow");
+    let (go, part) = stuck();
+    start(&at, vec![part]);
+    // Its work has started and blocks; every request is still answered at once.
+    for _ in 0..5 {
+        let (reply, took) = timed(&at, Command::Status);
+        assert!(matches!(reply, Reply::Done { .. }), "{reply:?}");
+        assert!(took < Duration::from_millis(100), "took {took:?}");
+    }
+    go.send(()).expect("let it go");
+}
+
+/// A part whose adapter brings news in from a thread of its own: it holds what
+/// it saw until the loop asks, and wakes the loop when there is some.
+struct Follower {
+    seen: Arc<Mutex<Vec<Event>>>,
+    wake: Arc<Mutex<Wake>>,
+}
+
+impl Part for Follower {
+    fn id(&self) -> &'static str {
+        "follower"
+    }
+    fn wake_with(&mut self, wake: Wake) {
+        *self.wake.lock().expect("wake") = wake;
+    }
+    fn due(&mut self, _world: &World, _now_ms: u64) -> Due {
+        Due {
+            events: std::mem::take(&mut *self.seen.lock().expect("seen")),
+            ..Due::nothing()
+        }
+    }
+}
+
+#[test]
+fn news_a_part_is_woken_for_reaches_the_world_within_100_ms_and_without_a_wake_waits() {
+    let at = path("wake");
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let wake = Arc::new(Mutex::new(Wake::none()));
+    start(
+        &at,
+        vec![Box::new(Follower {
+            seen: Arc::clone(&seen),
+            wake: Arc::clone(&wake),
+        })],
+    );
+    // Only the follower's connection, which sends nothing after its first view:
+    // nothing else starts a batch.
+    let mut follower = watch(&at);
+    seen.lock().expect("seen").push(Event::Held);
+    assert_eq!(
+        line_within(&mut follower, Duration::from_millis(200)),
+        None,
+        "news with no wake waits: nothing asks the part"
+    );
+    let began = Instant::now();
+    wake.lock().expect("wake").wake();
+    let next = line_within(&mut follower, Duration::from_secs(2)).expect("the view after the wake");
+    let took = began.elapsed();
+    let Reply::View { view } = serde_json::from_str::<Reply>(&next).expect("a reply") else {
+        panic!("{next}")
+    };
+    assert!(view.held, "the part's news is in the world");
+    assert!(took < Duration::from_millis(100), "took {took:?}");
+}
+
+/// A connection following the view at `at`, past its first view.
+fn watch(at: &Path) -> BufReader<UnixStream> {
+    let stream = UnixStream::connect(at).expect("connect");
+    let mut writer = stream.try_clone().expect("clone");
+    let line = serde_json::to_string(&request(Command::Watch)).expect("json");
+    writeln!(writer, "{line}").expect("send");
+    let mut follower = BufReader::new(stream);
+    line_within(&mut follower, Duration::from_secs(2)).expect("the view at once");
+    follower
+}
+
+/// Reads one line from `follower` within `wait`, or `None`.
+fn line_within(follower: &mut BufReader<UnixStream>, wait: Duration) -> Option<String> {
+    follower
+        .get_ref()
+        .set_read_timeout(Some(wait))
+        .expect("timeout");
+    let mut line = String::new();
+    match follower.read_line(&mut line) {
+        Ok(n) if n > 0 => Some(line),
+        _ => None,
+    }
+}
+
+#[test]
+fn a_follower_gets_the_view_at_once_then_one_per_change_and_none_while_nothing_changes() {
+    let at = path("watch");
+    start(&at, vec![]);
+    let stream = UnixStream::connect(&at).expect("connect");
+    let mut writer = stream.try_clone().expect("clone");
+    let line = serde_json::to_string(&request(Command::Watch)).expect("json");
+    writeln!(writer, "{line}").expect("send");
+    let mut follower = BufReader::new(stream);
+    let first = line_within(&mut follower, Duration::from_secs(2)).expect("the view at once");
+    assert!(matches!(
+        serde_json::from_str::<Reply>(&first).expect("a reply"),
+        Reply::View { .. }
+    ));
+    assert_eq!(
+        line_within(&mut follower, Duration::from_millis(200)),
+        None,
+        "nothing changed, nothing sent"
+    );
+    let (reply, _) = timed(&at, Command::Hold);
+    assert!(matches!(reply, Reply::Done { .. }), "{reply:?}");
+    let next = line_within(&mut follower, Duration::from_secs(2)).expect("the view after the hold");
+    let Reply::View { view } = serde_json::from_str::<Reply>(&next).expect("a reply") else {
+        panic!("{next}")
+    };
+    assert!(view.held, "the new view shows the hold");
+    assert_eq!(line_within(&mut follower, Duration::from_millis(200)), None);
+}
+
+#[test]
+fn two_followers_share_the_one_view_built_for_the_change() {
+    let at = path("two-followers");
+    start(&at, vec![]);
+    let (mut a, mut b) = (watch(&at), watch(&at));
+    timed(&at, Command::Hold);
+    let (x, y) = (
+        line_within(&mut a, Duration::from_secs(2)).expect("a"),
+        line_within(&mut b, Duration::from_secs(2)).expect("b"),
+    );
+    assert_eq!(x, y, "the same line, built once");
+}

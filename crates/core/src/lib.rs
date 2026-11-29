@@ -25,15 +25,17 @@ pub mod settings;
 pub mod socket;
 pub mod text;
 pub mod view;
+pub mod work;
 pub mod world;
 
 pub use command::{At, Command, Request};
 pub use effect::Effect;
 pub use event::{Event, Verdict};
-pub use host::{Host, Journal, Outcome, Polled};
+pub use host::{Host, Journal, Outcome, Performed, Polled};
 pub use reply::Reply;
 pub use sender::{Digest, Peer, Sender};
 pub use view::View;
+pub use work::{Due, Note, Wake, Work};
 pub use world::World;
 
 /// An issue's own text, as a part last read it from where the issue comes from.
@@ -83,12 +85,43 @@ pub trait Part: Send {
     /// A short, stable id. It is also the part's feature name.
     fn id(&self) -> &'static str;
 
-    /// What the part has seen since it was last asked, as events: issues synced
-    /// from a tracker, an agent that went idle. `now_ms` is the daemon's clock,
-    /// so a part polls on its own schedule without reading one.
+    /// What the part has seen and what it wants done, with no I/O: the events
+    /// its adapters have brought in (an agent that went idle), the work that is
+    /// due (a sync with its tracker), and when it is next due on its own. The
+    /// host calls it after every batch it applies, at the time it last asked
+    /// for, and when the part's [`Wake`] is called. `now_ms` is the daemon's
+    /// clock, so a part keeps its own schedule without reading one.
+    fn due(&mut self, world: &World, now_ms: u64) -> Due {
+        let _ = (world, now_ms);
+        Due::nothing()
+    }
+
+    /// What a part that has not moved to [`Part::due`] saw since it was last
+    /// asked, doing its I/O in place. It goes once every part uses `due`.
     fn poll(&mut self, world: &World, now_ms: u64) -> Polled {
         let _ = (world, now_ms);
         Polled::default()
+    }
+
+    /// Takes back what this part's work brought ([`Outcome::Later`],
+    /// [`Due::work`]) and says what it leads to, with no I/O; a `Later` asks
+    /// for more work. `note` holds the type the part's work returned.
+    fn settled(&mut self, note: Note, world: &World, now_ms: u64) -> Outcome {
+        let _ = (note, world, now_ms);
+        Outcome::done()
+    }
+
+    /// What is wrong for this part now, if anything, such as a tracker it
+    /// cannot reach. The host lists it after every batch until it is `None`.
+    fn problem(&self) -> Option<String> {
+        None
+    }
+
+    /// Takes the [`Wake`] its adapters call when something they follow has
+    /// news, such as a terminal's new state. A part that follows nothing on
+    /// its own ignores it.
+    fn wake_with(&mut self, wake: Wake) {
+        let _ = wake;
     }
 
     /// What this part offers for a setting that names one of its adapters, so a

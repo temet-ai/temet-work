@@ -213,7 +213,7 @@ fn each_round_the_parts_addresses_are_put_in_the_world_and_the_first_part_wins()
     // The project came from the configuration after the host started: the next
     // round has it.
     assert!(!h.world().addresses.contains_key(&ankh));
-    h.tick(0).expect("tick");
+    h.advance(0).expect("tick");
     assert_eq!(
         h.world().addresses[&ankh],
         crate::model::Addresses {
@@ -252,8 +252,8 @@ fn a_tick_starts_one_investigator_for_a_group_short_of_work_and_logs_its_start_a
         vec![Box::new(Brains), Box::new(Terms::default())],
         journal.clone(),
     );
-    h.tick(1_000).expect("tick");
-    h.tick(2_000).expect("tick");
+    h.advance(1_000).expect("tick");
+    h.advance(2_000).expect("tick");
     let me = AgentId::new("investigator-1");
     let logged = journal.0.lock().expect("journal").clone();
     let since_setup = &logged[3..];
@@ -352,12 +352,12 @@ fn a_failed_poll_is_a_problem_until_a_poll_succeeds() {
         ],
     };
     let mut h = host(vec![Box::new(terms)], Shared::default());
-    assert_eq!(h.tick(1), Ok(0));
+    assert_eq!(h.advance(1), Ok(0));
     assert_eq!(
         h.problems().get("terms").map(String::as_str),
         Some("socket refused")
     );
-    assert_eq!(h.tick(2), Ok(1));
+    assert_eq!(h.advance(2), Ok(1));
     assert!(h.problems().get("terms").is_none());
 }
 
@@ -911,14 +911,14 @@ fn stop_problem_goes_when_the_agent_ends() {
     assert_eq!(line(&h, "refiner-1"), timed_out);
 
     // A tick asks for both stops again; both fail, and both lines stay.
-    h.tick(2).expect("tick");
+    h.advance(2).expect("tick");
     assert_eq!(line(&h, "author-1"), timed_out);
     assert_eq!(line(&h, "refiner-1"), timed_out);
 
     // The next poll reports author-1 ended, with no stop of it carried out:
     // its line goes, and refiner-1's, which still runs, stays.
     let tried = stops.lock().expect("stops").len();
-    h.tick(3).expect("tick");
+    h.advance(3).expect("tick");
     assert_eq!(line(&h, "author-1"), None, "{:?}", h.problems());
     assert_eq!(line(&h, "refiner-1"), timed_out);
     let after: Vec<AgentId> = stops.lock().expect("stops")[tried..].to_vec();
@@ -974,7 +974,7 @@ fn an_unassigned_agents_failing_stop_is_asked_each_round_and_listed_until_it_end
     assert_eq!(line(&h), Some("the request timed out".to_string()));
 
     // The next round asks for its stop again and starts no other author.
-    h.tick(2).expect("tick");
+    h.advance(2).expect("tick");
     assert_eq!(line(&h), Some("the request timed out".to_string()));
     let asked = |author: &AgentId| {
         stops
@@ -993,10 +993,10 @@ fn an_unassigned_agents_failing_stop_is_asked_each_round_and_listed_until_it_end
 
     // Once it has ended its line goes, and a fresh author starts in the
     // issue's folder, with none of `starts` used.
-    h.tick(3).expect("tick");
+    h.advance(3).expect("tick");
     assert_eq!(line(&h), None, "{:?}", h.problems());
     assert!(!h.world().agents[&author].ended_waited_on);
-    h.tick(4).expect("tick");
+    h.advance(4).expect("tick");
     let fresh = h
         .world()
         .running(&ankh_one(), Role::Author)
@@ -1007,5 +1007,325 @@ fn an_unassigned_agents_failing_stop_is_asked_each_round_and_listed_until_it_end
             AgentId::new("author-2"),
             h.world().issues[&ankh_one()].folder.clone()
         ))
+    );
+}
+
+/// A journal that counts its syncs: how many events had been appended at each.
+#[derive(Clone, Default)]
+struct Counted {
+    events: Arc<Mutex<Vec<Event>>>,
+    syncs: Arc<Mutex<Vec<usize>>>,
+}
+
+impl Journal for Counted {
+    fn append(&mut self, _at_ms: u64, event: &Event) -> Result<(), String> {
+        self.events.lock().expect("events").push(event.clone());
+        Ok(())
+    }
+    fn sync(&mut self) -> Result<(), String> {
+        let n = self.events.lock().expect("events").len();
+        self.syncs.lock().expect("syncs").push(n);
+        Ok(())
+    }
+}
+
+impl Counted {
+    fn syncs(&self) -> Vec<usize> {
+        self.syncs.lock().expect("syncs").clone()
+    }
+    fn len(&self) -> usize {
+        self.events.lock().expect("events").len()
+    }
+}
+
+/// Starts each program as work: the agent is logged as the part decides, and
+/// the work records, when it runs, how many events were on disk then.
+#[derive(Default)]
+struct Slow {
+    /// Each agent whose work ran, with the events synced when it ran.
+    ran: Arc<Mutex<Vec<(String, usize)>>>,
+    journal: Counted,
+}
+
+impl Part for Slow {
+    fn id(&self) -> &'static str {
+        "slow"
+    }
+    fn carry_out(&mut self, effect: &Effect, _world: &World) -> Outcome {
+        match effect {
+            Effect::Run { launch, .. } => {
+                let agent = launch.agent.0.clone();
+                let ran = Arc::clone(&self.ran);
+                let journal = self.journal.clone();
+                Outcome::Later {
+                    events: vec![Event::AgentStarted {
+                        agent: launch.agent.clone(),
+                        group: launch.group.clone(),
+                        role: launch.brief.role,
+                        issue: launch.brief.issue.clone(),
+                        machine: launch.machine.clone(),
+                        folder: launch.folder.clone(),
+                        secret_digest: None,
+                        runtime: None,
+                        model: None,
+                    }],
+                    work: Work::blocking(move || {
+                        let synced = journal.syncs().last().copied().unwrap_or(0);
+                        ran.lock().expect("ran").push((agent.clone(), synced));
+                        agent
+                    }),
+                }
+            }
+            Effect::Close { issue } => {
+                let issue = issue.clone();
+                Outcome::later(Work::blocking(move || issue))
+            }
+            _ => Outcome::NotMine,
+        }
+    }
+    fn settled(&mut self, note: Note, _world: &World, _now_ms: u64) -> Outcome {
+        if let Some(agent) = note.downcast_ref::<String>() {
+            return Outcome::Done {
+                events: vec![Event::AgentChanged {
+                    agent: AgentId::new(agent.clone()),
+                    state: AgentState::Working {
+                        doing: String::new(),
+                    },
+                    lost: false,
+                }],
+                effects: vec![],
+            };
+        }
+        match note.downcast::<IssueId>() {
+            Ok(issue) if issue.key == "13" => Outcome::Failed("the tracker refused it".into()),
+            Ok(issue) => Outcome::Done {
+                events: vec![Event::Told { issue: *issue }],
+                effects: vec![],
+            },
+            Err(_) => Outcome::Failed("not my note".into()),
+        }
+    }
+}
+
+/// A host that defers its work, with five refiners allowed at once.
+fn deferred(slow: &Slow) -> Host {
+    let mut h = Host::new(
+        World::default(),
+        vec![
+            Box::new(Brains),
+            Box::new(Slow {
+                ran: Arc::clone(&slow.ran),
+                journal: slow.journal.clone(),
+            }),
+        ],
+        Box::new(slow.journal.clone()),
+    )
+    .defer();
+    for e in setup(5) {
+        h.handle(0, e).expect("setup");
+    }
+    h
+}
+
+#[test]
+fn five_starts_in_one_batch_get_five_ids_and_their_work_starts_together_after_one_sync() {
+    let slow = Slow::default();
+    let mut h = deferred(&slow);
+    for key in 1..=5 {
+        h.handle(1, synced(&key.to_string())).expect("sync");
+    }
+    let ids: Vec<&str> = h.world().agents.keys().map(|a| a.0.as_str()).collect();
+    assert_eq!(
+        ids,
+        [
+            "refiner-1",
+            "refiner-2",
+            "refiner-3",
+            "refiner-4",
+            "refiner-5"
+        ],
+        "each start is logged as it is decided, so the next is numbered after it"
+    );
+    assert!(
+        slow.ran.lock().expect("ran").is_empty(),
+        "no work before the flush"
+    );
+    let flushed = h.flush(1).expect("flush");
+    assert_eq!(
+        slow.journal.syncs(),
+        [slow.journal.len()],
+        "one sync, of every event"
+    );
+    assert_eq!(flushed.jobs.len(), 5, "all five handed out at once");
+    for job in flushed.jobs {
+        let finished = job.run();
+        h.settle(2, finished).expect("settle");
+    }
+    let ran = slow.ran.lock().expect("ran").clone();
+    assert_eq!(ran.len(), 5);
+    assert!(
+        ran.iter()
+            .all(|(_, synced)| *synced == slow.journal.syncs()[0]),
+        "each ran with its start on disk: {ran:?}"
+    );
+    assert!(
+        h.world()
+            .agents
+            .values()
+            .all(|a| matches!(a.state, AgentState::Working { .. })),
+        "each settled"
+    );
+}
+
+#[test]
+fn a_command_that_waits_on_work_is_answered_when_the_work_comes_back() {
+    let slow = Slow::default();
+    let mut h = deferred(&slow);
+    h.handle(1, synced("1")).expect("sync");
+    let close = Effect::Close {
+        issue: IssueId::new("ankh", "1"),
+    };
+    let Performed::Later(ticket) = h.perform(1, &close).expect("perform") else {
+        panic!("waits on work");
+    };
+    let jobs = h.flush(1).expect("flush").jobs;
+    let finished: Vec<Finished> = jobs.into_iter().map(Job::run).collect();
+    let mut answers = Vec::new();
+    for f in finished {
+        answers.extend(h.settle(2, f).expect("settle"));
+    }
+    assert_eq!(
+        answers,
+        [(
+            ticket,
+            Ok(vec![Event::Told {
+                issue: IssueId::new("ankh", "1")
+            }])
+        )]
+    );
+}
+
+#[test]
+fn a_command_whose_work_fails_is_answered_with_why_and_lists_no_problem() {
+    let slow = Slow::default();
+    let mut h = deferred(&slow);
+    let close = Effect::Close {
+        issue: IssueId::new("ankh", "13"),
+    };
+    let Performed::Later(ticket) = h.perform(1, &close).expect("perform") else {
+        panic!("waits on work");
+    };
+    let mut answers = Vec::new();
+    for job in h.flush(1).expect("flush").jobs {
+        answers.extend(h.settle(2, job.run()).expect("settle"));
+    }
+    assert_eq!(
+        answers,
+        [(ticket, Err("the tracker refused it".to_string()))]
+    );
+    assert!(h.problems().is_empty(), "{:?}", h.problems());
+}
+
+#[test]
+fn work_that_fails_lists_its_effect_as_a_problem_until_it_is_done() {
+    let slow = Slow::default();
+    let mut h = deferred(&slow);
+    let close = |key: &str| Effect::Close {
+        issue: IssueId::new("ankh", key),
+    };
+    // Offered by the loop, not a command: what fails is listed.
+    let (part, outcome) = h.offer(&close("13"));
+    let mut stack = Vec::new();
+    h.take(
+        &mut stack,
+        part,
+        Origin {
+            effect: Some(close("13").describe()),
+            ticket: None,
+        },
+        outcome,
+    );
+    for job in h.flush(1).expect("flush").jobs {
+        h.settle(2, job.run()).expect("settle");
+    }
+    assert_eq!(
+        h.problems()
+            .get(&close("13").describe())
+            .map(String::as_str),
+        Some("the tracker refused it")
+    );
+}
+
+#[test]
+fn a_host_that_does_not_defer_runs_work_in_place_depth_first() {
+    let slow = Slow::default();
+    let mut h = Host::new(
+        World::default(),
+        vec![
+            Box::new(Brains),
+            Box::new(Slow {
+                ran: Arc::clone(&slow.ran),
+                journal: slow.journal.clone(),
+            }),
+        ],
+        Box::new(slow.journal.clone()),
+    );
+    for e in setup(2) {
+        h.handle(0, e).expect("setup");
+    }
+    h.handle(1, synced("1")).expect("sync");
+    assert_eq!(
+        slow.ran.lock().expect("ran").len(),
+        1,
+        "ran as it was decided"
+    );
+    assert!(matches!(
+        h.world().agents[&AgentId::new("refiner-1")].state,
+        AgentState::Working { .. }
+    ));
+    let close = Effect::Close {
+        issue: IssueId::new("ankh", "1"),
+    };
+    assert_eq!(
+        h.perform(1, &close).expect("perform"),
+        Performed::Now(Ok(vec![Event::Told {
+            issue: IssueId::new("ankh", "1")
+        }]))
+    );
+}
+
+#[test]
+fn flush_names_the_earliest_time_a_part_asked_for() {
+    struct Later(u64);
+    impl Part for Later {
+        fn id(&self) -> &'static str {
+            "later"
+        }
+        fn due(&mut self, _world: &World, now_ms: u64) -> Due {
+            Due::at(now_ms + self.0)
+        }
+    }
+    struct Never;
+    impl Part for Never {
+        fn id(&self) -> &'static str {
+            "never"
+        }
+    }
+    let mut h = Host::new(
+        World::default(),
+        vec![Box::new(Later(30_000)), Box::new(Never)],
+        Box::new(Memory::default()),
+    )
+    .defer();
+    assert_eq!(h.flush(1_000).expect("flush").next_ms, Some(31_000));
+    let mut none = Host::new(
+        World::default(),
+        vec![Box::new(Never)],
+        Box::new(Memory::default()),
+    );
+    assert_eq!(
+        none.flush(1_000).expect("flush").next_ms,
+        None,
+        "nothing due: no clock"
     );
 }

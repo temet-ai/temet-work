@@ -1112,6 +1112,35 @@ fn one_starts_again_after_investigate_every_when_still_short() {
 }
 
 #[test]
+fn the_next_investigation_is_due_when_investigate_every_has_passed_since_the_last_end() {
+    let mut w = short(None);
+    assert_eq!(
+        w.investigation_due_ms(0),
+        None,
+        "never investigated: it starts at once, it does not wait on the time"
+    );
+    tick(&mut w, 0);
+    assert_eq!(w.investigation_due_ms(MINUTE), None, "one runs");
+    end(&mut w, 10 * MINUTE);
+    assert_eq!(
+        w.investigation_due_ms(11 * MINUTE),
+        Some(130 * MINUTE),
+        "two hours from the end"
+    );
+    assert_eq!(
+        w.investigation_due_ms(130 * MINUTE),
+        None,
+        "due now: the host starts it, it is not waited for"
+    );
+    w.apply(&Event::Held);
+    assert_eq!(w.investigation_due_ms(11 * MINUTE), None, "held");
+    let mut full = short(Some(1));
+    full.apply(&sync("1", Some("First")));
+    full.apply(&sync("2", Some("First")));
+    assert_eq!(full.investigation_due_ms(0), None, "not short of work");
+}
+
+#[test]
 fn no_investigator_at_or_above_queue_low() {
     let mut w = short(Some(1));
     w.apply(&sync("1", Some("First")));

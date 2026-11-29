@@ -700,3 +700,22 @@ fn a_persons_assign_and_unassign_and_a_moved_agents_brief_survive_the_log_and_re
     );
     assert_eq!(replay(&entries), live);
 }
+
+#[test]
+fn a_batch_written_through_the_journal_reads_back_after_one_sync() {
+    use temet_work_core::Journal;
+    let path = path("batch");
+    let (mut log, _) = Log::open(&path).expect("open");
+    for (i, e) in events().iter().enumerate() {
+        Journal::append(&mut log, i as u64, e).expect("append");
+    }
+    Journal::sync(&mut log).expect("sync");
+    Journal::sync(&mut log).expect("a second sync has nothing to do");
+    drop(log);
+    let read = Log::read(&path).expect("read");
+    assert_eq!(read.len(), events().len());
+    assert_eq!(
+        read.iter().map(|e| e.seq).collect::<Vec<_>>(),
+        (1..=events().len() as u64).collect::<Vec<_>>()
+    );
+}

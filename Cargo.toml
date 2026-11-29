@@ -22,6 +22,9 @@ jiff = { version = "1.0", default-features = false, features = ["std", "tz-syste
 rustix = { version = "1.1", features = ["net"] }
 # Takes the socket systemd opened for the daemon (socket activation).
 listenfd = "1.0"
+# The daemon's runtime: its loop waits on one inbox and runs the parts' work
+# away from it (docs/architecture.md, "The event loop").
+tokio = { version = "1", default-features = false, features = ["rt-multi-thread", "sync", "time", "macros"] }
 temet-work-core = { path = "crates/core" }
 temet-work-tracker = { path = "crates/tracker" }
 temet-work-codehost = { path = "crates/codehost" }
@@ -85,6 +88,7 @@ sha2.workspace = true
 toml.workspace = true
 # The socket a service manager opened for the daemon (systemd's socket activation).
 listenfd.workspace = true
+tokio.workspace = true
 temet-work-tracker = { workspace = true, optional = true }
 temet-work-runner = { workspace = true, optional = true }
 temet-work-runtime = { workspace = true, optional = true }

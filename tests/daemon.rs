@@ -252,14 +252,14 @@ fn host_with_tracker(
 #[test]
 fn a_synced_issue_gets_a_refiner_in_a_labelled_terminal() {
     let (mut host, _) = host();
-    assert_eq!(host.tick(0), Ok(1), "one issue synced");
+    assert_eq!(host.advance(0), Ok(1), "one issue synced");
     let issue = IssueId::new("ankh", "1");
     assert_eq!(host.world().issues[&issue].stage, Stage::Refining);
     let refiner = &host.world().agents[&AgentId::new("refiner-1")];
     assert_eq!(refiner.issue.as_ref(), Some(&issue));
     assert!(host.problems().is_empty(), "{:?}", host.problems());
     assert_eq!(
-        host.tick(1),
+        host.advance(1),
         Ok(0),
         "the terminal's first update changes nothing"
     );
@@ -389,7 +389,7 @@ fn a_reviewer_set_to_codex_starts_the_codex_program() {
             value: "codex".into(),
         },
     );
-    host.tick(0).expect("sync");
+    host.advance(0).expect("sync");
     let issue = IssueId::new("ankh", "1");
     let plan = Plan {
         repos: Vec::new(),
@@ -472,7 +472,7 @@ fn a_refiners_plan_naming_runtime_is_refused_and_the_author_runs_claude_in_plan_
             value: "plan".into(),
         },
     ));
-    host.tick(0).expect("sync");
+    host.advance(0).expect("sync");
     let issue = IssueId::new("ankh", "1");
     let plan = |settings: &[(&str, &str)]| Command::Plan {
         issue: issue.clone(),
@@ -547,7 +547,7 @@ fn a_folder_on_another_machine_needs_daemon_host_before_an_agent_starts_there() 
             "deploy = \"make deploy\"\n\n[project.settings]\nmachine = \"mac\"\n",
         );
     let (mut host, _) = host_on(Box::new(Memory::default()), fake_runtimes(), &config, None);
-    host.tick(0).expect("tick");
+    host.advance(0).expect("advance");
     assert!(host.world().agents.is_empty(), "no agent started");
     let problems = host
         .problems()
@@ -567,7 +567,7 @@ fn a_folder_on_another_machine_needs_daemon_host_before_an_agent_starts_there() 
         &config,
         Some("omit"),
     );
-    host.tick(0).expect("tick");
+    host.advance(0).expect("advance");
     // The refiner, and the investigator of a group short of work: both on mac.
     let machines: Vec<&str> = host
         .world()
@@ -586,7 +586,7 @@ fn commands_reach_the_daemon_over_its_socket() {
     let requests = socket::listen(&path).expect("listen");
     assert!(socket::listen(&path).is_err(), "a second daemon is refused");
     let (mut host, starts) = host();
-    host.tick(0).expect("tick");
+    host.advance(0).expect("advance");
     let client = {
         let path = path.clone();
         std::thread::spawn(move || {
@@ -640,8 +640,8 @@ fn a_persons_hold_starts_nothing_through_rounds_and_a_restart_until_a_resume() {
         matches!(&held, Reply::Done { text } if text.starts_with("held: no issue is taken")),
         "{held:?}"
     );
-    assert_eq!(host.tick(0), Ok(1), "the tracker still syncs");
-    host.tick(60_000).expect("tick");
+    assert_eq!(host.advance(0), Ok(1), "the tracker still syncs");
+    host.advance(60_000).expect("advance");
     let issue = IssueId::new("ankh", "1");
     assert_eq!(host.world().issues[&issue].stage, Stage::New, "not taken");
     assert!(starts.lock().expect("starts").is_empty(), "nothing started");
@@ -665,7 +665,7 @@ fn a_persons_hold_starts_nothing_through_rounds_and_a_restart_until_a_resume() {
         vec![tracked("city/ankh", "1", 1)],
     );
     assert!(again.world().held, "the log keeps the hold");
-    again.tick(120_000).expect("tick");
+    again.advance(120_000).expect("advance");
     assert!(starts.lock().expect("starts").is_empty(), "still nothing");
     let resumed = ask(&mut again, &starts, None, Command::Resume);
     assert_eq!(
@@ -706,7 +706,7 @@ fn a_persons_stop_starts_no_agent_on_its_issue_through_rounds_and_a_restart_unti
             .filter(|s| s.labels.get("issue").map(String::as_str) == Some("ankh#1"))
             .count()
     };
-    host.tick(0).expect("tick");
+    host.advance(0).expect("advance");
     let issue = IssueId::new("ankh", "1");
     let refiner = AgentId::new("refiner-1");
     assert_eq!(host.world().issues[&issue].stage, Stage::Refining);
@@ -761,7 +761,7 @@ fn a_persons_stop_starts_no_agent_on_its_issue_through_rounds_and_a_restart_unti
     );
     assert!(host.screen(&refiner).is_err(), "its terminal is gone");
     for at in [60_000, 120_000] {
-        host.tick(at).expect("tick");
+        host.advance(at).expect("advance");
     }
     assert_eq!(on_issue(&starts), 1, "no fresh refiner");
     assert_eq!(
@@ -833,7 +833,7 @@ fn a_persons_stop_starts_no_agent_on_its_issue_through_rounds_and_a_restart_unti
         Some(&refiner),
         "the log keeps it"
     );
-    again.tick(180_000).expect("tick");
+    again.advance(180_000).expect("advance");
     assert_eq!(on_issue(&starts), 0, "still nothing");
 
     // A person's start: the next round starts a fresh refiner.
@@ -853,7 +853,7 @@ fn a_persons_stop_starts_no_agent_on_its_issue_through_rounds_and_a_restart_unti
             text: "started: the next round starts what ankh#1 needs".into()
         }
     );
-    again.tick(240_000).expect("tick");
+    again.advance(240_000).expect("advance");
     assert!(
         again
             .world()
@@ -885,7 +885,7 @@ fn a_persons_assign_and_unassign_reach_the_daemon_and_exit_0_and_an_agents_are_r
         None,
         vec![tracked("city/ankh", "1", 1), tracked("city/ankh", "2", 2)],
     );
-    host.tick(0).expect("tick");
+    host.advance(0).expect("advance");
     let on = |host: &Host, id: &str| host.world().agents[&AgentId::new(id)].issue.clone();
     assert_eq!(on(&host, "refiner-1"), Some(IssueId::new("ankh", "1")));
     assert_eq!(on(&host, "refiner-2"), Some(IssueId::new("ankh", "2")));
@@ -1029,7 +1029,7 @@ fn the_issue_command_shows_the_text_the_last_sync_read_above_the_plan() {
             ..FakeTracker::default()
         },
     );
-    host.tick(0).expect("sync");
+    host.advance(0).expect("sync");
     plan_one_check(&mut host, &starts);
     let shown = issue_view(&mut host);
     let want = format!(
@@ -1082,7 +1082,7 @@ fn an_issue_goes_from_plan_through_two_review_rounds_with_one_reviewer() {
 
     let kept = Kept::default();
     let (mut host, starts) = host_with(Box::new(kept.clone()));
-    host.tick(0).expect("sync");
+    host.advance(0).expect("sync");
     let issue = IssueId::new("ankh", "1");
     let run = |host: &mut Host, by: &str, command: Command| {
         let request = from(&starts, Some(by), command);
@@ -1181,7 +1181,7 @@ fn an_issue_goes_from_plan_through_two_review_rounds_with_one_reviewer() {
         open: Vec::new(),
     };
     run(&mut host, "reviewer-1", approve);
-    host.tick(2).expect("CI read");
+    host.advance(2).expect("CI read");
     assert_eq!(
         host.world().issues[&issue].stage,
         Stage::Deploying,
@@ -1194,7 +1194,7 @@ fn an_issue_goes_from_plan_through_two_review_rounds_with_one_reviewer() {
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
     let mut now = 3;
     while host.world().issues[&issue].stage != Stage::Done && std::time::Instant::now() < deadline {
-        host.tick(now).expect("tick");
+        host.advance(now).expect("advance");
         now += 1;
         std::thread::sleep(std::time::Duration::from_millis(1));
     }
@@ -1268,7 +1268,7 @@ mod settings_commands {
         use temet_work_core::model::Role;
         let kept = Kept::default();
         let (mut host, _) = host_with(Box::new(kept.clone()));
-        host.tick(0).expect("sync");
+        host.advance(0).expect("sync");
         // A plain model is the global runtime's, the build's default here, and
         // the reply names the key it is recorded under.
         assert_eq!(
@@ -1359,7 +1359,7 @@ mod settings_commands {
     fn a_refiners_plan_model_leaves_the_persons_reviewer_model() {
         use temet_work_core::model::{Check, Plan, Role};
         let (mut host, starts) = host();
-        host.tick(0).expect("sync");
+        host.advance(0).expect("sync");
         for role in [Role::Reviewer, Role::Arbiter] {
             done(ask(
                 &mut host,
@@ -1424,7 +1424,7 @@ mod settings_commands {
     fn a_value_of_the_wrong_kind_an_unknown_key_or_an_adapter_the_build_lacks_is_refused_with_why()
     {
         let (mut host, _) = host();
-        host.tick(0).expect("sync");
+        host.advance(0).expect("sync");
         assert!(
             refused(ask(
                 &mut host,
@@ -1501,7 +1501,7 @@ mod settings_commands {
             }
         });
         let (mut host, _) = host();
-        host.tick(0).expect("sync");
+        host.advance(0).expect("sync");
         for _ in 0..4 {
             let pending = requests
                 .recv_timeout(std::time::Duration::from_secs(5))
@@ -1546,7 +1546,7 @@ fn the_same_request_gets_equal_replies_through_the_socket_and_through_ssh() {
     let requests = socket::listen(&path).expect("listen");
     let stub = stub_ssh("equal", &path, None);
     let (mut host, starts) = host();
-    host.tick(0).expect("tick");
+    host.advance(0).expect("advance");
     let client = {
         let path = path.clone();
         std::thread::spawn(move || {
@@ -1611,7 +1611,7 @@ fn status_json_prints_the_view() {
             .expect("runs")
     });
     let (mut host, _) = host();
-    host.tick(0).expect("tick");
+    host.advance(0).expect("advance");
     let pending = requests
         .recv_timeout(std::time::Duration::from_secs(5))
         .expect("a request");
@@ -1639,7 +1639,7 @@ fn status_writing_to(
     let path = std::path::PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(socket);
     let requests = socket::listen(&path).expect("listen");
     let (mut host, _) = host();
-    host.tick(0).expect("tick");
+    host.advance(0).expect("advance");
     [
         (&["status"][..], Command::Status),
         (&["status", "--json"][..], Command::View),
@@ -1742,7 +1742,7 @@ fn an_address_with_a_path_reaches_that_daemons_socket() {
         .send(&Request::new(None, Command::Status))
     });
     let (mut host, _) = host();
-    host.tick(0).expect("tick");
+    host.advance(0).expect("advance");
     let pending = requests
         .recv_timeout(std::time::Duration::from_secs(5))
         .expect("a request");
@@ -1765,7 +1765,7 @@ fn an_agent_commands_arrive_over_ssh_as_its_own() {
     )
     .expect("plan");
     let (mut host, starts) = host();
-    host.tick(0).expect("tick");
+    host.advance(0).expect("advance");
     let client = std::thread::spawn(move || {
         let run = |by: &str, args: &[&str]| {
             let path = format!(
@@ -1997,7 +1997,7 @@ fn the_relay_compares_the_client_with_the_daemons_build_not_its_own() {
         .recv_timeout(std::time::Duration::from_secs(5))
         .expect("a request");
     let (mut host, _) = host();
-    host.tick(0).expect("tick");
+    host.advance(0).expect("advance");
     let answer = socket::answer(&mut host, 1, &pending.request, &pending.peer).expect("answer");
     pending.answer(answer.clone());
     assert!(matches!(answer, Reply::Done { .. }), "{answer:?}");
@@ -2084,7 +2084,7 @@ fn a_deploy_that_restarts_the_daemon_is_recorded_by_the_new_one() {
     config.push('\n');
     let settle = |host: &mut Host, rounds: u64, until: Stage| {
         for now in 0..rounds {
-            host.tick(now).expect("tick");
+            host.advance(now).expect("advance");
             if host.world().issues[&issue].stage == until {
                 break;
             }
@@ -2141,7 +2141,7 @@ fn an_overturn_and_a_keep_go_through_the_daemon_and_reach_the_next_brief() {
 
     let kept = Kept::default();
     let (mut host, starts) = host_with(Box::new(kept.clone()));
-    host.tick(0).expect("sync");
+    host.advance(0).expect("sync");
     let issue = IssueId::new("ankh", "1");
     host.handle(
         0,
@@ -2355,7 +2355,7 @@ areas = ["guild"]
 
     /// Takes GLD-1 to the author's `ready` naming both pull requests.
     fn in_review(f: &mut Fixture) -> IssueId {
-        f.host.tick(0).expect("sync");
+        f.host.advance(0).expect("sync");
         let issue = IssueId::new("guild", "GLD-1");
         done(run(
             f,
@@ -2408,8 +2408,8 @@ areas = ["guild"]
                 open: Vec::new(),
             },
         ));
-        f.host.tick(1).expect("CI read, then ui merges");
-        f.host.tick(2).expect("svc waits for ui's main pipeline");
+        f.host.advance(1).expect("CI read, then ui merges");
+        f.host.advance(2).expect("svc waits for ui's main pipeline");
         assert_eq!(*f.merges.lock().expect("lock"), ["group/ui"]);
         assert_eq!(f.host.world().issues[&issue].stage, Stage::Merging);
         assert!(f.host.problems().is_empty(), "{:?}", f.host.problems());
@@ -2422,7 +2422,7 @@ areas = ["guild"]
         while f.host.world().issues[&issue].stage != Stage::Done
             && std::time::Instant::now() < deadline
         {
-            f.host.tick(now).expect("tick");
+            f.host.advance(now).expect("advance");
             now += 1;
             std::thread::sleep(std::time::Duration::from_millis(1));
         }
@@ -2446,7 +2446,7 @@ areas = ["guild"]
             },
         );
         let issue = in_review(&mut f);
-        f.host.tick(1).expect("CI read");
+        f.host.advance(1).expect("CI read");
         let i = &f.host.world().issues[&issue];
         assert_eq!(i.checks_ok, Some(false));
         assert!(i.fix.iter().any(|p| p.contains("svc")), "{:?}", i.fix);
@@ -2476,7 +2476,7 @@ fn chosen() -> (Host, Starts, Kept, String) {
 
     let kept = Kept::default();
     let (mut host, starts) = host_with(Box::new(kept.clone()));
-    host.tick(0).expect("sync");
+    host.advance(0).expect("sync");
     plan_one_check(&mut host, &starts);
     let author = AgentId::new("author-1");
     let issue = IssueId::new("ankh", "1");
@@ -2796,7 +2796,7 @@ projects = ["ankh"]
             Reply::View { view } => panic!("a view: {view:?}"),
         }
     };
-    host.tick(0).expect("sync");
+    host.advance(0).expect("sync");
     let issues = [IssueId::new("ankh", "1"), IssueId::new("ankh", "2")];
     for issue in &issues {
         let plan = Plan {
@@ -2832,7 +2832,7 @@ projects = ["ankh"]
         };
         run(&mut host, issue, Role::Reviewer, approve);
     }
-    host.tick(1).expect("CI read, both merge");
+    host.advance(1).expect("CI read, both merge");
     assert_eq!(
         *merged.lock().expect("lock"),
         ["city/ankh", "city/ankh"],
@@ -2849,7 +2849,7 @@ projects = ["ankh"]
         .any(|i| host.world().issues[i].stage != Stage::Done)
         && std::time::Instant::now() < deadline
     {
-        host.tick(2).expect("tick");
+        host.advance(2).expect("advance");
         std::thread::yield_now();
     }
     for issue in &issues {
@@ -3075,7 +3075,7 @@ refining_at_once = 2
             Some("omit"),
             vec![tracked("city/ankh", "1", 1), tracked("city/klatch", "1", 2)],
         );
-        host.tick(0).expect("sync");
+        host.advance(0).expect("sync");
         let ankh = IssueId::new("ankh", "1");
         let plan = Command::Plan {
             issue: ankh.clone(),
@@ -3150,7 +3150,7 @@ refining_at_once = 2
         std::fs::write(&plan, PLAN).expect("plan");
         let requests = socket::listen(&sock).expect("listen");
         let (mut host, starts) = host();
-        host.tick(0).expect("sync");
+        host.advance(0).expect("sync");
         // One review round, so that the first block goes to the arbiter.
         let one_round = Command::Set {
             target: temet_work_core::settings::Target::parse("ankh"),
@@ -3229,7 +3229,7 @@ refining_at_once = 2
         let sock = scratch("mcp").join("daemon.sock");
         let requests = socket::listen(&sock).expect("listen");
         let (mut host, starts) = host();
-        host.tick(0).expect("sync");
+        host.advance(0).expect("sync");
         let refiner = secret(&starts, "refiner-1");
         let client = std::thread::spawn({
             let sock = sock.clone();
@@ -3282,7 +3282,7 @@ refining_at_once = 2
             None,
             issues(),
         );
-        first.tick(0).expect("sync");
+        first.advance(0).expect("sync");
         let earlier = secret(&starts, "refiner-1");
         drop(first);
         // The log's lines as the store writes them, then an agent a daemon started
@@ -3834,7 +3834,7 @@ refining_at_once = 2
     #[test]
     fn an_issue_the_investigator_files_gets_a_refiner_at_once_and_the_next_sync_adds_nothing() {
         let (mut host, starts, kept) = short();
-        host.tick(0).expect("tick");
+        host.advance(0).expect("advance");
         let investigator = &host.world().agents[&AgentId::new("investigator-1")];
         assert_eq!(
             (investigator.issue.as_ref(), investigator.folder.as_ref()),
@@ -3884,7 +3884,7 @@ refining_at_once = 2
 
         // The next sync finds the issue as filed: nothing changes, nobody else starts.
         let before = kept.0.lock().expect("journal").len();
-        assert_eq!(host.tick(60_000), Ok(0), "no events from the sync");
+        assert_eq!(host.advance(60_000), Ok(0), "no events from the sync");
         assert_eq!(starts_on(&kept, &filed), 1);
         assert_eq!(
             kept.0.lock().expect("journal").len(),
@@ -4100,6 +4100,7 @@ mod reads {
                 Answered::Later(work) => {
                     threads.push(std::thread::spawn(move || pending.answer(work())));
                 }
+                waiting @ Answered::Waiting { .. } => pending.answer(waiting.wait()),
             }
         }
         for t in threads {
@@ -4259,7 +4260,7 @@ mod moves {
     #[test]
     fn a_moves_reply_says_the_stage_and_names_the_pull_request_left_open() {
         let (mut host, starts) = host();
-        host.tick(0).expect("sync");
+        host.advance(0).expect("sync");
         let issue = IssueId::new("ankh", "1");
         let ask = |host: &mut Host, by: Option<&str>, command: Command| match answer(
             host,
@@ -4577,7 +4578,7 @@ fn titled() -> (Host, Starts, Kept, Titled) {
         None,
         Box::new(titled.clone()),
     );
-    host.tick(0).expect("sync");
+    host.advance(0).expect("sync");
     assert_eq!(
         host.world().issues[&IssueId::new("ankh", "1")].stage,
         Stage::Refining
@@ -4670,7 +4671,7 @@ fn a_persons_refine_writes_the_title_to_the_tracker_first_and_status_and_the_vie
         }])
     );
     // The next sync lists the written title: nothing changes.
-    host.tick(120_000).expect("sync");
+    host.advance(120_000).expect("sync");
     assert_eq!(
         host.world().issues[&IssueId::new("ankh", "1")].title,
         "Mend the clock by dusk"

@@ -2956,13 +2956,13 @@ mod tests {
         let fake = handle.fake;
         let agent = run(&mut part, &mut w, &["cat"]);
         let mut host = Host::new(w, vec![Box::new(part)], Box::new(Memory::default()));
-        host.tick(1).expect("tick");
+        host.advance(1).expect("advance");
         assert!(host.problems().is_empty(), "{:?}", host.problems());
 
         fake.lock()
             .expect("lock")
             .block(&TerminalId("t1".into()), "trust this folder");
-        host.tick(2).expect("tick");
+        host.advance(2).expect("advance");
         let said = host.problems().values().cloned().collect::<Vec<_>>();
         assert_eq!(
             said,
@@ -2973,19 +2973,19 @@ mod tests {
         assert_eq!(agent.0, "author-1");
 
         fake.lock().expect("lock").unblock(&TerminalId("t1".into()));
-        host.tick(3).expect("tick");
+        host.advance(3).expect("advance");
         assert!(host.problems().is_empty(), "{:?}", host.problems());
 
         fake.lock()
             .expect("lock")
             .block(&TerminalId("t1".into()), "trust this folder");
-        host.tick(4).expect("tick");
+        host.advance(4).expect("advance");
         assert_eq!(host.problems().len(), 1);
         fake.lock()
             .expect("lock")
             .stop(&TerminalId("t1".into()))
             .expect("stop");
-        host.tick(5).expect("tick");
+        host.advance(5).expect("advance");
         assert_eq!(
             host.problems().keys().collect::<Vec<_>>(),
             [NEXT_AUTHOR],
@@ -3056,11 +3056,11 @@ mod tests {
         let t1 = TerminalId("t1".into());
         run(&mut part, &mut w, &["claude"]);
         let mut host = Host::new(w, vec![Box::new(part)], Box::new(Memory::default()));
-        host.tick(nov27(16, 49)).expect("tick");
+        host.advance(nov27(16, 49)).expect("advance");
         assert!(host.problems().is_empty(), "{:?}", host.problems());
 
         fake.lock().expect("lock").end_in_error(&t1, LIMIT);
-        host.tick(nov27(16, 50)).expect("tick");
+        host.advance(nov27(16, 50)).expect("advance");
         let said = host.problems().values().cloned().collect::<Vec<_>>();
         assert_eq!(
             said,
@@ -3080,14 +3080,14 @@ mod tests {
 
         // A person typed into it and its turn ended: it has left the state.
         fake.lock().expect("lock").unblock(&t1);
-        host.tick(nov27(16, 51)).expect("tick");
+        host.advance(nov27(16, 51)).expect("advance");
         assert!(host.problems().is_empty(), "{:?}", host.problems());
 
         // An error with no reset time is listed the same way, until the agent ends.
         fake.lock()
             .expect("lock")
             .end_in_error(&t1, "API Error: 529 overloaded");
-        host.tick(nov27(16, 52)).expect("tick");
+        host.advance(nov27(16, 52)).expect("advance");
         assert_eq!(
             host.problems().values().cloned().collect::<Vec<_>>(),
             [
@@ -3096,7 +3096,7 @@ mod tests {
             ]
         );
         fake.lock().expect("lock").stop(&t1).expect("stop");
-        host.tick(nov27(16, 53)).expect("tick");
+        host.advance(nov27(16, 53)).expect("advance");
         assert_eq!(
             host.problems().keys().collect::<Vec<_>>(),
             [NEXT_AUTHOR],
@@ -3117,7 +3117,7 @@ mod tests {
         fake.lock()
             .expect("lock")
             .end_in_error(&TerminalId("t1".into()), LIMIT);
-        host.tick(nov27(16, 50)).expect("tick");
+        host.advance(nov27(16, 50)).expect("advance");
         assert_eq!(
             host.world().agents[&author].state,
             AgentState::Errored {
@@ -3129,10 +3129,11 @@ mod tests {
         // Every minute up to 17:40 nothing is typed, not even a reminder,
         // although its issue waits on it.
         for minute in 51..=100 {
-            host.tick(nov27(16, 0) + minute * 60_000).expect("tick");
+            host.advance(nov27(16, 0) + minute * 60_000)
+                .expect("advance");
             assert_eq!(screen_of(&fake), limited, "typed at 16:00 + {minute} min");
         }
-        host.tick(nov27(17, 41)).expect("tick");
+        host.advance(nov27(17, 41)).expect("advance");
         assert_eq!(screen_of(&fake), format!("{limited}\ncontinue"));
         assert_eq!(
             host.world().agents[&author].state,
@@ -3142,7 +3143,7 @@ mod tests {
         );
         assert!(host.problems().is_empty(), "{:?}", host.problems());
         for minute in [42, 43, 45, 50] {
-            host.tick(nov27(17, minute)).expect("tick");
+            host.advance(nov27(17, minute)).expect("advance");
         }
         assert_eq!(continues(&fake), 1, "once");
         // The same one author, never ended, and no start since: `starts` is untouched.
@@ -3225,9 +3226,9 @@ mod tests {
         fake.lock()
             .expect("lock")
             .end_in_error(&TerminalId("t1".into()), LIMIT);
-        host.tick(nov27(16, 50)).expect("tick");
-        host.tick(nov27(17, 41)).expect("tick");
-        host.tick(nov27(17, 45)).expect("tick");
+        host.advance(nov27(16, 50)).expect("advance");
+        host.advance(nov27(17, 41)).expect("advance");
+        host.advance(nov27(17, 45)).expect("advance");
         assert_eq!(continues(&fake), 0);
     }
 
@@ -3268,7 +3269,7 @@ mod tests {
         fake.lock()
             .expect("lock")
             .end_in_error(&TerminalId("t1".into()), LIMIT);
-        host.tick(nov27(11, 0)).expect("tick");
+        host.advance(nov27(11, 0)).expect("advance");
         assert_eq!(
             host.problems().values().cloned().collect::<Vec<_>>(),
             [
@@ -3276,9 +3277,9 @@ mod tests {
                  the daemon reminds it and stops it as it does an idle agent"
             ]
         );
-        host.tick(nov27(11, 9)).expect("tick");
+        host.advance(nov27(11, 9)).expect("advance");
         assert_eq!(reminders(&handle), 0);
-        host.tick(nov27(11, 10)).expect("tick");
+        host.advance(nov27(11, 10)).expect("advance");
         assert_eq!(reminders(&handle), 1);
     }
 
