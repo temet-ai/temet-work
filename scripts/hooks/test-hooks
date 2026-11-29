@@ -1,7 +1,9 @@
 #!/usr/bin/env bash
-# Tests for pre-commit and commit-msg, in a throwaway repository with a
-# throwaway word list. Run on Linux and on the Mac.
+# Tests for pre-commit and commit-msg, scripts/scope and scripts/clean-worktrees, in
+# throwaway repositories with a throwaway word list. Run on Linux and on the Mac.
 set -euo pipefail
+# A session's commits are checked against its branch's folders; the word tests are not.
+unset CLAUDECODE
 
 here=$(cd "$(dirname "$0")" && pwd)
 work=$(mktemp -d)
@@ -9,7 +11,7 @@ trap 'rm -rf "$work"' EXIT
 export PRIVATE_WORDS="$work/words.txt"
 printf '# a comment\n\nsecret-client\nzzq-[0-9]+\n' > "$PRIVATE_WORDS"
 
-git init -q "$work/repo"
+git init -q -b main "$work/repo"
 cd "$work/repo"
 git config user.name t
 git config user.email t@example.invalid
@@ -50,5 +52,80 @@ expect refused "a list with no words refuses" git commit -q -m "change"
 
 rm -f "$PRIVATE_WORDS"
 expect refused "no word list refuses" git commit -q -m "change"
+
+# scripts/scope: a session's commit stays inside its branch's folders.
+printf 'secret-client\n' > "$PRIVATE_WORDS"
+scope="$here/../scope"
+session() { CLAUDECODE=1 "$@"; }
+change() { mkdir -p "$(dirname "$1")" && echo "$RANDOM" >> "$1" && git add "$1"; }
+mkdir -p crates/runner crates/runner-herdr crates/core
+git reset -q --hard
+
+change src/a.rs
+expect refused "a session's code commit on main" session git commit -q -m "change"
+expect pass "a person's code commit on main" git commit -q -m "change"
+change docs/a.md
+expect pass "a session's docs commit on main" session git commit -q -m "docs"
+expect refused "main takes no folders" session "$scope" src
+
+git checkout -q -b runner-work
+change crates/runner/a.rs
+expect refused "a branch that names no folders" session git commit -q -m "change"
+expect refused "the whole repository is not a folder" session "$scope" .
+expect refused "all of crates/ is not a folder" session "$scope" crates
+expect pass "naming a branch's folders" session "$scope" crates/runner
+expect refused "a session changing them" session "$scope" crates/core
+expect pass "a commit inside them" session git commit -q -m "change"
+change crates/runner-herdr/a.rs
+expect refused "a folder that only starts the same" session git commit -q -m "change"
+git reset -q --hard
+change crates/core/a.rs
+expect refused "a commit that crosses into the core" session git commit -q -m "change"
+git reset -q --hard
+change Cargo.lock
+expect refused "Cargo.lock alone" session git commit -q -m "change"
+change crates/runner/Cargo.toml
+expect pass "Cargo.lock with the folder's Cargo.toml" session git commit -q -m "change"
+change docs/b.md
+expect pass "docs/ is always open" session git commit -q -m "docs"
+change crates/core/b.rs
+expect pass "a person's commit outside them" git commit -q -m "change"
+git checkout -q main
+change crates/core/c.rs && git commit -q -m "core on main"
+git checkout -q runner-work
+git merge -q --no-commit main >/dev/null 2>&1 || true
+expect pass "finishing a merge of main" session git commit -q -m "merge main"
+expect pass "a person may rename them" "$scope" crates/runner crates/runner-herdr
+[ "$("$scope" | tr '\n' ' ')" = "crates/runner crates/runner-herdr " ] && echo "ok   scope shows the branch's folders" || { echo "FAIL scope shows the branch's folders"; fails=$((fails + 1)); }
+
+# scripts/clean-worktrees: worktrees whose work is on origin/main go, the rest stay.
+clean="$here/../clean-worktrees"
+git init -q --bare "$work/origin.git"
+git clone -q "$work/origin.git" "$work/clone" 2>/dev/null
+cd "$work/clone"
+git config user.name t
+git config user.email t@example.invalid
+git checkout -q -b main
+echo a > a.txt && git add a.txt && git commit -q -m a && git push -q origin main
+git remote set-head origin main >/dev/null
+old() { find "$(git -C "$1" rev-parse --absolute-git-dir)" -exec touch -t 202001010000 {} +; }
+for w in squashed open dirty recent; do git worktree add -q -b "$w" "$work/$w" main; done
+for w in squashed dirty recent; do
+    echo "$w" > "$work/$w/$w.txt"
+    git -C "$work/$w" add "$w.txt"
+    git -C "$work/$w" commit -q -m "$w"
+    git merge -q --squash "$w" >/dev/null 2>&1 && git commit -q -m "$w, squashed"
+done
+echo open > "$work/open/open.txt" && git -C "$work/open" add open.txt && git -C "$work/open" commit -q -m open
+git push -q origin main && git fetch -q
+echo scratch > "$work/dirty/notes.txt"
+for w in squashed open dirty; do old "$work/$w"; done
+"$clean" >/dev/null
+[ ! -d "$work/squashed" ] && ! git rev-parse -q --verify squashed >/dev/null &&
+    echo "ok   a squash-merged idle worktree goes, with its branch" ||
+    { echo "FAIL a squash-merged idle worktree goes, with its branch"; fails=$((fails + 1)); }
+for w in open dirty recent; do
+    [ -d "$work/$w" ] && echo "ok   keeps $w" || { echo "FAIL keeps $w"; fails=$((fails + 1)); }
+done
 
 [ "$fails" -eq 0 ] && echo "all hook tests pass" || { echo "$fails failed"; exit 1; }
