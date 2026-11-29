@@ -60,6 +60,7 @@ const API_VERSION: &str = "2022-11-28";
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
 const TIMEOUT: Duration = Duration::from_secs(20);
 const LOG_TIMEOUT: Duration = Duration::from_secs(60);
+const IDLE: Duration = Duration::from_secs(30);
 
 /// What kind of failure a call met.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -162,7 +163,8 @@ pub struct Api {
     base: String,
     token: Option<String>,
     kept: Mutex<Kept>,
-    runtime: tokio::runtime::Runtime,
+    /// `None` only while it is dropped ([`Drop`]).
+    runtime: Option<tokio::runtime::Runtime>,
 }
 
 impl Api {
@@ -183,10 +185,17 @@ impl Api {
             .redirect(reqwest::redirect::Policy::none())
             .connect_timeout(CONNECT_TIMEOUT)
             .timeout(TIMEOUT)
+            // A connection idle longer than this is not used again: a proxy or
+            // GitHub may have closed it.
+            .pool_idle_timeout(IDLE)
             .user_agent(concat!("temet-work/", env!("CARGO_PKG_VERSION")))
             .build()
             .map_err(|e| Error::new(Kind::Unconfigured, format!("cannot make a client: {e}")))?;
-        let runtime = tokio::runtime::Builder::new_current_thread()
+        // One worker drives the client between calls, so a pooled connection the
+        // far end closes while it is idle is noticed and dropped, not used again.
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(1)
+            .thread_name("github-rest")
             .enable_all()
             .build()
             .map_err(|e| Error::new(Kind::Unconfigured, format!("cannot start a runtime: {e}")))?;
@@ -195,7 +204,7 @@ impl Api {
             base,
             token: token.filter(|t| !t.is_empty()).map(String::from),
             kept: Mutex::default(),
-            runtime,
+            runtime: Some(runtime),
         })
     }
 
@@ -224,7 +233,7 @@ impl Api {
     /// the ETag of the last answer kept for it.
     pub fn get(&self, route: &str) -> Result<Value, Error> {
         let url = format!("{}{route}", self.base);
-        self.runtime
+        self.runtime()
             .block_on(self.read(&url))
             .map(|(value, _)| value)
     }
@@ -235,7 +244,7 @@ impl Api {
     /// while they are read.
     pub fn list(&self, route: &str, key: Option<&str>, most: usize) -> Result<Vec<Value>, Error> {
         let first = format!("{}{route}", self.base);
-        self.runtime.block_on(async {
+        self.runtime().block_on(async {
             for _ in 0..2 {
                 let (items, pages, etag) = self.pages(&first, key, most).await?;
                 if pages < 2 {
@@ -374,6 +383,12 @@ impl Api {
         Ok((value, etag))
     }
 
+    fn runtime(&self) -> &tokio::runtime::Runtime {
+        self.runtime
+            .as_ref()
+            .unwrap_or_else(|| unreachable!("the runtime goes only when the API is dropped"))
+    }
+
     /// POSTs `body` to `route`, once, and gives GitHub's answer.
     pub fn post(&self, route: &str, body: &Value) -> Result<Value, Error> {
         self.write(Method::POST, route, body)
@@ -393,7 +408,7 @@ impl Api {
         let url = format!("{}{route}", self.base);
         let text = serde_json::to_vec(body)
             .map_err(|e| Error::new(Kind::Invalid, format!("cannot write the request: {e}")))?;
-        self.runtime.block_on(async {
+        self.runtime().block_on(async {
             let answer = self
                 .send(
                     method,
@@ -420,7 +435,7 @@ impl Api {
     /// is kept.
     pub fn text(&self, route: &str) -> Result<String, Error> {
         let url = format!("{}{route}", self.base);
-        self.runtime.block_on(async {
+        self.runtime().block_on(async {
             let mut answer = self
                 .send(
                     Method::GET,
@@ -497,15 +512,31 @@ impl Api {
         {
             headers.insert(AUTHORIZATION, value);
         }
-        let mut request = self
-            .http
-            .request(method, url)
-            .headers(headers)
-            .timeout(timeout);
-        if let Some(body) = body {
-            request = request.header(CONTENT_TYPE, "application/json").body(body);
+        let build = |headers: HeaderMap| {
+            let mut request = self
+                .http
+                .request(method.clone(), url)
+                .headers(headers)
+                .timeout(timeout);
+            if let Some(body) = &body {
+                request = request
+                    .header(CONTENT_TYPE, "application/json")
+                    .body(body.clone());
+            }
+            request
+        };
+        let mut sent = build(headers.clone()).send().await;
+        // A read that failed on a connection already open, as one the far end
+        // closed just then, is sent once more, on a new connection. A write is
+        // never sent twice: GitHub may have done it.
+        if method == Method::GET
+            && let Err(e) = &sent
+            && !e.is_connect()
+            && !e.is_timeout()
+        {
+            sent = build(headers).send().await;
         }
-        let mut response = request.send().await.map_err(|e| {
+        let mut response = sent.map_err(|e| {
             let what = if e.is_timeout() {
                 "no answer in time"
             } else if e.is_connect() {
@@ -513,7 +544,7 @@ impl Api {
             } else {
                 "the request failed"
             };
-            Error::new(Kind::Network, format!("{url}: {what}: {e}"))
+            Error::new(Kind::Network, format!("{url}: {what}: {}", causes(&e)))
         })?;
         let status = response.status();
         let headers = response.headers().clone();
@@ -553,6 +584,29 @@ impl Api {
             body,
         })
     }
+}
+
+impl Drop for Api {
+    /// Lets the runtime go without waiting on it, so the API can be dropped
+    /// anywhere, as inside the daemon's own runtime when its loop ends.
+    fn drop(&mut self) {
+        if let Some(runtime) = self.runtime.take() {
+            runtime.shutdown_background();
+        }
+    }
+}
+
+/// `e` and every error under it, as one line: reqwest's own message names no
+/// cause, such as a refused connection or a certificate it did not trust.
+fn causes(e: &dyn std::error::Error) -> String {
+    let mut out = e.to_string();
+    let mut under = e.source();
+    while let Some(cause) = under {
+        out.push_str(": ");
+        out.push_str(&cause.to_string());
+        under = cause.source();
+    }
+    out
 }
 
 /// `scheme://host[:port]` of `url`, with its last slash.

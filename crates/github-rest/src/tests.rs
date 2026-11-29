@@ -537,3 +537,65 @@ fn a_call_from_one_of_the_daemons_work_threads_is_answered() {
         .expect("the work ran");
     assert_eq!(got, Ok(json!({"n": 1})));
 }
+
+/// A server that answers each request on a kept-alive connection, then closes
+/// that connection a moment later while the client is idle, as a proxy or GitHub
+/// does with an idle connection. Counts the connections it took.
+fn closes_idle_connections() -> (String, Arc<Mutex<usize>>) {
+    let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
+    let base = format!("http://{}", listener.local_addr().expect("address"));
+    let taken = Arc::new(Mutex::new(0));
+    let counted = Arc::clone(&taken);
+    std::thread::spawn(move || {
+        for stream in listener.incoming().flatten() {
+            *counted.lock().expect("count") += 1;
+            std::thread::spawn(move || {
+                let mut reader = BufReader::new(stream.try_clone().expect("clone"));
+                let mut line = String::new();
+                if reader.read_line(&mut line).unwrap_or(0) == 0 {
+                    return;
+                }
+                loop {
+                    let mut header = String::new();
+                    if reader.read_line(&mut header).unwrap_or(0) == 0 || header.trim().is_empty() {
+                        break;
+                    }
+                }
+                // One answer on a kept-alive connection, which is closed a moment
+                // later while the client is idle.
+                let body = r#"{"n":1}"#;
+                let mut out = stream.try_clone().expect("clone");
+                let _ = write!(
+                    out,
+                    "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\n\
+                     content-length: {}\r\n\r\n{body}",
+                    body.len()
+                );
+                std::thread::sleep(std::time::Duration::from_millis(50));
+                let _ = stream.shutdown(std::net::Shutdown::Both);
+            });
+        }
+    });
+    (base, taken)
+}
+
+#[test]
+fn a_kept_alive_connection_closed_while_idle_is_not_used_again() {
+    let (base, taken) = closes_idle_connections();
+    let api = Api::new(&base, None).expect("api");
+    assert_eq!(api.get("/a"), Ok(json!({"n": 1})));
+    // Idle, as between two syncs, while the far end closes the connection.
+    std::thread::sleep(std::time::Duration::from_millis(300));
+    assert_eq!(api.get("/b"), Ok(json!({"n": 1})), "the next read works");
+    assert_eq!(*taken.lock().expect("count"), 2, "on a new connection");
+}
+
+#[test]
+fn the_api_can_be_dropped_inside_a_runtime() {
+    let api = Api::new("http://127.0.0.1:9", None).expect("api");
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .enable_time()
+        .build()
+        .expect("runtime");
+    runtime.block_on(async move { drop(api) });
+}
