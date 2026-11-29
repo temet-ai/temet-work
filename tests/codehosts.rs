@@ -8,7 +8,7 @@ use std::sync::{Arc, Mutex};
 use temet_work_codehost::CodeHosts;
 use temet_work_core::ids::{IssueId, ProjectId};
 use temet_work_core::model::Stage;
-use temet_work_core::{Effect, Event, Outcome, Part, World};
+use temet_work_core::{Effect, Event, Outcome, World};
 
 type Seen = Arc<Mutex<Vec<String>>>;
 
@@ -76,7 +76,7 @@ fn each_project_reads_its_pull_request_through_the_adapter_its_code_host_names()
         Box::new(Gl(gl.clone())),
     )));
     assert_eq!(part.ids(), ["github", "gitlab"]);
-    let polled = part.poll(&world(), 0);
+    let polled = temet_work_core::host::due_here(&mut part, &world(), 0);
     assert_eq!(polled.problem, None);
     assert_eq!(
         polled.events,
@@ -170,7 +170,7 @@ fn a_main_pipeline_held_at_a_manual_job_is_listed_while_the_next_repository_wait
     part.add(Box::new(temet_work_codehost_gitlab::GitLab::with(
         Box::new(Held),
     )));
-    let outcome = part.carry_out(&Effect::Merge { issue }, &w);
+    let outcome = temet_work_core::host::carry_out_here(&mut part, &Effect::Merge { issue }, &w, 0);
     assert!(
         matches!(&outcome, Outcome::Failed(why) if why.contains("pipeline 9 on main is held at a manual job")),
         "{outcome:?}"
