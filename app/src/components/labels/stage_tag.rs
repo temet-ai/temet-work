@@ -4,13 +4,10 @@
 
 use gpui::{App, IntoElement, ParentElement, RenderOnce, SharedString, Styled, Window, div};
 
-use crate::components::class::{Class, apply};
 use crate::components::labels::icon::IconName;
 use crate::components::labels::tag::draw;
-use crate::theme::{
-    self,
-    look::{self, State},
-};
+use crate::theme::look::{self, State};
+use crate::theme::{self, space};
 
 /// The stages an issue goes through, in the daemon's order, as the design system names them.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -79,7 +76,7 @@ impl Stage {
 pub struct StageTag {
     stage: Stage,
     round: Option<usize>,
-    class_name: Option<Class>,
+    in_head: bool,
 }
 
 impl StageTag {
@@ -87,7 +84,7 @@ impl StageTag {
         Self {
             stage,
             round: None,
-            class_name: None,
+            in_head: false,
         }
     }
 
@@ -99,9 +96,10 @@ impl StageTag {
         self
     }
 
-    /// A class of the design system's own, such as `IssuesStatus` in a group row.
-    pub fn class_name(mut self, class: Class) -> Self {
-        self.class_name = Some(class);
+    /// In the head row of a group of an issue table's rows: raised as a tag in a body row is,
+    /// its word in the head's weight.
+    pub fn in_head(mut self, in_head: bool) -> Self {
+        self.in_head = in_head;
         self
     }
 
@@ -120,8 +118,12 @@ impl RenderOnce for StageTag {
     fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
         let look = look::get(cx, "StageTag", "minimal", State::Rest);
         let mut tag = draw(&look, Some(self.stage.icon()), self.text(), cx);
-        if let Some(class) = self.class_name {
-            tag = apply(tag, class, cx);
+        if self.in_head {
+            let head = look::get(cx, "HTMLTable", "th: compact interactive", State::Rest);
+            tag = tag
+                .mt(-space::s1(cx))
+                .mb(-space::s1(cx))
+                .font_weight(head.font_weight);
         }
         div().flex().flex_none().child(tag)
     }

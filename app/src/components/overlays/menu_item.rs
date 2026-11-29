@@ -8,7 +8,6 @@ use gpui::{
     SharedString, StatefulInteractiveElement, Styled, Window, anchored, div,
 };
 
-use crate::components::class::{Class, apply};
 use crate::components::labels::icon::{Icon, IconName};
 use crate::components::overlays::menu::menu_box;
 use crate::theme::{colour, shape, size};
@@ -22,7 +21,7 @@ pub struct MenuItem {
     text: SharedString,
     icon: Option<IconName>,
     label: Option<SharedString>,
-    text_class_name: Option<Class>,
+    nowrap: bool,
     items: Vec<MenuItem>,
     on_click: Option<OnClick>,
 }
@@ -35,7 +34,7 @@ impl MenuItem {
             text: text.into(),
             icon: None,
             label: None,
-            text_class_name: None,
+            nowrap: false,
             items: Vec::new(),
             on_click: None,
         }
@@ -52,10 +51,9 @@ impl MenuItem {
         self
     }
 
-    /// A class of the design system's own on the item's text, as Blueprint's `textClassName`:
-    /// `MenuName` keeps an agent's name on one line, and the menu widens to it.
-    pub fn text_class_name(mut self, class: Class) -> Self {
-        self.text_class_name = Some(class);
+    /// Keeps the item's text, such as an agent's name, on one line; the menu widens to it.
+    pub fn nowrap(mut self, nowrap: bool) -> Self {
+        self.nowrap = nowrap;
         self
     }
 
@@ -129,9 +127,10 @@ impl RenderOnce for MenuItem {
             .children(icon)
             .child({
                 let text = div().flex_1().min_w_0().child(self.text);
-                match self.text_class_name {
-                    Some(class) => apply(text, class, cx),
-                    None => text,
+                if self.nowrap {
+                    text.whitespace_nowrap()
+                } else {
+                    text
                 }
             })
             .children(label)

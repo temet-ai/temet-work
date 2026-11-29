@@ -6,11 +6,11 @@ use std::rc::Rc;
 
 use gpui::{App, IntoElement, ParentElement, RenderOnce, SharedString, Styled, Window, div};
 
-use crate::components::class::{Class, classed};
-use crate::components::labels::attention_text::AttentionText;
 use crate::components::labels::heading::Heading;
+use crate::components::labels::heading_title::HeadingTitle;
 use crate::components::labels::icon::{Icon, IconName};
 use crate::components::surfaces::cut_panel::CutPanel;
+use crate::components::surfaces::head_row::{HeadRow, HeadRowKind};
 use crate::composites::decisions::decision_row::{Decision, DecisionRow};
 
 /// A decision in the list, with an id to tell it apart.
@@ -57,7 +57,7 @@ impl NeedsYou {
 }
 
 impl RenderOnce for NeedsYou {
-    fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
+    fn render(self, _window: &mut Window, _cx: &mut App) -> impl IntoElement {
         if self.decisions.is_empty() {
             // Nothing: out of the layout, so the column keeps no gap for it.
             return div().hidden().into_any_element();
@@ -65,8 +65,8 @@ impl RenderOnce for NeedsYou {
         let note = self
             .note
             .unwrap_or_else(|| self.decisions.len().to_string().into());
-        let title = AttentionText::new()
-            .class_name(Class::NeedsTitle)
+        let title = HeadingTitle::new()
+            .attention(true)
             .child(Icon::new(IconName::Notifications))
             .child("Needs you");
         let rows = self.decisions.into_iter().map(|n| {
@@ -82,11 +82,8 @@ impl RenderOnce for NeedsYou {
         CutPanel::new()
             .attention(true)
             .child(
-                classed(Class::NeedsHead, cx).child(
-                    Heading::new(title)
-                        .note(note)
-                        .class_name(Class::NeedsHeading),
-                ),
+                HeadRow::new(HeadRowKind::Panel)
+                    .child(Heading::new(title).note(note).icon_title(true)),
             )
             .children(rows)
             .into_any_element()

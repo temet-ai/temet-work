@@ -29,13 +29,13 @@ use temet_work_core::model::Check;
 use temet_work_core::view::StageWord;
 
 use crate::components::Intent;
-use crate::components::class::{Class, classed};
 use crate::components::controls::segmented_control::{SegmentedControl, SegmentedControlOption};
 use crate::components::feedback::callout::Callout;
 use crate::components::feedback::{OverlayToaster, Toast};
 use crate::components::labels::icon::IconName;
 use crate::components::labels::stage_tag::Stage;
 use crate::components::labels::status_tag::{Status, StatusTag};
+use crate::components::labels::text::{Text, TextRole};
 use crate::components::lists::property_list::{PropertyItem, PropertyLink};
 use crate::components::motion::{self, Change};
 use crate::components::surfaces::app_shell::AppShell;
@@ -1560,7 +1560,7 @@ impl Render for Project {
         ];
         if self.mode == ViewMode::List {
             actions.push(
-                classed(Class::TextMuted, cx)
+                Text::new(TextRole::Muted)
                     .child("Group by")
                     .into_any_element(),
             );

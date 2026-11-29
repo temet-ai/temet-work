@@ -13,14 +13,15 @@ use gpui::{
 };
 
 use crate::components::Intent;
-use crate::components::class::{Class, classed};
 use crate::components::controls::button::{Button, Variant};
 use crate::components::controls::form_group::FormGroup;
 use crate::components::controls::input_group::InputGroup;
 use crate::components::controls::text_area::TextArea;
 use crate::components::feedback::callout::Callout;
 use crate::components::labels::icon::IconName;
+use crate::components::labels::text::{Text, TextRole};
 use crate::components::overlays::dialog::Dialog;
+use crate::components::surfaces::head_row::{HeadRow, HeadRowKind};
 use crate::theme::space;
 
 /// One check of the plan as the person edits it.
@@ -189,7 +190,7 @@ impl RenderOnce for RefineDialog {
                 })
         };
         // The head shares the rows' grid and leaves the delete button's column empty.
-        let head = classed(Class::RefineHead, cx)
+        let head = HeadRow::new(HeadRowKind::Columns)
             .flex()
             .gap(space::s3(cx))
             .child(column(3.).child("Done when"))
@@ -217,7 +218,7 @@ impl RenderOnce for RefineDialog {
                 TextArea::new(SharedString::from(format!("refine-check-{n}-proven-by")))
                     .fill(true)
                     .auto_resize(true)
-                    .class_name(Class::Mono)
+                    .code(true)
                     .disabled(busy)
                     .value(c.proven_by.clone())
                     .on_change(move |text, _, cx| {
@@ -252,9 +253,11 @@ impl RenderOnce for RefineDialog {
                 .child(column(2.).child(proven_by))
                 .child(delete)
         });
-        let none = checks
-            .is_empty()
-            .then(|| classed(Class::RefineNone, cx).child("No checks yet"));
+        let none = checks.is_empty().then(|| {
+            Text::new(TextRole::Muted)
+                .py(space::s3(cx))
+                .child("No checks yet")
+        });
         let add = {
             let draft = draft.clone();
             Button::new("refine-add")
@@ -318,7 +321,7 @@ impl RenderOnce for RefineDialog {
             .is_open(self.is_open)
             .title(format!("Refine {}", self.issue_key))
             .icon(IconName::Edit)
-            .class_name(Class::Refine)
+            .wide(true)
             .actions(actions)
             .children(not_done)
             .child(FormGroup::new().label("Title").child(title_field))

@@ -9,8 +9,7 @@ use gpui::{
     StatefulInteractiveElement, Styled, Window, div,
 };
 
-use crate::components::class::{Class, apply};
-use crate::components::look::below_baseline;
+use crate::components::look::{below_baseline, code};
 use crate::theme::look::{self, State};
 use crate::theme::{Intent, colour, size, space};
 
@@ -162,7 +161,7 @@ impl RenderOnce for PropertyList {
         let rows = self.items.into_iter().map(|item| {
             let mut value = div().flex_1().min_w_0();
             if item.mono {
-                value = apply(value, Class::Mono, cx);
+                value = code(value, cx);
             }
             let value = match item.value {
                 PropertyValue::Text(text) => value.child(text),

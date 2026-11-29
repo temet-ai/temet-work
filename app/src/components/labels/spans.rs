@@ -6,7 +6,7 @@ use gpui::{
     font,
 };
 
-use crate::components::class::{Class, apply};
+use crate::components::look::code;
 use crate::theme::look::{self, State};
 use crate::theme::text;
 
@@ -16,38 +16,36 @@ pub const CHECK_LINES: usize = 3;
 /// The lines a long proven-by shows: `.tm-row-meta .tm-check-clamp { -webkit-line-clamp: 2 }`.
 pub const CHECK_META_LINES: usize = 2;
 
-/// One word of [`spans`], with its trailing space, and its class.
-type Word = (SharedString, Option<Class>);
+/// One word of [`spans`], with its trailing space, and whether it is in the code face.
+type Word = (SharedString, bool);
 
 /// The words of `runs`, each with its trailing space.
-fn words_of(runs: Vec<(SharedString, Option<Class>)>) -> Vec<Word> {
+fn words_of(runs: Vec<(SharedString, bool)>) -> Vec<Word> {
     runs.into_iter()
-        .flat_map(|(text, class)| {
+        .flat_map(|(text, in_code)| {
             text.split_inclusive(' ')
-                .map(|word| (SharedString::from(word.to_string()), class))
+                .map(|word| (SharedString::from(word.to_string()), in_code))
                 .collect::<Vec<_>>()
         })
         .collect()
 }
 
-/// A word as its own element, in its class.
-fn word_element((word, class): Word, cx: &App) -> Div {
+/// A word as its own element, in its face.
+fn word_element((word, in_code): Word, cx: &App) -> Div {
     let el = div().child(word);
-    match class {
-        Some(class) => apply(el, class, cx),
-        None => el,
-    }
+    if in_code { code(el, cx) } else { el }
 }
 
-/// The face and size a meta's word draws in: the code face for `.tm-mono`, else the text face.
-fn word_run(class: Option<Class>, len: usize, cx: &App) -> (TextRun, Pixels) {
+/// The face and size a meta's word draws in: the code face, or the text face.
+fn word_run(in_code: bool, len: usize, cx: &App) -> (TextRun, Pixels) {
     let meta = look::get(cx, "CheckList", "tm-check-clamp tm-row-meta", State::Rest);
-    let (family, size) = match class {
-        Some(Class::Mono) => (
+    let (family, size) = if in_code {
+        (
             text::code_family(cx),
             look::get(cx, "AppShell", "tm-mono tm-props-item", State::Rest).font_size,
-        ),
-        _ => (text::family(cx), meta.font_size),
+        )
+    } else {
+        (text::family(cx), meta.font_size)
     };
     let run = TextRun {
         len,
@@ -68,8 +66,8 @@ fn word_run(class: Option<Class>, len: usize, cx: &App) -> (TextRun, Pixels) {
 fn line_element(words: Vec<Word>, line: Pixels, cx: &App) -> Div {
     let mut text = String::new();
     let mut runs: Vec<TextRun> = Vec::new();
-    for (word, class) in words {
-        let (run, _) = word_run(class, word.len(), cx);
+    for (word, in_code) in words {
+        let (run, _) = word_run(in_code, word.len(), cx);
         text.push_str(&word);
         match runs.last_mut() {
             Some(last) if last.font == run.font => last.len += run.len,
@@ -94,8 +92,8 @@ fn code_line(cx: &App) -> Pixels {
 }
 
 /// How wide a word draws in a meta line, in its face.
-fn word_width(word: &str, class: Option<Class>, window: &Window, cx: &App) -> Pixels {
-    let (run, size) = word_run(class, word.len(), cx);
+fn word_width(word: &str, in_code: bool, window: &Window, cx: &App) -> Pixels {
+    let (run, size) = word_run(in_code, word.len(), cx);
     window
         .text_system()
         .shape_line(SharedString::from(word.to_string()), size, &[run], None)
@@ -113,7 +111,7 @@ fn word_width(word: &str, class: Option<Class>, window: &Window, cx: &App) -> Pi
 /// .tm-check-clamp` shows a long proven-by. Also says whether words were left out. Until the
 /// width is known the words wrap as a flex row.
 pub fn spans(
-    runs: Vec<(SharedString, Option<Class>)>,
+    runs: Vec<(SharedString, bool)>,
     width: Option<Pixels>,
     lines: Option<usize>,
     window: &Window,
@@ -151,7 +149,7 @@ pub fn spans(
     if let Some(n) = lines.filter(|_| cut) {
         laid.truncate(n);
         let dots: SharedString = "\u{2026}".into();
-        let room = width - word_width(&dots, None, window, cx);
+        let room = width - word_width(&dots, false, window, cx);
         if let Some((these, end)) = laid.last_mut() {
             // Words come off the last line until the ellipsis fits after the last one.
             while these.len() > 1 && *end > room {
@@ -167,7 +165,7 @@ pub fn spans(
             if let Some(last) = these.last_mut() {
                 last.0 = last.0.trim_end().to_string().into();
             }
-            these.push((dots, None));
+            these.push((dots, false));
         }
     }
     let rows = laid.into_iter().map(|(mut these, _)| {

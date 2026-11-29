@@ -4,11 +4,13 @@
 
 use gpui::{App, IntoElement, ParentElement, RenderOnce, SharedString, Styled, Window, div};
 
-use crate::components::class::{Class, classed};
 use crate::components::labels::heading::Heading;
+use crate::components::labels::heading_title::HeadingTitle;
 use crate::components::labels::icon::{Icon, IconName};
+use crate::components::labels::text::{Text, TextRole};
 use crate::components::lists::list_row::ListRow;
 use crate::components::surfaces::cut_panel::CutPanel;
+use crate::components::surfaces::head_row::{HeadRow, HeadRowKind};
 use crate::theme::Intent;
 
 /// One thing that is wrong now, as the daemon reports it.
@@ -42,22 +44,22 @@ pub fn count(n: usize) -> String {
 }
 
 impl RenderOnce for ProblemList {
-    fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
+    fn render(self, _window: &mut Window, _cx: &mut App) -> impl IntoElement {
         if self.problems.is_empty() {
             // Nothing: out of the layout, so the column keeps no gap for it.
             return div().hidden().into_any_element();
         }
-        let title = classed(Class::ProblemsTitle, cx)
+        let title = HeadingTitle::new()
             .child(Icon::new(IconName::CrossCircle).intent(Intent::Danger))
             .child("Problems");
         let rows = self.problems.into_iter().map(|p| {
-            ListRow::new(classed(Class::Mono, cx).child(p.name))
+            ListRow::new(Text::new(TextRole::Code).child(p.name))
                 .meta(p.text)
                 .inset(true)
         });
         CutPanel::new()
             .child(
-                classed(Class::ProblemsHead, cx).child(Heading::new(title).note(count(rows.len()))),
+                HeadRow::new(HeadRowKind::Panel).child(Heading::new(title).note(count(rows.len()))),
             )
             .children(rows)
             .into_any_element()

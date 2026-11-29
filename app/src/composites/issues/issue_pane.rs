@@ -16,17 +16,19 @@ use gpui::{
     RenderOnce, SharedString, StatefulInteractiveElement, Styled, Subscription, Window, div,
 };
 
-use crate::components::class::{Class, classed};
 use crate::components::controls::button::{Button, Size, Variant};
 use crate::components::controls::tabs::{Tab, Tabs};
 use crate::components::labels::heading::{Heading, HeadingSize};
 use crate::components::labels::icon::IconName;
 use crate::components::labels::stage_tag::{Stage, StageTag};
 use crate::components::labels::status_tag::{Status, StatusTag};
+use crate::components::labels::text::{Text, TextRole};
 use crate::components::lists::list_row::ListRow;
 use crate::components::lists::property_list::{PropertyItem, PropertyList};
 use crate::components::overlays::popover::{Placement, Popover};
 use crate::components::surfaces::cut_panel::CutPanel;
+use crate::components::surfaces::head_row::{HeadRow, HeadRowKind};
+use crate::components::surfaces::pane_body::PaneBody;
 use crate::composites::decisions::decision_row::{
     Decision, DecisionRow, OverturnChoice, OverturnDraft,
 };
@@ -364,7 +366,7 @@ impl RenderOnce for IssuePane {
                 .children(actions)
                 .children(close)
         });
-        let head = classed(Class::IssueHead, cx)
+        let head = HeadRow::new(HeadRowKind::Pane)
             .flex()
             .flex_none()
             .justify_between()
@@ -380,7 +382,7 @@ impl RenderOnce for IssuePane {
                             .flex()
                             .items_center()
                             .gap(space::s4(cx))
-                            .child(classed(Class::Mono, cx).child(key.clone()))
+                            .child(Text::new(TextRole::Code).child(key.clone()))
                             .child(StageTag::new(self.stage).round(self.round)),
                     ),
             )
@@ -467,7 +469,9 @@ impl RenderOnce for IssuePane {
             // A deadline every open decision shares is said once, over them.
             let shared = one_deadline(&plain);
             let deadline = shared.clone().map(|d| {
-                classed(Class::DecisionsDeadline, cx).child(format!("Overturn before {d}"))
+                Text::new(TextRole::Note)
+                    .pb(space::s3(cx))
+                    .child(format!("Overturn before {d}"))
             });
             let shared = shared.is_some();
             let empty = decisions
@@ -525,8 +529,7 @@ impl RenderOnce for IssuePane {
             Some(tabs.into_any_element())
         };
 
-        let scroll = classed(Class::IssueScroll, cx)
-            .id(SharedString::from(format!("pane-scroll-{key}")))
+        let scroll = PaneBody::new(SharedString::from(format!("pane-scroll-{key}")))
             .debug_selector(|| "pane-scroll".to_string())
             .flex()
             .flex_col()

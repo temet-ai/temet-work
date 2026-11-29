@@ -15,11 +15,11 @@ use std::rc::Rc;
 
 use gpui::{App, IntoElement, ParentElement, RenderOnce, SharedString, Styled, Window, div};
 
-use crate::components::class::{Class, classed};
 use crate::components::controls::button::{Button, Size, Variant};
 use crate::components::labels::attention_text::AttentionText;
 use crate::components::labels::icon::{Icon, IconName};
 use crate::components::labels::status_tag::{Status, StatusTag};
+use crate::components::labels::text::{Text, TextRole};
 use crate::components::overlays::tooltip::Tooltip;
 use crate::theme::space;
 
@@ -142,7 +142,9 @@ impl RenderOnce for HoldControl {
                 .child(
                     div().flex().child(
                         AttentionText::new()
-                            .class_name(Class::HoldHeld)
+                            .flex()
+                            .items_center()
+                            .gap(space::s2(cx))
                             .child(Icon::new(IconName::Pause))
                             .child(words),
                     ),
@@ -169,7 +171,7 @@ impl RenderOnce for HoldControl {
                 .text(words)
                 .loading(self.pending == Some(command));
             if self.held {
-                button = button.class_name(Class::Attention);
+                button = button.attention(true);
             }
             if let Some(handler) = handler {
                 button = button.on_click(move |_, window, cx| handler(window, cx));
@@ -183,7 +185,10 @@ impl RenderOnce for HoldControl {
             };
             Tooltip::new("hold-failed", why).compact(true).child(
                 div().flex().child(
-                    classed(Class::HoldFailed, cx)
+                    Text::new(TextRole::Danger)
+                        .flex()
+                        .items_center()
+                        .gap(space::s2(cx))
                         .child(Icon::new(IconName::Error))
                         .child(title),
                 ),
@@ -195,7 +200,7 @@ impl RenderOnce for HoldControl {
             .gap(space::s3(cx))
             .min_w_0()
             .whitespace_nowrap()
-            .child(classed(Class::HoldLabel, cx).child(self.title))
+            .child(Text::new(TextRole::Muted).child(self.title))
             .child(state)
             .children(button)
             .children(failure)

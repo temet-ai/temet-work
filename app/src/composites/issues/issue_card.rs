@@ -17,14 +17,14 @@ use gpui::{
     div,
 };
 
-use crate::components::class::{Class, classed};
 use crate::components::controls::button::{Button, Size, Variant};
 use crate::components::labels::icon::IconName;
 use crate::components::labels::stage_tag::Stage;
 use crate::components::labels::status_tag::{Status, StatusTag};
+use crate::components::labels::text::{Text, TextRole};
 use crate::components::motion::{self, Clip, Places, Tick, steps};
 use crate::components::overlays::popover::Popover;
-use crate::components::surfaces::card::{card, card_reveal};
+use crate::components::surfaces::card::Card;
 use crate::composites::issues::dragged_card::DraggedCard;
 use crate::composites::navigation::group_list::AgentDrag;
 
@@ -350,54 +350,40 @@ impl RenderOnce for IssueCard {
                 popover = popover.content(menu(dismiss, window, cx));
             }
             // A click on the button or in the menu is not a click on the card.
-            card_reveal(
-                div()
-                    .id(SharedString::from(format!("{id}-menu-area")))
-                    .on_click(|_, _, cx| cx.stop_propagation())
-                    .child(popover),
-                self.selected || menu_open,
-                cx,
-            )
+            div()
+                .id(SharedString::from(format!("{id}-menu-area")))
+                .on_click(|_, _, cx| cx.stop_propagation())
+                .child(popover)
         });
-        let head = classed(Class::CardHead, cx)
-            .child(classed(Class::CardKey, cx).child(self.key.clone()))
-            .children(actions);
-        let title = classed(Class::CardTitle, cx).child(self.title.clone());
         let decisions = (self.decisions > 0 && !over).then(|| {
-            classed(Class::CardMuted, cx).child(Tick::new(
-                SharedString::from(format!("{id}-decisions")),
-                decisions_phrase(self.decisions),
-            ))
+            Text::new(TextRole::Quiet)
+                .child(Tick::new(
+                    SharedString::from(format!("{id}-decisions")),
+                    decisions_phrase(self.decisions),
+                ))
+                .into_any_element()
         });
-        let foot = (!drawn_tags.is_empty()
-            || over
-            || self.updated.is_some()
-            || decisions.is_some())
-        .then(|| {
-            classed(Class::CardFoot, cx)
-                .child(
-                    classed(Class::CardAgents, cx)
-                        .children(drawn_tags)
-                        .children(
-                            over.then(|| classed(Class::CardMuted, cx).child("Drop to assign")),
-                        )
-                        .children(decisions),
-                )
-                .children(self.updated.map(|updated| {
-                    classed(Class::CardUpdated, cx).child(Tick::new(
-                        SharedString::from(format!("{id}-updated")),
-                        updated,
-                    ))
-                }))
+        let dropping = over.then(|| {
+            Text::new(TextRole::Quiet)
+                .child("Drop to assign")
+                .into_any_element()
         });
+        let updated = self
+            .updated
+            .map(|updated| Tick::new(SharedString::from(format!("{id}-updated")), updated));
+        let shown = self.selected || menu_open;
 
         let selector = id.to_string();
-        let mut el = card(div().id(id), self.selected, over, cx)
+        let mut el = Card::new(id, self.key.clone(), self.title.clone())
+            .selected(self.selected)
+            .target(over)
+            .foot(drawn_tags.into_iter().chain(dropping).chain(decisions))
+            .updated(updated)
             .debug_selector(|| selector)
-            .track_focus(&focus)
-            .child(head)
-            .child(title)
-            .children(foot);
+            .track_focus(&focus);
+        if let Some(actions) = actions {
+            el = el.actions(actions, shown);
+        }
 
         if let Some(open) = self.on_open {
             let on_click = open.clone();

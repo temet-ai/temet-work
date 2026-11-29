@@ -12,11 +12,12 @@ use gpui::{
     Window, canvas, div,
 };
 
-use crate::components::class::{Class, classed};
 use crate::components::labels::stage_tag::{Stage, StageTag};
+use crate::components::labels::text::{Text, TextRole};
 use crate::components::lists::html_table::HTMLTable;
-use crate::components::lists::table_row::{TableRow, Td, Th};
+use crate::components::lists::table_row::{CellKind, TableRow, Td, Th};
 use crate::theme::size::{self, IssueColumns};
+use crate::theme::space;
 
 /// One issue as a row of the table.
 #[derive(Clone, Debug, PartialEq)]
@@ -240,7 +241,8 @@ impl RenderOnce for IssueTable {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         // With no issues it is not a table, so it draws no head row, only "No issues".
         if self.issues.is_empty() {
-            return classed(Class::NoIssues, cx)
+            return Text::new(TextRole::Muted)
+                .p(size::section_pad(cx, true))
                 .child("No issues")
                 .into_any_element();
         }
@@ -285,22 +287,15 @@ impl RenderOnce for IssueTable {
                 row = row.on_click(move |_, window, cx| on_select(&key, window, cx));
             }
             row = row
-                .child(
-                    Td::new(issue.key)
-                        .class_name(Class::Mono)
-                        .class_name(Class::IssueKey),
-                )
+                .child(Td::new(issue.key).kind(CellKind::Key))
                 .child(if issue.decisions > 0 {
                     Td::lines(
                         div()
-                            .child(classed(Class::IssueTitle, cx).child(issue.title))
-                            .child(
-                                classed(Class::IssueDecisions, cx)
-                                    .child(decisions(issue.decisions)),
-                            ),
+                            .child(Text::new(TextRole::Title).child(issue.title))
+                            .child(Text::new(TextRole::Note).child(decisions(issue.decisions))),
                     )
                 } else {
-                    Td::new(issue.title).class_name(Class::IssueTitle)
+                    Td::new(issue.title).kind(CellKind::Title)
                 });
             if show_stage {
                 row = row.child(Td::element(StageTag::new(issue.stage)));
@@ -310,10 +305,10 @@ impl RenderOnce for IssueTable {
             }
             if show_agent {
                 let agent = issue.agent.unwrap_or_else(|| "None".into());
-                row = row.child(Td::new(agent).class_name(Class::IssueQuiet));
+                row = row.child(Td::new(agent).kind(CellKind::Quiet));
             }
             if show_updated {
-                row = row.child(Td::new(issue.updated).class_name(Class::IssueQuiet));
+                row = row.child(Td::new(issue.updated).kind(CellKind::Quiet));
             }
             row
         };
@@ -321,22 +316,26 @@ impl RenderOnce for IssueTable {
         let mut table = HTMLTable::new()
             .compact(true)
             .interactive(on_select.is_some())
-            .class_name(Class::Issues)
+            .issues(true)
             .colgroup(colgroup(&columns, shown))
             .thead(heads);
         if let Some(by) = self.group_by {
             // Each group is a body of its own, under a row with its stage or name and count.
             for (stage, name, issues) in grouped(self.issues, by) {
                 let label = match stage {
-                    Some(stage) => StageTag::new(stage)
-                        .class_name(Class::IssuesStatus)
-                        .into_any_element(),
+                    Some(stage) => StageTag::new(stage).in_head(true).into_any_element(),
                     None => name.clone().into_any_element(),
                 };
-                let tally = classed(Class::IssueCount, cx).child(count(issues.len()));
-                let head = TableRow::new(SharedString::from(format!("group-{name}"))).head(
-                    Th::element(classed(Class::IssueGroup, cx).child(label).child(tally)),
-                );
+                let tally = Text::new(TextRole::Count).child(count(issues.len()));
+                let head =
+                    TableRow::new(SharedString::from(format!("group-{name}"))).head(Th::element(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(space::s4(cx))
+                            .child(label)
+                            .child(tally),
+                    ));
                 table = table.tbody(std::iter::once(head).chain(issues.into_iter().map(row)));
             }
         } else {

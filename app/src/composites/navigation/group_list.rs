@@ -7,10 +7,10 @@ use gpui::{
     StatefulInteractiveElement, Styled, Window, div,
 };
 
-use crate::components::class::{Class, classed};
 use crate::components::labels::heading::Heading;
 use crate::components::labels::status_tag::{Status, StatusTag};
 use crate::components::lists::list_row::ListRow;
+use crate::components::lists::row_group_head::RowGroupHead;
 use crate::composites::navigation::dragged_agent::DraggedAgent;
 use crate::theme::space;
 
@@ -80,20 +80,14 @@ impl GroupList {
 impl RenderOnce for GroupList {
     fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
         let groups = self.groups.into_iter().enumerate().map(|(i, group)| {
-            let head = classed(Class::GroupsHead, cx)
-                .child(classed(Class::GroupsName, cx).child(group.name))
-                .children(
-                    group
-                        .note
-                        .map(|note| classed(Class::GroupsNote, cx).child(note)),
-                );
+            let head = RowGroupHead::new(group.name).note(group.note);
             let none = group.empty.unwrap_or_else(|| "No agents".into());
             let empty = group.agents.is_empty().then(|| {
                 ListRow::new("")
                     .compact(true)
                     .meta(none)
-                    .class_name(Class::GroupsGroup)
-                    .class_name(Class::GroupsEmpty)
+                    .wraps(true)
+                    .untitled(true)
             });
             let draggable = self.draggable_agents;
             let agents = group.agents.into_iter().map(move |agent| {
@@ -102,7 +96,7 @@ impl RenderOnce for GroupList {
                 let row = ListRow::new(agent.role)
                     .compact(true)
                     .strong(true)
-                    .class_name(Class::GroupsGroup)
+                    .wraps(true)
                     .end(StatusTag::new(agent.status));
                 let row = match agent.r#where {
                     Some(place) => row.meta(place),
@@ -129,7 +123,7 @@ impl RenderOnce for GroupList {
             }
         });
         div()
-            .child(Heading::new(self.title).class_name(Class::ListTitle))
+            .child(Heading::new(self.title).in_list(true))
             .children(groups)
     }
 }

@@ -3,7 +3,6 @@
 
 use gpui::{App, IntoElement, ParentElement, RenderOnce, SharedString, Window, div};
 
-use crate::components::class::Class;
 use crate::components::feedback::meter::Meter;
 use crate::components::labels::heading::Heading;
 
@@ -43,7 +42,7 @@ impl RenderOnce for MeterList {
             }
         });
         div()
-            .child(Heading::new(self.title).class_name(Class::ListTitle))
+            .child(Heading::new(self.title).in_list(true))
             .children(meters)
     }
 }

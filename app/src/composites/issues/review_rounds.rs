@@ -5,7 +5,6 @@
 
 use gpui::{App, IntoElement, ParentElement, RenderOnce, SharedString, Styled, Window, div};
 
-use crate::components::class::Class;
 use crate::components::labels::status_tag::{Status, StatusTag};
 use crate::components::lists::list_row::ListRow;
 use crate::theme::space;
@@ -57,7 +56,7 @@ impl RenderOnce for ReviewRounds {
             let head = ListRow::new(SharedString::from(format!("Round {}", r.round)))
                 .compact(true)
                 .strong(true)
-                .class_name(Class::RoundHead)
+                .head(true)
                 .meta(r.by)
                 .end(StatusTag::new(r.status));
             let usual = mostly_resolved(&r.points);

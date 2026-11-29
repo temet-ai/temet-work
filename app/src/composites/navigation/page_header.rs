@@ -5,9 +5,10 @@ use gpui::{
     AnyElement, App, IntoElement, ParentElement, RenderOnce, SharedString, Styled, Window, div,
 };
 
-use crate::components::class::{Class, classed};
+use crate::components::labels::fact::Fact;
 use crate::components::labels::heading::{Heading, HeadingSize};
-use crate::components::labels::icon::{Icon, IconName};
+use crate::components::labels::icon::IconName;
+use crate::components::labels::text::{Text, TextRole};
 use crate::theme::space;
 
 /// A short labelled fact under the title, such as where the issues live.
@@ -60,27 +61,19 @@ impl PageHeader {
 
 impl RenderOnce for PageHeader {
     fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let facts =
-            (!self.facts.is_empty()).then(|| {
-                div()
-                    .flex()
-                    .flex_wrap()
-                    .gap_y(space::s1(cx))
-                    .gap_x(space::s6(cx))
-                    .mt(space::s2(cx))
-                    .children(self.facts.into_iter().map(|fact| {
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap(space::s3(cx))
-                            .min_w_0()
-                            .children(fact.icon.map(|icon| {
-                                classed(Class::PageheadIcon, cx).child(Icon::new(icon))
-                            }))
-                            .child(classed(Class::PageheadMuted, cx).child(fact.label))
-                            .child(div().child(fact.value))
-                    }))
-            });
+        let facts = (!self.facts.is_empty()).then(|| {
+            div()
+                .flex()
+                .flex_wrap()
+                .gap_y(space::s1(cx))
+                .gap_x(space::s6(cx))
+                .mt(space::s2(cx))
+                .children(
+                    self.facts
+                        .into_iter()
+                        .map(|fact| Fact::new(fact.label, fact.value).icon(fact.icon)),
+                )
+        });
         div()
             .flex()
             .flex_wrap()
@@ -102,7 +95,7 @@ impl RenderOnce for PageHeader {
                     .whitespace_nowrap()
                     .children(
                         self.actions_label
-                            .map(|label| classed(Class::PageheadMuted, cx).child(label)),
+                            .map(|label| Text::new(TextRole::Label).child(label)),
                     )
                     .children(self.actions)
             }))

@@ -10,8 +10,8 @@ use gpui::{
     div,
 };
 
-use crate::components::class::{Class, apply};
-use crate::components::look::{baseline, below_baseline, padded, type_of};
+use crate::components::labels::text::{TextRole, in_role};
+use crate::components::look::{baseline, below_baseline, code, padded, type_of};
 use crate::theme::look::{self, Look, State};
 use crate::theme::{size, space};
 
@@ -35,10 +35,21 @@ impl Th {
     }
 }
 
+/// What an issue table's cell holds, which sets how its text draws.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CellKind {
+    /// An issue's key in the code face, cut short with an ellipsis.
+    Key,
+    /// An issue's title: up to two lines, then an ellipsis.
+    Title,
+    /// An issue's agent or last change, quiet.
+    Quiet,
+}
+
 /// A cell, `<td>`: text, or an element such as a StageTag.
 pub struct Td {
     content: Content,
-    class_name: Vec<Class>,
+    kind: Option<CellKind>,
     col_span: bool,
 }
 
@@ -52,7 +63,7 @@ impl Td {
     pub fn new(text: impl Into<SharedString>) -> Self {
         Self {
             content: Content::Text(text.into()),
-            class_name: Vec::new(),
+            kind: None,
             col_span: false,
         }
     }
@@ -63,7 +74,7 @@ impl Td {
     pub fn element(element: impl IntoElement) -> Self {
         Self {
             content: Content::Element(element.into_any_element()),
-            class_name: Vec::new(),
+            kind: None,
             col_span: false,
         }
     }
@@ -73,14 +84,14 @@ impl Td {
     pub fn lines(element: impl IntoElement) -> Self {
         Self {
             content: Content::Lines(element.into_any_element()),
-            class_name: Vec::new(),
+            kind: None,
             col_span: false,
         }
     }
 
-    /// A class of the design system's own, such as `Mono` and `IssueKey` on an issue's key.
-    pub fn class_name(mut self, class: Class) -> Self {
-        self.class_name.push(class);
+    /// What the cell holds in an issue table: a key, a title or a quiet value.
+    pub fn kind(mut self, kind: CellKind) -> Self {
+        self.kind = Some(kind);
         self
     }
 
@@ -234,8 +245,8 @@ impl RenderOnce for TableRow {
             - baseline(cx, text.font_size, text.height);
         let cells = self.cells.into_iter().enumerate().map(|(i, td)| {
             let mut cell = layout.cell(i, td.col_span, cx);
-            for class in &td.class_name {
-                cell = apply(cell, *class, cx);
+            if let Some(kind) = td.kind {
+                cell = in_kind(cell, kind, cx);
             }
             match td.content {
                 Content::Text(text) => cell.child(text),
@@ -300,5 +311,24 @@ impl RenderOnce for TableRow {
                 .on_click(move |event, window, cx| handler(event, window, cx));
         }
         row
+    }
+}
+
+/// How an issue table's cell of `kind` draws its text.
+fn in_kind(cell: Div, kind: CellKind, cx: &App) -> Div {
+    let rest = State::Rest;
+    match kind {
+        CellKind::Key => {
+            let key = look::get(cx, "IssueTable", "tm-issue-key tm-issues tm-mono", rest);
+            padded(type_of(code(cell, cx), &key), &key)
+                .overflow_hidden()
+                .whitespace_nowrap()
+                .text_ellipsis()
+        }
+        CellKind::Title => in_role(cell, TextRole::Title, cx),
+        CellKind::Quiet => {
+            let quiet = look::get(cx, "IssueTable", "tm-issue-quiet tm-issues", rest);
+            padded(type_of(cell, &quiet), &quiet)
+        }
     }
 }

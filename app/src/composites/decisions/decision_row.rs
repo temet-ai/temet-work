@@ -17,7 +17,6 @@ use gpui::{
 };
 
 use crate::components::Intent;
-use crate::components::class::{Class, classed};
 use crate::components::controls::attention_button::AttentionButton;
 use crate::components::controls::button::{Button, Size, Variant};
 use crate::components::controls::radio_group::{Radio, RadioGroup};
@@ -25,6 +24,7 @@ use crate::components::controls::text_area::TextArea;
 use crate::components::feedback::callout::Callout;
 use crate::components::labels::icon::IconName;
 use crate::components::labels::tag::Tag;
+use crate::components::labels::text::{Text, TextRole};
 use crate::components::lists::list_row::ListRow;
 use crate::components::lists::property_list::{LabelWidth, PropertyItem, PropertyList};
 use crate::components::lists::reveal::reveal;
@@ -353,12 +353,10 @@ impl RenderOnce for DecisionRow {
             .is_none()
             .then_some(d.overturn_before.clone())
             .flatten()
-            .map(|before| {
-                classed(Class::DecisionDeadline, cx).child(format!("Overturn before {before}"))
-            });
+            .map(|before| Text::new(TextRole::Muted).child(format!("Overturn before {before}")));
         let action: Option<AnyElement> = if let Some(done) = &d.overturned {
             Some(
-                classed(Class::DecisionDone, cx)
+                Text::new(TextRole::Label)
                     .child(done.clone())
                     .into_any_element(),
             )
@@ -425,7 +423,7 @@ impl RenderOnce for DecisionRow {
             .children(
                 d.issue
                     .clone()
-                    .map(|key| classed(Class::DecisionIssue, cx).child(key)),
+                    .map(|key| Text::new(TextRole::Key).child(key)),
             )
             .child(by)
             .children(cost)

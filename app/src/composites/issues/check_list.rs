@@ -9,11 +9,11 @@ use gpui::{
     SharedString, StatefulInteractiveElement, Styled, Window, canvas, div,
 };
 
-use crate::components::class::{Class, classed};
 use crate::components::controls::button::{Button, Size, Variant};
 use crate::components::labels::icon::IconName;
 use crate::components::labels::spans::{CHECK_LINES, CHECK_META_LINES, check_lines, spans};
 use crate::components::labels::status_tag::{Status, StatusTag};
+use crate::components::labels::text::{Text, TextRole};
 use crate::components::lists::list_row::ListRow;
 use crate::components::lists::reveal::reveal;
 use crate::theme::space;
@@ -71,18 +71,17 @@ impl RenderOnce for CheckList {
                 window.use_keyed_state(key.clone(), cx, |_, _| RowState::default());
             let RowState { open, width } = *state.read(cx);
 
-            let runs = vec![
-                ("Proven by ".into(), None),
-                (c.proven_by, Some(Class::Mono)),
-            ];
+            let runs = vec![("Proven by ".into(), false), (c.proven_by, true)];
             let lines = (!open).then_some(CHECK_META_LINES);
             let (meta, meta_cut) = spans(runs, width, lines, window, cx);
             let title_cut =
                 width.is_some_and(|w| check_lines(&c.done_when, w, window, cx) > CHECK_LINES);
             let text = if open {
-                div().child(c.done_when)
+                div().child(c.done_when).into_any_element()
             } else {
-                classed(Class::CheckClamp, cx).child(c.done_when)
+                Text::new(TextRole::Clamped)
+                    .child(c.done_when)
+                    .into_any_element()
             };
             // The title's width is the text's: measured after layout, for the next frame.
             let measured = state.clone();
@@ -129,11 +128,7 @@ impl RenderOnce for CheckList {
                 }
             } else {
                 // Holds the button's place, so status tags line up whether a row opens or not.
-                div().child(
-                    toggle
-                        .icon(IconName::Plus)
-                        .class_name(Class::CheckToggleNone),
-                )
+                div().child(toggle.icon(IconName::Plus).holds_place(true))
             };
             let status = c.status.map(|status| match c.status_text {
                 Some(text) => StatusTag::new(status).children(text),

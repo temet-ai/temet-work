@@ -10,7 +10,6 @@ use gpui::{
     RenderOnce, SharedString, Styled, Window, anchored, deferred, div,
 };
 
-use crate::components::class::Class;
 use crate::components::controls::button::{Button, Variant};
 use crate::components::labels::icon::{Icon, IconName};
 use crate::components::look::{box_of, type_of};
@@ -32,7 +31,7 @@ pub struct Dialog {
     is_open: bool,
     title: Option<SharedString>,
     icon: Option<IconName>,
-    class_name: Option<Class>,
+    wide: bool,
     on_close: Option<OnClose>,
     actions: Vec<AnyElement>,
     children: Vec<AnyElement>,
@@ -46,7 +45,7 @@ impl Dialog {
             is_open: false,
             title: None,
             icon: None,
-            class_name: None,
+            wide: false,
             on_close: None,
             actions: Vec::new(),
             children: Vec::new(),
@@ -70,9 +69,9 @@ impl Dialog {
         self
     }
 
-    /// A class of the design system's own: `Refine` makes it RefineDialog's wide dialog.
-    pub fn class_name(mut self, class: Class) -> Self {
-        self.class_name = Some(class);
+    /// The wide dialog, as RefineDialog's, as wide as the window allows up to its limit.
+    pub fn wide(mut self, wide: bool) -> Self {
+        self.wide = wide;
         self
     }
 
@@ -119,7 +118,7 @@ impl RenderOnce for Dialog {
             return div().hidden().into_any_element();
         }
         let rest = State::Rest;
-        let refine = self.class_name == Some(Class::Refine);
+        let refine = self.wide;
         let card = if refine {
             look::get(cx, "RefineDialog", "tm-refine: tm-refine", rest)
         } else {

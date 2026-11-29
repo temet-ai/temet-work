@@ -4,14 +4,13 @@
 
 use gpui::{App, IntoElement, ParentElement, Pixels, RenderOnce, Styled, Window, div};
 
-use crate::components::class::Class;
 use crate::components::lists::table_row::{Content, Layout, TableRow, Th};
 
 #[derive(IntoElement, Default)]
 pub struct HTMLTable {
     compact: bool,
     interactive: bool,
-    class_name: Option<Class>,
+    issues: bool,
     colgroup: Vec<Option<Pixels>>,
     thead: Vec<Th>,
     tbody: Vec<Vec<TableRow>>,
@@ -34,9 +33,10 @@ impl HTMLTable {
         self
     }
 
-    /// A class of the design system's own, such as `Issues` from IssueTable.
-    pub fn class_name(mut self, class: Class) -> Self {
-        self.class_name = Some(class);
+    /// An issue table: its rows and cells take IssueTable's looks, and a tag in a cell is
+    /// raised so its word lines up with the text beside it.
+    pub fn issues(mut self, issues: bool) -> Self {
+        self.issues = issues;
         self
     }
 
@@ -66,7 +66,7 @@ impl RenderOnce for HTMLTable {
             columns: self.colgroup,
             compact: self.compact,
             interactive: self.interactive,
-            issues: self.class_name == Some(Class::Issues),
+            issues: self.issues,
             first: false,
         };
         let heads = self.thead.into_iter().enumerate().map(|(i, th)| {

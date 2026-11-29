@@ -13,7 +13,6 @@ use std::rc::Rc;
 
 use gpui::{App, IntoElement, RenderOnce, SharedString, Window};
 
-use crate::components::class::Class;
 use crate::components::labels::icon::IconName;
 use crate::components::labels::stage_tag::Stage;
 use crate::components::overlays::{Menu, MenuItem};
@@ -151,8 +150,8 @@ pub fn move_to_id(stage: Stage) -> SharedString {
 /// The submenu item for `agent`, which calls `handler` with its id.
 fn agent_item(prefix: &str, agent: IssueActionsAgent, handler: OnAgent) -> MenuItem {
     let id = agent.id;
-    let mut item = MenuItem::new(SharedString::from(format!("{prefix}-{id}")), agent.label)
-        .text_class_name(Class::MenuName);
+    let mut item =
+        MenuItem::new(SharedString::from(format!("{prefix}-{id}")), agent.label).nowrap(true);
     if let Some(detail) = agent.detail {
         item = item.label(detail);
     }

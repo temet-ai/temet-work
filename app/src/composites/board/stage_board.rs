@@ -37,12 +37,14 @@ use gpui::{
     Window, anchored, canvas, deferred, div, point,
 };
 
-use crate::components::class::{Class, apply, classed};
 use crate::components::controls::button::{Button, Size, Variant};
-use crate::components::labels::icon::{Icon, IconName};
-use crate::components::labels::stage_tag::{Stage, StageTag};
+use crate::components::labels::icon::IconName;
+use crate::components::labels::stage_tag::Stage;
+use crate::components::labels::text::{Text, TextRole};
+use crate::components::lists::board_cell::BoardCell;
+use crate::components::lists::column_head::ColumnHead;
+use crate::components::lists::lane_head::LaneHead;
 use crate::components::motion::{self, Clip, Places, Tick, Travel, Tween, steps};
-use crate::components::overlays::tooltip::{Placement, Tooltip};
 use crate::composites::issues::issue_card::{
     Dismiss, IssueCard, IssueCardAgent, IssueDrag, decisions_phrase,
 };
@@ -328,22 +330,15 @@ fn head_row(
         } else {
             selector.clone()
         };
-        let head = classed(Class::BoardHead, cx);
         let head = if used[i] {
             // How many issues the stage holds across the lanes; it ticks when a card moves.
-            head.child(StageTag::new(*stage))
-                .child(classed(Class::BoardHeadCount, cx).child(Tick::new(
-                    SharedString::from(format!("{id}-count")),
-                    held[i].to_string(),
-                )))
+            ColumnHead::new(*stage).count(Tick::new(
+                SharedString::from(format!("{id}-count")),
+                held[i].to_string(),
+            ))
         } else {
             let label = format!("{}: no issues", stage.name());
-            apply(head, Class::BoardHeadEmpty, cx).child(
-                Tooltip::new(SharedString::from(format!("{id}-tip")), label)
-                    .compact(true)
-                    .placement(Placement::Bottom)
-                    .child(classed(Class::BoardIcon, cx).child(Icon::new(stage.icon()))),
-            )
+            ColumnHead::new(*stage).empty(format!("{id}-tip"), label)
         };
         let cell = div()
             .id(SharedString::from(id))
@@ -640,34 +635,26 @@ impl RenderOnce for StageBoard {
             let toggle = state.clone();
             let lane_id = lane.id.clone();
             let forget: Vec<SharedString> = lane.issues.iter().map(|i| i.key.clone()).collect();
-            let button = Button::new(SharedString::from(format!("lane-{}", lane.id)))
-                .variant(Variant::Minimal)
-                .size(Size::Small)
-                .icon(if open {
-                    IconName::Minus
-                } else {
-                    IconName::Plus
-                })
-                .text(lane.title.clone())
-                .class_name(Class::DisclosureHead)
-                .on_click(move |_, _, cx| {
-                    toggle.update(cx, |s, cx| {
-                        // A lane that closes lets go of the cards kept in view past the limit.
-                        if open {
-                            for k in &forget {
-                                s.kept.remove(k);
-                            }
+            let head = LaneHead::new(
+                SharedString::from(format!("lane-{}", lane.id)),
+                lane.title.clone(),
+                open,
+            )
+            .note(lane_note(lane, open))
+            .offset(scrolled)
+            .w(total)
+            .on_toggle(move |_, _, cx| {
+                toggle.update(cx, |s, cx| {
+                    // A lane that closes lets go of the cards kept in view past the limit.
+                    if open {
+                        for k in &forget {
+                            s.kept.remove(k);
                         }
-                        s.chosen.insert(lane_id.clone(), !open);
-                        cx.notify();
-                    });
+                    }
+                    s.chosen.insert(lane_id.clone(), !open);
+                    cx.notify();
                 });
-            let label = classed(Class::BoardLaneLabel, cx)
-                .relative()
-                .left(scrolled)
-                .child(button)
-                .child(classed(Class::BoardLaneNote, cx).child(lane_note(lane, open)));
-            let head = classed(Class::BoardLane, cx).w(total).child(label);
+            });
             rows.push(
                 Travel::new(
                     SharedString::from(format!("lane:{}", lane.id)),
@@ -682,17 +669,11 @@ impl RenderOnce for StageBoard {
             let cells = stages.iter().enumerate().map(|(col, stage)| {
                 let stage = *stage;
                 let cell_key = (lane.id.clone(), stage);
-                let mut cell = classed(Class::BoardCell, cx);
-                if !used[col] {
-                    cell = apply(cell, Class::BoardCellEmpty, cx);
-                }
                 let takes = dragging.as_ref().is_some_and(|d| d.takes(&lane.id, stage));
-                if takes {
-                    cell = apply(cell, Class::BoardCellReady, cx);
-                }
-                if takes && over.as_ref() == Some(&cell_key) {
-                    cell = apply(cell, Class::BoardCellOver, cx);
-                }
+                let mut cell = BoardCell::new()
+                    .empty_column(!used[col])
+                    .ready(takes)
+                    .over(takes && over.as_ref() == Some(&cell_key));
                 let gone_here: Vec<&(SharedString, Leaving)> = leaving
                     .iter()
                     .filter(|(_, l)| l.lane == lane.id && l.stage == stage)
@@ -703,7 +684,7 @@ impl RenderOnce for StageBoard {
                     cell = cell.child(Travel::new(
                         SharedString::from(format!("count-{}-{}", lane.id, slug(stage))),
                         &places,
-                        classed(Class::BoardCount, cx).child(n.to_string()),
+                        Text::new(TextRole::Quiet).child(n.to_string()),
                         window,
                         cx,
                     ));

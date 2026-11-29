@@ -9,7 +9,6 @@ use gpui::{
     canvas, div, point,
 };
 
-use crate::components::class::{Class, apply};
 use crate::components::labels::icon::{Icon, IconName};
 use crate::components::look::{box_of, type_of};
 use crate::components::overlays::tooltip::Tooltip;
@@ -43,7 +42,9 @@ pub struct Button {
     intent: Intent,
     variant: Variant,
     size: Size,
-    class_name: Option<Class>,
+    attention: bool,
+    disclosure: bool,
+    holds_place: bool,
     disabled: bool,
     loading: bool,
     focus: Option<FocusHandle>,
@@ -61,7 +62,9 @@ impl Button {
             intent: Intent::None,
             variant: Variant::Solid,
             size: Size::Medium,
-            class_name: None,
+            attention: false,
+            disclosure: false,
+            holds_place: false,
             disabled: false,
             loading: false,
             focus: None,
@@ -102,10 +105,24 @@ impl Button {
         self
     }
 
-    /// A class of the design system's own, such as `CheckToggleNone` on the hidden button that
-    /// holds a check's place.
-    pub fn class_name(mut self, class: Class) -> Self {
-        self.class_name = Some(class);
+    /// A small outlined button in the attention colour, its text, icon and border, as
+    /// AttentionButton draws it, for an action with an icon such as HoldControl's Resume.
+    pub fn attention(mut self, attention: bool) -> Self {
+        self.attention = attention;
+        self
+    }
+
+    /// The head of something that opens and closes, such as a board's lane: its text bold, in
+    /// the text colour.
+    pub fn disclosure(mut self, disclosure: bool) -> Self {
+        self.disclosure = disclosure;
+        self
+    }
+
+    /// Hidden, holding the place the button takes, so what is beside it lines up whether it
+    /// shows or not.
+    pub fn holds_place(mut self, holds_place: bool) -> Self {
+        self.holds_place = holds_place;
         self
     }
 
@@ -276,7 +293,7 @@ impl RenderOnce for Button {
         let tip_id = SharedString::from(format!("{}-tip", self.id));
         let off = self.disabled || self.loading;
         // `.bp6-button.bp6-outlined.tm-attention:not(.bp6-disabled)`: AttentionButton's looks.
-        let attention = self.class_name == Some(Class::Attention) && !off;
+        let attention = self.attention && !off;
         let look_in = |state| {
             if attention {
                 look::get(cx, "AttentionButton", "outlined small", state)
@@ -345,8 +362,17 @@ impl RenderOnce for Button {
             // An icon alone sits in a square button, `.bp6-button:empty`.
             button = button.px(gpui::Pixels::ZERO);
         }
-        if let Some(class) = self.class_name {
-            button = apply(button, class, cx);
+        if self.disclosure {
+            let head = look::get(
+                cx,
+                "StageBoard",
+                "minimal tm-board-lane-label tm-disclosure-head",
+                State::Rest,
+            );
+            button = button.font_weight(head.font_weight).text_color(head.text);
+        }
+        if self.holds_place {
+            button = button.invisible();
         }
         if let Some(focus) = &self.focus {
             button = button.track_focus(focus);

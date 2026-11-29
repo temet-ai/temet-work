@@ -1,14 +1,22 @@
-//! Lists: rows, tables and trees.
+//! Lists: rows, tables and trees, and the board's columns, lanes and cells.
 
+pub mod board_cell;
+pub mod column_head;
 pub mod html_table;
+pub mod lane_head;
 pub mod list_row;
 pub mod plus_minus_tree;
 pub mod property_list;
 pub mod reveal;
+pub mod row_group_head;
 pub mod table_row;
 
+pub use board_cell::BoardCell;
+pub use column_head::ColumnHead;
 pub use html_table::HTMLTable;
+pub use lane_head::LaneHead;
 pub use list_row::ListRow;
 pub use plus_minus_tree::PlusMinusTree;
 pub use property_list::PropertyList;
+pub use row_group_head::RowGroupHead;
 pub use table_row::TableRow;

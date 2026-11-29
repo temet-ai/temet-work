@@ -12,8 +12,7 @@ use gpui_base::input::InputBaseState;
 use gpui_component::input::{InputEvent, InputModeKind, Textarea, TextareaState};
 use gpui_component::{Sizable, Size};
 
-use crate::components::class::{Class, apply};
-use crate::components::look::{box_of, type_of};
+use crate::components::look::{box_of, code, type_of};
 use crate::theme::look::{self, Look, State};
 use crate::theme::text;
 
@@ -101,7 +100,7 @@ pub struct TextArea {
     fill: bool,
     auto_resize: bool,
     disabled: bool,
-    class_name: Option<Class>,
+    code: bool,
     on_change: Option<OnChange>,
 }
 
@@ -116,7 +115,7 @@ impl TextArea {
             fill: false,
             auto_resize: false,
             disabled: false,
-            class_name: None,
+            code: false,
             on_change: None,
         }
     }
@@ -151,10 +150,9 @@ impl TextArea {
         self
     }
 
-    /// A class of the design system's own: `Mono` sets the text in the code face, as
-    /// RefineDialog's proven-by (`.tm-refine-row textarea.tm-mono`).
-    pub fn class_name(mut self, class: Class) -> Self {
-        self.class_name = Some(class);
+    /// The text in the code face, as RefineDialog's proven-by.
+    pub fn code(mut self, code: bool) -> Self {
+        self.code = code;
         self
     }
 
@@ -216,8 +214,8 @@ impl RenderOnce for TextArea {
             .text_size(look.font_size)
             .font_family(text::family(cx))
             .line_height(text::line_height(cx));
-        if let Some(class) = self.class_name {
-            field = apply(field, class, cx);
+        if self.code {
+            field = code(field, cx);
         }
         let selector = format!("{}", self.id);
         let mut el = field_box(div().id(self.id), &look)

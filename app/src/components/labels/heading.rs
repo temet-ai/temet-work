@@ -5,7 +5,6 @@ use gpui::{
     AnyElement, App, IntoElement, ParentElement, RenderOnce, SharedString, Styled, Window, div,
 };
 
-use crate::components::class::{Class, apply};
 use crate::components::look::{baseline, to_baseline, type_of};
 use crate::theme::look::{self, State};
 use crate::theme::{size, space};
@@ -25,7 +24,8 @@ pub struct Heading {
     children: AnyElement,
     size: HeadingSize,
     note: Option<SharedString>,
-    class_name: Option<Class>,
+    in_list: bool,
+    icon_title: bool,
 }
 
 impl Heading {
@@ -35,7 +35,8 @@ impl Heading {
             children: children.into_any_element(),
             size: HeadingSize::Section,
             note: None,
-            class_name: None,
+            in_list: false,
+            icon_title: false,
         }
     }
 
@@ -50,9 +51,16 @@ impl Heading {
         self
     }
 
-    /// A class of the design system's own, such as `ListTitle` from GroupList.
-    pub fn class_name(mut self, class: Class) -> Self {
-        self.class_name = Some(class);
+    /// A list's title: it starts on the same line as its rows' text.
+    pub fn in_list(mut self, in_list: bool) -> Self {
+        self.in_list = in_list;
+        self
+    }
+
+    /// A title with an icon before its words, as NeedsYou's: the line is tall enough for the
+    /// icon, and the note sits on the icon's foot.
+    pub fn icon_title(mut self, icon_title: bool) -> Self {
+        self.icon_title = icon_title;
         self
     }
 }
@@ -67,7 +75,7 @@ impl RenderOnce for Heading {
         };
         // The look's height is one line of the heading; NeedsYou's heading line is taller, to
         // hold its icon beside the title.
-        let needs = self.class_name == Some(Class::NeedsHeading);
+        let needs = self.icon_title;
         let line = if needs {
             look::get(
                 cx,
@@ -91,8 +99,14 @@ impl RenderOnce for Heading {
         if self.size != HeadingSize::Page {
             heading = heading.mb(space::s3(cx));
         }
-        if let Some(class) = self.class_name {
-            heading = apply(heading, class, cx);
+        if self.in_list {
+            let title = look::get(
+                cx,
+                "GroupList",
+                "tm-heading tm-heading-section tm-list-title",
+                rest,
+            );
+            heading = heading.pl(title.padding.left).pr(title.padding.right);
         }
         heading
             .child(div().min_w_0().child(self.children))

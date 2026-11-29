@@ -6,9 +6,8 @@ use gpui::{
     Window, div, px,
 };
 
-use crate::components::class::{Class, apply};
 use crate::components::lists::reveal::ROW_GROUP;
-use crate::components::look::{baseline, box_of, to_baseline, type_of};
+use crate::components::look::{baseline, box_of, padded, to_baseline, type_of};
 use crate::theme::look::{self, State};
 use crate::theme::space;
 
@@ -21,7 +20,9 @@ pub struct ListRow {
     end: Option<AnyElement>,
     compact: bool,
     inset: bool,
-    class_name: Vec<Class>,
+    wraps: bool,
+    untitled: bool,
+    head: bool,
     children: Vec<AnyElement>,
 }
 
@@ -36,7 +37,9 @@ impl ListRow {
             end: None,
             compact: false,
             inset: false,
-            class_name: Vec::new(),
+            wraps: false,
+            untitled: false,
+            head: false,
             children: Vec::new(),
         }
     }
@@ -78,10 +81,23 @@ impl ListRow {
         self
     }
 
-    /// A class of the design system's own, such as `GroupsEmpty` from GroupList; each call
-    /// adds one.
-    pub fn class_name(mut self, class: Class) -> Self {
-        self.class_name.push(class);
+    /// In a compact row, the meta moves under the title when the two do not fit on one line,
+    /// and is cut with an ellipsis only when longer than the line, as an agent's row in a group.
+    pub fn wraps(mut self, wraps: bool) -> Self {
+        self.wraps = wraps;
+        self
+    }
+
+    /// The row has no title, so its meta starts the line, such as a group's "No agents".
+    pub fn untitled(mut self, untitled: bool) -> Self {
+        self.untitled = untitled;
+        self
+    }
+
+    /// The head of a group of rows, such as a review round's: its text starts where the text of
+    /// the rows under it does.
+    pub fn head(mut self, head: bool) -> Self {
+        self.head = head;
         self
     }
 }
@@ -97,7 +113,7 @@ impl RenderOnce for ListRow {
         let rest = State::Rest;
         let compact = self.compact;
         // In a group, a compact row's meta wraps under its title rather than being cut short.
-        let wraps = compact && self.class_name.contains(&Class::GroupsGroup);
+        let wraps = compact && self.wraps;
         let title_look = if self.strong {
             look::get(
                 cx,
@@ -141,7 +157,7 @@ impl RenderOnce for ListRow {
                 line.child(meta)
             }
         });
-        let untitled = self.class_name.contains(&Class::GroupsEmpty);
+        let untitled = self.untitled;
         let title = (!untitled).then(|| {
             let title = type_of(div(), &title_look).child(self.title);
             if compact {
@@ -184,8 +200,16 @@ impl RenderOnce for ListRow {
             .group(ROW_GROUP)
             .flex()
             .gap(space::s4(cx));
-        for class in &self.class_name {
-            row = apply(row, *class, cx);
+        if self.head {
+            row = padded(
+                row,
+                &look::get(
+                    cx,
+                    "ReviewRounds",
+                    "tm-round-head tm-rounds tm-row tm-row-compact",
+                    rest,
+                ),
+            );
         }
         row = if compact {
             // A compact row is one line at the side column's row height, the look's height.
