@@ -1,4 +1,4 @@
-//! Project (`pages-temet-work-radar`): one project. The left column is SideNav: the projects in
+//! Project: one project. The left column is SideNav: the projects in
 //! their areas, and under each project its groups and their agents; a click on a project shows
 //! it, and a click on an agent opens its issue. The column keeps the width the person dragged it
 //! to and folds to the rail, for the life of the window. The middle has the page head with View
@@ -17,6 +17,7 @@
 
 use std::collections::HashMap;
 use std::rc::Rc;
+use std::time::Instant;
 
 use gpui::{
     App, Context, FocusHandle, IntoElement, ParentElement, Pixels, Render, SharedString, Task,
@@ -28,33 +29,33 @@ use temet_work_core::model::Check;
 use temet_work_core::view::StageWord;
 
 use crate::components::Intent;
-use crate::components::app_shell::AppShell;
-use crate::components::callout::Callout;
-use crate::components::icon::IconName;
-use crate::components::motion::Change;
-use crate::components::property_list::{PropertyItem, PropertyLink};
-use crate::components::segmented_control::{SegmentedControl, SegmentedControlOption};
-use crate::components::stage_tag::Stage;
-use crate::components::status_bar::StatusBar;
-use crate::components::status_tag::{Status, StatusTag};
-use crate::components::toast::{OverlayToaster, Toast};
-use crate::components::{Class, classed};
-use crate::composites::hold_control::{HoldCommand, HoldControl};
-use crate::composites::issue_actions::{IssueActions, IssueActionsAgent};
-use crate::composites::issue_card::Dismiss;
-use crate::composites::issue_pane::{
+use crate::components::controls::segmented_control::{SegmentedControl, SegmentedControlOption};
+use crate::components::feedback::callout::Callout;
+use crate::components::feedback::{OverlayToaster, Toast};
+use crate::components::labels::icon::IconName;
+use crate::components::labels::stage_tag::Stage;
+use crate::components::labels::status_tag::{Status, StatusTag};
+use crate::components::labels::text::{Text, TextRole};
+use crate::components::lists::property_list::{PropertyItem, PropertyLink};
+use crate::components::motion::{self, Change};
+use crate::components::surfaces::app_shell::AppShell;
+use crate::components::surfaces::status_bar::StatusBar;
+use crate::composites::board::stage_board::{BoardLane, StageBoard};
+use crate::composites::daemon::hold_control::{HoldCommand, HoldControl};
+use crate::composites::daemon::problem_list::{Problem, ProblemList};
+use crate::composites::issues::issue_actions::{IssueActions, IssueActionsAgent};
+use crate::composites::issues::issue_card::Dismiss;
+use crate::composites::issues::issue_pane::{
     IssueDecision, IssuePane, IssuePlan, IssuePullRequest, IssueTab,
 };
-use crate::composites::issue_table::{GroupBy, IssueSummary, IssueTable};
-use crate::composites::milestone_panel::MilestonePanel;
-use crate::composites::page_header::{PageFact, PageHeader};
-use crate::composites::problem_list::{Problem, ProblemList};
-use crate::composites::refine_dialog::{RefineCheck, RefineDialog, Sending};
-use crate::composites::review_rounds::ReviewRound;
-use crate::composites::side_nav::{
+use crate::composites::issues::issue_table::{GroupBy, IssueSummary, IssueTable};
+use crate::composites::issues::refine_dialog::{RefineCheck, RefineDialog, Sending};
+use crate::composites::issues::review_rounds::ReviewRound;
+use crate::composites::milestones::milestone_panel::MilestonePanel;
+use crate::composites::navigation::page_header::{PageFact, PageHeader};
+use crate::composites::navigation::side_nav::{
     SideNav, SideNavAgent, SideNavArea, SideNavPlace, SideNavProject, move_area, move_project,
 };
-use crate::composites::stage_board::{BoardLane, StageBoard};
 
 /// What the Project page shows, in the shape of its parts' props.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -442,6 +443,12 @@ pub struct Project {
     refining: Option<Refining>,
     /// The issue the pane held before the one it holds now, which closes while the new one opens.
     previous: Option<SharedString>,
+    /// The tab the previous issue's pane was on, which it closes on.
+    previous_tab: Option<IssueTab>,
+    /// When the pane started closing `previous`.
+    left_at: Option<Instant>,
+    /// The issue and tab the pane drew last.
+    drawn: Option<(SharedString, Option<IssueTab>)>,
     /// The project the person chose in SideNav; none until they choose, when the page shows the
     /// first.
     chosen: Option<SharedString>,
@@ -486,6 +493,9 @@ impl Project {
             actions_focus: None,
             refining: None,
             previous: None,
+            previous_tab: None,
+            left_at: None,
+            drawn: None,
             chosen: None,
             source: None,
             nav_width: None,
@@ -824,9 +834,7 @@ impl Project {
         if self.selected.as_ref() == Some(key) && self.tab == tab {
             return false;
         }
-        if self.selected.as_ref() != Some(key) {
-            self.previous = self.selected.replace(key.clone());
-        }
+        self.selected = Some(key.clone());
         self.tab = tab;
         true
     }
@@ -835,6 +843,34 @@ impl Project {
     pub fn close(&mut self) {
         self.selected = None;
         self.previous = None;
+        self.previous_tab = None;
+        self.left_at = None;
+    }
+
+    /// Notes which issue the pane closes as another opens, once a frame. The one it drew last
+    /// closes; a pick made while it is still closing leaves it closing, and an issue picked in
+    /// between, which never showed, does not close at all, as `Change` plays it.
+    fn note_pane_change(&mut self, cx: &App) {
+        let key = self.shown().map(|i| i.key.clone());
+        let drawn = self.drawn.as_ref().map(|(k, _)| k.clone());
+        if key != drawn {
+            let at = motion::now(cx);
+            let closing = self.previous.is_some()
+                && self
+                    .left_at
+                    .is_some_and(|t| at.saturating_duration_since(t) < Change::closing(cx));
+            if key.is_none() {
+                self.previous = None;
+                self.previous_tab = None;
+                self.left_at = None;
+            } else if !closing {
+                let (previous, tab) = self.drawn.take().unzip();
+                self.previous = previous;
+                self.previous_tab = tab.flatten();
+                self.left_at = self.previous.as_ref().map(|_| at);
+            }
+        }
+        self.drawn = key.map(|k| (k, self.tab));
     }
 
     /// The key of the issue open in the pane.
@@ -1355,6 +1391,7 @@ impl Project {
 
 impl Render for Project {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.note_pane_change(cx);
         let page = cx.entity().downgrade();
         let actions_focus = self.actions_focus(cx);
         let open = {
@@ -1523,7 +1560,7 @@ impl Render for Project {
         ];
         if self.mode == ViewMode::List {
             actions.push(
-                classed(Class::TextMuted, cx)
+                Text::new(TextRole::Muted)
                     .child("Group by")
                     .into_any_element(),
             );
@@ -1638,9 +1675,13 @@ impl Render for Project {
 
         // The pane for an issue, open on `tab`.
         let actions_open = self.actions_open;
-        let pane_for = |issue: &IssueSummary, tab: Option<IssueTab>| {
+        // `live` is false for the pane closing as another opens: it shows what it held, and its
+        // buttons do nothing.
+        let pane_for = |issue: &IssueSummary, tab: Option<IssueTab>, live: bool| {
             let detail = view.details.get(&issue.key).cloned().unwrap_or_default();
-            let actions = actions_for(&page, &issue.key, issue.stage, &detail, None);
+            let actions = live
+                .then(|| actions_for(&page, &issue.key, issue.stage, &detail, None))
+                .flatten();
             let facts = detail
                 .facts
                 .iter()
@@ -1695,9 +1736,12 @@ impl Render for Project {
                 // The pull request is a fact here, as the radar page has it, not a tab.
                 .plan(detail.plan)
                 .rounds(detail.rounds)
-                .decisions(detail.decisions)
-                .on_tab_change(on_tab.clone())
-                .on_close(on_close.clone());
+                .decisions(detail.decisions);
+            if live {
+                pane = pane
+                    .on_tab_change(on_tab.clone())
+                    .on_close(on_close.clone());
+            }
             if let Some(tab) = tab {
                 pane = pane.tab(tab);
             }
@@ -1718,12 +1762,14 @@ impl Render for Project {
             pane
         };
         if let Some(issue) = self.shown() {
-            let pane = pane_for(issue, self.tab);
+            let pane = pane_for(issue, self.tab, true);
             // Another issue picked changes what the open pane holds; the pane stays where it is.
             let mut change = Change::new("pane-change", issue.key.clone(), pane);
             if let Some(before) = self.previous.as_ref().and_then(|key| self.summary(key)) {
-                let tab = Some(first_tab(view.details.get(&before.key)));
-                change = change.before(before.key.clone(), pane_for(before, tab));
+                let tab = self
+                    .previous_tab
+                    .or_else(|| Some(first_tab(view.details.get(&before.key))));
+                change = change.before(before.key.clone(), pane_for(before, tab, false));
             }
             shell = shell.side_fit(change);
         }

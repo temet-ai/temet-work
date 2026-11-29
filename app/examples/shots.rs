@@ -2,17 +2,17 @@
 //! compositor: GPUI's headless app context renders the frame through its wgpu renderer into
 //! memory. Run it with `cargo run --example shots --features shots -- DIR [NAME...]`.
 //!
-//! The `page-` shots draw the Project page as the design system's radar page stories draw it,
-//! named after the story's id, such as `page-pages-temet-work-radar--board-dark`: the sample
-//! (`sample.rs`, the stories' own data as a daemon view) through `view_map`, with the story's
-//! View, Group by, selected issue and tab, at 1440 by 900 in each theme. The `live-` shots draw
+//! The shot names come from the stories of the design system the window was first drawn from,
+//! such as `page-pages-temet-work-radar--board-dark`; they stay as they were.
+//!
+//! The `page-` shots draw the Project page: the sample (`sample.rs`, as a daemon view) through
+//! `view_map`, with each shot's View, Group by, selected issue and tab, at 1440 by 900 in each theme. The `live-` shots draw
 //! the checked-in view fixture through `view_map`, as the window draws what the daemon sends,
 //! and the problem and stale states of a daemon that does not answer; the `real-` shots draw the
 //! view in the file `SHOTS_VIEW` names, such as `temet-work status --json` printed.
 //!
-//! The `part-` shots draw one part as one of the design system's stories draws it, named after
-//! the story's id, such as `part-temet-stagetag--all-stages-dark`: the part on the page ground,
-//! inset as Storybook insets a story, 1440 px wide.
+//! The `part-` shots draw one part, such as `part-temet-stagetag--all-stages-dark`: the part on
+//! the page ground, inset, 1440 px wide.
 
 use std::io::Write;
 use std::sync::Arc;
@@ -24,38 +24,40 @@ use gpui::{
 use gpui_component::Root;
 use temet_work_app::assets::{self, Assets};
 use temet_work_app::components::Intent;
-use temet_work_app::components::app_shell::AppShell;
-use temet_work_app::components::cut_panel::CutPanel;
-use temet_work_app::components::form_group::FormGroup;
-use temet_work_app::components::icon::IconName;
-use temet_work_app::components::input_group::{InputGroup, Size as InputSize};
-use temet_work_app::components::property_list::PropertyItem;
-use temet_work_app::components::radio_group::{Radio, RadioGroup};
-use temet_work_app::components::stage_tag::{Stage, StageTag};
-use temet_work_app::components::status_tag::{Status, StatusTag};
-use temet_work_app::components::tag::Tag;
-use temet_work_app::components::text_area::TextArea;
-use temet_work_app::composites::check_list::{CheckList, PlanCheck};
-use temet_work_app::composites::decision_row::{
+use temet_work_app::components::controls::form_group::FormGroup;
+use temet_work_app::components::controls::input_group::{InputGroup, Size as InputSize};
+use temet_work_app::components::controls::radio_group::{Radio, RadioGroup};
+use temet_work_app::components::controls::text_area::TextArea;
+use temet_work_app::components::labels::icon::IconName;
+use temet_work_app::components::labels::stage_tag::{Stage, StageTag};
+use temet_work_app::components::labels::status_tag::{Status, StatusTag};
+use temet_work_app::components::labels::tag::Tag;
+use temet_work_app::components::lists::property_list::PropertyItem;
+use temet_work_app::components::surfaces::app_shell::AppShell;
+use temet_work_app::components::surfaces::cut_panel::CutPanel;
+use temet_work_app::composites::board::stage_board::{BoardIssue, BoardLane, StageBoard};
+use temet_work_app::composites::daemon::problem_list::{Problem as ListProblem, ProblemList};
+use temet_work_app::composites::decisions::decision_row::{
     Decision, DecisionOption, DecisionRow, OverturnDraft, UndoCost,
 };
-use temet_work_app::composites::group_list::{GroupList, GroupListAgent, GroupListGroup};
-use temet_work_app::composites::issue_actions::{IssueActions, IssueActionsAgent};
-use temet_work_app::composites::issue_card::{IssueCard, IssueCardAgent};
-use temet_work_app::composites::issue_pane::{
+use temet_work_app::composites::decisions::needs_you::{NeedsYou, NeedsYouDecision};
+use temet_work_app::composites::issues::check_list::{CheckList, PlanCheck};
+use temet_work_app::composites::issues::issue_actions::{IssueActions, IssueActionsAgent};
+use temet_work_app::composites::issues::issue_card::{IssueCard, IssueCardAgent};
+use temet_work_app::composites::issues::issue_pane::{
     IssueDecision, IssuePane, IssuePlan, IssuePullRequest, IssueTab,
 };
-use temet_work_app::composites::issue_table::{GroupBy, IssueSummary, IssueTable};
-use temet_work_app::composites::meter_list::{MeterList, MeterListItem};
-use temet_work_app::composites::milestone_panel::MilestonePanel;
-use temet_work_app::composites::needs_you::{NeedsYou, NeedsYouDecision};
-use temet_work_app::composites::problem_list::{Problem as ListProblem, ProblemList};
-use temet_work_app::composites::refine_dialog::{RefineCheck, RefineDialog};
-use temet_work_app::composites::review_rounds::{ReviewPoint, ReviewRound};
-use temet_work_app::composites::side_nav::{
+use temet_work_app::composites::issues::issue_table::{GroupBy, IssueSummary, IssueTable};
+use temet_work_app::composites::issues::refine_dialog::{RefineCheck, RefineDialog};
+use temet_work_app::composites::issues::review_rounds::{ReviewPoint, ReviewRound};
+use temet_work_app::composites::milestones::meter_list::{MeterList, MeterListItem};
+use temet_work_app::composites::milestones::milestone_panel::MilestonePanel;
+use temet_work_app::composites::navigation::group_list::{
+    GroupList, GroupListAgent, GroupListGroup,
+};
+use temet_work_app::composites::navigation::side_nav::{
     SideNav, SideNavAgent, SideNavArea, SideNavGroup, SideNavProject,
 };
-use temet_work_app::composites::stage_board::{BoardIssue, BoardLane, StageBoard};
 use temet_work_app::daemon::Problem;
 use temet_work_app::pages::project::{Grouping, Project, ViewMode};
 use temet_work_app::{launch, sample, theme, view_map};
@@ -67,7 +69,7 @@ const FIXTURE: &str = include_str!("../../crates/core/tests/fixtures/view.json")
 const NOW_MS: u64 = 1_795_001_200_000;
 const SOCKET: &str = "/run/user/1000/temet-work.sock";
 
-/// One of the radar page's stories, as the Project page draws it: the story's id, whether the
+/// One of the radar page's shots, as the Project page draws it: the shot's id, whether the
 /// daemon runs, and the page's View, Group by, the issue open in the pane and its tab.
 struct PageStory {
     id: &'static str,
@@ -89,7 +91,7 @@ const fn story(id: &'static str) -> PageStory {
     }
 }
 
-/// The stories `Radar.stories.tsx` writes for the screen this issue builds, with their args.
+/// The page shots, each with its View, Group by, issue and tab.
 const PAGES: &[PageStory] = &[
     PageStory {
         mode: ViewMode::Board,
@@ -198,7 +200,7 @@ fn main() -> gpui::Result<()> {
     let only = &args[1..];
     let wanted = |name: &str| only.is_empty() || only.iter().any(|o| o == name);
     for page_story in PAGES {
-        // The board's stories are also drawn at the narrowest and widest desktop widths.
+        // The board's shots are also drawn at the narrowest and widest desktop widths.
         let widths: &[f32] = if page_story.mode == ViewMode::Board {
             &[1440., 1214., 1755.]
         } else {
@@ -300,7 +302,7 @@ fn main() -> gpui::Result<()> {
                 continue;
             }
             let (mut cx, faces) = headless(theme_name)?;
-            // The story shots are taken with reduced motion, which holds the hue edge still at
+            // The part shots are taken with reduced motion, which holds the hue edge still at
             // its start.
             cx.update(|cx| cx.set_reduce_motion(true));
             let window = cx.open_window(size(px(1440.), px(*height)), |window, cx| {
@@ -353,7 +355,7 @@ fn capture(
     name: &str,
     faces: &str,
 ) -> gpui::Result<()> {
-    // At a scale of 1, so a shot's pixels match the design system's story shots.
+    // At a scale of 1, so a shot's pixels match the earlier shots.
     cx.simulate_window_scale_factor_change(window, 1.);
     for _ in 0..3 {
         cx.run_until_parked();
@@ -367,7 +369,7 @@ fn capture(
     Ok(())
 }
 
-/// A story of the design system that a `part-` shot draws.
+/// A part, with its sample args, that a `part-` shot draws.
 #[derive(Clone, Copy, PartialEq)]
 enum Story {
     StageTagAllStages,
@@ -383,7 +385,7 @@ enum Story {
     CutPanelHere,
     CutPanelHereWithAttention,
     CutPanelMachinesWithOneHere,
-    /// One of the form parts' stories (`FORM_PARTS`).
+    /// One of the form parts (`FORM_PARTS`).
     Form(Form),
     IssuePaneDecisions,
     IssuePanePlan,
@@ -409,8 +411,7 @@ enum Story {
     StageBoardDefault,
 }
 
-/// Each part shot: the story's id, the story, and the frame's height, the same as the story
-/// shot's.
+/// Each part shot: its id, the part, and the frame's height.
 const PARTS: &[(&str, Story, f32)] = &[
     ("temet-stagetag--all-stages", Story::StageTagAllStages, 120.),
     ("temet-stagetag--with-round", Story::StageTagWithRound, 120.),
@@ -518,7 +519,7 @@ fn running(id: &str) -> IssueCardAgent {
     }
 }
 
-/// The IssueCard stories' card: clacks#212 with two agents.
+/// The IssueCard shots' card: clacks#212 with two agents.
 fn story_card() -> IssueCard {
     IssueCard::new(
         "clacks#212",
@@ -531,7 +532,7 @@ fn story_card() -> IssueCard {
     .on_agent_drop(|_, _, _| {})
 }
 
-/// An issue of the StageBoard stories.
+/// An issue of the StageBoard shots.
 fn board_issue(
     key: &str,
     title: &str,
@@ -546,10 +547,12 @@ fn board_issue(
         agents: agent.map(running).into_iter().collect(),
         decisions: 0,
         updated: Some(updated.to_string().into()),
+        moves: None,
+        assignable: None,
     }
 }
 
-/// The StageBoard stories' lanes: 0.4 and 0.5 open, Backlog closed.
+/// The StageBoard shots' lanes: 0.4 and 0.5 open, Backlog closed.
 fn board_lanes() -> Vec<BoardLane> {
     use Stage::*;
     let lane = |id: &str, note: Option<&str>, open: bool, issues: Vec<BoardIssue>| BoardLane {
@@ -679,7 +682,7 @@ fn st(text: &str) -> SharedString {
     SharedString::from(text.to_string())
 }
 
-/// IssuePane's stories' issue, radar#44, with the data each story keeps.
+/// IssuePane's issue, radar#44, with the data each shot keeps.
 fn pane(story: Story) -> IssuePane {
     let check = |done_when: &str, proven_by: &str, status: Status| PlanCheck {
         done_when: st(done_when),
@@ -848,7 +851,7 @@ fn pane(story: Story) -> IssuePane {
     }
 }
 
-/// IssuePane's In The Shell story: the work composites in AppShell. Its Needs you is the
+/// IssuePane's In The Shell shot: the work composites in AppShell. Its Needs you is the
 /// redesigned one by issue, which this window does not draw yet (temet-work#258): the window's
 /// Needs you lists the same issues' decisions.
 fn in_the_shell(cx: &App) -> AnyElement {
@@ -992,7 +995,7 @@ fn in_the_shell(cx: &App) -> AnyElement {
         .into_any_element()
 }
 
-/// The MilestonePanel stories' issues, radar 0.4's, in a table.
+/// The MilestonePanel shots' issues, radar 0.4's, in a table.
 fn radar_issues(id: &'static str) -> IssueTable {
     let issue = |key: &str, title: &str, stage, agent: &str, updated: &str| IssueSummary {
         key: st(key),
@@ -1034,7 +1037,7 @@ fn radar_issues(id: &'static str) -> IssueTable {
     .on_select(|_, _, _| {})
 }
 
-/// The IssueTable story grouped by stage with the Milestone column.
+/// The IssueTable shot grouped by stage with the Milestone column.
 fn by_stage_with_milestone() -> IssueTable {
     let issue = |key: &str, title: &str, stage, milestone: &str, updated: &str| IssueSummary {
         key: st(key),
@@ -1093,7 +1096,7 @@ fn by_stage_with_milestone() -> IssueTable {
     .on_select(|_, _, _| {})
 }
 
-/// An agent of the SideNav stories: its name, what it is on, its state and how long it has
+/// An agent of the SideNav shots: its name, what it is on, its state and how long it has
 /// been in it.
 fn nav_agent(name: &str, on: &str, status: Status, since: &str) -> SideNavAgent {
     SideNavAgent {
@@ -1103,7 +1106,7 @@ fn nav_agent(name: &str, on: &str, status: Status, since: &str) -> SideNavAgent 
     }
 }
 
-/// A SideNav story's project with its groups and how many things wait on the person.
+/// A SideNav shot's project with its groups and how many things wait on the person.
 fn nav_project(id: &str, waiting: usize, groups: Vec<SideNavGroup>) -> SideNavProject {
     SideNavProject {
         waiting,
@@ -1112,7 +1115,7 @@ fn nav_project(id: &str, waiting: usize, groups: Vec<SideNavGroup>) -> SideNavPr
     }
 }
 
-/// The SideNav stories' two areas: radar and mike with their groups and agents, two projects
+/// The SideNav shots' two areas: radar and mike with their groups and agents, two projects
 /// with none, and the three guild projects.
 fn nav_areas() -> Vec<SideNavArea> {
     let group = |id: &str, name: &str, note: &str, agents| SideNavGroup {
@@ -1173,7 +1176,7 @@ fn nav_areas() -> Vec<SideNavArea> {
     ]
 }
 
-/// The SideNav stories, with their args.
+/// The SideNav shots, with their args.
 fn side_nav(story: Story) -> SideNav {
     let named = |names: &[&str]| -> Vec<SideNavProject> {
         names
@@ -1213,7 +1216,7 @@ fn side_nav(story: Story) -> SideNav {
             .collapsed(true),
     };
     let nav = nav.on_select(|_, _, _| {});
-    // The Colours story has no collapse button.
+    // The Colours shot has no collapse button.
     if story == Story::SideNavColours {
         nav.product("temet-work")
     } else if story == Story::SideNavRail {
@@ -1223,7 +1226,7 @@ fn side_nav(story: Story) -> SideNav {
     }
 }
 
-/// A check as the CheckList stories write one.
+/// A check as the CheckList shots draw one.
 fn check(done_when: &str, proven_by: &str, status: Option<Status>) -> PlanCheck {
     PlanCheck {
         done_when: done_when.to_string().into(),
@@ -1233,7 +1236,7 @@ fn check(done_when: &str, proven_by: &str, status: Option<Status>) -> PlanCheck 
     }
 }
 
-/// The checks of a CheckList story, as the story writes them.
+/// The checks of a CheckList shot.
 fn checks(story: Story) -> Vec<PlanCheck> {
     let sign_in = || {
         check(
@@ -1313,7 +1316,7 @@ fn checks(story: Story) -> Vec<PlanCheck> {
     }
 }
 
-/// The CutPanel stories' padded content: `<strong>radar 0.4</strong>` over a muted line.
+/// The CutPanel shots' padded content: `<strong>radar 0.4</strong>` over a muted line.
 fn milestone(cx: &App) -> AnyElement {
     div()
         .child(
@@ -1329,7 +1332,7 @@ fn milestone(cx: &App) -> AnyElement {
         .into_any_element()
 }
 
-/// One story's part on the page ground, inset as Storybook insets a story.
+/// One shot's part on the page ground, inset.
 struct Gallery {
     story: Story,
 }
@@ -1411,7 +1414,7 @@ impl Render for Gallery {
                 .child(pane(self.story))
                 .into_any_element(),
             Story::IssuePaneInTheShell => return in_the_shell(cx),
-            // The stories draw the column as AppShell does: the left column's width (the rail's
+            // The column is drawn as AppShell draws it: the left column's width (the rail's
             // when collapsed), padded, on the panel surface.
             Story::SideNavProjects
             | Story::SideNavFoldedProject
@@ -1515,7 +1518,7 @@ impl Render for Gallery {
                 ]))
                 .into_any_element(),
         };
-        // The IssueCard stories are framed `--tm-board-col-min` wide.
+        // The IssueCard shots are framed `--tm-board-col-min` wide.
         let part = match self.story {
             Story::IssueCardDefault
             | Story::IssueCardQuiet
@@ -1526,7 +1529,7 @@ impl Render for Gallery {
                 .into_any_element(),
             _ => part,
         };
-        // The CutPanel stories are framed 520 px wide.
+        // The CutPanel shots are framed 520 px wide.
         let framed = match self.story {
             Story::CutPanelPadded
             | Story::CutPanelAttention
@@ -1614,7 +1617,7 @@ fn crc32(data: &[u8]) -> u32 {
     !crc
 }
 
-/// A story of the form parts: the text fields, radios and dialogs, and the parts built from
+/// A form part shot: the text fields, radios and dialogs, and the parts built from
 /// them.
 #[derive(Clone, Copy, PartialEq)]
 enum Form {
@@ -1638,8 +1641,7 @@ enum Form {
     DecisionSent,
 }
 
-/// Each form part shot: the story's id, the story, and the frame's height, the same as the
-/// story shot's.
+/// Each form part shot: its id, the part, and the frame's height.
 const FORM_PARTS: &[(&str, Story, f32)] = &[
     (
         "blueprint-textarea--auto-resize",
@@ -1733,7 +1735,7 @@ const FORM_PARTS: &[(&str, Story, f32)] = &[
     ),
 ];
 
-/// A check as the RefineDialog stories write one.
+/// A check as the RefineDialog shots draw one.
 fn refine_check(done_when: &str, proven_by: &str) -> RefineCheck {
     RefineCheck {
         done_when: done_when.to_string().into(),
@@ -1741,7 +1743,7 @@ fn refine_check(done_when: &str, proven_by: &str) -> RefineCheck {
     }
 }
 
-/// The DecisionRow stories' decision: a short one in their default args, or the one with the
+/// The DecisionRow shots' decision: a short one, or the one with the
 /// agent's question.
 fn decision(question: bool) -> Decision {
     let s = |text: &str| SharedString::from(text.to_string());
@@ -1794,11 +1796,11 @@ fn decision(question: bool) -> Decision {
     }
 }
 
-/// The reason the DecisionRow stories with the question type.
+/// The reason the DecisionRow shots with the question type.
 const REASON: &str =
     "The \u{dc}berwald line has twelve towers from next month, so the test should cover it.";
 
-/// A form story's part, framed as the story frames it.
+/// A form shot's part, framed to its width.
 fn form_part(form: Form, window: &mut Window, cx: &mut App) -> AnyElement {
     let col = theme::size::col_right(cx, window.viewport_size().width);
     let draft = |option: Option<&str>, reason: Option<&str>| {
@@ -1808,7 +1810,7 @@ fn form_part(form: Form, window: &mut Window, cx: &mut App) -> AnyElement {
         })
     };
     let row = |d: Decision| DecisionRow::new("story", d).on_overturn(|_, _, _| {});
-    // The short stories are framed twice the pane's width, the question stories at its width.
+    // The short shots are framed twice the pane's width, the question shots at its width.
     let short = |row: DecisionRow| div().max_w(col * 2.).child(row).into_any_element();
     let asked = |row: DecisionRow| div().max_w(col).child(row).into_any_element();
     let radios = |names: &[&str]| names.iter().map(|n| Radio::new(*n, *n)).collect::<Vec<_>>();

@@ -1,15 +1,13 @@
-//! The theme module: the design system's tokens (`tokens`, written by `scripts/sync-tokens`, in the
-//! plain types of `values`), and the theme in force, one of the design system's themes. It turns
-//! that theme's tokens into GPUI values in two ways:
+//! The theme module: the window's tokens (`tokens`, in the plain types of `values`), and the
+//! theme in force. It turns that theme's tokens into GPUI values in two ways:
 //!
 //! - gpui-component's `Theme`, so the library's own widgets draw in the temet theme;
 //! - the modules below, which the app's parts read: `colour`, `text`, `shape` and `motion` for
 //!   components, `space` and `size` for composites (`docs/ui.md`). Each function names a role
-//!   from the design system's Theme pages and returns the active theme's token for it.
+//!   and returns the active theme's token for it.
 //!
-//! Every value here is a token; the roles follow the design system's Theme/Colours page. Some
-//! library slots are a component's own look (a switch track, a slider thumb, a tab); until the
-//! design system's token export carries each component's look, those take the nearest role.
+//! Every value here is a token. Some library slots are a component's own look (a switch track,
+//! a slider thumb, a tab); until the window has that component, those take the nearest role.
 
 use gpui::{App, Global, Hsla, Pixels, SharedString, px, rems, rgba};
 use gpui_base::{Easing, Spring};
@@ -21,10 +19,10 @@ pub mod values;
 use tokens::Tokens;
 use values::{Curve, Rgba};
 
-/// The design system's intents, and how StatusTag and StageTag draw each status and stage.
+/// The intents, and how StatusTag and StageTag draw each status and stage.
 pub use values::{Intent, StageView, StatusView};
 
-/// StatusTag's map: a status's word, icon and intent, by the design system's name for it.
+/// StatusTag's map: a status's word, icon and intent, by its name, such as `inProgress`.
 pub fn status(name: &str) -> Option<&'static StatusView> {
     tokens::STATUS.iter().find(|s| s.name == name)
 }
@@ -34,12 +32,12 @@ pub fn stage(name: &str) -> Option<&'static StageView> {
     tokens::STAGES.iter().find(|s| s.name == name)
 }
 
-/// Every status in StatusTag's map, in the design system's order.
+/// Every status in StatusTag's map, in its order.
 pub fn statuses() -> &'static [StatusView] {
     &tokens::STATUS
 }
 
-/// The design system's font files, by their path under `app/assets/fonts/`.
+/// The window's font files, by their path under `app/assets/fonts/`.
 pub fn font_files() -> impl Iterator<Item = &'static str> {
     tokens::FONTS.iter().map(|f| f.file)
 }
@@ -55,18 +53,18 @@ fn is_light(name: &str) -> bool {
     name == "light"
 }
 
-/// The theme in force: one of the design system's themes, by name, and its tokens. Set by
+/// The theme in force: one of the themes in `tokens`, by name, and its tokens. Set by
 /// [`apply`]; the parts read it through the modules below.
 #[derive(Clone, Copy, Debug)]
 pub struct Active {
-    /// The theme's name, as the design system names it.
+    /// The theme's name, such as `dark`.
     pub name: &'static str,
     tokens: Tokens,
 }
 
 impl Global for Active {}
 
-/// The design system's themes, by name.
+/// The themes, by name.
 pub fn names() -> impl Iterator<Item = &'static str> {
     tokens::THEMES.iter().map(|(name, _)| *name)
 }
@@ -120,7 +118,7 @@ pub fn colours(t: &Tokens, base: ThemeColor) -> ThemeColor {
     s.drag_border = focus;
     s.drop_target = selected;
 
-    // Intents. The design system has no info intent; info takes the primary one.
+    // Intents. There is no info intent; info takes the primary one.
     s.primary = c(t.bp_intent_primary_rest);
     s.primary_hover = c(t.bp_intent_primary_hover);
     s.primary_active = c(t.bp_intent_primary_active);
@@ -242,8 +240,8 @@ pub fn colours(t: &Tokens, base: ThemeColor) -> ThemeColor {
     s.scrollbar_thumb = edge;
     s.scrollbar_thumb_hover = strong;
 
-    // The library's base hues. The design system's tokens have no green, teal or cyan hue (its
-    // green ramp holds blue): those slots take that blue, its success colour.
+    // The library's base hues. The tokens have no green, teal or cyan hue (the green ramp
+    // holds blue): those slots take that blue, its success colour.
     s.red = c(t.bp_palette_red_3);
     s.red_light = c(t.bp_palette_red_5);
     s.yellow = c(t.bp_palette_orange_3);
@@ -257,7 +255,7 @@ pub fn colours(t: &Tokens, base: ThemeColor) -> ThemeColor {
     s.cyan = s.blue;
     s.cyan_light = s.blue_light;
 
-    // Charts. The map has no chart part and the design system no chart palette, so a chart
+    // Charts. The window has no chart part and the tokens no chart palette, so a chart
     // draws in the muted text colour until it has one. Rising and falling are success and
     // danger: blue against red.
     s.chart_1 = muted;
@@ -272,7 +270,7 @@ pub fn colours(t: &Tokens, base: ThemeColor) -> ThemeColor {
     s
 }
 
-/// The library's movements, from the design system's motion tokens (Theme/Motion).
+/// The library's movements, from the motion tokens.
 pub fn motion(t: &Tokens, base: MotionTokens) -> MotionTokens {
     let curve =
         |t: Curve, fallback: Easing| Easing::cubic_bezier(t.0, t.1, t.2, t.3).unwrap_or(fallback);
@@ -301,13 +299,13 @@ fn installed(stack: &[&str], fonts: &[String]) -> Option<SharedString> {
         .map(|f| SharedString::from(f.to_string()))
 }
 
-/// Puts the design system's theme `name` in force: the parts' values and the library's theme.
+/// Puts the theme `name` in force: the parts' values and the library's theme.
 /// Call it after `gpui_component::init`, and again to switch themes. An unknown name keeps the
 /// theme in force and says so.
 pub fn apply(cx: &mut App, name: &str) -> Result<(), String> {
     let Some((name, tokens)) = tokens::THEMES.iter().find(|(n, _)| *n == name) else {
         return Err(format!(
-            "no theme named {name}; the design system has {}",
+            "no theme named {name}; the themes are {}",
             names().collect::<Vec<_>>().join(", ")
         ));
     };
@@ -706,15 +704,14 @@ pub mod motion {
         gpui_base::animation::cubic_bezier(c.0, c.1, c.2, c.3)
     }
 
-    /// One of the design system's movements, by its name in its `MOVEMENTS`, from the export
-    /// `scripts/sync-tokens` wrote into `tokens`. The movements are the same in every
-    /// theme. A name the export does not have is a bug in the window: `tests` checks every name
+    /// One of the movements, by its name in `tokens::MOVEMENTS`. The movements are the same in
+    /// every theme. A name `MOVEMENTS` does not have is a bug in the window: `tests` checks every name
     /// the window plays.
     pub fn movement(name: &str) -> &'static Movement {
         tokens::MOVEMENTS
             .iter()
             .find(|m| m.name == name)
-            .unwrap_or_else(|| panic!("the design system has no movement named {name}"))
+            .unwrap_or_else(|| panic!("no movement named {name}"))
     }
 
     /// A step's curve as a function: how far along it is for the share of its time gone, each
@@ -789,7 +786,7 @@ pub mod size {
         size_of(active(cx).tm_row_side)
     }
     /// A StageBoard column in use at its narrowest, `--tm-board-col-min`; an IssueCard's
-    /// stories are framed this wide.
+    /// sample is framed this wide.
     pub fn board_col_min(cx: &App) -> Pixels {
         size_of(active(cx).tm_board_col_min)
     }
@@ -1095,8 +1092,8 @@ pub mod size {
     pub fn dialog_body_max(window: Pixels) -> Pixels {
         window * 0.7
     }
-    /// RefineDialog's two columns of fields: `.tm-refine-row { grid-template-columns: minmax(0,
-    /// 3fr) minmax(0, 2fr) auto }`, as shares of the row. Laid out as flex bases that shrink by
+    /// RefineDialog's two columns of fields: shares of 3 and 2 of the row, then the Delete button at its own
+    /// width. Laid out as flex bases that shrink by
     /// their share, they leave the same widths once the gaps and the Delete button are taken.
     pub fn refine_columns() -> (gpui::DefiniteLength, gpui::DefiniteLength) {
         let fr = |share: f32| relative(share);
@@ -1163,9 +1160,8 @@ pub mod size {
     }
 }
 
-/// The parts' looks, as the design system's stories draw them: each part, variant and state
-/// measured by the design system's build. For components only. Ask with the part's name and its
-/// variant's classes as string literals, as the design system names them
+/// The parts' looks: each part's values in a variant and state, kept per theme in `tokens`. For
+/// components only. Ask with the part's name and its variant's key as string literals
 /// (`look::get(cx, "Tag", "minimal", State::Rest)`), so the theme's test can find every look the
 /// app asks for and check that each theme has it.
 pub mod look {
@@ -1183,7 +1179,7 @@ pub mod look {
         pub border: Edges<Pixels>,
         pub border_colour: Option<Hsla>,
         pub radius: Pixels,
-        /// The height the story drew it at; a part whose height follows its content reads it
+        /// The height the sample draws it at; a part whose height follows its content reads it
         /// only for a single line.
         pub height: Pixels,
         pub padding: Edges<Pixels>,
@@ -1227,8 +1223,8 @@ pub mod look {
     }
 
     /// The look of `component` in `variant` and `state` in the theme in force. A state the
-    /// design system did not measure for that variant takes the variant's rest look. A variant
-    /// it did not measure at all is a bug the theme's test catches; at run time it panics.
+    /// theme has no look for in that variant takes the variant's rest look. A variant with no
+    /// look at all is a bug the theme's test catches; at run time it panics.
     pub fn get(cx: &App, component: &str, variant: &str, state: State) -> Look {
         let t = active(cx);
         let found = t
@@ -1236,7 +1232,7 @@ pub mod look {
             .or_else(|| t.look(component, variant, State::Rest));
         match found {
             Some(l) => of(l),
-            None => panic!("the design system has no look for {component} `{variant}`"),
+            None => panic!("no look for {component} `{variant}`"),
         }
     }
 }

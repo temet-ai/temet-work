@@ -5,7 +5,7 @@ edition = "2024"
 rust-version = "1.98"
 license = "MIT"
 publish = false
-description = "temet-work's desktop app: draws the daemon's view data from the temet design system's parts"
+description = "temet-work's desktop app: draws the daemon's view data"
 
 # The app is a workspace of its own, so building the main workspace does not compile its UI
 # library. It depends on temet-work-core and on no other crate of the repository

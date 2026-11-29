@@ -43,7 +43,7 @@ issue that names it is.
 
 ## On screen
 
-The design system's rule (two levels in the nav bar, no more) decides the layout. The
+The nav bar has two levels, no more, and that decides the layout. The
 area is a collapsible group label, opened and closed by clicking the label; its
 repositories are the nav items, each with an icon, its name and a count of what waits
 on it. Milestones go in the main area as a list, and groups of agents in the side pane.

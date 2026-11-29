@@ -5,10 +5,10 @@
 use std::path::Path;
 
 use temet_work_app::components::Intent;
-use temet_work_app::components::stage_tag::Stage;
-use temet_work_app::components::status_tag::Status;
-use temet_work_app::composites::decision_row::UndoCost;
-use temet_work_app::composites::issue_actions::IssueActionsAgent;
+use temet_work_app::components::labels::stage_tag::Stage;
+use temet_work_app::components::labels::status_tag::Status;
+use temet_work_app::composites::decisions::decision_row::UndoCost;
+use temet_work_app::composites::issues::issue_actions::IssueActionsAgent;
 use temet_work_app::daemon::Problem;
 use temet_work_app::pages::project::{FactValue, Grouping, Project, ProjectView};
 use temet_work_app::view_map::{self, ago, due, notice, project_view, show};
@@ -112,7 +112,9 @@ fn the_title_and_facts_come_from_the_project() {
 }
 
 /// The shown project's row in the left column, with its groups.
-fn nav_row(page: &ProjectView) -> &temet_work_app::composites::side_nav::SideNavProject {
+fn nav_row(
+    page: &ProjectView,
+) -> &temet_work_app::composites::navigation::side_nav::SideNavProject {
     page.areas
         .iter()
         .flat_map(|a| &a.projects)
@@ -893,7 +895,7 @@ fn a_view_with_no_projects_says_so() {
 
 #[test]
 fn the_first_view_opens_its_first_issue_and_the_persons_choices_stay_through_refreshes() {
-    use temet_work_app::composites::issue_pane::IssueTab;
+    use temet_work_app::composites::issues::issue_pane::IssueTab;
     use temet_work_app::pages::project::ViewMode;
     let path = Path::new("/run/user/1000/temet-work.sock");
     let view = parse(CURRENT);

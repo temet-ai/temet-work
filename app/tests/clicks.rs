@@ -1,4 +1,4 @@
-//! Clicks and keys on the Project page, drawn under GPUI's test support with the design system's
+//! Clicks and keys on the Project page, drawn under GPUI's test support with the window's
 //! faces and no window: a tab, View and Group by, a row, q and the close button, the pane's
 //! scroll, a Waits for key, the pane over the board, and a long check's plus and minus; and on
 //! parts drawn on their own: a DecisionRow's overturn confirm and RefineDialog; the pane's
@@ -17,20 +17,22 @@ use gpui::{
 };
 use gpui_component::Root;
 use temet_work_app::components::Intent;
-use temet_work_app::components::input_group::InputGroup;
-use temet_work_app::components::property_list::PropertyItem;
-use temet_work_app::components::stage_tag::Stage;
-use temet_work_app::components::status_tag::Status;
-use temet_work_app::composites::check_list::{CheckList, PlanCheck};
-use temet_work_app::composites::decision_row::{
+use temet_work_app::components::controls::input_group::InputGroup;
+use temet_work_app::components::labels::stage_tag::Stage;
+use temet_work_app::components::labels::status_tag::Status;
+use temet_work_app::components::lists::property_list::PropertyItem;
+use temet_work_app::composites::board::stage_board::{BoardIssue, BoardLane, StageBoard};
+use temet_work_app::composites::decisions::decision_row::{
     Decision, DecisionOption, DecisionRow, OverturnChoice, UndoCost,
 };
-use temet_work_app::composites::group_list::{GroupList, GroupListAgent, GroupListGroup};
-use temet_work_app::composites::issue_actions::{IssueActions, IssueActionsAgent};
-use temet_work_app::composites::issue_card::IssueCard;
-use temet_work_app::composites::issue_pane::{IssuePane, IssueTab};
-use temet_work_app::composites::refine_dialog::{RefineCheck, RefineDialog, Sending};
-use temet_work_app::composites::stage_board::{BoardIssue, BoardLane, StageBoard};
+use temet_work_app::composites::issues::check_list::{CheckList, PlanCheck};
+use temet_work_app::composites::issues::issue_actions::{IssueActions, IssueActionsAgent};
+use temet_work_app::composites::issues::issue_card::IssueCard;
+use temet_work_app::composites::issues::issue_pane::{IssuePane, IssueTab};
+use temet_work_app::composites::issues::refine_dialog::{RefineCheck, RefineDialog, Sending};
+use temet_work_app::composites::navigation::group_list::{
+    GroupList, GroupListAgent, GroupListGroup,
+};
 use temet_work_app::pages::project::{Grouping, Project, ViewMode};
 use temet_work_app::{assets, sample, theme};
 use temet_work_core::Command;
@@ -1131,6 +1133,8 @@ fn board_issue(key: &str, stage: Stage) -> BoardIssue {
         agents: Vec::new(),
         decisions: 0,
         updated: Some("6 min ago".into()),
+        moves: None,
+        assignable: None,
     }
 }
 

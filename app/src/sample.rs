@@ -1,11 +1,10 @@
-//! Sample data for the window's `--sample` mode, the tests and the screenshot tool: the same data
-//! as the design system's radar page stories (`ui/src/pages/radar/data.ts`, made-up Discworld
-//! names), as a daemon view that the window maps through `view_map` as it maps the daemon's.
+//! Sample data for the window's `--sample` mode, the tests and the screenshot tool: made-up
+//! Discworld names, as a daemon view that the window maps through `view_map` as it maps the
+//! daemon's.
 //!
-//! `assets/sample-view.json` is written by `scripts/sample-view` from the design system's data:
-//! the stopped daemon's view, as the page's default stories draw it, with no agent running and
+//! `assets/sample-view.json` is the stopped daemon's view, edited by hand: no agent running and
 //! 324 ended. [`running`] starts the data's seven agents on it, with the two issues their
-//! refiners took and the daemon's two problems, as the stories with the daemon running draw it.
+//! refiners took and the daemon's two problems.
 
 use gpui::SharedString;
 use temet_work_core::View;
@@ -15,11 +14,10 @@ use temet_work_core::view::{StageWord, StateWord};
 use crate::pages::project::ProjectView;
 use crate::view_map;
 
-/// The view the design system's data has, written by `scripts/sample-view`.
+/// The sample view, edited by hand.
 const SAMPLE_VIEW: &str = include_str!("../assets/sample-view.json");
 
-/// The sample's clock: 28 Nov 2026 13:30 UTC, in milliseconds since 1970, the same as
-/// `scripts/sample-view` takes. Each issue changed the data's "6 min ago" before it.
+/// The sample's clock: 28 Nov 2026 13:30 UTC, in milliseconds since 1970. Each issue changed the data's "6 min ago" before it.
 pub const NOW_MS: u64 = 1_795_872_600_000;
 
 /// The stopped daemon's view: no agent runs.

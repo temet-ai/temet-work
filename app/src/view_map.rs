@@ -22,20 +22,24 @@ use temet_work_core::view::{
 };
 
 use crate::components::Intent;
-use crate::components::icon::IconName;
-use crate::components::stage_tag::Stage;
-use crate::components::status_tag::Status;
-use crate::composites::check_list::PlanCheck;
-use crate::composites::decision_row::{Decision as RowDecision, DecisionOption, UndoCost};
-use crate::composites::issue_actions::IssueActionsAgent;
-use crate::composites::issue_pane::{IssueDecision, IssuePlan, IssuePullRequest};
-use crate::composites::issue_table::IssueSummary;
-use crate::composites::page_header::PageFact;
-use crate::composites::problem_list::Problem;
-use crate::composites::refine_dialog::RefineCheck;
-use crate::composites::review_rounds::{ReviewPoint, ReviewRound};
-use crate::composites::side_nav::{SideNavAgent, SideNavArea, SideNavGroup, SideNavProject};
-use crate::composites::stage_board::{BoardIssue, BoardLane};
+use crate::components::labels::icon::IconName;
+use crate::components::labels::stage_tag::Stage;
+use crate::components::labels::status_tag::Status;
+use crate::composites::board::stage_board::{BoardIssue, BoardLane};
+use crate::composites::daemon::problem_list::Problem;
+use crate::composites::decisions::decision_row::{
+    Decision as RowDecision, DecisionOption, UndoCost,
+};
+use crate::composites::issues::check_list::PlanCheck;
+use crate::composites::issues::issue_actions::IssueActionsAgent;
+use crate::composites::issues::issue_pane::{IssueDecision, IssuePlan, IssuePullRequest};
+use crate::composites::issues::issue_table::IssueSummary;
+use crate::composites::issues::refine_dialog::RefineCheck;
+use crate::composites::issues::review_rounds::{ReviewPoint, ReviewRound};
+use crate::composites::navigation::page_header::PageFact;
+use crate::composites::navigation::side_nav::{
+    SideNavAgent, SideNavArea, SideNavGroup, SideNavProject,
+};
 use crate::daemon::{Daemon, Problem as DaemonProblem};
 use crate::pages::project::{
     DaemonView, FactValue, IssueDetail, IssueFact, Milestone, Notice, Project, ProjectView,
@@ -733,7 +737,11 @@ fn milestones(view: &View, project: &ProjectId, now_ms: u64) -> Vec<Milestone> {
 
 /// The board's lanes: one per milestone the List shows, in the same order, closed at first when
 /// no group of the project takes it; each card with its open decisions.
-fn lanes(view: &View, milestones: &[Milestone]) -> Vec<BoardLane> {
+fn lanes(
+    view: &View,
+    milestones: &[Milestone],
+    details: &HashMap<SharedString, IssueDetail>,
+) -> Vec<BoardLane> {
     let open = open_decisions(view);
     milestones
         .iter()
@@ -754,6 +762,18 @@ fn lanes(view: &View, milestones: &[Milestone]) -> Vec<BoardLane> {
                     agents: Vec::new(),
                     decisions: open.get(i.key.as_ref()).copied().unwrap_or(0),
                     updated: (!i.updated.is_empty()).then(|| i.updated.clone()),
+                    moves: Some(
+                        details
+                            .get(&i.key)
+                            .map(|d| d.moves.clone())
+                            .unwrap_or_default(),
+                    ),
+                    assignable: Some(
+                        details
+                            .get(&i.key)
+                            .map(|d| d.assignable.iter().map(|a| a.id.clone()).collect())
+                            .unwrap_or_default(),
+                    ),
                 })
                 .collect(),
         })
@@ -823,7 +843,7 @@ pub fn project_view(view: &View, project: Option<&ProjectId>, now_ms: u64) -> Op
                 text: s(text.clone()),
             })
             .collect(),
-        lanes: lanes(view, &milestones),
+        lanes: lanes(view, &milestones, &details),
         milestones,
         details,
         daemon: daemon(view, now_ms),
