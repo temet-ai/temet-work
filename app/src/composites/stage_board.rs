@@ -317,7 +317,7 @@ fn head_row(
         let head = if used[i] {
             // How many issues the stage holds across the lanes; it ticks when a card moves.
             head.child(StageTag::new(*stage))
-                .child(classed(Class::IssueCount, cx).child(Tick::new(
+                .child(classed(Class::BoardHeadCount, cx).child(Tick::new(
                     SharedString::from(format!("{id}-count")),
                     held[i].to_string(),
                 )))

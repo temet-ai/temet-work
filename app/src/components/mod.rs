@@ -258,6 +258,9 @@ pub enum Class {
     BoardIcon,
     /// `.tm-board-count`: a closed lane's count at one stage, muted.
     BoardCount,
+    /// `.tm-board-head .tm-issue-count`: how many issues a column holds, muted, after its
+    /// StageTag.
+    BoardHeadCount,
     /// `.tm-board-lane`: a lane's head, across every column, over a quiet rule.
     BoardLane,
     /// `.tm-board-lane-label`: the lane's plus or minus, title and note, kept at the board's left
@@ -808,18 +811,34 @@ pub(crate) fn apply<E: Styled>(el: E, class: Class, cx: &App) -> E {
                 .gap(space::s3(cx))
                 .mt(space::s4(cx))
         }
-        Class::BoardLaneLabel => el.flex().items_center().gap(space::s3(cx)),
+        Class::BoardLaneLabel => {
+            let label = look::get(cx, "StageBoard", "tm-board-lane tm-board-lane-label", rest);
+            type_of(el, &label)
+                .flex()
+                .items_center()
+                .gap(space::s3(cx))
+                .h(label.height)
+        }
+        Class::BoardHeadCount => {
+            let count = look::get(cx, "StageBoard", "tm-board-head tm-issue-count", rest);
+            type_of(el, &count).line_height(count.height)
+        }
         Class::DisclosureHead => {
             let head = look::get(
                 cx,
                 "StageBoard",
-                "minimal tm-board-lane tm-disclosure-head",
+                "minimal tm-board-lane-label tm-disclosure-head",
                 rest,
             );
             el.font_weight(head.font_weight).text_color(head.text)
         }
         Class::BoardLaneNote => {
-            let note = look::get(cx, "StageBoard", "tm-board-lane tm-board-lane-note", rest);
+            let note = look::get(
+                cx,
+                "StageBoard",
+                "tm-board-lane-label tm-board-lane-note",
+                rest,
+            );
             type_of(el, &note)
                 .line_height(note.height)
                 .whitespace_nowrap()
