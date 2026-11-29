@@ -119,6 +119,7 @@ These rules hold the layers in place:
 | `components/overlays/` | what opens over the page: Dialog, Alert, Popover, Menu, Tooltip |
 | `components/surfaces/` | grounds and frames: CutPanel, Section, AppShell, StatusBar |
 | `components/lists/` | rows and tables: ListRow, TableRow, HTMLTable, PropertyList, PlusMinusTree |
+| `components/nav/` | the nav bar's pieces: NavHead, ProjectsBar, AreaCard, ProjectHeading, ProjectTile, GroupHead, Bracket, AgentRow, AgentMark, FoldButton, WaitingCount, NavNote, LooseProjects, RailArea, RailCell |
 | `components/motion/` | the movements the parts play |
 | `composites/navigation/` | SideNav, PageHeader, GroupList |
 | `composites/issues/` | IssueCard, IssueTable, IssuePane, IssueActions, RefineDialog, CheckList, ReviewRounds |
@@ -215,13 +216,27 @@ The Alert asks with the primary intent and no icon. The Toast has the Notificati
 | PropertyList | label and value pairs, labels muted in a fixed column; a value may be a set or links (the link colour, underlined under the pointer, the code face for an issue key) | `description_list` |
 | Meter | name and value on one line, ProgressBar under them | |
 | ListRow | a row outside a table with a quiet rule above: title, muted meta line, muted detail line, an end element | |
+| NavHead | the app's name at the top of the nav bar, with the button that folds the column to the rail | |
+| ProjectsBar | "Projects" over the list, small and muted | |
+| AreaCard | an area as a rounded card with a quiet edge, its head the area's name with its plus or minus; `here`, the moving hue edge, on the card holding the shown project; dragged by its head | |
+| ProjectHeading | a project's ProjectTile, its name in capitals in the code face, a rule in its colour (faint on the rest, full on the shown project), its WaitingCount and its FoldButton; dragged above or below another heading or onto a card | |
+| ProjectTile | a project's square tile in its colour, by place down the column (n mod 5), with its letters in white (`tile_text`) | |
+| GroupHead | a group's name in capitals in its project's colour, its milestones muted after it | |
+| Bracket | the rounded line in the project's colour that joins a group's agents | |
+| AgentRow | an agent under its group: name, the issue it is on in the code face, and its AgentMark at the end; dragged onto an IssueCard to assign it | |
+| AgentMark | an agent's state as a small mark: a spinner while it runs (standing still), a ring when idle, a clock while it waits, a dot when it passed, the icon and word when blocked or failed | |
+| FoldButton | the minus that folds an area or a project, the plus that opens it | |
+| WaitingCount | the Notifications icon and how many things wait on a person | |
+| NavNote | small muted text after a name, such as what a folded project holds | |
+| LooseProjects | the projects in no area, after the cards | |
+| RailArea, RailCell | the rail: each area's project tiles in a column, a rule between areas, each tile in a cell with its WaitingCount's icon | |
 | TerminalView | not built yet: an agent's terminal screen, read only, in the mono face | |
 
 ## Composites
 
 | Part | What it is | Built from |
 |---|---|---|
-| SideNav | the nav bar, which holds only projects, their groups and agents, as Herdr lays it out: areas as CutPanels, `here` on the one holding the shown project (off while the issue pane is open); a project row with its tile (`tile_text`: the shortest of first letter, first letters of two words, first two letters that no other project shares), its colour by place down the column (n mod 4 + 1), its name in capitals in the code face, a rule, and the count of what waits on a person with the Notifications icon; the shown project in the selected wash; under it its groups (name, milestones muted) joined by a bracket in the project colour, each with its agents: name, the issue it is on, its state when not running, and "Stopped by you" or "Not stopped"; plus and minus fold an area or a project; `collapsed`, the rail of tiles; `draggable_agents`, an agent row dragged onto an IssueCard assigns it. | CutPanel, Button, Tooltip, Icon, AttentionText |
+| SideNav | the nav bar, drawn as Herdr's Raster pane. It holds only projects, their groups and agents: NavHead, ProjectsBar, the areas as AreaCards and the projects in no area as LooseProjects. Under each ProjectHeading are its groups, each a GroupHead with its AgentRows joined by a Bracket. The card holding the shown project has `here`, off while the issue pane is open. Plus and minus fold an area or a project. Project headings and cards drag to reorder; the window holds the order until it closes. `collapsed`, the rail of tiles (RailArea, RailCell). An agent row dragged onto an IssueCard assigns it. Add, Settings and an agent's time in state are not drawn: the daemon has no command for the first two, and its view carries no time an agent entered its state | NavHead, ProjectsBar, AreaCard, ProjectHeading, GroupHead, Bracket, AgentRow, NavNote, LooseProjects, RailArea, RailCell, Tooltip |
 | TopBar | not built yet: across the window: the app's sections and search; needed once the app has a second section, such as settings (`docs/settings.md`) | Navbar, NavbarGroup, NavbarHeading, Button, InputGroup, Omnibar |
 | HoldControl | the daemon's hold; `inline`, its form in the status row: "Daemon", Running with Hold, or "Held for N min" (since when on hover) with Resume; Not answering with nothing to press; a failure as the Error icon and "Not held" or "Not resumed", the reason on hover. Hold and Resume send `hold` and `resume` | StatusTag, Button, AttentionText, Tooltip |
 | GroupList | no longer on the Project page: SideNav lists each project's groups and agents. The left column's groups: each group's name and milestone, and its agents with role, machine and model, and status; `draggableAgents`, each agent row dragged onto an IssueCard to assign it | Heading, ListRow, StatusTag |
