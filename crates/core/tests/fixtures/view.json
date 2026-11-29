@@ -5,7 +5,8 @@
       "tracker_name": "unseen/university",
       "issues_url": null,
       "code_url": null,
-      "area": null
+      "area": null,
+      "done": 0
     },
     {
       "id": "watch",
@@ -16,7 +17,8 @@
         "id": "ankh-morpork",
         "name": "Ankh-Morpork",
         "issues_url": "https://tracker.example.com/browse/AM"
-      }
+      },
+      "done": 2
     }
   ],
   "milestones": [
