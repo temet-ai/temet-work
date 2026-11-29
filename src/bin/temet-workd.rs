@@ -92,12 +92,16 @@ fn run() -> Result<(), String> {
     if let Some(dir) = log_path.parent() {
         std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
     }
-    let mut host = temet_work::start(
+    let host = temet_work::start(
         &log_path,
         // A deploy that restarts this daemon leaves its note next to the log, and
         // the code-host family keeps its copies of the repositories there.
         temet_work::parts_with(config.daemon_host.clone(), Some(&log_path)),
     )?;
+    // The daemon's work waits for the log to be synced and runs away from the
+    // loop, the work the startup events lead to as well; `--once` runs it in
+    // place, to its end.
+    let mut host = if once { host } else { host.defer() };
     if host.world().log.is_none() {
         // A new log: its id labels the terminals its agents run in.
         let id = format!("{:x}{:x}", now_ms(), std::process::id());
@@ -120,7 +124,8 @@ fn run() -> Result<(), String> {
         return Err(unready.join("; "));
     }
     if once {
-        host.advance(now_ms())?;
+        // Asks each part once what is due, runs that work here, and syncs the log.
+        host.flush(now_ms())?;
         print!(
             "{}",
             temet_work_core::text::text(host.world(), host.problems())

@@ -125,6 +125,8 @@ struct Failure {
     why: String,
     tries: u32,
     at: Instant,
+    /// Where it ran, so its retry waits while another command runs there.
+    place: Place,
 }
 
 /// A deploy that finished and handed the restart off: when, and where it ran.
@@ -301,6 +303,7 @@ impl Deploys {
             if handed.at.elapsed() < RETRY_AFTER {
                 return Some(Outcome::done());
             }
+            let place = handed.place.clone();
             self.pending.remove(issue);
             clear_lines(&file, issue);
             let tries = self.failed.get(issue).map_or(0, |f| f.tries) + 1;
@@ -310,6 +313,7 @@ impl Deploys {
                     why: "the restart was handed off but this daemon was not restarted".into(),
                     tries,
                     at: Instant::now(),
+                    place,
                 },
             );
             return None;
@@ -394,6 +398,7 @@ impl Part for Deploys {
                             why,
                             tries,
                             at: Instant::now(),
+                            place,
                         },
                     );
                 }
@@ -431,10 +436,12 @@ impl Part for Deploys {
         // A failed deploy runs again, and a handed-off restart is given up on,
         // once RETRY_AFTER has passed: the loop asks again then.
         let after = |at: Instant| now_ms + duration_ms(RETRY_AFTER.saturating_sub(at.elapsed()));
+        // A retry is not due while a command runs where it would run, its own
+        // rerun included: that command's end wakes the loop.
         let next_ms = self
             .failed
             .values()
-            .filter(|f| f.tries < TRIES)
+            .filter(|f| f.tries < TRIES && !self.running.iter().any(|j| j.place.meets(&f.place)))
             .map(|f| after(f.at))
             .chain(self.pending.values().map(|h| after(h.at)))
             .min()
@@ -747,6 +754,49 @@ mod tests {
         assert!(
             next > 1_000 + ten_minutes - 2_000 && next <= 1_000 + ten_minutes,
             "{next}"
+        );
+    }
+
+    #[test]
+    fn a_deploy_due_again_is_not_asked_for_while_a_command_runs_where_it_would_run() {
+        let mut w = world(Some("make fail"), None);
+        if let Some(i) = w.issues.get_mut(&issue()) {
+            i.stage = Stage::Deploying;
+        }
+        let mut part = Deploys::with(shell());
+        let place = Place {
+            project: ProjectId::new("ankh"),
+            run_in: Some("/srv/ankh".into()),
+        };
+        let long_ago = Instant::now()
+            .checked_sub(RETRY_AFTER + Duration::from_secs(1))
+            .expect("an earlier instant");
+        part.failed.insert(
+            issue(),
+            Failure {
+                why: "exit status: 1".into(),
+                tries: 1,
+                at: long_ago,
+                place: place.clone(),
+            },
+        );
+        assert_eq!(
+            part.due(&w, 5_000).next_ms,
+            Some(5_001),
+            "due now: asked at once"
+        );
+        // Its rerun, or another command of the place, runs.
+        let (_tx, done) = mpsc::channel();
+        part.running.push(Job {
+            issue: issue(),
+            step: Step::Deploy,
+            place,
+            done,
+        });
+        assert_eq!(
+            part.due(&w, 5_000).next_ms,
+            None,
+            "the command's end wakes the loop; nothing is due meanwhile"
         );
     }
 

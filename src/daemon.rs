@@ -56,6 +56,14 @@ impl Views {
     }
 }
 
+/// What a view was built from: the events applied, the problems, and the web
+/// addresses the parts gave, which no event carries.
+type Viewed = (
+    u64,
+    BTreeMap<String, String>,
+    BTreeMap<temet_work_core::ids::ProjectId, temet_work_core::model::Addresses>,
+);
+
 /// The loop, with its host and inbox.
 pub struct Daemon {
     host: Host,
@@ -67,7 +75,7 @@ pub struct Daemon {
     woken: BTreeMap<&'static str, Arc<AtomicBool>>,
     views: Arc<watch::Sender<Option<Arc<str>>>>,
     /// What the last view was built from: the events applied and the problems.
-    viewed: Option<(u64, BTreeMap<String, String>)>,
+    viewed: Option<Viewed>,
     /// The problems last printed.
     shown: BTreeMap<String, String>,
     blocking: Arc<Semaphore>,
@@ -150,14 +158,17 @@ impl Daemon {
         let mut replies: Vec<(Pending, Reply)> = Vec::new();
         loop {
             let Flushed { jobs, next_ms } = self.host.flush((self.clock)())?;
-            // The batch is on disk: its replies go out and its work starts.
+            // The batch is on disk: its view goes to every follower, then its
+            // replies go out and its work starts. The view goes first, so a
+            // follower whose first view is one of these replies is never sent an
+            // older one after it.
+            self.publish();
             for (pending, reply) in replies.drain(..) {
                 answer(pending, reply);
             }
             for job in jobs {
                 self.start(job);
             }
-            self.publish();
             self.print_problems();
             let first = match next_ms {
                 Some(at) => {
@@ -282,7 +293,12 @@ impl Daemon {
         if self.views.receiver_count() == 0 {
             return;
         }
-        let key = (self.host.world().applied, self.host.problems().clone());
+        let world = self.host.world();
+        let key = (
+            world.applied,
+            self.host.problems().clone(),
+            world.addresses.clone(),
+        );
         if self.viewed.as_ref() == Some(&key) {
             return;
         }

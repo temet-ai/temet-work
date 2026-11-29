@@ -530,6 +530,9 @@ pub struct Trackers {
     adapters: Vec<Adapter>,
     /// The sources whose sync is running, so a second does not start.
     syncing: BTreeSet<ProjectId>,
+    /// The issues filed while their source's sync ran, by source: that sync's
+    /// list was read before they existed, so it does not close them.
+    filed_during: BTreeMap<ProjectId, BTreeSet<IssueId>>,
     /// Overrides the `sync_every` setting, for tests.
     every_ms: Option<u64>,
     synced_at: BTreeMap<ProjectId, u64>,
@@ -620,6 +623,15 @@ struct Checked {
     /// that cannot be known.
     dependencies: Vec<(IssueId, String, Result<bool, String>)>,
 }
+
+/// The sync whose writes and checks were lost, as when their work panicked.
+struct SyncLost {
+    source: ProjectId,
+    name: String,
+}
+
+/// What the work that writes and checks after a sync's read brings back.
+type Checks = Result<Checked, (SyncLost, String)>;
 
 /// A dependency check to make: where to ask, or why it cannot be asked.
 type Route = Result<(Held, &'static str, String), String>;
@@ -1013,20 +1025,29 @@ impl Part for Trackers {
                 continue;
             };
             self.syncing.insert(source.clone());
-            work.push(Work::blocking(move || {
-                let open = call(&tracker, |t| t.issues(&name));
-                // The milestones are read only when the issues were.
-                let milestones = match &open {
-                    Ok(_) => call(&tracker, |t| t.milestones(&name)),
-                    Err(_) => Ok(Vec::new()),
-                };
-                Read {
-                    source,
-                    name,
-                    open,
-                    milestones,
-                }
-            }));
+            let lost = (source.clone(), name.clone());
+            work.push(Work::blocking_or(
+                move || {
+                    let open = call(&tracker, |t| t.issues(&name));
+                    // The milestones are read only when the issues were.
+                    let milestones = match &open {
+                        Ok(_) => call(&tracker, |t| t.milestones(&name)),
+                        Err(_) => Ok(Vec::new()),
+                    };
+                    Read {
+                        source,
+                        name,
+                        open,
+                        milestones,
+                    }
+                },
+                move |why| Read {
+                    source: lost.0,
+                    name: lost.1,
+                    open: Err(TrackerError::Other(why)),
+                    milestones: Ok(Vec::new()),
+                },
+            ));
         }
         Due {
             events: Vec::new(),
@@ -1045,11 +1066,19 @@ impl Part for Trackers {
             Ok(read) => return self.after_read(*read, world, now_ms),
             Err(note) => note,
         };
-        let note = match note.downcast::<Checked>() {
+        let note = match note.downcast::<Checks>() {
             Ok(checked) => {
-                return Outcome::Done {
-                    events: self.after_checks(*checked, world),
-                    effects: Vec::new(),
+                return match *checked {
+                    Ok(checked) => Outcome::Done {
+                        events: self.after_checks(checked, world),
+                        effects: Vec::new(),
+                    },
+                    // The sync ends with nothing changed, and says why.
+                    Err((SyncLost { source, name }, why)) => {
+                        self.syncing.remove(&source);
+                        self.errors.insert(source, format!("{name}: {why}"));
+                        Outcome::done()
+                    }
                 };
             }
             Err(note) => note,
@@ -1097,6 +1126,20 @@ impl Part for Trackers {
             return Outcome::Failed(format!("no tracker \"{tracker_id}\" in this build"));
         };
         let (tracker, tracker_id) = (Arc::clone(&adapter.tracker), adapter.id);
+        let filing = match effect {
+            Effect::File {
+                source,
+                group,
+                agent,
+                ..
+            } => (source.clone(), name.clone(), group.clone(), agent.clone()),
+            _ => (
+                source.clone(),
+                name.clone(),
+                temet_work_core::ids::GroupId::new(""),
+                temet_work_core::ids::AgentId::new(""),
+            ),
+        };
         let work = match effect.clone() {
             Effect::File {
                 source,
@@ -1106,36 +1149,62 @@ impl Part for Trackers {
                 body,
                 milestone,
                 ..
-            } => Work::blocking(move || {
-                let created = call(&tracker, |t| {
-                    t.create(
-                        &name,
-                        &title,
-                        &body,
-                        milestone.as_ref().map(|m| m.0.as_str()),
-                    )
-                });
-                Called::Filed {
-                    source,
-                    name,
-                    group,
-                    agent,
-                    created,
-                }
-            }),
-            Effect::Close { issue } => Work::blocking(move || {
-                Called::Closed(call(&tracker, |t| t.close(&name, &issue.key)))
-            }),
-            Effect::Retitle { issue, title } => Work::blocking(move || {
-                let result = call(&tracker, |t| t.retitle(&name, &issue.key, &title));
-                Called::Retitled {
-                    issue,
-                    title,
-                    tracker_id,
-                    name,
-                    result,
-                }
-            }),
+            } => Work::blocking_or(
+                move || {
+                    let created = call(&tracker, |t| {
+                        t.create(
+                            &name,
+                            &title,
+                            &body,
+                            milestone.as_ref().map(|m| m.0.as_str()),
+                        )
+                    });
+                    Called::Filed {
+                        source,
+                        name,
+                        group,
+                        agent,
+                        created,
+                    }
+                },
+                {
+                    let (source, name, group, agent) = filing;
+                    move |why| Called::Filed {
+                        source,
+                        name,
+                        group,
+                        agent,
+                        created: Err(TrackerError::Other(why)),
+                    }
+                },
+            ),
+            Effect::Close { issue } => Work::blocking_or(
+                move || Called::Closed(call(&tracker, |t| t.close(&name, &issue.key))),
+                |why| Called::Closed(Err(TrackerError::Other(why))),
+            ),
+            Effect::Retitle { issue, title } => {
+                // A retitle whose work panicked was not written: the refine says so.
+                let lost = (issue.clone(), title.clone(), name.clone());
+                Work::blocking_or(
+                    move || {
+                        let result = call(&tracker, |t| t.retitle(&name, &issue.key, &title));
+                        Called::Retitled {
+                            issue,
+                            title,
+                            tracker_id,
+                            name,
+                            result,
+                        }
+                    },
+                    move |why| Called::Retitled {
+                        issue: lost.0,
+                        title: lost.1,
+                        tracker_id,
+                        name: lost.2,
+                        result: Err(TrackerError::Other(why)),
+                    },
+                )
+            }
             _ => return Outcome::NotMine,
         };
         Outcome::later(work)
@@ -1222,39 +1291,47 @@ impl Trackers {
                 effects: Vec::new(),
             };
         }
-        Outcome::later(Work::blocking(move || {
-            let closes = closes
-                .into_iter()
-                .map(|(id, key)| (id, call(&tracker, |t| t.close(&name, &key))))
-                .collect();
-            let reopens = reopens
-                .into_iter()
-                .map(|id| {
-                    let done = call(&tracker, |t| t.reopen(&name, &id.key));
-                    (id, done)
-                })
-                .collect();
-            let dependencies = dependencies
-                .into_iter()
-                .map(|(issue, written, route)| {
-                    let closed = route.and_then(|(held, tracker_id, name)| {
-                        call(&held, |t| t.closed(&name, &issue.key)).map_err(|e| {
+        let lost = SyncLost {
+            source: source.clone(),
+            name: name.clone(),
+        };
+        Outcome::later(Work::blocking_or(
+            move || {
+                let closes = closes
+                    .into_iter()
+                    .map(|(id, key)| (id, call(&tracker, |t| t.close(&name, &key))))
+                    .collect();
+                let reopens = reopens
+                    .into_iter()
+                    .map(|id| {
+                        let done = call(&tracker, |t| t.reopen(&name, &id.key));
+                        (id, done)
+                    })
+                    .collect();
+                let dependencies = dependencies
+                    .into_iter()
+                    .map(|(issue, written, route)| {
+                        let closed =
+                            route.and_then(|(held, tracker_id, name)| {
+                                call(&held, |t| t.closed(&name, &issue.key)).map_err(|e| {
                             format!(", which the {tracker_id} tracker cannot confirm closed: {e}")
                         })
-                    });
-                    (issue, written, closed)
+                            });
+                        (issue, written, closed)
+                    })
+                    .collect();
+                Ok::<Checked, (SyncLost, String)>(Checked {
+                    source,
+                    name,
+                    open,
+                    milestones,
+                    closes,
+                    reopens,
+                    dependencies,
                 })
-                .collect();
-            Checked {
-                source,
-                name,
-                open,
-                milestones,
-                closes,
-                reopens,
-                dependencies,
-            }
-        }))
+            },
+            move |why| Err((lost, why)),
+        ))
     }
 
     /// Takes in a whole sync: the changes it found, and what it could not do.
@@ -1328,7 +1405,12 @@ impl Trackers {
             self.errors
                 .insert(source.clone(), format!("{}: {}", name, unsure.join("; ")));
         }
-        events.extend(changes(world, &source, &open));
+        // An issue filed while this sync ran is missing from its list because the
+        // list was read first, not because it closed.
+        let filed = self.filed_during.remove(&source).unwrap_or_default();
+        events.extend(changes(world, &source, &open).into_iter().filter(|e| {
+            !matches!(e, Event::IssueSynced { issue, closed: true, .. } if filed.contains(issue))
+        }));
         events.extend(milestones);
         let mut texts: BTreeMap<String, Kept> = open
             .into_iter()
@@ -1376,6 +1458,12 @@ impl Trackers {
                 Ok(created) => {
                     let synced = synced(world, &source, &created);
                     let issue = IssueId::new(source.0.clone(), created.key.as_str());
+                    if self.syncing.contains(&source) {
+                        self.filed_during
+                            .entry(source.clone())
+                            .or_default()
+                            .insert(issue.clone());
+                    }
                     Outcome::Done {
                         events: vec![
                             synced,
@@ -2445,6 +2533,85 @@ mod tests {
             carry_out_here(&mut part, &unknown, &w, 0),
             Outcome::Failed(_)
         ));
+    }
+
+    #[test]
+    fn a_sync_whose_checks_were_lost_ends_and_says_why() {
+        let w = configured();
+        let mut part = Trackers::default().every(0);
+        part.add(Box::new(fake()));
+        let source = ProjectId::new("ankh");
+        part.syncing.insert(source.clone());
+        let lost: Checks = Err((
+            SyncLost {
+                source: source.clone(),
+                name: "ankh/morpork".into(),
+            },
+            "the work panicked: no clacks".into(),
+        ));
+        assert_eq!(part.settled(Box::new(lost), &w, 1), Outcome::done());
+        assert!(part.syncing.is_empty(), "the next sync can start");
+        assert!(
+            part.problem().is_some_and(|p| p.contains("no clacks")),
+            "{:?}",
+            part.problem()
+        );
+        assert_eq!(part.due(&w, 2).work.len(), 1, "and does");
+    }
+
+    #[test]
+    fn an_issue_filed_while_a_sync_runs_is_not_closed_by_that_sync() {
+        let mut w = configured();
+        let mut part = Trackers::default().every(0);
+        part.add(Box::new(fake()));
+        let first = due_here(&mut part, &w, 0).events;
+        apply(&mut w, &first);
+        // The next sync reads its list, and before its answer is taken in an
+        // investigator files an issue.
+        let due = part.due(&w, 1);
+        let read: Vec<_> = due.work.into_iter().map(Work::wait).collect();
+        assert_eq!(read.len(), 1);
+        let file = Effect::File {
+            group: GroupId::new("watch"),
+            agent: AgentId::new("investigator-1"),
+            source: ProjectId::new("ankh"),
+            title: "Wind the clock".into(),
+            body: String::new(),
+            milestone: Some(MilestoneId::new("Watch")),
+        };
+        let Outcome::Done { events, .. } = carry_out_here(&mut part, &file, &w, 1) else {
+            panic!("not filed");
+        };
+        apply(&mut w, &events);
+        let filed = IssueId::new("ankh", "3");
+        let mut after = Vec::new();
+        for note in read {
+            if let Outcome::Done { events, .. } = settle(&mut part, note, &w) {
+                after.extend(events);
+            }
+        }
+        assert!(
+            !after.iter().any(
+                |e| matches!(e, Event::IssueSynced { issue, closed: true, .. } if *issue == filed)
+            ),
+            "the list was read before the issue existed: {after:?}"
+        );
+        apply(&mut w, &after);
+        assert_eq!(w.issues[&filed].stage, temet_work_core::model::Stage::New);
+        assert_eq!(
+            due_here(&mut part, &w, 2).events,
+            vec![],
+            "the sync after lists it"
+        );
+    }
+
+    /// Settles `note` with `part`, running any work it asks for next here.
+    fn settle(part: &mut Trackers, note: temet_work_core::Note, w: &World) -> Outcome {
+        let mut outcome = part.settled(note, w, 1);
+        while let Outcome::Later { work, .. } = outcome {
+            outcome = part.settled(work.wait(), w, 1);
+        }
+        outcome
     }
 
     #[test]

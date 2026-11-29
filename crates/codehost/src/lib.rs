@@ -954,17 +954,26 @@ impl CodeHosts {
         };
         self.merging.insert(issue.clone());
         let (issue, repo, number) = (issue.clone(), repo.clone(), number.to_string());
-        Some(Outcome::later(Work::blocking(move || {
-            let checks = call(&held, |h| {
-                h.main_pipeline(&name, &number).map_err(|e| e.to_string())
-            });
-            MainRead {
-                issue,
-                repo,
-                number,
-                checks,
-            }
-        })))
+        let lost = (issue.clone(), repo.clone(), number.clone());
+        Some(Outcome::later(Work::blocking_or(
+            move || {
+                let checks = call(&held, |h| {
+                    h.main_pipeline(&name, &number).map_err(|e| e.to_string())
+                });
+                MainRead {
+                    issue,
+                    repo,
+                    number,
+                    checks,
+                }
+            },
+            move |why| MainRead {
+                issue: lost.0,
+                repo: lost.1,
+                number: lost.2,
+                checks: Err(why),
+            },
+        )))
     }
 
     /// Takes in what the main pipeline of `repo` said after its pull request
@@ -1058,46 +1067,56 @@ impl CodeHosts {
         };
         self.merging.insert(issue.clone());
         let issue = issue.clone();
-        Outcome::later(Work::blocking(move || {
-            let tried = call(&held, |host| {
-                let pull = host.pull(&name, &number).map_err(|e| e.to_string())?;
-                Ok(match pull.state {
-                    // Merged already, by a person or an earlier try.
-                    PullState::Merged => Ok(Tried::Merged),
-                    // A person closed it: no merge is asked for, and the loop drops it.
-                    PullState::Closed => Ok(Tried::Closed),
-                    PullState::Open if pull.conflicting => Ok(Tried::Refused(format!(
-                        "pull request {number} conflicts with the branch it merges into"
-                    ))),
-                    // Asking to merge it would only fail, every time. The command is
-                    // `gh`'s: no other adapter reports drafts yet.
-                    PullState::Open if pull.draft => Ok(Tried::Refused(format!(
-                        "pull request {number} is a draft: mark it ready for review with \
+        // A merge whose work panicked is taken as failed and tried again later.
+        let lost = (issue.clone(), repo.clone(), number.clone());
+        Outcome::later(Work::blocking_or(
+            move || {
+                let tried = call(&held, |host| {
+                    let pull = host.pull(&name, &number).map_err(|e| e.to_string())?;
+                    Ok(match pull.state {
+                        // Merged already, by a person or an earlier try.
+                        PullState::Merged => Ok(Tried::Merged),
+                        // A person closed it: no merge is asked for, and the loop drops it.
+                        PullState::Closed => Ok(Tried::Closed),
+                        PullState::Open if pull.conflicting => Ok(Tried::Refused(format!(
+                            "pull request {number} conflicts with the branch it merges into"
+                        ))),
+                        // Asking to merge it would only fail, every time. The command is
+                        // `gh`'s: no other adapter reports drafts yet.
+                        PullState::Open if pull.draft => Ok(Tried::Refused(format!(
+                            "pull request {number} is a draft: mark it ready for review with \
                          `gh pr ready {number} -R {name}`"
-                    ))),
-                    PullState::Open => match host.merge(&name, &number, &how) {
-                        Ok(()) => Ok(Tried::Merged),
-                        Err(e)
-                            if ["not mergeable", "merge conflict", "conflicts"]
-                                .iter()
-                                .any(|w| e.to_string().to_lowercase().contains(w)) =>
-                        {
-                            Ok(Tried::Refused(format!(
-                                "pull request {number} is not mergeable: {e}"
-                            )))
-                        }
-                        Err(e) => Err(e.to_string()),
-                    },
+                        ))),
+                        PullState::Open => match host.merge(&name, &number, &how) {
+                            Ok(()) => Ok(Tried::Merged),
+                            Err(e)
+                                if ["not mergeable", "merge conflict", "conflicts"]
+                                    .iter()
+                                    .any(|w| e.to_string().to_lowercase().contains(w)) =>
+                            {
+                                Ok(Tried::Refused(format!(
+                                    "pull request {number} is not mergeable: {e}"
+                                )))
+                            }
+                            Err(e) => Err(e.to_string()),
+                        },
+                    })
                 })
-            })
-            .and_then(|tried| tried);
-            MergeTried {
-                issue,
-                repo,
-                number,
-                tried,
-            }
-        }))
+                .and_then(|tried| tried);
+                MergeTried {
+                    issue,
+                    repo,
+                    number,
+                    tried,
+                }
+            },
+            move |why| MergeTried {
+                issue: lost.0,
+                repo: lost.1,
+                number: lost.2,
+                tried: Err(why),
+            },
+        ))
     }
 
     /// Takes in what a try to merge found.
@@ -1131,8 +1150,11 @@ impl CodeHosts {
                     effects: Vec::new(),
                 }
             }
-            // Only its author can fix it: back to work.
-            Ok(Tried::Refused(reason)) => refused(&issue, reason),
+            // Only its author can fix it: back to work, and no retry is due.
+            Ok(Tried::Refused(reason)) => {
+                self.merge_failed.remove(&issue);
+                refused(&issue, reason)
+            }
             Err(e) => {
                 self.merge_failed.insert(issue, (e.clone(), Instant::now()));
                 Outcome::Failed(e)
@@ -1196,35 +1218,72 @@ impl Part for CodeHosts {
                 continue;
             }
             self.reading.insert(issue.clone());
-            work.push(Work::blocking(move || PullsRead {
-                issue,
-                pulls: reads
-                    .into_iter()
-                    .map(|(repo, number, (held, _, name))| {
-                        let pull =
-                            call(&held, |h| h.pull(&name, &number).map_err(|e| e.to_string()));
-                        (repo, number, pull)
-                    })
-                    .collect(),
-            }));
+            // A read whose work panicked reads as failed for each pull request,
+            // so nothing is reported from it and the issue is read again.
+            let asked: Vec<(ProjectId, String)> = reads
+                .iter()
+                .map(|(repo, number, _)| (repo.clone(), number.clone()))
+                .collect();
+            let lost_issue = issue.clone();
+            work.push(Work::blocking_or(
+                move || PullsRead {
+                    issue,
+                    pulls: reads
+                        .into_iter()
+                        .map(|(repo, number, (held, _, name))| {
+                            let pull =
+                                call(&held, |h| h.pull(&name, &number).map_err(|e| e.to_string()));
+                            (repo, number, pull)
+                        })
+                        .collect(),
+                },
+                move |why| PullsRead {
+                    issue: lost_issue,
+                    pulls: asked
+                        .into_iter()
+                        .map(|(repo, number)| (repo, number, Err(why.clone())))
+                        .collect(),
+                },
+            ));
         }
-        // A failed merge is tried again a minute later, and the main pipeline
-        // before a merge read again once its last answer is `ci_every` old: the
-        // loop asks for the merge again then.
+        // A failed merge and a main pipeline's answer matter only while their
+        // issue merges: once it has moved on they are forgotten.
+        let merging = |id: &IssueId| {
+            world
+                .issues
+                .get(id)
+                .is_some_and(|i| i.stage == Stage::Merging)
+        };
+        self.merge_failed.retain(|id, _| merging(id));
+        self.main_read
+            .retain(|(id, ..), (_, wait)| merging(id) && !matches!(wait, Wait::Passed));
+        // A failed merge is tried again a minute later, and a main pipeline that
+        // is not through yet is read again once its last answer is `ci_every`
+        // old: the loop asks for the merge again then. Not for a merge that runs
+        // now, whose answer brings the next step, nor for an issue the loop
+        // does not offer a merge while it is paused.
+        let offered = |id: &IssueId| {
+            !self.merging.contains(id) && world.issues.get(id).is_some_and(|i| !world.paused(i))
+        };
         let left = |at: &Instant, wait: Duration| {
             let ms = wait.saturating_sub(at.elapsed()).as_millis();
             now_ms + u64::try_from(ms).unwrap_or(u64::MAX).max(1)
         };
         let retries = self
             .merge_failed
-            .values()
-            .map(|(_, at)| left(at, MERGE_RETRY_AFTER));
-        let rereads = self.main_read.iter().map(|((issue, ..), (at, _))| {
-            let every = self
-                .every_ms
-                .unwrap_or_else(|| world.setting_number(issue, None, "ci_every") * 1000);
-            left(at, Duration::from_millis(every))
-        });
+            .iter()
+            .filter(|(id, _)| offered(id))
+            .map(|(_, (_, at))| left(at, MERGE_RETRY_AFTER));
+        let rereads = self
+            .main_read
+            .iter()
+            .filter(|((id, ..), _)| offered(id))
+            .map(|((issue, ..), (at, _))| {
+                let every = self
+                    .every_ms
+                    .unwrap_or_else(|| world.setting_number(issue, None, "ci_every") * 1000);
+                left(at, Duration::from_millis(every))
+            });
         let next_ms = next_ms.into_iter().chain(retries).chain(rereads).min();
         Due {
             events: Vec::new(),
@@ -2414,6 +2473,78 @@ mod tests {
                 .filter(|e| matches!(e, Effect::Deploy { .. }))
                 .count();
             assert_eq!(deploys, 1);
+        }
+
+        #[test]
+        fn a_review_read_that_was_lost_reports_nothing_and_is_read_again() {
+            let w = world(Stage::InReview { round: 1 });
+            let mut part = part(host(Checks::Passed, Checks::Passed));
+            part.reading.insert(gld());
+            let lost = PullsRead {
+                issue: gld(),
+                pulls: vec![(pid("ui"), "1".into(), Err("the work panicked".into()))],
+            };
+            assert_eq!(
+                part.settled(Box::new(lost), &w, 1),
+                Outcome::done(),
+                "no CI result"
+            );
+            assert!(part.reading.is_empty());
+            assert!(
+                part.problem()
+                    .is_some_and(|p| p.contains("the work panicked"))
+            );
+        }
+
+        #[test]
+        fn once_every_repository_has_merged_nothing_is_due_any_more() {
+            let mut w = world(Stage::Merging);
+            let mut part = part(host(Checks::Passed, Checks::Passed));
+            assert_eq!(carry_out_here(&mut part, &merge(), &w, 0), merged("ui"));
+            w.apply(&Event::Merged {
+                issue: gld(),
+                repo: Some(pid("ui")),
+            });
+            assert_eq!(carry_out_here(&mut part, &merge(), &w, 0), merged("svc"));
+            w.apply(&Event::Merged {
+                issue: gld(),
+                repo: Some(pid("svc")),
+            });
+            assert_ne!(w.issues[&gld()].stage, Stage::Merging);
+            assert_eq!(
+                part.due(&w, 1).next_ms,
+                None,
+                "no main pipeline answer keeps the loop asking"
+            );
+            assert!(part.main_read.is_empty());
+        }
+
+        #[test]
+        fn a_failed_merge_is_due_a_minute_later_only_while_its_issue_merges_and_is_not_paused() {
+            let mut w = world(Stage::Merging);
+            let mut part = part(host(Checks::Passed, Checks::Passed));
+            part.merge_failed
+                .insert(gld(), ("Base branch was modified".into(), Instant::now()));
+            let next = part.due(&w, 1_000).next_ms.expect("a retry is due");
+            assert!(next > 1_000 + 59_000 && next <= 1_000 + 60_000, "{next}");
+            part.merging.insert(gld());
+            assert_eq!(part.due(&w, 1_000).next_ms, None, "not while a merge runs");
+            part.merging.clear();
+            w.apply(&Event::Held);
+            assert_eq!(
+                part.due(&w, 1_000).next_ms,
+                None,
+                "held, the loop offers no merge, so none is due"
+            );
+            w.apply(&Event::Resumed);
+            if let Some(i) = w.issues.get_mut(&gld()) {
+                i.stage = Stage::Ready;
+            }
+            assert_eq!(part.due(&w, 1_000).next_ms, None);
+            assert!(
+                part.merge_failed.is_empty(),
+                "forgotten once it left merging"
+            );
         }
 
         #[test]
