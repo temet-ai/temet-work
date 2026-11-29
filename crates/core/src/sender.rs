@@ -212,7 +212,6 @@ impl Command {
             Self::Set { .. } => "set",
             Self::Unset { .. } => "unset",
             Self::Settings { .. } => "settings",
-            Self::Retry { .. } => "retry",
             Self::Rule { .. } => "rule",
             Self::Choose { .. } => "choose",
             Self::Overturn { .. } => "overturn",

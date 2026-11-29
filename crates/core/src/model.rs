@@ -32,11 +32,10 @@ pub enum Stage {
     },
     /// Review and checks passed; it is being merged.
     Merging,
-    /// Merged; it is being deployed.
-    Deploying,
-    /// Deployed; the real-session check is running.
-    Verifying,
-    /// Merged, deployed, checked and closed, or closed in the tracker.
+    /// Merged and closed, or closed in the tracker. Older logs hold the stages
+    /// deploying and verifying, from when temet-work deployed what merged: each
+    /// reads as done.
+    #[serde(alias = "Deploying", alias = "Verifying")]
     Done,
 }
 
@@ -164,23 +163,14 @@ pub struct Issue {
     pub fix_keeps_round: bool,
     /// Its latest review round; 0 before its first review.
     pub round: u8,
-    /// Whether the loop closed it, after verifying it. One the tracker closed and
-    /// later reopened is worked again; one the loop closed stays closed.
+    /// Whether the loop closed it, after its last pull request merged. One the
+    /// tracker closed and later reopened is worked again; one the loop closed
+    /// stays closed.
     pub closed_by_loop: bool,
-    /// Whether one of its pull requests has merged. A failed verify clears
-    /// `merged` and keeps this; a sync that lists the issue as open after the
-    /// failed verify clears it, and so does reopening a done issue in the tracker.
+    /// Whether one of its pull requests has merged. Reopening a done issue in
+    /// the tracker clears it.
     #[serde(default)]
     pub has_merged: bool,
-    /// Whether a failed verify sent it back and it has not been done since. It
-    /// is listed under Problems while this holds.
-    #[serde(default)]
-    pub verify_failed: bool,
-    /// Whether a failed verify sent it back and no sync has listed it as open
-    /// since. The merge may have closed it in its tracker: the tracker part
-    /// reopens it there, and passes no close of it to the loop while this holds.
-    #[serde(default)]
-    pub reopen_due: bool,
     /// Whether a person's overturn of a ruling approved it: the review is not
     /// asked again, and it merges once the checks pass. A ready naming a pull
     /// request not on record, as after one is closed, ends the waiver and asks
@@ -298,7 +288,7 @@ impl Issue {
     }
 
     /// Whether a person closed it, as far as the loop can tell: done, not closed
-    /// by the loop after verifying it, and with no pull request of its merged,
+    /// by the loop after its merge, and with no pull request of its merged,
     /// since one that merged may have closed it. A closed dependency the loop
     /// never saw open has no title and does not count. An investigator files
     /// none of these again; reopening one in the tracker takes it off this list.
@@ -309,15 +299,12 @@ impl Issue {
             && !self.title.is_empty()
     }
 
-    /// Whether it is merging, deploying or verifying, or one of its pull requests
-    /// has merged and the rest have not. A pull request can close its issue as it
-    /// merges, so a close in the tracker does not finish such an issue: the loop
-    /// closes it itself once it is verified.
+    /// Whether it is merging, or one of its pull requests has merged and the
+    /// rest have not. A pull request can close its issue as it merges, so a
+    /// close in the tracker does not finish such an issue: the loop closes it
+    /// itself once the last one has merged.
     pub fn finishing(&self) -> bool {
-        matches!(
-            self.stage,
-            Stage::Merging | Stage::Deploying | Stage::Verifying
-        ) || !self.merged.is_empty()
+        self.stage == Stage::Merging || !self.merged.is_empty()
     }
 
     /// Takes every work folder the issue holds, the first one first.
@@ -609,7 +596,7 @@ pub struct Area {
     pub name: String,
     /// The repositories in it.
     pub projects: Vec<ProjectId>,
-    /// The id of the tracker adapter that holds its issues; empty when its projects
+    /// The id of the tracker service that holds its issues; empty when its projects
     /// keep their own.
     pub tracker: String,
     /// The tracker's own name for its project.
@@ -621,12 +608,12 @@ pub struct Area {
 pub struct Project {
     /// Its id.
     pub id: ProjectId,
-    /// The id of the tracker adapter that holds its issues; empty when its area's
+    /// The id of the tracker service that holds its issues; empty when its area's
     /// tracker holds them.
     pub tracker: String,
     /// The tracker's own name for it (`owner/repo`, a project key).
     pub name: String,
-    /// The id of the code-host adapter that holds its pull requests.
+    /// The id of the code-host service that holds its pull requests.
     pub code_host: String,
     /// The code host's name for the repository.
     pub repo: String,
@@ -698,8 +685,8 @@ pub enum Cost {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Point {
-    /// Its issue's merge. Once the issue is deploying, verifying or done, the
-    /// loop no longer acts on an overturn.
+    /// Its issue's merge. Once the issue is done, the loop no longer acts on an
+    /// overturn.
     Merge,
     /// A word this build lacks, from a newer one.
     #[serde(other)]
@@ -731,10 +718,7 @@ impl Point {
     /// does not know, so no issue is past one.
     pub fn passed(self, issue: &Issue) -> bool {
         match self {
-            Self::Merge => matches!(
-                issue.stage,
-                Stage::Deploying | Stage::Verifying | Stage::Done
-            ),
+            Self::Merge => issue.stage == Stage::Done,
             Self::Unknown => false,
         }
     }

@@ -6,7 +6,7 @@ session_id:
 # Extending temet-work from outside the repository
 
 This document records how someone outside this repository adds a tracker, a runner, an
-agent runtime or a check, and why. Inside the repository an adapter is a crate
+agent runtime or a check, and why. Inside the repository a service is a crate
 (`docs/architecture.md`).
 
 ## What was decided on 26 November 2026
@@ -14,7 +14,7 @@ agent runtime or a check, and why. Inside the repository an adapter is a crate
 Both transports from the start, not the recommendation below: trackers and the parsing half
 of checks are WebAssembly components, with network hosts, paths, time and memory enforced
 by the runtime; runners and agent runtimes are subprocesses speaking JSON-RPC lines over
-stdio. One contract per family, the install preview, grants, `acts`, the conformance tests
+stdio. One contract per part, the install preview, grants, `acts`, the conformance tests
 and discovery are as recommended below. What this costs:
 
 - two transports and two bridges to build and test now;
@@ -47,13 +47,13 @@ by Zed, not by the Wasm code. A tracker is the one kind that is mostly network c
 the only kind where Wasm adds real enforcement. WASI 0.3 is ready for Rust and nearly
 ready for TypeScript, and not yet for Python.
 
-1. **One contract per family, independent of transport.** The family crate's Rust types
-   are the source. The build writes `schema/<family>/v<major>.json` from them, and later
+1. **One contract per part, independent of transport.** The part crate's Rust types
+   are the source. The build writes `schema/<part>/v<major>.json` from them, and later
    WIT in Zed's per-version layout.
 2. **One transport now:** a subprocess speaking stateless JSON-RPC lines over stdio, shaped
    after MCP 2026-07-28: version and capabilities in each request's `_meta`, a
    `discover` method, a features list, unknown features ignored, new fields defaulted.
-   Each family has its own major version.
+   Each part has its own major version.
 3. **WebAssembly later,** as a second transport for trackers and for the parsing half of
    checks (the host runs the declared command; the component reads its output), once
    Python can build WASI 0.3 components.
@@ -72,8 +72,8 @@ back in read-only runs. A subprocess runs as the user: the host passes only the 
 secrets and environment and sets the folder, and confines it further only where the
 operating system allows (Landlock on Linux). The docs say so plainly.
 
-**The same contract tests.** A `temet-work-conformance` crate runs each family's contract
-tests against any adapter: in process for adapters in this repository, and through the
+**The same contract tests.** A `temet-work-conformance` crate runs each part's contract
+tests against any service: in process for services in this repository, and through the
 subprocess bridge for an outside extension. `temet-work ext test ./my-ext` runs them
 against recorded fixtures with no daemon and no live service, the way `herdr-app check`
 works.
@@ -104,7 +104,7 @@ acts = ["tracker.comment", "tracker.set_state"]
 ← {"jsonrpc":"2.0","id":7,"result":{"resultType":"complete","issues":[{"id":"ENG-41","title":"…","state":"open"}]}}
 ```
 
-A Rust author implements the same trait as the adapters in this repository and calls
+A Rust author implements the same trait as the services in this repository and calls
 `serve`; TypeScript and Python authors get generated types and a `serve` helper.
 
 **What it costs.** A subprocess tracker is not sandboxed until Wasm arrives: its grants are

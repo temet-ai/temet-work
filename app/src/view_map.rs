@@ -49,7 +49,7 @@ fn s(text: impl Into<String>) -> SharedString {
     SharedString::from(text.into())
 }
 
-/// The page's stage for the view's: each of the daemon's eleven words is its own stage. A word
+/// The page's stage for the view's: each of the daemon's nine words is its own stage. A word
 /// this build lacks, from a newer daemon, reads as new, the first stage.
 pub fn stage(word: StageWord) -> Stage {
     match word {
@@ -61,8 +61,6 @@ pub fn stage(word: StageWord) -> Stage {
         StageWord::Fixing => Stage::Fixing,
         StageWord::Arbitration => Stage::WithArbiter,
         StageWord::Merging => Stage::Merging,
-        StageWord::Deploying => Stage::Deploying,
-        StageWord::Verifying => Stage::Verifying,
         StageWord::Done => Stage::Done,
     }
 }

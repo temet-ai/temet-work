@@ -1,5 +1,5 @@
 //! The daemon's event loop over a real socket, with parts made here: work runs
-//! away from the loop, so the socket answers while it runs; a part's adapter
+//! away from the loop, so the socket answers while it runs; a part's service
 //! wakes the loop when it has news; a follower gets the view once per change.
 
 use std::io::{BufRead, BufReader, Write};
@@ -123,7 +123,7 @@ fn status_is_answered_in_under_100_ms_while_a_parts_work_blocks() {
     go.send(()).expect("let it go");
 }
 
-/// A part whose adapter brings news in from a thread of its own: it holds what
+/// A part whose service brings news in from a thread of its own: it holds what
 /// it saw until the loop asks, and wakes the loop when there is some.
 struct Follower {
     seen: Arc<Mutex<Vec<Event>>>,

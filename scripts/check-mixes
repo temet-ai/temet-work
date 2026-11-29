@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Check the app in its mixes of parts and run tests/mix.rs in each.
 #
-#   scripts/check-mixes   no parts, each alone, all, each adapter with its
+#   scripts/check-mixes   no parts, each alone, all, each service with its
 #                         part and the shipped mix: checked, and their smoke
 #                         (`--quick` is the same run)
 #
@@ -10,9 +10,9 @@
 # crate's own suite: CI runs the workspace once. A mix whose check fails does
 # not run its tests.
 #
-# The parts are the features in the root Cargo.toml that name a part crate
-# (`dep:<app>-<name>`); a feature `<part>-<x>` is an adapter of that part and
-# is built with its part, not as a mix bit. Uses cargo-nextest when installed.
+# The parts are the features in the root Cargo.toml other than `default`; a
+# feature `<part>-<service>` turns on a service in that part and is built with
+# its part, not as a mix bit. Uses cargo-nextest when installed.
 # Works with bash 3.2 (macOS) and GNU or BSD tools.
 
 # Not -u: bash 3.2 calls an empty array unbound.
@@ -43,10 +43,10 @@ parts=()
 while IFS= read -r name; do
     [ -n "$name" ] && parts+=("$name")
 done <<EOF
-$(awk -v dep="dep:$app-" '
+$(awk '
     /^\[features\]/ { on = 1; next }
     /^\[/ { on = 0 }
-    on && /^[A-Za-z0-9_-]+[ \t]*=/ && index($0, dep) {
+    on && /^[A-Za-z0-9_-]+[ \t]*=/ && !/^default[ \t]*=/ {
         name = $0
         sub(/[ \t]*=.*/, "", name)
         print name
@@ -60,12 +60,12 @@ is_part() {
     done
     return 1
 }
-adapters=()
+services=()
 plain=()
 for f in "${parts[@]}"; do
     owner=${f%%-*}
     if [ "$owner" != "$f" ] && is_part "$owner"; then
-        adapters+=("$f")
+        services+=("$f")
     else
         plain+=("$f")
     fi
@@ -74,7 +74,7 @@ parts=("${plain[@]}")
 
 echo "app: $app"
 echo "parts: ${parts[*]:-none}"
-echo "adapters: ${adapters[*]:-none}"
+echo "services: ${services[*]:-none}"
 
 failed=()
 started=$(date +%s)
@@ -99,8 +99,8 @@ for p in "${parts[@]}"; do
     all="${all:+$all,}$p"
 done
 [ "${#parts[@]}" -gt 1 ] && build "$all"
-if [ "${#adapters[@]}" -gt 0 ]; then
-    for a in "${adapters[@]}"; do
+if [ "${#services[@]}" -gt 0 ]; then
+    for a in "${services[@]}"; do
         build "${a%%-*},$a"
         all="${all:+$all,}$a"
     done

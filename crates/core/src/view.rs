@@ -349,10 +349,6 @@ pub enum StageWord {
     Arbitration,
     /// [`Stage::Merging`].
     Merging,
-    /// [`Stage::Deploying`].
-    Deploying,
-    /// [`Stage::Verifying`].
-    Verifying,
     /// [`Stage::Done`].
     Done,
     /// A word this build lacks, from a newer daemon. It sorts after the others.
@@ -362,7 +358,7 @@ pub enum StageWord {
 
 impl StageWord {
     /// Every word this build knows, in the loop's order.
-    pub const ALL: [StageWord; 11] = [
+    pub const ALL: [StageWord; 9] = [
         Self::New,
         Self::Refining,
         Self::Ready,
@@ -371,8 +367,6 @@ impl StageWord {
         Self::Fixing,
         Self::Arbitration,
         Self::Merging,
-        Self::Deploying,
-        Self::Verifying,
         Self::Done,
     ];
 
@@ -387,8 +381,6 @@ impl StageWord {
             Self::Fixing => "fixing",
             Self::Arbitration => "arbitration",
             Self::Merging => "merging",
-            Self::Deploying => "deploying",
-            Self::Verifying => "verifying",
             Self::Done => "done",
             Self::Unknown => "unknown",
         }
@@ -419,8 +411,6 @@ impl From<Stage> for StageWord {
             Stage::Fixing { .. } => Self::Fixing,
             Stage::Arbitration { .. } => Self::Arbitration,
             Stage::Merging => Self::Merging,
-            Stage::Deploying => Self::Deploying,
-            Stage::Verifying => Self::Verifying,
             Stage::Done => Self::Done,
         }
     }
@@ -996,7 +986,7 @@ mod tests {
             Event::SettingSet {
                 scope: Scope::Project(ProjectId::new("watch")),
                 role: None,
-                key: "deploy".into(),
+                key: "investigate".into(),
                 value: Value::Text("make ring-the-bells".into()),
                 by: "person".into(),
             },
@@ -1567,7 +1557,7 @@ mod tests {
         w.issues
             .get_mut(&IssueId::new("watch", "4"))
             .expect("synced")
-            .stage = Stage::Deploying;
+            .stage = Stage::Done;
         let view = View::new(&w, &BTreeMap::new());
         assert_eq!(of(&view, 3), (Some(Cost::High), Some((Point::Merge, true))));
         // A ruling from an older log has neither.
@@ -1630,10 +1620,8 @@ mod tests {
         let mut stage = |s| w.issues.get_mut(&watch3).expect("synced").stage = s;
         stage(Stage::Merging);
         assert_eq!(of(&w).point.map(|p| p.passed), Some(false));
-        for s in [Stage::Deploying, Stage::Verifying, Stage::Done] {
-            w.issues.get_mut(&watch3).expect("synced").stage = s;
-            assert_eq!(of(&w).point.map(|p| p.passed), Some(true), "{s:?}");
-        }
+        w.issues.get_mut(&watch3).expect("synced").stage = Stage::Done;
+        assert_eq!(of(&w).point.map(|p| p.passed), Some(true));
     }
 
     #[test]
@@ -2072,8 +2060,6 @@ mod tests {
             Stage::Fixing { round: 1 },
             Stage::Arbitration { round: 1 },
             Stage::Merging,
-            Stage::Deploying,
-            Stage::Verifying,
             Stage::Done,
         ];
         assert_eq!(
@@ -2087,8 +2073,6 @@ mod tests {
                 "fixing",
                 "arbitration",
                 "merging",
-                "deploying",
-                "verifying",
                 "done"
             ]
         );

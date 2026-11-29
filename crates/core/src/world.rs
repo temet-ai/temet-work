@@ -75,7 +75,7 @@ pub struct World {
     /// role was bound to, so its next plain change there takes that value away
     /// after the global runtime has changed. Built from the log as it replays.
     pub plain_models: BTreeMap<(Scope, Option<Role>), String>,
-    /// What the build's adapters offer for the settings that name one, put in by
+    /// What the build's services offer for the settings that name one, put in by
     /// the host. It is not built from events.
     pub catalog: BTreeMap<String, crate::settings::Choice>,
     /// The open milestones each project's or area's tracker last listed, with
@@ -97,8 +97,8 @@ pub struct World {
     /// for refining, no author is placed, no investigation starts, every issue is
     /// paused ([`World::paused`]) and nothing waits on an investigator or an
     /// agent of a paused issue ([`World::waiting_on`]). Agents at work finish
-    /// their turn, and an issue with a pull request merged still merges the rest,
-    /// deploys and is verified.
+    /// their turn, and an issue with a pull request merged still merges the
+    /// rest.
     pub held: bool,
     /// When the hold began, in milliseconds since 1970: the time its event was
     /// applied at ([`World::apply_at`]). None while the daemon is not held, and
@@ -114,8 +114,8 @@ pub struct World {
     /// The issues a person stopped an agent of and has not started again
     /// (`temet-work start ISSUE`), each with the first agent stopped on it since
     /// it last started. No agent starts on such an issue
-    /// ([`World::stopped_by`]); its other agents carry on, and its merge, deploy
-    /// and verify are still asked for.
+    /// ([`World::stopped_by`]); its other agents carry on, and its merge is still
+    /// asked for.
     pub stopped_issues: BTreeMap<IssueId, AgentId>,
     /// How many events have been applied.
     pub applied: u64,
@@ -188,7 +188,7 @@ fn mark(i: &Issue) -> u64 {
     for r in &i.reviews {
         r.states.hash(&mut h);
     }
-    (i.verify_failed, i.reopen_due, i.moved).hash(&mut h);
+    i.moved.hash(&mut h);
     i.person_checks.hash(&mut h);
     h.finish()
 }
@@ -325,28 +325,15 @@ impl World {
                     },
                 );
             }
-            Event::ProjectCommandsSet {
-                project,
-                deploy,
-                verify,
-                run_in,
-                ci,
-            } => {
-                // Older logs: the same values, as project-level settings.
+            Event::ProjectCommandsSet { project, ci, .. } => {
+                // Older logs: `ci` as a project-level setting. The deploy, verify
+                // and run_in it also held are no longer read.
                 if self.projects.contains_key(project) {
                     let scope = Scope::Project(project.clone());
-                    for (key, value) in [
-                        ("deploy", deploy.clone().map(Value::Text)),
-                        ("verify", verify.clone().map(Value::Text)),
-                        ("run_in", run_in.clone().map(Value::Text)),
-                        ("ci", ci.filter(|c| !c).map(Value::Flag)),
-                    ] {
-                        match value {
-                            Some(v) => self.put(&scope, None, key, &v, FILE),
-                            None => {
-                                self.settings
-                                    .remove(&(scope.clone(), None, key.to_string()));
-                            }
+                    match ci.filter(|c| !c).map(Value::Flag) {
+                        Some(v) => self.put(&scope, None, "ci", &v, FILE),
+                        None => {
+                            self.settings.remove(&(scope, None, "ci".to_string()));
                         }
                     }
                 }
@@ -361,7 +348,9 @@ impl World {
                 // Older logs hold plain models: each is the global runtime's here,
                 // and replaces the plain model set before at that place.
                 let bound = self.bound_key(key);
-                if let Some(role) = settings::kept_role(scope, *role, &bound, by) {
+                if settings::retired(key) {
+                    // An older log's deploy, verify or run_in: no longer read.
+                } else if let Some(role) = settings::kept_role(scope, *role, &bound, by) {
                     if key == "model" {
                         self.drop_plain_model(scope, role, by);
                         self.plain_models
@@ -380,7 +369,9 @@ impl World {
                 // An older log's plain unset takes away the model its plain set
                 // there was bound to; with none, the global runtime's here.
                 let bound = self.bound_key(key);
-                if let Some(role) = settings::kept_role(scope, *role, &bound, by) {
+                if settings::retired(key) {
+                    // An older log's deploy, verify or run_in: no longer read.
+                } else if let Some(role) = settings::kept_role(scope, *role, &bound, by) {
                     let plain = (key == "model")
                         .then(|| self.drop_plain_model(scope, role, by))
                         .flatten();
@@ -463,8 +454,6 @@ impl World {
                     round: 0,
                     closed_by_loop: false,
                     has_merged: false,
-                    verify_failed: false,
-                    reopen_due: false,
                     review_waived: false,
                     reviews: Vec::new(),
                     moved: None,
@@ -489,19 +478,12 @@ impl World {
                     entry.fix.clear();
                     entry.review_waived = false;
                     entry.reviews.clear();
-                } else if !*closed && entry.reopen_due {
-                    // Open in the tracker after a failed verify: the reopen has
-                    // happened, whoever made it, so a later close is a person's.
-                    entry.reopen_due = false;
-                    entry.has_merged = false;
                 }
-                // A pull request that closes its issue on merge must not skip deploy
-                // and verify: the loop closes it itself when they pass.
-                // Nor must one that closes it when only the first of several merged.
+                // A pull request that closes its issue on merge, when only the
+                // first of several merged, must not finish it: the loop closes it
+                // itself when the last one merges.
                 if *closed && entry.stage != Stage::Done && !entry.finishing() {
                     entry.stage = Stage::Done;
-                    entry.verify_failed = false;
-                    entry.reopen_due = false;
                     let folders = entry.take_folders();
                     // Closed in the tracker while agents worked on it: stop them.
                     // No other author is given the folders until this issue's
@@ -911,12 +893,14 @@ impl World {
                         .iter()
                         .all(|r| i.merged.contains(r) || !i.pulls.contains_key(r))
                     {
-                        // Merged everywhere: the author, reviewer and arbiter are done.
+                        // Merged everywhere: the issue is done and closed in its
+                        // tracker, and the author, reviewer and arbiter are done.
                         // The folders go to no other author until the author has
                         // ended (`World::in_use`).
-                        i.stage = Stage::Deploying;
+                        i.stage = Stage::Done;
+                        i.closed_by_loop = true;
                         let folders = i.take_folders();
-                        out.push(Effect::Deploy {
+                        out.push(Effect::Close {
                             issue: issue.clone(),
                         });
                         out.extend(
@@ -1169,63 +1153,8 @@ impl World {
             Event::IssueStartedByPerson { issue } => {
                 self.stopped_issues.remove(issue);
             }
-            Event::Retried { issue } => {
-                if self
-                    .issues
-                    .get(issue)
-                    .is_some_and(|i| matches!(i.stage, Stage::Deploying | Stage::Verifying))
-                {
-                    out.push(Effect::Retry {
-                        issue: issue.clone(),
-                    });
-                }
-            }
-            Event::Deployed { issue } => {
-                if let Some(i) = self.issues.get_mut(issue)
-                    && i.stage == Stage::Deploying
-                {
-                    i.stage = Stage::Verifying;
-                    out.push(Effect::Verify {
-                        issue: issue.clone(),
-                    });
-                }
-            }
-            Event::Verified {
-                issue,
-                passed,
-                output,
-            } => {
-                if let Some(i) = self.issues.get_mut(issue)
-                    && i.stage == Stage::Verifying
-                {
-                    if *passed {
-                        i.stage = Stage::Done;
-                        i.closed_by_loop = true;
-                        i.verify_failed = false;
-                        i.reopen_due = false;
-                        out.push(Effect::Close {
-                            issue: issue.clone(),
-                        });
-                    } else {
-                        // Back to work, with what failed; the merged pull request is
-                        // history. The merge may have closed it in its tracker, where
-                        // the tracker part reopens it.
-                        i.stage = Stage::Ready;
-                        i.review_ok = false;
-                        i.checks_ok = None;
-                        i.pulls.clear();
-                        i.merged.clear();
-                        i.branches.clear();
-                        i.closed.clear();
-                        i.review_waived = false;
-                        i.verify_failed = true;
-                        i.reopen_due = true;
-                        i.fix = vec![format!(
-                            "after the last change merged and deployed, the verify check failed: {output}"
-                        )];
-                    }
-                }
-            }
+            // Older logs hold these, from when temet-work deployed what merged.
+            Event::Retried { .. } | Event::Deployed { .. } | Event::Verified { .. } => {}
         }
         out.retain(|e| {
             !self.waits_for_scope(e) && !self.waits_for_person(e) && !self.waits_for_unassigned(e)
@@ -1429,7 +1358,7 @@ impl World {
     /// not held, and then what its stage needs. A running investigation whose
     /// investigator never started gets one, once the daemon is not held. An
     /// issue a person stopped an agent of ([`World::stopped_by`]) gets no agent
-    /// until a person starts it again, and its merge, deploy or verify as ever;
+    /// until a person starts it again, and its merge as ever;
     /// an agent a person stopped is told nothing, and its stop is asked for
     /// again until it ends.
     pub fn missing(&self) -> Missing {
@@ -1440,13 +1369,11 @@ impl World {
         out.start.extend(self.briefs_again());
         out.start.extend(self.missing_investigators());
         for i in self.issues.values().filter(|i| !self.paused(i)) {
-            // A merge, deploy or verify lost to a restart or a failure is asked for
-            // again; the parts that do them do not repeat work already done or running.
+            // A merge lost to a restart or a failure is asked for again; the
+            // code-host part does not repeat a merge already done or running.
             let id = i.id.clone();
             let finishing = match i.stage {
                 Stage::Merging => Some(Effect::Merge { issue: id }),
-                Stage::Deploying => Some(Effect::Deploy { issue: id }),
-                Stage::Verifying => Some(Effect::Verify { issue: id }),
                 _ => None,
             };
             if let Some(effect) = finishing {
@@ -1634,8 +1561,8 @@ impl World {
     }
 
     /// Whether nothing will need `agent` again: an agent on an issue that is
-    /// done, deploying or verifying, or back to new or ready, as after a reopen
-    /// in the tracker, a failed verify or a person's move; one started before a
+    /// done, or back to new or ready, as after a reopen in the tracker or a
+    /// person's move; one started before a
     /// person last moved its issue, at any stage the issue has reached since;
     /// any but the refiner on an issue being refined; a refiner whose issue's
     /// plan is in; an author whose issue holds other folders than the ones it
@@ -1662,8 +1589,8 @@ impl World {
         }
         match i.stage {
             // Back to new or ready, every agent on it is from before: a reopen
-            // in the tracker or a failed verify ended their steps.
-            Stage::Done | Stage::Deploying | Stage::Verifying | Stage::New | Stage::Ready => true,
+            // in the tracker or a person's move ended their steps.
+            Stage::Done | Stage::New | Stage::Ready => true,
             Stage::Refining => agent.role != Role::Refiner,
             _ => match agent.role {
                 Role::Refiner => i.plan.is_some(),
@@ -1948,15 +1875,12 @@ impl World {
 
     /// Whether nothing new starts on `issue` because it left its group's scope,
     /// or the daemon is held ([`World::held`]), before any of its pull requests
-    /// merged. One with a pull request merged, or deploying or verifying, is past
-    /// the agents and finishes, and a done one has nothing left to start.
+    /// merged. One with a pull request merged is past the agents and finishes,
+    /// and a done one has nothing left to start.
     pub fn paused(&self, issue: &Issue) -> bool {
         (self.held || self.out_of_scope(issue))
             && issue.merged.is_empty()
-            && !matches!(
-                issue.stage,
-                Stage::Deploying | Stage::Verifying | Stage::Done
-            )
+            && issue.stage != Stage::Done
     }
 
     /// Whether `effect` starts or tells an agent, or asks for a merge, on a paused

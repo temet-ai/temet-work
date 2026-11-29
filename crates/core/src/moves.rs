@@ -22,10 +22,10 @@ impl World {
     /// the arbiter, and to ready from working, in review, fixing or with the
     /// arbiter, while none of its pull requests has merged. Refused: a word this
     /// build does not know; any move out of done (reopen it in its tracker), of
-    /// an issue merging, deploying or verifying, or of one with a pull request
-    /// merged (the loop cannot undo a merge); to the stage it is at; to done
-    /// (close it in its tracker); to ready before it has a plan; and to every
-    /// other stage, which the loop or an agent moves it to.
+    /// an issue merging, or of one with a pull request merged (the loop cannot
+    /// undo a merge); to the stage it is at; to done (close it in its tracker);
+    /// to ready before it has a plan; and to every other stage, which the loop
+    /// or an agent moves it to.
     pub fn may_move(&self, issue: &Issue, to: StageWord) -> Result<(), String> {
         let id = &issue.id;
         let at = text::stage(issue.stage);
@@ -42,11 +42,7 @@ impl World {
             ));
         }
         if issue.finishing() {
-            let what = if issue.merged.is_empty()
-                || matches!(
-                    issue.stage,
-                    Stage::Merging | Stage::Deploying | Stage::Verifying
-                ) {
+            let what = if issue.merged.is_empty() || issue.stage == Stage::Merging {
                 format!("{id} is {at}")
             } else {
                 let repos: Vec<String> = self
@@ -100,9 +96,6 @@ impl World {
                  reviewer still blocking"
             }
             StageWord::Merging => "the loop merges it once its review and its checks have passed",
-            StageWord::Deploying | StageWord::Verifying => {
-                "the loop deploys and verifies it after its merge"
-            }
             StageWord::Unknown => unreachable!("refused above"),
         };
         Err(format!(
@@ -185,8 +178,7 @@ impl World {
     /// takes it, through [`World::take_back`]. Back to new it has no group and
     /// no plan, and is taken for refining in its turn; back to ready it keeps
     /// both, with each check waiting, and a new author starts once a folder is
-    /// free. Its decisions, its issue-level settings and what a failed verify
-    /// left stay. While the daemon is held the stops and releases are made at
+    /// free. Its decisions and its issue-level settings stay. While the daemon is held the stops and releases are made at
     /// once, and nothing starts on it until a person resumes it.
     pub(crate) fn apply_move(&mut self, issue: &IssueId, stage: Stage, out: &mut Vec<Effect>) {
         let Some(i) = self.issues.get(issue) else {

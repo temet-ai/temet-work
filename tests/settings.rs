@@ -35,11 +35,24 @@ fn root() -> &'static Path {
 /// Every `.rs` file of the root package's and each crate's `src`, tests left out,
 /// by its path in the repository.
 fn sources() -> Vec<(String, String)> {
-    let mut todo: Vec<PathBuf> = std::fs::read_dir(root().join("crates"))
-        .expect("crates")
-        .flatten()
-        .map(|e| e.path().join("src"))
-        .collect();
+    // A crate is a folder with a Cargo.toml: crates/core, or one in crates/parts
+    // or crates/services.
+    let folders = |dir: PathBuf| -> Vec<PathBuf> {
+        std::fs::read_dir(dir)
+            .expect("a folder of crates")
+            .flatten()
+            .map(|e| e.path())
+            .filter(|p| p.is_dir())
+            .collect()
+    };
+    let mut todo: Vec<PathBuf> = Vec::new();
+    for dir in folders(root().join("crates")) {
+        if dir.join("Cargo.toml").exists() {
+            todo.push(dir.join("src"));
+        } else {
+            todo.extend(folders(dir).into_iter().map(|c| c.join("src")));
+        }
+    }
     todo.push(root().join("src"));
     let mut out = Vec::new();
     while let Some(dir) = todo.pop() {

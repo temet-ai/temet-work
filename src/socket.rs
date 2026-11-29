@@ -937,7 +937,7 @@ fn stopped_reply(host: &Host, agent: &temet_work_core::ids::AgentId) -> String {
     let held_back = match a.and_then(|a| a.issue.as_ref()) {
         Some(issue) => format!(
             "no agent starts on {issue} until temet-work start {issue}; its other agents carry \
-             on, and its merge, deploy and verify still run"
+             on, and its merge still runs"
         ),
         None => format!(
             "its investigation ends with its session, and {}'s next investigation waits \

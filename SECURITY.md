@@ -4,8 +4,7 @@ temet-work runs coding agents and commands on your machine. Its daemon uses the 
 CLI, `gh`, with the sign-in `gh` already has, to read, comment on and close issues and to
 merge pull requests. For a project whose code host is GitLab it uses `glab` the same way,
 to read merge requests and merge them. It starts Claude Code sessions with
-`--permission-mode auto` in herdr-core terminals, and runs each project's `deploy` and
-`verify` commands from your config with `sh`. A security problem is any way for someone
+`--permission-mode auto` in herdr-core terminals. A security problem is any way for someone
 other than you to make it do one of these, or to read a token it passes on.
 
 ## Reporting a vulnerability
@@ -41,6 +40,6 @@ user, an agent included, can type into any terminal and start processes outside 
 agent tree through it, and `docs/commands.md` lists what that gets past.
 
 The event log (`docs/privacy.md`) records the text `gh` or `glab` returns when it refuses
-a merge and the output of each verify command, so a command that prints a secret puts it
-in the log. temet-work sets no file permissions itself: the config file, the event log and
-the daemon's socket get the permissions your umask gives them.
+a merge, so a refusal that prints a secret puts it in the log. temet-work sets no file
+permissions itself: the config file, the event log and the daemon's socket get the
+permissions your umask gives them.

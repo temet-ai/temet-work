@@ -148,8 +148,7 @@ impl World {
 
     /// Why `issue` cannot go to a refiner now. A send is refused while the
     /// daemon is held, since it stops the agents at work that a hold lets finish
-    /// their turn; on an issue that is merging, deploying, being verified or
-    /// done, or that has a pull request merged, since a merge is not undone; on
+    /// their turn; on an issue that is merging or done, or that has a pull request merged, since a merge is not undone; on
     /// a new issue no group's scope covers, and on one that has left its group's
     /// scope; and when its refiner has no folder on the machine its `machine`
     /// setting names.
@@ -169,7 +168,7 @@ impl World {
                      by reopening it in its tracker"
                 ));
             }
-            Stage::Merging | Stage::Deploying | Stage::Verifying => {
+            Stage::Merging => {
                 return Err(format!(
                     "{id} is {}, so it is not sent to a refiner: a merge is not undone",
                     stage(i.stage)

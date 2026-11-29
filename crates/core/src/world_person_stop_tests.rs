@@ -1,7 +1,7 @@
 //! A person's stop of one agent (`temet-work stop AGENT`): its terminal is
 //! stopped, nothing waits on it, and no agent starts on its issue until a person
 //! starts the issue again (`temet-work start ISSUE`). Other agents of the issue
-//! carry on, and its merge, deploy and verify are still asked for.
+//! carry on, and its merge is still asked for.
 
 use super::*;
 use crate::model::AgentState;
@@ -204,7 +204,7 @@ fn a_person_stop_lets_the_issues_other_agents_carry_on() {
 }
 
 #[test]
-fn a_person_stop_still_asks_for_the_merge_deploy_and_verify() {
+fn a_person_stop_still_asks_for_the_merge_and_the_close() {
     // Stopping between repositories would leave main branches that do not match.
     let mut w = in_review();
     w.apply(&Event::Told { issue: issue("1") });
@@ -223,18 +223,8 @@ fn a_person_stop_still_asks_for_the_merge_deploy_and_verify() {
         issue: issue("1"),
         repo: None,
     });
-    assert!(merged.contains(&Effect::Deploy { issue: issue("1") }));
-    assert!(
-        w.missing()
-            .start
-            .contains(&Effect::Deploy { issue: issue("1") })
-    );
-    w.apply(&Event::Deployed { issue: issue("1") });
-    assert!(
-        w.missing()
-            .start
-            .contains(&Effect::Verify { issue: issue("1") })
-    );
+    assert!(merged.contains(&Effect::Close { issue: issue("1") }));
+    assert_eq!(stage(&w, "1"), Stage::Done);
 }
 
 #[test]

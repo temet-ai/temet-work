@@ -28,7 +28,7 @@ test.
 
 temet-work runs groups of coding-agent sessions through tickets: it refines a ticket,
 works on it, coordinates the agents, reviews the change, checks that it is correct,
-merges and deploys it, and takes the next ticket. It works across repositories, and
+merges it, and takes the next ticket. It works across repositories, and
 groups of sessions work side by side without waiting on each other. Agents decide with a
 recorded default and carry on; a person reads those decisions afterwards and can overturn
 them. Nothing in the loop waits on a person.
@@ -56,30 +56,29 @@ once, in the daemon, and every front end uses it by name.
 
 ## Crates
 
-The workspace has one small core. Every other `temet-work` crate depends on the core or on its
-family crate, and on no other `temet-work` crate in the workspace. `github-rest` is a library
-for GitHub's REST API that knows nothing of temet-work, like an outside dependency kept here;
-the two GitHub adapters both use it. This table is the design; the one after it says what each
-crate holds today.
+The workspace has one small core, the parts, and the services. A part is one job of the loop
+(`crates/parts/<name>`): it holds that job's contract and logic and depends on the core only. A
+service is one outside tool (`crates/services/<name>`): it depends only on the parts it serves,
+and serves each from a module of the part's name, behind a feature of that name. GitHub serves
+two parts, so `github::tracker` and `github::codehost` share one crate and its REST client,
+`github::rest`. No part depends on another part or on a service, and no service on another
+service. This table is the design; the one after it says what each crate holds today.
 
 | Crate | Depends on | Holds |
 |---|---|---|
 | `temet-work-core` | nothing in the workspace | The objects (area, project, milestone, issue, plan, check, group, agent, decision, rule), the settings chain (`docs/settings.md`), the work loop as a pure state machine (an event goes in, state and effects come out), commands, and view data with a text form. The `Part` contract. No I/O, no tool or service names, no UI types. |
-| `temet-work-tracker` | core | The tracker contract, a fake, and the contract tests every tracker adapter runs. |
-| `temet-work-tracker-github` | tracker only | GitHub. GitLab follows as its own crate. |
-| `temet-work-tracker-jira` | tracker only | Jira Cloud (REST v3, `curl`). |
-| `temet-work-runner` | core | The runner contract: start a labelled terminal, read it, send to it, wait on it, follow its events. A fake and the contract tests. |
-| `temet-work-runner-herdr` | runner only | herdr-core. tmux follows as its own crate. |
-| `temet-work-runtime` | core | The agent runtime contract: start a session with a brief and a model, tell working from idle. A fake and the contract tests. |
-| `temet-work-runtime-claude` | runtime only | Claude Code. |
-| `temet-work-runtime-codex` | runtime only | Codex. |
-| `temet-work-codehost` | core | The code-host contract: read a pull request and its CI with each failing check's log, merge it, read the main pipeline after the merge, and give a repository's clone address and the ref of a pull request's head. One shared bare copy of each repository, beside the event log, that a pull request's change, a file and a search are read from without a checkout. A fake and the contract tests. A project's code host can differ from its tracker. |
-| `temet-work-codehost-github` | codehost only | GitHub pull requests. |
-| `temet-work-codehost-gitlab` | codehost only | GitLab merge requests. |
-| `temet-work-deploy` | core | Runs a project's deploy and verify commands after a merge. |
-| `temet-work-store` | core | SQLite and the event log. |
-| `github-rest` | nothing in the workspace | GitHub's REST API as the GitHub adapters call it: conditional reads with ETags, writes sent once, timeouts and body caps, lists read page by page. It names nothing of temet-work. |
-| `temet-work-mike` | core | Optional. Reads capture, corrected turns and lessons from a mike proxy as input to the improvement loop. |
+| `tracker` | core | The tracker contract, a fake, and the contract tests every tracker service runs. |
+| `runner` | core | The runner contract: start a labelled terminal, read it, send to it, wait on it, follow its events. A fake and the contract tests. |
+| `harness` | core | The harness contract: start an agent's session in a harness (Claude Code, Codex) with a brief and a model, tell working from idle. A fake and the contract tests. |
+| `codehost` | core | The code-host contract: read a pull request and its CI with each failing check's log, merge it, read the main pipeline after the merge, and give a repository's clone address and the ref of a pull request's head. One shared bare copy of each repository, beside the event log, that a pull request's change, a file and a search are read from without a checkout. A fake and the contract tests. A project's code host can differ from its tracker. |
+| `store` | core | SQLite and the event log. |
+| `mike` | core | Optional. Reads capture, corrected turns and lessons from a mike proxy as input to the improvement loop. |
+| `github` | tracker, codehost | GitHub as a tracker (`github::tracker`) and as a code host (`github::codehost`), and GitHub's REST API as both call it (`github::rest`): conditional reads with ETags, writes sent once, timeouts and body caps, lists read page by page. The client names nothing of temet-work. |
+| `gitlab` | codehost | GitLab merge requests (`gitlab::codehost`). GitLab as a tracker would be `gitlab::tracker`. |
+| `jira` | tracker | Jira Cloud (REST v3, `curl`). |
+| `herdr` | runner | herdr-core. tmux follows as a service of its own. |
+| `claude` | harness | Claude Code. |
+| `codex` | harness | Codex. |
 | `temet-work`, the root package | core, and each part behind its own feature | Wiring only: `src/lib.rs` registers the compiled-in parts. |
 
 The desktop app will be the one front-end crate. It may depend on the core only, and it
@@ -90,18 +89,17 @@ What exists today:
 
 | Crate | State |
 |---|---|
-| `temet-work-core` | the objects, the work loop, the host that routes effects to parts, agents' briefs, the state as text and, beside it, as view data (`view.rs`) that the `view` command answers with, the daemon's reply, and the rule for where its socket is. The host applies each event at the time it logs it with, so the world knows when each issue last changed, and puts in the world after each batch the web addresses the tracker and code-host families give |
-| `temet-work-runner`, `temet-work-runtime` | the contracts, a fake each, and contract tests that fail on a runner which types into a prompt or a runtime which drops the model. The runtime family turns a decision to start an agent into a program; the runner family starts it in a labelled terminal, reports the agent's state, holds text for an agent until its turn ends, and text about a paused issue until it is no longer paused, and types `continue` into an agent whose usage limit has reset. A terminal reported gone (its program ended by itself, or it was stopped or removed) or lost (its program was lost, as to a signal or a reboot) ends its agent in that poll, and the end records whether the program was lost. The daemon kills and removes the terminal, so nothing stays under the agent's labels, such as the shell herdr-core puts in place of a lost program. Any stop that fails is tried again a minute after the last try, until it works or the runner answers that the terminal is gone or unknown: a stop the loop asked for, the stop of an ended agent's terminal, and the stop after an agent's last reminder while the agent stays idle and its issue still waits on it. When the agent had not ended, the stop that works, or that answer, reports it ended. A gone or lost terminal of an agent that has already ended, as after a restart that lost a stop, is stopped once |
-| `temet-work-runner-herdr` | the herdr-core socket client; puts each agent's terminal on the herdr app's screens by starting it with `herdr.space`, `herdr.tab` and `herdr.name`, one space per group, one tab per issue and one for the group's investigator; labels every terminal with `program`, the first word of its argv. An agent whose program was lost has ended even when herdr-core has put a shell in its place, as it does in a terminal the herdr app keeps: a listed terminal reads as lost while it is live with a `reason` (the shell is coming), or once its argv no longer starts with its `program` label (the shell is there). A terminal started before that label reads as lost when it is an agent's and its argv is one word, since no agent is started as one word. herdr-core's `lost` event reads as lost too; a `finished` terminal and a `finished` or `removed` event read as gone. A terminal missing from the first list after the client subscribes again, which follows a lost connection after which herdr-core may have restarted, reads as lost with the labels it had, so its agent ends as lost, not gone; one missing from a newer list on the same connection (after `missed`) was removed, and reads as gone. Each request goes on a connection of its own, reusing up to four that are idle, so five starts reach the core at once. A call that sent nothing, because the event subscription or its connection could not be opened or the request could not be written, fails as unreached, so a stop that never reached herdr-core is told apart from one whose kill may have landed (`rm` timing out or refusing, the connection closing after the kill). A request whose line cannot be written on a connection kept from before, as after herdr-core restarted, is sent once more on a new connection, so a stop after a restart reaches the new core. Each update carries herdr-core's turn count, read from `turn` on every listed terminal and kept current from `created` and `turn` events; a `turn` event is reported with the status the terminal last reported, which it does not change. A terminal's latest status, which the runner family reads before the stop after an agent's last reminder, comes from the updates herdr-core has sent that the family has not taken yet, and reading it leaves them for the next time the family is asked what is due. The thread that follows the subscription wakes the loop after each event, so a terminal's new state is in the world at once; passes the runner contract against a live core (`TEMET_WORK_SANDBOX= cargo nextest run -p temet-work-runner-herdr --features live --run-ignored only`) and opens nothing in other test runs |
-| `temet-work-runtime-claude`, `temet-work-runtime-codex` | pass the runtime contract; the runtime family picks between them by the `runtime` setting. Claude runs `claude --permission-mode auto`, Codex `codex --approve-for-me` (workspace-write sandbox, automatic approval review); both pass on the one `PASSED_ON` list from `temet-work-runtime` |
-| `temet-work-tracker` | the contract (issues, milestones with due dates, the address of a project's issues, comment, close, reopen, create, and retitle, which sets an issue's title for a person's refine), a fake, contract tests, and reading "Depends on" lines. The family syncs each project once a minute, reports only changes to issues and to the open milestones and their due dates, keeps each open issue's text from the last sync in memory for `temet-work issue`, and closes verified issues. A close in the tracker is not passed to the loop while the issue merges, deploys or is verified, since its pull request may have closed it. After a failed verify the family reopens the issue in its tracker, at once and again at each sync until a sync lists it as open, and passes no close of it until then; an issue being finished or reopened keeps the text of the last sync that listed it. A later close is a person's and finishes the issue. A title a person's refine wrote is kept against a sync that still lists the old one, as Jira's search does for a while, until a sync lists it or ten minutes have passed |
-| `temet-work-tracker-github` | issues and milestones through GitHub's REST API with `github-rest`, in the daemon's process; issues filed, closed, reopened and retitled; signed in with `GITHUB_TOKEN` or `GH_TOKEN`; passes the tracker contract against a fake of the API that answers with responses recorded from GitHub and, read only, against GitHub (`--features live`) |
-| `temet-work-tracker-jira` | issues, fix versions as milestones, comments, new issues, summaries set with a PUT of `fields.summary`, and transitions to Done and out of it through the Jira Cloud REST API with `curl`, signed in from `JIRA_URL`, `JIRA_USER` and `JIRA_TOKEN`; same contract, live test reads one project (`--features live`) |
-| `temet-work-codehost` | the contract, a fake and contract tests. The family reads each pull request in review every 30 seconds, reports a conflict and each one a person closed, and otherwise reports CI finished once it has on all of an issue's pull requests, with the names of failing checks; a pull request in review that still shows no run at a later read, while its repository's `ci` is true, is listed as a problem until it has one; it merges them when the loop asks, in the plan's order, each after the previous repository's main pipeline passed, and sends a draft back to its author in place of merging it. A pull request a person closed without merging, found at a read in review or at the merge, is dropped from the issue and its CI no longer counts; the issue goes back to its author, or, already there, gets one more fix, and its running reviewer and arbiter are stopped, so the author reopens it if its branch still exists or opens another, and names that with `ready`. Each pull request's branch is reported the first time a read finds it and again when it changes, and an author's brief names it with how to check it out. It answers `change`, `show` and `search` from one bare copy of each repository (no working tree, no build folder), kept under `copies/` beside the event log and shared by every reader: the first read clones it from the address the adapter gives, a read at the default branch's head or a pull request's head (the ref the adapter names) fetches that head first, and a read at a commit the copy holds fetches nothing. Those reads run as work the daemon puts on a thread of its own, so the loop does not wait on a fetch. It answers `ci` from the adapter: each check's state and each failing one's log (`docs/commands.md`, "Reading code and CI") |
-| `temet-work-codehost-github` | pull requests through GitHub's REST API with `github-rest`, in the daemon's process, with whether each is a draft, its branch, and every check run and status of its head commit, merged with `squash` unless the `merge` setting says otherwise; for `ci`, each failing Actions job's log cut to the lines its failed steps wrote, by the steps' times; clones from `https://HOST/REPO.git` and reads a pull request's head at `refs/pull/N/head`; passes the contract against a fake of the API that answers with responses recorded from GitHub and, read only, against GitHub (`--features live`) |
-| `temet-work-codehost-gitlab` | merge requests through `glab` and its sign-in, with each one's source branch, merged with `--squash`, `--rebase` or neither; a pipeline reads as failed once a job that may not fail has failed; each job of a merge request's pipeline, with each failed job's log; clones from `https://HOST/REPO.git` and reads a merge request's head at `refs/merge-requests/N/head`; passes the contract on recorded output and, read only, against GitLab (`--features live`) |
-| `temet-work-deploy` | runs the deploy command after a merge and the verify command after a deploy, each on its own thread, one at a time per project and `run_in` folder; a failed deploy is listed as a problem, a failed verify sends the issue back to ready and lists it as a problem until it is done; a handoff line naming a build other than the daemon's runs the deploy again, up to three times, then waits for `temet-work retry ISSUE` |
-| `temet-work-store` | the event log: one JSON line per event, numbered from 1, synced before it counts; a half-written last line is dropped on reading, a damaged earlier line is an error; replaying the log gives the same state as applying the events |
+| `temet-work-core` | the objects, the work loop, the host that routes effects to parts, agents' briefs, the state as text and, beside it, as view data (`view.rs`) that the `view` command answers with, the daemon's reply, and the rule for where its socket is. The host applies each event at the time it logs it with, so the world knows when each issue last changed, and puts in the world after each batch the web addresses the tracker and code-host parts give |
+| `runner`, `harness` | the contracts, a fake each, and contract tests that fail on a runner which types into a prompt or a harness which drops the model. The harness part turns a decision to start an agent into a program; the runner part starts it in a labelled terminal, reports the agent's state, holds text for an agent until its turn ends, and text about a paused issue until it is no longer paused, and types `continue` into an agent whose usage limit has reset. A terminal reported gone (its program ended by itself, or it was stopped or removed) or lost (its program was lost, as to a signal or a reboot) ends its agent in that poll, and the end records whether the program was lost. The daemon kills and removes the terminal, so nothing stays under the agent's labels, such as the shell herdr-core puts in place of a lost program. Any stop that fails is tried again a minute after the last try, until it works or the runner answers that the terminal is gone or unknown: a stop the loop asked for, the stop of an ended agent's terminal, and the stop after an agent's last reminder while the agent stays idle and its issue still waits on it. When the agent had not ended, the stop that works, or that answer, reports it ended. A gone or lost terminal of an agent that has already ended, as after a restart that lost a stop, is stopped once |
+| `herdr` (`herdr::runner`) | the herdr-core socket client; puts each agent's terminal on the herdr app's screens by starting it with `herdr.space`, `herdr.tab` and `herdr.name`, one space per group, one tab per issue and one for the group's investigator; labels every terminal with `program`, the first word of its argv. An agent whose program was lost has ended even when herdr-core has put a shell in its place, as it does in a terminal the herdr app keeps: a listed terminal reads as lost while it is live with a `reason` (the shell is coming), or once its argv no longer starts with its `program` label (the shell is there). A terminal started before that label reads as lost when it is an agent's and its argv is one word, since no agent is started as one word. herdr-core's `lost` event reads as lost too; a `finished` terminal and a `finished` or `removed` event read as gone. A terminal missing from the first list after the client subscribes again, which follows a lost connection after which herdr-core may have restarted, reads as lost with the labels it had, so its agent ends as lost, not gone; one missing from a newer list on the same connection (after `missed`) was removed, and reads as gone. Each request goes on a connection of its own, reusing up to four that are idle, so five starts reach the core at once. A call that sent nothing, because the event subscription or its connection could not be opened or the request could not be written, fails as unreached, so a stop that never reached herdr-core is told apart from one whose kill may have landed (`rm` timing out or refusing, the connection closing after the kill). A request whose line cannot be written on a connection kept from before, as after herdr-core restarted, is sent once more on a new connection, so a stop after a restart reaches the new core. Each update carries herdr-core's turn count, read from `turn` on every listed terminal and kept current from `created` and `turn` events; a `turn` event is reported with the status the terminal last reported, which it does not change. A terminal's latest status, which the runner part reads before the stop after an agent's last reminder, comes from the updates herdr-core has sent that the part has not taken yet, and reading it leaves them for the next time the part is asked what is due. The thread that follows the subscription wakes the loop after each event, so a terminal's new state is in the world at once; passes the runner contract against a live core (`TEMET_WORK_SANDBOX= cargo nextest run -p herdr --features live --run-ignored only`) and opens nothing in other test runs |
+| `claude`, `codex` (`claude::harness`, `codex::harness`) | pass the harness contract; the harness part picks between them by the `runtime` setting. Claude runs `claude --permission-mode auto`, Codex `codex --approve-for-me` (workspace-write sandbox, automatic approval review); both pass on the one `PASSED_ON` list from `harness` |
+| `tracker` | the contract (issues, milestones with due dates, the address of a project's issues, comment, close, reopen, create, and retitle, which sets an issue's title for a person's refine), a fake, contract tests, and reading "Depends on" lines. The part syncs each project once a minute, reports only changes to issues and to the open milestones and their due dates, keeps each open issue's text from the last sync in memory for `temet-work issue`, and closes each issue once its last pull request has merged. A close in the tracker is not passed to the loop while the issue merges, since its pull request may have closed it; an issue being merged keeps the text of the last sync that listed it. Any other close is a person's and finishes the issue. A title a person's refine wrote is kept against a sync that still lists the old one, as Jira's search does for a while, until a sync lists it or ten minutes have passed |
+| `github::tracker` | issues and milestones through GitHub's REST API with `github::rest`, in the daemon's process; issues filed, closed, reopened and retitled; signed in with `GITHUB_TOKEN` or `GH_TOKEN`; passes the tracker contract against a fake of the API that answers with responses recorded from GitHub and, read only, against GitHub (`--features live`) |
+| `jira::tracker` | issues, fix versions as milestones, comments, new issues, summaries set with a PUT of `fields.summary`, and transitions to Done and out of it through the Jira Cloud REST API with `curl`, signed in from `JIRA_URL`, `JIRA_USER` and `JIRA_TOKEN`; same contract, live test reads one project (`--features live`) |
+| `codehost` | the contract, a fake and contract tests. The part reads each pull request in review every 30 seconds, reports a conflict and each one a person closed, and otherwise reports CI finished once it has on all of an issue's pull requests, with the names of failing checks; a pull request in review that still shows no run at a later read, while its repository's `ci` is true, is listed as a problem until it has one; it merges them when the loop asks, in the plan's order, each after the previous repository's main pipeline passed, and sends a draft back to its author in place of merging it. A pull request a person closed without merging, found at a read in review or at the merge, is dropped from the issue and its CI no longer counts; the issue goes back to its author, or, already there, gets one more fix, and its running reviewer and arbiter are stopped, so the author reopens it if its branch still exists or opens another, and names that with `ready`. Each pull request's branch is reported the first time a read finds it and again when it changes, and an author's brief names it with how to check it out. It answers `change`, `show` and `search` from one bare copy of each repository (no working tree, no build folder), kept under `copies/` beside the event log and shared by every reader: the first read clones it from the address the service gives, a read at the default branch's head or a pull request's head (the ref the service names) fetches that head first, and a read at a commit the copy holds fetches nothing. Those reads run as work the daemon puts on a thread of its own, so the loop does not wait on a fetch. It answers `ci` from the service: each check's state and each failing one's log (`docs/commands.md`, "Reading code and CI") |
+| `github::codehost` | pull requests through GitHub's REST API with `github::rest`, in the daemon's process, with whether each is a draft, its branch, and every check run and status of its head commit, merged with `squash` unless the `merge` setting says otherwise; for `ci`, each failing Actions job's log cut to the lines its failed steps wrote, by the steps' times; clones from `https://HOST/REPO.git` and reads a pull request's head at `refs/pull/N/head`; passes the contract against a fake of the API that answers with responses recorded from GitHub and, read only, against GitHub (`--features live`) |
+| `gitlab::codehost` | merge requests through `glab` and its sign-in, with each one's source branch, merged with `--squash`, `--rebase` or neither; a pipeline reads as failed once a job that may not fail has failed; each job of a merge request's pipeline, with each failed job's log; clones from `https://HOST/REPO.git` and reads a merge request's head at `refs/merge-requests/N/head`; passes the contract on recorded output and, read only, against GitLab (`--features live`) |
+| `store` | the event log: one JSON line per event, numbered from 1, synced before it counts; a half-written last line is dropped on reading, a damaged earlier line is an error; replaying the log gives the same state as applying the events |
 | mike | a skeleton |
 | `temet-work`, the root package | the parts, the configuration (`docs/configuration.md`), `temet-workd`, which syncs GitHub issues, starts agents and answers commands on its socket after reading who sent each, and the `temet-work` command line (`docs/commands.md`) |
 
@@ -131,9 +129,8 @@ program lost at the same point every run, as to an out-of-memory kill, is not st
 after that many the daemon stops starting that role and lists the issue as a problem with a line
 of its own that says their programs were lost. Like the three, a lost end counts only while the
 issue waited on the agent. The daemon
-also asks again for a merge, deploy or verify that was lost; the parts that do them do not
-repeat work already done or running; a deploy that restarts the daemon is recorded by
-the new daemon, which finds the build in the handoff file (`docs/configuration.md`). An agent its
+also asks again for a merge that was lost; the code-host part does not repeat a merge
+already done or running. An agent its
 issue waits on that sits idle is reminded after ten minutes and again after twenty, and its session
 is stopped after thirty so a fresh one takes over. An agent counts as idle for these reminders and
 the stop only once it is past starting: its terminal has reported working or an error, or its
@@ -151,7 +148,7 @@ after a restart, is timed by its state on record. A stop that fails, as when the
 service cannot be reached or a request times out, is tried again once a minute has passed since the
 last try, with no further reminder, and is listed under Problems while it keeps failing; no fresh
 agent starts while the old one runs. A stop answered with the terminal gone or unknown ends the
-agent. Before that stop the runner family reads the latest status its runner holds for the agent's
+agent. Before that stop the runner part reads the latest status its runner holds for the agent's
 terminal: when the runner already reports the program lost, as when the loss arrived after the
 poll read its updates, the agent ends as lost and its terminal is still stopped. That status is
 read again after a stop answered gone or unknown, which catches a loss the stop's own call brought
@@ -167,7 +164,7 @@ count is kept; the problem goes when the stop works or the count is dropped. An 
 ends in an error, such as a usage limit, is listed under Problems with the line its turn ended on:
 the terminal's status message, or else the line on its screen that names the error, read once. When
 that line gives a
-reset time the runner family can read (`resets 5pm`, `resets 5:40pm` or `resets 17:40`, in the
+reset time the runner part can read (`resets 5pm`, `resets 5:40pm` or `resets 17:40`, in the
 daemon's time zone; am or pm may follow a space in any case, as in `resets 5:40 PM`), the daemon
 types `continue` one minute after it, without starting a new agent, and text waiting for the agent
 goes after that. A time up to an hour past counts as passed, whether it is yesterday's, today's or
@@ -197,29 +194,29 @@ ended. An approval by ruling is not replaced while the checks run. The author an
 
 Any stop the loop asks for that fails, such as the author's and reviewer's after the merge, an
 agent's on an issue closed in its tracker or a refiner's once its plan is in, is tried again by the
-runner family a minute after the last try. It is tried until it works or the runner answers that
+runner part a minute after the last try. It is tried until it works or the runner answers that
 the terminal is gone or unknown, and the agent is then reported ended. As at the stop after a last
 reminder, a loss reported once a refused try may have reached the runner is an ordinary end. The
 tries stop when the agent's issue waits on it again, as on a reviewer whose stop failed after a
 pull request was closed and that has since heard the next round: the loop has put it back to work.
 When the loop asks for the same stop before that minute is up, the answer is the last try's reason
 and nothing is tried. While the stop fails, Problems lists `stop AGENT`, with the reason the runner
-family gave the last time the loop asked for that stop. The loop asks again after each batch for an agent
+part gave the last time the loop asked for that stop. The loop asks again after each batch for an agent
 whose step is over for good (below), so for such an agent the reason is the latest try's. For any
 other, such as a reviewer stopped for a closed pull request while its issue is being fixed, it
-stays the reason of the first try while the runner family keeps trying once a minute. The line goes
+stays the reason of the first try while the runner part keeps trying once a minute. The line goes
 once the agent has ended, whatever ended it.
 
 A replay at start drops effects, so a stop that failed or was lost to a restart is asked for again:
 after each batch the daemon asks to stop every running agent whose step is over for good. That is any
-agent on an issue that is done, deploying or verifying, or back to new or ready after a reopen in
-the tracker, a failed verify or a person's move; any agent started before a person last moved its
+agent on an issue that is done, or back to new or ready after a reopen in the tracker or a
+person's move; any agent started before a person last moved its
 issue (`temet-work move`, `docs/commands.md`) or sent it to a refiner (`temet-work refine
 --send`, kept as a move to refining), whatever stage the issue has reached since, so a fresh
-agent takes its role and the runner family types nothing more into it; any but the refiner
+agent takes its role and the runner part types nothing more into it; any but the refiner
 on an issue being refined; a refiner whose
 issue's plan is in; an author whose issue holds other folders than the ones it held, as after a
-failed verify while that author's stop kept failing; and an investigator whose
+reopen in the tracker while that author's stop kept failing; and an investigator whose
 investigation has ended. It asks on a paused issue too, since a stop starts no work. Nothing waits on such an agent:
 it is not reminded, and its end does not count against `starts`. It asks for none an issue still
 needs: its author or reviewer while it is in review, being fixed or merging, its refiner while it
@@ -247,9 +244,8 @@ their step, since stopping one mid-turn throws away a plan half written or edits
 committed, and a milestone move is often undone. The issue keeps its folders and its idle author.
 A paused ready issue goes to another group that covers it, since it holds no agent or folder; a
 paused refining issue whose refiner has stopped goes back to new, so it holds no refining slot.
-An issue with a pull request merged still merges the rest, deploys and is verified: stopping
-between repositories would leave main branches that do not match, and a merged change has to
-deploy to match main. When the issue is covered again, `World::missing` starts or tells the
+An issue with a pull request merged still merges the rest: stopping between repositories
+would leave main branches that do not match. When the issue is covered again, `World::missing` starts or tells the
 agent its stage needs, or asks for the merge.
 
 A person can hold the daemon (`temet-work hold`, or `temet-workd --hold` at start) and
@@ -258,21 +254,21 @@ keeps it. While it holds, `World::place` takes no issue and places no author, no
 investigation starts, every issue with nothing merged is paused as one out of scope is
 (`World::paused`), and nothing waits on an investigator or an agent of a paused issue
 (`World::waiting_on`): no reminder is typed into its terminal and no idle session is
-stopped, since the person may be talking to it there, and the runner family keeps any
+stopped, since the person may be talking to it there, and the runner part keeps any
 message about a paused issue until it is no longer paused. Agents at work finish their
 turn, for the reason above, and an issue with a pull request merged is not paused: it
-merges, deploys and is verified, with the agents that takes.
+merges the rest and is closed.
 
 A person can also stop one agent (`temet-work stop AGENT`) and let its issue go on
 (`temet-work start ISSUE`; `docs/commands.md`, "Stopping one agent"). Each is an event, so a
-restart keeps it. The stop asks the runner family to stop the agent's terminal, which it
+restart keeps it. The stop asks the runner part to stop the agent's terminal, which it
 tries again a minute after a try that fails, as it does the loop's own stops; the loop asks
 again after each batch until the agent ends, after the start too. Nothing waits on the agent
 (`World::waiting_on`), so its end uses no start, and nothing is typed into it. Until a person
 starts its issue, `World::apply` drops any effect that would start an agent on the issue, and
 `World::missing` and `World::place` start none, whatever the role; an effect that would tell
-a stopped agent something is dropped too. The issue's other agents carry on, and its merge,
-deploy and verify go ahead, for the reason above. A stopped investigator's investigation ends
+a stopped agent something is dropped too. The issue's other agents carry on, and its merge
+goes ahead, for the reason above. A stopped investigator's investigation ends
 with its session, as any does.
 
 A person can move a running refiner, reviewer or arbiter onto another issue of its group and
@@ -283,7 +279,7 @@ which the view's `assignable` lists use too. An unassigned agent keeps its issue
 for its stop, but no longer works on it: `World::running` and the step checks skip it,
 `World::waiting_on` is false for it, each batch asks for its stop, and no fresh agent of its
 role starts on the issue until it has ended. A moved agent works on its new issue at once. The
-runner family sends it that issue's brief when its turn ends and reports the arrival as
+runner part sends it that issue's brief when its turn ends and reports the arrival as
 `Briefed`; until then each batch asks for the brief again, so a restart does not lose it.
 
 When a group's work queue runs short, the daemon starts one investigator for it. It holds no
@@ -300,7 +296,7 @@ does no I/O. Everything reaches it through one bounded inbox:
 
 - a request from the socket, from a thread per connection;
 - the work a part asked for, coming back;
-- a wake from a part's adapter that has news, such as herdr-core reporting a terminal's new
+- a wake from a part's service that has news, such as herdr-core reporting a terminal's new
   state (`Wake`).
 
 The loop takes whatever is queued, applies it, and ends the batch with `Host::flush`: each
@@ -327,13 +323,13 @@ latest. The desktop app follows it this way.
 
 A fact is read once, in one place, each time it can have changed, and shared as an event:
 other parts, front ends and agents' MCP tools read the world or follow the view, and do not
-call the service. The GitHub adapters call GitHub's REST API from the daemon's process with
-temet-work's own client, `crates/github-rest`, built as radar's GitHub client is: every read
+call the service. GitHub's two modules call its REST API from the daemon's process with
+temet-work's own client, `github::rest` (`crates/services/github/src/rest.rs`), built as radar's GitHub client is: every read
 goes with the ETag of the last whole answer to it, so an unchanged one comes back 304, costs no
 rate limit and is answered from what the client kept; a write is sent once and never tried
 again by the client; each request has a connect timeout and a timeout, and a body has a cap; a
 list that changes while it is read page by page is read again, then refused. The GitLab and Jira
-adapters still start `glab` and `curl` for each call.
+services still start `glab` and `curl` for each call.
 
 ## How parts meet
 
@@ -343,24 +339,24 @@ offers each effect the event led to to every part in order until one carries it 
 an effect leads to is handled before the next effect.
 
 Starting an agent shows the path. The loop decides to start a refiner on an issue. The
-runtime family asks the loop for the agent's id, folder and brief (`World::launch`),
-makes the refiner's folder when it is on this machine, makes the program with its runtime,
-and asks for it to run (`Effect::Run`). For a folder on another machine the runtime also
+harness part asks the loop for the agent's id, folder and brief (`World::launch`),
+makes the refiner's folder when it is on this machine, makes the program with its harness,
+and asks for it to run (`Effect::Run`). For a folder on another machine the harness also
 gives the program that trusts the folder there, which first makes the folder for an agent
-that holds no work folder, such as this refiner. The runner family runs that program on the
-machine first (`Runner::exec`). The runner family starts the
+that holds no work folder, such as this refiner. The runner part runs that program on the
+machine first (`Runner::exec`). The runner part starts the
 agent's program in a terminal labelled with the agent, group, issue and role, and reports
-`AgentStarted`. From then on the runner family turns the terminal's updates into the
-agent's state. Neither family names the other.
+`AgentStarted`. From then on the runner part turns the terminal's updates into the
+agent's state. Neither part names the other.
 
 After every batch each part is also asked what is due (`Part::due`): it returns what its
-adapters have brought in, as events, the I/O it wants done now, and when it next has
+services have brought in, as events, the I/O it wants done now, and when it next has
 something to do on its own. It says what is wrong for it now, such as a tracker that cannot
 be reached, through `Part::problem`; the line stays listed until that is `None`.
 
 ## Who sent a command
 
-The runner family makes each agent a random secret when it starts it, puts it in the
+The runner part makes each agent a random secret when it starts it, puts it in the
 agent's environment, and records only its SHA-256 digest, in `AgentStarted`. For each
 request the daemon hashes the secret the request carries and, on Linux, the secrets it
 finds in the environments of the sending process and its parents (`src/peer.rs`, through
@@ -375,39 +371,45 @@ does neither.
 | Rule | Test |
 |---|---|
 | No part depends on another part, and the core depends on no part. | `tests/parts.rs` `no_part_depends_on_another_and_core_depends_on_none` |
-| An adapter depends on its family crate only. | `an_adapter_depends_on_its_family_only` |
-| No part names another part's crate or id, and the core names none. | `no_part_names_another_and_core_names_none` |
+| Every crate but the core is a part in `crates/parts/<name>` or a service in `crates/services/<name>`. | `every_crate_is_the_core_a_part_or_a_service_in_its_folder` |
+| A service depends on the parts it serves only. | `a_service_depends_on_the_parts_it_serves_only` |
+| A service serves each part from a module of the part's name (`github::tracker`), behind a feature of that name, that names no other part. | `a_service_serves_each_part_from_a_module_of_its_name` |
+| No part names another part's crate or id, or a service's crate, and the core names none. | `no_part_names_another_and_core_names_none` |
 | The core names no tool or service (GitHub, GitLab, Jira, Linear, herdr, tmux, Claude, Codex, mike, Slack). | `core_names_no_tool_or_service` |
 | Only a front end uses a UI library. | `no_ui_library_outside_a_front_end` |
-| Each part and adapter has one feature line in `Cargo.toml` and one `#[cfg]` block in `src/lib.rs`. | `the_root_registers_each_part_behind_its_feature` |
+| Each part, and each service in each part it serves, has one feature line in `Cargo.toml` and one `#[cfg]` block in `src/lib.rs`, and the root takes a service with none of its parts on. | `the_root_registers_each_part_and_service_behind_its_feature` |
 | Every mix that matters builds, and `parts()` returns exactly the parts compiled in. | `tests/mix.rs` through `scripts/check-mixes` |
 
-The mixes are: no parts, each part alone, all parts, each adapter with its family, and
+The mixes are: no parts, each part alone, all parts, each service with each part it serves, and
 everything. A test of every combination is not run: the guard keeps parts from depending
 on each other, so what two parts do together shows up in the all-parts build.
 
-## Adding an adapter in this repository
+## Adding a service in this repository
 
-1. Make `crates/<family>-<tool>/` with a crate `temet-work-<family>-<tool>` that depends
-   on `temet-work-<family>` only.
-2. Add it to `[workspace.dependencies]`, add the feature
-   `<family>-<tool> = ["<family>", "dep:temet-work-<family>-<tool>"]` and the optional
-   dependency in the root `Cargo.toml`.
-3. Add it to its family inside the family's block in `src/lib.rs`, behind
-   `#[cfg(feature = "<family>-<tool>")]`.
-4. Run the family's contract tests against it, then `scripts/check-mixes`.
+1. Make `crates/services/<tool>/` with a crate `<tool>` that depends on the parts it
+   serves only, each optional. For each part it serves, add the feature `<part> =
+   ["dep:<part>"]` to its `default`, and the module `src/<part>.rs`, declared in its
+   `src/lib.rs` as `#[cfg(feature = "<part>")] pub mod <part>;`. A tool that serves
+   another part later, as GitLab may serve the tracker, gets one more module.
+2. In the root `Cargo.toml`, add it to `[workspace.dependencies]` with
+   `default-features = false`, add the optional dependency, and for each part it serves
+   the feature `<part>-<tool> = ["<part>", "<tool>/<part>"]`.
+3. Add it to each part it serves inside that part's block in `src/lib.rs`, behind
+   `#[cfg(feature = "<part>-<tool>")]`.
+4. Run the part's contract tests against it (`cargo nextest run -p <tool>`), then
+   `scripts/check-mixes`.
 
 ## Extending from outside the repository
 
 Decided on 26 November 2026; the research and the reasons are in `docs/extensions.md`.
 Trackers and the parsing half of checks are WebAssembly components with enforced limits;
-runners and agent runtimes are subprocesses speaking JSON-RPC lines over stdio. Each
-family has one contract, generated from its Rust types, and an outside extension runs the
-same contract tests as an adapter in this repository.
+runners and harnesses are subprocesses speaking JSON-RPC lines over stdio. Each
+part has one contract, generated from its Rust types, and an outside extension runs the
+same contract tests as a service in this repository.
 
-In the crate layout each transport is an adapter of its family: a Wasm loader in the
-tracker family (and in the check family once it exists), and a subprocess bridge in the
-runner and runtime families. Wasmtime is compiled only into the Wasm loaders, behind their
+In the crate layout each transport is a service of the parts it serves: a Wasm loader
+serving the tracker (and checks, once they exist), and a subprocess bridge serving the
+runner and the harness. Wasmtime is compiled only into the Wasm loaders, behind their
 features.
 
 ## Tests
@@ -417,7 +419,7 @@ features.
 | A test over 2 s is flagged slow and one over 20 s is killed. | `.config/nextest.toml` |
 | A crate's whole suite stays under 10 s; CI fails when one goes over. | `scripts/test-budget`, run in CI |
 | Most tests are pure core tests: an event goes in, state and effects are checked. They run in milliseconds. | |
-| Adapters are tested through their family's contract tests, with fakes and recorded streams, never live services. | |
+| Services are tested through their part's contract tests, with fakes and recorded streams, never live services. | |
 | Storage tests write a fresh log file per test under `CARGO_TARGET_TMPDIR`; there is no database tier. | |
 | Tests against live services run nightly, behind a feature. | |
 | A crate's tests test that crate with its own fixtures. A change that fails another crate's tests is a coupling fault to fix, not a snapshot to record again. | |
@@ -429,15 +431,15 @@ features.
 In this order:
 
 1. The settings chain (`docs/settings.md`): global, area, project, milestone and task
-   levels, with roles inside each; runtimes and runners chosen by it; every family tested
-   with two adapters at once. Done: the levels and the roles inside them are built, the
+   levels, with roles inside each; harnesses and runners chosen by it; every part tested
+   with two services at once. Done: the levels and the roles inside them are built, the
    `runtime` setting chooses between Claude Code and Codex and the `runner` setting chooses
-   the runner, and the tracker, code-host, runtime and runner families are each tested with
-   two adapters.
+   the runner, and the tracker, code-host, harness and runner parts are each tested with
+   two services.
 2. The app's theme and parts, then the navbar with areas through review (`docs/ui.md`).
 3. The desktop window on GPUI, drawing the daemon's view data.
 4. Areas, stage 2: one issue across several repositories, merged in order
    (`docs/areas.md`).
-5. A GitLab code host. Done: `temet-work-codehost-gitlab`. GitLab as a tracker is not built.
+5. A GitLab code host. Done: `gitlab::codehost`. GitLab as a tracker is not built.
 6. Overturning a decision by command, and rules proposed from overturns. Done: the loop applies an
    overturn itself, and a kept rule ends every brief written afterwards (`docs/commands.md`).

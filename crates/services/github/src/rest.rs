@@ -1,0 +1,696 @@
+//! GitHub's REST API, as temet-work's GitHub services call it, from the
+//! daemon's own process. It knows nothing of temet-work: the tracker and
+//! code-host services for GitHub each hold an [`Api`] and say what to ask.
+//!
+//! Built the way radar's GitHub client is (temet-ai/radar,
+//! `crates/radar-github/src/client.rs`):
+//!
+//! - A read is sent with the ETag of the last whole answer to the same
+//!   address, and GitHub answers an unchanged one with 304 and no body, which
+//!   costs no rate limit; the answer kept is used. Only an answer that arrived
+//!   whole and parsed is kept, the newest [`KEPT`] of them.
+//! - A write (POST, PATCH, PUT) is sent once, carries no ETag and is never
+//!   tried again here: a write GitHub may have done before its answer was lost
+//!   is for the caller to check, not to send twice.
+//! - Every request has a connect timeout and a timeout of its own, and a body
+//!   over its cap is refused, so a dead connection or a huge answer cannot hold
+//!   a work thread for ever.
+//! - Nothing follows a redirect except a job's log, whose answer GitHub sends
+//!   from its storage; the token never goes to another host.
+//! - A list is read page by page over `Link: rel="next"`. When it takes more
+//!   than one page, its first page is asked again at the end: if it changed
+//!   meanwhile, so that a page may have shifted, the list is read once more,
+//!   and then refused, so a list cut short is never taken as whole.
+//!
+//! A call blocks the thread it is made on (in the daemon, one of its work
+//! threads) on a small runtime of the [`Api`]'s own.
+//!
+//! While `TEMET_WORK_SANDBOX` is set to anything but empty, as it is in every
+//! test run, [`Api::from_env`] refuses, so nothing reaches GitHub.
+
+use std::collections::{HashMap, VecDeque};
+use std::fmt;
+use std::sync::{Mutex, PoisonError};
+use std::time::Duration;
+
+use reqwest::header::{
+    ACCEPT, AUTHORIZATION, CONTENT_LENGTH, CONTENT_TYPE, ETAG, HeaderMap, HeaderValue,
+    IF_NONE_MATCH, LINK, LOCATION,
+};
+use reqwest::{Method, StatusCode};
+use serde_json::Value;
+
+/// The host GitHub is on when `GH_HOST` names none.
+pub const GITHUB: &str = "github.com";
+
+/// How many answers are kept with their ETags. A pull request's checks are read
+/// at a new address for each commit, so the oldest go first.
+pub const KEPT: usize = 512;
+
+/// The most a JSON answer may hold.
+pub const MAX_BODY_BYTES: usize = 4 * 1024 * 1024;
+
+/// The most a job's log may hold.
+pub const MAX_LOG_BYTES: usize = 32 * 1024 * 1024;
+
+/// The most pages one list is read to.
+pub const MAX_PAGES: usize = 20;
+
+const API_VERSION: &str = "2022-11-28";
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
+const TIMEOUT: Duration = Duration::from_secs(20);
+const LOG_TIMEOUT: Duration = Duration::from_secs(60);
+const IDLE: Duration = Duration::from_secs(30);
+
+/// What kind of failure a call met.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Kind {
+    /// No such repository, issue, pull request, job or log (404, 410).
+    NotFound,
+    /// Signed out or not allowed (401, 403 not for a rate limit).
+    Denied,
+    /// A rate limit, primary or secondary (429, or 403 saying so).
+    RateLimit,
+    /// GitHub would not do it as asked (405, 409, 422 and other 4xx), as a
+    /// merge of a pull request that is not mergeable.
+    Refused,
+    /// GitHub failed (5xx).
+    Unavailable,
+    /// The request did not get an answer: no connection, a timeout, a reset.
+    Network,
+    /// An answer that is not what was asked for: not JSON, too large, a
+    /// redirect where none is followed.
+    Invalid,
+    /// A list changed while it was read, twice running.
+    Changed,
+    /// No API to call, as in the sandbox.
+    Unconfigured,
+}
+
+/// A failed call: its kind, GitHub's status when it answered, and what went
+/// wrong in words, with GitHub's own message when it gave one.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Error {
+    /// What kind of failure.
+    pub kind: Kind,
+    /// GitHub's status, when it answered.
+    pub status: Option<u16>,
+    /// What went wrong.
+    pub message: String,
+}
+
+impl Error {
+    fn new(kind: Kind, message: impl Into<String>) -> Self {
+        Self {
+            kind,
+            status: None,
+            message: message.into(),
+        }
+    }
+}
+
+impl fmt::Display for Error {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self.status {
+            Some(status) => write!(f, "{} (HTTP {status})", self.message),
+            None => f.write_str(&self.message),
+        }
+    }
+}
+
+impl std::error::Error for Error {}
+
+/// One answer as it arrived.
+struct Answer {
+    status: StatusCode,
+    headers: HeaderMap,
+    body: Vec<u8>,
+}
+
+/// The answers kept with their ETags, the newest [`KEPT`].
+#[derive(Default)]
+struct Kept {
+    answers: HashMap<String, (String, Value, Option<String>)>,
+    order: VecDeque<String>,
+}
+
+impl Kept {
+    /// The ETag, the answer and its next page's address, kept for `url`.
+    fn get(&self, url: &str) -> Option<&(String, Value, Option<String>)> {
+        self.answers.get(url)
+    }
+
+    fn keep(&mut self, url: &str, etag: String, value: Value, next: Option<String>) {
+        if self
+            .answers
+            .insert(url.to_string(), (etag, value, next))
+            .is_none()
+        {
+            self.order.push_back(url.to_string());
+        }
+        while self.order.len() > KEPT {
+            if let Some(oldest) = self.order.pop_front() {
+                self.answers.remove(&oldest);
+            }
+        }
+    }
+}
+
+/// GitHub's REST API at one address, signed in with one token.
+pub struct Api {
+    http: reqwest::Client,
+    /// Where requests go: `https://api.github.com`, or `https://HOST/api/v3`.
+    base: String,
+    token: Option<String>,
+    kept: Mutex<Kept>,
+    /// `None` only while it is dropped ([`Drop`]).
+    runtime: Option<tokio::runtime::Runtime>,
+}
+
+impl Api {
+    /// The API at `base` (`https://api.github.com`, `https://HOST/api/v3` on a
+    /// GitHub Enterprise server, or a local test server's `http://` address),
+    /// signed in with `token` when there is one.
+    pub fn new(base: &str, token: Option<&str>) -> Result<Self, Error> {
+        let base = base.trim_end_matches('/').to_string();
+        let https = base.starts_with("https://");
+        if !https && !base.starts_with("http://") {
+            return Err(Error::new(
+                Kind::Unconfigured,
+                format!("{base} is not an address GitHub's API is at"),
+            ));
+        }
+        let http = reqwest::Client::builder()
+            .https_only(https)
+            .redirect(reqwest::redirect::Policy::none())
+            .connect_timeout(CONNECT_TIMEOUT)
+            .timeout(TIMEOUT)
+            // A connection idle longer than this is not used again: a proxy or
+            // GitHub may have closed it.
+            .pool_idle_timeout(IDLE)
+            .user_agent(concat!("temet-work/", env!("CARGO_PKG_VERSION")))
+            .build()
+            .map_err(|e| Error::new(Kind::Unconfigured, format!("cannot make a client: {e}")))?;
+        // One worker drives the client between calls, so a pooled connection the
+        // far end closes while it is idle is noticed and dropped, not used again.
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(1)
+            .thread_name("github-rest")
+            .enable_all()
+            .build()
+            .map_err(|e| Error::new(Kind::Unconfigured, format!("cannot start a runtime: {e}")))?;
+        Ok(Self {
+            http,
+            base,
+            token: token.filter(|t| !t.is_empty()).map(String::from),
+            kept: Mutex::default(),
+            runtime: Some(runtime),
+        })
+    }
+
+    /// The API the daemon's environment names: the host `GH_HOST` names, or
+    /// github.com, with the token in `GITHUB_TOKEN` or `GH_TOKEN`. Refused in
+    /// the sandbox.
+    pub fn from_env() -> Result<Self, Error> {
+        let var = |name: &str| std::env::var(name).ok().filter(|v| !v.is_empty());
+        if var("TEMET_WORK_SANDBOX").is_some() {
+            return Err(Error::new(
+                Kind::Unconfigured,
+                "TEMET_WORK_SANDBOX is set: GitHub is not called",
+            ));
+        }
+        let host = web_host(&var("GH_HOST").unwrap_or_default());
+        let base = if host == GITHUB {
+            "https://api.github.com".to_string()
+        } else {
+            format!("https://{host}/api/v3")
+        };
+        let token = var("GITHUB_TOKEN").or_else(|| var("GH_TOKEN"));
+        Self::new(&base, token.as_deref())
+    }
+
+    /// The JSON at `route` (`/repos/OWNER/NAME/...`, with its query), asked with
+    /// the ETag of the last answer kept for it.
+    pub fn get(&self, route: &str) -> Result<Value, Error> {
+        let url = format!("{}{route}", self.base);
+        self.runtime()
+            .block_on(self.read(&url))
+            .map(|(value, _)| value)
+    }
+
+    /// Every item of the list at `route`, page by page, up to `most`: the
+    /// answer's array, or the array under `key` when the answer is an object
+    /// (`check_runs`, `statuses`). See the crate's notes on lists that change
+    /// while they are read.
+    pub fn list(&self, route: &str, key: Option<&str>, most: usize) -> Result<Vec<Value>, Error> {
+        let first = format!("{}{route}", self.base);
+        self.runtime().block_on(async {
+            for _ in 0..2 {
+                let (items, pages, etag) = self.pages(&first, key, most).await?;
+                if pages < 2 {
+                    return Ok(items);
+                }
+                // The first page again: unchanged means no page shifted under the read.
+                let (_, again) = self.read(&first).await?;
+                if again == etag {
+                    return Ok(items);
+                }
+            }
+            Err(Error::new(
+                Kind::Changed,
+                format!("{route} changed twice while it was read page by page"),
+            ))
+        })
+    }
+
+    /// Reads the pages of the list starting at `first`: the items, how many
+    /// pages, and the first page's ETag.
+    async fn pages(
+        &self,
+        first: &str,
+        key: Option<&str>,
+        most: usize,
+    ) -> Result<(Vec<Value>, usize, Option<String>), Error> {
+        let mut items = Vec::new();
+        let mut url = Some(first.to_string());
+        let mut pages = 0;
+        let mut first_etag = None;
+        while let Some(at) = url.take() {
+            if pages == MAX_PAGES {
+                return Err(Error::new(
+                    Kind::Invalid,
+                    format!("{first} has more than {MAX_PAGES} pages"),
+                ));
+            }
+            let (value, next) = self.read_page(&at).await?;
+            if pages == 0 {
+                first_etag = self.kept_etag(&at);
+            }
+            pages += 1;
+            let page = match key {
+                Some(key) => value.get(key).cloned().unwrap_or(Value::Null),
+                None => value,
+            };
+            let Value::Array(page) = page else {
+                return Err(Error::new(Kind::Invalid, format!("{at} is not a list")));
+            };
+            items.extend(page);
+            if items.len() >= most {
+                break;
+            }
+            // Only a page of this API is read next: an address from an answer
+            // goes nowhere else.
+            url = next.filter(|n| n.starts_with(&self.base));
+        }
+        Ok((items, pages, first_etag))
+    }
+
+    fn kept_etag(&self, url: &str) -> Option<String> {
+        let kept = self.kept.lock().unwrap_or_else(PoisonError::into_inner);
+        kept.get(url).map(|(etag, ..)| etag.clone())
+    }
+
+    /// One page: its JSON and the address of the next page.
+    async fn read_page(&self, url: &str) -> Result<(Value, Option<String>), Error> {
+        self.read(url).await.map(|(value, _)| value).map(|v| {
+            let next = {
+                let kept = self.kept.lock().unwrap_or_else(PoisonError::into_inner);
+                kept.get(url).and_then(|(_, _, next)| next.clone())
+            };
+            (v, next)
+        })
+    }
+
+    /// The JSON at `url` with its ETag, asked with the ETag of the answer kept
+    /// for it; a 304 gives that answer. A 304 with nothing kept, as when it was
+    /// let go meanwhile, is asked again without the ETag.
+    async fn read(&self, url: &str) -> Result<(Value, Option<String>), Error> {
+        let held = {
+            let kept = self.kept.lock().unwrap_or_else(PoisonError::into_inner);
+            kept.get(url).map(|(etag, ..)| etag.clone())
+        };
+        let mut headers = HeaderMap::new();
+        if let Some(etag) = &held
+            && let Ok(value) = HeaderValue::from_str(etag)
+        {
+            headers.insert(IF_NONE_MATCH, value);
+        }
+        let answer = self
+            .send(Method::GET, url, headers, None, MAX_BODY_BYTES, TIMEOUT)
+            .await?;
+        if answer.status == StatusCode::NOT_MODIFIED {
+            let held = {
+                let kept = self.kept.lock().unwrap_or_else(PoisonError::into_inner);
+                kept.get(url)
+                    .map(|(etag, value, _)| (value.clone(), Some(etag.clone())))
+            };
+            if let Some(answer) = held {
+                return Ok(answer);
+            }
+            let answer = self
+                .send(
+                    Method::GET,
+                    url,
+                    HeaderMap::new(),
+                    None,
+                    MAX_BODY_BYTES,
+                    TIMEOUT,
+                )
+                .await?;
+            return self.take(url, answer);
+        }
+        self.take(url, answer)
+    }
+
+    /// The JSON of a read's answer, kept with its ETag and next page when it
+    /// came whole and parsed; a failure is an error.
+    fn take(&self, url: &str, answer: Answer) -> Result<(Value, Option<String>), Error> {
+        if !answer.status.is_success() {
+            return Err(failed(&answer));
+        }
+        let value: Value = serde_json::from_slice(&answer.body)
+            .map_err(|e| Error::new(Kind::Invalid, format!("{url} is not JSON: {e}")))?;
+        let etag = answer
+            .headers
+            .get(ETAG)
+            .and_then(|v| v.to_str().ok())
+            .map(String::from);
+        if let Some(etag) = &etag {
+            let next = next_page(&answer.headers);
+            let mut kept = self.kept.lock().unwrap_or_else(PoisonError::into_inner);
+            kept.keep(url, etag.clone(), value.clone(), next);
+        }
+        Ok((value, etag))
+    }
+
+    fn runtime(&self) -> &tokio::runtime::Runtime {
+        self.runtime
+            .as_ref()
+            .unwrap_or_else(|| unreachable!("the runtime goes only when the API is dropped"))
+    }
+
+    /// POSTs `body` to `route`, once, and gives GitHub's answer.
+    pub fn post(&self, route: &str, body: &Value) -> Result<Value, Error> {
+        self.write(Method::POST, route, body)
+    }
+
+    /// PATCHes `body` to `route`, once, and gives GitHub's answer.
+    pub fn patch(&self, route: &str, body: &Value) -> Result<Value, Error> {
+        self.write(Method::PATCH, route, body)
+    }
+
+    /// PUTs `body` to `route`, once, and gives GitHub's answer.
+    pub fn put(&self, route: &str, body: &Value) -> Result<Value, Error> {
+        self.write(Method::PUT, route, body)
+    }
+
+    fn write(&self, method: Method, route: &str, body: &Value) -> Result<Value, Error> {
+        let url = format!("{}{route}", self.base);
+        let text = serde_json::to_vec(body)
+            .map_err(|e| Error::new(Kind::Invalid, format!("cannot write the request: {e}")))?;
+        self.runtime().block_on(async {
+            let answer = self
+                .send(
+                    method,
+                    &url,
+                    HeaderMap::new(),
+                    Some(text),
+                    MAX_BODY_BYTES,
+                    TIMEOUT,
+                )
+                .await?;
+            if !answer.status.is_success() {
+                return Err(failed(&answer));
+            }
+            if answer.body.is_empty() {
+                return Ok(Value::Null);
+            }
+            serde_json::from_slice(&answer.body)
+                .map_err(|e| Error::new(Kind::Invalid, format!("{url} answered no JSON: {e}")))
+        })
+    }
+
+    /// The text at `route`, following one redirect to where GitHub keeps it, as
+    /// a job's log is sent; the token goes only to the API's own host. Nothing
+    /// is kept.
+    pub fn text(&self, route: &str) -> Result<String, Error> {
+        let url = format!("{}{route}", self.base);
+        self.runtime().block_on(async {
+            let mut answer = self
+                .send(
+                    Method::GET,
+                    &url,
+                    HeaderMap::new(),
+                    None,
+                    MAX_LOG_BYTES,
+                    LOG_TIMEOUT,
+                )
+                .await?;
+            if answer.status.is_redirection() {
+                let to = answer
+                    .headers
+                    .get(LOCATION)
+                    .and_then(|v| v.to_str().ok())
+                    .map(String::from)
+                    .ok_or_else(|| {
+                        Error::new(Kind::Invalid, format!("{url} redirected nowhere"))
+                    })?;
+                // A relative address is on the same host.
+                let to = if to.starts_with('/') {
+                    format!("{}{to}", origin(&url).trim_end_matches('/'))
+                } else {
+                    to
+                };
+                if !(to.starts_with("https://") || to.starts_with(&origin(&self.base))) {
+                    return Err(Error::new(
+                        Kind::Invalid,
+                        format!("{url} redirected to a plain address"),
+                    ));
+                }
+                answer = self
+                    .send(
+                        Method::GET,
+                        &to,
+                        HeaderMap::new(),
+                        None,
+                        MAX_LOG_BYTES,
+                        LOG_TIMEOUT,
+                    )
+                    .await?;
+            }
+            if !answer.status.is_success() {
+                return Err(failed(&answer));
+            }
+            let text = String::from_utf8_lossy(&answer.body);
+            Ok(text.trim_start_matches('\u{feff}').to_string())
+        })
+    }
+
+    /// Sends one request and reads its answer, up to `cap` bytes, within
+    /// `timeout`.
+    async fn send(
+        &self,
+        method: Method,
+        url: &str,
+        mut headers: HeaderMap,
+        body: Option<Vec<u8>>,
+        cap: usize,
+        timeout: Duration,
+    ) -> Result<Answer, Error> {
+        headers.insert(
+            ACCEPT,
+            HeaderValue::from_static("application/vnd.github+json"),
+        );
+        headers.insert(
+            "x-github-api-version",
+            HeaderValue::from_static(API_VERSION),
+        );
+        // The token goes to this API's own host only.
+        if url.starts_with(&origin(&self.base))
+            && let Some(token) = &self.token
+            && let Ok(value) = HeaderValue::from_str(&format!("Bearer {token}"))
+        {
+            headers.insert(AUTHORIZATION, value);
+        }
+        let build = |headers: HeaderMap| {
+            let mut request = self
+                .http
+                .request(method.clone(), url)
+                .headers(headers)
+                .timeout(timeout);
+            if let Some(body) = &body {
+                request = request
+                    .header(CONTENT_TYPE, "application/json")
+                    .body(body.clone());
+            }
+            request
+        };
+        let mut sent = build(headers.clone()).send().await;
+        // A read that failed on a connection already open, as one the far end
+        // closed just then, is sent once more, on a new connection. A write is
+        // never sent twice: GitHub may have done it.
+        if method == Method::GET
+            && let Err(e) = &sent
+            && !e.is_connect()
+            && !e.is_timeout()
+        {
+            sent = build(headers).send().await;
+        }
+        let mut response = sent.map_err(|e| {
+            let what = if e.is_timeout() {
+                "no answer in time"
+            } else if e.is_connect() {
+                "cannot connect"
+            } else {
+                "the request failed"
+            };
+            Error::new(Kind::Network, format!("{url}: {what}: {}", causes(&e)))
+        })?;
+        let status = response.status();
+        let headers = response.headers().clone();
+        let too_large = || {
+            Error::new(
+                Kind::Invalid,
+                format!("{url}: the answer is over {cap} bytes"),
+            )
+        };
+        if headers
+            .get(CONTENT_LENGTH)
+            .and_then(|v| v.to_str().ok())
+            .and_then(|v| v.parse::<usize>().ok())
+            .is_some_and(|len| len > cap)
+        {
+            return Err(too_large());
+        }
+        let mut body = Vec::new();
+        loop {
+            match response.chunk().await {
+                Ok(Some(chunk)) if body.len() + chunk.len() <= cap => {
+                    body.extend_from_slice(&chunk)
+                }
+                Ok(Some(_)) => return Err(too_large()),
+                Ok(None) => break,
+                Err(e) => {
+                    return Err(Error::new(
+                        Kind::Network,
+                        format!("{url}: the answer was cut off: {e}"),
+                    ));
+                }
+            }
+        }
+        Ok(Answer {
+            status,
+            headers,
+            body,
+        })
+    }
+}
+
+impl Drop for Api {
+    /// Lets the runtime go without waiting on it, so the API can be dropped
+    /// anywhere, as inside the daemon's own runtime when its loop ends.
+    fn drop(&mut self) {
+        if let Some(runtime) = self.runtime.take() {
+            runtime.shutdown_background();
+        }
+    }
+}
+
+/// `e` and every error under it, as one line: reqwest's own message names no
+/// cause, such as a refused connection or a certificate it did not trust.
+fn causes(e: &dyn std::error::Error) -> String {
+    let mut out = e.to_string();
+    let mut under = e.source();
+    while let Some(cause) = under {
+        out.push_str(": ");
+        out.push_str(&cause.to_string());
+        under = cause.source();
+    }
+    out
+}
+
+/// `scheme://host[:port]` of `url`, with its last slash.
+fn origin(url: &str) -> String {
+    let (scheme, rest) = url.split_once("://").unwrap_or(("", url));
+    let host = rest.split('/').next().unwrap_or_default();
+    format!("{scheme}://{host}/")
+}
+
+/// The address of the next page, from a `Link` header.
+fn next_page(headers: &HeaderMap) -> Option<String> {
+    let link = headers.get(LINK)?.to_str().ok()?;
+    link.split(',').find_map(|part| {
+        let (url, params) = part.split_once(';')?;
+        params
+            .split(';')
+            .any(|p| p.trim() == r#"rel="next""#)
+            .then(|| {
+                url.trim()
+                    .trim_start_matches('<')
+                    .trim_end_matches('>')
+                    .to_string()
+            })
+    })
+}
+
+/// The error a failed answer is: its kind from the status, GitHub's message.
+fn failed(answer: &Answer) -> Error {
+    let number = |name: &str| {
+        answer
+            .headers
+            .get(name)
+            .and_then(|v| v.to_str().ok())
+            .and_then(|v| v.parse::<u64>().ok())
+    };
+    let message = serde_json::from_slice::<Value>(&answer.body)
+        .ok()
+        .and_then(|v| v.get("message").and_then(Value::as_str).map(String::from))
+        .unwrap_or_else(|| {
+            answer
+                .status
+                .canonical_reason()
+                .unwrap_or("no reason given")
+                .to_string()
+        });
+    let limited = number("x-ratelimit-remaining") == Some(0)
+        || number("retry-after").is_some()
+        || message.to_ascii_lowercase().contains("rate limit");
+    let kind = match answer.status.as_u16() {
+        404 | 410 => Kind::NotFound,
+        429 => Kind::RateLimit,
+        403 if limited => Kind::RateLimit,
+        401 | 403 => Kind::Denied,
+        300..=399 => Kind::Invalid,
+        500..=599 => Kind::Unavailable,
+        _ => Kind::Refused,
+    };
+    let message = match (kind, number("x-ratelimit-reset")) {
+        (Kind::RateLimit, Some(reset)) => {
+            format!("{message}; the limit resets at {reset} (Unix time)")
+        }
+        _ => message,
+    };
+    Error {
+        kind,
+        status: Some(answer.status.as_u16()),
+        message,
+    }
+}
+
+/// A host as a name, from a name or an address whose scheme and last slash are
+/// dropped; github.com when it is empty.
+pub fn web_host(host: &str) -> String {
+    let host = host
+        .trim()
+        .trim_start_matches("https://")
+        .trim_start_matches("http://")
+        .trim_end_matches('/');
+    if host.is_empty() {
+        GITHUB.into()
+    } else {
+        host.into()
+    }
+}
+
+#[cfg(test)]
+mod tests;

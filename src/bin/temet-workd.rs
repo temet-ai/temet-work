@@ -9,7 +9,8 @@
 //! ```
 //!
 //! `--version` prints the version and the build id, `--build` the id alone: the
-//! commit it was built from, which a deploy that restarts the daemon compares.
+//! commit it was built from, which the socket answers with and a relay to
+//! another machine passes on.
 //!
 //! `--hold` starts the daemon held, as `temet-work hold` holds it: the hold is
 //! logged before the configuration's events and the first round, so the daemon
@@ -89,13 +90,20 @@ fn run() -> Result<(), String> {
         )
     })?;
     let config = Config::parse(&text).map_err(|e| format!("{}: {e}", config_path.display()))?;
+    let ignored = config.ignored();
+    if !ignored.is_empty() {
+        eprintln!(
+            "temet-workd: {}: {}: no longer read: temet-work does not deploy",
+            config_path.display(),
+            ignored.join(", ")
+        );
+    }
     if let Some(dir) = log_path.parent() {
         std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
     }
     let host = temet_work::start(
         &log_path,
-        // A deploy that restarts this daemon leaves its note next to the log, and
-        // the code-host family keeps its copies of the repositories there.
+        // The code-host part keeps its copies of the repositories next to the log.
         temet_work::parts_with(config.daemon_host.clone(), Some(&log_path)),
     )?;
     // The daemon's work waits for the log to be synced and runs away from the

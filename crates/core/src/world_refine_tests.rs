@@ -607,22 +607,11 @@ fn a_send_is_refused_once_a_merge_has_begun_or_the_issue_is_done_and_a_save_stil
         passed: true,
         failing: vec![],
     });
-    let next = [
-        Event::Merged {
-            issue: issue("1"),
-            repo: None,
-        },
-        Event::Deployed { issue: issue("1") },
-        Event::Verified {
-            issue: issue("1"),
-            passed: true,
-            output: String::new(),
-        },
-    ];
-    for (n, why_word) in ["merging", "deploying", "verifying", "done"]
-        .iter()
-        .enumerate()
-    {
+    let next = [Event::Merged {
+        issue: issue("1"),
+        repo: None,
+    }];
+    for (n, why_word) in ["merging", "done"].iter().enumerate() {
         let why = refused(&w, &refine(Some("A gate"), None, true));
         if *why_word == "done" {
             assert!(

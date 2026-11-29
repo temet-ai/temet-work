@@ -78,15 +78,16 @@ impl std::fmt::Debug for Answer {
     }
 }
 
-/// A part of temet-work: a family of adapters (trackers, runners, agent
-/// runtimes) or a service such as storage. The root package registers each
-/// compiled-in part once, behind its own feature.
+/// A part of temet-work: one job of the loop, such as the tracker, the runner
+/// or the store. Services (an outside tool each) plug into the parts they
+/// serve. The root package registers each compiled-in part once, behind its
+/// own feature.
 pub trait Part: Send {
     /// A short, stable id. It is also the part's feature name.
     fn id(&self) -> &'static str;
 
     /// What the part has seen and what it wants done, with no I/O: the events
-    /// its adapters have brought in (an agent that went idle), the work that is
+    /// its services have brought in (an agent that went idle), the work that is
     /// due (a sync with its tracker), and when it is next due on its own. The
     /// host calls it after every batch it applies, at the time it last asked
     /// for, and when the part's [`Wake`] is called. `now_ms` is the daemon's
@@ -110,14 +111,14 @@ pub trait Part: Send {
         None
     }
 
-    /// Takes the [`Wake`] its adapters call when something they follow has
+    /// Takes the [`Wake`] its services call when something they follow has
     /// news, such as a terminal's new state. A part that follows nothing on
     /// its own ignores it.
     fn wake_with(&mut self, wake: Wake) {
         let _ = wake;
     }
 
-    /// What this part offers for a setting that names one of its adapters, so a
+    /// What this part offers for a setting that names one of its services, so a
     /// value naming one the build lacks is refused.
     fn choices(&self) -> Vec<settings::Choice> {
         Vec::new()
@@ -153,8 +154,8 @@ pub trait Part: Send {
     }
 
     /// The web addresses this part gives for the projects and areas it holds,
-    /// made from their names in the configuration: a tracker family gives where
-    /// their issues are, a code-host family where their code is. It asks nothing
+    /// made from their names in the configuration: a tracker part gives where
+    /// their issues are, a code-host part where their code is. It asks nothing
     /// of any service. The host puts them in the world after each batch.
     fn addresses(
         &self,

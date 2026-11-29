@@ -107,7 +107,7 @@ fn an_agent_at_work_finishes_its_step_and_the_next_step_waits_for_the_resume() {
 }
 
 #[test]
-fn an_issue_with_a_pull_request_merged_still_merges_deploys_and_verifies_while_held() {
+fn an_issue_with_a_pull_request_merged_still_merges_and_closes_while_held() {
     let mut w = merging_two();
     w.apply(&Event::Held);
     assert_eq!(w.missing(), Missing::default(), "nothing merged: it waits");
@@ -117,20 +117,9 @@ fn an_issue_with_a_pull_request_merged_still_merges_deploys_and_verifies_while_h
         vec![Effect::Merge { issue: gld() }],
         "the next repository still merges"
     );
-    assert!(merged(&mut w, "api").contains(&Effect::Deploy { issue: gld() }));
-    assert_eq!(w.missing().start, vec![Effect::Deploy { issue: gld() }]);
-    assert_eq!(
-        w.apply(&Event::Deployed { issue: gld() }),
-        vec![Effect::Verify { issue: gld() }]
-    );
-    assert_eq!(
-        w.apply(&Event::Verified {
-            issue: gld(),
-            passed: true,
-            output: String::new()
-        }),
-        vec![Effect::Close { issue: gld() }]
-    );
+    assert!(merged(&mut w, "api").contains(&Effect::Close { issue: gld() }));
+    assert_eq!(w.issues[&gld()].stage, Stage::Done);
+    assert_eq!(w.missing(), Missing::default());
 }
 
 #[test]

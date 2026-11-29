@@ -291,7 +291,7 @@ fn an_approved_issue_moved_out_is_not_merged_until_it_moves_back() {
 }
 
 #[test]
-fn a_merge_under_way_finishes_and_deploys_after_its_issue_leaves_scope() {
+fn a_merge_under_way_finishes_and_closes_after_its_issue_leaves_scope() {
     let mut w = merging_two();
     merged(&mut w, "ui");
     let narrowed = Event::GroupCreated {
@@ -312,21 +312,9 @@ fn a_merge_under_way_finishes_and_deploys_after_its_issue_leaves_scope() {
         vec![Effect::Merge { issue: gld() }],
         "the next repository still merges"
     );
-    assert!(merged(&mut w, "api").contains(&Effect::Deploy { issue: gld() }));
-    assert_eq!(w.missing().start, vec![Effect::Deploy { issue: gld() }]);
-    assert_eq!(
-        w.apply(&Event::Deployed { issue: gld() }),
-        vec![Effect::Verify { issue: gld() }]
-    );
-    assert_eq!(w.missing().start, vec![Effect::Verify { issue: gld() }]);
-    assert_eq!(
-        w.apply(&Event::Verified {
-            issue: gld(),
-            passed: true,
-            output: String::new()
-        }),
-        vec![Effect::Close { issue: gld() }]
-    );
+    assert!(merged(&mut w, "api").contains(&Effect::Close { issue: gld() }));
+    assert_eq!(w.issues[&gld()].stage, Stage::Done);
+    assert_eq!(w.missing().start, vec![]);
 }
 
 #[test]

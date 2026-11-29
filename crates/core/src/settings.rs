@@ -147,14 +147,14 @@ impl Resolved {
     }
 }
 
-/// What a family of adapters offers for one setting, so a value naming an
-/// adapter this build does not have is refused. Parts report it; the host puts
+/// What a part offers for one setting, so a value naming a
+/// service this build does not have is refused. Parts report it; the host puts
 /// it in the world.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Choice {
     /// The setting (`runtime`, `runner`).
     pub key: String,
-    /// The ids of the adapters in this build.
+    /// The ids of the services in this build.
     pub allowed: Vec<String>,
     /// The one used when no level sets the setting; none when the build has no
     /// default one.
@@ -162,7 +162,7 @@ pub struct Choice {
 }
 
 impl Choice {
-    /// The adapters this build has, in words.
+    /// The services this build has, in words.
     fn listed(&self) -> String {
         if self.allowed.is_empty() {
             "none".to_string()
@@ -240,7 +240,7 @@ const PERMISSIONS: &[&str] = &[
 ];
 
 /// Every setting, in the order they are listed.
-pub const SPECS: [Spec; 17] = [
+pub const SPECS: [Spec; 14] = [
     Spec {
         key: "runtime",
         kind: Kind::Text,
@@ -315,30 +315,6 @@ pub const SPECS: [Spec; 17] = [
         levels: EVERY_LEVEL,
     },
     Spec {
-        key: "deploy",
-        kind: Kind::Text,
-        about: "the command run after a merge",
-        agents: Agents::MayNot("the daemon runs it as a shell command after a merge"),
-        per_role: false,
-        levels: EVERY_LEVEL,
-    },
-    Spec {
-        key: "verify",
-        kind: Kind::Text,
-        about: "the command run after a deploy",
-        agents: Agents::MayNot("the daemon runs it after a deploy"),
-        per_role: false,
-        levels: EVERY_LEVEL,
-    },
-    Spec {
-        key: "run_in",
-        kind: Kind::Text,
-        about: "the folder deploy and verify run in",
-        agents: Agents::MayNot("it is the folder deploy and verify run in"),
-        per_role: false,
-        levels: EVERY_LEVEL,
-    },
-    Spec {
         key: "merge",
         kind: Kind::OneOf(&["squash", "merge", "rebase"]),
         about: "how the code host merges a pull request",
@@ -400,6 +376,15 @@ pub const SPECS: [Spec; 17] = [
 /// Every setting the daemon knows.
 pub fn specs() -> impl Iterator<Item = &'static Spec> {
     SPECS.iter()
+}
+
+/// The settings older logs and config files may hold that are no longer read:
+/// the commands temet-work once ran after a merge, from when it deployed.
+pub const RETIRED: [&str; 3] = ["deploy", "verify", "run_in"];
+
+/// Whether `key` is one of the [`RETIRED`] settings.
+pub fn retired(key: &str) -> bool {
+    RETIRED.contains(&key)
 }
 
 /// The runtime a `model.<runtime>` key names the model of.
@@ -559,7 +544,7 @@ pub fn parse_value(key: &str, raw: &str) -> Result<Value, String> {
 }
 
 impl World {
-    /// Refuses a value that names an adapter this build does not have, or a
+    /// Refuses a value that names a service this build does not have, or a
     /// model for a runtime it does not have, and says which ones it has.
     pub fn check_choice(&self, key: &str, value: &Value) -> Result<(), String> {
         self.check_model_runtime(key)?;
@@ -587,7 +572,7 @@ impl World {
         }
     }
 
-    /// What a build that cannot start says: a family with no default adapter and
+    /// What a build that cannot start says: a part with no default service and
     /// no global value for its setting. Empty when it can start.
     pub fn unready(&self) -> Vec<String> {
         self.catalog
@@ -977,7 +962,7 @@ pub fn role_at(stage: crate::model::Stage) -> Option<Role> {
         Stage::Ready | Stage::Working | Stage::Fixing { .. } => Some(Role::Author),
         Stage::InReview { .. } => Some(Role::Reviewer),
         Stage::Arbitration { .. } => Some(Role::Arbiter),
-        Stage::Merging | Stage::Deploying | Stage::Verifying | Stage::Done => None,
+        Stage::Merging | Stage::Done => None,
     }
 }
 
@@ -1186,8 +1171,7 @@ mod level {
     }
 
     #[test]
-    fn only_a_person_sets_ci_deploy_investigate_permission_review_rounds_run_in_runner_runtime_and_verify()
-     {
+    fn only_a_person_sets_ci_investigate_permission_review_rounds_runner_and_runtime() {
         let mut keys: Vec<&str> = specs()
             .filter(|s| matches!(s.agents, Agents::MayNot(_)))
             .map(|s| s.key)
@@ -1197,14 +1181,11 @@ mod level {
             keys,
             [
                 "ci",
-                "deploy",
                 "investigate",
                 "permission",
                 "review_rounds",
-                "run_in",
                 "runner",
                 "runtime",
-                "verify",
             ]
         );
     }
@@ -1224,9 +1205,6 @@ mod level {
         let every = [
             "review_rounds",
             "ci",
-            "deploy",
-            "verify",
-            "run_in",
             "merge",
             "sync_every",
             "ci_every",
@@ -1513,7 +1491,7 @@ mod replay {
     }
 
     #[test]
-    fn an_older_log_with_an_agent_set_deploy_or_permission_ignores_it() {
+    fn an_older_log_with_an_agent_set_permission_ignores_it() {
         let radar = || Scope::Project(ProjectId::new("radar"));
         let task = || Scope::Task(IssueId::new("radar", "44"));
         let by_refiner = |key: &str, value: Value| Event::SettingSet {
@@ -1525,15 +1503,17 @@ mod replay {
         };
         let text = |value: &str| Value::Text(value.into());
         let mut events = base();
-        events.push(set(radar(), None, "deploy", "make deploy", FILE));
         events.push(set(radar(), None, "permission", "plan", "person"));
         events.push(set(radar(), None, "runtime", "alpha", "person"));
-        events.push(set(task(), None, "verify", "make smoke", "person"));
+        events.push(Event::SettingSet {
+            scope: task(),
+            role: None,
+            key: "review_rounds".into(),
+            value: Value::Number(4),
+            by: "person".into(),
+        });
         events.extend([
-            by_refiner("deploy", text("make mine")),
-            by_refiner("run_in", text("/tmp/mine")),
             by_refiner("permission", text("bypassPermissions")),
-            by_refiner("verify", text("true")),
             by_refiner("ci", Value::Flag(false)),
             by_refiner("runtime", text("beta")),
             by_refiner("runner", text("elsewhere")),
@@ -1559,7 +1539,7 @@ mod replay {
         events.push(Event::SettingUnset {
             scope: task(),
             role: None,
-            key: "verify".into(),
+            key: "review_rounds".into(),
             by: "refiner-3".into(),
         });
         // The build's default is the runtime a plain model is for, so the daemon
@@ -1582,15 +1562,12 @@ mod replay {
                 .map(|r| (r.value.to_string(), r.source()))
         };
         let is = |value: &str, source: &str| Some((value.to_string(), source.to_string()));
-        assert_eq!(at("deploy"), is("make deploy", "project"));
         assert_eq!(at("permission"), is("plan", "project, set by person"));
-        assert_eq!(at("verify"), is("make smoke", "task, set by person"));
-        assert_eq!(at("run_in"), None);
         assert_eq!(at("ci"), is("true", "built in"));
         // The next level's value, or none, so the build's own default is used.
         assert_eq!(at("runtime"), is("alpha", "project, set by person"));
         assert_eq!(at("runner"), None);
-        assert_eq!(at("review_rounds"), is("3", "built in"));
+        assert_eq!(at("review_rounds"), is("4", "task, set by person"));
         assert_eq!(at("model"), is("opus", "task, set by refiner-3"));
         // `temet-work settings` and `status` read these, so neither lists the rest.
         let agents: Vec<&str> = w

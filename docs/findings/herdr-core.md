@@ -565,7 +565,7 @@ kept terminal, with a reason and no pid, and the shells follow 2 s later:
 **How the adapter reads it.** A listed terminal whose program still runs, with no status, reads as
 unknown, and the runner family changes nothing for its agent. A `lost` event reads as lost. A
 listed terminal with a `reason`, or whose argv no longer starts with its `program` label (here
-`/usr/bin/zsh` against `sleep`), reads as lost (`lost` in `crates/runner-herdr/src/lib.rs`). The
+`/usr/bin/zsh` against `sleep`), reads as lost (`lost` in `crates/services/herdr/src/runner.rs`). The
 `restarted` event carries no status and is not read. A terminal missing from the first list after
 a reconnect, which this run did not produce, reads as lost with the labels it had, so its agent
 ends as lost and not gone; one missing from a `missed` list on the same connection reads as gone.

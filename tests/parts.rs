@@ -1,16 +1,24 @@
 //! The boundary rules, checked:
 //!
-//! - no part depends on another part, and the core depends on none;
-//! - an adapter depends on its family crate only;
+//! - every crate but the core is a part, in `crates/parts/<name>`, or a service,
+//!   in `crates/services/<name>`;
+//! - no part depends on another part or on a service, and the core depends on
+//!   none;
+//! - a service depends on the parts it serves only, and serves each from a
+//!   module of the part's name, behind a feature of that name, that names no
+//!   other part;
 //! - no part names another, and the core names no tool or service;
 //! - no UI library is named outside a front end;
-//! - the root package registers each part behind its own feature;
+//! - the root package registers each part, and each service in each part it
+//!   serves, behind its own feature, and takes a service with none of its parts
+//!   on;
 //! - the desktop app, `app/`, is a workspace of its own and depends on the core
 //!   only.
 //!
-//! A part is a workspace crate `temet-work-<id>` other than the core and the
-//! front ends. An adapter is `temet-work-<family>-<x>`: it belongs to its family
-//! part and may depend on it, and on nothing else in the workspace.
+//! A part is one job of the loop, such as the tracker or the harness. A service
+//! is one outside tool, serving each part it can: `github` serves the tracker
+//! (`github::tracker`) and the code host (`github::codehost`), and its features
+//! `tracker` and `codehost` are the parts it serves.
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -39,24 +47,40 @@ const UI_WORDS: [&str; 7] = [
     "slint",
 ];
 
-/// Part ids that are everyday words elsewhere: only their crate name counts.
-const WORDS: [&str; 5] = ["store", "tracker", "runner", "runtime", "deploy"];
+/// Part names that are everyday words elsewhere: only their crate path counts.
+const WORDS: [&str; 4] = ["store", "tracker", "runner", "harness"];
+
+#[derive(PartialEq)]
+enum Kind {
+    Core,
+    Part,
+    Service,
+    /// The root package, or a crate in no folder of its own kind.
+    Other,
+}
 
 struct Krate {
     name: String,
     dir: PathBuf,
+    kind: Kind,
     deps: Vec<String>,
+    /// For a service, the parts it serves: the features it turns on by default.
+    serves: Vec<String>,
 }
 
 fn core() -> String {
     format!("{APP}-core")
 }
 
+fn root() -> &'static Path {
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+}
+
 fn workspace() -> Vec<Krate> {
     let cargo = std::env::var("CARGO").unwrap_or_else(|_| "cargo".into());
     let out = Command::new(cargo)
         .args(["metadata", "--format-version", "1", "--no-deps"])
-        .current_dir(env!("CARGO_MANIFEST_DIR"))
+        .current_dir(root())
         .output()
         .expect("cargo metadata runs");
     assert!(
@@ -65,36 +89,55 @@ fn workspace() -> Vec<Krate> {
         String::from_utf8_lossy(&out.stderr)
     );
     let meta: serde_json::Value = serde_json::from_slice(&out.stdout).expect("metadata is JSON");
+    let strings = |v: &serde_json::Value| -> Vec<String> {
+        v.as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|s| s.as_str().map(String::from))
+            .collect()
+    };
     meta["packages"]
         .as_array()
         .expect("packages")
         .iter()
-        .map(|p| Krate {
-            name: p["name"].as_str().unwrap_or_default().to_string(),
-            dir: Path::new(p["manifest_path"].as_str().unwrap_or_default())
+        .map(|p| {
+            let name = p["name"].as_str().unwrap_or_default().to_string();
+            let dir = Path::new(p["manifest_path"].as_str().unwrap_or_default())
                 .parent()
                 .expect("a manifest is in a folder")
-                .to_path_buf(),
-            deps: p["dependencies"]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .filter_map(|d| d["name"].as_str().map(String::from))
-                .collect(),
+                .to_path_buf();
+            let folder = dir.parent().unwrap_or(&dir);
+            let kind = if name == core() {
+                Kind::Core
+            } else if folder == root().join("crates/parts") {
+                Kind::Part
+            } else if folder == root().join("crates/services") {
+                Kind::Service
+            } else {
+                Kind::Other
+            };
+            Krate {
+                deps: p["dependencies"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|d| d["name"].as_str().map(String::from))
+                    .collect(),
+                serves: strings(&p["features"]["default"]),
+                name,
+                dir,
+                kind,
+            }
         })
         .collect()
 }
 
-fn is_part(name: &str) -> bool {
-    name.starts_with(&format!("{APP}-")) && name != core() && !FRONT_ENDS.contains(&name)
-}
-
-fn is_adapter_of(adapter: &str, part: &str) -> bool {
-    adapter.starts_with(&format!("{part}-"))
-}
-
-fn id_of(part: &str) -> &str {
-    &part[APP.len() + 1..]
+/// The names of the workspace's crates of `kind`.
+fn named(ws: &[Krate], kind: Kind) -> Vec<String> {
+    ws.iter()
+        .filter(|k| k.kind == kind)
+        .map(|k| k.name.clone())
+        .collect()
 }
 
 /// Every `.rs` file under `dir/src`, with its text.
@@ -120,21 +163,30 @@ fn sources(dir: &Path) -> Vec<(PathBuf, String)> {
     out
 }
 
-/// How a part is named in code: its crate (`app-x`, `app_x`) and its id as a string.
-fn names_of(part: &str) -> Vec<String> {
-    let id = id_of(part);
-    let mut names = vec![part.to_string(), part.replace('-', "_")];
-    if !WORDS.contains(&id) {
-        names.push(format!("\"{id}\""));
+/// How a crate is named in code: its path (`tracker::`), and, for a part, its
+/// name as a string unless that is an everyday word. A service's name is also a
+/// program's (`claude`), so only its path counts.
+fn names_of(krate: &str, part: bool) -> Vec<String> {
+    let ident = krate.replace('-', "_");
+    let mut names = vec![format!("{ident}::")];
+    if part && !WORDS.contains(&krate) {
+        names.push(format!("\"{krate}\""));
     }
     names
 }
 
-/// Whether `line` has `name` whole: `app-git` is not named by `app-gitlab`.
-fn names_whole(line: &str, name: &str) -> bool {
-    let word = |c: char| c.is_ascii_alphanumeric() || c == '_' || c == '-';
-    line.match_indices(name)
-        .any(|(at, _)| name.ends_with('"') || !line[at + name.len()..].starts_with(word))
+/// Whether `line` names a crate by `name`: a path (`tracker::`) not inside a
+/// longer one (`crate::tracker::`, `my_tracker::`), or a quoted string.
+fn names(line: &str, name: &str) -> bool {
+    let inner = |c: char| c.is_ascii_alphanumeric() || c == '_';
+    line.match_indices(name).any(|(at, _)| {
+        let before = &line[..at];
+        name.starts_with('"')
+            || !(before.ends_with(inner)
+                || before.ends_with("crate::")
+                || before.ends_with("self::")
+                || before.ends_with("super::"))
+    })
 }
 
 /// Whether `text` has `word` with no letter, digit or `_` either side.
@@ -171,72 +223,145 @@ fn lines_naming(k: &Krate, words: &[&str], whole: bool) -> Vec<String> {
 }
 
 #[test]
-fn no_part_depends_on_another_and_core_depends_on_none() {
+fn every_crate_is_the_core_a_part_or_a_service_in_its_folder() {
     let ws = workspace();
-    for k in ws.iter().filter(|k| is_part(&k.name) || k.name == core()) {
-        for d in &k.deps {
-            assert!(
-                !(is_part(d) && *d != k.name && !is_adapter_of(&k.name, d)),
-                "{} depends on the part {d}: parts meet only through {}",
+    let mut found = Vec::new();
+    for k in &ws {
+        let folder = k
+            .dir
+            .file_name()
+            .and_then(|f| f.to_str())
+            .unwrap_or_default();
+        match k.kind {
+            Kind::Core => {}
+            Kind::Part | Kind::Service if folder != k.name => found.push(format!(
+                "{} is in the folder {folder}, not {}",
+                k.name, k.name
+            )),
+            Kind::Part | Kind::Service => {}
+            Kind::Other if k.name == APP => {}
+            Kind::Other => found.push(format!(
+                "{} is in {}, not in crates/parts or crates/services",
                 k.name,
-                core()
-            );
+                k.dir.display()
+            )),
         }
     }
-    let c = ws
-        .iter()
-        .find(|k| k.name == core())
-        .expect("the core crate");
-    let inside: Vec<&String> = c.deps.iter().filter(|d| d.starts_with(APP)).collect();
-    assert!(inside.is_empty(), "{} depends on {inside:?}", core());
+    assert!(
+        named(&ws, Kind::Part).len() > 1 && named(&ws, Kind::Service).len() > 1,
+        "the workspace has parts and services"
+    );
+    assert!(
+        found.is_empty(),
+        "a part is crates/parts/<name> and a service crates/services/<name>:\n{}",
+        found.join("\n")
+    );
 }
 
 #[test]
-fn an_adapter_depends_on_its_family_only() {
+fn no_part_depends_on_another_and_core_depends_on_none() {
     let ws = workspace();
-    let parts: Vec<&str> = ws
-        .iter()
-        .map(|k| k.name.as_str())
-        .filter(|n| is_part(n))
-        .collect();
-    for k in &ws {
-        let Some(family) = parts
-            .iter()
-            .find(|p| **p != k.name && is_adapter_of(&k.name, p))
-        else {
-            continue;
-        };
-        let inside: Vec<&String> = k
+    let ours: Vec<String> = ws.iter().map(|k| k.name.clone()).collect();
+    let mut found = Vec::new();
+    for k in ws.iter().filter(|k| k.kind == Kind::Part) {
+        for d in k.deps.iter().filter(|d| ours.contains(d) && **d != core()) {
+            found.push(format!(
+                "{} depends on {d}: parts meet only through {}",
+                k.name,
+                core()
+            ));
+        }
+    }
+    let c = ws.iter().find(|k| k.kind == Kind::Core).expect("the core");
+    for d in c.deps.iter().filter(|d| ours.contains(d)) {
+        found.push(format!("{} depends on {d}", c.name));
+    }
+    assert!(found.is_empty(), "{}", found.join("\n"));
+}
+
+#[test]
+fn a_service_depends_on_the_parts_it_serves_only() {
+    let ws = workspace();
+    let parts = named(&ws, Kind::Part);
+    let ours: Vec<String> = ws.iter().map(|k| k.name.clone()).collect();
+    let mut found = Vec::new();
+    for k in ws.iter().filter(|k| k.kind == Kind::Service) {
+        if k.serves.is_empty() {
+            found.push(format!(
+                "{} serves no part: its default features are none",
+                k.name
+            ));
+        }
+        for p in k.serves.iter().filter(|p| !parts.contains(p)) {
+            found.push(format!(
+                "{} has the default feature {p}, which is no part",
+                k.name
+            ));
+        }
+        for d in k
             .deps
             .iter()
-            .filter(|d| d.starts_with(APP) && d.as_str() != *family)
-            .collect();
-        assert!(
-            inside.is_empty(),
-            "{} is an adapter of {family} and may depend on it alone, not on {inside:?}",
-            k.name
-        );
+            .filter(|d| ours.contains(d) && !k.serves.contains(d))
+        {
+            found.push(format!(
+                "{} depends on {d}, and serves only {:?}",
+                k.name, k.serves
+            ));
+        }
     }
+    assert!(found.is_empty(), "{}", found.join("\n"));
+}
+
+#[test]
+fn a_service_serves_each_part_from_a_module_of_its_name() {
+    let ws = workspace();
+    let parts = named(&ws, Kind::Part);
+    let mut found = Vec::new();
+    for k in ws.iter().filter(|k| k.kind == Kind::Service) {
+        let lib = std::fs::read_to_string(k.dir.join("src/lib.rs")).unwrap_or_default();
+        for p in &k.serves {
+            let module = format!("#[cfg(feature = \"{p}\")]\npub mod {p};");
+            if !lib.contains(&module) {
+                found.push(format!("{}: src/lib.rs has no `{module}`", k.name));
+            }
+            let Ok(text) = std::fs::read_to_string(k.dir.join(format!("src/{p}.rs"))) else {
+                found.push(format!("{}: it serves {p}, and has no src/{p}.rs", k.name));
+                continue;
+            };
+            for other in parts.iter().filter(|o| *o != p) {
+                for (n, line) in text.lines().enumerate() {
+                    if names(line, &format!("{other}::")) {
+                        found.push(format!("{}: src/{p}.rs:{}: names {other}", k.name, n + 1));
+                    }
+                }
+            }
+        }
+    }
+    assert!(
+        found.is_empty(),
+        "a service serves the part <p> from src/<p>.rs, behind its feature <p>, naming no other part:\n{}",
+        found.join("\n")
+    );
 }
 
 #[test]
 fn no_part_names_another_and_core_names_none() {
     let ws = workspace();
-    let parts: Vec<String> = ws
+    let others: Vec<(String, bool)> = ws
         .iter()
-        .map(|k| k.name.clone())
-        .filter(|n| is_part(n))
+        .filter(|k| matches!(k.kind, Kind::Part | Kind::Service))
+        .map(|k| (k.name.clone(), k.kind == Kind::Part))
         .collect();
     let mut found = Vec::new();
-    for k in ws.iter().filter(|k| is_part(&k.name) || k.name == core()) {
-        let others = parts
-            .iter()
-            .filter(|p| **p != k.name && !is_adapter_of(&k.name, p));
-        for other in others {
+    for k in ws
+        .iter()
+        .filter(|k| matches!(k.kind, Kind::Part | Kind::Core))
+    {
+        for (other, part) in others.iter().filter(|(o, _)| *o != k.name) {
             for (path, text) in sources(&k.dir) {
-                for name in names_of(other) {
+                for name in names_of(other, *part) {
                     for (n, line) in text.lines().enumerate() {
-                        if names_whole(line, &name) {
+                        if names(line, &name) {
                             found.push(format!(
                                 "{}:{}: names {other} ({name})",
                                 path.display(),
@@ -250,7 +375,7 @@ fn no_part_names_another_and_core_names_none() {
     }
     assert!(
         found.is_empty(),
-        "parts must not name each other:\n{}",
+        "parts must not name each other or a service:\n{}",
         found.join("\n")
     );
 }
@@ -258,10 +383,7 @@ fn no_part_names_another_and_core_names_none() {
 #[test]
 fn core_names_no_tool_or_service() {
     let ws = workspace();
-    let core = ws
-        .iter()
-        .find(|k| k.name == core())
-        .expect("the core crate");
+    let core = ws.iter().find(|k| k.kind == Kind::Core).expect("the core");
     let found = lines_naming(core, &DOMAIN_WORDS, false);
     assert!(
         found.is_empty(),
@@ -275,7 +397,10 @@ fn core_names_no_tool_or_service() {
 fn no_ui_library_outside_a_front_end() {
     let ws = workspace();
     let mut found = Vec::new();
-    for k in ws.iter().filter(|k| is_part(&k.name) || k.name == core()) {
+    for k in ws.iter().filter(|k| !FRONT_ENDS.contains(&k.name.as_str())) {
+        if k.name == APP {
+            continue;
+        }
         found.extend(lines_naming(k, &UI_WORDS, true));
         found.extend(
             k.deps
@@ -292,36 +417,48 @@ fn no_ui_library_outside_a_front_end() {
 }
 
 #[test]
-fn the_root_registers_each_part_behind_its_feature() {
+fn the_root_registers_each_part_and_service_behind_its_feature() {
     let ws = workspace();
-    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
-    let manifest = std::fs::read_to_string(root.join("Cargo.toml")).expect("Cargo.toml");
-    let lib = std::fs::read_to_string(root.join("src/lib.rs")).expect("src/lib.rs");
-    for part in ws.iter().map(|k| k.name.as_str()).filter(|n| is_part(n)) {
-        let id = id_of(part);
-        let owner = ws
-            .iter()
-            .map(|k| k.name.as_str())
-            .find(|p| is_part(p) && *p != part && is_adapter_of(part, p));
-        let want = match owner {
-            Some(o) => format!("{id} = [\"{}\", \"dep:{part}\"]", id_of(o)),
-            None => format!("{id} = [\"dep:{part}\"]"),
-        };
+    let manifest = std::fs::read_to_string(root().join("Cargo.toml")).expect("Cargo.toml");
+    let table: toml::Table = manifest.parse().expect("Cargo.toml is TOML");
+    let shared = &table["workspace"]["dependencies"];
+    let lib = std::fs::read_to_string(root().join("src/lib.rs")).expect("src/lib.rs");
+    let mut want: Vec<(String, String)> = named(&ws, Kind::Part)
+        .into_iter()
+        .map(|p| (p.clone(), format!("{p} = [\"dep:{p}\"]")))
+        .collect();
+    for k in ws.iter().filter(|k| k.kind == Kind::Service) {
+        let s = &k.name;
+        for p in &k.serves {
+            want.push((
+                format!("{p}-{s}"),
+                format!("{p}-{s} = [\"{p}\", \"{s}/{p}\"]"),
+            ));
+        }
+        assert_eq!(
+            shared[s.as_str()]
+                .get("default-features")
+                .and_then(toml::Value::as_bool),
+            Some(false),
+            "Cargo.toml: [workspace.dependencies] {s} needs `default-features = false`, \
+             or every build has every part it serves"
+        );
+    }
+    for (feature, line) in want {
         assert!(
-            manifest.contains(&want),
-            "Cargo.toml: the feature `{want}` is missing"
+            manifest.contains(&line),
+            "Cargo.toml: the feature `{line}` is missing"
         );
         assert!(
-            lib.contains(&format!("#[cfg(feature = \"{id}\")]")),
-            "src/lib.rs: {part} is not registered behind `#[cfg(feature = \"{id}\")]`"
+            lib.contains(&format!("#[cfg(feature = \"{feature}\")]")),
+            "src/lib.rs: {feature} is not registered behind `#[cfg(feature = \"{feature}\")]`"
         );
     }
 }
 
 #[test]
 fn the_app_depends_on_the_core_only() {
-    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
-    let text = std::fs::read_to_string(root.join("app/Cargo.toml")).expect("app/Cargo.toml");
+    let text = std::fs::read_to_string(root().join("app/Cargo.toml")).expect("app/Cargo.toml");
     let manifest: toml::Table = text.parse().expect("app/Cargo.toml is TOML");
     assert!(
         manifest.contains_key("workspace"),

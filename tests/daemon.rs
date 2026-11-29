@@ -1,31 +1,32 @@
-//! The daemon's loop with every family's fake: a configured project's issue is
+//! The daemon's loop with every part's fake: a configured project's issue is
 //! synced, a group takes it, and a refiner starts in a labelled terminal.
 
 #![cfg(all(
     feature = "tracker",
     feature = "runner",
-    feature = "runtime",
-    feature = "codehost",
-    feature = "deploy"
+    feature = "harness",
+    feature = "codehost"
 ))]
 
+use codehost::{Checks, FakeCodeHost, Pull, PullState};
+use harness::FakeHarness;
+use runner::fake::{FakeRunner, Starts};
 use temet_work::config::Config;
-use temet_work_codehost::{Checks, FakeCodeHost, Pull, PullState};
 use temet_work_core::host::Memory;
 use temet_work_core::ids::{AgentId, IssueId};
 use temet_work_core::launch::SECRET_VAR;
 use temet_work_core::model::Stage;
 use temet_work_core::{Command, Host, Peer, Request, World};
-use temet_work_runner::fake::{FakeRunner, Starts};
-use temet_work_runtime::FakeRuntime;
-use temet_work_tracker::{FakeTracker, TrackedIssue};
+use tracker::{FakeTracker, TrackedIssue};
 
 const CONFIG: &str = r#"
 [[project]]
 id = "ankh"
 tracker = "fake"
 name = "city/ankh"
-deploy = "make deploy"
+
+[project.settings]
+merge = "squash"
 
 [[folder]]
 id = "ankh-1"
@@ -71,26 +72,26 @@ impl temet_work_core::Journal for Kept {
     }
 }
 
-fn fake_runtimes() -> temet_work_runtime::Runtimes {
-    let mut runtimes = temet_work_runtime::Runtimes::default();
-    runtimes.add(Box::new(FakeRuntime));
+fn fake_runtimes() -> harness::Harnesses {
+    let mut runtimes = harness::Harnesses::default();
+    runtimes.add(Box::new(FakeHarness));
     runtimes
 }
 
-/// A host with every family's fake, and what its runner was asked to start.
+/// A host with every part's fake, and what its runner was asked to start.
 fn host() -> (Host, Starts) {
     host_with(Box::new(Memory::default()))
 }
 
 fn host_with(journal: Box<dyn temet_work_core::Journal>) -> (Host, Starts) {
-    let mut runtimes = temet_work_runtime::Runtimes::default();
-    runtimes.add(Box::new(FakeRuntime));
+    let mut runtimes = harness::Harnesses::default();
+    runtimes.add(Box::new(FakeHarness));
     host_with_runtimes(journal, runtimes)
 }
 
 fn host_with_runtimes(
     journal: Box<dyn temet_work_core::Journal>,
-    runtimes: temet_work_runtime::Runtimes,
+    runtimes: harness::Harnesses,
 ) -> (Host, Starts) {
     host_on(journal, runtimes, CONFIG, None)
 }
@@ -126,7 +127,7 @@ fn from(starts: &Starts, by: Option<&str>, command: Command) -> Request {
 
 fn host_on(
     journal: Box<dyn temet_work_core::Journal>,
-    runtimes: temet_work_runtime::Runtimes,
+    runtimes: harness::Harnesses,
     config: &str,
     daemon_host: Option<&str>,
 ) -> (Host, Starts) {
@@ -156,11 +157,11 @@ fn tracked(name: &str, key: &str, order: u64) -> (String, TrackedIssue) {
     )
 }
 
-/// A host on `world`, with every family's fake and the tracker's `issues`.
+/// A host on `world`, with every part's fake and the tracker's `issues`.
 fn host_from(
     world: World,
     journal: Box<dyn temet_work_core::Journal>,
-    runtimes: temet_work_runtime::Runtimes,
+    runtimes: harness::Harnesses,
     config: &str,
     daemon_host: Option<&str>,
     issues: Vec<(String, TrackedIssue)>,
@@ -178,11 +179,11 @@ fn host_from(
     )
 }
 
-/// A host on `world`, with every family's fake and `tracker` as its tracker.
+/// A host on `world`, with every part's fake and `tracker` as its tracker.
 fn host_tracking(
     world: World,
     journal: Box<dyn temet_work_core::Journal>,
-    runtimes: temet_work_runtime::Runtimes,
+    runtimes: harness::Harnesses,
     config: &str,
     daemon_host: Option<&str>,
     tracker: FakeTracker,
@@ -197,24 +198,24 @@ fn host_tracking(
     )
 }
 
-/// A host on `world`, with every family's fake but the tracker, which is
+/// A host on `world`, with every part's fake but the tracker, which is
 /// `tracker`.
 fn host_with_tracker(
     world: World,
     journal: Box<dyn temet_work_core::Journal>,
-    runtimes: temet_work_runtime::Runtimes,
+    runtimes: harness::Harnesses,
     config: &str,
     daemon_host: Option<&str>,
-    tracker: Box<dyn temet_work_tracker::Tracker>,
+    tracker: Box<dyn tracker::Tracker>,
 ) -> (Host, Starts) {
-    let mut trackers = temet_work_tracker::Trackers::default();
+    let mut trackers = tracker::Trackers::default();
     trackers.add(tracker);
-    let mut runners = temet_work_runner::Runners::default();
+    let mut runners = runner::Runners::default();
     let fake = FakeRunner::default();
     let starts = fake.starts();
     runners.add(Box::new(fake));
     let runners = runners.daemon_host(daemon_host.map(String::from));
-    let mut code_hosts = temet_work_codehost::CodeHosts::default().every(0);
+    let mut code_hosts = codehost::CodeHosts::default().every(0);
     code_hosts.add(Box::new(FakeCodeHost {
         pulls: vec![(
             "city/ankh".into(),
@@ -229,9 +230,6 @@ fn host_with_tracker(
         )],
         ..FakeCodeHost::default()
     }));
-    let deploys = temet_work_deploy::Deploys::with(std::sync::Arc::new(
-        |_: &str, _: &std::path::PathBuf, _: &[(String, String)]| Ok(()),
-    ));
     let mut host = Host::new(
         world,
         vec![
@@ -239,7 +237,6 @@ fn host_with_tracker(
             Box::new(runners),
             Box::new(runtimes),
             Box::new(code_hosts),
-            Box::new(deploys),
         ],
         journal,
     );
@@ -295,7 +292,7 @@ fn a_start_over_a_log_with_no_global_runtime_binds_its_plain_models_to_the_build
         by: by.into(),
     };
     {
-        let (mut written, _) = temet_work_store::Log::open(&log).expect("log");
+        let (mut written, _) = store::Log::open(&log).expect("log");
         for event in [
             Event::ProjectAdded {
                 project: ankh.clone(),
@@ -360,16 +357,16 @@ fn a_start_over_a_log_with_no_global_runtime_binds_its_plain_models_to_the_build
 
 /// A reviewer set to run Codex starts as the Codex program in a labelled
 /// terminal; the author of the same issue keeps the build's default runtime.
-#[cfg(feature = "runtime-codex")]
+#[cfg(feature = "harness-codex")]
 #[test]
 fn a_reviewer_set_to_codex_starts_the_codex_program() {
     use temet_work::socket::{Reply, answer};
     use temet_work_core::model::{Check, Plan, Role};
     use temet_work_core::settings::Target;
 
-    let mut runtimes = temet_work_runtime::Runtimes::default();
-    runtimes.add(Box::new(FakeRuntime));
-    runtimes.add(Box::new(temet_work_runtime_codex::Codex));
+    let mut runtimes = harness::Harnesses::default();
+    runtimes.add(Box::new(FakeHarness));
+    runtimes.add(Box::new(codex::harness::Codex));
     let (mut host, starts) = host_with_runtimes(Box::new(Memory::default()), runtimes);
     let run = |host: &mut Host, by: Option<&str>, command: Command| {
         let request = from(&starts, by, command);
@@ -436,7 +433,7 @@ fn a_reviewer_set_to_codex_starts_the_codex_program() {
 
 /// A person keeps the project's agents in plan mode. A refiner cannot move the
 /// issue to Codex, which ignores `permission`, so the author runs Claude in it.
-#[cfg(all(feature = "runtime-claude", feature = "runtime-codex"))]
+#[cfg(all(feature = "harness-claude", feature = "harness-codex"))]
 #[test]
 fn a_refiners_plan_naming_runtime_is_refused_and_the_author_runs_claude_in_plan_mode() {
     use temet_work::socket::{Reply, answer};
@@ -444,13 +441,13 @@ fn a_refiners_plan_naming_runtime_is_refused_and_the_author_runs_claude_in_plan_
     use temet_work_core::settings::{Scope, Target, Value};
     use temet_work_core::{Event, text};
 
-    // The Claude adapter marks the folder trusted in this home, never the real one.
+    // The Claude service marks the folder trusted in this home, never the real one.
     let home = std::path::PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("runtime-plan-home");
     let _ = std::fs::remove_dir_all(&home);
     std::fs::create_dir_all(&home).expect("home");
-    let mut runtimes = temet_work_runtime::Runtimes::default().with_home(&home);
-    runtimes.add(Box::new(temet_work_runtime_claude::Claude));
-    runtimes.add(Box::new(temet_work_runtime_codex::Codex));
+    let mut runtimes = harness::Harnesses::default().with_home(&home);
+    runtimes.add(Box::new(claude::harness::Claude));
+    runtimes.add(Box::new(codex::harness::Codex));
     let kept = Kept::default();
     let (mut host, starts) = host_with_runtimes(Box::new(kept.clone()), runtimes);
     let run = |host: &mut Host, by: Option<&str>, command: Command| {
@@ -543,8 +540,8 @@ fn a_folder_on_another_machine_needs_daemon_host_before_an_agent_starts_there() 
     let config = CONFIG
         .replace("path = \".\"", "machine = \"mac\"\npath = \"/work/ankh\"")
         .replace(
-            "deploy = \"make deploy\"\n",
-            "deploy = \"make deploy\"\n\n[project.settings]\nmachine = \"mac\"\n",
+            "merge = \"squash\"\n",
+            "merge = \"squash\"\nmachine = \"mac\"\n",
         );
     let (mut host, _) = host_on(Box::new(Memory::default()), fake_runtimes(), &config, None);
     host.advance(0).expect("advance");
@@ -698,7 +695,7 @@ fn a_persons_stop_starts_no_agent_on_its_issue_through_rounds_and_a_restart_unti
         socket::answer(host, 1, request, peer).expect("answer")
     };
     // The agents started on ankh#1; an investigator may start for the group.
-    let on_issue = |starts: &temet_work_runner::fake::Starts| {
+    let on_issue = |starts: &runner::fake::Starts| {
         starts
             .lock()
             .expect("starts")
@@ -726,10 +723,7 @@ fn a_persons_stop_starts_no_agent_on_its_issue_through_rounds_and_a_restart_unti
         matches!(&own, Reply::Refused { why } if why.starts_with("stop is a person's: refiner-1 is an agent")),
         "{own:?}"
     );
-    let inside = Peer::Read(vec![temet_work_runner::digest(&secret(
-        &starts,
-        "refiner-1",
-    ))]);
+    let inside = Peer::Read(vec![runner::digest(&secret(&starts, "refiner-1"))]);
     let tree = ask(&mut host, &Request::new(None, stop.clone()), &inside);
     assert!(
         matches!(&tree, Reply::Refused { why } if why.starts_with("stop names no agent but comes from inside refiner-1's process tree")),
@@ -750,8 +744,7 @@ fn a_persons_stop_starts_no_agent_on_its_issue_through_rounds_and_a_restart_unti
         stopped,
         Reply::Done {
             text: "refiner-1's terminal is being stopped: no agent starts on ankh#1 until \
-                   temet-work start ankh#1; its other agents carry on, and its merge, deploy and \
-                   verify still run"
+                   temet-work start ankh#1; its other agents carry on, and its merge still runs"
                 .into()
         }
     );
@@ -1184,26 +1177,13 @@ fn an_issue_goes_from_plan_through_two_review_rounds_with_one_reviewer() {
     host.advance(2).expect("CI read");
     assert_eq!(
         host.world().issues[&issue].stage,
-        Stage::Deploying,
-        "approved, CI passed, merged, deploy command running"
-    );
-    let folder = &host.world().folders[&temet_work_core::ids::FolderId::new("ankh-1")];
-    assert_eq!(folder.holder, None, "the folder is free for the next issue");
-    // The deploy and verify commands run on threads: usually done within a
-    // millisecond, waited on for at most two seconds.
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
-    let mut now = 3;
-    while host.world().issues[&issue].stage != Stage::Done && std::time::Instant::now() < deadline {
-        host.advance(now).expect("advance");
-        now += 1;
-        std::thread::sleep(std::time::Duration::from_millis(1));
-    }
-    assert_eq!(
-        host.world().issues[&issue].stage,
         Stage::Done,
-        "deployed, verified, closed: {:?}",
+        "approved, CI passed, merged and closed: {:?}",
         host.problems()
     );
+    assert!(host.world().issues[&issue].closed_by_loop);
+    let folder = &host.world().folders[&temet_work_core::ids::FolderId::new("ankh-1")];
+    assert_eq!(folder.holder, None, "the folder is free for the next issue");
     assert!(host.problems().is_empty(), "{:?}", host.problems());
     // The log of a live run, with parts carrying out effects, replays to the same
     // state, with the same time each issue last changed.
@@ -1293,8 +1273,8 @@ mod settings_commands {
         assert_eq!(row(&shown, "starts"), "3 built in");
         assert_eq!(row(&shown, "runtime"), "fake built in");
         assert_eq!(
-            row(&shown, "deploy"),
-            "make deploy project",
+            row(&shown, "merge"),
+            "squash project",
             "from the file's project"
         );
         let for_reviewer = done(ask(
@@ -1342,7 +1322,7 @@ mod settings_commands {
         assert_eq!(settings.len(), 4, "{settings:?}");
         assert!(matches!(
             settings[0],
-            Event::SettingSet { key, by, .. } if key == "deploy" && by == "file"
+            Event::SettingSet { key, by, .. } if key == "merge" && by == "file"
         ));
         assert!(matches!(
             settings[1],
@@ -2031,107 +2011,6 @@ fn relay_with_no_daemon_exits_non_zero_saying_so() {
     assert!(String::from_utf8_lossy(&out.stderr).contains("no temet-work daemon answers at "));
 }
 
-/// A deploy that restarts the daemon: the old daemon hands the restart off and
-/// records nothing; the new one, with the new build, records Deployed and runs
-/// verify once.
-#[test]
-fn a_deploy_that_restarts_the_daemon_is_recorded_by_the_new_one() {
-    use temet_work_core::event::Event;
-    let dir = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join("handoff");
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).expect("scratch");
-    let handoff = dir.join("deploy-handoff");
-    let mut world = World::default();
-    let events = Config::parse(CONFIG)
-        .expect("config")
-        .events(&World::default());
-    for event in &events {
-        world.apply(event);
-    }
-    world.apply(&Event::IssueSynced {
-        issue: IssueId::new("ankh", "1"),
-        title: "Mend the clock".into(),
-        milestone: None,
-        depends_on: vec![],
-        order: 1,
-        closed: false,
-    });
-    let issue = IssueId::new("ankh", "1");
-    world.issues.get_mut(&issue).expect("issue").stage = Stage::Deploying;
-
-    let verifies = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
-    let shell = |file: std::path::PathBuf,
-                 verifies: std::sync::Arc<std::sync::atomic::AtomicUsize>| {
-        std::sync::Arc::new(
-            move |command: &str, _: &std::path::PathBuf, _: &[(String, String)]| {
-                if command == "make deploy" {
-                    std::fs::write(&file, "ankh#1 new\n").map_err(|e| e.to_string())
-                } else {
-                    verifies.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-                    Ok(())
-                }
-            },
-        )
-    };
-    let part = |build: &str| {
-        temet_work_deploy::Deploys::with(shell(handoff.clone(), verifies.clone()))
-            .handoff(handoff.clone(), build)
-    };
-    let mut config = CONFIG.replace(
-        "deploy = \"make deploy\"",
-        "deploy = \"make deploy\"\nverify = \"make smoke\"",
-    );
-    config.push('\n');
-    let settle = |host: &mut Host, rounds: u64, until: Stage| {
-        for now in 0..rounds {
-            host.advance(now).expect("advance");
-            if host.world().issues[&issue].stage == until {
-                break;
-            }
-            std::thread::sleep(std::time::Duration::from_millis(2));
-        }
-    };
-
-    let mut old = Host::new(
-        world.clone(),
-        vec![Box::new(part("old"))],
-        Box::new(Memory::default()),
-    );
-    for event in Config::parse(&config).expect("config").events(old.world()) {
-        old.handle(0, event).expect("config event");
-    }
-    settle(&mut old, 100, Stage::Verifying);
-    assert_eq!(
-        old.world().issues[&issue].stage,
-        Stage::Deploying,
-        "not deployed by the old one"
-    );
-    assert_eq!(verifies.load(std::sync::atomic::Ordering::SeqCst), 0);
-    assert!(handoff.exists());
-
-    // The restart: the old daemon is gone; the new one has the log's state.
-    let world = old.world().clone();
-    drop(old);
-    let mut new = Host::new(
-        world,
-        vec![Box::new(part("new"))],
-        Box::new(Memory::default()),
-    );
-    settle(&mut new, 200, Stage::Done);
-    assert_eq!(
-        new.world().issues[&issue].stage,
-        Stage::Done,
-        "{:?}",
-        new.problems()
-    );
-    assert_eq!(
-        verifies.load(std::sync::atomic::Ordering::SeqCst),
-        1,
-        "verify ran once"
-    );
-    assert!(!handoff.exists());
-}
-
 #[test]
 fn an_overturn_and_a_keep_go_through_the_daemon_and_reach_the_next_brief() {
     use temet_work::socket::{Reply, answer};
@@ -2226,9 +2105,6 @@ projects = ["ui", "svc"]
 tracker = "fake"
 tracker_project = "GLD"
 
-[area.settings]
-deploy = "make deploy"
-
 [[project]]
 id = "ui"
 name = "group/ui"
@@ -2260,7 +2136,6 @@ areas = ["guild"]
         starts: Starts,
         merges: Arc<Mutex<Vec<String>>>,
         mains: Arc<Mutex<std::collections::BTreeMap<String, Checks>>>,
-        deploys: Arc<Mutex<usize>>,
         kept: Kept,
     }
 
@@ -2276,7 +2151,7 @@ areas = ["guild"]
     }
 
     fn fixture(ui: Checks, svc: Checks) -> Fixture {
-        let mut trackers = temet_work_tracker::Trackers::default();
+        let mut trackers = tracker::Trackers::default();
         trackers.add(Box::new(FakeTracker {
             issues: vec![(
                 "GLD".into(),
@@ -2292,7 +2167,7 @@ areas = ["guild"]
             )],
             ..FakeTracker::default()
         }));
-        let mut runners = temet_work_runner::Runners::default();
+        let mut runners = runner::Runners::default();
         let runner = FakeRunner::default();
         let starts = runner.starts();
         runners.add(Box::new(runner));
@@ -2305,16 +2180,8 @@ areas = ["guild"]
         };
         let merges = fake.merged_repos.clone();
         let mains = fake.mains.clone();
-        let mut code_hosts = temet_work_codehost::CodeHosts::default().every(0);
+        let mut code_hosts = codehost::CodeHosts::default().every(0);
         code_hosts.add(Box::new(fake));
-        let deploys = Arc::new(Mutex::new(0));
-        let counted = deploys.clone();
-        let deploy = temet_work_deploy::Deploys::with(Arc::new(
-            move |_: &str, _: &std::path::PathBuf, _: &[(String, String)]| {
-                *counted.lock().expect("lock") += 1;
-                Ok(())
-            },
-        ));
         let kept = Kept::default();
         let mut host = Host::new(
             World::default(),
@@ -2323,7 +2190,6 @@ areas = ["guild"]
                 Box::new(runners.daemon_host(None)),
                 Box::new(fake_runtimes()),
                 Box::new(code_hosts),
-                Box::new(deploy),
             ],
             Box::new(kept.clone()),
         );
@@ -2335,7 +2201,6 @@ areas = ["guild"]
             starts,
             merges,
             mains,
-            deploys,
             kept,
         }
     }
@@ -2391,7 +2256,7 @@ areas = ["guild"]
     }
 
     #[test]
-    fn both_merge_in_order_after_uis_main_pipeline_and_deploy_runs_once() {
+    fn both_merge_in_order_after_uis_main_pipeline_and_the_issue_is_closed() {
         let mut f = fixture(Checks::Passed, Checks::Passed);
         f.mains
             .lock()
@@ -2432,7 +2297,10 @@ areas = ["guild"]
             "the plan's order"
         );
         assert_eq!(f.host.world().issues[&issue].stage, Stage::Done);
-        assert_eq!(*f.deploys.lock().expect("lock"), 1, "after the last merge");
+        assert!(
+            f.host.world().issues[&issue].closed_by_loop,
+            "after the last merge"
+        );
         assert!(f.host.world().folders.values().all(|f| f.holder.is_none()));
         assert_eq!(&f.kept.replayed(f.host.world()), f.host.world());
     }
@@ -2454,8 +2322,6 @@ areas = ["guild"]
     }
 }
 
-/// Two issues of one project merge in the same round: their deploys run one
-/// after the other, and both end verified and closed.
 /// author-1's choice on ankh#1, at `cost`: the clacks, the pigeon or the Post Office.
 fn clacks_choice(cost: Option<&str>) -> Command {
     Command::Choose {
@@ -2643,231 +2509,6 @@ fn a_person_overturns_an_agents_recorded_choice_through_the_daemon() {
         "{text}"
     );
     assert_eq!(host.world().issues[&issue].stage, Stage::Working);
-}
-
-#[test]
-fn two_merges_in_one_project_deploy_one_after_the_other() {
-    use std::sync::atomic::{AtomicUsize, Ordering};
-    use std::sync::{Arc, Mutex};
-    use temet_work::socket::{Reply, answer};
-    use temet_work_core::model::{Check, Plan, Role};
-    use temet_work_core::{Command, Effect, Outcome, Part, Verdict};
-
-    /// The deploy part, noting the most commands it has had running after an
-    /// effect: it starts commands only when it carries one out.
-    struct Counted {
-        inner: temet_work_deploy::Deploys,
-        most: Arc<AtomicUsize>,
-    }
-
-    impl Part for Counted {
-        fn id(&self) -> &'static str {
-            self.inner.id()
-        }
-        fn due(&mut self, world: &World, now_ms: u64) -> temet_work_core::Due {
-            self.inner.due(world, now_ms)
-        }
-        fn carry_out(&mut self, effect: &Effect, world: &World) -> Outcome {
-            let outcome = self.inner.carry_out(effect, world);
-            self.most.fetch_max(self.inner.running(), Ordering::SeqCst);
-            outcome
-        }
-    }
-
-    const ONE_PROJECT: &str = r#"
-[[project]]
-id = "ankh"
-tracker = "fake"
-name = "city/ankh"
-deploy = "make deploy"
-verify = "make smoke"
-run_in = "/srv/ankh"
-
-[[folder]]
-id = "ankh-1"
-project = "ankh"
-path = "."
-
-[[folder]]
-id = "ankh-2"
-project = "ankh"
-path = "."
-
-[[group]]
-id = "watch"
-name = "Night watch"
-projects = ["ankh"]
-"#;
-
-    let tracked = |key: &str, title: &str| {
-        (
-            "city/ankh".to_string(),
-            TrackedIssue {
-                key: key.into(),
-                title: title.into(),
-                body: String::new(),
-                milestone: None,
-                depends_on: vec![],
-                order: key.parse().expect("number"),
-                closed: false,
-            },
-        )
-    };
-    let mut trackers = temet_work_tracker::Trackers::default();
-    trackers.add(Box::new(FakeTracker {
-        issues: vec![
-            tracked("1", "Mend the clock"),
-            tracked("2", "Wind the clock"),
-        ],
-        ..FakeTracker::default()
-    }));
-    let mut runners = temet_work_runner::Runners::default();
-    let runner = FakeRunner::default();
-    let starts = runner.starts();
-    runners.add(Box::new(runner));
-    let pull = |number: &str| {
-        (
-            "city/ankh".to_string(),
-            Pull {
-                number: number.into(),
-                state: PullState::Open,
-                checks: Checks::Passed,
-                conflicting: false,
-                draft: false,
-                branch: String::new(),
-            },
-        )
-    };
-    let fake = FakeCodeHost {
-        pulls: vec![pull("57"), pull("58")],
-        ..FakeCodeHost::default()
-    };
-    let merged = fake.merged_repos.clone();
-    let mut code_hosts = temet_work_codehost::CodeHosts::default().every(0);
-    code_hosts.add(Box::new(fake));
-    let deployed = Arc::new(Mutex::new(Vec::new()));
-    let ran = deployed.clone();
-    let most = Arc::new(AtomicUsize::new(0));
-    let deploys = Counted {
-        inner: temet_work_deploy::Deploys::with(Arc::new(
-            move |command: &str, _: &std::path::PathBuf, env: &[(String, String)]| {
-                if command == "make deploy" {
-                    let issue = env
-                        .iter()
-                        .find_map(|(k, v)| (k == "TEMET_WORK_ISSUE").then(|| v.clone()))
-                        .unwrap_or_default();
-                    ran.lock().map_err(|e| e.to_string())?.push(issue);
-                }
-                Ok(())
-            },
-        )),
-        most: most.clone(),
-    };
-    let mut host = Host::new(
-        World::default(),
-        vec![
-            Box::new(trackers),
-            Box::new(runners.daemon_host(None)),
-            Box::new(fake_runtimes()),
-            Box::new(code_hosts),
-            Box::new(deploys),
-        ],
-        Box::new(Memory::default()),
-    );
-    for event in Config::parse(ONE_PROJECT)
-        .expect("config")
-        .events(host.world())
-    {
-        host.handle(0, event).expect("config event");
-    }
-
-    let run = |host: &mut Host, issue: &IssueId, role: Role, command: Command| {
-        let agent = host
-            .world()
-            .agents
-            .values()
-            .find(|a| a.issue.as_ref() == Some(issue) && a.role == role)
-            .map(|a| a.id.0.clone())
-            .unwrap_or_else(|| panic!("no {role:?} on {issue}"));
-        let request = from(&starts, Some(&agent), command);
-        match answer(host, 1, &request, &Peer::Unchecked).expect("answer") {
-            Reply::Done { text } => text,
-            Reply::Refused { why } => panic!("refused: {why}"),
-            Reply::View { view } => panic!("a view: {view:?}"),
-        }
-    };
-    host.advance(0).expect("sync");
-    let issues = [IssueId::new("ankh", "1"), IssueId::new("ankh", "2")];
-    for issue in &issues {
-        let plan = Plan {
-            repos: Vec::new(),
-            settings: Default::default(),
-            checks: vec![Check {
-                done_when: "the clock strikes thirteen".into(),
-                proven_by: "listening at midnight".into(),
-                state: None,
-            }],
-        };
-        let plan = Command::Plan {
-            issue: issue.clone(),
-            plan,
-        };
-        run(&mut host, issue, Role::Refiner, plan);
-    }
-    for (issue, pull) in issues.iter().zip(["57", "58"]) {
-        let ready = Command::Ready {
-            issue: issue.clone(),
-            pull: Some(pull.into()),
-            pulls: Default::default(),
-            replies: Vec::new(),
-        };
-        run(&mut host, issue, Role::Author, ready);
-    }
-    for issue in &issues {
-        let approve = Command::Review {
-            issue: issue.clone(),
-            verdict: Verdict::Approve,
-            failed: Vec::new(),
-            open: Vec::new(),
-        };
-        run(&mut host, issue, Role::Reviewer, approve);
-    }
-    host.advance(1).expect("CI read, both merge");
-    assert_eq!(
-        *merged.lock().expect("lock"),
-        ["city/ankh", "city/ankh"],
-        "both merged in one round"
-    );
-    for issue in &issues {
-        assert_eq!(host.world().issues[issue].stage, Stage::Deploying);
-    }
-    // The commands run on threads, each done within a millisecond or so; the
-    // loop asks again every round, for at most two seconds.
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
-    while issues
-        .iter()
-        .any(|i| host.world().issues[i].stage != Stage::Done)
-        && std::time::Instant::now() < deadline
-    {
-        host.advance(2).expect("advance");
-        std::thread::yield_now();
-    }
-    for issue in &issues {
-        let i = &host.world().issues[issue];
-        assert_eq!(i.stage, Stage::Done, "{issue}: {:?}", host.problems());
-        assert!(i.closed_by_loop, "{issue} closed");
-    }
-    assert!(host.problems().is_empty(), "{:?}", host.problems());
-    assert_eq!(
-        *deployed.lock().expect("lock"),
-        ["ankh#1", "ankh#2"],
-        "the deploy command ran once for each"
-    );
-    assert_eq!(
-        most.load(Ordering::SeqCst),
-        1,
-        "never two commands of the project at once"
-    );
 }
 
 /// Who may send what (issue 28): every agent's own secret, the process tree a
@@ -3128,7 +2769,7 @@ refining_at_once = 2
         drop(host);
         let written = std::fs::read_to_string(&log).expect("log");
         shown.push(temet_work_core::text::text(
-            &temet_work_store::replay(&temet_work_store::Log::read(&log).expect("read")),
+            &store::replay(&store::Log::read(&log).expect("read")),
             &Default::default(),
         ));
         for secret in &secrets {
@@ -3294,7 +2935,7 @@ refining_at_once = 2
             .iter()
             .enumerate()
             .map(|(i, event)| {
-                serde_json::to_string(&temet_work_store::Entry {
+                serde_json::to_string(&store::Entry {
                     seq: i as u64 + 1,
                     at_ms: 0,
                     event: event.clone(),
@@ -3313,14 +2954,14 @@ refining_at_once = 2
             r#"{{"seq":{},"at_ms":0,"event":{{"AgentChanged":{{"agent":"refiner-9","state":"Ended"}}}}}}"#,
             lines.len() + 1
         ));
-        let entries: Vec<temet_work_store::Entry> = lines
+        let entries: Vec<store::Entry> = lines
             .iter()
             .map(|l| serde_json::from_str(l).expect("a log line"))
             .collect();
 
         // The second daemon has only the log.
         let (mut second, _) = host_from(
-            temet_work_store::replay(&entries),
+            store::replay(&entries),
             Box::new(Memory::default()),
             fake_runtimes(),
             &config,
@@ -3366,7 +3007,7 @@ refining_at_once = 2
         );
     }
 
-    /// A world with ankh#1 at `stage`, ankh#2 deploying, decisions 1 and 2 with a
+    /// A world with ankh#1 at `stage`, ankh#2 ready, decisions 1 and 2 with a
     /// rule proposed from each, and the agents `(id, role, secret)` on ankh#1. The host has
     /// no parts: what the commands lead to is not under test.
     fn tree_host(agents: &[(&str, Role, &str)], stage: Stage) -> Host {
@@ -3435,7 +3076,7 @@ refining_at_once = 2
         w.issues
             .get_mut(&IssueId::new("ankh", "2"))
             .expect("ankh#2")
-            .stage = Stage::Deploying;
+            .stage = Stage::Ready;
         Host::new(w, Vec::new(), Box::new(Memory::default()))
     }
 
@@ -3480,7 +3121,7 @@ refining_at_once = 2
     const PERSONS: [&[&str]; 7] = [
         &["rule", "ankh#1", "approve", "the", "bell", "is", "fine"],
         &["overturn", "1", "1", "the", "big", "one", "is", "heard"],
-        &["retry", "ankh#2"],
+        &["move", "ankh#2", "new"],
         &["proposal", "1", "keep"],
         &["proposal", "2", "drop"],
         &["set", "ankh", "review_rounds", "2"],
@@ -3761,7 +3402,7 @@ mod investigations {
     use temet_work::socket::{Reply, answer};
     use temet_work_core::Event;
     use temet_work_core::ids::GroupId;
-    use temet_work_tracker::TrackedMilestone;
+    use tracker::TrackedMilestone;
 
     const SHORT: &str = r#"
 [[project]]
@@ -3949,10 +3590,8 @@ mod reads {
     use std::io::{BufRead, BufReader, Write};
     use std::path::{Path, PathBuf};
 
+    use codehost::{CheckRun, Checks, CodeHosts, FakeCodeHost, Pull, PullState, RunState};
     use temet_work::socket::{self, Answered, Reply};
-    use temet_work_codehost::{
-        CheckRun, Checks, CodeHosts, FakeCodeHost, Pull, PullState, RunState,
-    };
     use temet_work_core::host::Memory;
     use temet_work_core::ids::{IssueId, ProjectId};
     use temet_work_core::launch::SECRET_VAR;
@@ -4022,7 +3661,7 @@ mod reads {
         (bare, first)
     }
 
-    /// A host whose code-host family keeps its copies under `dir` and reads
+    /// A host whose code-host part keeps its copies under `dir` and reads
     /// city/ankh from `bare`, with ankh#1 in review on pull request 57, whose
     /// rust check failed.
     fn host(dir: &Path, bare: &Path) -> Host {
@@ -4074,9 +3713,9 @@ mod reads {
                 address: None,
             }],
         ));
-        let mut family = CodeHosts::default().copies(dir.join("copies"));
-        family.add(Box::new(fake));
-        Host::new(w, vec![Box::new(family)], Box::new(Memory::default()))
+        let mut part = CodeHosts::default().copies(dir.join("copies"));
+        part.add(Box::new(fake));
+        Host::new(w, vec![Box::new(part)], Box::new(Memory::default()))
     }
 
     fn scratch(name: &str) -> PathBuf {
@@ -4396,7 +4035,7 @@ mod moves {
         .expect("a config");
         // ankh#1 planned and ready, with no folder for an author; ankh#2 holds
         // the group's one refining slot, so ankh#1 stays at new once moved.
-        let (mut log, _) = temet_work_store::Log::open(&dir.join("events.jsonl")).expect("a log");
+        let (mut log, _) = store::Log::open(&dir.join("events.jsonl")).expect("a log");
         let synced = |key: &str, order| Event::IssueSynced {
             issue: IssueId::new("ankh", key),
             title: format!("Mend clock {key}"),
@@ -4499,30 +4138,23 @@ impl Titled {
     }
 }
 
-impl temet_work_tracker::Tracker for Titled {
+impl tracker::Tracker for Titled {
     fn id(&self) -> &'static str {
         "fake"
     }
-    fn issues(
-        &mut self,
-        project: &str,
-    ) -> Result<Vec<TrackedIssue>, temet_work_tracker::TrackerError> {
+    fn issues(&mut self, project: &str) -> Result<Vec<TrackedIssue>, tracker::TrackerError> {
         self.fake.lock().expect("fake").issues(project)
     }
     fn milestones(
         &mut self,
         project: &str,
-    ) -> Result<Vec<temet_work_tracker::TrackedMilestone>, temet_work_tracker::TrackerError> {
+    ) -> Result<Vec<tracker::TrackedMilestone>, tracker::TrackerError> {
         self.fake.lock().expect("fake").milestones(project)
     }
     fn address(&self, project: &str) -> Option<String> {
         self.fake.lock().expect("fake").address(project)
     }
-    fn closed(
-        &mut self,
-        project: &str,
-        key: &str,
-    ) -> Result<bool, temet_work_tracker::TrackerError> {
+    fn closed(&mut self, project: &str, key: &str) -> Result<bool, tracker::TrackerError> {
         self.fake.lock().expect("fake").closed(project, key)
     }
     fn comment(
@@ -4530,13 +4162,13 @@ impl temet_work_tracker::Tracker for Titled {
         project: &str,
         key: &str,
         text: &str,
-    ) -> Result<(), temet_work_tracker::TrackerError> {
+    ) -> Result<(), tracker::TrackerError> {
         self.fake.lock().expect("fake").comment(project, key, text)
     }
-    fn close(&mut self, project: &str, key: &str) -> Result<(), temet_work_tracker::TrackerError> {
+    fn close(&mut self, project: &str, key: &str) -> Result<(), tracker::TrackerError> {
         self.fake.lock().expect("fake").close(project, key)
     }
-    fn reopen(&mut self, project: &str, key: &str) -> Result<(), temet_work_tracker::TrackerError> {
+    fn reopen(&mut self, project: &str, key: &str) -> Result<(), tracker::TrackerError> {
         self.fake.lock().expect("fake").reopen(project, key)
     }
     fn retitle(
@@ -4544,9 +4176,9 @@ impl temet_work_tracker::Tracker for Titled {
         project: &str,
         key: &str,
         title: &str,
-    ) -> Result<(), temet_work_tracker::TrackerError> {
+    ) -> Result<(), tracker::TrackerError> {
         if let Some(why) = self.refuse.lock().expect("refuse").clone() {
-            return Err(temet_work_tracker::TrackerError::Denied(why));
+            return Err(tracker::TrackerError::Denied(why));
         }
         self.fake.lock().expect("fake").retitle(project, key, title)
     }
@@ -4556,7 +4188,7 @@ impl temet_work_tracker::Tracker for Titled {
         title: &str,
         body: &str,
         milestone: Option<&str>,
-    ) -> Result<TrackedIssue, temet_work_tracker::TrackerError> {
+    ) -> Result<TrackedIssue, tracker::TrackerError> {
         self.fake
             .lock()
             .expect("fake")

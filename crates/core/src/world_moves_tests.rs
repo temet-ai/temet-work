@@ -346,28 +346,11 @@ fn merging() -> Logged {
     l
 }
 
-fn deploying() -> Logged {
+fn done() -> Logged {
     let mut l = merging();
     l.apply(Event::Merged {
         issue: twelve(),
         repo: Some(pid("watch")),
-    });
-    assert_eq!(l.w.issues[&twelve()].stage, Stage::Deploying);
-    l
-}
-
-fn verifying() -> Logged {
-    let mut l = deploying();
-    l.apply(Event::Deployed { issue: twelve() });
-    l
-}
-
-fn done() -> Logged {
-    let mut l = verifying();
-    l.apply(Event::Verified {
-        issue: twelve(),
-        passed: true,
-        output: String::new(),
     });
     assert_eq!(l.w.issues[&twelve()].stage, Stage::Done);
     l
@@ -708,28 +691,10 @@ fn every_other_move_is_refused_with_its_reason_and_becomes_no_event() {
             &["the loop merges it once its review and its checks have passed"],
         ),
         (
-            fixing(),
-            twelve(),
-            StageWord::Deploying,
-            &["the loop deploys and verifies it after its merge"],
-        ),
-        (
             merging(),
             twelve(),
             StageWord::New,
             &["watch#12 is merging", "the loop cannot undo a merge"],
-        ),
-        (
-            deploying(),
-            twelve(),
-            StageWord::New,
-            &["watch#12 is deploying", "the loop cannot undo a merge"],
-        ),
-        (
-            verifying(),
-            twelve(),
-            StageWord::Ready,
-            &["watch#12 is verifying", "the loop cannot undo a merge"],
         ),
         (
             guild_half_merged(),
@@ -757,7 +722,7 @@ fn every_other_move_is_refused_with_its_reason_and_becomes_no_event() {
             twelve(),
             StageWord::Unknown,
             &[
-                "a stage this build knows: new, refining, ready, working, in_review, fixing, arbitration, merging, deploying, verifying, done",
+                "a stage this build knows: new, refining, ready, working, in_review, fixing, arbitration, merging, done",
             ],
         ),
     ];
@@ -800,8 +765,6 @@ fn the_view_lists_exactly_the_moves_the_command_takes() {
         fixing(),
         arbitration(),
         merging(),
-        deploying(),
-        verifying(),
         done(),
         guild_half_merged(),
     ];
@@ -835,7 +798,7 @@ fn the_view_lists_exactly_the_moves_the_command_takes() {
     assert_eq!(moves(&in_review(), &twelve()), [New, Ready]);
     assert_eq!(moves(&fixing(), &twelve()), [New, Ready]);
     assert_eq!(moves(&arbitration(), &twelve()), [New, Ready]);
-    for l in [merging(), deploying(), verifying(), done()] {
+    for l in [merging(), done()] {
         assert_eq!(moves(&l, &twelve()), []);
     }
     assert_eq!(moves(&guild_half_merged(), &gld()), []);
@@ -869,7 +832,7 @@ fn the_reply_says_the_new_stage_and_names_each_pull_request_left_open() {
 }
 
 #[test]
-fn decisions_settings_and_what_a_failed_verify_left_stay() {
+fn decisions_and_settings_stay_after_a_move() {
     let mut l = working(&["w1"]);
     l.run(
         "author-1",
@@ -889,31 +852,10 @@ fn decisions_settings_and_what_a_failed_verify_left_stay() {
         value: Value::Number(5),
         by: "person".into(),
     });
-    // Merged, deployed and failed its verify: back at ready with no author,
-    // since author-1's stop after the merge has not worked.
-    l.apply(pull_ready(&[("watch", "57")], &[]));
-    l.apply(verdict(1, Verdict::Approve, vec![]));
-    l.apply(Event::ChecksFinished {
-        issue: twelve(),
-        passed: true,
-        failing: vec![],
-    });
-    l.apply(Event::Merged {
-        issue: twelve(),
-        repo: Some(pid("watch")),
-    });
-    l.apply(Event::Deployed { issue: twelve() });
-    l.apply(Event::Verified {
-        issue: twelve(),
-        passed: false,
-        output: "the tower is missing".into(),
-    });
-    assert_eq!(l.w.issues[&twelve()].stage, Stage::Ready);
     let decisions = l.w.decisions.clone();
     l.person(&move_to(twelve(), StageWord::New));
     let i = &l.w.issues[&twelve()];
     assert_eq!(i.stage, Stage::New);
-    assert!(i.verify_failed && i.reopen_due && i.has_merged);
     assert!(i.fix.is_empty(), "its fix points go: {:?}", i.fix);
     assert_eq!(l.w.decisions, decisions);
     assert_eq!(l.w.setting_number(&twelve(), None, "starts"), 5);

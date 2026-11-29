@@ -2,8 +2,8 @@
 //! runner this build lacks, and says which ones it has. `--hold` starts it held.
 
 #![cfg(all(
-    feature = "runtime-claude",
-    feature = "runtime-codex",
+    feature = "harness-claude",
+    feature = "harness-codex",
     feature = "runner-herdr"
 ))]
 
@@ -41,7 +41,7 @@ fn ankh_1_after_a_round(name: &str, flags: &[&str]) -> String {
     let dir = std::path::PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(name);
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).expect("a folder");
-    let (mut log, _) = temet_work_store::Log::open(&dir.join("events.jsonl")).expect("a log");
+    let (mut log, _) = store::Log::open(&dir.join("events.jsonl")).expect("a log");
     for event in [
         Event::LogStarted { id: "lamp".into() },
         Event::IssueSynced {

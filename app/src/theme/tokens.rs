@@ -3401,7 +3401,7 @@ pub const STATUS: [StatusView; 9] = [
 ];
 
 /// StageTag's stages, in the order an issue goes through them.
-pub const STAGES: [StageView; 11] = [
+pub const STAGES: [StageView; 9] = [
     StageView {
         name: "new",
         icon: "inbox",
@@ -3433,14 +3433,6 @@ pub const STAGES: [StageView; 11] = [
     StageView {
         name: "merging",
         icon: "git-merge",
-    },
-    StageView {
-        name: "deploying",
-        icon: "rocket",
-    },
-    StageView {
-        name: "verifying",
-        icon: "lab-test",
     },
     StageView {
         name: "done",

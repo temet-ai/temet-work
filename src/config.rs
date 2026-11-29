@@ -66,23 +66,23 @@ pub struct MilestoneConf {
 pub struct ProjectConf {
     /// A short id, used in issue ids (`radar#44`).
     pub id: String,
-    /// The tracker adapter that holds its issues (`github`); left out when its
+    /// The tracker service that holds its issues (`github`); left out when its
     /// area's tracker holds them.
     #[serde(default)]
     pub tracker: Option<String>,
     /// The tracker's name for it (`owner/repo`).
     pub name: String,
-    /// The code-host adapter that holds its pull requests; the tracker when
+    /// The code-host service that holds its pull requests; the tracker when
     /// left out.
     pub code_host: Option<String>,
     /// The code host's name for the repository; `name` when left out.
     pub repo: Option<String>,
-    /// Run after a merge, through `sh -c`; merged counts as deployed when left out.
+    /// No longer read: temet-work does not deploy. An older file may hold it,
+    /// so it still loads ([`Config::ignored`]).
     pub deploy: Option<String>,
-    /// Run after a deploy, to check it works; deployed counts as verified when
-    /// left out.
+    /// No longer read, as `deploy`.
     pub verify: Option<String>,
-    /// The folder `deploy` and `verify` run in; the home folder when left out.
+    /// No longer read, as `deploy`.
     pub run_in: Option<String>,
     /// Whether its pull requests run CI; `false` leaves the plan's checks to the
     /// reviewer. True when left out. Read as the project's `ci` setting.
@@ -142,6 +142,10 @@ fn read_settings(table: &toml::Table, scope: &Scope, out: &mut Wanted) -> Result
         Err(_) => Ok(()),
     };
     for (key, value) in table {
+        // An older file's deploy, verify or run_in: no longer read.
+        if settings::retired(key) {
+            continue;
+        }
         if let toml::Value::Table(inner) = value
             && key != "model"
         {
@@ -153,7 +157,7 @@ fn read_settings(table: &toml::Table, scope: &Scope, out: &mut Wanted) -> Result
                 )
             })?;
             let role_table = table_name(scope, Some(role), "");
-            for (key, value) in inner {
+            for (key, value) in inner.iter().filter(|(k, _)| !settings::retired(k)) {
                 level_reads(key)?;
                 settings::check_role(key, "role table")
                     .map_err(|e| format!("{role_table}: {e}"))?;
@@ -206,7 +210,7 @@ pub struct AreaConf {
     pub name: Option<String>,
     /// The projects in it.
     pub projects: Vec<String>,
-    /// The tracker adapter that holds its own issues, when one tracker project
+    /// The tracker service that holds its own issues, when one tracker project
     /// serves all its projects (`jira`).
     pub tracker: Option<String>,
     /// The tracker's name for that project (`GLD`).
@@ -399,22 +403,62 @@ impl Config {
         Ok(out)
     }
 
-    /// Every setting the file's tables give, with a project's old keys `ci`,
-    /// `deploy`, `verify` and `run_in` read as settings on the project. A table
-    /// written out wins over an old key at the same place.
+    /// The keys the file holds that are no longer read, since temet-work does
+    /// not deploy: `deploy`, `verify` and `run_in`, each with where it is. The
+    /// file still loads; the daemon names them in one line at start.
+    pub fn ignored(&self) -> Vec<String> {
+        let mut out = Vec::new();
+        for p in &self.projects {
+            for (key, set) in [
+                ("deploy", p.deploy.is_some()),
+                ("verify", p.verify.is_some()),
+                ("run_in", p.run_in.is_some()),
+            ] {
+                if set {
+                    out.push(format!("{key} of project {}", p.id));
+                }
+            }
+        }
+        let mut tables: Vec<(Scope, &toml::Table)> = Vec::new();
+        tables.extend(self.settings.iter().map(|t| (Scope::Global, t)));
+        for p in &self.projects {
+            let scope = Scope::Project(ProjectId::new(&p.id));
+            tables.extend(p.settings.iter().map(|t| (scope.clone(), t)));
+        }
+        for a in &self.areas {
+            let scope = Scope::Area(ProjectId::new(&a.id));
+            tables.extend(a.settings.iter().map(|t| (scope.clone(), t)));
+        }
+        for m in &self.milestones {
+            let scope = Scope::Milestone {
+                of: ProjectId::new(&m.of),
+                name: m.name.clone(),
+            };
+            tables.push((scope, &m.settings));
+        }
+        for (scope, table) in tables {
+            for (key, value) in table {
+                if settings::retired(key) {
+                    out.push(format!("{key} in {}", table_name(&scope, None, "")));
+                } else if let (toml::Value::Table(inner), Ok(role)) = (value, Role::parse(key)) {
+                    for key in inner.keys().filter(|k| settings::retired(k)) {
+                        out.push(format!("{key} in {}", table_name(&scope, Some(role), "")));
+                    }
+                }
+            }
+        }
+        out
+    }
+
+    /// Every setting the file's tables give, with a project's old key `ci` read
+    /// as a setting on the project. A table written out wins over an old key at
+    /// the same place.
     fn wanted(&self) -> Result<Wanted, String> {
         let mut out = Wanted::new();
         for p in &self.projects {
             let scope = Scope::Project(ProjectId::new(&p.id));
-            for (key, value) in [
-                ("deploy", p.deploy.clone().map(toml::Value::String)),
-                ("verify", p.verify.clone().map(toml::Value::String)),
-                ("run_in", p.run_in.clone().map(toml::Value::String)),
-                ("ci", p.ci.filter(|ci| !ci).map(toml::Value::Boolean)),
-            ] {
-                if let Some(v) = value {
-                    out.insert((scope.clone(), None, key.into()), value_of(key, &v)?);
-                }
+            if let Some(v) = p.ci.filter(|ci| !ci).map(toml::Value::Boolean) {
+                out.insert((scope.clone(), None, "ci".into()), value_of("ci", &v)?);
             }
         }
         if let Some(t) = &self.settings {
@@ -691,7 +735,7 @@ mod tests {
 id = "ankh"
 tracker = "fake"
 name = "city/ankh"
-deploy = "make deploy"
+ci = false
 
 [[folder]]
 id = "ankh-1"
@@ -720,8 +764,8 @@ milestones = ["Clocks"]
         assert!(matches!(&events[1], Event::FolderAdded { machine, .. } if machine.0 == LOCAL));
         assert!(matches!(
             &events[2],
-            Event::SettingSet { key, value: Value::Text(d), by, .. }
-                if key == "deploy" && d == "make deploy" && by == FILE
+            Event::SettingSet { key, value: Value::Flag(false), by, .. }
+                if key == "ci" && by == FILE
         ));
         let (world, _) = World::replay(&events);
         assert_eq!(config.events(&world), vec![], "nothing new the second time");
@@ -864,20 +908,23 @@ model = "haiku"
     }
 
     #[test]
-    fn todays_file_loads_unchanged_and_its_old_keys_are_settings_at_their_level() {
+    fn todays_file_loads_unchanged_its_deploy_keys_are_ignored_and_its_other_old_keys_are_settings()
+    {
         let w = world_of(TODAY);
         let issue = temet_work_core::ids::IssueId::new("radar", "44");
         let text = |key| w.setting_text(&issue, None, key);
         // Before the issue is synced the chain still starts at the project.
         let at = |key| w.resolve(&Scope::Project(ProjectId::new("radar")), None, key);
-        assert_eq!(text("deploy").as_deref(), Some("make deploy"));
+        for key in ["deploy", "verify", "run_in"] {
+            assert_eq!(text(key), None, "{key}");
+        }
         assert_eq!(
-            at("verify").map(|r| r.value),
-            Some(Value::Text("make smoke".into()))
-        );
-        assert_eq!(
-            at("run_in").map(|r| r.value),
-            Some(Value::Text("/home/me/src/radar-deploy".into()))
+            Config::parse(TODAY).expect("parse").ignored(),
+            [
+                "deploy of project radar",
+                "verify of project radar",
+                "run_in of project radar"
+            ]
         );
         assert_eq!(at("ci").map(|r| r.value), Some(Value::Flag(false)));
         assert_eq!(
@@ -1470,14 +1517,11 @@ model = "sonnet"
     fn a_table_written_out_wins_over_an_old_key_and_a_changed_file_changes_the_setting() {
         let text = TODAY.replace(
             "ci = false\n",
-            "ci = false\n\n[project.settings]\nverify = \"make check\"\nmodel = \"opus\"\n",
+            "ci = false\n\n[project.settings]\nreview_rounds = 2\nmodel = \"opus\"\n",
         );
         let w = world_of(&text);
         let at = |key| w.resolve(&Scope::Project(ProjectId::new("radar")), None, key);
-        assert_eq!(
-            at("verify").map(|r| r.value),
-            Some(Value::Text("make check".into()))
-        );
+        assert_eq!(at("review_rounds").map(|r| r.value), Some(Value::Number(2)));
         assert_eq!(
             at("model").map(|r| r.value),
             Some(Value::Text("opus".into()))
@@ -1486,30 +1530,62 @@ model = "sonnet"
         // key's value, here the group's model.
         let again = Config::parse(
             &text
-                .replace("make check", "make verify")
+                .replace("review_rounds = 2", "review_rounds = 5")
                 .replace("model = \"opus\"\n", ""),
         )
         .expect("parse");
         let events = again.events(&w);
         assert!(events.iter().any(|e| matches!(
             e,
-            Event::SettingSet { key, value: Value::Text(v), .. } if key == "verify" && v == "make verify"
+            Event::SettingSet { key, value: Value::Number(5), .. } if key == "review_rounds"
         )));
         assert!(events.iter().any(|e| matches!(
             e,
             Event::SettingSet { key, value: Value::Text(v), .. } if key == "model" && v == "haiku"
         )));
         // A key taken out with nothing under it is unset.
-        let bare = Config::parse(
-            &text
-                .replace("verify = \"make check\"\n", "")
-                .replace("verify = \"make smoke\"\n", ""),
-        )
-        .expect("parse");
+        let bare = Config::parse(&text.replace("review_rounds = 2\n", "")).expect("parse");
         assert!(bare.events(&w).iter().any(|e| matches!(
             e,
-            Event::SettingUnset { key, by, .. } if key == "verify" && by == FILE
+            Event::SettingUnset { key, by, .. } if key == "review_rounds" && by == FILE
         )));
+    }
+
+    #[test]
+    fn deploy_verify_and_run_in_in_a_settings_table_load_and_are_named_as_ignored() {
+        let text = format!(
+            "{TODAY}\n[settings]\nrun_in = \"/srv\"\nreview_rounds = 4\n\n\
+             [settings.author]\nverify = \"make smoke\"\n\n\
+             [[milestone]]\nof = \"radar\"\nname = \"Sign-in rework\"\n\
+             [milestone.settings]\ndeploy = \"make deploy\"\n"
+        );
+        let config = Config::parse(&text).expect("an older file loads");
+        assert_eq!(
+            config.ignored(),
+            [
+                "deploy of project radar",
+                "verify of project radar",
+                "run_in of project radar",
+                "verify in [settings.author]",
+                "run_in in [settings]",
+                "deploy in [milestone.settings] of radar:Sign-in rework",
+            ]
+        );
+        let w = world_of(&text);
+        assert!(
+            !w.settings.keys().any(|(_, _, key)| settings::retired(key)),
+            "{:?}",
+            w.settings.keys()
+        );
+        assert_eq!(
+            w.resolve(&Scope::Global, None, "review_rounds")
+                .map(|r| r.value),
+            Some(Value::Number(4))
+        );
+        assert_eq!(
+            Config::parse(EXAMPLE).expect("parse").ignored(),
+            Vec::<String>::new()
+        );
     }
 
     #[test]

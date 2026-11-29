@@ -5,8 +5,8 @@ it. These docs follow the source revision you are reading.
 
 ## Use temet-work
 
-- [Configuring temet-workd](configuration.md): projects, work folders, groups, Jira, deploy
-  and verify commands, and work folders on other machines.
+- [Configuring temet-workd](configuration.md): projects, work folders, groups, Jira, and
+  work folders on other machines.
 - [Settings](settings.md): the chain from global down to one task, every key, and how to set
   and read them.
 - [Commands](commands.md): every `temet-work` command, who may run each step, overturning a

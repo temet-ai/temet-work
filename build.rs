@@ -1,7 +1,6 @@
 //! Gives the binaries a build id: the checkout's commit, with `-dirty` when it
-//! has uncommitted changes, as `git describe --always --dirty` says it. A
-//! deploy that restarts the daemon records the id of what it installed, and the
-//! daemon that starts with that id knows the deploy is done.
+//! has uncommitted changes, as `git describe --always --dirty` says it. The
+//! daemon's socket answers with it, and a relay to another machine passes it on.
 
 fn main() {
     let id = std::process::Command::new("git")

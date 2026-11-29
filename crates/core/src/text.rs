@@ -21,8 +21,6 @@ pub fn stage(stage: Stage) -> String {
         Stage::Fixing { round } => format!("fixing, round {round}"),
         Stage::Arbitration { round } => format!("with the arbiter after round {round}"),
         Stage::Merging => "merging".into(),
-        Stage::Deploying => "deploying".into(),
-        Stage::Verifying => "verifying".into(),
         Stage::Done => "done".into(),
     }
 }
@@ -930,9 +928,6 @@ radar#44, author
             ("review_rounds", Value::Number(2), Value::Number(1)),
             ("ci", Value::Flag(false), Value::Flag(true)),
             ("merge", text_of("rebase"), text_of("merge")),
-            ("deploy", text_of("make deploy"), text_of("make other")),
-            ("verify", text_of("make smoke"), text_of("make other")),
-            ("run_in", text_of("/srv/radar"), text_of("/srv/other")),
             ("sync_every", Value::Number(90), Value::Number(1)),
             ("ci_every", Value::Number(45), Value::Number(1)),
         ];
@@ -1229,18 +1224,18 @@ Problems
     }
 
     #[test]
-    fn a_multi_line_deploy_is_printed_below_its_key_and_widens_no_row() {
-        let command = "git pull --ff-only &&\n  make install &&\n  make smoke &&\n  make restart";
+    fn a_multi_line_value_is_printed_below_its_key_and_widens_no_row() {
+        let command = "The clacks towers belong to the Grand Trunk:\n  ask before changing them.\n  The semaphore code is theirs\n  too.";
         let without = listings(&world());
         // The key column is `review_rounds`, the value column `squash`.
         let widest_gap = " ".repeat("review_rounds".len() + "squash".len() + 4);
         for (before, after) in without
             .iter()
-            .zip(listings(&with_setting("deploy", command)))
+            .zip(listings(&with_setting("investigate", command)))
         {
-            let (row, below, others) = take_row(&after, "deploy");
+            let (row, below, others) = take_row(&after, "investigate");
             assert_eq!(
-                row, "  deploy                 project, set by person",
+                row, "  investigate            project, set by person",
                 "{after}"
             );
             assert_eq!(below.join("\n"), command, "{after}");
@@ -1255,14 +1250,14 @@ Problems
         }
         // A line break at the end adds no line, and a blank line gets no indent.
         for (value, want) in [
-            ("make deploy\n", vec!["make deploy"]),
+            ("Mind the clacks\n", vec!["Mind the clacks"]),
             (
-                "make build  \r\n\r\nmake deploy",
-                vec!["make build", "", "make deploy"],
+                "Mind the towers  \r\n\r\nMind the clacks",
+                vec!["Mind the towers", "", "Mind the clacks"],
             ),
         ] {
-            for after in listings(&with_setting("deploy", value)) {
-                let (row, below, _) = take_row(&after, "deploy");
+            for after in listings(&with_setting("investigate", value)) {
+                let (row, below, _) = take_row(&after, "investigate");
                 assert!(row.ends_with("  project, set by person"), "{after}");
                 assert_eq!(below, want, "{after}");
                 assert!(!after.lines().any(|l| l.ends_with(' ')), "{after}");
@@ -1275,10 +1270,13 @@ Problems
         let long = format!("/srv/{}", "r".repeat(36));
         assert_eq!(long.chars().count(), 41);
         let without = listings(&world());
-        for (before, after) in without.iter().zip(listings(&with_setting("run_in", &long))) {
-            let (row, below, others) = take_row(&after, "run_in");
+        for (before, after) in without
+            .iter()
+            .zip(listings(&with_setting("investigate", &long)))
+        {
+            let (row, below, others) = take_row(&after, "investigate");
             assert_eq!(
-                row, "  run_in                 project, set by person",
+                row, "  investigate            project, set by person",
                 "{after}"
             );
             assert_eq!(below, [long.as_str()], "{after}");
@@ -1287,11 +1285,11 @@ Problems
         // The limit counts characters, so the two bytes of the u-umlaut are one.
         let fits = format!("/srv/\u{fc}berwald/{}", "r".repeat(26));
         assert_eq!(fits.chars().count(), 40);
-        for after in listings(&with_setting("run_in", &fits)) {
-            let (row, below, _) = take_row(&after, "run_in");
+        for after in listings(&with_setting("investigate", &fits)) {
+            let (row, below, _) = take_row(&after, "investigate");
             assert_eq!(
                 row,
-                format!("  run_in         {fits}  project, set by person"),
+                format!("  investigate    {fits}  project, set by person"),
                 "{after}"
             );
             assert!(below.is_empty(), "{after}");
@@ -1649,14 +1647,13 @@ mod closed_issues {
             expected.push(format!("{} {}", issue.id, issue.title));
             w.issues.insert(issue.id.clone(), issue);
         }
-        // Closed by the loop after verifying.
+        // Closed by the loop after its merge.
         sync(&mut w, 4, "Sweep the yard", 2000, false);
         let swept = IssueId::new("ankh", "4");
-        w.issues.get_mut(&swept).expect("held").stage = Stage::Verifying;
-        w.apply(&Event::Verified {
+        w.issues.get_mut(&swept).expect("held").stage = Stage::Merging;
+        w.apply(&Event::Merged {
             issue: swept,
-            passed: true,
-            output: String::new(),
+            repo: None,
         });
         // Closed and then reopened.
         for is_closed in [false, true, false] {
@@ -2214,23 +2211,21 @@ mod decisions {
                  arbiter-1: the bell is cracked",
             ]
         );
-        // Merging is not past the merge; deploying, verifying and done are.
+        // Merging is not past the merge; done is.
         let stage = |w: &mut World, s| w.issues.get_mut(&issue()).expect("synced").stage = s;
         stage(&mut w, Stage::Merging);
         assert!(listed(&w)[0].ends_with("; cost high, point merge"));
-        for s in [Stage::Deploying, Stage::Verifying, Stage::Done] {
-            stage(&mut w, s);
-            let lines = listed(&w);
-            assert!(
-                lines[0].ends_with("; cost high, point merge (passed)"),
-                "{lines:?}"
-            );
-            assert!(
-                lines[1].contains("; cost medium, point merge (passed); overturned"),
-                "{lines:?}"
-            );
-            assert!(lines[2].ends_with(": the bell is cracked"), "{lines:?}");
-        }
+        stage(&mut w, Stage::Done);
+        let lines = listed(&w);
+        assert!(
+            lines[0].ends_with("; cost high, point merge (passed)"),
+            "{lines:?}"
+        );
+        assert!(
+            lines[1].contains("; cost medium, point merge (passed); overturned"),
+            "{lines:?}"
+        );
+        assert!(lines[2].ends_with(": the bell is cracked"), "{lines:?}");
     }
 }
 

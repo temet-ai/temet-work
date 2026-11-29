@@ -44,7 +44,7 @@ code_host = "github"
 
 An area can name a Jira project the same way with `tracker = "jira"` and `tracker_project = "ENG"`.
 
-The adapter calls the Jira Cloud REST API v3 with `curl`. The site and the sign-in come from
+The service calls the Jira Cloud REST API v3 with `curl`. The site and the sign-in come from
 the daemon's environment, never from this file:
 
 | Variable | Holds |
@@ -73,7 +73,7 @@ code_host = "gitlab"
 repo = "example-group/sub/rota"   # the full group path, with every namespace
 ```
 
-`repo` is the full path with its namespaces. The adapter runs `glab`, so `glab` must be
+`repo` is the full path with its namespaces. The service runs `glab`, so `glab` must be
 signed in (`glab auth login`) for the daemon's user, and no token goes in this file. It
 reaches the host `glab` uses by default; for another one, set `GITLAB_HOST` for the daemon.
 A pipeline reads as failed as soon as a job that may not fail has failed. A merge request is
@@ -88,13 +88,10 @@ at a manual job has not passed and is listed as a problem until someone runs the
 # A project: a repository and the tracker its issues come from.
 [[project]]
 id = "radar"              # short id, used in issue ids such as radar#44
-tracker = "github"        # the tracker adapter
+tracker = "github"        # the tracker service
 name = "temet-ai/radar"   # the tracker's name for it
 # code_host = "github"    # where its pull requests are ("github" or "gitlab"); the tracker when left out
 # repo = "temet-ai/radar" # the code host's name for it; name when left out
-# deploy = "make deploy"  # run after a merge; merged counts as deployed when left out
-# verify = "make smoke"   # run after a deploy; deployed counts as verified when left out
-# run_in = "/home/me/src/radar-deploy"   # where both run; the home folder when left out
 # ci = false              # its pull requests run no CI; the plan's checks are left to the reviewer
 
 # Settings (docs/settings.md): [settings] is global, [settings.reviewer] is for one role,
@@ -181,8 +178,8 @@ Three cases go differently:
 - A refining issue whose refiner stops before its plan is in goes back to the new issues.
   It holds no refining slot while it is out, and is refined from the start when a group
   takes it.
-- An issue with one of its pull requests merged, or deploying or verifying, finishes: the
-  rest merge in the plan's order, then it deploys and is verified.
+- An issue with one of its pull requests merged finishes: the rest merge in the plan's
+  order, then it is done and closed in its tracker.
 
 When the issue is back in its group's lists it carries on from the stage it reached: the
 agent that stage needs starts or is told, or the merge goes ahead. An issue with a plan is
@@ -237,25 +234,10 @@ investigator's brief (`docs/settings.md`). Closing an issue is how a person says
 the brief lists the issues a person closed in the group's projects and areas, as many as
 fit, `temet-work closed GROUP` prints every one, and the investigator files none of them
 again. The list holds issues the daemon saw open while syncing. A close in the tracker counts as a person's unless the daemon made it after
-verifying the issue, or one of the issue's pull requests had merged before it, since a pull
-request can close its issue as it merges. For the same reason the daemon ignores a close
-while the issue merges, deploys or is verified. Reopening a done issue clears the merge. A
+the issue's last pull request merged, or one of the issue's pull requests had merged before
+it, since a pull request can close its issue as it merges. For the same reason the daemon
+ignores a close while the issue merges. Reopening a done issue clears the merge. A
 person who wants a listed issue built reopens it.
-
-When the verify check fails, the issue goes back to its author to be fixed, and the daemon
-reopens it in its tracker, since the merge may have closed it there: GitHub
-by setting its state to open through its REST API, Jira through the first transition out of the Done status category. It
-posts no comment. It syncs the issue's project at once to do this, and tries again at each
-sync until a sync lists the issue as open. A failed reopen, such as a Jira workflow with no
-transition out of Done, is listed under Problems with the tracker's error, and the daemon
-ignores a close of the issue until the reopen happens. Meanwhile `temet-work issue` shows the
-text from the last sync that listed the issue. A sync that lists the issue as open counts as
-the reopen, whoever reopened it. From then on a close in the tracker is a person's: it
-finishes the issue, stops its agents and frees its work folders, and the investigator does not
-file it again. While the fix merges, deploys or is verified, and once one of its pull
-requests has merged, the daemon ignores a close. Until the issue is done,
-`temet-work status` and the app list it under Problems with what a close does now. Where the
-daemon ignores one, the line gives the issue's stage and says that a close is not applied.
 
 The investigation ends when the investigator runs `temet-work investigated GROUP` or its
 session ends. An idle investigator is reminded and then stopped after `remind_after` and
@@ -265,15 +247,7 @@ out, and at least 1. A group never investigated may start one at once. `temet-wo
 shows how many issues the group's queue holds, the count compared with `queue_low`, beside
 `queue_low` itself, and `investigating: investigator-N` while one runs.
 
-A project's `deploy` and `verify` commands run through `sh -c` in its `run_in` folder (your
-home folder when left out), with `TEMET_WORK_ISSUE` (the issue, such as `radar#44`),
-`TEMET_WORK_PROJECT` (the project's id) and `TEMET_WORK_REPO` (the code host's name for its
-repository) set. One deploy or verify runs per project and `run_in` folder at a time: two
-deploys would both pull and build in one checkout, and a verify compares what is installed
-with that checkout. One asked for while another of the same project or folder runs, or
-while a deploy there waits for its restart (at most ten minutes), starts when the loop asks
-for it again after that one ends.
-Projects with different `run_in` folders deploy side by side. The daemon reaches herdr-core at `HC_TERMINAL_SOCKET`, else at
+The daemon reaches herdr-core at `HC_TERMINAL_SOCKET`, else at
 `$XDG_RUNTIME_DIR/herdr-core/default.sock`.
 
 Settings at every level, from global down to one task, are in `docs/settings.md`. The
@@ -286,9 +260,11 @@ plain `model = "..."` is recorded as `model.<runtime>` of the file's global runt
 `[settings]` `runtime`, else the build's default), and stops the daemon at start, naming
 `model.<runtime>`, in a table whose scope and role run another runtime. A runtime a person
 set by command counts for that as well as one the file gives, except where it is the
-global runtime a person moved. A group's `model` and a project's `ci`, `deploy`, `verify`
-and `run_in` are still accepted and are read as settings at their level, so an existing
-file behaves as before. A group's `model` is bound to the file's global runtime and never
+global runtime a person moved. A group's `model` and a project's `ci` are still accepted
+and are read as settings at their level, so an existing file behaves as before.
+temet-work does not deploy: `deploy`, `verify` and `run_in`, on a project or in a settings
+table, are still accepted and not read, and the daemon names them in one line on standard
+error when it starts. A group's `model` is bound to the file's global runtime and never
 stops the start; under a project on another runtime, that project's agents run their
 runtime's default. A key the
 daemon does not know is an error naming the key, and so is a key in a role's table that
@@ -540,55 +516,9 @@ work, use `temet-work hold`, not `systemctl stop`: the next request starts the d
 again, and it comes back held. `temet-work` waits 60 s for an answer, so a daemon that
 cannot start gives an error, not a command that never returns.
 
-## temet-work deploying itself
-
-Self-deploy updates only the daemon's machine. Every other machine that has a work folder
-needs the same install, of the same commit; until then the commands its agents send are
-refused ("A work folder on another machine", above).
-
-A deploy may restart the daemon that runs it, so the command does three things in this
-order: build and install, record the handoff, start the restart outside the daemon. A
-failed build stops the `&&` chain before anything is stopped, and its last lines are the
-issue's problem. The daemon gives the command `TEMET_WORK_HANDOFF`, a file next to its log
-(`deploy-handoff`); the command writes one line, `ISSUE BUILD`, into it. The old daemon
-then does not record `Deployed`. The new daemon records it, once, when its own build
-(`temet-workd --build`, the commit it was built from) is the one in the line, and the
-verify command runs after that, once. Agents run in herdr-core terminals, so they keep
-running across the restart and the new daemon starts no duplicates.
-
-```toml
-[[project]]
-id = "temet-work"
-tracker = "github"
-name = "temet-ai/temet-work"
-run_in = "/home/me/src/temet-work-deploy"   # a checkout of its own, never a work folder
-deploy = '''
-  git pull --ff-only &&
-  cargo install --path . --locked --root ~/.local &&
-  scripts/install-app ~/.local &&
-  echo "$TEMET_WORK_ISSUE $(~/.local/bin/temet-workd --build)" >> "$TEMET_WORK_HANDOFF" &&
-  systemd-run --user --on-active=3 systemctl --user restart temet-workd
-'''
-verify = '''
-  test "$(~/.local/bin/temet-workd --build)" = "$(git describe --always --dirty)"
-'''
-```
+## The desktop app
 
 `scripts/install-app` builds the desktop app in release and installs `temet-work-app` beside
 the daemon, with its launcher entry, `temet-work.desktop`. A window already open reads the
 installed build once a minute and, when it is not its own, says a restart picks it up.
 `temet-work-app --version` and `--build` print its version and build.
-
-`systemd-run` starts the restart as its own unit, so the restart is not in the daemon's
-control group and is not killed with it. A deploy that handed off but was not followed by
-a restart within ten minutes counts as a failed try, and runs again ten minutes after
-that. The tries of a handed-off deploy add up across rounds until the third; then it waits
-for a person, as any deploy does. A deploy that fails after writing its handoff line has
-the line removed and runs again in ten minutes, unless that was its third try. If the
-daemon that starts is not the build the line names, and it has no handoff of its own
-waiting for that issue, it runs the deploy again. It first moves the line to
-`deploy-handoff.stale`, next to `deploy-handoff`, adding its own build, so the file shows
-which build each restart brought up. Those lines count the reruns across the restarts
-they cause: after three for one issue, the issue is listed as a problem naming both
-builds and waits for `temet-work retry ISSUE`. A retry, a recorded `Deployed`, or the
-issue leaving deploying clears its lines.

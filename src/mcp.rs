@@ -6,7 +6,7 @@
 //! `status`, `issue`, `closed`, `screen` and `settings`, and the reads of code and CI:
 //! `change`, `show`, `search` and `ci`. At `act` it also offers the commands
 //! that move work, record choices and change settings: `plan`, `ready`, `review`,
-//! `retry`, `rule`, `choose`, `overturn`, `proposal`, `hold`, `resume`, `move`,
+//! `rule`, `choose`, `overturn`, `proposal`, `hold`, `resume`, `move`,
 //! `stop`, `start`, `file`, `investigated`, `set` and `unset`. A tool above the
 //! server's level is not listed, and calling it is refused.
 
@@ -190,12 +190,6 @@ fn tools() -> Vec<Tool> {
             }, "required": ["issue", "verdict"]}),
         },
         Tool {
-            name: "retry",
-            description: "Runs the deploy or verify of an issue that is deploying or verifying again at once, clearing its failures. A person's command.",
-            acts: true,
-            schema: json!({"type": "object", "properties": {"issue": issue_field()}, "required": ["issue"]}),
-        },
-        Tool {
             name: "rule",
             description: "The arbiter's ruling once review rounds ran out: approve to merge, or not, with the reason.",
             acts: true,
@@ -251,7 +245,7 @@ fn tools() -> Vec<Tool> {
         },
         Tool {
             name: "hold",
-            description: "A person's: hold the daemon. No issue is taken for refining and no investigation starts. An issue with nothing merged gets no new agent, fix, review round or merge, and its agents are not reminded; agents at work finish their turn. An issue with a pull request merged still finishes: it merges the rest, deploys and is verified. The hold is in the event log, so it outlasts a restart. Refused from an agent.",
+            description: "A person's: hold the daemon. No issue is taken for refining and no investigation starts. An issue with nothing merged gets no new agent, fix, review round or merge, and its agents are not reminded; agents at work finish their turn. An issue with a pull request merged still finishes: it merges the rest and is closed. The hold is in the event log, so it outlasts a restart. Refused from an agent.",
             acts: true,
             schema: json!({"type": "object", "properties": {}}),
         },
@@ -272,7 +266,7 @@ fn tools() -> Vec<Tool> {
         },
         Tool {
             name: "stop",
-            description: "A person's: stop one agent. Its terminal is stopped, and the daemon tries again a minute after a stop that fails, listing it under Problems until it works. No agent starts on its issue, whatever the role, until a person runs start on the issue; the issue's other agents carry on, and its merge, deploy and verify still run. Stopping an investigator ends its investigation, and the group's next one waits investigate_every. The stop is in the event log, so it outlasts a restart. Refused from an agent, and for an agent that has ended or is already stopped.",
+            description: "A person's: stop one agent. Its terminal is stopped, and the daemon tries again a minute after a stop that fails, listing it under Problems until it works. No agent starts on its issue, whatever the role, until a person runs start on the issue; the issue's other agents carry on, and its merge still runs. Stopping an investigator ends its investigation, and the group's next one waits investigate_every. The stop is in the event log, so it outlasts a restart. Refused from an agent, and for an agent that has ended or is already stopped.",
             acts: true,
             schema: json!({"type": "object", "properties": {
                 "agent": {"type": "string", "description": "The agent, as status lists it, such as author-3."}
@@ -502,9 +496,6 @@ fn command(name: &str, args: &Value) -> Result<Command, String> {
             failed: numbers(args, "failed_checks")?,
             open: numbers(args, "open_points")?,
         },
-        "retry" => Command::Retry {
-            issue: issue(args)?,
-        },
         "rule" => Command::Rule {
             issue: issue(args)?,
             approve: args
@@ -668,7 +659,7 @@ pub fn handle(
                     "protocolVersion": version,
                     "capabilities": {"tools": {}},
                     "serverInfo": {"name": "temet-work", "version": env!("CARGO_PKG_VERSION")},
-                    "instructions": "temet-work runs issues through refine, work, review, merge, deploy and verify. Read the state with status and issue, look into an agent's terminal with screen, and report your step done with the tool your brief names."
+                    "instructions": "temet-work runs issues through refine, work, review and merge. Read the state with status and issue, look into an agent's terminal with screen, and report your step done with the tool your brief names."
                 }),
             )
         }
@@ -767,7 +758,7 @@ mod tests {
                 "change", "ci", "closed", "issue", "screen", "search", "settings", "show", "status"
             ]
         );
-        assert_eq!(names(Level::Act).len(), 29);
+        assert_eq!(names(Level::Act).len(), 28);
     }
 
     #[test]
