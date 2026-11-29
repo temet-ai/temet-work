@@ -45,6 +45,18 @@ pub struct IssueDrag {
     pub key: SharedString,
     pub lane: Option<SharedString>,
     pub stage: Option<Stage>,
+    /// The stages the issue may move to, as the daemon says; `None` takes any.
+    pub moves: Option<Vec<Stage>>,
+}
+
+impl IssueDrag {
+    /// Whether a cell of `lane` at `stage` takes the card: another stage of its own lane, and
+    /// one it may move to.
+    pub fn takes(&self, lane: &SharedString, stage: Stage) -> bool {
+        self.lane.as_ref() == Some(lane)
+            && self.stage != Some(stage)
+            && self.moves.as_ref().is_none_or(|m| m.contains(&stage))
+    }
 }
 
 /// Closes a card's actions menu: the menu's items call it once they have done their work, as
@@ -54,6 +66,7 @@ pub type Dismiss = Rc<dyn Fn(&mut Window, &mut App)>;
 type Action = Rc<dyn Fn(&mut Window, &mut App)>;
 type Menu = Rc<dyn Fn(Dismiss, &mut Window, &mut App) -> AnyElement>;
 type OnAgent = Rc<dyn Fn(&SharedString, &mut Window, &mut App)>;
+type TakesAgent = Rc<dyn Fn(&SharedString) -> bool>;
 
 /// An agent's tag on the card, and when it joined or started to leave.
 #[derive(Clone, Debug)]
@@ -85,7 +98,9 @@ pub struct IssueCard {
     menu_open: bool,
     movable: bool,
     from: Option<(SharedString, Stage)>,
+    moves: Option<Vec<Stage>>,
     on_agent_drop: Option<OnAgent>,
+    takes_agent: Option<TakesAgent>,
     places: Option<Places>,
     grab: Option<Rc<Cell<Point<Pixels>>>>,
 }
@@ -106,7 +121,9 @@ impl IssueCard {
             menu_open: false,
             movable: false,
             from: None,
+            moves: None,
             on_agent_drop: None,
+            takes_agent: None,
             places: None,
             grab: None,
         }
@@ -168,6 +185,19 @@ impl IssueCard {
     /// The lane and stage the card sits in on a StageBoard, which its drag carries.
     pub(crate) fn drag_from(mut self, lane: SharedString, stage: Stage) -> Self {
         self.from = Some((lane, stage));
+        self
+    }
+
+    /// The stages the issue may move to, which the board's cells take it on; any when `None`.
+    pub(crate) fn moves(mut self, moves: Option<Vec<Stage>>) -> Self {
+        self.moves = moves;
+        self
+    }
+
+    /// Which dropped agents the card takes, such as those the daemon may assign to it; one it
+    /// does not take neither marks the card nor calls `on_agent_drop`.
+    pub(crate) fn takes_agent(mut self, takes: impl Fn(&SharedString) -> bool + 'static) -> Self {
+        self.takes_agent = Some(Rc::new(takes));
         self
     }
 
@@ -410,6 +440,7 @@ impl RenderOnce for IssueCard {
                 key: self.key.clone(),
                 lane: self.from.as_ref().map(|(lane, _)| lane.clone()),
                 stage: self.from.as_ref().map(|(_, stage)| *stage),
+                moves: self.moves.clone(),
             };
             let (key, title) = (self.key.clone(), self.title.clone());
             let grab = self.grab.clone();
@@ -426,9 +457,13 @@ impl RenderOnce for IssueCard {
         if let Some(handler) = self.on_agent_drop {
             let moved = state.clone();
             let dropped = state.clone();
+            let takes = self.takes_agent.clone();
+            let takes_drop = self.takes_agent.clone();
             el = el
                 .on_drag_move::<AgentDrag>(move |event, _, cx| {
-                    let inside = event.bounds.contains(&event.event.position);
+                    let agent = &event.drag(cx).id;
+                    let allowed = takes.as_ref().is_none_or(|t| t(agent));
+                    let inside = allowed && event.bounds.contains(&event.event.position);
                     moved.update(cx, |s, cx| {
                         if s.over != inside {
                             s.over = inside;
@@ -441,7 +476,9 @@ impl RenderOnce for IssueCard {
                         s.over = false;
                         cx.notify();
                     });
-                    handler(&drag.id, window, cx);
+                    if takes_drop.as_ref().is_none_or(|t| t(&drag.id)) {
+                        handler(&drag.id, window, cx);
+                    }
                 });
         }
         el

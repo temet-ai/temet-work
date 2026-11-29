@@ -637,6 +637,8 @@ mod board {
             agents: Vec::new(),
             decisions,
             updated: None,
+            moves: None,
+            assignable: None,
         }
     }
 

@@ -733,7 +733,11 @@ fn milestones(view: &View, project: &ProjectId, now_ms: u64) -> Vec<Milestone> {
 
 /// The board's lanes: one per milestone the List shows, in the same order, closed at first when
 /// no group of the project takes it; each card with its open decisions.
-fn lanes(view: &View, milestones: &[Milestone]) -> Vec<BoardLane> {
+fn lanes(
+    view: &View,
+    milestones: &[Milestone],
+    details: &HashMap<SharedString, IssueDetail>,
+) -> Vec<BoardLane> {
     let open = open_decisions(view);
     milestones
         .iter()
@@ -754,6 +758,18 @@ fn lanes(view: &View, milestones: &[Milestone]) -> Vec<BoardLane> {
                     agents: Vec::new(),
                     decisions: open.get(i.key.as_ref()).copied().unwrap_or(0),
                     updated: (!i.updated.is_empty()).then(|| i.updated.clone()),
+                    moves: Some(
+                        details
+                            .get(&i.key)
+                            .map(|d| d.moves.clone())
+                            .unwrap_or_default(),
+                    ),
+                    assignable: Some(
+                        details
+                            .get(&i.key)
+                            .map(|d| d.assignable.iter().map(|a| a.id.clone()).collect())
+                            .unwrap_or_default(),
+                    ),
                 })
                 .collect(),
         })
@@ -823,7 +839,7 @@ pub fn project_view(view: &View, project: Option<&ProjectId>, now_ms: u64) -> Op
                 text: s(text.clone()),
             })
             .collect(),
-        lanes: lanes(view, &milestones),
+        lanes: lanes(view, &milestones, &details),
         milestones,
         details,
         daemon: daemon(view, now_ms),

@@ -546,6 +546,8 @@ fn board_issue(
         agents: agent.map(running).into_iter().collect(),
         decisions: 0,
         updated: Some(updated.to_string().into()),
+        moves: None,
+        assignable: None,
     }
 }
 

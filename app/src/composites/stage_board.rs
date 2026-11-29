@@ -24,7 +24,12 @@ use std::collections::hash_map::DefaultHasher;
 use std::collections::{HashMap, HashSet};
 use std::hash::{Hash, Hasher};
 use std::rc::Rc;
-use std::time::Instant;
+use std::time::{Duration, Instant};
+
+/// How long a card let go on another stage waits for the daemon's view to move it there. A move
+/// the daemon refused, or one that came later, then travels from where the card was drawn, not
+/// from where it was let go.
+const DROP_WAIT: Duration = Duration::from_secs(2);
 
 use gpui::{
     AnyElement, App, Bounds, ElementId, Entity, InteractiveElement, IntoElement, ParentElement,
@@ -55,6 +60,12 @@ pub struct BoardIssue {
     pub decisions: usize,
     /// How long ago it changed.
     pub updated: Option<SharedString>,
+    /// The stages the issue may move to, as the daemon says; a drag is taken only on these.
+    /// `None` takes any other stage of its lane.
+    pub moves: Option<Vec<Stage>>,
+    /// The agents that may be assigned to it, by id, as the daemon says; a dropped agent is
+    /// taken only from these. `None` takes any.
+    pub assignable: Option<Vec<SharedString>>,
 }
 
 /// A row of the board, such as a milestone, with its issues.
@@ -148,8 +159,10 @@ struct Leaving {
 /// How the board stands between frames.
 #[derive(Default)]
 struct BoardState {
-    /// The lanes the person closed or opened, by id, against their `default_open`.
-    toggled: HashSet<SharedString>,
+    /// The lanes the person opened (true) or closed (false), by id; a lane they have not
+    /// touched follows its `default_open`, so a default that changes later does not undo
+    /// their choice.
+    chosen: HashMap<SharedString, bool>,
     /// The cells showing all their cards: lane id and stage.
     more: HashSet<(SharedString, Stage)>,
     /// Cards moved into a cell, which stay in view past `limit` until that cell is shown in full
@@ -178,7 +191,7 @@ struct BoardState {
     /// Where the pointer took hold of the dragged card, from the card's top left.
     grab: Rc<Cell<Point<Pixels>>>,
     /// The card last let go on another stage, and where its top left was then.
-    dropped: Option<(SharedString, Point<Pixels>)>,
+    dropped: Option<(SharedString, Point<Pixels>, Instant)>,
     /// The board's sideways scroll.
     scroll: ScrollHandle,
     /// The selected card the board last brought out from under the pane.
@@ -414,6 +427,8 @@ impl RenderOnce for StageBoard {
                 None => HashSet::new(),
             };
             s.kept.extend(moved.iter().cloned());
+            // A card that has left the board, such as one done, is not kept for it.
+            s.kept.retain(|k| cells.contains_key(k));
             s.cells = Some(cells.clone());
             moved
         });
@@ -424,7 +439,11 @@ impl RenderOnce for StageBoard {
         {
             let now = state.read(cx);
             for lane in &self.lanes {
-                let open = lane.default_open != now.toggled.contains(&lane.id);
+                let open = now
+                    .chosen
+                    .get(&lane.id)
+                    .copied()
+                    .unwrap_or(lane.default_open);
                 if !open {
                     continue;
                 }
@@ -489,17 +508,32 @@ impl RenderOnce for StageBoard {
                 .map(|(k, l)| (k.clone(), l.clone()))
                 .collect()
         });
+        // Frames while anything leaves, so it goes when its closing ends, a closed lane's counts
+        // then show, under reduced motion too, where the fade asks for no frame after its last.
+        if !leaving.is_empty() {
+            window.request_animation_frame();
+        }
 
+        // A drag that ended without a drop leaves nothing marked, so a later drag of something
+        // else, such as an agent, does not bring it back.
+        if !cx.has_active_drag() && state.read(cx).dragging.is_some() {
+            state.update(cx, |s, _| {
+                s.dragging = None;
+                s.over = None;
+            });
+        }
         let now = state.read(cx);
-        // A drag that ended without a drop leaves nothing marked.
-        let dragging = now.dragging.clone().filter(|_| cx.has_active_drag());
+        let dragging = now.dragging.clone();
         let over = now.over.clone().filter(|_| dragging.is_some());
         let places = now.places.clone();
         let scroll = now.scroll.clone();
         let grab = now.grab.clone();
-        let dropped = now.dropped.clone();
+        let dropped = now
+            .dropped
+            .clone()
+            .filter(|(.., since)| at.saturating_duration_since(*since) < DROP_WAIT);
         let measured_width = now.width;
-        let toggled = now.toggled.clone();
+        let chosen = now.chosen.clone();
 
         // The layout as it is now: the items, where they go and the columns in use. A change to
         // it is what moves the cards.
@@ -522,7 +556,11 @@ impl RenderOnce for StageBoard {
         gone.hash(&mut hasher);
         used.hash(&mut hasher);
         for lane in &self.lanes {
-            (lane.default_open != toggled.contains(&lane.id)).hash(&mut hasher);
+            chosen
+                .get(&lane.id)
+                .copied()
+                .unwrap_or(lane.default_open)
+                .hash(&mut hasher);
         }
         places.layout(hasher.finish());
 
@@ -577,7 +615,14 @@ impl RenderOnce for StageBoard {
             .child(
                 canvas(
                     move |b, _, cx| {
-                        measured.update(cx, |s, _| s.head = Some(b));
+                        measured.update(cx, |s, cx| {
+                            // The copy of the head row that stays at the top is placed from
+                            // these, so a change draws again.
+                            if s.head != Some(b) {
+                                s.head = Some(b);
+                                cx.notify();
+                            }
+                        });
                     },
                     |_, _, _, _| {},
                 )
@@ -589,7 +634,7 @@ impl RenderOnce for StageBoard {
 
         let mut rows: Vec<AnyElement> = vec![head.into_any_element()];
         for lane in &self.lanes {
-            let open = lane.default_open != toggled.contains(&lane.id);
+            let open = chosen.get(&lane.id).copied().unwrap_or(lane.default_open);
             let toggle = state.clone();
             let lane_id = lane.id.clone();
             let forget: Vec<SharedString> = lane.issues.iter().map(|i| i.key.clone()).collect();
@@ -611,9 +656,7 @@ impl RenderOnce for StageBoard {
                                 s.kept.remove(k);
                             }
                         }
-                        if !s.toggled.remove(&lane_id) {
-                            s.toggled.insert(lane_id.clone());
-                        }
+                        s.chosen.insert(lane_id.clone(), !open);
                         cx.notify();
                     });
                 });
@@ -641,9 +684,7 @@ impl RenderOnce for StageBoard {
                 if !used[col] {
                     cell = apply(cell, Class::BoardCellEmpty, cx);
                 }
-                let takes = dragging
-                    .as_ref()
-                    .is_some_and(|d| d.lane.as_ref() == Some(&lane.id) && d.stage != Some(stage));
+                let takes = dragging.as_ref().is_some_and(|d| d.takes(&lane.id, stage));
                 if takes {
                     cell = apply(cell, Class::BoardCellReady, cx);
                 }
@@ -675,7 +716,10 @@ impl RenderOnce for StageBoard {
                     match slot {
                         Slot::Card(issue) => {
                             let card = self.card(issue, &lane.id, &places, &grab, window, cx);
-                            let from = dropped.as_ref().filter(|(k, _)| k == key).map(|(_, p)| *p);
+                            let from = dropped
+                                .as_ref()
+                                .filter(|(k, ..)| k == key)
+                                .map(|(_, p, _)| *p);
                             items.push(
                                 Travel::new(key.clone(), &places, card, window, cx)
                                     .lead(moved.contains(key), from)
@@ -784,15 +828,15 @@ impl RenderOnce for StageBoard {
                             });
                         })
                         .on_drop::<IssueDrag>(move |drag, window, cx| {
-                            // Only another stage of the card's own lane takes it.
-                            let takes =
-                                drag.lane.as_ref() == Some(&lane_id) && drag.stage != Some(stage);
+                            // Only another stage of the card's own lane, one it may move to,
+                            // takes it.
+                            let takes = drag.takes(&lane_id, stage);
                             let at = window.mouse_position() - grab.get();
                             dropped.update(cx, |s, cx| {
                                 s.dragging = None;
                                 s.over = None;
                                 if takes {
-                                    s.dropped = Some((drag.key.clone(), at));
+                                    s.dropped = Some((drag.key.clone(), at, motion::now(cx)));
                                 }
                                 cx.notify();
                             });
@@ -812,12 +856,13 @@ impl RenderOnce for StageBoard {
                     .into_any_element(),
             );
         }
-        // The point a dropped card travels from is used once.
-        if dropped.is_some()
-            && moved
-                .iter()
-                .any(|k| dropped.as_ref().is_some_and(|d| &d.0 == k))
-        {
+        // The point a dropped card travels from is used once, and not past DROP_WAIT.
+        let used_or_old = state.read(cx).dropped.is_some()
+            && (dropped.is_none()
+                || moved
+                    .iter()
+                    .any(|k| dropped.as_ref().is_some_and(|d| &d.0 == k)));
+        if used_or_old {
             state.update(cx, |s, _| s.dropped = None);
         }
 
@@ -828,9 +873,10 @@ impl RenderOnce for StageBoard {
             move |b, window, cx| {
                 let clip = window.content_mask().bounds;
                 noted.update(cx, |s, cx| {
+                    let changed = s.board != Some((b, clip)) || s.width != Some(b.size.width);
                     s.board = Some((b, clip));
-                    if s.width != Some(b.size.width) {
-                        s.width = Some(b.size.width);
+                    s.width = Some(b.size.width);
+                    if changed {
                         cx.notify();
                     }
                 });
@@ -933,6 +979,7 @@ impl StageBoard {
             .selected(self.selected.as_ref() == Some(&issue.key))
             .movable(self.on_move.is_some())
             .drag_from(lane.clone(), issue.stage)
+            .moves(issue.moves.clone())
             .grab(grab.clone())
             .places(places.clone());
         if let Some(open) = self.on_open.clone() {
@@ -941,7 +988,10 @@ impl StageBoard {
         }
         if let Some(assign) = self.on_assign.clone() {
             let key = issue.key.clone();
-            card = card.on_agent_drop(move |agent, window, cx| assign(agent, &key, window, cx));
+            let allowed = issue.assignable.clone();
+            card = card
+                .takes_agent(move |agent| allowed.as_ref().is_none_or(|a| a.contains(agent)))
+                .on_agent_drop(move |agent, window, cx| assign(agent, &key, window, cx));
         }
         if let Some(menu) = self.menu.clone() {
             let probe: Dismiss = Rc::new(|_, _| {});

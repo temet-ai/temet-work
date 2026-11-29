@@ -479,7 +479,7 @@ impl Element for Travel {
         cx: &mut App,
     ) -> Option<ContentMask<Pixels>> {
         let still = reduced(cx);
-        let (offset, mask) = {
+        let (offset, mask, leading) = {
             let mut inner = self.places.0.borrow_mut();
             let rel = bounds.origin - inner.origin;
             let frame = inner.frame;
@@ -532,6 +532,9 @@ impl Element for Travel {
                 }
             }
             place.drawn = rel + offset;
+            // The item the person moved goes over the others for the whole of its travel, not
+            // only the frame it set off in.
+            let leading = place.moving.is_some_and(|(_, _, lead)| lead);
             // An arriving item opens downward from its top edge once the others have made room.
             let mask = place.arrived.and_then(|at| {
                 if still {
@@ -547,15 +550,18 @@ impl Element for Travel {
                     bounds: shown_part(bounds, clipped(arrive, p)),
                 })
             });
-            (offset, mask)
+            (offset, mask, leading)
         };
-        self.deferred = self.lead && offset != Point::default();
+        self.deferred = leading && offset != Point::default();
         let child = self.child.as_mut().expect("prepainted once");
         if self.deferred {
             let child = self.child.take().expect("prepainted once");
             window.with_element_offset(offset, |window| {
                 let at = window.element_offset();
-                window.defer_draw(child, at, 1, None);
+                // Cut to the area it travels in, so it passes under the pane and the heads that
+                // stay at the top.
+                let clip = window.content_mask();
+                window.defer_draw(child, at, 1, Some(clip));
             });
         } else {
             window.with_element_offset(offset, |window| {
@@ -951,6 +957,23 @@ impl Change {
         }
     }
 
+    /// How long the old content takes to close: a key picked within it leaves the old one
+    /// closing.
+    pub fn closing(cx: &App) -> Duration {
+        Self::times(cx).0
+    }
+
+    /// How long the old content closes, and how long the whole change takes.
+    fn times(cx: &App) -> (Duration, Duration) {
+        let (old_step, new_step) = (step(steps::CHANGE_OLD), step(steps::CHANGE_NEW));
+        if reduced(cx) {
+            let f = fade_time(movement_of(steps::CHANGE_NEW));
+            (f, f + f)
+        } else {
+            (ends(old_step), ends(old_step).max(ends(new_step)))
+        }
+    }
+
     /// The content shown for `key` before, drawn closing while it gives way.
     pub fn before(mut self, key: impl Into<SharedString>, content: impl IntoElement) -> Self {
         self.before = Some((key.into(), content.into_any_element()));
@@ -966,25 +989,26 @@ impl RenderOnce for Change {
             old: None,
         });
         let at = now(cx);
+        // First the old content closes, then the new one opens, as change's steps say; under
+        // reduced motion each fades as its rule says, one after the other.
+        let still = reduced(cx);
+        let (closing, total) = Self::times(cx);
         state.update(cx, |s, _| {
-            if s.key.as_ref() != Some(&key)
-                && let Some(old) = s.key.replace(key.clone())
-            {
-                s.old = Some((old, at));
+            if s.key.as_ref() != Some(&key) {
+                let shown = s.key.replace(key.clone());
+                // A key picked while the one before it is still closing: that one goes on
+                // closing, and the key that never showed does not close at all.
+                let closing_now = s
+                    .old
+                    .as_ref()
+                    .is_some_and(|(_, since)| at.saturating_duration_since(*since) < closing);
+                if !closing_now && let Some(old) = shown {
+                    s.old = Some((old, at));
+                }
             }
         });
         let Some((old, since)) = state.read(cx).old.clone() else {
             return self.content;
-        };
-        // First the old content closes, then the new one opens, as change's steps say; under
-        // reduced motion each fades as its rule says, one after the other.
-        let (old_step, new_step) = (step(steps::CHANGE_OLD), step(steps::CHANGE_NEW));
-        let still = reduced(cx);
-        let (closing, total) = if still {
-            let f = fade_time(movement_of(steps::CHANGE_NEW));
-            (f, f + f)
-        } else {
-            (ends(old_step), ends(old_step).max(ends(new_step)))
         };
         let gone = now(cx).saturating_duration_since(since);
         if gone >= total {

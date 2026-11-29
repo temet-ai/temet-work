@@ -1131,6 +1131,8 @@ fn board_issue(key: &str, stage: Stage) -> BoardIssue {
         agents: Vec::new(),
         decisions: 0,
         updated: Some("6 min ago".into()),
+        moves: None,
+        assignable: None,
     }
 }
 
