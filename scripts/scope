@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # The folders a branch's work is in, and the check that keeps a session's commits inside them.
 #
-#   scripts/scope crates/runner crates/runner-herdr   name this branch's folders, once
+#   scripts/scope crates/services/herdr crates/parts/runner   name this branch's folders, once
 #   scripts/scope                                      show this branch's folders
 #   scripts/scope --all                                show every branch's folders
 #   scripts/scope --check                              the pre-commit check (scripts/hooks/pre-commit)
@@ -51,7 +51,7 @@ check() {
         while IFS= read -r p; do scope+=("$p"); done < <(folders "$branch")
         if [ ${#scope[@]} -eq 0 ]; then
             say "pre-commit: refused, branch $branch names no folders yet. Name the folders its work"
-            say "is in, once: scripts/scope crates/runner [crates/runner-herdr ...]. docs/ and .md files"
+            say "is in, once: scripts/scope crates/parts/runner [crates/services/herdr ...]. docs/ and .md files"
             say "are always open. The root Cargo.toml, crates/core, src/ and tests/ rebuild the whole workspace:"
             say "name them only when this branch's work changes them."
             exit 1

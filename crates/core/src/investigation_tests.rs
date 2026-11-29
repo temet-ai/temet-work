@@ -1502,7 +1502,7 @@ fn file_is_refused_for_an_open_issue_with_the_same_title() {
         .filing(Some(&me), &file("ankh", " ", None))
         .expect_err("no title");
     assert_eq!(empty, "an issue needs a title");
-    // An issue the loop closed after verifying it is no duplicate.
+    // An issue the loop closed after its merge is no duplicate.
     let mut w = w;
     close_by_loop(&mut w, "ankh", "1");
     assert!(w.filing(Some(&me), &file("ankh", "issue 1", None)).is_ok());
@@ -1526,14 +1526,13 @@ fn close_by_person(w: &mut World, project: &str, key: &str, title: &str, order: 
     titled(w, project, key, title, order, true);
 }
 
-/// The loop closes `project#key`, which it holds, after verifying it.
+/// The loop closes `project#key`, which it holds, after its merge.
 fn close_by_loop(w: &mut World, project: &str, key: &str) {
     let issue = IssueId::new(project, key);
-    w.issues.get_mut(&issue).expect("held").stage = Stage::Verifying;
-    w.apply(&Event::Verified {
+    w.issues.get_mut(&issue).expect("held").stage = Stage::Merging;
+    w.apply(&Event::Merged {
         issue: issue.clone(),
-        passed: true,
-        output: String::new(),
+        repo: None,
     });
     assert!(w.issues[&issue].closed_by_loop, "{issue}");
 }
@@ -1707,26 +1706,13 @@ fn an_issue_closed_after_its_pull_request_merged_is_not_a_persons_close() {
             issue: issue.clone(),
             repo: None,
         },
-        Event::Deployed {
-            issue: issue.clone(),
-        },
     ] {
         w.apply(&e);
     }
-    assert_eq!(w.issues[&issue].stage, Stage::Verifying);
-    // The pull request closed the issue as it merged; the sync is ignored while
-    // the issue is verifying.
-    sync(&mut w, true);
-    assert_eq!(w.issues[&issue].stage, Stage::Verifying);
-    w.apply(&Event::Verified {
-        issue: issue.clone(),
-        passed: false,
-        output: "the bridge is still down".into(),
-    });
-    assert!(w.issues[&issue].merged.is_empty());
+    // The pull request closed the issue as it merged, and the loop closed it.
     sync(&mut w, true);
     assert_eq!(w.issues[&issue].stage, Stage::Done);
-    assert!(!w.issues[&issue].closed_by_loop);
+    assert!(w.issues[&issue].closed_by_loop);
 
     let brief = brief_of(&w);
     assert_eq!(closed_list(&brief), None, "{brief}");
@@ -1736,15 +1722,12 @@ fn an_issue_closed_after_its_pull_request_merged_is_not_a_persons_close() {
             .is_ok()
     );
 
-    // Reopened, it starts again, and a close of it then is a person's.
+    // Reopened and closed again in the tracker, it stays the loop's: a close
+    // of an issue the loop closed is not a person's no.
     sync(&mut w, false);
     sync(&mut w, true);
     let brief = brief_of(&w);
-    assert_eq!(
-        closed_list(&brief),
-        Some(vec!["- ankh#7 Mend the bridge"]),
-        "{brief}"
-    );
+    assert_eq!(closed_list(&brief), None, "{brief}");
 }
 
 #[test]

@@ -66,8 +66,8 @@ temet-work resume                           a person's: lift the hold, so work s
 temet-work move ISSUE STAGE                 a person's: move an issue back to new, to be refined
                                             again, or to ready, for a new author; STAGE is one of
                                             new, refining, ready, working, in_review, fixing,
-                                            arbitration, merging, deploying, verifying, done, and
-                                            any other move is refused with its reason
+                                            arbitration, merging, done, and any other move is
+                                            refused with its reason
 temet-work stop AGENT                       a person's: stop one agent's terminal; no agent starts
                                             on its issue until temet-work start ISSUE
 temet-work start ISSUE                      a person's: let agents start again on an issue whose
@@ -505,7 +505,6 @@ pub fn request(
                 open,
             }
         }
-        "retry" => Command::Retry { issue: issue()? },
         "move" => Command::Move {
             issue: issue()?,
             stage: StageWord::parse(arg(2, "STAGE")?)?,
@@ -567,7 +566,7 @@ pub fn request(
             target: Target::parse(arg(1, "TARGET")?),
             role,
             key: arg(2, "KEY")?.to_string(),
-            // A command such as `make deploy` may arrive as separate words.
+            // A value of several words may arrive as separate words.
             value: {
                 arg(3, "VALUE")?;
                 args[3..].join(" ")
@@ -705,7 +704,7 @@ pub(crate) mod tests {
             read("move radar#1 sideways"),
             Err(
                 "no stage sideways; the stages are new, refining, ready, working, in_review, \
-                 fixing, arbitration, merging, deploying, verifying, done"
+                 fixing, arbitration, merging, done"
                     .into()
             )
         );
@@ -1133,7 +1132,6 @@ pub(crate) mod tests {
             "screen author-1 --json",
             "ready ankh#1 --json",
             "review ankh#1 approve --json",
-            "retry ankh#1 --json",
             "settings radar --json",
             "unset radar model --json",
             "set radar --json model opus",
@@ -1148,8 +1146,8 @@ pub(crate) mod tests {
         }
         // In free text it is a word like any other.
         assert!(matches!(
-            read("set radar verify gh run list --json status"),
-            Ok(Command::Set { value, .. }) if value == "gh run list --json status"
+            read("set radar investigate ask the Guild --json first"),
+            Ok(Command::Set { value, .. }) if value == "ask the Guild --json first"
         ));
         assert!(matches!(
             read("rule ankh#1 fix print --json too"),
@@ -1275,9 +1273,13 @@ pub(crate) mod tests {
                 role: Some(Role::Author)
             }
         );
-        let deploy =
-            request(&args("set radar deploy make deploy"), None, no_files).expect("request");
-        assert!(matches!(deploy.command, Command::Set { value, .. } if value == "make deploy"));
+        let words = request(
+            &args("set radar investigate mind the clacks"),
+            None,
+            no_files,
+        )
+        .expect("request");
+        assert!(matches!(words.command, Command::Set { value, .. } if value == "mind the clacks"));
         assert!(request(&args("set radar model"), None, no_files).is_err());
         assert!(
             request(&args("set radar --role janitor model x"), None, no_files)

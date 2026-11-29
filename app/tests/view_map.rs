@@ -203,11 +203,9 @@ fn the_stage_counts_have_every_stage_with_done_from_the_view() {
             ("fixing", 1),
             ("with arbiter", 0),
             ("merging", 0),
-            ("deploying", 0),
-            ("verifying", 0),
             ("done", 2),
         ],
-        "all 11 stages in the daemon's order; unseen#1 is another project's"
+        "all 9 stages in the daemon's order; unseen#1 is another project's"
     );
 }
 
@@ -775,8 +773,6 @@ fn each_stage_word_of_the_view_has_its_own_stage() {
         ("fixing", "fixing"),
         ("arbitration", "with arbiter"),
         ("merging", "merging"),
-        ("deploying", "deploying"),
-        ("verifying", "verifying"),
         ("done", "done"),
     ];
     let mut stages = Vec::new();

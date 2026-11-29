@@ -21,7 +21,7 @@ pub type Note = Box<dyn Any + Send>;
 
 /// I/O a part asked for.
 pub enum Work {
-    /// A call that blocks, such as a child process the adapter waits on. The
+    /// A call that blocks, such as a child process the service waits on. The
     /// daemon runs it on a thread of its pool.
     Blocking(Box<dyn FnOnce() -> Note + Send>),
     /// A future. The daemon runs it on its runtime, where waiting holds no
@@ -142,7 +142,7 @@ pub fn block_on<F: Future>(future: F) -> F::Output {
     }
 }
 
-/// Asks the daemon to call a part's [`crate::Part::due`] soon. An adapter
+/// Asks the daemon to call a part's [`crate::Part::due`] soon. A service
 /// calls it from a thread of its own when something it follows has news, such
 /// as a terminal's new state, so the part takes it in at once and not at a
 /// time it set. Calling it again before the part is called costs nothing.

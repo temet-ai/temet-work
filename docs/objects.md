@@ -41,8 +41,8 @@ its tracker gives. The other objects are not built yet.
 
 A group takes an issue; the refiner writes its plan; an author works on it in a work folder
 and opens a pull request; a reviewer reviews it in rounds, and an arbiter settles a dispute;
-CI and the checks pass; it merges, deploys and is checked in a real session; the issue
-closes and the group takes the next one. Each choice along the way is a decision a person
+CI and the checks pass; it merges in each repository in turn; the issue closes and the
+group takes the next one. Each choice along the way is a decision a person
 can overturn, and overturns change the rules agents work by.
 
 ## Where each object shows in the app

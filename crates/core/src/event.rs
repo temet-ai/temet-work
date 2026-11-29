@@ -44,11 +44,11 @@ pub enum Event {
     ProjectAdded {
         /// The project.
         project: ProjectId,
-        /// The id of the tracker adapter that holds its issues.
+        /// The id of the tracker service that holds its issues.
         tracker: String,
         /// The tracker's own name for it.
         name: String,
-        /// The id of the code-host adapter that holds its pull requests; the
+        /// The id of the code-host service that holds its pull requests; the
         /// tracker's when left out.
         #[serde(default)]
         code_host: Option<String>,
@@ -64,7 +64,7 @@ pub enum Event {
         name: String,
         /// The repositories in it.
         projects: Vec<ProjectId>,
-        /// The tracker adapter that holds its own issues; empty for none.
+        /// The tracker service that holds its own issues; empty for none.
         #[serde(default)]
         tracker: String,
         /// The tracker's own name for its project.
@@ -95,16 +95,20 @@ pub enum Event {
         /// Who removed it.
         by: String,
     },
-    /// A project's deploy and verify commands were set. Older logs hold these;
-    /// they are read as project-level settings.
+    /// A project's commands were set. Older logs hold these; `ci` is read as a
+    /// project-level setting. temet-work no longer deploys, so `deploy`,
+    /// `verify` and `run_in` are not read.
     ProjectCommandsSet {
         /// The project.
         project: ProjectId,
-        /// Run after a merge; none means merged is deployed.
+        /// Not read: the command once run after a merge.
+        #[serde(default)]
         deploy: Option<String>,
-        /// Run after a deploy, to check it works; none means deployed is verified.
+        /// Not read: the command once run after a deploy.
+        #[serde(default)]
         verify: Option<String>,
-        /// The folder both run in.
+        /// Not read: the folder both ran in.
+        #[serde(default)]
         run_in: Option<String>,
         /// Whether its pull requests run CI; with none, the plan's checks are left
         /// to the reviewer. Runs CI when left out.
@@ -343,12 +347,14 @@ pub enum Event {
         #[serde(default)]
         repo: Option<ProjectId>,
     },
-    /// The change deployed.
+    /// The change deployed. Older logs hold these, from when temet-work
+    /// deployed what merged; they change nothing.
     Deployed {
         /// The issue.
         issue: IssueId,
     },
-    /// The real-session check after deploy finished.
+    /// The check after a deploy finished. Older logs hold these; they change
+    /// nothing.
     Verified {
         /// The issue.
         issue: IssueId,
@@ -358,7 +364,8 @@ pub enum Event {
         #[serde(default)]
         output: String,
     },
-    /// A person asked for the issue's deploy or verify to run again, now.
+    /// A person asked for the issue's deploy or verify to run again. Older logs
+    /// hold these; they change nothing.
     Retried {
         /// The issue.
         issue: IssueId,

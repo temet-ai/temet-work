@@ -409,8 +409,6 @@ fn word(stage: Stage) -> StageWord {
         Stage::Fixing => StageWord::Fixing,
         Stage::WithArbiter => StageWord::Arbitration,
         Stage::Merging => StageWord::Merging,
-        Stage::Deploying => StageWord::Deploying,
-        Stage::Verifying => StageWord::Verifying,
         Stage::Done => StageWord::Done,
     }
 }

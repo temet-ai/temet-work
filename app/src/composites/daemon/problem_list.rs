@@ -16,9 +16,9 @@ use crate::theme::Intent;
 /// One thing that is wrong now, as the daemon reports it.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Problem {
-    /// What it is about, such as "deploy clacks#203".
+    /// What it is about, such as "errored: author-4".
     pub name: SharedString,
-    /// What is wrong, such as "failed 3 times: the release was refused (exit 2)".
+    /// What is wrong, such as "author-4 stopped on an error: usage limit reached".
     pub text: SharedString,
 }
 

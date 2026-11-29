@@ -1,7 +1,7 @@
 //! The example in `docs/settings.md`, loaded as a configuration and run by the
 //! two runtimes it names: what each program is started with.
 
-#![cfg(all(feature = "runtime-claude", feature = "runtime-codex"))]
+#![cfg(all(feature = "harness-claude", feature = "harness-codex"))]
 
 use temet_work::config::Config;
 use temet_work_core::ids::{GroupId, IssueId, MilestoneId, ProjectId};
@@ -21,8 +21,8 @@ fn the_documented_example_gives_each_runtime_only_its_own_model() {
     let config = Config::parse(example()).expect("the example loads");
     let mut runtime = temet_work::parts()
         .into_iter()
-        .find(|p| p.id() == "runtime")
-        .expect("the runtime family");
+        .find(|p| p.id() == "harness")
+        .expect("the harness part");
     let mut world = World::default();
     world
         .catalog

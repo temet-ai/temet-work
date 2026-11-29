@@ -1,11 +1,11 @@
-//! A project's `code_host` picks its adapter, whatever its tracker is, and a
+//! A project's `code_host` picks its service, whatever its tracker is, and a
 //! GitLab project's repository is the full group path.
 
 #![cfg(all(feature = "codehost-github", feature = "codehost-gitlab"))]
 
 use std::sync::{Arc, Mutex};
 
-use temet_work_codehost::CodeHosts;
+use codehost::CodeHosts;
 use temet_work_core::ids::{IssueId, ProjectId};
 use temet_work_core::model::Stage;
 use temet_work_core::{Effect, Event, Outcome, World};
@@ -61,7 +61,7 @@ fn github(seen: Seen) -> String {
 
 struct Gl(Seen);
 
-impl temet_work_codehost_gitlab::Transport for Gl {
+impl gitlab::codehost::Transport for Gl {
     fn glab(&mut self, args: &[&str]) -> Result<String, String> {
         self.0.lock().expect("lock").push(args.join(" "));
         if args.iter().any(|a| a.contains("/jobs")) {
@@ -107,11 +107,11 @@ fn world() -> World {
 fn each_project_reads_its_pull_request_through_the_adapter_its_code_host_names() {
     let (gh, gl) = (Seen::default(), Seen::default());
     let mut part = CodeHosts::default();
-    let api = temet_work_codehost_github::Api::new(&github(gh.clone()), None).expect("api");
-    part.add(Box::new(temet_work_codehost_github::GitHub::with(api)));
-    part.add(Box::new(temet_work_codehost_gitlab::GitLab::with(
-        Box::new(Gl(gl.clone())),
-    )));
+    let api = github::Api::new(&github(gh.clone()), None).expect("api");
+    part.add(Box::new(github::codehost::GitHub::with(api)));
+    part.add(Box::new(gitlab::codehost::GitLab::with(Box::new(Gl(
+        gl.clone()
+    )))));
     assert_eq!(part.ids(), ["github", "gitlab"]);
     let polled = temet_work_core::host::due_here(&mut part, &world(), 0);
     assert_eq!(polled.problem, None);
@@ -152,7 +152,7 @@ fn each_project_reads_its_pull_request_through_the_adapter_its_code_host_names()
 /// A merged request whose main pipeline waits at a manual job.
 struct Held;
 
-impl temet_work_codehost_gitlab::Transport for Held {
+impl gitlab::codehost::Transport for Held {
     fn glab(&mut self, args: &[&str]) -> Result<String, String> {
         Ok(if args[1].contains("/jobs") {
             "[]".into()
@@ -207,9 +207,7 @@ fn a_main_pipeline_held_at_a_manual_job_is_listed_while_the_next_repository_wait
         i.merged.insert(ui);
     }
     let mut part = CodeHosts::default();
-    part.add(Box::new(temet_work_codehost_gitlab::GitLab::with(
-        Box::new(Held),
-    )));
+    part.add(Box::new(gitlab::codehost::GitLab::with(Box::new(Held))));
     let outcome = temet_work_core::host::carry_out_here(&mut part, &Effect::Merge { issue }, &w, 0);
     assert!(
         matches!(&outcome, Outcome::Failed(why) if why.contains("pipeline 9 on main is held at a manual job")),

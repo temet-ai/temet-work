@@ -51,19 +51,18 @@ which is the one in effect.
 
 | Setting | Per role | Read at | Built in | Read by |
 |---|---|---|---|---|
-| `runtime` | yes | every level | `claude` when the build has it; a build without it must set one globally | the runtime family, which picks its adapter by it (`claude`, `codex`) |
-| `model` | yes | every level | the runtime's own default | the agent's brief, so the runtime adapter. A model belongs to one runtime: `model.<runtime>` (`model.codex`) names it, and a plain `model` is recorded as the global runtime's when it is written ("A model belongs to a runtime", below) |
-| `runner` | yes | every level | `herdr` when the build has it, likewise | the runner family, which picks its adapter by it |
+| `runtime` | yes | every level | `claude` when the build has it; a build without it must set one globally | the harness part, which picks its service by it (`claude`, `codex`) |
+| `model` | yes | every level | the runtime's own default | the agent's brief, so the harness. A model belongs to one runtime: `model.<runtime>` (`model.codex`) names it, and a plain `model` is recorded as the global runtime's when it is written ("A model belongs to a runtime", below) |
+| `runner` | yes | every level | `herdr` when the build has it, likewise | the runner part, which picks its service by it |
 | `machine` | yes | every level | none: an author takes a folder on any machine, any other agent runs on the daemon's | the loop, per issue and role, when it picks an author's work folder or where another agent runs (below) |
-| `permission` | yes | every level | `auto` (or `default`, `acceptEdits`, `plan`, `dontAsk`, `bypassPermissions`) | the agent's brief; the Claude adapter's permission mode; the Codex adapter ignores it and always runs `--approve-for-me` |
+| `permission` | yes | every level | `auto` (or `default`, `acceptEdits`, `plan`, `dontAsk`, `bypassPermissions`) | the agent's brief; the Claude service's permission mode; the Codex service ignores it and always runs `--approve-for-me` |
 | `review_rounds` | no | every level | 3 | the loop, per issue |
-| `ci` | no | every level | true | the code-host family, per issue |
-| `deploy`, `verify`, `run_in` | no | every level | none | the deploy part, per issue |
+| `ci` | no | every level | true | the code-host part, per issue |
 | `merge` | no | every level | `squash` (or `merge`, `rebase`) | the code host's merge |
-| `remind_after`, `reminders` | yes | every level | 10 minutes, 2. An idle agent that has never reported working or a finished turn is held as starting for three times `remind_after` (30 minutes), then listed under Problems, and is not reminded or stopped | the runner family, per agent's issue and role |
+| `remind_after`, `reminders` | yes | every level | 10 minutes, 2. An idle agent that has never reported working or a finished turn is held as starting for three times `remind_after` (30 minutes), then listed under Problems, and is not reminded or stopped | the runner part, per agent's issue and role |
 | `starts` | yes | every level | 3 agents of one role that ended while one issue waited on them. Ends whose program was lost, as on a reboot, count separately, up to three times `starts`, and give up with a problem line of their own | the loop, per issue and role |
-| `sync_every` | no | project, area, global | 60 s | the tracker family for each project or area |
-| `ci_every` | no | every level | 30 s | the code-host family for each issue |
+| `sync_every` | no | project, area, global | 60 s | the tracker part for each project or area |
+| `ci_every` | no | every level | 30 s | the code-host part for each issue |
 | `investigate` | no | project, area, global | none | the investigator's brief, under each project's name: lines a person adds, such as the parts of the code another team owns |
 
 The table is the resolver's: `temet-work settings` lists the same keys, and the code reads
@@ -276,7 +275,7 @@ there is refused and names that key: with a model set on `radar#44` while `claud
 global, and `codex` global now, `temet-work unset radar#44 model` names `model.claude`, and
 `temet-work unset radar#44 model.claude` takes it away.
 
-Nine settings only a person sets, at any level and for any role they take. An agent's
+Six settings only a person sets, at any level and for any role they take. An agent's
 plan, `set` or `unset` that names one is refused with the reason, and a refused plan is
 not recorded:
 
@@ -285,9 +284,6 @@ not recorded:
 | `runtime` | a runtime may not follow `permission`, so the runtime decides what an agent may do without asking |
 | `runner` | it follows from the person's machines, not from the issue, and a value for one issue replaces the one a person chose for a role |
 | `review_rounds` | it decides how many rounds of review an issue gets before the arbiter rules, so fewer rounds weaken its review |
-| `deploy` | the daemon runs it as a shell command after a merge |
-| `verify` | the daemon runs it after a deploy |
-| `run_in` | it is the folder `deploy` and `verify` run in |
 | `permission` | it decides what every later agent on the issue may do without asking |
 | `ci` | `false` takes the CI gate off the code the issue's own author writes, in every repository the issue changes |
 | `investigate` | it is text written into every later investigator's brief |
@@ -365,12 +361,11 @@ indented six spaces:
 
 ```
 radar#44, author
-  runtime     claude      global
-  deploy                  project, set by person
-      git pull --ff-only &&
-      make install &&
-      systemctl --user restart radar
-  run_in      /srv/radar  project
+  runtime      claude  global
+  investigate          project, set by person
+      The clacks towers belong to the Grand Trunk:
+      ask before changing them.
+  merge        rebase  project
 ```
 
 Spaces at the end of such a line are not printed.
@@ -393,16 +388,18 @@ Spaces at the end of such a line are not printed.
 - Each setting's `Spec` says whether an agent may set it: `May`, `ForAuthor` (a refiner
   may, for the author only: `model`) or `MayNot`. The plan check, `set`, `unset` and the
   replay of a log all read that, so a new key has to say which it is.
-- A family reports the adapters in its build and its default one; the daemon puts them in
-  the world before it replays the log (`temet_work::start`), which is how a value naming an
-  adapter the build lacks is refused, and how an older log's plain model finds the build's
-  default runtime. The
-  runtime family picks its adapter by `runtime`, the runner family by `runner`. The Codex
-  adapter (`temet-work-runtime-codex`) is the second runtime.
-- Every family is tested with two adapters compiled in at once, so "the first one wins"
+- A part reports the services in its build and its default one; the daemon puts them in
+  the world before it replays the log (`temet_work::start`), which is how a value naming a
+  service the build lacks is refused, and how an older log's plain model finds the build's
+  default harness. The
+  harness part picks its service by `runtime`, the runner part by `runner`. The Codex
+  service (`codex`) is the second harness.
+- Every part is tested with two services compiled in at once, so "the first one wins"
   cannot come back unnoticed.
-- The group's `model` and the project's `ci`, `deploy`, `verify` and `run_in` are read as
-  settings at their level, so configuration written today keeps working. A group's model
+- The group's `model` and the project's `ci` are read as settings at their level, so
+  configuration written today keeps working. temet-work no longer deploys: `deploy`,
+  `verify` and `run_in` in a configuration file or an older log are not read, and the
+  daemon names any it finds in its configuration in one line when it starts. A group's model
   becomes the model of the projects and areas it works on, bound to the file's global
   runtime and never refused (`Config::bound`).
 - `Config::check_build` refuses a plain model of the file's tables against the runtimes the
@@ -459,7 +456,7 @@ Spaces at the end of such a line are not printed.
   and a `model.claude` written by name over that plain value goes with it, because a plain
   model and the global runtime's `model.<runtime>` are one key. Keeping the plain value
   apart from the named one was left out: it would undo that one key for older logs only.
-- Only a person sets `runtime`. The Codex adapter ignores `permission`, so an agent that
+- Only a person sets `runtime`. The Codex service ignores `permission`, so an agent that
   chose the runtime could undo what a person set there. Refusing the change only when
   `permission` is not `auto` and the runtime named ignores it was left out: the core
   would need each runtime to report whether it follows `permission`, a refiner's value

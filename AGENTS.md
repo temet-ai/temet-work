@@ -35,8 +35,8 @@ push. CI does not run for it.
 - Test data uses made-up names, never a real organisation, person, project or ticket.
   Take them from Terry Pratchett's Discworld (`Sam Vimes`, `ankh-morpork/watch`,
   `WATCH-12`); hosts are `example.com` or `.invalid`.
-- The core names no tool or service and does no I/O. A part depends on the core only; an
-  adapter depends on its family crate only. Only a front end uses a UI library.
+- The core names no tool or service and does no I/O. A part depends on the core only; a
+  service depends on the parts it serves only. Only a front end uses a UI library.
   `tests/parts.rs` checks each of these.
 - A test that fails in a crate you did not touch means your change coupled the two. Fix
   the coupling; never re-record the other crate's snapshots.

@@ -1,6 +1,6 @@
 //! The daemon's event loop. One task owns the state and the event log and does
 //! no I/O. Everything comes to it through one inbox: a request from the socket,
-//! a part's work coming back, or a part's adapter saying it has news. The loop
+//! a part's work coming back, or a part's service saying it has news. The loop
 //! takes whatever is queued, applies it, and ends the batch with
 //! [`Host::flush`], which syncs the log once; only then does it send the
 //! batch's replies and start the work the batch decided on, each as a task of
@@ -28,7 +28,7 @@ pub enum Input {
     Request(Box<Pending>),
     /// A part's work came back.
     Finished(Finished),
-    /// A part's adapter has news: the parts are asked what is due.
+    /// A part's service has news: the parts are asked what is due.
     Wake(&'static str),
     /// The socket stopped listening.
     Closed,

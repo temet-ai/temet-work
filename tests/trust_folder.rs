@@ -2,7 +2,7 @@
 //! machine a work folder on another machine is on, run here as the built binary
 //! with its user files in a scratch folder.
 
-#![cfg(feature = "runtime-claude")]
+#![cfg(feature = "harness-claude")]
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};

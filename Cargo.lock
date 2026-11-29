@@ -110,6 +110,28 @@ dependencies = [
 ]
 
 [[package]]
+name = "claude"
+version = "0.0.1"
+dependencies = [
+ "harness",
+ "serde_json",
+]
+
+[[package]]
+name = "codehost"
+version = "0.0.1"
+dependencies = [
+ "temet-work-core",
+]
+
+[[package]]
+name = "codex"
+version = "0.0.1"
+dependencies = [
+ "harness",
+]
+
+[[package]]
 name = "const-oid"
 version = "0.10.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -276,12 +298,23 @@ dependencies = [
 ]
 
 [[package]]
-name = "github-rest"
+name = "github"
 version = "0.0.1"
 dependencies = [
+ "codehost",
+ "jiff",
  "reqwest",
  "serde_json",
  "tokio",
+ "tracker",
+]
+
+[[package]]
+name = "gitlab"
+version = "0.0.1"
+dependencies = [
+ "codehost",
+ "serde_json",
 ]
 
 [[package]]
@@ -295,10 +328,25 @@ dependencies = [
 ]
 
 [[package]]
+name = "harness"
+version = "0.0.1"
+dependencies = [
+ "temet-work-core",
+]
+
+[[package]]
 name = "hashbrown"
 version = "0.17.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "735eaa21a6a5ffb2e84362faaeb90c05ba8e19797ca30428478cb6ea3a4921bc"
+
+[[package]]
+name = "herdr"
+version = "0.0.1"
+dependencies = [
+ "runner",
+ "serde_json",
+]
 
 [[package]]
 name = "http"
@@ -570,6 +618,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "jira"
+version = "0.0.1"
+dependencies = [
+ "serde_json",
+ "tracker",
+]
+
+[[package]]
 name = "js-sys"
 version = "0.3.107"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -626,6 +682,13 @@ name = "memchr"
 version = "2.8.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "cf8baf1c55e62ffcace7a9f06f4bd9cd3f0c4beb022d3b367256b91b87513d98"
+
+[[package]]
+name = "mike"
+version = "0.0.1"
+dependencies = [
+ "temet-work-core",
+]
 
 [[package]]
 name = "mio"
@@ -860,6 +923,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "runner"
+version = "0.0.1"
+dependencies = [
+ "jiff",
+ "sha2",
+ "temet-work-core",
+]
+
+[[package]]
 name = "rustc-hash"
 version = "2.1.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1064,6 +1136,15 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "6ce2be8dc25455e1f91df71bfa12ad37d7af1092ae736f3a6cd0e37bc7810596"
 
 [[package]]
+name = "store"
+version = "0.0.1"
+dependencies = [
+ "serde",
+ "serde_json",
+ "temet-work-core",
+]
+
+[[package]]
 name = "subtle"
 version = "2.6.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1104,55 +1185,27 @@ dependencies = [
 name = "temet-work"
 version = "0.0.1"
 dependencies = [
+ "claude",
+ "codehost",
+ "codex",
+ "github",
+ "gitlab",
+ "harness",
+ "herdr",
+ "jira",
  "listenfd",
+ "mike",
+ "runner",
  "rustix",
  "serde",
  "serde-saphyr",
  "serde_json",
  "sha2",
- "temet-work-codehost",
- "temet-work-codehost-github",
- "temet-work-codehost-gitlab",
+ "store",
  "temet-work-core",
- "temet-work-deploy",
- "temet-work-mike",
- "temet-work-runner",
- "temet-work-runner-herdr",
- "temet-work-runtime",
- "temet-work-runtime-claude",
- "temet-work-runtime-codex",
- "temet-work-store",
- "temet-work-tracker",
- "temet-work-tracker-github",
- "temet-work-tracker-jira",
  "tokio",
  "toml",
-]
-
-[[package]]
-name = "temet-work-codehost"
-version = "0.0.1"
-dependencies = [
- "temet-work-core",
-]
-
-[[package]]
-name = "temet-work-codehost-github"
-version = "0.0.1"
-dependencies = [
- "github-rest",
- "jiff",
- "serde_json",
- "temet-work-codehost",
- "tokio",
-]
-
-[[package]]
-name = "temet-work-codehost-gitlab"
-version = "0.0.1"
-dependencies = [
- "serde_json",
- "temet-work-codehost",
+ "tracker",
 ]
 
 [[package]]
@@ -1161,93 +1214,6 @@ version = "0.0.1"
 dependencies = [
  "serde",
  "serde_json",
-]
-
-[[package]]
-name = "temet-work-deploy"
-version = "0.0.1"
-dependencies = [
- "temet-work-core",
-]
-
-[[package]]
-name = "temet-work-mike"
-version = "0.0.1"
-dependencies = [
- "temet-work-core",
-]
-
-[[package]]
-name = "temet-work-runner"
-version = "0.0.1"
-dependencies = [
- "jiff",
- "sha2",
- "temet-work-core",
-]
-
-[[package]]
-name = "temet-work-runner-herdr"
-version = "0.0.1"
-dependencies = [
- "serde_json",
- "temet-work-runner",
-]
-
-[[package]]
-name = "temet-work-runtime"
-version = "0.0.1"
-dependencies = [
- "temet-work-core",
-]
-
-[[package]]
-name = "temet-work-runtime-claude"
-version = "0.0.1"
-dependencies = [
- "serde_json",
- "temet-work-runtime",
-]
-
-[[package]]
-name = "temet-work-runtime-codex"
-version = "0.0.1"
-dependencies = [
- "temet-work-runtime",
-]
-
-[[package]]
-name = "temet-work-store"
-version = "0.0.1"
-dependencies = [
- "serde",
- "serde_json",
- "temet-work-core",
-]
-
-[[package]]
-name = "temet-work-tracker"
-version = "0.0.1"
-dependencies = [
- "temet-work-core",
-]
-
-[[package]]
-name = "temet-work-tracker-github"
-version = "0.0.1"
-dependencies = [
- "github-rest",
- "serde_json",
- "temet-work-tracker",
- "tokio",
-]
-
-[[package]]
-name = "temet-work-tracker-jira"
-version = "0.0.1"
-dependencies = [
- "serde_json",
- "temet-work-tracker",
 ]
 
 [[package]]
@@ -1423,6 +1389,13 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "db97caf9d906fbde555dd62fa95ddba9eecfd14cb388e4f491a66d74cd5fb79a"
 dependencies = [
  "once_cell",
+]
+
+[[package]]
+name = "tracker"
+version = "0.0.1"
+dependencies = [
+ "temet-work-core",
 ]
 
 [[package]]

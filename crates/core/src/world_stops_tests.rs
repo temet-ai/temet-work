@@ -270,27 +270,8 @@ fn missing_asks_again_to_stop_the_author_reviewer_and_arbiter_once_the_issue_mer
         assert!(effects.contains(&stop(id)), "{id}: {effects:?}");
     }
     let stops = vec![stop("arbiter-1"), stop("author-1"), stop("reviewer-1")];
-    let then = |finish: Effect| {
-        let mut all = stops.clone();
-        all.push(finish);
-        all
-    };
-    // Deploying, verifying and done: each time the log is replayed, the three
-    // are asked again to stop, before what the stage needs.
-    assert_eq!(
-        l.replayed().missing().start,
-        then(Effect::Deploy { issue: watch("12") })
-    );
-    l.apply(Event::Deployed { issue: watch("12") });
-    assert_eq!(
-        l.replayed().missing().start,
-        then(Effect::Verify { issue: watch("12") })
-    );
-    l.apply(Event::Verified {
-        issue: watch("12"),
-        passed: true,
-        output: String::new(),
-    });
+    // Done at the merge: each time the log is replayed, the three are asked
+    // again to stop.
     assert_eq!(l.w.issues[&watch("12")].stage, Stage::Done);
     assert_eq!(l.replayed().missing().start, stops);
     // Once each has ended, none is asked again, and w1 goes to watch#13.
@@ -427,17 +408,10 @@ fn merged_with_author_running_holds_its_folder() {
     assert_eq!(holder(&l.w, "w1"), None, "watch#12 let it go");
     assert_eq!(l.w.issues[&watch("13")].stage, Stage::Ready);
 
-    // After a restart the stops are asked for again, beside the deploy, and
-    // watch#13 still gets no author in w1.
+    // After a restart the stops are asked for again, and watch#13 still gets
+    // no author in w1.
     let w = l.replayed();
-    assert_eq!(
-        w.missing().start,
-        [
-            stop("author-1"),
-            stop("reviewer-1"),
-            Effect::Deploy { issue: watch("12") }
-        ]
-    );
+    assert_eq!(w.missing().start, [stop("author-1"), stop("reviewer-1")]);
     assert_eq!(w.issues[&watch("13")].stage, Stage::Ready);
     assert_eq!(holder(&w, "w1"), None);
 
@@ -570,52 +544,6 @@ fn author_in_several_repos_holds_every_folder() {
     assert_eq!(holder(&l.replayed(), "api-1"), Some(api));
 }
 
-/// Approves watch#12's round 1, passes its checks and merges it. The stops
-/// the merge asks for do not work.
-fn merge_12(l: &mut Logged) {
-    l.run(
-        "reviewer-1",
-        &Command::Review {
-            issue: watch("12"),
-            verdict: Verdict::Approve,
-            failed: Vec::new(),
-            open: Vec::new(),
-        },
-    );
-    l.apply(Event::ChecksFinished {
-        issue: watch("12"),
-        passed: true,
-        failing: Vec::new(),
-    });
-    let effects = l.apply(merged_12());
-    assert!(effects.contains(&stop("author-1")), "{effects:?}");
-}
-
-fn verify_fails_12(l: &mut Logged) {
-    l.apply(Event::Deployed { issue: watch("12") });
-    l.apply(Event::Verified {
-        issue: watch("12"),
-        passed: false,
-        output: "the gate stood open at midnight".into(),
-    });
-}
-
-#[test]
-fn missing_asks_again_to_stop_the_agents_of_an_issue_back_to_ready() {
-    let mut l = twelve_in_review();
-    merge_12(&mut l);
-    // The verify fails while author-1 and reviewer-1 still run: watch#12 is
-    // ready again, and its old agents are asked to stop after a restart.
-    verify_fails_12(&mut l);
-    let w = l.replayed();
-    assert_eq!(w.issues[&watch("12")].stage, Stage::Ready);
-    assert_eq!(w.missing().start, [stop("author-1"), stop("reviewer-1")]);
-    // Neither watch#12 nor watch#13 gets w1 until author-1 ends; then watch#12,
-    // first in the group's order, does.
-    assert_eq!(holder(&w, "w1"), None);
-    assert_eq!(l.apply(ended("author-1")), [author_of(watch("12"), "w1")]);
-}
-
 #[test]
 fn missing_asks_again_to_stop_the_old_author_of_a_reopened_issue() {
     let mut l = twelve_working();
@@ -631,56 +559,6 @@ fn missing_asks_again_to_stop_the_old_author_of_a_reopened_issue() {
         w.missing()
     );
     assert_eq!(holder(&w, "w1"), None);
-}
-
-#[test]
-fn missing_asks_again_to_stop_an_author_whose_issue_holds_another_folder() {
-    let mut l = watch_project(&["w1", "w2"]);
-    l.apply(synced(watch("12"), false));
-    l.apply(started("refiner-1", Role::Refiner, Some(watch("12")), None));
-    l.apply(plan_of(watch("12"), &[]));
-    l.apply(ended("refiner-1"));
-    l.apply(started(
-        "author-1",
-        Role::Author,
-        Some(watch("12")),
-        Some("w1"),
-    ));
-    l.run(
-        "author-1",
-        &Command::Ready {
-            issue: watch("12"),
-            pull: Some("57".into()),
-            pulls: Default::default(),
-            replies: Vec::new(),
-        },
-    );
-    l.apply(started(
-        "reviewer-1",
-        Role::Reviewer,
-        Some(watch("12")),
-        None,
-    ));
-    l.apply(Event::Told { issue: watch("12") });
-    merge_12(&mut l);
-    l.apply(ended("reviewer-1"));
-    // After the failed verify watch#12 takes w2, since author-1 still holds w1,
-    // and author-2 works there.
-    verify_fails_12(&mut l);
-    assert_eq!(l.w.issues[&watch("12")].folder, Some(FolderId::new("w2")));
-    l.apply(started(
-        "author-2",
-        Role::Author,
-        Some(watch("12")),
-        Some("w2"),
-    ));
-    let w = l.replayed();
-    assert_eq!(w.missing().start, [stop("author-1")]);
-    // Its issue waits on author-2 alone, so author-1 is not reminded.
-    assert!(!w.waiting_on(&w.agents[&agent("author-1")]));
-    assert!(w.waiting_on(&w.agents[&agent("author-2")]));
-    l.apply(ended("author-1"));
-    assert_eq!(l.replayed().missing(), Missing::default());
 }
 
 #[test]

@@ -1,5 +1,5 @@
 //! StageTag: an issue's stage as its icon and name, in the default colour. A stage has no status
-//! colour; a status uses StatusTag. The eleven stages and their order are the daemon's.
+//! colour; a status uses StatusTag. The nine stages and their order are the daemon's.
 
 use gpui::{App, IntoElement, ParentElement, RenderOnce, SharedString, Styled, Window, div};
 
@@ -19,13 +19,11 @@ pub enum Stage {
     Fixing,
     WithArbiter,
     Merging,
-    Deploying,
-    Verifying,
     Done,
 }
 
 impl Stage {
-    pub const ALL: [Stage; 11] = [
+    pub const ALL: [Stage; 9] = [
         Self::New,
         Self::Refining,
         Self::Ready,
@@ -34,8 +32,6 @@ impl Stage {
         Self::Fixing,
         Self::WithArbiter,
         Self::Merging,
-        Self::Deploying,
-        Self::Verifying,
         Self::Done,
     ];
 
@@ -50,8 +46,6 @@ impl Stage {
             Self::Fixing => "fixing",
             Self::WithArbiter => "with arbiter",
             Self::Merging => "merging",
-            Self::Deploying => "deploying",
-            Self::Verifying => "verifying",
             Self::Done => "done",
         }
     }

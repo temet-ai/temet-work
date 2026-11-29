@@ -294,37 +294,19 @@ fn an_overturn_that_waives_the_review_mid_round_puts_the_running_checks_back_to_
     );
     assert!(w.issues[&watch4()].review_waived);
     assert_eq!(checks(&w), [Some(Waiting), Some(Waiting)]);
-    // CI passes, the change merges and deploys: still no one judged them.
-    for e in [
-        Event::ChecksFinished {
-            issue: watch4(),
-            passed: true,
-            failing: Vec::new(),
-        },
-        Event::Merged {
-            issue: watch4(),
-            repo: None,
-        },
-    ] {
-        w.apply(&e);
-    }
-    assert_eq!(w.issues[&watch4()].stage, Stage::Deploying);
-    assert_eq!(checks(&w), [Some(Waiting), Some(Waiting)]);
-    // The stop the merge asked for ends the author, so its folder is free.
-    w.apply(&Event::AgentChanged {
-        agent: AgentId::new("author-2"),
-        state: AgentState::Ended,
-        lost: false,
-    });
-    // A failed verify sends it back to work, and the checks still wait.
-    w.apply(&Event::Deployed { issue: watch4() });
-    w.apply(&Event::Verified {
+    // CI passes: still no one judged them, and the change merges.
+    w.apply(&Event::ChecksFinished {
         issue: watch4(),
-        passed: false,
-        output: "the bell fell".into(),
+        passed: true,
+        failing: Vec::new(),
     });
-    assert_eq!(w.issues[&watch4()].stage, Stage::Working);
+    assert_eq!(w.issues[&watch4()].stage, Stage::Merging);
     assert_eq!(checks(&w), [Some(Waiting), Some(Waiting)]);
+    w.apply(&Event::Merged {
+        issue: watch4(),
+        repo: None,
+    });
+    assert_eq!(w.issues[&watch4()].stage, Stage::Done);
 }
 
 #[test]

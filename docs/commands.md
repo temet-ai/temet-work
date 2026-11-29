@@ -34,7 +34,7 @@ without the app gets the list of commands that `temet-work help` prints.
 | Command | Who runs it | Accepted when the issue is |
 |---|---|---|
 | `temet-work status [--json]` | anyone; `--json` prints the state as data (below). The text form prints each rule's text, and each decision's question, options, reason and overturn reason, with every control character dropped but the line feed and the tab, and each later line indented 4 spaces under its row | any |
-| `temet-work issue ISSUE` | anyone: the issue in full, with its text from its tracker's last sync (or one line saying why it was not read, or that it is empty), its plan, pull requests, fixes, review rounds and agents. The review rounds are every finished round in the order they finished: its number and whether it approved or blocked, and for a block each point with the author's reply to it, or "none on record", and whether the next round kept it open or resolved it, naming that round; a point no later round judged, or whose state an older log does not hold, says so. Each later line of a check, point to fix, point or reply is indented under it, and no control character is printed. An arbiter's brief holds the last of these rounds always, and as many of the earlier ones as fit in the room the rest of the brief leaves, with a line counting those it leaves out; a last round too long for the room is cut there, with a line saying so (see "What a brief holds"). `temet-work issue` still holds every check, point to fix, round, point and reply whole. The text is the one the last sync that worked listed, so an edit in the tracker shows after the next sync (`sync_every`, 60 s unless set otherwise). An issue that is merging, deploying, being verified or waiting to be reopened after a failed verify keeps the text of the last sync that listed it | any |
+| `temet-work issue ISSUE` | anyone: the issue in full, with its text from its tracker's last sync (or one line saying why it was not read, or that it is empty), its plan, pull requests, fixes, review rounds and agents. The review rounds are every finished round in the order they finished: its number and whether it approved or blocked, and for a block each point with the author's reply to it, or "none on record", and whether the next round kept it open or resolved it, naming that round; a point no later round judged, or whose state an older log does not hold, says so. Each later line of a check, point to fix, point or reply is indented under it, and no control character is printed. An arbiter's brief holds the last of these rounds always, and as many of the earlier ones as fit in the room the rest of the brief leaves, with a line counting those it leaves out; a last round too long for the room is cut there, with a line saying so (see "What a brief holds"). `temet-work issue` still holds every check, point to fix, round, point and reply whole. The text is the one the last sync that worked listed, so an edit in the tracker shows after the next sync (`sync_every`, 60 s unless set otherwise). An issue that is merging keeps the text of the last sync that listed it | any |
 | `temet-work closed GROUP` | anyone: every issue a person closed in the projects and areas GROUP takes issues from, one `ID TITLE` line each in the tracker's order, the same issues its investigator's brief lists (as many as fit there). A close counts as a person's by the rule in `docs/configuration.md`. Each title is printed with every control character dropped but the line feed and the tab, and each later line of it indented. A group with none says so in one line, and a group the daemon does not have is refused with its name | no issue: any group |
 | `temet-work screen AGENT` | anyone: what the agent's terminal shows now | any |
 | `temet-work change ISSUE [PROJECT] [--by-commit]` | anyone: each open pull request of the issue whole, read from the code host without a checkout (see "Reading code and CI") | any |
@@ -45,7 +45,6 @@ without the app gets the list of commands that `temet-work help` prints.
 | `temet-work ready ISSUE PULL`, or `ready ISSUE REPO=PULL ...`, with `--reply TEXT` for each point of the block it answers | only the author working on ISSUE, once the pull requests are open and the plan's checks hold; `PULL` is a number, needed the first time, and again in a repository where a person closed the pull request on record without merging, since a read in review or the merge then drops it; an issue that changes several repositories names each as `REPO=PULL`. The first ready after a block (from the review, or from an arbiter's fix ruling, where the replies answer the reviewer's last block) carries one `--reply` for each of the block's points, in their order: what the author did about it, or why not. A ready without exactly one reply for each point is refused, and the refusal lists the points and the form to use; any other ready takes no `--reply`. Each reply is kept on its point and shown with it by `temet-work issue` and `status --json`. A ready that starts a review round sets each of the plan's checks to running, since the author reports that every check holds; after a person's overturn has waived the review, the checks keep their state. A ready naming a pull request not on record, as after one is closed, ends that waiver and asks for the review again | working, or fixing |
 | `temet-work review ISSUE approve` | only the reviewer working on ISSUE. Every check of the plan is marked passed, and every point of the round before resolved; `--failed` and `--open` are refused | in review |
 | `temet-work review ISSUE block POINT... [--failed N ...] [--open N ...]` | only the reviewer working on ISSUE, one argument per thing to fix. `--failed N`, once for each check that does not hold, counts from 1 in the plan's order; every check left unnamed is marked passed. After round 1, `--open N`, once for each point of the round before that is still not dealt with, counts from 1 in that round's order: the point stays open and joins this block's points, so the author fixes it again and the next round judges it again. Every point left unnamed is resolved, and a block may consist of kept points alone. A block takes at most 300 points, new and kept together: the author replies to each, and its brief lists one `--reply` for each. A block with more is refused. The reviewer's brief and each next-round message number the checks and the round before's points this way, each point with the author's reply. A number the plan or the round before does not have is refused, and so is `--open` in round 1 | in review |
-| `temet-work retry ISSUE` | a person only | deploying or verifying: runs the deploy (or verify) again, at once unless a deploy or verify of the same project or `run_in` folder is running, and clears its failure count, its ten-minute wait and its reruns in `deploy-handoff.stale`, so a deploy that failed three times gets three fresh tries |
 | `temet-work rule ISSUE approve REASON` | the arbiter working on ISSUE, or a person | with the arbiter |
 | `temet-work rule ISSUE fix REASON` | the arbiter working on ISSUE, or a person | with the arbiter |
 | `temet-work choose ISSUE --question TEXT --option TEXT --option TEXT [--option TEXT ...] --took TEXT --why TEXT --cost low\|medium\|high` | any agent working on ISSUE, whatever its role; not a person, who decides through settings and overturns. It records a choice the agent made as a decision by that agent: the question, the options weighed (at least two, each once), the one it took, given as its text among the options, why, and what overturning it costs. The point is the issue's merge, the only point the loop has. Work carries on at once: the choice moves no stage, stops no agent and asks for no fix or merge. The reply names the decision, as `decision 1 is recorded`. A choice with no cost or another word for it is refused, naming low, medium and high, and so is one whose taken option is not among the options, which the refusal lists, one with an empty question or reason, and one with fewer than two options or an empty or repeated one. Each flag's text is the argument after it, whatever it says | any |
@@ -55,14 +54,14 @@ without the app gets the list of commands that `temet-work help` prints.
 | `temet-work refine ISSUE [--title TEXT] [--check TEXT [--proven-by TEXT]]... [--no-checks] [--send]` | a person only: a new title is written to the issue in its tracker first, and the checks the person holds the issue to are kept on it, apart from the plan. Each `--check` is one check's done-when, and a `--proven-by` right after it says what proves it. `--check` replaces the person's checks, `--no-checks` removes them all, and with neither they stay. `--send` hands the issue to a refiner now (see "Refining an issue"). One with none of the four exits 2 with the usage, and so does a `--proven-by` with no `--check` before it. The reply says what changed, and for a send which agents were stopped and which pull requests stay open on the code host | any, to save the title and checks; for `--send`, any stage before merging, with no pull request merged, while the daemon is not held |
 | `temet-work hold` | a person only: until a person resumes the daemon, no issue is taken, no investigation starts, and an issue with nothing merged gets no new agent, fix, review round or merge; agents at work finish their turn (see "Holding the daemon") | no issue: while the daemon is not held |
 | `temet-work resume` | a person only: work starts again | no issue: while the daemon is held |
-| `temet-work move ISSUE STAGE` | a person only. `STAGE` is one of the view's stage words: `new`, `refining`, `ready`, `working`, `in_review`, `fixing`, `arbitration`, `merging`, `deploying`, `verifying`, `done`; another word is refused with a list of them. Back to new the issue is refined again; back to ready a new author does it again from its plan (see "Moving an issue") | to new: refining, ready, working, in review, fixing or with the arbiter; to ready: working, in review, fixing or with the arbiter; either only while none of its pull requests has merged. Every other move is refused with its reason |
+| `temet-work move ISSUE STAGE` | a person only. `STAGE` is one of the view's stage words: `new`, `refining`, `ready`, `working`, `in_review`, `fixing`, `arbitration`, `merging`, `done`; another word is refused with a list of them. Back to new the issue is refined again; back to ready a new author does it again from its plan (see "Moving an issue") | to new: refining, ready, working, in review, fixing or with the arbiter; to ready: working, in review, fixing or with the arbiter; either only while none of its pull requests has merged. Every other move is refused with its reason |
 | `temet-work stop AGENT` | a person only: the agent's terminal is stopped, and no agent starts on its issue until a person runs `temet-work start ISSUE` (see "Stopping one agent") | no issue: while the agent runs, if this daemon started it and no person has stopped it |
 | `temet-work start ISSUE` | a person only: agents start on the issue again; the agent a person stopped stays stopped | any, while a person has stopped an agent of it and not started it since |
 | `temet-work assign ISSUE AGENT` | a person only: moves AGENT, a running refiner, reviewer or arbiter of the issue's group now on another issue of the same project, onto ISSUE; the agent of that role ISSUE had is unassigned and stopped, and the issue AGENT left gets a fresh one (see "Assigning an agent") | refining for a refiner, in review with no approval in for a reviewer, with the arbiter with no ruling in for an arbiter; not while paused |
 | `temet-work unassign ISSUE AGENT` | a person only: takes AGENT, of any role but the investigator, off ISSUE and stops its session at once; ISSUE gets a fresh agent of that role once it has ended, if its stage still needs one (see "Assigning an agent") | any, paused too |
-| `temet-work file PROJECT TITLE BODY [--milestone M]` | only the investigator of a group whose investigation is running, for a project or area its group takes issues from; `BODY` `-` reads it from standard input. The reply names the new issue and how a "Depends on" line names it | no issue: while the group's investigation runs. The milestone is the last in the group's list when none is named; one the group does not take is refused, and a group with no milestones files with none. A title an open issue of that project already has is refused, and so is the title of an issue a person closed in that project (one the loop did not close after verifying it, with none of its pull requests merged); the reply names the issue |
+| `temet-work file PROJECT TITLE BODY [--milestone M]` | only the investigator of a group whose investigation is running, for a project or area its group takes issues from; `BODY` `-` reads it from standard input. The reply names the new issue and how a "Depends on" line names it | no issue: while the group's investigation runs. The milestone is the last in the group's list when none is named; one the group does not take is refused, and a group with no milestones files with none. A title an open issue of that project already has is refused, and so is the title of an issue a person closed in that project (one the loop did not close after its merge, with none of its pull requests merged); the reply names the issue |
 | `temet-work investigated GROUP` | only the investigator of GROUP whose investigation is running: the investigation ends and the investigator's session is stopped | no issue: while GROUP's investigation runs |
-| `temet-work set TARGET [--role ROLE] KEY VALUE` | a person; a refiner for the task level of the issue it refines, except `runtime`, `runner`, `permission`, `review_rounds`, `ci`, `deploy`, `verify`, `run_in` and `investigate`, which only a person sets; a refiner's `model` is recorded for the author, and refused for another role. `--role` is for the settings that take a role (`docs/settings.md`, Roles) | any for a person; refining for a refiner |
+| `temet-work set TARGET [--role ROLE] KEY VALUE` | a person; a refiner for the task level of the issue it refines, except `runtime`, `runner`, `permission`, `review_rounds`, `ci` and `investigate`, which only a person sets; a refiner's `model` is recorded for the author, and refused for another role. `--role` is for the settings that take a role (`docs/settings.md`, Roles) | any for a person; refining for a refiner |
 | `temet-work unset TARGET [--role ROLE] KEY` | the same, `--role` included | any for a person; refining for a refiner |
 | `temet-work settings TARGET [--role ROLE]` | anyone | any |
 
@@ -92,7 +91,7 @@ issue's stage, so a wrong sender is told whose step it is, not what stage the is
   group and on no issue. A person, another agent, or an investigator whose investigation
   has ended is refused with the reason; a person files issues in the tracker itself.
 - `hold`, `resume`, `move`, `refine`, `stop`, `start`, `assign` and `unassign` are a
-  person's alone, as `retry`, `overturn` and `proposal` are. An agent is refused, even with its own secret: it
+  person's alone, as `overturn` and `proposal` are. An agent is refused, even with its own secret: it
   finishes its step, a refiner sends its plan with `plan`, and a person stops agents from
   a shell outside any agent's terminal.
 - After a person moves an issue or sends it to a refiner, a step from an agent that started
@@ -135,7 +134,7 @@ itself is in no log, reply, status or issue text.
   and `settings` still answer it. An agent's own `temet-work` stays alive and readable
   while it waits for the reply.
 - A command that names no agent is a person's. It may read from anywhere. A command that
-  changes something (`rule`, `overturn`, `retry`, `proposal`, `hold`, `resume`, `move`,
+  changes something (`rule`, `overturn`, `proposal`, `hold`, `resume`, `move`,
   `refine`, `stop`, `start`, `assign`, `unassign`, `set` and `unset`) is
   refused when it carries an agent's secret; when, on Linux, the sending process or one of
   its parents holds a secret this daemon issued, which still holds after the agent unsets
@@ -199,9 +198,8 @@ the global one, or `set` of a setting at a level that never reads it (`sync_ever
 exits 1. `unset` does not check the level, so a person can take away such a value that an
 older log holds.
 
-A refiner may add task-level settings to its plan, other than the nine only a person
-sets: `runtime`, `runner`, `permission`, `review_rounds`, `ci`, `deploy`, `verify`,
-`run_in` and `investigate` (`docs/settings.md`, "Setting them"), and other than
+A refiner may add task-level settings to its plan, other than the six only a person
+sets: `runtime`, `runner`, `permission`, `review_rounds`, `ci` and `investigate` (`docs/settings.md`, "Setting them"), and other than
 `sync_every`, which no task reads. What it sets is recorded as set by it. Its `model` or
 `model.<runtime>`, from the plan or from its `set`, is for the author only: the models of
 reviewers, arbiters and refiners are a person's to set, and a person's `set` on the issue
@@ -249,7 +247,7 @@ way; the command line has no `watch`.
 standard input and output, for an agent's MCP client. At `read`, the default, it offers
 `status`, `issue`, `closed`, `screen`, `settings`, `change`, `show`, `search` and `ci`, each
 answering with its command's text; `act` adds `plan`, `ready`, `review`, `rule`,
-`choose`, `retry`, `overturn`, `proposal`, `hold`, `resume`, `move`, `refine`, `stop`, `start`,
+`choose`, `overturn`, `proposal`, `hold`, `resume`, `move`, `refine`, `stop`, `start`,
 `assign`, `unassign`, `file`, `investigated`, `set` and `unset`. A tool above the server's level is not listed, and calling it is refused.
 
 `temet-work parts` prints the version and the parts compiled in, without asking the
@@ -263,8 +261,8 @@ A command an agent runs is recorded as that agent's (see "How the daemon knows w
 command"). A ruling and a choice recorded with `choose` are each a decision, listed by
 `temet-work status` with its numbered options, the option taken, who decided and why, then
 its cost to undo and its point: the issue's merge, after which overturning it costs more,
-as in `cost medium, point merge`, and `point merge (passed)` once the issue is deploying,
-verifying or done. A choice costs what its agent gave. An approval costs high, since the
+as in `cost medium, point merge`, and `point merge (passed)` once the issue is
+done. A choice costs what its agent gave. An approval costs high, since the
 loop does not take back a merged change, and a send-back costs low, since the author's fix
 finishes either way and the issue merges once the checks pass. `status --json` gives the
 cost as `low`, `medium` or `high`, and the point as `merge` with whether the issue is past
@@ -315,7 +313,7 @@ the command line exits 1 on it.
   check the code host keeps no log of, such as one an outside app reports, prints its
   summary and web address instead.
 
-`change`, `show` and `search` read the code-host family's one copy of the repository,
+`change`, `show` and `search` read the code-host part's one copy of the repository,
 kept beside the event log (`docs/privacy.md`), so readers of one repository share it and
 none makes a checkout. A read at a head fetches that head first, so it shows a commit
 pushed just before it. A read at a commit the copy already holds fetches nothing. These
@@ -331,7 +329,7 @@ fetches. `ci` asks the code host each time.
   investigation starts. An investigation whose investigator never started gets none.
 - Every issue is paused, as one that left its group's scope is: no agent starts on it, no
   fix is sent, no review round starts and nothing merges. An issue with a pull request
-  merged is not paused: it still merges the rest, deploys and is verified, since stopping
+  merged is not paused: it still merges the rest and is closed, since stopping
   between repositories would leave main branches that do not match, and its agents work as
   without the hold, as when a refused merge sends it back to its author.
 - Agents at work finish their turn, and their commands are still taken: an author's
@@ -341,7 +339,7 @@ fetches. `ci` asks the code host each time.
   before the hold, such as a fix, waits until the resume. A person can then talk to such an
   agent in its terminal without the daemon typing into it. An agent stopped on a usage
   limit is still sent `continue` once the limit resets, since its turn is under way.
-- The trackers still sync, deploys and verifies run, `retry` works, and stops the loop
+- The trackers still sync, and stops the loop
   asks for, such as of an agent whose step is over, still go out.
 - A person's `move` is taken: the issue's agents are stopped and its folders released at
   once, and no refiner or author starts on it until the resume (see "Moving an issue").
@@ -385,8 +383,7 @@ Either move:
   its points to fix, its approval, its check results, a waived review and its review
   rounds, so its next change starts at round 1. The pull requests stay open on the code
   host, for the person to close or reuse.
-- Keeps its decisions, its issue-level settings, and what a failed verify left: the line
-  under Problems and the reopen in its tracker.
+- Keeps its decisions and its issue-level settings.
 
 A move is taken while the daemon is held, since it starts nothing: the issue's agents are
 stopped and its folders released at once, and no refiner or author starts on it until a
@@ -410,8 +407,7 @@ Every other move is refused with its reason, and nothing is logged:
 | To fixing | a reviewer's block, an arbiter's ruling, a failed check or a conflict sends it back to its author |
 | To arbitration | the loop hands it to an arbiter when the review rounds run out with the reviewer still blocking |
 | To merging | the loop merges it once its review and its checks have passed |
-| To deploying or verifying | the loop deploys and verifies it after its merge |
-| Any move of an issue merging, deploying or verifying, or with a pull request merged | the loop cannot undo a merge: the issue finishes, and once it is done a person reopens it in its tracker to have it worked again |
+| Any move of an issue merging, or with a pull request merged | the loop cannot undo a merge: the issue finishes, and once it is done a person reopens it in its tracker to have it worked again |
 | To done | close it in its tracker, and the loop takes it as done at the next sync |
 | Out of done | reopen it in its tracker |
 | A stage word this build does not know | the reply lists the words |
@@ -434,11 +430,11 @@ From then on:
   count toward `starts`, since it did not give up its step. A command it still sends while
   its stop keeps failing is refused, apart from `status`, `issue`, `screen` and `settings`.
 - No agent starts on its issue, whatever the role: no fresh refiner, author, reviewer or
-  arbiter, and no author is placed on it if it becomes ready again, as after a failed
-  verify. The issue keeps its stage, work folders, plan and review rounds.
+  arbiter, and no author is placed on it if it becomes ready again. The issue keeps its
+  stage, work folders, plan and review rounds.
 - The issue's other agents carry on. A reviewer still running gives its verdict, and an
   author still running hears its fixes and sends `ready`. The step after that waits when it
-  needs an agent that is not running. The merge, deploy and verify still run, since stopping
+  needs an agent that is not running. The merge still runs, since stopping
   between repositories would leave main branches that do not match.
 
 `temet-work start ISSUE` lets agents start on the issue again: the next round starts what
@@ -475,7 +471,7 @@ when it changed, the person's checks when given, and whether it was sent.
   it at once. It is stored with control characters dropped and each run of spaces and line
   breaks as one space; an empty title is refused, and one equal to the issue's is not
   written again. A sync that still lists the old title just after the write, as Jira's
-  search does for a while, does not put it back: the tracker family keeps the written
+  search does for a while, does not put it back: the tracker part keeps the written
   title until a sync lists it or ten minutes have passed, after which an edit made in the
   tracker counts again.
 - The person's checks are each a done-when and a proven-by, which may be empty. They are
@@ -508,7 +504,7 @@ waiting, until the new plan replaces it. The send is logged as a move to refinin
 neither the end of an agent from before it nor that of an earlier agent counts toward
 `starts`. A send is refused, with the
 reason, while the daemon is held (resume it, or save without send); on an issue that is
-merging, deploying, being verified or done, or that has a pull request merged, since a merge
+merging or done, or that has a pull request merged, since a merge
 is not undone and a done issue is worked again by reopening it in its tracker; on a new
 issue no group's scope covers, or one that has left its group's scope; and when its refiner
 has no folder on the machine its `machine` setting names. A refine without `--send` on such

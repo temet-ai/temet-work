@@ -1,0 +1,28 @@
+[package]
+name = "github"
+description = "GitHub as temet-work's tracker and code host, through its REST API: conditional reads with ETags, writes sent once"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+# One feature per part this service serves, each its module of the same name.
+# All are on here; the root package turns each on with its own feature.
+[features]
+default = ["tracker", "codehost"]
+tracker = ["dep:tracker"]
+codehost = ["dep:codehost", "dep:jiff"]
+# Runs tests/tracker.rs and tests/codehost.rs against GitHub (read only).
+live = []
+
+[dependencies]
+reqwest.workspace = true
+tokio.workspace = true
+serde_json.workspace = true
+tracker = { workspace = true, optional = true }
+codehost = { workspace = true, optional = true }
+jiff = { workspace = true, optional = true }
+
+[lints]
+workspace = true

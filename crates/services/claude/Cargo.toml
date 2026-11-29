@@ -1,0 +1,20 @@
+[package]
+name = "claude"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+# The part this service serves, its module of the same name. On here; the root
+# package turns it on with its own feature.
+[features]
+default = ["harness"]
+harness = ["dep:harness"]
+
+[dependencies]
+harness = { workspace = true, optional = true }
+serde_json.workspace = true
+
+[lints]
+workspace = true

@@ -8,8 +8,8 @@
   <a href="docs/privacy.md">Privacy</a>
 </p>
 
-temet-work works through a project's issues with coding agents, from a plan to merged,
-deployed and verified code. Its daemon, `temet-workd`, gives each issue a refiner, an author
+temet-work works through a project's issues with coding agents, from a plan to merged
+code. Its daemon, `temet-workd`, gives each issue a refiner, an author
 and a reviewer in turn, as Claude Code or Codex sessions in terminals of
 [herdr-core](https://herdr.dev), a terminal server, and starts the next issue as soon as a
 work folder is free. When the review rounds run out, an arbiter agent rules instead of
@@ -78,7 +78,7 @@ decisions and problems that need you. Part of its Issues list on temet-work's ow
 Issues
   temet-work#12  in review, round 1  Areas, stage 2: one issue across several repositories
   temet-work#15  ready  Choose the machine through the settings chain
-  temet-work#30  refining  Two deploys of one project run at once, and the earlier merge stays stuck in Deploying
+  temet-work#30  refining  Show which runtime each agent runs in the issue's view
 ```
 
 With one work folder, one author works at a time. Each issue starts at least three agent
@@ -88,25 +88,23 @@ start with a repository whose open issues you want worked, or list the `mileston
 take. Stop
 the daemon with Ctrl-C; the agents keep running in their terminals, and the next
 `temet-workd` carries on with them. [Configuring temet-workd](docs/configuration.md)
-covers deploy and verify commands, more folders, Jira, areas, and work folders on other
-machines.
+covers more folders, Jira, areas, and work folders on other machines.
 
 ## What it does
 
 ### The loop
 
-An issue goes through refining, ready, working, in review, fixing, merging, deploying,
-verifying and done. The steps that need judgement are agents': the refiner writes the plan,
+An issue goes through refining, ready, working, in review, fixing, merging and done. The steps that need judgement are agents': the refiner writes the plan,
 the author writes the code and opens the pull request, the reviewer approves or blocks with
 the points to fix, and an arbiter rules when the review rounds (three unless a setting says
 otherwise) end with the reviewer still blocking. The daemon does the rest in code. It starts an author when a work folder is free
-and the issues named on the issue's "Depends on" lines are done, waits for CI, merges, runs
-the project's deploy and verify commands, and closes the issue. An idle agent that an issue
+and the issues named on the issue's "Depends on" lines are done, waits for CI, merges each
+repository's pull request in turn, and closes the issue. An idle agent that an issue
 waits on is reminded after 10 and 20 minutes, and replaced after 30.
 
 ### How it runs
 
-![temet-workd in the middle; the temet-work CLI and its MCP server send it the same commands; it drives herdr-core terminals, GitHub, GitLab and Jira, and a project's deploy and verify commands; an agent on another machine reaches it over SSH](docs/images/how-it-runs.png)
+![temet-workd in the middle; the temet-work CLI and its MCP server send it the same commands; it drives herdr-core terminals, GitHub, GitLab and Jira; an agent on another machine reaches it over SSH](docs/images/how-it-runs.png)
 
 `temet-workd` holds all the state, writes each change to an event log, and keeps running
 with no window open. The `temet-work` command line and its MCP server send it the same
@@ -120,7 +118,7 @@ the daemon over SSH, and no port is opened. There is no desktop window yet.
 
 ![The settings chain: task, milestone, project, area, global, built in, with a role's value read before the value for all roles at each level](docs/images/settings.png)
 
-The runtime and model an agent uses, the number of review rounds, the deploy command and the
+The runtime and model an agent uses, the number of review rounds, the merge method and the
 other settings are looked up in one chain: task, milestone, project, area, global, then the
 built-in default. At each level the daemon reads a role's own setting, such as the
 reviewers', before the one for every role. `temet-work settings watch#12 --role reviewer` lists

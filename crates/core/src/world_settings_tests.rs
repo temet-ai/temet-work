@@ -596,7 +596,7 @@ fn an_old_role_value_for_a_setting_not_read_per_role_replays_as_nothing() {
 }
 
 #[test]
-fn an_older_log_with_commands_and_a_group_model_reads_as_settings() {
+fn an_older_log_with_commands_and_a_group_model_reads_ci_and_the_model_as_settings() {
     let mut w = working();
     w.apply(&Event::ProjectCommandsSet {
         project: ProjectId::new("ankh"),
@@ -617,14 +617,64 @@ fn an_older_log_with_commands_and_a_group_model_reads_as_settings() {
         investigate_every: None,
     });
     let i = id("ankh", "1");
-    assert_eq!(
-        w.setting_text(&i, None, "deploy").as_deref(),
-        Some("make deploy")
+    // temet-work no longer deploys: the commands are not kept.
+    for key in ["deploy", "verify", "run_in"] {
+        assert_eq!(w.setting_text(&i, None, key), None, "{key}");
+    }
+    assert!(
+        !w.settings
+            .keys()
+            .any(|(_, _, key)| crate::settings::retired(key))
     );
-    assert_eq!(w.setting_text(&i, None, "run_in").as_deref(), Some("/srv"));
     assert!(!w.setting_flag(&i, None, "ci"));
     assert_eq!(w.setting_text(&i, None, "model").as_deref(), Some("haiku"));
     assert_eq!(w.setting_text(&id("klatch", "1"), None, "model"), None);
+}
+
+#[test]
+fn an_older_logs_deploy_verify_and_run_in_settings_replay_as_nothing() {
+    let ankh = || Scope::Project(ProjectId::new("ankh"));
+    let mut log = vec![Event::ProjectAdded {
+        project: ProjectId::new("ankh"),
+        tracker: "t".into(),
+        name: "city/ankh".into(),
+        code_host: None,
+        repo: None,
+    }];
+    for (key, value) in [
+        ("deploy", "make deploy"),
+        ("verify", "make smoke"),
+        ("run_in", "/srv/ankh"),
+    ] {
+        log.push(Event::SettingSet {
+            scope: ankh(),
+            role: None,
+            key: key.into(),
+            value: Value::Text(value.into()),
+            by: "person".into(),
+        });
+    }
+    log.push(Event::SettingUnset {
+        scope: ankh(),
+        role: None,
+        key: "verify".into(),
+        by: "person".into(),
+    });
+    log.push(Event::SettingSet {
+        scope: ankh(),
+        role: None,
+        key: "review_rounds".into(),
+        value: Value::Number(4),
+        by: "person".into(),
+    });
+    let (w, effects) = World::replay(&log);
+    assert!(effects.is_empty(), "{effects:?}");
+    let keys: Vec<&str> = w.settings.keys().map(|(_, _, k)| k.as_str()).collect();
+    assert_eq!(keys, ["review_rounds"]);
+    let i = id("ankh", "1");
+    for key in crate::settings::RETIRED {
+        assert_eq!(w.setting_text(&i, None, key), None, "{key}");
+    }
 }
 
 /// ankh with the work folders `folders` (id and machine), one group refining three

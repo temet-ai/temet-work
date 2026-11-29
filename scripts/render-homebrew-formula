@@ -12,7 +12,7 @@ import re
 from pathlib import Path
 
 NAME = "temet-work"
-DESC = "Runs groups of coding-agent sessions through tickets, from refining to merged and deployed code, across repos."
+DESC = "Runs groups of coding-agent sessions through tickets, from refining to merged code, across repos."
 TARGETS = {
     "mac_arm": "aarch64-apple-darwin",
     "mac_intel": "x86_64-apple-darwin",

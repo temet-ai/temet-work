@@ -36,17 +36,19 @@ fn main() -> ExitCode {
             let ids: Vec<String> = parts
                 .iter()
                 .map(|p| {
-                    // A family lists its adapters: `runtime (claude, codex)`.
-                    let adapters: Vec<String> = p
+                    // A part lists the services that serve it: `harness (claude, codex)`.
+                    // Its one choice is between them, by a setting that may have
+                    // another name (`runtime` picks the harness).
+                    let services: Vec<String> = p
                         .choices()
                         .into_iter()
-                        .find(|c| c.key == p.id())
+                        .next()
                         .map(|c| c.allowed)
                         .unwrap_or_default();
-                    if adapters.is_empty() {
+                    if services.is_empty() {
                         p.id().to_string()
                     } else {
-                        format!("{} ({})", p.id(), adapters.join(", "))
+                        format!("{} ({})", p.id(), services.join(", "))
                     }
                 })
                 .collect();

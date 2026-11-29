@@ -16,7 +16,6 @@
 //! its end, as it is decided: for tests and one-shot runs. The daemon calls
 //! [`Host::defer`].
 
-use std::borrow::Cow;
 use std::collections::BTreeMap;
 
 use crate::Part;
@@ -274,9 +273,6 @@ const BLOCKED: &str = "blocked: ";
 /// How problems from an agent whose turn ended in an error are keyed.
 const ERRORED: &str = "errored: ";
 
-/// How problems from an issue a failed verify sent back are keyed.
-const VERIFY_FAILED: &str = "verify failed: ";
-
 /// The most events and effects one call handles before it stops, so a loop
 /// between parts cannot hang the daemon.
 pub const MAX_STEPS: usize = 10_000;
@@ -310,7 +306,7 @@ pub struct Host {
     from_due: usize,
 }
 
-/// What the parts' families offer for the settings that name an adapter, by
+/// What the parts offer for the settings that name a service, by
 /// setting. The daemon puts it in the world before it replays the log, since an
 /// older log's plain model is bound to the build's default runtime.
 pub fn catalog(parts: &[Box<dyn Part>]) -> BTreeMap<String, crate::settings::Choice> {
@@ -378,7 +374,6 @@ impl Host {
             from_due: 0,
         };
         host.put_addresses();
-        host.report_verify_failed();
         host
     }
 
@@ -390,45 +385,11 @@ impl Host {
     }
 
     /// Gives each part the [`Wake`] that `make` builds for its id, for its
-    /// adapters to call when something they follow has news.
+    /// services to call when something they follow has news.
     pub fn wake_with(&mut self, mut make: impl FnMut(&'static str) -> Wake) {
         for part in &mut self.parts {
             let wake = make(part.id());
             part.wake_with(wake);
-        }
-    }
-
-    /// Lists every issue a failed verify sent back and that is not done yet as
-    /// a problem: a change of it merged and failed the verify check. The line
-    /// says what a close in its tracker does now. Rebuilt after each event, so
-    /// it follows the issue's stage and goes when the issue is done.
-    fn report_verify_failed(&mut self) {
-        self.problems.retain(|k, _| !k.starts_with(VERIFY_FAILED));
-        for i in self.world.issues.values() {
-            if !i.verify_failed || i.stage == crate::model::Stage::Done {
-                continue;
-            }
-            // Finishing comes first: the close is not applied then, whether or
-            // not the reopen has happened.
-            let finish: Cow<str> = if i.finishing() {
-                format!(
-                    "it is {}, a stage where a close in its tracker is not applied",
-                    crate::text::stage(i.stage)
-                )
-                .into()
-            } else if i.reopen_due {
-                "once the daemon has reopened it in its tracker, closing it there finishes it"
-                    .into()
-            } else {
-                "closing it in its tracker finishes it".into()
-            };
-            self.problems.insert(
-                format!("{VERIFY_FAILED}{}", i.id),
-                format!(
-                    "the merged change of {} failed the verify check and is being fixed; {finish}",
-                    i.id
-                ),
-            );
         }
     }
 
@@ -485,7 +446,7 @@ impl Host {
             .unwrap_or_else(|| {
                 Err(format!(
                     "no part in this build answers {}: it reads code and CI through the code-host \
-                     family",
+                     part",
                     command.name()
                 ))
             })
@@ -638,7 +599,6 @@ impl Host {
                 }
             }
         }
-        self.report_verify_failed();
         self.drop_stops_of_ended();
         Ok(())
     }

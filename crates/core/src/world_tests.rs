@@ -282,7 +282,7 @@ fn failed_checks_go_back_to_the_author() {
 }
 
 #[test]
-fn merged_deployed_and_checked_closes_the_issue_and_frees_the_folder_for_the_next() {
+fn merged_closes_the_issue_and_frees_the_folder_for_the_next() {
     let mut w = World::default();
     for e in [
         group(&["m1"], 2),
@@ -318,26 +318,15 @@ fn merged_deployed_and_checked_closes_the_issue_and_frees_the_folder_for_the_nex
             repo: None
         }),
         vec![
-            Effect::Deploy { issue: issue("1") },
+            Effect::Close { issue: issue("1") },
             Effect::ReleaseFolder {
                 folder: FolderId::new("f1")
             },
             author("2", "f1"),
         ]
     );
-    assert_eq!(
-        w.apply(&Event::Deployed { issue: issue("1") }),
-        vec![Effect::Verify { issue: issue("1") }]
-    );
-    assert_eq!(
-        w.apply(&Event::Verified {
-            issue: issue("1"),
-            passed: true,
-            output: String::new(),
-        }),
-        vec![Effect::Close { issue: issue("1") }]
-    );
     assert_eq!(stage(&w, "1"), Stage::Done);
+    assert!(w.issues[&issue("1")].closed_by_loop);
 }
 
 #[test]
@@ -575,7 +564,7 @@ fn overturning_after_the_merge_changes_no_stage() {
         let before = w.issues[&issue("1")].clone();
         assert_eq!(w.apply(&overturned(usize::from(approve))), vec![]);
         assert_eq!(w.issues[&issue("1")], before);
-        assert_eq!(stage(&w, "1"), Stage::Deploying);
+        assert_eq!(stage(&w, "1"), Stage::Done);
         assert!(w.decisions[&DecisionId(1)].overturned_to.is_some());
     }
 }
@@ -1375,13 +1364,13 @@ fn a_closed_pull_request_in_one_repository_is_reopened_or_replaced_there() {
     assert_eq!(i.stage, Stage::Merging, "api is not skipped");
     assert_eq!(i.pulls[&pid("api")], "35");
     assert!(i.merged.contains(&pid("ui")) && !i.merged.contains(&pid("api")));
-    // Deploying only once api's new pull request merged.
+    // Done only once api's new pull request merged.
     let effects = merged(&mut w, "api");
     assert!(
-        effects.contains(&Effect::Deploy { issue: gld() }),
+        effects.contains(&Effect::Close { issue: gld() }),
         "{effects:?}"
     );
-    assert_eq!(w.issues[&gld()].stage, Stage::Deploying);
+    assert_eq!(w.issues[&gld()].stage, Stage::Done);
 }
 
 /// What the author of watch#12 is told when a person closed pull request 57.
@@ -2166,12 +2155,11 @@ fn an_issue_reopened_in_the_tracker_is_worked_again_but_one_the_loop_closed_is_n
 
     let mut w = working_on_one();
     if let Some(i) = w.issues.get_mut(&issue("1")) {
-        i.stage = Stage::Verifying;
+        i.stage = Stage::Merging;
     }
-    w.apply(&Event::Verified {
+    w.apply(&Event::Merged {
         issue: issue("1"),
-        passed: true,
-        output: String::new(),
+        repo: None,
     });
     w.apply(&reopen(false));
     assert_eq!(
@@ -2696,38 +2684,28 @@ fn arbiters_stopped_by_a_send_back_do_not_count_toward_the_starts_limit() {
 }
 
 #[test]
-fn a_lost_merge_deploy_or_verify_is_asked_for_again() {
+fn a_lost_merge_is_asked_for_again() {
     let mut w = in_review();
-    // Past the merge, the author and reviewer still running are asked to stop
-    // first.
-    let stops = [stop("author-1"), stop("reviewer-1")];
-    for (s, want, stops) in [
-        (Stage::Merging, Effect::Merge { issue: issue("1") }, &[][..]),
-        (
-            Stage::Deploying,
-            Effect::Deploy { issue: issue("1") },
-            &stops,
-        ),
-        (
-            Stage::Verifying,
-            Effect::Verify { issue: issue("1") },
-            &stops,
-        ),
-    ] {
-        if let Some(i) = w.issues.get_mut(&issue("1")) {
-            i.stage = s;
-        }
-        let mut all = stops.to_vec();
-        all.push(want);
-        assert_eq!(w.missing().start, all);
+    if let Some(i) = w.issues.get_mut(&issue("1")) {
+        i.stage = Stage::Merging;
     }
+    assert_eq!(w.missing().start, vec![Effect::Merge { issue: issue("1") }]);
+    // Past the merge, the author and reviewer still running are asked to stop,
+    // and nothing else.
+    if let Some(i) = w.issues.get_mut(&issue("1")) {
+        i.stage = Stage::Done;
+    }
+    assert_eq!(
+        w.missing().start,
+        vec![stop("author-1"), stop("reviewer-1")]
+    );
 }
 
 #[test]
-fn a_tracker_close_while_finishing_does_not_skip_verify() {
+fn a_tracker_close_while_merging_does_not_finish_the_issue() {
     let mut w = in_review();
     if let Some(i) = w.issues.get_mut(&issue("1")) {
-        i.stage = Stage::Deploying;
+        i.stage = Stage::Merging;
     }
     w.apply(&Event::IssueSynced {
         issue: issue("1"),
@@ -2739,40 +2717,15 @@ fn a_tracker_close_while_finishing_does_not_skip_verify() {
     });
     assert_eq!(
         stage(&w, "1"),
-        Stage::Deploying,
-        "closed on merge; still deploys and verifies"
+        Stage::Merging,
+        "closed on merge; the loop closes it once the merge is in"
     );
 }
 
 #[test]
-fn a_failed_verify_sends_the_issue_back_with_why_and_without_the_merged_pull_request() {
-    let mut w = in_review();
-    if let Some(i) = w.issues.get_mut(&issue("1")) {
-        i.stage = Stage::Verifying;
-    }
-    w.apply(&Event::Verified {
-        issue: issue("1"),
-        passed: false,
-        output: "the clock struck twelve".into(),
-    });
-    let i = &w.issues[&issue("1")];
-    assert!(i.pulls.is_empty());
-    assert!(i.fix[0].ends_with("the clock struck twelve"), "{:?}", i.fix);
-    let launch = w
-        .launch(
-            &GroupId::new("watch"),
-            Role::Author,
-            &issue("1"),
-            Some(&FolderId::new("f1")),
-        )
-        .expect("launch");
-    assert!(launch.brief.task.contains("the clock struck twelve"));
-}
-
-#[test]
-fn an_older_log_with_a_close_after_a_failed_verify_replays_as_done() {
-    // The tracker part no longer writes this close; a log that holds one keeps
-    // the state it gave, so what came after it in the log still fits.
+fn an_older_log_with_a_deploy_and_a_failed_verify_replays_as_done_at_the_merge() {
+    // temet-work no longer deploys: an older log's deploy and verify change
+    // nothing, and the issue is done and closed by the loop at its merge.
     let (w, _) = World::replay(&[
         group(&["m1"], 1),
         folder("f1"),
@@ -2802,6 +2755,7 @@ fn an_older_log_with_a_close_after_a_failed_verify_replays_as_done() {
     ]);
     assert_eq!(stage(&w, "1"), Stage::Done);
     assert!(w.issues[&issue("1")].has_merged);
+    assert!(w.issues[&issue("1")].closed_by_loop);
     assert_eq!(w.folders[&FolderId::new("f1")].holder, None);
 }
 
@@ -2939,68 +2893,6 @@ fn an_area_issue_is_worked_in_the_first_repository_its_plan_names() {
         w.repo_of(&w.issues[&id]).map(|p| p.id.0.as_str()),
         Some("api")
     );
-}
-
-#[test]
-fn a_retry_asks_again_for_the_deploy_or_verify_and_survives_a_restart() {
-    let mut w = in_review();
-    for (s, want) in [
-        (Stage::Deploying, Effect::Retry { issue: issue("1") }),
-        (Stage::Verifying, Effect::Retry { issue: issue("1") }),
-    ] {
-        if let Some(i) = w.issues.get_mut(&issue("1")) {
-            i.stage = s;
-        }
-        assert!(
-            w.apply(&Event::Retried { issue: issue("1") })
-                .contains(&want),
-            "{s:?}"
-        );
-    }
-    // Replaying the log with the retry in it: same stage, deploy asked for again.
-    let mut log = vec![
-        group(&["m1"], 1),
-        folder("f1"),
-        sync("1", "m1", 1, &[]),
-        planned("1"),
-        Event::PullRequestReady {
-            issue: issue("1"),
-            pull: Some("57".into()),
-            pulls: Default::default(),
-            replies: Vec::new(),
-        },
-        Event::ReviewFinished {
-            issue: issue("1"),
-            round: 1,
-            verdict: Verdict::Approve,
-            failed: None,
-            open: None,
-        },
-        Event::ChecksFinished {
-            issue: issue("1"),
-            passed: true,
-            failing: vec![],
-        },
-        Event::Merged {
-            issue: issue("1"),
-            repo: None,
-        },
-    ];
-    let (before, _) = World::replay(&log);
-    assert_eq!(stage(&before, "1"), Stage::Deploying);
-    log.push(Event::Retried { issue: issue("1") });
-    let (after, _) = World::replay(&log);
-    assert_eq!(stage(&after, "1"), Stage::Deploying);
-    assert_eq!(
-        after.missing().start,
-        vec![Effect::Deploy { issue: issue("1") }]
-    );
-}
-
-#[test]
-fn a_retry_of_an_issue_in_another_stage_changes_nothing() {
-    let mut w = in_review();
-    assert!(w.apply(&Event::Retried { issue: issue("1") }).is_empty());
 }
 
 // Stage 2: one issue across several repositories.
@@ -3228,7 +3120,7 @@ fn a_conflict_in_one_of_several_pull_requests_names_its_repository() {
 }
 
 #[test]
-fn merges_go_in_the_plans_order_and_deploy_waits_for_the_last() {
+fn merges_go_in_the_plans_order_and_the_close_waits_for_the_last() {
     let mut w = merging_two();
     let effects = merged(&mut w, "ui");
     assert_eq!(w.issues[&gld()].stage, Stage::Merging);
@@ -3237,21 +3129,22 @@ fn merges_go_in_the_plans_order_and_deploy_waits_for_the_last() {
         vec![Effect::Merge { issue: gld() }],
         "next repository"
     );
-    assert!(!effects.iter().any(|e| matches!(e, Effect::Deploy { .. })));
+    assert!(!effects.iter().any(|e| matches!(e, Effect::Close { .. })));
     assert!(
         w.folders.values().all(|f| f.holder.is_some()),
         "folders are held until the last merge"
     );
     let effects = merged(&mut w, "api");
-    assert!(effects.contains(&Effect::Deploy { issue: gld() }));
+    assert!(effects.contains(&Effect::Close { issue: gld() }));
     assert_eq!(
         effects
             .iter()
-            .filter(|e| matches!(e, Effect::Deploy { .. }))
+            .filter(|e| matches!(e, Effect::Close { .. }))
             .count(),
         1
     );
-    assert_eq!(w.issues[&gld()].stage, Stage::Deploying);
+    assert_eq!(w.issues[&gld()].stage, Stage::Done);
+    assert!(w.issues[&gld()].closed_by_loop);
     assert!(w.folders.values().all(|f| f.holder.is_none()));
 }
 
@@ -3346,21 +3239,6 @@ fn replaying_mid_sequence_resumes_at_the_second_repository() {
 }
 
 #[test]
-fn a_failed_verify_clears_every_pull_request_and_merge() {
-    let mut w = merging_two();
-    merged(&mut w, "ui");
-    merged(&mut w, "api");
-    w.apply(&Event::Deployed { issue: gld() });
-    w.apply(&Event::Verified {
-        issue: gld(),
-        passed: false,
-        output: "no".into(),
-    });
-    let i = &w.issues[&gld()];
-    assert!(i.pulls.is_empty() && i.merged.is_empty());
-}
-
-#[test]
 fn an_old_single_pull_event_is_the_first_repositorys_and_an_old_merged_is_all_of_them() {
     let mut w = two_repos_planned();
     plan_two(&mut w);
@@ -3390,7 +3268,7 @@ fn an_old_single_pull_event_is_the_first_repositorys_and_an_old_merged_is_all_of
         issue: gld(),
         repo: None,
     });
-    assert_eq!(w.issues[&gld()].stage, Stage::Deploying);
+    assert_eq!(w.issues[&gld()].stage, Stage::Done);
 }
 
 #[test]
