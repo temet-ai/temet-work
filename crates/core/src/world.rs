@@ -609,6 +609,17 @@ impl World {
                     a.lost_waited_on = ended && *lost;
                 }
             }
+            // Its terminal never ran, so it is no try at the step: its end is
+            // counted toward no limit, and a fresh agent takes its place.
+            Event::AgentNotStarted { agent, .. } => {
+                if let Some(a) = self.agents.get_mut(agent)
+                    && a.state != AgentState::Ended
+                {
+                    a.state = AgentState::Ended;
+                    a.ended_waited_on = false;
+                    a.lost_waited_on = false;
+                }
+            }
             Event::Continued { agent, resets_ms } => {
                 if let Some(a) = self.agents.get_mut(agent)
                     && a.state != AgentState::Ended

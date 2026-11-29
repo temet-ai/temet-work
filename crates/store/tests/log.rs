@@ -342,6 +342,46 @@ fn replaying_the_log_keeps_whether_an_ended_agent_had_lost_its_program() {
 }
 
 #[test]
+fn replaying_the_log_keeps_an_agent_whose_terminal_never_started_ended_and_counted_nowhere() {
+    use temet_work_core::ids::AgentId;
+    use temet_work_core::model::{AgentState, Role};
+    let p = path("agent-not-started");
+    let author = AgentId::new("author-1");
+    let mut events = events();
+    events.push(Event::AgentStarted {
+        agent: author.clone(),
+        group: GroupId::new("watch"),
+        role: Role::Author,
+        issue: Some(IssueId::new("ankh", "1")),
+        machine: MachineId::new("morpork"),
+        folder: Some(FolderId::new("f1")),
+        secret_digest: None,
+        runtime: None,
+        model: None,
+    });
+    events.push(Event::AgentNotStarted {
+        agent: author.clone(),
+        why: "cannot reach herdr-core at /run/user/1000/herdr-core/default.sock".into(),
+    });
+    let (mut log, _) = Log::open(&p).expect("open");
+    for e in &events {
+        log.append(0, e).expect("append");
+    }
+    drop(log);
+    let entries = Log::read(&p).expect("read");
+    assert_eq!(
+        entries.last().map(|e| &e.event),
+        events.last(),
+        "it reads back as it was written"
+    );
+    let replayed = replay(&entries);
+    assert_eq!(replayed, applied(0, &events));
+    let agent = &replayed.agents[&author];
+    assert_eq!(agent.state, AgentState::Ended);
+    assert!(!agent.ended_waited_on && !agent.lost_waited_on);
+}
+
+#[test]
 fn replaying_the_log_keeps_an_agents_limit_and_the_reset_it_was_continued_after() {
     use temet_work_core::ids::AgentId;
     use temet_work_core::model::{AgentState, Role};
