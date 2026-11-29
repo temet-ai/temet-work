@@ -423,24 +423,43 @@ impl RenderOnce for AppShell {
 
 #[cfg(test)]
 mod tests {
-    use gpui::px;
+    use gpui::TestAppContext;
 
     use super::place;
+    use crate::theme::{self, size};
 
-    #[test]
-    fn the_edge_keeps_the_column_in_range_and_folds_it_under_the_midpoint() {
-        let (rail, min, max) = (px(48.), px(200.), px(480.));
-        assert_eq!(place(px(321.4), rail, min, max), Some(px(321.)));
-        assert_eq!(
-            place(px(900.), rail, min, max),
-            Some(max),
-            "past the widest"
-        );
-        assert_eq!(
-            place(px(150.), rail, min, max),
-            Some(min),
-            "over the midpoint, 124"
-        );
-        assert_eq!(place(px(123.), rail, min, max), None, "under it: the rail");
+    /// The rail and the range are the theme's, as the edge's own are.
+    #[gpui::test]
+    fn the_edge_keeps_the_column_in_range_and_folds_it_under_the_midpoint(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            gpui_component::init(cx);
+            for name in theme::names() {
+                theme::apply(cx, name).expect("the theme applies");
+                let rail = size::col_rail(cx);
+                let (min, max) = size::col_left_range(cx);
+                let midpoint = (rail + min) / 2.;
+                let between = min + (max - min) / 3.;
+                assert_eq!(
+                    place(between, rail, min, max),
+                    Some(between.round()),
+                    "{name}: in range, in whole pixels"
+                );
+                assert_eq!(
+                    place(max * 2., rail, min, max),
+                    Some(max),
+                    "{name}: past the widest"
+                );
+                assert_eq!(
+                    place(midpoint, rail, min, max),
+                    Some(min),
+                    "{name}: at the midpoint, the narrowest"
+                );
+                assert_eq!(
+                    place(midpoint * 0.99, rail, min, max),
+                    None,
+                    "{name}: under it, the rail"
+                );
+            }
+        });
     }
 }
