@@ -2651,7 +2651,7 @@ fn two_merges_in_one_project_deploy_one_after_the_other() {
     use std::sync::{Arc, Mutex};
     use temet_work::socket::{Reply, answer};
     use temet_work_core::model::{Check, Plan, Role};
-    use temet_work_core::{Command, Effect, Outcome, Part, Polled, Verdict};
+    use temet_work_core::{Command, Effect, Outcome, Part, Verdict};
 
     /// The deploy part, noting the most commands it has had running after an
     /// effect: it starts commands only when it carries one out.
@@ -2664,8 +2664,8 @@ fn two_merges_in_one_project_deploy_one_after_the_other() {
         fn id(&self) -> &'static str {
             self.inner.id()
         }
-        fn poll(&mut self, world: &World, now_ms: u64) -> Polled {
-            self.inner.poll(world, now_ms)
+        fn due(&mut self, world: &World, now_ms: u64) -> temet_work_core::Due {
+            self.inner.due(world, now_ms)
         }
         fn carry_out(&mut self, effect: &Effect, world: &World) -> Outcome {
             let outcome = self.inner.carry_out(effect, world);

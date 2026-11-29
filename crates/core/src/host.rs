@@ -308,6 +308,8 @@ pub struct Host {
     performing: BTreeMap<Ticket, Vec<Event>>,
     /// Waiting commands whose work has come back, with their result.
     answered: Vec<Answer>,
+    /// How many events work that a part's `due` asked for has led to.
+    from_due: usize,
 }
 
 /// What the parts' families offer for the settings that name an adapter, by
@@ -376,6 +378,7 @@ impl Host {
             tickets: 0,
             performing: BTreeMap::new(),
             answered: Vec::new(),
+            from_due: 0,
         };
         host.put_addresses();
         host.report_verify_failed();
@@ -545,11 +548,7 @@ impl Host {
     /// the waiting commands it answered, each with the events its effect led to
     /// or why it failed. The error stops the daemon: an event could not be
     /// logged.
-    pub fn settle(
-        &mut self,
-        now_ms: u64,
-        finished: Finished,
-    ) -> Result<Vec<Answer>, String> {
+    pub fn settle(&mut self, now_ms: u64, finished: Finished) -> Result<Vec<Answer>, String> {
         let Finished { part, origin, note } = finished;
         let mut stack = Vec::new();
         match self.parts.iter_mut().find(|p| p.id() == part) {
@@ -657,6 +656,12 @@ impl Host {
         origin: Origin,
         outcome: Outcome,
     ) {
+        if origin.effect.is_none() && origin.ticket.is_none() {
+            self.from_due += match &outcome {
+                Outcome::Done { events, .. } | Outcome::Later { events, .. } => events.len(),
+                _ => 0,
+            };
+        }
         match outcome {
             Outcome::NotMine => {
                 if let Some(ticket) = origin.ticket {
@@ -727,10 +732,12 @@ impl Host {
 
     /// Asks each part what is due ([`crate::Part::due`]) and handles the events
     /// it reports, then starts the agents issues are missing and lists what is
-    /// wrong. Returns how many events the parts reported. In a host that does
-    /// not defer, their work runs here, to its end.
+    /// wrong. Returns how many events the parts reported, with those their work
+    /// led to when it ran here: in a host that does not defer, that work runs
+    /// here, to its end.
     pub fn advance(&mut self, now_ms: u64) -> Result<usize, String> {
         self.put_addresses();
+        let before = self.from_due;
         let mut seen = Vec::new();
         let mut jobs = Vec::new();
         for part in &mut self.parts {
@@ -773,7 +780,7 @@ impl Host {
         self.recover(now_ms)?;
         self.report_blocked();
         self.report_parts();
-        Ok(n)
+        Ok(n + self.from_due - before)
     }
 
     /// Ends a batch: asks each part what is due and starts the agents issues are
