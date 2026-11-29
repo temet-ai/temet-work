@@ -6,28 +6,17 @@ use gpui::{
     div,
 };
 
-use crate::components::class::{Class, apply};
 use crate::components::look::under;
 use crate::theme::colour;
 
 #[derive(IntoElement)]
 pub struct AttentionText {
-    class_name: Option<Class>,
     base: Div,
 }
 
 impl AttentionText {
     pub fn new() -> Self {
-        Self {
-            class_name: None,
-            base: div(),
-        }
-    }
-
-    /// A class SideNav puts on its own markup, such as `SidenavWaiting`.
-    pub fn class_name(mut self, class: Class) -> Self {
-        self.class_name = Some(class);
-        self
+        Self { base: div() }
     }
 }
 
@@ -51,14 +40,7 @@ impl Styled for AttentionText {
 
 impl RenderOnce for AttentionText {
     fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let class = self.class_name;
-        under(self.base, |el| {
-            // The theme's attention role.
-            let el = el.text_color(colour::attention(cx));
-            match class {
-                Some(class) => apply(el, class, cx),
-                None => el,
-            }
-        })
+        // The theme's attention role.
+        under(self.base, |el| el.text_color(colour::attention(cx)))
     }
 }

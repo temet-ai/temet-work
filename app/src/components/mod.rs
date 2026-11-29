@@ -4,7 +4,6 @@
 /// The design system's intents, as the components' `intent` props take them.
 pub use crate::theme::Intent;
 
-pub mod class;
 pub mod controls;
 pub mod feedback;
 pub mod labels;
