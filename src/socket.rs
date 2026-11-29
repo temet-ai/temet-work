@@ -125,18 +125,28 @@ fn listen_on_as(
     rx
 }
 
-/// Writes each view after the first to `writer` as the daemon builds it, until
-/// the connection or the daemon goes. A follower that reads slowly misses the
-/// views built meanwhile and gets the latest.
-fn follow(writer: &mut UnixStream, mut views: crate::daemon::Views) {
-    // The first view went out as the reply: only later ones are sent.
-    views.mark_unchanged();
+/// Writes each view the daemon builds after `views` subscribed to `writer`,
+/// until the connection or the daemon goes; `sent` is the line already written,
+/// the follower's first view. A view the same as the last one written is not
+/// sent again, as the one built for the batch that answered the first. A
+/// follower that reads slowly misses the views built meanwhile and gets the
+/// latest.
+fn follow(
+    writer: &mut UnixStream,
+    mut views: tokio::sync::watch::Receiver<Option<Arc<str>>>,
+    sent: String,
+) {
+    let mut last: Arc<str> = sent.into();
     while temet_work_core::work::block_on(views.changed()).is_ok() {
         let line = views.borrow_and_update().clone();
         let Some(line) = line else { continue };
+        if line == last {
+            continue;
+        }
         if writeln!(writer, "{line}").is_err() {
             return;
         }
+        last = line;
     }
 }
 
@@ -153,6 +163,7 @@ fn serve(
     let mut writer = stream;
     for line in BufReader::new(read).lines() {
         let Ok(line) = line else { return };
+        let mut following = None;
         let reply = match serde_json::from_str::<Request>(&line) {
             Err(e) => match serde_json::from_str::<Question>(&line) {
                 Ok(Question::Build) => Reply::Done { text: build.into() },
@@ -161,6 +172,11 @@ fn serve(
                 },
             },
             Ok(request) => {
+                // A follower subscribes before its request reaches the loop, so no
+                // view built after its first reply is missed.
+                if request.command == temet_work_core::Command::Watch {
+                    following = views.as_ref().map(crate::daemon::Views::follow);
+                }
                 let (reply, answered) = mpsc::channel();
                 if tx
                     .send(Pending {
@@ -185,12 +201,8 @@ fn serve(
         }
         // A follower's first view is its reply; the views after it follow, and
         // the connection carries nothing else.
-        let watching = serde_json::from_str::<Request>(&line)
-            .is_ok_and(|r| r.command == temet_work_core::Command::Watch);
-        if watching && matches!(reply, Reply::View { .. }) {
-            if let Some(views) = views {
-                follow(&mut writer, views);
-            }
+        if let (Some(following), Reply::View { .. }) = (following, &reply) {
+            follow(&mut writer, following, text);
             return;
         }
     }
@@ -726,9 +738,9 @@ pub fn answer(
 
 /// Answers one request against the host, from a sender the daemon learned
 /// `peer` about. The sender is checked first ([`temet_work_core::World::admit`]).
-/// `change`, `show` and `search` come back as work to run away from the loop,
-/// since they may fetch from a code host. The error stops the daemon: an event
-/// could not be logged.
+/// `change`, `show`, `search` and `screen` come back as work to run away from
+/// the loop, since they may fetch from a code host or ask a terminal's runner.
+/// The error stops the daemon: an event could not be logged.
 pub fn answer_or_defer(
     host: &mut Host,
     now_ms: u64,
@@ -752,7 +764,10 @@ pub fn answer_or_defer(
             _ => refine(host, now_ms, request),
         };
     }
-    if !request.command.reads_code() {
+    // A screen asks the terminal's runner, so it is read away from the loop
+    // like code is.
+    let screen = matches!(request.command, temet_work_core::Command::Screen { .. });
+    if !request.command.reads_code() && !screen {
         return answer_here(host, now_ms, request, peer).map(Answered::Now);
     }
     if let Err(why) = host
@@ -765,7 +780,11 @@ pub fn answer_or_defer(
     if let Err(why) = host.world().events(request.by.as_ref(), &request.command) {
         return refused(why);
     }
-    Ok(match host.read(&request.command) {
+    let answer = match &request.command {
+        temet_work_core::Command::Screen { agent } => host.screen(agent),
+        command => host.read(command),
+    };
+    Ok(match answer {
         Ok(temet_work_core::Answer::Now(text)) => Answered::Now(Reply::Done { text }),
         Ok(temet_work_core::Answer::Later(work)) => {
             Answered::Later(Box::new(move || match work() {
@@ -806,10 +825,6 @@ fn answer_here(
             },
             temet_work_core::Command::Closed { group } => Reply::Done {
                 text: temet_work_core::text::closed(host.world(), group).unwrap_or_default(),
-            },
-            temet_work_core::Command::Screen { agent } => match host.screen(agent) {
-                Ok(text) => Reply::Done { text },
-                Err(why) => Reply::Refused { why },
             },
             _ => Reply::Done {
                 text: temet_work_core::text::text(host.world(), host.problems()),

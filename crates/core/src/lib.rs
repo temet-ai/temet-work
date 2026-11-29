@@ -136,8 +136,10 @@ pub trait Part: Send {
         Outcome::NotMine
     }
 
-    /// What `agent`'s terminal shows now, if this part runs it.
-    fn screen(&mut self, agent: &ids::AgentId) -> Option<Result<String, String>> {
+    /// What `agent`'s terminal shows now, if this part runs it: the text, or
+    /// work that reads it away from the daemon's loop, since a read asks the
+    /// terminal's runner.
+    fn screen(&mut self, agent: &ids::AgentId) -> Option<Result<Answer, String>> {
         let _ = agent;
         None
     }

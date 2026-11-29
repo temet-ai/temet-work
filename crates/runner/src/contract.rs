@@ -69,6 +69,7 @@ pub fn check_on(
     harness: &mut dyn Harness,
     machine: Option<String>,
 ) -> Result<(), String> {
+    let feed = runner.feed();
     let t = runner
         .start(&start(
             harness.echo_program(),
@@ -84,7 +85,7 @@ pub fn check_on(
             "the machine of a start reaches the runner: a terminal started on another machine is on that machine",
         )?;
     }
-    let updates = runner.updates();
+    let updates = feed.updates();
     ensure(
         updates.iter().any(|u| {
             u.terminal == t && u.labels.get("item").map(String::as_str) == Some("contract-1")
@@ -105,8 +106,7 @@ pub fn check_on(
     runner.stop(&t).map_err(|e| format!("stop: {e}"))?;
     harness.settle(runner);
     ensure(
-        runner
-            .updates()
+        feed.updates()
             .iter()
             .any(|u| u.terminal == t && u.status == Status::Gone),
         "stopping a terminal reports it gone",

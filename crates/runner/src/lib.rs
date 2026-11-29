@@ -1,26 +1,35 @@
 //! Runners: where agent sessions run. A runner starts a labelled terminal, sends
 //! it text, reads its screen, stops it, and reports how each terminal's status
-//! changes.
+//! changes through its [`Feed`].
 //!
 //! This crate holds the [`Runner`] contract, a deterministic [`fake::FakeRunner`],
 //! and the [`contract`] tests every runner adapter runs. Adapter crates depend on
 //! this crate only.
+//!
+//! The family decides on the daemon's loop and calls a runner only from
+//! [`Work`], which the daemon runs away from the loop. Each runner sits behind
+//! a lock that only work takes, so its calls run one at a time; what it has
+//! seen comes in through its feed, which the loop reads without that lock. A
+//! call that waits on a terminal service holds up that runner's other calls,
+//! and nothing on the loop.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::path::PathBuf;
+use std::sync::{Arc, Mutex, PoisonError};
 
 use temet_work_core::brief;
 use temet_work_core::ids::{AgentId, IssueId};
-use temet_work_core::launch::{AGENT_VAR, SECRET_VAR};
+use temet_work_core::launch::{AGENT_VAR, Launch, SECRET_VAR};
 use temet_work_core::model::{AgentState, Role};
 use temet_work_core::sender::Digest;
 use temet_work_core::settings::{Choice, Scope};
 use temet_work_core::world::LOCAL;
-use temet_work_core::{Effect, Event, Outcome, Part, Polled, World};
+use temet_work_core::{Answer, Due, Effect, Event, Note, Outcome, Part, Work, World};
 
-/// The core type this contract uses, re-exported so adapters need no other crate.
+/// The core types this contract uses, re-exported so adapters need no other crate.
 pub use temet_work_core::launch::Program;
+pub use temet_work_core::work::Wake;
 
 pub mod contract;
 pub mod fake;
@@ -38,9 +47,24 @@ pub const CONTINUE_AFTER_MS: u64 = 60_000;
 /// a stop the loop asked for ([`Effect::StopAgent`]), the stop after an agent's
 /// last reminder, or the stop of an ended agent's terminal. It tries once this
 /// long (a minute) has passed since the last try, so a terminal service that
-/// keeps refusing is asked once a minute, not at every poll. A stop of an agent
-/// that has not ended is listed under Problems while it keeps failing.
+/// keeps refusing is asked once a minute. A stop of an agent that has not
+/// ended is listed under Problems while it keeps failing.
 pub const STOP_AGAIN_MS: u64 = 60_000;
+
+/// How long the runner family waits after a terminal failed to start on a
+/// runner and machine before it starts another there: a minute. A start asked
+/// for before then is refused with the reason the last one failed, so a runner
+/// that cannot be reached is not asked again at every batch.
+pub const START_AGAIN_MS: u64 = 60_000;
+
+/// How long after a send that failed, such as one to an agent in a turn or at
+/// a prompt, the message is tried again if the agent's terminal has not
+/// reported anything since. A report from the terminal tries it at once.
+pub const SEND_AGAIN_MS: u64 = 30_000;
+
+/// How long after a try to open a runner's feed ([`Runner::follow`]) the next
+/// try waits, while the feed says its updates are not coming in.
+pub const FOLLOW_AGAIN_MS: u64 = 5_000;
 
 /// How many times `remind_after` an idle agent is held as starting before it
 /// is listed under Problems as never reported working: thirty minutes at the
@@ -156,7 +180,8 @@ impl fmt::Display for RunnerError {
 
 impl std::error::Error for RunnerError {}
 
-/// One runner, added by an adapter crate.
+/// One runner, added by an adapter crate. Its calls may wait on a terminal
+/// service: the family makes them from work only, one at a time.
 pub trait Runner: Send {
     /// A short, stable id, the adapter's feature name after `runner-`.
     fn id(&self) -> &'static str;
@@ -198,8 +223,46 @@ pub trait Runner: Send {
     /// Ends the terminal's program and removes the terminal.
     fn stop(&mut self, terminal: &TerminalId) -> Result<(), RunnerError>;
 
+    /// Opens what brings this runner's updates into its feed when it is not
+    /// open, such as an event subscription. The family calls it from work when
+    /// the feed says its updates are not coming in ([`Feed::following`]), and
+    /// again [`FOLLOW_AGAIN_MS`] after each try while it still says so. A
+    /// runner whose updates need nothing opened does nothing.
+    fn follow(&mut self) -> Result<(), RunnerError> {
+        Ok(())
+    }
+
+    /// Where this runner's updates come in. The family takes it once, when the
+    /// runner is added, and reads it on the daemon's loop while a call of this
+    /// runner's may be running, so it touches only what the runner's own
+    /// thread fills, never what a call holds.
+    fn feed(&self) -> Arc<dyn Feed>;
+}
+
+/// What a runner has seen, read without its calls ([`Runner::feed`]): every
+/// method returns at once and waits on nothing a runner call holds.
+pub trait Feed: Send + Sync {
     /// The updates since the last call, oldest first.
-    fn updates(&mut self) -> Vec<Update>;
+    fn updates(&self) -> Vec<Update>;
+
+    /// The terminals it has listed in full since the last call, each with its
+    /// labels, if it has: on connecting, a runner lists every terminal it holds,
+    /// and one that is not on the list is gone. The list stands on its own, so it
+    /// does not matter which call to `updates` its terminals' states arrive in.
+    fn listed(&self) -> Option<Vec<Update>> {
+        None
+    }
+
+    /// The latest status of `terminal` among the updates it holds that
+    /// `updates` has not handed back yet, read without taking them: the next
+    /// call to `updates` still returns them. As [`latest_of`] picks it: the
+    /// first that ends the terminal, gone or lost, else the newest. `None` when
+    /// it holds none for the terminal, and for a feed that does not keep
+    /// updates between calls.
+    fn latest(&self, terminal: &TerminalId) -> Option<Status> {
+        let _ = terminal;
+        None
+    }
 
     /// What stops the runner from reporting updates now, such as a terminal
     /// service it cannot reach.
@@ -207,29 +270,24 @@ pub trait Runner: Send {
         None
     }
 
-    /// The terminals it has listed in full since the last call, each with its
-    /// labels, if it has: on connecting, a runner lists every terminal it holds,
-    /// and one that is not on the list is gone. The list stands on its own, so it
-    /// does not matter which call to `updates` its terminals' states arrive in.
-    fn listed(&mut self) -> Option<Vec<Update>> {
-        None
+    /// Whether its updates are coming in. While it says no, the family opens
+    /// them with [`Runner::follow`].
+    fn following(&self) -> bool {
+        true
     }
 
-    /// The latest status of `terminal` among the updates the runner holds that
-    /// `updates` has not handed back yet, read without taking them: the next
-    /// call to `updates` still returns them. As [`latest_of`] picks it: the
-    /// first that ends the terminal, gone or lost, else the newest. `None` when
-    /// it holds none for the terminal, and for a runner that does not keep
-    /// updates between calls.
-    fn latest(&self, terminal: &TerminalId) -> Option<Status> {
-        let _ = terminal;
-        None
+    /// Takes the wake the runner's own thread calls after it brings an update
+    /// or a list in, and when it stops bringing them, so the family takes them
+    /// in at once. A feed filled only by the runner's calls ignores it.
+    fn wake_with(&self, wake: Wake) {
+        let _ = wake;
     }
 }
 
-/// The status [`Runner::latest`] answers for `terminal` from `updates`, oldest
-/// first: the first that ends the terminal, gone or lost, as the next poll ends
-/// its agent with that one; else the newest. `None` when none is `terminal`'s.
+/// The status [`Feed::latest`] answers for `terminal` from `updates`, oldest
+/// first: the first that ends the terminal, gone or lost, as the next `due`
+/// ends its agent with that one; else the newest. `None` when none is
+/// `terminal`'s.
 pub fn latest_of(updates: &[Update], terminal: &TerminalId) -> Option<Status> {
     let mut newest = None;
     for u in updates.iter().filter(|u| &u.terminal == terminal) {
@@ -241,8 +299,38 @@ pub fn latest_of(updates: &[Update], terminal: &TerminalId) -> Option<Status> {
     newest.cloned()
 }
 
+/// A runner, shared with the work that calls it, which holds it for one call
+/// at a time.
+type Held = Arc<Mutex<Box<dyn Runner>>>;
+
+/// Calls the runner `held`, from work: a call that panics fails as an error.
+fn call<T>(
+    held: &Held,
+    f: impl FnOnce(&mut dyn Runner) -> Result<T, RunnerError>,
+) -> Result<T, RunnerError> {
+    let mut runner = held.lock().unwrap_or_else(PoisonError::into_inner);
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| f(runner.as_mut())))
+        .unwrap_or_else(|_| Err(RunnerError::Other("the runner call panicked".into())))
+}
+
+/// A runner in the family.
+struct Adapter {
+    id: &'static str,
+    default: bool,
+    /// Its calls, for work.
+    runner: Held,
+    /// What it has seen, for the loop.
+    feed: Arc<dyn Feed>,
+    /// Whether work is opening its feed.
+    following: bool,
+    /// When its feed may next be opened.
+    follow_again_ms: u64,
+}
+
 /// Text waiting for an agent to finish its turn.
 struct Message {
+    /// Its number, by which its send's result finds it.
+    id: u64,
     agent: String,
     /// The issue it is about; none for an investigator's.
     issue: Option<IssueId>,
@@ -254,6 +342,9 @@ struct Message {
     /// ([`Effect::Brief`]), so its arrival is reported as
     /// [`Event::Briefed`].
     briefs: bool,
+    /// Whether its send is running. It stays queued until the send comes
+    /// back, so the same message asked for again is not queued twice.
+    sending: bool,
 }
 
 /// The count of reminders to an agent its issue waits on. A reminder's turn
@@ -267,7 +358,7 @@ struct Count {
     since: u64,
     /// The reminders sent.
     nudges: u32,
-    /// What the latest poll saw the agent doing.
+    /// What the latest `due` saw the agent doing.
     saw: Saw,
     /// Whether the agent is held as starting: idle, and neither seen working
     /// by this daemon nor reported by its runner to have finished a turn. Such
@@ -293,7 +384,7 @@ struct Count {
 
 /// A stop the loop asked for ([`Effect::StopAgent`]) whose last try failed.
 struct Refused {
-    /// When that try was made.
+    /// When that try came back.
     at_ms: u64,
     /// Why it failed.
     why: String,
@@ -302,6 +393,15 @@ struct Refused {
     /// As with [`Count::may_have_stopped`], a loss reported after it is the
     /// daemon's own doing and ends the agent as an ordinary end.
     reached: bool,
+}
+
+/// A terminal that failed to start, which holds back the next start on its
+/// runner and machine ([`START_AGAIN_MS`]).
+struct Failure {
+    /// When the start came back.
+    at_ms: u64,
+    /// Why it failed.
+    why: String,
 }
 
 /// How a stop that ended an agent's session went.
@@ -314,7 +414,7 @@ enum Ended {
     NotThere,
 }
 
-/// What a poll saw an agent with a [`Count`] doing.
+/// What a `due` saw an agent with a [`Count`] doing.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Saw {
     /// Between turns.
@@ -322,11 +422,101 @@ enum Saw {
     /// Stopped on an error, with no limit reset to wait for.
     Errored,
     /// In a turn that followed a reminder and an error, first seen working by
-    /// the poll at `from`. The count is kept until the turn shows how it ends.
-    /// It has recovered if it ends between turns, or in an error `remind_after`
-    /// or more after `from`; an earlier error counts toward the stop, timed
-    /// from the last reminder.
+    /// the `due` at `from`. The count is kept until the turn shows how it
+    /// ends. It has recovered if it ends between turns, or in an error
+    /// `remind_after` or more after `from`; an earlier error counts toward the
+    /// stop, timed from the last reminder.
     Retrying { from: u64 },
+}
+
+/// Which stop a stop's work is.
+#[derive(Clone, Copy)]
+enum Stop {
+    /// One the loop asked for ([`Effect::StopAgent`]).
+    Asked,
+    /// One the loop asked for, tried again after it failed. `lost_before` is
+    /// whether the runner's feed held a loss of the terminal just before it,
+    /// and `spared` whether no refused try may have caused one.
+    Again { lost_before: bool, spared: bool },
+    /// The stop after an agent's last reminder, with `lost_before` and
+    /// `spared` as for [`Stop::Again`].
+    Reminded { lost_before: bool, spared: bool },
+    /// The terminal of an agent that has ended, so nothing stays under its
+    /// labels.
+    Ended,
+}
+
+/// What a send's work typed.
+#[derive(Clone, Copy)]
+enum Sending {
+    /// The queued message with this number.
+    Message(u64),
+    /// [`CONTINUE`], for the limit that reset at `at`.
+    Continue { at: u64 },
+}
+
+/// What a runner call brought back, for [`Part::settled`].
+enum Called {
+    /// A try to open the runner's feed has ended.
+    Followed { runner: usize },
+    /// An agent's terminal started, or why not.
+    Started {
+        agent: String,
+        runner: usize,
+        machine: Option<String>,
+        result: Result<TerminalId, String>,
+    },
+    /// A stop of an agent's terminal.
+    Stopped(Stopped),
+    /// A send to an agent's terminal.
+    Sent(Sent),
+    /// The line naming the error on the screen of a terminal whose turn ended
+    /// in one, read for the `due` at `seen_ms` that took the error in, which
+    /// gave it the number `read`.
+    Read {
+        agent: String,
+        read: u64,
+        seen_ms: u64,
+        line: String,
+    },
+}
+
+/// A stop of an agent's terminal that came back.
+struct Stopped {
+    agent: String,
+    runner: usize,
+    terminal: TerminalId,
+    stop: Stop,
+    result: Result<(), RunnerError>,
+}
+
+/// A send to an agent's terminal that came back. `heard` is how many updates
+/// of the agent had been taken in when it began.
+struct Sent {
+    agent: String,
+    terminal: TerminalId,
+    what: Sending,
+    heard: u64,
+    result: Result<(), RunnerError>,
+}
+
+/// The earliest time after `now` that something is due, for [`Due::next_ms`]:
+/// a time that has come is not one to wait for.
+struct Next {
+    now: u64,
+    at: Option<u64>,
+}
+
+impl Next {
+    fn after(now: u64) -> Self {
+        Self { now, at: None }
+    }
+
+    fn at(&mut self, t: u64) {
+        if t > self.now {
+            self.at = Some(self.at.map_or(t, |a| a.min(t)));
+        }
+    }
 }
 
 /// The runner part: the runners compiled into this build, in the order they were added.
@@ -343,16 +533,24 @@ enum Saw {
 /// loop asks for that fails is tried again a minute after the last try, until
 /// it works or the runner says the terminal is gone or unknown, and the agent
 /// is then reported ended.
+///
+/// Every runner call is work: a start, a stop, a send and a screen read. An
+/// agent is recorded as started when the family decides to start it, before
+/// its terminal is up, so the next start in the same batch is numbered after
+/// it; one whose terminal then fails to start is recorded as not started
+/// ([`Event::AgentNotStarted`]). While an agent's stop or send runs, asking
+/// for another starts nothing; a result that comes back after its agent has
+/// ended reports nothing.
 #[derive(Default)]
 pub struct Runners {
-    adapters: Vec<Box<dyn Runner>>,
+    adapters: Vec<Adapter>,
     /// Each agent's terminal: the runner that holds it and its id there.
     terminals: BTreeMap<String, (usize, TerminalId)>,
     /// Text waiting for its agent to finish a turn.
     outbox: Vec<Message>,
     /// Agents started since the runner last listed its terminals: a list taken
     /// before they started does not have them.
-    started_here: std::collections::BTreeSet<String>,
+    started_here: BTreeSet<String>,
     /// The reminder count of each idle or errored agent its issue waits on.
     counts: BTreeMap<String, Count>,
     /// Whether each agent whose terminal has reported to this daemon is past
@@ -364,7 +562,7 @@ pub struct Runners {
     begun: BTreeMap<String, bool>,
     /// Agents whose terminal this daemon has stopped, so the update saying
     /// it is gone is not taken for a terminal left behind.
-    stopped: std::collections::BTreeSet<String>,
+    stopped: BTreeSet<String>,
     /// The terminals of ended agents whose stop failed: the runner that holds
     /// each and when it was last tried. Each is tried again
     /// [`STOP_AGAIN_MS`] later, until it is stopped or its runner says it is
@@ -372,15 +570,37 @@ pub struct Runners {
     unstopped: BTreeMap<String, (usize, TerminalId, u64)>,
     /// The agents whose stop the loop asked for ([`Effect::StopAgent`]) and
     /// whose last try failed. Each is tried again
-    /// once [`STOP_AGAIN_MS`] has passed since that try, by a poll or when the
+    /// once [`STOP_AGAIN_MS`] has passed since that try, by `due` or when the
     /// loop asks again, until the stop works or its runner says the terminal is
     /// gone or unknown; an ask before then answers with that try's reason.
     /// One its issue waits on again is dropped; one a person stopped never is,
     /// since nothing waits on it.
     refused: BTreeMap<String, Refused>,
-    /// When the latest poll ran. A stop the loop asks for is timed at it: in a
-    /// round the effects are carried out right after the polls.
-    polled_ms: u64,
+    /// The agents whose terminal is starting, by the runner starting it.
+    starting: BTreeMap<String, usize>,
+    /// The agents whose terminal a stop's work is stopping.
+    stopping: BTreeSet<String>,
+    /// The agents a send's work is typing into.
+    sending: BTreeSet<String>,
+    /// The agents whose screen is being read for the error their turn ended
+    /// in, by the number of that read. A report of another state since makes
+    /// the read's result out of date.
+    reading: BTreeMap<String, u64>,
+    /// How many updates of each agent's terminal have been taken in, so a
+    /// send that failed can tell whether the agent has reported since.
+    heard: BTreeMap<String, u64>,
+    /// When each agent whose last send failed may be sent to again, unless
+    /// its terminal reports first.
+    send_again: BTreeMap<String, u64>,
+    /// The last start that failed on each runner and machine.
+    start_failed: BTreeMap<(usize, Option<String>), Failure>,
+    /// The last number given to a message or a read.
+    serial: u64,
+    /// When `due` last ran: a start or stop the loop asks for is timed by it,
+    /// since the host calls `due` before it starts missing agents.
+    due_ms: u64,
+    /// The wake each runner's feed is given.
+    wake: Wake,
     /// The daemon's address as another machine reaches it over SSH
     /// (`daemon_host` in the configuration).
     daemon_host: Option<String>,
@@ -397,20 +617,26 @@ impl Runners {
 
     /// Adds a runner. The root package calls this once per compiled-in adapter.
     pub fn add(&mut self, adapter: Box<dyn Runner>) {
-        self.adapters.push(adapter);
+        let feed = adapter.feed();
+        feed.wake_with(self.wake.clone());
+        self.adapters.push(Adapter {
+            id: adapter.id(),
+            default: adapter.is_default(),
+            runner: Arc::new(Mutex::new(adapter)),
+            feed,
+            following: false,
+            follow_again_ms: 0,
+        });
     }
 
     /// The ids of the runners in this build.
     pub fn ids(&self) -> Vec<&'static str> {
-        self.adapters.iter().map(|a| a.id()).collect()
+        self.adapters.iter().map(|a| a.id).collect()
     }
 
     /// The id of the runner used when no setting names one.
     pub fn default_id(&self) -> Option<&'static str> {
-        self.adapters
-            .iter()
-            .find(|a| a.is_default())
-            .map(|a| a.id())
+        self.adapters.iter().find(|a| a.default).map(|a| a.id)
     }
 
     /// The index of the runner an agent of `role` runs in at `scope` (its issue's,
@@ -439,7 +665,7 @@ impl Runners {
             })?;
         self.adapters
             .iter()
-            .position(|a| a.id() == id)
+            .position(|a| a.id == id)
             .ok_or_else(|| {
                 format!(
                     "no runner \"{id}\" in this build; this build has: {}",
@@ -447,22 +673,66 @@ impl Runners {
                 )
             })
     }
-}
-
-impl Runners {
-    /// What an agent's terminal shows now.
-    pub fn screen(&mut self, agent: &str) -> Result<String, RunnerError> {
-        let (i, terminal) = self
-            .terminals
-            .get(agent)
-            .cloned()
-            .ok_or_else(|| RunnerError::Unknown(TerminalId(agent.to_string())))?;
-        self.adapters[i].screen(&terminal)
-    }
 
     /// How many messages are waiting for their agent to finish a turn.
     pub fn waiting(&self) -> usize {
         self.outbox.len()
+    }
+
+    /// Work that stops `agent`'s terminal, which `runner` holds, as `stop`
+    /// says; the agent is marked as stopping until it comes back.
+    fn stop_work(&mut self, agent: &str, runner: usize, terminal: TerminalId, stop: Stop) -> Work {
+        self.stopping.insert(agent.to_string());
+        let held = Arc::clone(&self.adapters[runner].runner);
+        let agent = agent.to_string();
+        Work::blocking(move || {
+            let result = call(&held, |r| r.stop(&terminal));
+            Called::Stopped(Stopped {
+                agent,
+                runner,
+                terminal,
+                stop,
+                result,
+            })
+        })
+    }
+
+    /// Work that types `text` into `agent`'s terminal, only if it is idle; the
+    /// agent is marked as being sent to until it comes back.
+    fn send_work(
+        &mut self,
+        agent: &str,
+        runner: usize,
+        terminal: TerminalId,
+        text: String,
+        what: Sending,
+    ) -> Work {
+        self.sending.insert(agent.to_string());
+        let heard = self.heard.get(agent).copied().unwrap_or_default();
+        let held = Arc::clone(&self.adapters[runner].runner);
+        let agent = agent.to_string();
+        Work::blocking(move || {
+            let result = call(&held, |r| r.send(&terminal, &text, true));
+            Called::Sent(Sent {
+                agent,
+                terminal,
+                what,
+                heard,
+                result,
+            })
+        })
+    }
+
+    /// Whether `agent` takes no send now: a send or a stop of it is running,
+    /// its screen is being read for the error its turn ended in, which may be
+    /// a limit that a send would be lost to, or its last send failed and
+    /// neither its terminal has reported since nor [`SEND_AGAIN_MS`] has
+    /// passed.
+    fn cannot_send(&self, agent: &str, now_ms: u64) -> bool {
+        self.sending.contains(agent)
+            || self.stopping.contains(agent)
+            || self.reading.contains_key(agent)
+            || self.send_again.get(agent).is_some_and(|at| now_ms < *at)
     }
 
     /// Reminds an idle agent its issue waits on, `reminders` times (two by default),
@@ -474,7 +744,9 @@ impl Runners {
     /// ends between turns. It also starts again, at the error, if the turn ends
     /// in one after it was seen working for at least `remind_after`. A shorter
     /// turn that ends in an error counts toward the stop, timed from the last
-    /// reminder. Returns the agents it stopped, as ended.
+    /// reminder. The reminders are queued for [`Runners::deliver`]; returns the
+    /// stops' work, whose results end the agents, and notes in `next` when the
+    /// next reminder, stop or starting limit is due.
     ///
     /// An agent is counted idle here only once it is past starting: its
     /// terminal has reported working, or its runner reports a finished turn
@@ -483,7 +755,7 @@ impl Runners {
     /// (`docs/findings/herdr-core.md`), which reads the same as an agent that
     /// finished and stopped. An idle agent not past starting is held as
     /// starting for `remind_after` × [`STARTING_FOR`] (thirty minutes at the
-    /// default ten), timed like the reminders from the first poll that saw it
+    /// default ten), timed like the reminders from the first `due` that saw it
     /// idle, and is neither reminded nor stopped. After that it is listed
     /// under Problems as never reported working, and is still neither
     /// reminded nor stopped: the daemon cannot tell such an agent working from
@@ -511,15 +783,15 @@ impl Runners {
     /// daemon may have caused the loss. A refused try may have reached the
     /// runner, which may have ended the program before the refusal (herdr-core
     /// carries out the kill, then its `rm` times out or finds the terminal
-    /// still live): a loss reported after that, by the poll or here, is the
+    /// still live): a loss reported after that, by `due` or here, is the
     /// daemon's doing, and the agent ends as an ordinary end that uses a
     /// start, even when a later try is refused unreached. Otherwise it ends as
-    /// lost when its runner's latest status for the terminal
-    /// ([`Runner::latest`]) says its program was lost: just before the stop,
-    /// and again just after one answered with the terminal gone or unknown,
-    /// as when herdr-core restarted and the stop's own call was the first to
-    /// see it. A stop that worked is not read again: a loss after the daemon's
-    /// own kill is the daemon's.
+    /// lost when its runner's feed holds a loss of the terminal not yet taken
+    /// in ([`Feed::latest`]): just before the stop, and again just after one
+    /// answered with the terminal gone or unknown, as when herdr-core
+    /// restarted and the stop's own call was the first to see it. A stop that
+    /// worked is not read again: a loss after the daemon's own kill is the
+    /// daemon's.
     ///
     /// Decision: a refusal that never reached the runner
     /// ([`RunnerError::Unreached`], such as herdr-core's socket refusing the
@@ -532,125 +804,150 @@ impl Runners {
         world: &World,
         seen: &BTreeMap<AgentId, AgentState>,
         now_ms: u64,
-    ) -> Vec<Event> {
-        let mut events = Vec::new();
+        next: &mut Next,
+    ) -> Vec<Work> {
         let mut counts = std::mem::take(&mut self.counts);
-        for a in world.agents.values() {
-            if !world.waiting_on(a) {
-                continue;
-            }
-            let issue = a.issue.as_ref();
-            let agent = &a.id.0;
-            let before = counts.remove(agent);
-            let state = seen.get(&a.id).unwrap_or(&a.state);
-            let saw = match state {
-                AgentState::Idle => Saw::Idle,
-                AgentState::Errored { .. } if state.limit_reset(a.continued).is_none() => {
-                    Saw::Errored
-                }
-                AgentState::Working { .. } => {
-                    if let Some(count) = before.filter(|c| c.nudges > 0 && c.saw != Saw::Idle) {
-                        let from = match count.saw {
-                            Saw::Retrying { from } => from,
-                            _ => now_ms,
-                        };
-                        let saw = Saw::Retrying { from };
-                        self.counts.insert(agent.clone(), Count { saw, ..count });
-                    }
-                    continue;
-                }
-                _ => continue,
-            };
-            let starting = saw == Saw::Idle && self.begun.get(agent) == Some(&false);
-            // An investigator works on no issue: its group's settings answer.
-            let scope = world.agent_scope(&a.group, issue);
-            let after_ms = world.number_at(&scope, Some(a.role), "remind_after") * 60_000;
-            // A retry that ends between turns, or that worked for `remind_after`
-            // before its error, has left the old error behind. An agent that
-            // has left starting is timed from now.
-            let mut count = before
-                .filter(|c| c.starting == starting)
-                .filter(|c| match c.saw {
-                    Saw::Retrying { from } => saw != Saw::Idle && now_ms < from + after_ms,
-                    Saw::Idle | Saw::Errored => true,
-                })
-                .unwrap_or(Count {
-                    since: now_ms,
-                    nudges: 0,
-                    saw,
-                    starting,
-                    never_worked: false,
-                    last_try_ms: None,
-                    refusal: None,
-                    may_have_stopped: false,
-                });
-            count.saw = saw;
-            if starting {
-                count.never_worked = now_ms >= count.since.saturating_add(after_ms * STARTING_FOR);
-                self.counts.insert(agent.clone(), count);
-                continue;
-            }
-            let reminders = world.number_at(&scope, Some(a.role), "reminders");
-            if now_ms < count.since + after_ms {
-                self.counts.insert(agent.clone(), count);
-                continue;
-            }
-            if u64::from(count.nudges) < reminders {
-                count.since = now_ms;
-                count.nudges += 1;
-                self.counts.insert(agent.clone(), count);
-                events.extend(self.queue(
-                    world,
-                    seen,
-                    Message {
-                        agent: agent.clone(),
-                        issue: issue.cloned(),
-                        text: issue.map_or_else(
-                            || brief::investigation_nudge(&a.group),
-                            |issue| brief::nudge(a.role, issue),
-                        ),
-                        tells: false,
-                        briefs: false,
-                    },
-                ));
-                continue;
-            }
-            let too_soon = count
-                .last_try_ms
-                .is_some_and(|at| now_ms < at.saturating_add(STOP_AGAIN_MS));
-            let Some((i, terminal)) = self.terminals.get(agent).cloned().filter(|_| !too_soon)
-            else {
-                self.counts.insert(agent.clone(), count);
-                continue;
-            };
-            // A loss its runner received after this poll read the updates, which
-            // no stop of the daemon's may have caused: the agent ends as lost,
-            // so it does not use up a start, and its terminal, where a shell may
-            // now be, is still stopped.
-            let spared = !count.may_have_stopped;
-            let lost_since_read =
-                |part: &Self| part.adapters[i].latest(&terminal) == Some(Status::Lost);
-            let lost_before = spared && lost_since_read(self);
-            let lost = match self.end_session(agent, i, &terminal) {
-                Ok(Ended::Stopped) => lost_before,
-                // Nothing was there to stop: a loss the stop's own call brought
-                // in, as when it reached a restarted herdr-core, is not its doing.
-                Ok(Ended::NotThere) => lost_before || (spared && lost_since_read(self)),
-                Err(e) => {
-                    count.may_have_stopped |= !matches!(e, RunnerError::Unreached(_));
-                    count.last_try_ms = Some(now_ms);
-                    count.refusal = Some(e);
-                    self.counts.insert(agent.clone(), count);
-                    continue;
-                }
-            };
-            events.push(Event::AgentChanged {
-                agent: a.id.clone(),
-                state: AgentState::Ended,
-                lost,
-            });
+        let mut work = Vec::new();
+        for a in world.agents.values().filter(|a| world.waiting_on(a)) {
+            let before = counts.remove(&a.id.0);
+            work.extend(self.remind_one(world, a, before, seen, now_ms, next));
         }
-        events
+        work
+    }
+
+    /// [`Runners::remind`] for one agent its issue waits on, whose count was
+    /// `before`: puts its count back unless it is dropped, queues its
+    /// reminder, and returns its stop's work when its stop is due.
+    fn remind_one(
+        &mut self,
+        world: &World,
+        a: &temet_work_core::model::Agent,
+        before: Option<Count>,
+        seen: &BTreeMap<AgentId, AgentState>,
+        now_ms: u64,
+        next: &mut Next,
+    ) -> Option<Work> {
+        let issue = a.issue.as_ref();
+        let agent = &a.id.0;
+        // A turn that ended in an error whose line is being read is timed
+        // from now, as an error with no reset; nothing is sent or stopped
+        // until the line says whether it waits on a limit.
+        let read = self.reading.contains_key(agent);
+        let errored = AgentState::Errored {
+            line: String::new(),
+            resets_ms: None,
+        };
+        let state = if read {
+            &errored
+        } else {
+            seen.get(&a.id).unwrap_or(&a.state)
+        };
+        let saw = match state {
+            AgentState::Idle => Saw::Idle,
+            AgentState::Errored { .. } if state.limit_reset(a.continued).is_none() => Saw::Errored,
+            AgentState::Working { .. } => {
+                if let Some(count) = before.filter(|c| c.nudges > 0 && c.saw != Saw::Idle) {
+                    let from = match count.saw {
+                        Saw::Retrying { from } => from,
+                        _ => now_ms,
+                    };
+                    let saw = Saw::Retrying { from };
+                    self.counts.insert(agent.clone(), Count { saw, ..count });
+                }
+                return None;
+            }
+            _ => return None,
+        };
+        let starting = saw == Saw::Idle && self.begun.get(agent) == Some(&false);
+        // An investigator works on no issue: its group's settings answer.
+        let scope = world.agent_scope(&a.group, issue);
+        let after_ms = world.number_at(&scope, Some(a.role), "remind_after") * 60_000;
+        // A retry that ends between turns, or that worked for `remind_after`
+        // before its error, has left the old error behind. An agent that
+        // has left starting is timed from now.
+        let mut count = before
+            .filter(|c| c.starting == starting)
+            .filter(|c| match c.saw {
+                Saw::Retrying { from } => saw != Saw::Idle && now_ms < from + after_ms,
+                Saw::Idle | Saw::Errored => true,
+            })
+            .unwrap_or(Count {
+                since: now_ms,
+                nudges: 0,
+                saw,
+                starting,
+                never_worked: false,
+                last_try_ms: None,
+                refusal: None,
+                may_have_stopped: false,
+            });
+        count.saw = saw;
+        if starting {
+            let limit = count.since.saturating_add(after_ms * STARTING_FOR);
+            count.never_worked = now_ms >= limit;
+            next.at(limit);
+            self.counts.insert(agent.clone(), count);
+            return None;
+        }
+        let reminders = world.number_at(&scope, Some(a.role), "reminders");
+        if read {
+            self.counts.insert(agent.clone(), count);
+            return None;
+        }
+        if now_ms < count.since + after_ms {
+            next.at(count.since + after_ms);
+            self.counts.insert(agent.clone(), count);
+            return None;
+        }
+        if u64::from(count.nudges) < reminders {
+            count.since = now_ms;
+            count.nudges += 1;
+            next.at(now_ms + after_ms);
+            self.counts.insert(agent.clone(), count);
+            self.queue(Message {
+                id: 0,
+                agent: agent.clone(),
+                issue: issue.cloned(),
+                text: issue.map_or_else(
+                    || brief::investigation_nudge(&a.group),
+                    |issue| brief::nudge(a.role, issue),
+                ),
+                tells: false,
+                briefs: false,
+                sending: false,
+            });
+            return None;
+        }
+        // A stop running already: what it brings back says what follows.
+        if self.stopping.contains(agent) {
+            self.counts.insert(agent.clone(), count);
+            return None;
+        }
+        let again = count.last_try_ms.map(|at| at.saturating_add(STOP_AGAIN_MS));
+        let too_soon = again.is_some_and(|at| now_ms < at);
+        if let Some(at) = again {
+            next.at(at);
+        }
+        let Some((i, terminal)) = self.terminals.get(agent).cloned().filter(|_| !too_soon) else {
+            self.counts.insert(agent.clone(), count);
+            return None;
+        };
+        // A loss its runner received after this `due` took the updates in,
+        // which no stop of the daemon's may have caused: the agent ends as
+        // lost, so it does not use up a start, and its terminal, where a
+        // shell may now be, is still stopped.
+        let spared = !count.may_have_stopped;
+        let lost_before = spared && self.adapters[i].feed.latest(&terminal) == Some(Status::Lost);
+        self.counts.insert(agent.clone(), count);
+        Some(self.stop_work(
+            agent,
+            i,
+            terminal,
+            Stop::Reminded {
+                lost_before,
+                spared,
+            },
+        ))
     }
 
     /// A line for each agent whose stop after its last reminder keeps failing,
@@ -682,61 +979,30 @@ impl Runners {
             })
     }
 
-    /// Stops the terminal of an agent that has not ended. Once it is stopped, or
-    /// its runner says it is gone or unknown, the terminal and the agent's queued
-    /// messages are dropped, and the caller reports the agent ended. Any other
-    /// error changes nothing: the agent may still be running.
-    fn end_session(
-        &mut self,
-        agent: &str,
-        i: usize,
-        terminal: &TerminalId,
-    ) -> Result<Ended, RunnerError> {
-        let ended = match self.adapters[i].stop(terminal) {
-            Ok(()) => Ended::Stopped,
-            Err(RunnerError::Gone | RunnerError::Unknown(_)) => Ended::NotThere,
-            Err(e) => return Err(e),
-        };
+    /// Forgets the terminal of an agent whose stop worked, or whose runner said
+    /// it was gone or unknown, with its queued messages; the caller reports the
+    /// agent ended.
+    fn end_session(&mut self, agent: &str) {
         self.terminals.remove(agent);
         self.outbox.retain(|m| m.agent != agent);
         self.stopped.insert(agent.to_string());
-        Ok(ended)
-    }
-
-    /// Stops the terminal of an ended agent: its program is ended and the
-    /// terminal removed. A stop that fails is tried again [`STOP_AGAIN_MS`]
-    /// after `now_ms`; one the runner answers with the terminal gone or unknown
-    /// has nothing left to stop.
-    fn stop(&mut self, agent: &str, i: usize, terminal: TerminalId, now_ms: u64) {
-        match self.adapters[i].stop(&terminal) {
-            Ok(()) | Err(RunnerError::Gone | RunnerError::Unknown(_)) => {
-                self.unstopped.remove(agent);
-                self.stopped.insert(agent.to_string());
-            }
-            Err(e) => {
-                eprintln!(
-                    "cannot stop {agent}'s terminal {terminal}: {e}; trying again in a minute"
-                );
-                self.unstopped
-                    .insert(agent.to_string(), (i, terminal, now_ms));
-            }
-        }
     }
 
     /// Tries again each stop the loop asked for that failed [`STOP_AGAIN_MS`] or
-    /// more before `now_ms`, and returns the agents it stopped, as ended. A try
-    /// that fails is the next one's start. An agent that has ended otherwise, as
-    /// when its terminal was reported gone, has no terminal here and is dropped.
-    /// So is one its issue waits on again, as a reviewer whose stop failed and
-    /// that has since heard the next round: the loop put it back to work, and
-    /// the reminders take over.
+    /// more before `now_ms`, and returns the stops' work, whose results end
+    /// the agents. A try that fails is the next one's start. An agent that has
+    /// ended otherwise, as when its terminal was reported gone, has no terminal
+    /// here and is dropped. So is one its issue waits on again, as a reviewer
+    /// whose stop failed and that has since heard the next round: the loop put
+    /// it back to work, and the reminders take over.
     fn stop_refused_again(
         &mut self,
         world: &World,
-        seen: &mut BTreeMap<AgentId, AgentState>,
+        seen: &BTreeMap<AgentId, AgentState>,
         now_ms: u64,
-    ) -> Vec<Event> {
-        let mut events = Vec::new();
+        next: &mut Next,
+    ) -> Vec<Work> {
+        let mut work = Vec::new();
         for (agent, refused) in std::mem::take(&mut self.refused) {
             let id = AgentId::new(agent.clone());
             let dropped = seen.get(&id) == Some(&AgentState::Ended)
@@ -748,89 +1014,92 @@ impl Runners {
             else {
                 continue;
             };
-            if now_ms < refused.at_ms.saturating_add(STOP_AGAIN_MS) {
+            let at = refused.at_ms.saturating_add(STOP_AGAIN_MS);
+            if self.stopping.contains(&agent) || now_ms < at {
+                next.at(at);
                 self.refused.insert(agent, refused);
                 continue;
             }
             // As at the stop after the last reminder: a loss its runner holds
-            // and this poll has not read ends the agent as lost, unless a
+            // and this `due` has not taken in ends the agent as lost, unless a
             // refused try may have caused it.
             let spared = !refused.reached;
-            let lost_since_read =
-                |part: &Self| part.adapters[i].latest(&terminal) == Some(Status::Lost);
-            let lost_before = spared && lost_since_read(self);
-            let lost = match self.end_session(&agent, i, &terminal) {
-                Ok(Ended::Stopped) => lost_before,
-                Ok(Ended::NotThere) => lost_before || (spared && lost_since_read(self)),
-                Err(e) => {
-                    let reached = refused.reached || !matches!(e, RunnerError::Unreached(_));
-                    self.refused.insert(
-                        agent,
-                        Refused {
-                            at_ms: now_ms,
-                            why: e.to_string(),
-                            reached,
-                        },
-                    );
-                    continue;
-                }
-            };
-            seen.insert(id.clone(), AgentState::Ended);
-            events.push(Event::AgentChanged {
-                agent: id,
-                state: AgentState::Ended,
-                lost,
-            });
+            let lost_before =
+                spared && self.adapters[i].feed.latest(&terminal) == Some(Status::Lost);
+            self.refused.insert(agent.clone(), refused);
+            work.push(self.stop_work(
+                &agent,
+                i,
+                terminal,
+                Stop::Again {
+                    lost_before,
+                    spared,
+                },
+            ));
         }
-        events
+        work
     }
 
-    /// Tries again each stop that failed [`STOP_AGAIN_MS`] or more before `now_ms`.
-    fn stop_again(&mut self, now_ms: u64) {
+    /// Tries again each stop of an ended agent's terminal that failed
+    /// [`STOP_AGAIN_MS`] or more before `now_ms`.
+    fn stop_again(&mut self, now_ms: u64, next: &mut Next) -> Vec<Work> {
         let due: Vec<(String, usize, TerminalId)> = self
             .unstopped
             .iter()
-            .filter(|(_, (_, _, at))| now_ms >= at.saturating_add(STOP_AGAIN_MS))
+            .filter(|(agent, _)| !self.stopping.contains(*agent))
+            .filter(|(_, (_, _, at))| {
+                let again = at.saturating_add(STOP_AGAIN_MS);
+                next.at(again);
+                now_ms >= again
+            })
             .map(|(agent, (i, terminal, _))| (agent.clone(), *i, terminal.clone()))
             .collect();
-        for (agent, i, terminal) in due {
-            self.stop(&agent, i, terminal, now_ms);
-        }
+        due.into_iter()
+            .map(|(agent, i, terminal)| self.stop_work(&agent, i, terminal, Stop::Ended))
+            .collect()
     }
 
-    /// Queues a message unless the same one is already waiting, then sends what
-    /// can be sent. Returns a `Told` event for each issue whose message arrived.
-    fn queue(
-        &mut self,
-        world: &World,
-        seen: &BTreeMap<AgentId, AgentState>,
-        message: Message,
-    ) -> Vec<Event> {
+    /// Queues a message unless the same one is already waiting or being sent.
+    /// [`Runners::deliver`] sends it.
+    fn queue(&mut self, mut message: Message) {
         let waiting = self
             .outbox
             .iter()
             .any(|m| m.agent == message.agent && m.text == message.text);
         if !waiting {
+            self.serial += 1;
+            message.id = self.serial;
             self.outbox.push(message);
         }
-        self.deliver(world, seen)
     }
 
-    /// Sends what is waiting and keeps what the agent cannot take yet, and what
-    /// is about a paused issue ([`World::paused`]). What waits for an agent a
-    /// person stopped is dropped: it is told nothing more, even while its stop
-    /// keeps failing. Returns a `Told` event for each issue whose message
-    /// arrived. `seen` holds the states this poll has seen that `world` does not
-    /// have yet.
-    fn deliver(&mut self, world: &World, seen: &BTreeMap<AgentId, AgentState>) -> Vec<Event> {
+    /// Starts sending what is waiting, at most one message per agent and none
+    /// to an agent being sent to or stopped ([`Runners::cannot_send`]), and
+    /// keeps what the agent cannot take yet and what is about a paused issue
+    /// ([`World::paused`]). What waits for an agent a person stopped is
+    /// dropped: it is told nothing more, even while its stop keeps failing.
+    /// Returns the sends' work, whose results report each issue whose message
+    /// arrived. `seen` holds the states this `due` has seen that `world` does
+    /// not have yet; `only` limits it to one agent's messages.
+    fn deliver(
+        &mut self,
+        world: &World,
+        seen: &BTreeMap<AgentId, AgentState>,
+        only: Option<&str>,
+        now_ms: u64,
+    ) -> Vec<Work> {
         let mut keep = Vec::new();
-        let mut told = Vec::new();
+        let mut work = Vec::new();
         self.outbox.retain(|m| {
             world
                 .person_stopped(&AgentId::new(m.agent.clone()))
                 .is_none()
         });
-        for m in std::mem::take(&mut self.outbox) {
+        for mut m in std::mem::take(&mut self.outbox) {
+            if m.sending || only.is_some_and(|a| a != m.agent) {
+                keep.push(m);
+                continue;
+            }
             // A person moved the agent's issue after it started: its step is over
             // and the loop asks its stop each round. A fix or a round queued for
             // it before the move would put it back to work, so it is dropped.
@@ -877,72 +1146,77 @@ impl Runners {
                 keep.push(m);
                 continue;
             }
-            match self.adapters[i].send(&terminal, &m.text, true) {
-                Ok(()) if m.tells => told.extend(m.issue.map(|issue| Event::Told { issue })),
-                Ok(()) if m.briefs => told.extend(m.issue.map(|issue| Event::Briefed {
-                    agent: AgentId::new(m.agent),
-                    issue,
-                })),
-                Ok(()) => {}
-                // The terminal is gone, so its agent has ended; the loop starts and
-                // tells the next one.
-                Err(RunnerError::Gone | RunnerError::Unknown(_)) => {
-                    self.terminals.remove(&m.agent);
-                    told.push(Event::AgentChanged {
-                        agent: AgentId::new(m.agent),
-                        state: AgentState::Ended,
-                        lost: false,
-                    });
-                }
-                // Busy, at a prompt, or the runner could not be reached: try again.
-                Err(_) => keep.push(m),
+            // Busy, at a prompt or unreachable last time, or a send already
+            // going: it waits its turn.
+            if self.cannot_send(&m.agent, now_ms) {
+                keep.push(m);
+                continue;
             }
+            m.sending = true;
+            let text = m.text.clone();
+            work.push(self.send_work(&m.agent, i, terminal, text, Sending::Message(m.id)));
+            keep.push(m);
         }
+        // Messages queued while this ran, by none of the above, keep their place
+        // after the ones it went through.
+        keep.append(&mut self.outbox);
         self.outbox = keep;
-        told
+        work
     }
 
     /// Queues the brief for the issue a person moved `agent` to
     /// ([`World::moved_brief`]), built from the issue as it is now, in place of
-    /// any brief or next-round message still waiting for it, then sends what
-    /// can be sent. Nothing is queued for an agent whose brief has reached it,
-    /// or that no longer works on `issue`. Returns what arrived, as
-    /// [`Self::deliver`] does.
-    fn brief_moved(&mut self, world: &World, agent: &AgentId, issue: &IssueId) -> Vec<Event> {
+    /// any other brief or next-round message still waiting for it. Nothing is
+    /// queued for an agent whose brief has reached it, or that no longer works
+    /// on `issue`.
+    fn brief_moved(&mut self, world: &World, agent: &AgentId, issue: &IssueId) {
         let Some(text) = world
             .agents
             .get(agent)
             .filter(|a| a.awaits_brief() && a.issue.as_ref() == Some(issue))
             .and_then(|_| world.moved_brief(agent))
         else {
-            return Vec::new();
+            return;
         };
         self.outbox
-            .retain(|m| !(m.agent == agent.0 && (m.briefs || m.tells)));
-        self.queue(
-            world,
-            &BTreeMap::new(),
-            Message {
-                agent: agent.0.clone(),
-                issue: Some(issue.clone()),
-                text,
-                tells: false,
-                briefs: true,
-            },
-        )
+            .retain(|m| !(m.agent == agent.0 && (m.briefs || m.tells) && m.text != text));
+        self.queue(Message {
+            id: 0,
+            agent: agent.0.clone(),
+            issue: Some(issue.clone()),
+            text,
+            tells: false,
+            briefs: true,
+            sending: false,
+        });
     }
 
-    /// Types [`CONTINUE`] into each agent whose limit has reset, once
+    /// Sends what waits for `agent`, for an effect the loop asked for: the
+    /// send's work, or done when nothing can go now.
+    fn deliver_to(&mut self, world: &World, agent: &str) -> Outcome {
+        match self
+            .deliver(world, &BTreeMap::new(), Some(agent), self.due_ms)
+            .pop()
+        {
+            Some(work) => Outcome::later(work),
+            None => Outcome::done(),
+        }
+    }
+
+    /// Starts typing [`CONTINUE`] into each agent whose limit has reset, once
     /// [`CONTINUE_AFTER_MS`] has passed since the time its error line gave, once
-    /// per limit; never into an agent a person stopped. Returns a `Continued`
-    /// event for each, and ends an agent whose terminal is gone. An agent whose
-    /// terminal is busy or cannot be reached is tried again at the next poll.
+    /// per limit; never into an agent a person stopped. Returns the sends'
+    /// work, whose results report a `Continued` event for each and end an
+    /// agent whose terminal is gone, and notes in `next` when the next limit
+    /// is due. An agent whose terminal is busy or cannot be reached is tried
+    /// again once it reports, or [`SEND_AGAIN_MS`] later.
     fn continue_after_reset(
         &mut self,
         world: &World,
-        seen: &mut BTreeMap<AgentId, AgentState>,
+        seen: &BTreeMap<AgentId, AgentState>,
         now_ms: u64,
-    ) -> Vec<Event> {
+        next: &mut Next,
+    ) -> Vec<Work> {
         // Not one started before a person moved its issue: `continue` would put
         // it back to work on a step the issue has left.
         let due: Vec<(AgentId, u64)> = world
@@ -952,45 +1226,568 @@ impl Runners {
             .filter(|a| world.person_stopped(&a.id).is_none())
             .filter_map(|a| {
                 let at = limit_reset(a, seen)?;
-                (now_ms >= at.saturating_add(CONTINUE_AFTER_MS)).then(|| (a.id.clone(), at))
+                let when = at.saturating_add(CONTINUE_AFTER_MS);
+                next.at(when);
+                (now_ms >= when).then(|| (a.id.clone(), at))
             })
             .collect();
-        let mut events = Vec::new();
+        let mut work = Vec::new();
         for (agent, at) in due {
             let Some((i, terminal)) = self.terminals.get(&agent.0).cloned() else {
                 continue;
             };
-            match self.adapters[i].send(&terminal, CONTINUE, true) {
-                Ok(()) => {
+            if self.cannot_send(&agent.0, now_ms) {
+                continue;
+            }
+            work.push(self.send_work(
+                &agent.0,
+                i,
+                terminal,
+                CONTINUE.to_string(),
+                Sending::Continue { at },
+            ));
+        }
+        work
+    }
+
+    /// Starts work that opens each runner's feed whose updates are not coming
+    /// in, [`FOLLOW_AGAIN_MS`] after the last try, and notes the next try in
+    /// `next`.
+    fn follow(&mut self, now_ms: u64, next: &mut Next) -> Vec<Work> {
+        let mut work = Vec::new();
+        for (i, a) in self.adapters.iter_mut().enumerate() {
+            if a.following || a.feed.following() {
+                continue;
+            }
+            if now_ms < a.follow_again_ms {
+                next.at(a.follow_again_ms);
+                continue;
+            }
+            a.following = true;
+            let held = Arc::clone(&a.runner);
+            // A runner's feed says what stops its updates.
+            work.push(Work::blocking(move || {
+                let _ = call(&held, |r| r.follow());
+                Called::Followed { runner: i }
+            }));
+        }
+        work
+    }
+
+    /// Starts `launch`'s program in a terminal of the runner its settings name:
+    /// the agent is logged as started now, so the next start is numbered after
+    /// it, and the terminal starts in work. Refused with the reason when the
+    /// last start on that runner and machine failed less than
+    /// [`START_AGAIN_MS`] ago.
+    fn run(
+        &mut self,
+        world: &World,
+        launch: &Launch,
+        runtime: &str,
+        program: &Program,
+        before: Option<&Program>,
+    ) -> Outcome {
+        let brief = &launch.brief;
+        let scope = world.agent_scope(&launch.group, brief.issue.as_ref());
+        let chosen = match self.pick(world, &scope, brief.role) {
+            Ok(i) => i,
+            Err(e) => return Outcome::Failed(e),
+        };
+        let machine = (launch.machine.0 != LOCAL).then(|| launch.machine.0.clone());
+        let place = machine.clone().unwrap_or_else(|| "this machine".into());
+        if let Some(f) = self.start_failed.get(&(chosen, machine.clone()))
+            && self.due_ms < f.at_ms.saturating_add(START_AGAIN_MS)
+        {
+            return Outcome::Failed(format!(
+                "{}; the {} runner starts no terminal on {place} until a minute after that start",
+                f.why, self.adapters[chosen].id
+            ));
+        }
+        let remote = match (&machine, &self.daemon_host) {
+            (None, _) => None,
+            (Some(_), Some(host)) => Some(host.clone()),
+            (Some(m), None) => {
+                return Outcome::Failed(format!(
+                    "{} would run on the machine {m} (the `machine` of its work folder, or \
+                     for a reader its `machine` setting), but \
+                     `daemon_host` is not set in config.toml: set it to this machine's \
+                     name as {m} reaches it over SSH, so the agent can report back",
+                    launch.agent
+                ));
+            }
+        };
+        let mut labels = BTreeMap::from([
+            ("agent".to_string(), launch.agent.0.clone()),
+            ("group".to_string(), launch.group.0.clone()),
+            ("role".to_string(), brief.role.name().to_string()),
+        ]);
+        if let Some(issue) = &brief.issue {
+            labels.insert("issue".to_string(), issue.to_string());
+        }
+        if let Some(log) = &world.log {
+            labels.insert("log".to_string(), log.clone());
+        }
+        let mut program = program.clone();
+        // Commands the agent runs are recorded as its own, carry a secret
+        // only it was given, and reach this daemon with this daemon's own
+        // command line.
+        let secret = match secret() {
+            Ok(s) => s,
+            Err(e) => {
+                return Outcome::Failed(format!("cannot make a secret for {}: {e}", launch.agent));
+            }
+        };
+        let secret_digest = digest(&secret);
+        program
+            .env
+            .push((AGENT_VAR.to_string(), launch.agent.0.clone()));
+        program.env.push((SECRET_VAR.to_string(), secret));
+        let socket = std::env::var("TEMET_WORK_SOCKET").ok();
+        match daemon_env(remote.as_deref(), socket.as_deref()) {
+            Ok(env) => program.env.extend(env),
+            Err(why) => return Outcome::Failed(why),
+        }
+        let start = Start {
+            program,
+            cwd: brief
+                .folder
+                .clone()
+                .or_else(|| std::env::var_os("HOME").map(PathBuf::from))
+                .unwrap_or_else(|| PathBuf::from("/")),
+            labels,
+            machine: machine.clone(),
+        };
+        let agent = launch.agent.0.clone();
+        self.starting.insert(agent.clone(), chosen);
+        self.started_here.insert(agent.clone());
+        let held = Arc::clone(&self.adapters[chosen].runner);
+        let before = before.cloned();
+        let work = Work::blocking(move || {
+            let result = start_terminal(&held, &agent, &start, before.as_ref());
+            Called::Started {
+                agent,
+                runner: chosen,
+                machine,
+                result,
+            }
+        });
+        Outcome::Later {
+            events: vec![Event::AgentStarted {
+                agent: launch.agent.clone(),
+                group: launch.group.clone(),
+                role: brief.role,
+                issue: brief.issue.clone(),
+                machine: launch.machine.clone(),
+                folder: launch.folder.clone(),
+                secret_digest: Some(secret_digest),
+                runtime: Some(runtime.to_string()),
+                model: brief.model.clone(),
+            }],
+            work,
+        }
+    }
+
+    /// Stops `agent`'s terminal for the loop ([`Effect::StopAgent`]). One whose
+    /// terminal is still starting ends now, and its terminal is stopped once it
+    /// is up. While its stop runs, or within a minute of a try that failed, it
+    /// answers with that try's reason, and `due` makes the next try.
+    fn stop_asked(&mut self, agent: &AgentId) -> Outcome {
+        if self.starting.contains_key(&agent.0) {
+            return Outcome::Done {
+                events: vec![Event::AgentChanged {
+                    agent: agent.clone(),
+                    state: AgentState::Ended,
+                    lost: false,
+                }],
+                effects: Vec::new(),
+            };
+        }
+        let refusal = self.refused.get(&agent.0).map(|r| (r.at_ms, r.why.clone()));
+        if self.stopping.contains(&agent.0) {
+            return refusal.map_or_else(Outcome::done, |(_, why)| Outcome::Failed(why));
+        }
+        if let Some((at, why)) = refusal
+            && self.due_ms < at.saturating_add(STOP_AGAIN_MS)
+        {
+            return Outcome::Failed(why);
+        }
+        let Some((i, terminal)) = self.terminals.get(&agent.0).cloned() else {
+            return Outcome::Failed(format!("no terminal is known for {agent}"));
+        };
+        Outcome::later(self.stop_work(&agent.0, i, terminal, Stop::Asked))
+    }
+
+    /// Takes in a start that came back. A terminal that started for an agent
+    /// that has ended meanwhile, as when the loop asked for its stop, is
+    /// stopped, so nothing runs under its labels. A terminal that did not start
+    /// ends its agent as not started, and holds back the next start on that
+    /// runner and machine for [`START_AGAIN_MS`].
+    fn after_start(
+        &mut self,
+        agent: String,
+        runner: usize,
+        machine: Option<String>,
+        result: Result<TerminalId, String>,
+        world: &World,
+        now_ms: u64,
+    ) -> Outcome {
+        self.starting.remove(&agent);
+        let id = AgentId::new(agent.clone());
+        let ended = world
+            .agents
+            .get(&id)
+            .is_some_and(|a| a.state == AgentState::Ended);
+        match result {
+            Ok(terminal) if ended => {
+                self.started_here.remove(&agent);
+                Outcome::later(self.stop_work(&agent, runner, terminal, Stop::Ended))
+            }
+            Ok(terminal) => {
+                self.terminals.insert(agent.clone(), (runner, terminal));
+                self.started_here.insert(agent);
+                Outcome::done()
+            }
+            Err(why) => {
+                self.started_here.remove(&agent);
+                self.start_failed.insert(
+                    (runner, machine),
+                    Failure {
+                        at_ms: now_ms,
+                        why: why.clone(),
+                    },
+                );
+                if ended {
+                    return Outcome::done();
+                }
+                Outcome::Done {
+                    events: vec![Event::AgentNotStarted { agent: id, why }],
+                    effects: Vec::new(),
+                }
+            }
+        }
+    }
+
+    /// Takes in a stop that came back. One that ended the terminal, or found
+    /// it gone or unknown, ends its agent; one of an agent that has ended
+    /// already reports nothing, and is tried again a minute later if it
+    /// failed. A failed stop of a running agent is recorded for its next try.
+    fn after_stop(&mut self, stopped: Stopped, world: &World, now_ms: u64) -> Outcome {
+        let Stopped {
+            agent,
+            runner,
+            terminal,
+            stop,
+            result,
+        } = stopped;
+        self.stopping.remove(&agent);
+        let id = AgentId::new(agent.clone());
+        let ended = world
+            .agents
+            .get(&id)
+            .is_some_and(|a| a.state == AgentState::Ended);
+        let how = match &result {
+            Ok(()) => Ok(Ended::Stopped),
+            Err(RunnerError::Gone | RunnerError::Unknown(_)) => Ok(Ended::NotThere),
+            Err(e) => Err(e.clone()),
+        };
+        if ended || matches!(stop, Stop::Ended) {
+            match how {
+                Ok(_) => {
+                    self.unstopped.remove(&agent);
+                    self.refused.remove(&agent);
+                    self.end_session(&agent);
+                }
+                Err(e) => {
+                    eprintln!(
+                        "cannot stop {agent}'s terminal {terminal}: {e}; trying again in a minute"
+                    );
+                    self.unstopped.insert(agent, (runner, terminal, now_ms));
+                }
+            }
+            return Outcome::done();
+        }
+        // A loss that its runner's feed holds, read now: one the stop's own
+        // call brought in, as when it reached a restarted herdr-core, is not
+        // its doing.
+        let lost_now = || self.adapters[runner].feed.latest(&terminal) == Some(Status::Lost);
+        let lost = match (stop, how) {
+            (Stop::Asked, Err(e)) => {
+                let why = e.to_string();
+                let reached = !matches!(e, RunnerError::Unreached(_))
+                    || self.refused.get(&agent).is_some_and(|r| r.reached);
+                self.refused.insert(
+                    agent,
+                    Refused {
+                        at_ms: now_ms,
+                        why: why.clone(),
+                        reached,
+                    },
+                );
+                return Outcome::Failed(why);
+            }
+            (Stop::Again { .. }, Err(e)) => {
+                let reached = !matches!(e, RunnerError::Unreached(_))
+                    || self.refused.get(&agent).is_some_and(|r| r.reached);
+                self.refused.insert(
+                    agent,
+                    Refused {
+                        at_ms: now_ms,
+                        why: e.to_string(),
+                        reached,
+                    },
+                );
+                return Outcome::done();
+            }
+            (Stop::Reminded { .. }, Err(e)) => {
+                if let Some(count) = self.counts.get_mut(&agent) {
+                    count.may_have_stopped |= !matches!(e, RunnerError::Unreached(_));
+                    count.last_try_ms = Some(now_ms);
+                    count.refusal = Some(e);
+                }
+                return Outcome::done();
+            }
+            (Stop::Asked, Ok(_)) => false,
+            (
+                Stop::Again {
+                    lost_before,
+                    spared,
+                }
+                | Stop::Reminded {
+                    lost_before,
+                    spared,
+                },
+                Ok(how),
+            ) => match how {
+                Ended::Stopped => lost_before,
+                Ended::NotThere => lost_before || (spared && lost_now()),
+            },
+            (Stop::Ended, _) => return Outcome::done(),
+        };
+        self.end_session(&agent);
+        self.refused.remove(&agent);
+        self.counts.remove(&agent);
+        Outcome::Done {
+            events: vec![Event::AgentChanged {
+                agent: id,
+                state: AgentState::Ended,
+                lost,
+            }],
+            effects: Vec::new(),
+        }
+    }
+
+    /// Takes in a send that came back. A message that arrived reports its
+    /// issue told, or its agent briefed, and the next message waiting for the
+    /// agent goes; one dropped meanwhile, with its agent's end or by a later
+    /// one in its place, reports nothing. A terminal found gone ends its
+    /// agent. Any other failure keeps the message, to go once the terminal
+    /// reports or [`SEND_AGAIN_MS`] later. A send that comes back for an agent
+    /// that has ended changes nothing.
+    fn after_send(&mut self, sent: Sent, world: &World, now_ms: u64) -> Outcome {
+        let Sent {
+            agent,
+            terminal,
+            what,
+            heard,
+            result,
+        } = sent;
+        self.sending.remove(&agent);
+        let id = AgentId::new(agent.clone());
+        let ended = world
+            .agents
+            .get(&id)
+            .is_some_and(|a| a.state == AgentState::Ended);
+        let queued = match what {
+            Sending::Message(n) => self.outbox.iter().position(|m| m.id == n),
+            Sending::Continue { .. } => None,
+        };
+        match result {
+            Ok(()) => {
+                let mut events = Vec::new();
+                if let Some(at) = queued {
+                    let m = self.outbox.remove(at);
+                    if !ended {
+                        if m.tells {
+                            events.extend(m.issue.map(|issue| Event::Told { issue }));
+                        } else if m.briefs {
+                            events.extend(m.issue.map(|issue| Event::Briefed {
+                                agent: id.clone(),
+                                issue,
+                            }));
+                        }
+                    }
+                }
+                if let (Sending::Continue { at }, false) = (what, ended) {
+                    events.push(Event::Continued {
+                        agent: id,
+                        resets_ms: at,
+                    });
+                }
+                if ended {
+                    return Outcome::Done {
+                        events,
+                        effects: Vec::new(),
+                    };
+                }
+                // After `continue` it waits on no limit, although the world
+                // hears so only from the event above.
+                let mut seen = BTreeMap::new();
+                if let Sending::Continue { .. } = what {
                     seen.insert(
-                        agent.clone(),
+                        AgentId::new(agent.clone()),
                         AgentState::Working {
                             doing: String::new(),
                         },
                     );
-                    events.push(Event::Continued {
-                        agent,
-                        resets_ms: at,
-                    });
                 }
-                Err(RunnerError::Gone | RunnerError::Unknown(_)) => {
-                    self.terminals.remove(&agent.0);
-                    seen.insert(agent.clone(), AgentState::Ended);
-                    events.push(Event::AgentChanged {
-                        agent,
+                match self.deliver(world, &seen, Some(&agent), now_ms).pop() {
+                    Some(work) => Outcome::Later { events, work },
+                    None => Outcome::Done {
+                        events,
+                        effects: Vec::new(),
+                    },
+                }
+            }
+            // The terminal is gone, so its agent has ended; the loop starts and
+            // tells the next one.
+            Err(RunnerError::Gone | RunnerError::Unknown(_)) => {
+                if let Some(at) = queued {
+                    self.outbox.remove(at);
+                }
+                let same = self
+                    .terminals
+                    .get(&agent)
+                    .is_some_and(|(_, t)| *t == terminal);
+                if ended || !same {
+                    return Outcome::done();
+                }
+                self.terminals.remove(&agent);
+                Outcome::Done {
+                    events: vec![Event::AgentChanged {
+                        agent: id,
                         state: AgentState::Ended,
                         lost: false,
-                    });
+                    }],
+                    effects: Vec::new(),
                 }
-                Err(_) => {}
+            }
+            // Busy, at a prompt, or the runner could not be reached: try again
+            // once the terminal reports, or a while later. One that reported
+            // while the send ran is tried again at once.
+            Err(_) => {
+                if let Some(at) = queued {
+                    self.outbox[at].sending = false;
+                }
+                if self.heard.get(&agent).copied().unwrap_or_default() == heard {
+                    self.send_again
+                        .insert(agent, now_ms.saturating_add(SEND_AGAIN_MS));
+                }
+                Outcome::done()
             }
         }
-        events
+    }
+
+    /// Takes in the error line read from a terminal's screen: the agent's
+    /// errored state, with the reset time the line gives in the daemon's time
+    /// zone, unless the agent has reported another state since, has ended, or
+    /// is already recorded as errored. What waited on the read is sent, unless
+    /// the line names a limit.
+    fn after_read(
+        &mut self,
+        agent: String,
+        read: u64,
+        seen_ms: u64,
+        line: String,
+        world: &World,
+        now_ms: u64,
+    ) -> Outcome {
+        if self.reading.get(&agent) != Some(&read) {
+            return Outcome::done();
+        }
+        self.reading.remove(&agent);
+        let id = AgentId::new(agent);
+        let recorded = world.agents.get(&id).map(|a| &a.state);
+        if recorded.is_none_or(|s| matches!(s, AgentState::Ended | AgentState::Errored { .. })) {
+            return Outcome::done();
+        }
+        let resets_ms = reset::reset_time(&line, seen_ms, &jiff::tz::TimeZone::system());
+        let state = AgentState::Errored { line, resets_ms };
+        let events = vec![Event::AgentChanged {
+            agent: id.clone(),
+            state: state.clone(),
+            lost: false,
+        }];
+        // Its reminders and stop are timed from the error, and what waited on
+        // the read goes now, unless the line names a limit.
+        let seen = BTreeMap::from([(id.clone(), state)]);
+        let stop = world
+            .agents
+            .get(&id)
+            .filter(|a| world.waiting_on(a))
+            .and_then(|a| {
+                let before = self.counts.remove(&id.0);
+                self.remind_one(world, a, before, &seen, seen_ms, &mut Next::after(seen_ms))
+            });
+        match stop.or_else(|| self.deliver(world, &seen, Some(&id.0), now_ms).pop()) {
+            Some(work) => Outcome::Later { events, work },
+            None => Outcome::Done {
+                events,
+                effects: Vec::new(),
+            },
+        }
+    }
+
+    /// What an agent's terminal shows now, read here: for tests, which have
+    /// no loop to keep free.
+    #[cfg(test)]
+    fn screen(&self, agent: &str) -> Result<String, RunnerError> {
+        let (i, terminal) = self
+            .terminals
+            .get(agent)
+            .cloned()
+            .ok_or_else(|| RunnerError::Unknown(TerminalId(agent.to_string())))?;
+        call(&self.adapters[i].runner, |r| r.screen(&terminal))
     }
 }
 
-/// When the limit `agent` waits on resets, by the state this poll has seen for
-/// it, else the state on record.
+/// Starts `start`'s terminal for `agent` through `held`, after running
+/// `before` to its end on its machine when there is one: the terminal, or why
+/// it did not start. Run in work: both calls may wait on the runner, and each
+/// holds it only for itself.
+fn start_terminal(
+    held: &Held,
+    agent: &str,
+    start: &Start,
+    before: Option<&Program>,
+) -> Result<TerminalId, String> {
+    let place = start.machine.as_deref().unwrap_or("this machine");
+    // The folder is trusted on its own machine first; an agent started in a
+    // folder that is not would stop at the runtime's prompt.
+    if let Some(before) = before {
+        if let Err(e) = call(held, |r| r.exec(start.machine.as_deref(), before)) {
+            let why = format!("cannot trust {} on {place}: {e}", start.cwd.display());
+            eprintln!("not started: {agent}: {why}");
+            return Err(why);
+        }
+        eprintln!("trusted: {} on {place}, for {agent}", start.cwd.display());
+    }
+    match call(held, |r| r.start(start)) {
+        Ok(terminal) => {
+            eprintln!(
+                "started: {agent} on {place} in {} (terminal {terminal})",
+                start.cwd.display()
+            );
+            Ok(terminal)
+        }
+        Err(e) => {
+            eprintln!("not started: {agent} on {place}: {e}");
+            Err(e.to_string())
+        }
+    }
+}
+
+/// When the limit `agent` waits on resets, by the state this `due` has seen
+/// for it, else the state on record.
 fn limit_reset(
     agent: &temet_work_core::model::Agent,
     seen: &BTreeMap<AgentId, AgentState>,
@@ -998,31 +1795,6 @@ fn limit_reset(
     seen.get(&agent.id)
         .unwrap_or(&agent.state)
         .limit_reset(agent.continued)
-}
-
-/// The state of an agent whose terminal reports that its turn ended in an
-/// error, seen at `now_ms`: the runner's message when it gives one, else the
-/// line on the visible screen that names the error, with the reset time that
-/// line gives in the daemon's time zone.
-fn errored(
-    runner: &mut dyn Runner,
-    terminal: &TerminalId,
-    message: Option<&str>,
-    now_ms: u64,
-) -> AgentState {
-    let line = message
-        .map(str::trim)
-        .filter(|m| !m.is_empty())
-        .map(String::from)
-        .or_else(|| {
-            runner
-                .screen(terminal)
-                .ok()
-                .and_then(|screen| reset::error_line(&screen))
-        })
-        .unwrap_or_default();
-    let resets_ms = reset::reset_time(&line, now_ms, &jiff::tz::TimeZone::system());
-    AgentState::Errored { line, resets_ms }
 }
 
 /// What an agent needs to reach the daemon that started it. A local agent gets
@@ -1099,7 +1871,8 @@ fn state_of(status: &Status, doing: Option<&str>) -> Option<AgentState> {
             reason: doing.map_or_else(|| kind.clone(), String::from),
         }),
         Status::Gone | Status::Lost => Some(AgentState::Ended),
-        // An error's state needs its screen and the time: `errored` makes it.
+        // An error's state needs its line, which may need its screen, and the
+        // time: `due` makes it.
         Status::Error { .. } | Status::Unknown => None,
     }
 }
@@ -1117,14 +1890,47 @@ impl Part for Runners {
         }]
     }
 
-    fn screen(&mut self, agent: &AgentId) -> Option<Result<String, String>> {
-        Some(Runners::screen(self, &agent.0).map_err(|e| e.to_string()))
+    fn wake_with(&mut self, wake: Wake) {
+        for a in &self.adapters {
+            a.feed.wake_with(wake.clone());
+        }
+        self.wake = wake;
     }
 
-    fn poll(&mut self, world: &World, now_ms: u64) -> Polled {
-        self.polled_ms = now_ms;
+    /// Read away from the loop: the read asks the agent's runner.
+    fn screen(&mut self, agent: &AgentId) -> Option<Result<Answer, String>> {
+        let Some((i, terminal)) = self.terminals.get(&agent.0).cloned() else {
+            return Some(Err(
+                RunnerError::Unknown(TerminalId(agent.0.clone())).to_string()
+            ));
+        };
+        let held = Arc::clone(&self.adapters[i].runner);
+        Some(Ok(Answer::Later(Box::new(move || {
+            call(&held, |r| r.screen(&terminal)).map_err(|e| e.to_string())
+        }))))
+    }
+
+    fn problem(&self) -> Option<String> {
+        let problems: Vec<String> = self
+            .adapters
+            .iter()
+            .filter_map(|a| a.feed.problem())
+            .chain(self.stop_problems())
+            .chain(self.starting_problems())
+            .collect();
+        (!problems.is_empty()).then(|| problems.join("; "))
+    }
+
+    /// Takes in what each runner's feed has brought, in memory, and starts as
+    /// work every runner call that is due: stops, sends, continues, the screen
+    /// read of a turn that ended in an error, and the opening of a feed whose
+    /// updates are not coming in.
+    fn due(&mut self, world: &World, now_ms: u64) -> Due {
+        self.due_ms = now_ms;
         let mut events = Vec::new();
-        // Each agent's state as this poll has seen it, so a quick turn (idle,
+        let mut work = Vec::new();
+        let mut next = Next::after(now_ms);
+        // Each agent's state as this `due` has seen it, so a quick turn (idle,
         // working, idle) ends on idle and not on working.
         let mut seen: BTreeMap<AgentId, AgentState> = BTreeMap::new();
         // Every runner's updates first, so each agent's terminal is known to the
@@ -1132,10 +1938,10 @@ impl Part for Runners {
         let mut lists: Vec<(usize, Vec<Update>)> = Vec::new();
         // The terminals to stop, by agent, once every runner's updates are in.
         let mut stops: BTreeMap<String, (usize, TerminalId)> = BTreeMap::new();
-        for (i, adapter) in self.adapters.iter_mut().enumerate() {
-            let updates = adapter.updates();
-            let listed = adapter.listed();
-            if let Some(listed) = listed {
+        for i in 0..self.adapters.len() {
+            let feed = Arc::clone(&self.adapters[i].feed);
+            let updates = feed.updates();
+            if let Some(listed) = feed.listed() {
                 lists.push((i, listed));
             }
             for u in updates {
@@ -1151,6 +1957,9 @@ impl Part for Runners {
                 if other_log || !world.agents.contains_key(&id) {
                     continue;
                 }
+                // It has reported: a send that failed goes again now.
+                *self.heard.entry(agent.clone()).or_default() += 1;
+                self.send_again.remove(&agent);
                 let ended = world
                     .agents
                     .get(&id)
@@ -1163,6 +1972,7 @@ impl Part for Runners {
                     if matches!(u.status, Status::Gone | Status::Lost)
                         && !self.stopped.contains(&agent)
                         && !self.unstopped.contains_key(&agent)
+                        && !self.stopping.contains(&agent)
                     {
                         stops.entry(agent).or_insert((i, u.terminal.clone()));
                     }
@@ -1173,39 +1983,84 @@ impl Part for Runners {
                     // whatever holds the terminal, such as a shell.
                     self.terminals.remove(&agent);
                     self.outbox.retain(|m| m.agent != agent);
+                    self.reading.remove(&agent);
                     seen.insert(id.clone(), AgentState::Ended);
-                    // A loss after a refused stop that may have reached the
-                    // runner is that stop's doing: an ordinary end.
+                    // A loss after a stop that may have reached the runner, a
+                    // refused one or one still running, is that stop's doing:
+                    // an ordinary end.
                     let killed = self.counts.get(&agent).is_some_and(|c| c.may_have_stopped)
-                        || self.refused.get(&agent).is_some_and(|r| r.reached);
+                        || self.refused.get(&agent).is_some_and(|r| r.reached)
+                        || self.stopping.contains(&agent);
                     events.push(Event::AgentChanged {
                         agent: id,
                         state: AgentState::Ended,
                         lost: u.status == Status::Lost && !killed,
                     });
-                    stops.insert(agent, (i, u.terminal.clone()));
+                    if !self.stopping.contains(&agent) {
+                        stops.insert(agent, (i, u.terminal.clone()));
+                    }
                     continue;
                 }
                 // Working, an error or a finished turn: past starting.
                 let past = matches!(u.status, Status::Working | Status::Error { .. })
                     || u.turns.is_some_and(|n| n > 0);
                 *self.begun.entry(agent.clone()).or_default() |= past;
-                self.terminals.insert(agent, (i, u.terminal.clone()));
+                self.terminals
+                    .insert(agent.clone(), (i, u.terminal.clone()));
                 let before = seen
                     .get(&id)
                     .or_else(|| world.agents.get(&id).map(|a| &a.state));
                 let state = match &u.status {
                     // The line is read once, when the error appears: the same
                     // error listed again, as after a restart, keeps the line and
-                    // reset time on record.
-                    Status::Error { .. } if matches!(before, Some(AgentState::Errored { .. })) => {
+                    // reset time on record, and so does one whose screen is
+                    // being read.
+                    Status::Error { .. }
+                        if matches!(before, Some(AgentState::Errored { .. }))
+                            || self.reading.contains_key(&agent) =>
+                    {
                         continue;
                     }
                     Status::Error { message } => {
-                        errored(adapter.as_mut(), &u.terminal, message.as_deref(), now_ms)
+                        match message.as_deref().map(str::trim).filter(|m| !m.is_empty()) {
+                            Some(line) => AgentState::Errored {
+                                line: line.to_string(),
+                                resets_ms: reset::reset_time(
+                                    line,
+                                    now_ms,
+                                    &jiff::tz::TimeZone::system(),
+                                ),
+                            },
+                            // The runner says nothing of the error: the line
+                            // naming it is read from the screen, in work.
+                            None => {
+                                self.serial += 1;
+                                let read = self.serial;
+                                self.reading.insert(agent.clone(), read);
+                                let held = Arc::clone(&self.adapters[i].runner);
+                                let terminal = u.terminal.clone();
+                                work.push(Work::blocking(move || {
+                                    let line = call(&held, |r| r.screen(&terminal))
+                                        .ok()
+                                        .and_then(|screen| reset::error_line(&screen))
+                                        .unwrap_or_default();
+                                    Called::Read {
+                                        agent,
+                                        read,
+                                        seen_ms: now_ms,
+                                        line,
+                                    }
+                                }));
+                                continue;
+                            }
+                        }
                     }
                     status => match state_of(status, u.doing.as_deref()) {
-                        Some(state) => state,
+                        Some(state) => {
+                            // Another state since the error: its read is out of date.
+                            self.reading.remove(&agent);
+                            state
+                        }
                         None => continue,
                     },
                 };
@@ -1226,7 +2081,7 @@ impl Part for Runners {
         // that starts agents when no setting names another.
         let listed_any = !lists.is_empty();
         for (i, listed) in lists {
-            let alive: std::collections::BTreeSet<String> = listed
+            let alive: BTreeSet<String> = listed
                 .iter()
                 .filter(|u| {
                     world
@@ -1259,34 +2114,73 @@ impl Part for Runners {
             }
         }
         if listed_any {
-            self.started_here.clear();
+            // An agent whose terminal is still starting is not on any list yet.
+            let starting = &self.starting;
+            self.started_here.retain(|a| starting.contains_key(a));
         }
         for (agent, (i, terminal)) in stops {
-            self.stop(&agent, i, terminal, now_ms);
+            work.push(self.stop_work(&agent, i, terminal, Stop::Ended));
         }
-        self.stop_again(now_ms);
-        events.extend(self.stop_refused_again(world, &mut seen, now_ms));
-        events.extend(self.continue_after_reset(world, &mut seen, now_ms));
-        events.extend(self.deliver(world, &seen));
-        events.extend(self.remind(world, &seen, now_ms));
-        self.begun.retain(|agent, _| {
+        work.extend(self.stop_again(now_ms, &mut next));
+        work.extend(self.stop_refused_again(world, &seen, now_ms, &mut next));
+        work.extend(self.continue_after_reset(world, &seen, now_ms, &mut next));
+        work.extend(self.remind(world, &seen, now_ms, &mut next));
+        work.extend(self.deliver(world, &seen, None, now_ms));
+        work.extend(self.follow(now_ms, &mut next));
+        self.start_failed
+            .retain(|_, f| now_ms < f.at_ms.saturating_add(START_AGAIN_MS));
+        for f in self.start_failed.values() {
+            next.at(f.at_ms.saturating_add(START_AGAIN_MS));
+        }
+        for at in self.send_again.values() {
+            next.at(*at);
+        }
+        let live = |agent: &String| {
             let id = AgentId::new(agent.clone());
             seen.get(&id) != Some(&AgentState::Ended)
                 && world
                     .agents
                     .get(&id)
                     .is_some_and(|a| a.state != AgentState::Ended)
-        });
-        let problems: Vec<String> = self
-            .adapters
-            .iter()
-            .filter_map(|a| a.problem())
-            .chain(self.stop_problems())
-            .chain(self.starting_problems())
-            .collect();
-        Polled {
+        };
+        self.begun.retain(|agent, _| live(agent));
+        self.heard.retain(|agent, _| live(agent));
+        self.send_again.retain(|agent, _| live(agent));
+        Due {
             events,
-            problem: (!problems.is_empty()).then(|| problems.join("; ")),
+            work,
+            next_ms: next.at,
+        }
+    }
+
+    fn settled(&mut self, note: Note, world: &World, now_ms: u64) -> Outcome {
+        let Ok(called) = note.downcast::<Called>() else {
+            // Work that ended with nothing: every call here catches its panic,
+            // so it is none of this part's.
+            return Outcome::done();
+        };
+        match *called {
+            Called::Followed { runner } => {
+                if let Some(a) = self.adapters.get_mut(runner) {
+                    a.following = false;
+                    a.follow_again_ms = now_ms.saturating_add(FOLLOW_AGAIN_MS);
+                }
+                Outcome::done()
+            }
+            Called::Started {
+                agent,
+                runner,
+                machine,
+                result,
+            } => self.after_start(agent, runner, machine, result, world, now_ms),
+            Called::Stopped(stopped) => self.after_stop(stopped, world, now_ms),
+            Called::Sent(sent) => self.after_send(sent, world, now_ms),
+            Called::Read {
+                agent,
+                read,
+                seen_ms,
+                line,
+            } => self.after_read(agent, read, seen_ms, line, world, now_ms),
         }
     }
 
@@ -1297,116 +2191,7 @@ impl Part for Runners {
                 runtime,
                 program,
                 before,
-            } => {
-                let brief = &launch.brief;
-                let scope = world.agent_scope(&launch.group, brief.issue.as_ref());
-                let chosen = match self.pick(world, &scope, brief.role) {
-                    Ok(i) => i,
-                    Err(e) => return Outcome::Failed(e),
-                };
-                let runner = &mut self.adapters[chosen];
-                let mut labels = BTreeMap::from([
-                    ("agent".to_string(), launch.agent.0.clone()),
-                    ("group".to_string(), launch.group.0.clone()),
-                    ("role".to_string(), brief.role.name().to_string()),
-                ]);
-                if let Some(issue) = &brief.issue {
-                    labels.insert("issue".to_string(), issue.to_string());
-                }
-                if let Some(log) = &world.log {
-                    labels.insert("log".to_string(), log.clone());
-                }
-                let mut program = program.clone();
-                // Commands the agent runs are recorded as its own, carry a secret
-                // only it was given, and reach this daemon with this daemon's own
-                // command line.
-                let secret = match secret() {
-                    Ok(s) => s,
-                    Err(e) => {
-                        return Outcome::Failed(format!(
-                            "cannot make a secret for {}: {e}",
-                            launch.agent
-                        ));
-                    }
-                };
-                let secret_digest = digest(&secret);
-                program
-                    .env
-                    .push((AGENT_VAR.to_string(), launch.agent.0.clone()));
-                program.env.push((SECRET_VAR.to_string(), secret));
-                let machine = (launch.machine.0 != LOCAL).then(|| launch.machine.0.clone());
-                let remote = match (&machine, &self.daemon_host) {
-                    (None, _) => None,
-                    (Some(_), Some(host)) => Some(host.as_str()),
-                    (Some(m), None) => {
-                        return Outcome::Failed(format!(
-                            "{} would run on the machine {m} (the `machine` of its work folder, or \
-                             for a reader its `machine` setting), but \
-                             `daemon_host` is not set in config.toml: set it to this machine's \
-                             name as {m} reaches it over SSH, so the agent can report back",
-                            launch.agent
-                        ));
-                    }
-                };
-                let socket = std::env::var("TEMET_WORK_SOCKET").ok();
-                match daemon_env(remote, socket.as_deref()) {
-                    Ok(env) => program.env.extend(env),
-                    Err(why) => return Outcome::Failed(why),
-                }
-                let start = Start {
-                    program,
-                    cwd: brief
-                        .folder
-                        .clone()
-                        .or_else(|| std::env::var_os("HOME").map(PathBuf::from))
-                        .unwrap_or_else(|| PathBuf::from("/")),
-                    labels,
-                    machine,
-                };
-                let place = start.machine.as_deref().unwrap_or("this machine");
-                // The folder is trusted on its own machine first; an agent started
-                // in a folder that is not would stop at the runtime's prompt.
-                if let Some(before) = before {
-                    if let Err(e) = runner.exec(start.machine.as_deref(), before) {
-                        return Outcome::Failed(format!(
-                            "cannot trust {} on {place}: {e}",
-                            start.cwd.display()
-                        ));
-                    }
-                    eprintln!(
-                        "trusted: {} on {place}, for {}",
-                        start.cwd.display(),
-                        launch.agent
-                    );
-                }
-                match runner.start(&start) {
-                    Ok(terminal) => {
-                        eprintln!(
-                            "started: {} on {place} in {} (terminal {terminal})",
-                            launch.agent,
-                            start.cwd.display()
-                        );
-                        self.terminals
-                            .insert(launch.agent.0.clone(), (chosen, terminal));
-                        self.started_here.insert(launch.agent.0.clone());
-                        Outcome::Done {
-                            events: vec![Event::AgentStarted {
-                                agent: launch.agent.clone(),
-                                group: launch.group.clone(),
-                                role: brief.role,
-                                issue: brief.issue.clone(),
-                                machine: launch.machine.clone(),
-                                folder: launch.folder.clone(),
-                                secret_digest: Some(secret_digest),
-                                runtime: Some(runtime.clone()),
-                                model: brief.model.clone(),
-                            }],
-                            effects: Vec::new(),
-                        }
-                    }
-                    Err(e) => Outcome::Failed(e.to_string()),
-                }
-            }
+            } => self.run(world, launch, runtime, program, before.as_ref()),
             Effect::RequestFix { issue, points } => {
                 // With no author running there is nothing to send: the loop starts
                 // one, and it hears the fixes in its brief.
@@ -1415,21 +2200,16 @@ impl Part for Runners {
                 else {
                     return Outcome::done();
                 };
-                let told = self.queue(
-                    world,
-                    &BTreeMap::new(),
-                    Message {
-                        agent: author.id.0.clone(),
-                        issue: Some(issue.clone()),
-                        text: brief::fixes(i, &world.repos_of(i), points),
-                        tells: true,
-                        briefs: false,
-                    },
-                );
-                Outcome::Done {
-                    events: told,
-                    effects: Vec::new(),
-                }
+                self.queue(Message {
+                    id: 0,
+                    agent: author.id.0.clone(),
+                    issue: Some(issue.clone()),
+                    text: brief::fixes(i, &world.repos_of(i), points),
+                    tells: true,
+                    briefs: false,
+                    sending: false,
+                });
+                self.deliver_to(world, &author.id.0)
             }
             // A reviewer still running hears of the next round, with the pull
             // requests to review now; with none, a new one is started elsewhere.
@@ -1443,78 +2223,34 @@ impl Part for Runners {
                 // A reviewer a person moved here hears the round in its brief,
                 // built now, so it names the round and pull requests to review.
                 if reviewer.awaits_brief() {
-                    return Outcome::Done {
-                        events: self.brief_moved(world, &reviewer.id, issue),
-                        effects: Vec::new(),
-                    };
+                    self.brief_moved(world, &reviewer.id, issue);
+                    return self.deliver_to(world, &reviewer.id.0);
                 }
                 // A next-round message still waiting may name a pull request
                 // since replaced, which the reviewer must not act on: this one
-                // takes its place. A reminder stays.
+                // takes its place. A reminder stays, and so does the same
+                // message, waiting or being sent.
+                let text = brief::next_round(i, *round, &world.pulled(i));
                 self.outbox
-                    .retain(|m| !(m.agent == reviewer.id.0 && m.tells));
-                let told = self.queue(
-                    world,
-                    &BTreeMap::new(),
-                    Message {
-                        agent: reviewer.id.0.clone(),
-                        issue: Some(issue.clone()),
-                        text: brief::next_round(i, *round, &world.pulled(i)),
-                        tells: true,
-                        briefs: false,
-                    },
-                );
-                Outcome::Done {
-                    events: told,
-                    effects: Vec::new(),
-                }
+                    .retain(|m| !(m.agent == reviewer.id.0 && m.tells && m.text != text));
+                self.queue(Message {
+                    id: 0,
+                    agent: reviewer.id.0.clone(),
+                    issue: Some(issue.clone()),
+                    text,
+                    tells: true,
+                    briefs: false,
+                    sending: false,
+                });
+                self.deliver_to(world, &reviewer.id.0)
             }
             // A person moved a running agent onto `issue`: it hears the brief a
             // fresh agent there would start with once its turn ends.
-            Effect::Brief { agent, issue } => Outcome::Done {
-                events: self.brief_moved(world, agent, issue),
-                effects: Vec::new(),
-            },
-            // The loop asks again for a stop that failed, as `World::missing`
-            // does at every round: within a minute of the last try the answer
-            // is that try's reason, and a poll makes the next try.
-            Effect::StopAgent { agent } => {
-                if let Some(refused) = self.refused.get(&agent.0)
-                    && self.polled_ms < refused.at_ms.saturating_add(STOP_AGAIN_MS)
-                {
-                    return Outcome::Failed(refused.why.clone());
-                }
-                let Some((i, terminal)) = self.terminals.get(&agent.0).cloned() else {
-                    return Outcome::Failed(format!("no terminal is known for {agent}"));
-                };
-                match self.end_session(&agent.0, i, &terminal) {
-                    Ok(_) => {
-                        self.refused.remove(&agent.0);
-                        Outcome::Done {
-                            events: vec![Event::AgentChanged {
-                                agent: agent.clone(),
-                                state: AgentState::Ended,
-                                lost: false,
-                            }],
-                            effects: Vec::new(),
-                        }
-                    }
-                    Err(e) => {
-                        let why = e.to_string();
-                        let reached = !matches!(e, RunnerError::Unreached(_))
-                            || self.refused.get(&agent.0).is_some_and(|r| r.reached);
-                        self.refused.insert(
-                            agent.0.clone(),
-                            Refused {
-                                at_ms: self.polled_ms,
-                                why: why.clone(),
-                                reached,
-                            },
-                        );
-                        Outcome::Failed(why)
-                    }
-                }
+            Effect::Brief { agent, issue } => {
+                self.brief_moved(world, agent, issue);
+                self.deliver_to(world, &agent.0)
             }
+            Effect::StopAgent { agent } => self.stop_asked(agent),
             _ => Outcome::NotMine,
         }
     }
@@ -1524,6 +2260,16 @@ impl Part for Runners {
 mod tests {
     use super::*;
     use crate::fake::FakeRunner;
+    use temet_work_core::Polled;
+    use temet_work_core::host::{carry_out_here, due_here};
+
+    /// Offers `effect` to `part` as the host does, running its work here, at
+    /// the time `part`'s last `due` ran, as the host does for an effect a
+    /// batch leads to.
+    fn carry(part: &mut Runners, effect: &Effect, world: &World) -> Outcome {
+        let now = part.due_ms;
+        carry_out_here(part, effect, world, now)
+    }
 
     use temet_work_core::ids::{FolderId, GroupId, IssueId, MachineId, MilestoneId, ProjectId};
     use temet_work_core::launch::Program;
@@ -1576,7 +2322,7 @@ mod tests {
             },
             runtime: "fake".into(),
         };
-        let Outcome::Done { events, .. } = part.carry_out(&run, w) else {
+        let Outcome::Done { events, .. } = carry(part, &run, w) else {
             panic!("not started");
         };
         for e in &events {
@@ -1613,7 +2359,7 @@ mod tests {
             },
             before: None,
         };
-        let Outcome::Done { events, .. } = part.carry_out(&run, &w) else {
+        let Outcome::Done { events, .. } = carry(&mut part, &run, &w) else {
             panic!("not started");
         };
         let [Event::AgentStarted { runtime, model, .. }] = events.as_slice() else {
@@ -1641,7 +2387,7 @@ mod tests {
         assert_eq!(agent.0, "author-1");
         assert_eq!(w.agents[&agent].state, AgentState::Idle);
         // The terminal's first update says it is between turns: the agent already is.
-        assert_eq!(part.poll(&w, 0).events, vec![]);
+        assert_eq!(due_here(&mut part, &w, 0).events, vec![]);
     }
 
     #[test]
@@ -1650,7 +2396,7 @@ mod tests {
         let mut part = runners();
         let agent = run(&mut part, &mut w, &[fake::PROMPT_PROGRAM]);
         assert_eq!(
-            part.poll(&w, 0).events,
+            due_here(&mut part, &w, 0).events,
             vec![Event::AgentChanged {
                 agent,
                 state: AgentState::Blocked {
@@ -1671,7 +2417,7 @@ mod tests {
         let mut part = runners();
         let idle = run(&mut part, &mut w, &["cat"]);
         assert_eq!(
-            part.carry_out(&fix, &w),
+            carry(&mut part, &fix, &w),
             Outcome::Done {
                 events: vec![Event::Told {
                     issue: IssueId::new("ankh", "1")
@@ -1687,8 +2433,8 @@ mod tests {
         let mut w = world();
         let mut part = runners();
         let asking = run(&mut part, &mut w, &[fake::PROMPT_PROGRAM]);
-        part.carry_out(&fix, &w);
-        part.carry_out(&fix, &w);
+        carry(&mut part, &fix, &w);
+        carry(&mut part, &fix, &w);
         assert_eq!(part.waiting(), 1, "the same message waits once");
         assert!(
             !part
@@ -1716,7 +2462,7 @@ mod tests {
             });
             w.apply(&pull_ready("7"));
             let mut part = runners();
-            assert_eq!(part.carry_out(&next, &w), Outcome::NotMine);
+            assert_eq!(carry(&mut part, &next, &w), Outcome::NotMine);
             let launch = w
                 .launch(
                     &GroupId::new("watch"),
@@ -1735,14 +2481,14 @@ mod tests {
                 },
                 runtime: "fake".into(),
             };
-            let Outcome::Done { events, .. } = part.carry_out(&run, &w) else {
+            let Outcome::Done { events, .. } = carry(&mut part, &run, &w) else {
                 panic!("not started");
             };
             for e in &events {
                 w.apply(e);
             }
             assert_eq!(
-                part.carry_out(&next, &w),
+                carry(&mut part, &next, &w),
                 Outcome::Done {
                     events: vec![Event::Told {
                         issue: IssueId::new("ankh", "1")
@@ -1797,7 +2543,7 @@ mod tests {
             },
             runtime: "fake".into(),
         };
-        let Outcome::Done { events, .. } = part.carry_out(&run, &w) else {
+        let Outcome::Done { events, .. } = carry(&mut part, &run, &w) else {
             panic!("not started");
         };
         for e in &events {
@@ -1805,7 +2551,7 @@ mod tests {
         }
         for number in ["7", "8"] {
             w.apply(&pull_ready(number));
-            part.carry_out(&next, &w);
+            carry(&mut part, &next, &w);
         }
         let waiting: Vec<&str> = part.outbox.iter().map(|m| m.text.as_str()).collect();
         let i = &w.issues[&IssueId::new("ankh", "1")];
@@ -1833,12 +2579,12 @@ mod tests {
             runtime: None,
             model: None,
         });
-        assert_eq!(part.poll(&other, 0).events, vec![]);
+        assert_eq!(due_here(&mut part, &other, 0).events, vec![]);
         let stop = Effect::StopAgent {
             agent: agent.clone(),
         };
         assert_eq!(
-            part.carry_out(&stop, &w),
+            carry(&mut part, &stop, &w),
             Outcome::Done {
                 events: vec![Event::AgentChanged {
                     agent,
@@ -1895,7 +2641,13 @@ mod tests {
             }
             fake.stop(t)
         }
-        fn updates(&mut self) -> Vec<Update> {
+        fn feed(&self) -> Arc<dyn Feed> {
+            Arc::new(self.clone())
+        }
+    }
+
+    impl Feed for Shared {
+        fn updates(&self) -> Vec<Update> {
             let mut fake = self.fake.lock().expect("fake");
             let updates = fake.updates();
             if let Some(t) = self.lose_after_read.lock().expect("lose").take() {
@@ -1903,7 +2655,7 @@ mod tests {
             }
             updates
         }
-        fn listed(&mut self) -> Option<Vec<Update>> {
+        fn listed(&self) -> Option<Vec<Update>> {
             self.list.lock().expect("list").take()
         }
         fn latest(&self, t: &TerminalId) -> Option<Status> {
@@ -1987,7 +2739,7 @@ mod tests {
                 },
                 runtime: "fake".into(),
             };
-            let Outcome::Done { events, .. } = part.carry_out(&run, &w) else {
+            let Outcome::Done { events, .. } = carry(part, &run, &w) else {
                 panic!("not started");
             };
             apply(&mut w, &events);
@@ -2007,7 +2759,7 @@ mod tests {
             issue: IssueId::new("ankh", "1"),
             round: 1,
         };
-        part.carry_out(&round, &w);
+        carry(&mut part, &round, &w);
         step(&mut part, &mut w, 0);
         assert!(matches!(w.agents[&moved].state, AgentState::Working { .. }));
 
@@ -2022,7 +2774,7 @@ mod tests {
         };
         assert!(assigned.contains(&brief), "{assigned:?}");
         assert_eq!(
-            part.carry_out(&brief, &w),
+            carry(&mut part, &brief, &w),
             Outcome::Done {
                 events: vec![],
                 effects: vec![]
@@ -2036,7 +2788,7 @@ mod tests {
             issue: IssueId::new("ankh", "2"),
             round: 1,
         };
-        part.carry_out(&next, &w);
+        carry(&mut part, &next, &w);
         assert_eq!(part.waiting(), 1, "one brief waits, no next-round message");
         let approve = temet_work_core::Command::Review {
             issue: IssueId::new("ankh", "2"),
@@ -2075,8 +2827,8 @@ mod tests {
             issue: IssueId::new("ankh", "2"),
             round: 1,
         };
-        part.carry_out(&round, &w);
-        part.carry_out(&round, &w);
+        carry(&mut part, &round, &w);
+        carry(&mut part, &round, &w);
         assert_eq!(
             part.waiting(),
             1,
@@ -2118,7 +2870,7 @@ mod tests {
         *handle.list.lock().expect("list") = Some(vec![]);
         let fresh = run(&mut part, &mut w, &["cat"]);
         assert_eq!(
-            part.poll(&w, 0).events,
+            due_here(&mut part, &w, 0).events,
             vec![Event::AgentChanged {
                 agent: gone,
                 state: AgentState::Ended,
@@ -2143,7 +2895,11 @@ mod tests {
             doing: None,
             turns: None,
         }]);
-        assert_eq!(part.poll(&w, 0).events, vec![], "{live} is on the list");
+        assert_eq!(
+            due_here(&mut part, &w, 0).events,
+            vec![],
+            "{live} is on the list"
+        );
     }
 
     #[test]
@@ -2151,7 +2907,7 @@ mod tests {
         let mut w = world();
         let (mut part, handle) = shared();
         let author = run(&mut part, &mut w, &["cat"]);
-        let first = part.poll(&w, 0).events;
+        let first = due_here(&mut part, &w, 0).events;
         apply(&mut w, &first);
         let terminal = TerminalId("t1".into());
         handle
@@ -2165,7 +2921,7 @@ mod tests {
             issue: IssueId::new("ankh", "1"),
             points: vec!["no test".into()],
         };
-        let Outcome::Done { events, .. } = part.carry_out(&fix, &w) else {
+        let Outcome::Done { events, .. } = carry(&mut part, &fix, &w) else {
             panic!("not done");
         };
         assert_eq!(
@@ -2208,16 +2964,15 @@ mod tests {
         let mut w = world();
         let mut part = runners();
         let author = run(&mut part, &mut w, &["cat"]);
-        let first = part.poll(&w, 0).events;
+        let first = due_here(&mut part, &w, 0).events;
         apply(&mut w, &first);
         let fix = Effect::RequestFix {
             issue: IssueId::new("ankh", "1"),
             points: vec!["no test".into()],
         };
-        part.carry_out(&fix, &w);
+        carry(&mut part, &fix, &w);
         // The fake takes the text in one quick turn: working, then idle.
-        let states: Vec<AgentState> = part
-            .poll(&w, 0)
+        let states: Vec<AgentState> = due_here(&mut part, &w, 0)
             .events
             .into_iter()
             .filter_map(|e| match e {
@@ -2237,19 +2992,19 @@ mod tests {
             i.stage = temet_work_core::model::Stage::Working;
         }
         let author = run(&mut part, &mut w, &["cat"]);
-        let first = part.poll(&w, 0).events;
+        let first = due_here(&mut part, &w, 0).events;
         apply(&mut w, &first);
         let at = |n: u64| n * 600_000;
-        let polled = part.poll(&w, at(1)).events;
+        let polled = due_here(&mut part, &w, at(1)).events;
         apply(&mut w, &polled);
         let screen = part.screen(&author.0).expect("screen");
         assert!(
             screen.contains("ankh#1 is still waiting on you"),
             "{screen}"
         );
-        let polled = part.poll(&w, at(2)).events;
+        let polled = due_here(&mut part, &w, at(2)).events;
         apply(&mut w, &polled);
-        let ended = part.poll(&w, at(3)).events;
+        let ended = due_here(&mut part, &w, at(3)).events;
         assert!(ended.contains(&Event::AgentChanged {
             agent: author,
             state: AgentState::Ended,
@@ -2314,7 +3069,7 @@ mod tests {
             },
             runtime: "fake".into(),
         };
-        let Outcome::Done { events, .. } = part.carry_out(&run, &w) else {
+        let Outcome::Done { events, .. } = carry(&mut part, &run, &w) else {
             panic!("not started");
         };
         let [
@@ -2327,10 +3082,10 @@ mod tests {
         };
         let agent = agent.clone();
         apply(&mut w, &events);
-        let first = part.poll(&w, 0).events;
+        let first = due_here(&mut part, &w, 0).events;
         apply(&mut w, &first);
         let minute = 60_000;
-        let polled = part.poll(&w, minute).events;
+        let polled = due_here(&mut part, &w, minute).events;
         apply(&mut w, &polled);
         let screen = part.screen(&agent.0).expect("screen");
         assert!(
@@ -2341,7 +3096,7 @@ mod tests {
             "{screen}"
         );
         assert!(!polled.iter().any(|e| matches!(e, Event::Told { .. })));
-        let ended = part.poll(&w, 2 * minute).events;
+        let ended = due_here(&mut part, &w, 2 * minute).events;
         assert!(
             ended.ends_with(&[Event::AgentChanged {
                 agent: agent.clone(),
@@ -2383,14 +3138,14 @@ mod tests {
             },
             runtime: "fake".into(),
         };
-        let Outcome::Done { events, .. } = part.carry_out(&run, &w) else {
+        let Outcome::Done { events, .. } = carry(&mut part, &run, &w) else {
             panic!("not started");
         };
         apply(&mut w, &events);
         // It approved, and the checks are still running.
         w.issues.get_mut(&id).expect("there").review_ok = true;
         for n in 0..=4 {
-            let polled = part.poll(&w, n * 600_000).events;
+            let polled = due_here(&mut part, &w, n * 600_000).events;
             let ended = Event::AgentChanged {
                 agent: reviewer.clone(),
                 state: AgentState::Ended,
@@ -2410,7 +3165,7 @@ mod tests {
             points: vec![],
         };
         let mut part = runners();
-        assert_eq!(part.carry_out(&fix, &world()), Outcome::done());
+        assert_eq!(carry(&mut part, &fix, &world()), Outcome::done());
         assert_eq!(part.waiting(), 0);
     }
 
@@ -2423,7 +3178,7 @@ mod tests {
 
     /// Which runner holds the agent, by its id.
     fn held_by(part: &Runners, agent: &AgentId) -> &'static str {
-        part.adapters[part.terminals[&agent.0].0].id()
+        part.adapters[part.terminals[&agent.0].0].id
     }
 
     #[test]
@@ -2460,7 +3215,7 @@ mod tests {
         });
         let second = run(&mut part, &mut w, &["cat"]);
         // Neither runner lists anything, and nothing is judged gone.
-        assert_eq!(part.poll(&w, 0).events, vec![]);
+        assert_eq!(due_here(&mut part, &w, 0).events, vec![]);
         assert_eq!(w.agents[&first].state, AgentState::Idle);
         assert_eq!(w.agents[&second].state, AgentState::Idle);
     }
@@ -2494,7 +3249,7 @@ mod tests {
             runtime: "fake".into(),
         };
         assert!(matches!(
-            part.carry_out(&run, &w),
+            carry(&mut part, &run, &w),
             Outcome::Failed(e) if e.contains("nonesuch") && e.contains("first, second")
         ));
     }
@@ -2522,9 +3277,9 @@ mod tests {
             .get_mut(&IssueId::new("ankh", "1"))
             .expect("there")
             .stage = temet_work_core::model::Stage::Working;
-        assert_eq!(part.poll(&w, 0).events, vec![]);
+        assert_eq!(due_here(&mut part, &w, 0).events, vec![]);
         assert_eq!(
-            part.poll(&w, 60_000).events,
+            due_here(&mut part, &w, 60_000).events,
             vec![Event::AgentChanged {
                 agent,
                 state: AgentState::Ended,
@@ -2572,8 +3327,8 @@ mod tests {
         fn exec(&mut self, _machine: Option<&str>, program: &Program) -> Result<(), RunnerError> {
             self.0.exec(None, program)
         }
-        fn updates(&mut self) -> Vec<Update> {
-            self.0.updates()
+        fn feed(&self) -> Arc<dyn Feed> {
+            self.0.feed()
         }
     }
 
@@ -2615,7 +3370,7 @@ mod tests {
             },
             runtime: "fake".into(),
         };
-        let problem = match part.carry_out(&run, &w) {
+        let problem = match carry(&mut part, &run, &w) {
             Outcome::Failed(why) => Some(why),
             _ => None,
         };
@@ -2660,7 +3415,7 @@ mod tests {
             },
             runtime: "fake".into(),
         };
-        part.carry_out(&run, &w)
+        carry(part, &run, &w)
     }
 
     /// The calls a fake was given, in a few words each.
@@ -2725,13 +3480,18 @@ mod tests {
         let calls = fake.calls();
         let mut part = Runners::default().daemon_host(Some("omit".into()));
         part.add(Box::new(fake));
-        let Outcome::Failed(why) = run_on(&mut part, "far", Some(trust_far())) else {
-            panic!("started");
+        let why = "cannot trust /work on far: temet-work exited 1: /Users/vimes/.claude.json is \
+                   not a JSON object";
+        let outcome = run_on(&mut part, "far", Some(trust_far()));
+        let Outcome::Done { events, .. } = &outcome else {
+            panic!("{outcome:?}");
         };
-        assert_eq!(
-            why,
-            "cannot trust /work on far: temet-work exited 1: /Users/vimes/.claude.json is not \
-             a JSON object"
+        assert!(
+            matches!(events.as_slice(), [
+                Event::AgentStarted { agent, .. },
+                Event::AgentNotStarted { agent: not, why: said },
+            ] if agent == not && said == why),
+            "recorded as it was decided, then as not started: {events:?}"
         );
         assert_eq!(
             calls_of(&calls),
@@ -2830,7 +3590,7 @@ mod tests {
                 },
                 runtime: "fake".into(),
             };
-            match part.carry_out(&run, &w) {
+            match carry(&mut part, &run, &w) {
                 Outcome::Done { events: e, .. } => events.extend(e),
                 other => panic!("{other:?}"),
             }
@@ -2926,8 +3686,8 @@ mod tests {
         fn exec(&mut self, machine: Option<&str>, program: &Program) -> Result<(), RunnerError> {
             self.0.exec(machine, program)
         }
-        fn updates(&mut self) -> Vec<Update> {
-            self.0.updates()
+        fn feed(&self) -> Arc<dyn Feed> {
+            self.0.feed()
         }
     }
 
@@ -3017,7 +3777,7 @@ mod tests {
 
     /// Polls at `now_ms` and applies what the part reports, which it returns.
     fn step(part: &mut Runners, w: &mut World, now_ms: u64) -> Vec<Event> {
-        let events = part.poll(w, now_ms).events;
+        let events = due_here(part, w, now_ms).events;
         apply(w, &events);
         events
     }
@@ -3195,7 +3955,7 @@ mod tests {
         at_stage(&mut w, temet_work_core::model::Stage::Fixing { round: 1 });
         let mut part = runners();
         let asking = run(&mut part, &mut w, &[fake::PROMPT_PROGRAM]);
-        part.carry_out(&fix, &w);
+        carry(&mut part, &fix, &w);
         assert_eq!(
             part.waiting(),
             1,
@@ -3394,7 +4154,7 @@ mod tests {
 
     /// Polls `after_ms` after [`STOP_DUE`] and applies the events it returns.
     fn poll_after_due(part: &mut Runners, w: &mut World, after_ms: u64) -> Polled {
-        let polled = part.poll(w, STOP_DUE + after_ms);
+        let polled = due_here(part, w, STOP_DUE + after_ms);
         apply(w, &polled.events);
         polled
     }
@@ -3601,7 +4361,7 @@ mod tests {
             agent: author.clone(),
         };
         assert_eq!(
-            part.carry_out(&stop, &w),
+            carry(&mut part, &stop, &w),
             Outcome::Failed(refusals[0].to_string())
         );
         assert_eq!(stops(&handle), 1);
@@ -3618,7 +4378,10 @@ mod tests {
         // A poll at 30 s, then the same stop again, as `World::missing` asks
         // for it at every round: no try, and the first try's reason.
         assert!(!ended(&step(&mut part, &mut w, 30_000), &author));
-        assert_eq!(part.carry_out(&stop, &w), Outcome::Failed(TIMED_OUT.into()));
+        assert_eq!(
+            carry(&mut part, &stop, &w),
+            Outcome::Failed(TIMED_OUT.into())
+        );
         assert!(!ended(&step(&mut part, &mut w, 59_999), &author));
         assert_eq!(stops(&handle), 1, "not tried again within the minute");
         assert!(part.screen(&author.0).is_ok(), "it keeps its terminal");
@@ -3667,7 +4430,7 @@ mod tests {
         };
         assert_eq!(asked, std::slice::from_ref(&stop));
         assert_eq!(
-            part.carry_out(&stop, &w),
+            carry(&mut part, &stop, &w),
             Outcome::Failed(refusals[0].to_string())
         );
         (w, part, handle, author)
@@ -3682,7 +4445,10 @@ mod tests {
         // The loop asks again each round: within the minute the answer is the
         // last try's reason, which Problems lists as `stop author-1`.
         assert_eq!(w.missing().start, std::slice::from_ref(&stop));
-        assert_eq!(part.carry_out(&stop, &w), Outcome::Failed(TIMED_OUT.into()));
+        assert_eq!(
+            carry(&mut part, &stop, &w),
+            Outcome::Failed(TIMED_OUT.into())
+        );
         assert_eq!(stop.describe(), "stop author-1");
         assert!(!ended(&step(&mut part, &mut w, 59_999), &author));
         assert_eq!(stops(&handle), 1, "not tried again within the minute");
@@ -3690,7 +4456,10 @@ mod tests {
         // the tries are not dropped.
         assert!(!ended(&step(&mut part, &mut w, 60_000), &author));
         assert_eq!(stops(&handle), 2, "tried at the minute, and refused");
-        assert_eq!(part.carry_out(&stop, &w), Outcome::Failed(TIMED_OUT.into()));
+        assert_eq!(
+            carry(&mut part, &stop, &w),
+            Outcome::Failed(TIMED_OUT.into())
+        );
         let events = step(&mut part, &mut w, 120_000);
         assert_eq!(stops(&handle), 3);
         assert!(ended(&events, &author), "{events:?}");
@@ -3732,7 +4501,7 @@ mod tests {
         let [stop] = asked.as_slice() else {
             panic!("{asked:?}");
         };
-        let Outcome::Done { events, .. } = part.carry_out(stop, &w) else {
+        let Outcome::Done { events, .. } = carry(&mut part, stop, &w) else {
             panic!("not stopped");
         };
         assert!(ended(&events, &author), "{events:?}");
@@ -3756,7 +4525,7 @@ mod tests {
             issue: issue.clone(),
             points: vec!["no test for a stopped clock".into()],
         };
-        part.carry_out(&fix, &w);
+        carry(&mut part, &fix, &w);
         assert_eq!(
             part.waiting(),
             1,
@@ -3773,7 +4542,10 @@ mod tests {
         let stop = Effect::StopAgent {
             agent: author.clone(),
         };
-        assert_eq!(part.carry_out(&stop, &w), Outcome::Failed(TIMED_OUT.into()));
+        assert_eq!(
+            carry(&mut part, &stop, &w),
+            Outcome::Failed(TIMED_OUT.into())
+        );
         // The loop sends it no fix, as it is a person's stopped agent.
         assert!(!w.missing().start.contains(&fix), "{:?}", w.missing());
         terminals
@@ -3893,7 +4665,7 @@ mod tests {
             }
             assert!(asked(&w), "at {at} ms");
             assert_eq!(
-                part.carry_out(&stop, &w),
+                carry(&mut part, &stop, &w),
                 Outcome::Failed(TIMED_OUT.into()),
                 "at {at} ms"
             );
@@ -3914,12 +4686,12 @@ mod tests {
         assert!(!ended(&step(&mut part, &mut w, 60_000), &author));
         assert_eq!(stops(&handle), 2);
         assert_eq!(
-            part.carry_out(&stop, &w),
+            carry(&mut part, &stop, &w),
             Outcome::Failed(STILL_LIVE.into())
         );
         step(&mut part, &mut w, 90_000);
         assert_eq!(
-            part.carry_out(&stop, &w),
+            carry(&mut part, &stop, &w),
             Outcome::Failed(STILL_LIVE.into())
         );
         // The next try is a minute after that retry, not after the first.
@@ -3991,7 +4763,7 @@ mod tests {
                 TIMED_OUT.to_string()
             };
             refuse_stop(&handle, &why);
-            let polled = part.poll(&w, at + STOP_DUE + 1_000);
+            let polled = due_here(&mut part, &w, at + STOP_DUE + 1_000);
             apply(&mut w, &polled.events);
             assert!(!ended(&polled.events, &author), "{polled:?}");
             assert_eq!(
@@ -3999,7 +4771,7 @@ mod tests {
                 Some(cannot_stop(&author, &terminal.0, &why))
             );
             handle.fake.lock().expect("lock").lose_to_shell(&terminal);
-            let polled = part.poll(&w, at + STOP_DUE + 3_000);
+            let polled = due_here(&mut part, &w, at + STOP_DUE + 3_000);
             apply(&mut w, &polled.events);
             assert!(
                 ended_using_a_start(&w, &polled.events, &author),
@@ -4241,7 +5013,7 @@ mod tests {
             issue: issue.clone(),
             points: vec!["no test for a stopped clock".into()],
         };
-        part.carry_out(&fix, &w);
+        carry(&mut part, &fix, &w);
         assert_eq!(
             part.waiting(),
             1,
@@ -4295,7 +5067,7 @@ mod tests {
             issue: issue.clone(),
             points: vec!["no test for a stopped clock".into()],
         };
-        assert_eq!(part.carry_out(&fix, &w), Outcome::done(), "nobody told");
+        assert_eq!(carry(&mut part, &fix, &w), Outcome::done(), "nobody told");
         assert_eq!(part.waiting(), 1);
         for (hh, mm) in [(17, 0), (17, 40)] {
             let polled = step(&mut part, &mut w, nov27(hh, mm));
@@ -4352,7 +5124,7 @@ mod tests {
         handle.fake.lock().expect("lock").reconnect();
         let limited = screen_of(&handle.fake);
         for (hh, mm) in [(17, 0), (17, 40)] {
-            assert_eq!(part.poll(&again, nov27(hh, mm)).events, vec![]);
+            assert_eq!(due_here(&mut part, &again, nov27(hh, mm)).events, vec![]);
         }
         assert_eq!(
             screen_of(&handle.fake),
@@ -4360,7 +5132,7 @@ mod tests {
             "nothing typed before 17:41"
         );
         assert_eq!(
-            part.poll(&again, nov27(17, 41)).events,
+            due_here(&mut part, &again, nov27(17, 41)).events,
             vec![Event::Continued {
                 agent: author,
                 resets_ms: nov27(17, 40)
@@ -4774,7 +5546,7 @@ mod tests {
             issue: IssueId::new("ankh", "1"),
             points: vec![FIX.into()],
         };
-        let Outcome::Done { events, .. } = part.carry_out(&fix, w) else {
+        let Outcome::Done { events, .. } = carry(part, &fix, w) else {
             panic!("not done");
         };
         apply(w, &events);
@@ -5109,7 +5881,7 @@ mod tests {
 
     /// Polls at `now_ms`, applies the events, and returns the poll.
     fn step_polled(part: &mut Runners, w: &mut World, now_ms: u64) -> Polled {
-        let polled = part.poll(w, now_ms);
+        let polled = due_here(part, w, now_ms);
         apply(w, &polled.events);
         polled
     }
@@ -5284,5 +6056,676 @@ mod tests {
         fake.miss_launch_turns();
         fake.start(&start).expect("start");
         assert_eq!(turns(fake.updates()), [(Status::Between, Some(0))]);
+    }
+
+    /// Two ends that hold a send: it says on the first that it has begun, and
+    /// waits for a message on the second before it goes.
+    type Gate = Option<(std::sync::mpsc::Sender<()>, std::sync::mpsc::Receiver<()>)>;
+
+    /// A fake runner that counts every call made of it, can hold a send until
+    /// the test lets it go, and has a feed that follows as the test says.
+    #[derive(Clone, Default)]
+    struct Watched {
+        fake: FakeRunner,
+        /// Every start, send, screen read, stop, exec and follow.
+        calls: Arc<std::sync::atomic::AtomicUsize>,
+        /// While set, a send waits at it.
+        held: Arc<Mutex<Gate>>,
+        /// Whether its feed says its updates are coming in; `follow` leaves it.
+        stopped_following: Arc<std::sync::atomic::AtomicBool>,
+        follows: Arc<std::sync::atomic::AtomicUsize>,
+    }
+
+    impl Watched {
+        fn count(&self) -> usize {
+            self.calls.load(std::sync::atomic::Ordering::SeqCst)
+        }
+        fn called(&self) {
+            self.calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        }
+    }
+
+    impl Runner for Watched {
+        fn id(&self) -> &'static str {
+            "watched"
+        }
+        fn is_default(&self) -> bool {
+            true
+        }
+        fn start(&mut self, start: &Start) -> Result<TerminalId, RunnerError> {
+            self.called();
+            self.fake.start(start)
+        }
+        fn send(
+            &mut self,
+            t: &TerminalId,
+            text: &str,
+            only_if_idle: bool,
+        ) -> Result<(), RunnerError> {
+            self.called();
+            if let Some((begun, go)) = self.held.lock().expect("held").as_ref() {
+                let _ = begun.send(());
+                let _ = go.recv();
+            }
+            self.fake.send(t, text, only_if_idle)
+        }
+        fn screen(&mut self, t: &TerminalId) -> Result<String, RunnerError> {
+            self.called();
+            self.fake.screen(t)
+        }
+        fn stop(&mut self, t: &TerminalId) -> Result<(), RunnerError> {
+            self.called();
+            self.fake.stop(t)
+        }
+        fn exec(&mut self, machine: Option<&str>, program: &Program) -> Result<(), RunnerError> {
+            self.called();
+            self.fake.exec(machine, program)
+        }
+        fn follow(&mut self) -> Result<(), RunnerError> {
+            self.called();
+            self.follows
+                .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            Err(RunnerError::Unreached(
+                "the stand-in follows nothing".into(),
+            ))
+        }
+        fn feed(&self) -> Arc<dyn Feed> {
+            Arc::new(self.clone())
+        }
+    }
+
+    impl Feed for Watched {
+        fn updates(&self) -> Vec<Update> {
+            self.fake.clone().updates()
+        }
+        fn latest(&self, t: &TerminalId) -> Option<Status> {
+            self.fake.latest(t)
+        }
+        fn following(&self) -> bool {
+            !self
+                .stopped_following
+                .load(std::sync::atomic::Ordering::SeqCst)
+        }
+    }
+
+    /// Settles what `work` brings back, and the work it leads to, here: the
+    /// events it all led to.
+    fn settle_all(part: &mut Runners, w: &World, now_ms: u64, work: Work) -> Vec<Event> {
+        let mut events = Vec::new();
+        let mut outcome = part.settled(work.wait(), w, now_ms);
+        loop {
+            match outcome {
+                Outcome::Later { events: more, work } => {
+                    events.extend(more);
+                    outcome = part.settled(work.wait(), w, now_ms);
+                }
+                Outcome::Done { events: more, .. } => {
+                    events.extend(more);
+                    return events;
+                }
+                other => panic!("{other:?}"),
+            }
+        }
+    }
+
+    #[test]
+    fn due_makes_no_runner_call_and_the_work_it_hands_out_makes_every_one() {
+        let watched = Watched::default();
+        let mut part = Runners::default();
+        part.add(Box::new(watched.clone()));
+        let mut w = two_in_review(&mut part);
+        step(&mut part, &mut w, 0);
+        // reviewer-1's turn ends in an error its runner names no line for, so
+        // the line is read from its screen; reviewer-2's program ends, so its
+        // terminal is removed; and the feed has stopped following.
+        let mut fake = watched.fake.clone();
+        fake.end_in_error(&TerminalId("t1".into()), OVERLOADED);
+        fake.end_program(&TerminalId("t2".into()));
+        watched
+            .stopped_following
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+        let before = watched.count();
+        let due = part.due(&w, 1);
+        assert_eq!(watched.count(), before, "no call from due");
+        assert_eq!(due.work.len(), 3, "the read, the stop and the follow");
+        let mut events = due.events;
+        for work in due.work {
+            events.extend(settle_all(&mut part, &w, 1, work));
+        }
+        assert_eq!(watched.count(), before + 3, "each call from its work");
+        assert!(
+            events.contains(&Event::AgentChanged {
+                agent: AgentId::new("reviewer-1"),
+                state: AgentState::Errored {
+                    line: OVERLOADED.into(),
+                    resets_ms: None
+                },
+                lost: false,
+            }),
+            "{events:?}"
+        );
+        assert!(ended(&events, &AgentId::new("reviewer-2")), "{events:?}");
+    }
+
+    #[test]
+    fn a_runner_call_that_waits_holds_up_nothing_on_the_loop() {
+        let watched = Watched::default();
+        let mut part = Runners::default();
+        part.add(Box::new(watched.clone()));
+        let mut w = world();
+        at_stage(&mut w, temet_work_core::model::Stage::Fixing { round: 1 });
+        let author = run(&mut part, &mut w, &["claude"]);
+        step(&mut part, &mut w, 0);
+        let (begun, has_begun) = std::sync::mpsc::channel();
+        let (go, gate) = std::sync::mpsc::channel();
+        *watched.held.lock().expect("held") = Some((begun, gate));
+        let fix = Effect::RequestFix {
+            issue: IssueId::new("ankh", "1"),
+            points: vec!["no test for a stopped clock".into()],
+        };
+        let Outcome::Later { work, .. } = part.carry_out(&fix, &w) else {
+            panic!("the fix is sent as work");
+        };
+        let sending = std::thread::spawn(move || work.wait());
+        has_begun
+            .recv_timeout(std::time::Duration::from_secs(5))
+            .expect("the send holds its runner");
+        // The loop, on a thread of its own so a wait shows as a timeout.
+        let (answered, answers) = std::sync::mpsc::channel();
+        let loop_world = w.clone();
+        let stopped = author.clone();
+        let looping = std::thread::spawn(move || {
+            let w = loop_world;
+            let due = part.due(&w, 1);
+            let stop = part.carry_out(
+                &Effect::StopAgent {
+                    agent: stopped.clone(),
+                },
+                &w,
+            );
+            let screen = Part::screen(&mut part, &stopped);
+            let _ = answered.send((
+                due.work.len(),
+                matches!(stop, Outcome::Later { .. }),
+                matches!(screen, Some(Ok(Answer::Later(_)))),
+                part.problem(),
+            ));
+            part
+        });
+        let answer = answers.recv_timeout(std::time::Duration::from_secs(5));
+        go.send(()).expect("the send goes");
+        let note = sending.join().expect("the send ends");
+        let mut part = looping.join().expect("the loop ends");
+        let (work, stop_is_work, screen_is_work, problem) =
+            answer.expect("the loop answered while the send held its runner");
+        assert_eq!(work, 0, "nothing more is sent to an agent being sent to");
+        assert!(stop_is_work, "the stop is work");
+        assert!(screen_is_work, "the screen read is work");
+        assert_eq!(problem, None);
+        assert_eq!(
+            part.settled(note, &w, 2),
+            Outcome::Done {
+                events: vec![Event::Told {
+                    issue: IssueId::new("ankh", "1")
+                }],
+                effects: vec![]
+            }
+        );
+    }
+
+    #[test]
+    fn a_feed_that_is_not_following_is_opened_by_one_try_at_a_time_a_few_seconds_apart() {
+        let watched = Watched::default();
+        watched
+            .stopped_following
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+        let mut part = Runners::default();
+        part.add(Box::new(watched.clone()));
+        let w = world();
+        let first = part.due(&w, 0);
+        assert_eq!(first.work.len(), 1);
+        assert!(part.due(&w, 1).work.is_empty(), "one try at a time");
+        for work in first.work {
+            assert_eq!(settle_all(&mut part, &w, 10, work), []);
+        }
+        assert_eq!(watched.follows.load(std::sync::atomic::Ordering::SeqCst), 1);
+        let due = part.due(&w, 20);
+        assert!(due.work.is_empty());
+        assert_eq!(due.next_ms, Some(10 + FOLLOW_AGAIN_MS));
+        assert_eq!(part.due(&w, 10 + FOLLOW_AGAIN_MS).work.len(), 1);
+    }
+
+    #[test]
+    fn a_stop_runs_as_work_and_asking_again_while_it_runs_starts_nothing() {
+        let (mut part, handle) = shared();
+        let mut w = world();
+        let agent = run(&mut part, &mut w, &["cat"]);
+        let stop = Effect::StopAgent {
+            agent: agent.clone(),
+        };
+        let Outcome::Later { events, work } = part.carry_out(&stop, &w) else {
+            panic!("the stop is work");
+        };
+        assert_eq!(events, []);
+        assert_eq!(stops(&handle), 0, "nothing stopped before the work runs");
+        assert_eq!(part.carry_out(&stop, &w), Outcome::done(), "asked again");
+        assert!(part.due(&w, 0).work.is_empty(), "nor does due start one");
+        assert_eq!(
+            settle_all(&mut part, &w, 0, work),
+            [Event::AgentChanged {
+                agent,
+                state: AgentState::Ended,
+                lost: false,
+            }]
+        );
+        assert_eq!(stops(&handle), 1);
+    }
+
+    /// Turns each agent the loop starts into a program, as the runtime family
+    /// does.
+    struct Programs;
+
+    impl Part for Programs {
+        fn id(&self) -> &'static str {
+            "programs"
+        }
+        fn carry_out(&mut self, effect: &Effect, world: &World) -> Outcome {
+            let Effect::StartAgent {
+                group,
+                role,
+                issue,
+                folder,
+            } = effect
+            else {
+                return Outcome::NotMine;
+            };
+            let Some(launch) = world.launch(group, *role, issue, folder.as_ref()) else {
+                return Outcome::Failed("unknown issue".into());
+            };
+            Outcome::Done {
+                events: vec![],
+                effects: vec![Effect::Run {
+                    launch: Box::new(launch),
+                    runtime: "fake".into(),
+                    program: Program {
+                        argv: vec!["cat".into()],
+                        env: vec![],
+                    },
+                    before: None,
+                }],
+            }
+        }
+    }
+
+    /// A journal that keeps every event and counts its syncs.
+    #[derive(Clone, Default)]
+    struct Synced {
+        events: Arc<Mutex<Vec<Event>>>,
+        syncs: Arc<std::sync::atomic::AtomicUsize>,
+    }
+
+    impl temet_work_core::Journal for Synced {
+        fn append(&mut self, _at_ms: u64, event: &Event) -> Result<(), String> {
+            self.events.lock().expect("events").push(event.clone());
+            Ok(())
+        }
+        fn sync(&mut self) -> Result<(), String> {
+            self.syncs.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            Ok(())
+        }
+    }
+
+    /// The project ankh with its folder, the group watch refining
+    /// `refining_at_once` of its issues at once, and the issues `keys`.
+    fn group_of(refining_at_once: usize, keys: &[&str]) -> Vec<Event> {
+        let mut events = vec![
+            Event::ProjectAdded {
+                project: ProjectId::new("ankh"),
+                tracker: "fake".into(),
+                name: "city/ankh".into(),
+                code_host: None,
+                repo: None,
+            },
+            Event::FolderAdded {
+                folder: FolderId::new("f1"),
+                project: ProjectId::new("ankh"),
+                machine: MachineId::new(LOCAL),
+                path: ".".into(),
+            },
+        ];
+        events.extend(keys.iter().map(|key| Event::IssueSynced {
+            issue: IssueId::new("ankh", *key),
+            title: format!("Mend clock {key}"),
+            milestone: None,
+            depends_on: vec![],
+            order: key.parse().unwrap_or(0),
+            closed: false,
+        }));
+        events.push(Event::GroupCreated {
+            group: GroupId::new("watch"),
+            name: "Night watch".into(),
+            projects: vec![ProjectId::new("ankh")],
+            areas: Vec::new(),
+            milestones: Vec::new(),
+            refining_at_once,
+            model: None,
+            queue_low: None,
+            investigate_every: None,
+        });
+        events
+    }
+
+    #[test]
+    fn five_starts_one_event_leads_to_get_five_ids_and_hand_out_five_jobs_after_one_sync() {
+        let fake = FakeRunner::default();
+        let starts = fake.starts();
+        let mut runners = Runners::default();
+        runners.add(Box::new(fake));
+        let journal = Synced::default();
+        let mut h = temet_work_core::Host::new(
+            World::default(),
+            vec![Box::new(Programs), Box::new(runners)],
+            Box::new(journal.clone()),
+        )
+        .defer();
+        let mut events = group_of(5, &["1", "2", "3", "4", "5"]);
+        // The group is created last: that one event leads to all five.
+        let created = events.pop().expect("the group");
+        for e in events {
+            h.handle(0, e).expect("setup");
+        }
+        assert!(h.world().agents.is_empty());
+        h.handle(1, created).expect("the group");
+        let started: Vec<String> = journal
+            .events
+            .lock()
+            .expect("events")
+            .iter()
+            .filter_map(|e| match e {
+                Event::AgentStarted { agent, .. } => Some(agent.0.clone()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            started,
+            [
+                "refiner-1",
+                "refiner-2",
+                "refiner-3",
+                "refiner-4",
+                "refiner-5"
+            ],
+            "each start is logged as it is decided, so the next is numbered after it"
+        );
+        assert!(starts.lock().expect("starts").is_empty(), "no terminal yet");
+        let flushed = h.flush(1).expect("flush");
+        assert_eq!(
+            journal.syncs.load(std::sync::atomic::Ordering::SeqCst),
+            1,
+            "one sync for the batch"
+        );
+        assert_eq!(flushed.jobs.len(), 5, "five starts handed out at once");
+        assert!(starts.lock().expect("starts").is_empty(), "none run yet");
+        for job in flushed.jobs {
+            let finished = job.run();
+            h.settle(2, finished).expect("settle");
+        }
+        let mut labelled: Vec<String> = starts
+            .lock()
+            .expect("starts")
+            .iter()
+            .filter_map(|s| s.labels.get("agent").cloned())
+            .collect();
+        labelled.sort();
+        assert_eq!(labelled, started, "each terminal carries its own agent");
+        assert!(
+            h.world()
+                .agents
+                .values()
+                .all(|a| a.state != AgentState::Ended),
+            "{:?}",
+            h.world().agents
+        );
+    }
+
+    #[test]
+    fn a_start_that_fails_ends_its_agent_as_not_started_and_the_runner_rests_a_minute() {
+        let mut w = world();
+        let fake = FakeRunner::default();
+        let calls = fake.calls();
+        fake.clone().fail_next_start(RunnerError::Unreached(
+            "cannot reach herdr-core at /run/hc.sock".into(),
+        ));
+        let mut part = Runners::default();
+        part.add(Box::new(fake));
+        let events = run_events(&mut part, &mut w, &["cat"]);
+        assert!(
+            matches!(events.as_slice(), [
+                Event::AgentStarted { agent: a, .. },
+                Event::AgentNotStarted { agent: b, why },
+            ] if a == b && why == "cannot reach herdr-core at /run/hc.sock"),
+            "{events:?}"
+        );
+        assert_eq!(w.agents[&AgentId::new("author-1")].state, AgentState::Ended);
+        let starts = || {
+            calls
+                .lock()
+                .expect("calls")
+                .iter()
+                .filter(|c| matches!(c, fake::Call::Start(_)))
+                .count()
+        };
+        assert_eq!(starts(), 1);
+        // A start asked for within the minute is refused, with nothing logged.
+        let launch = w
+            .launch(
+                &GroupId::new("watch"),
+                Role::Author,
+                &IssueId::new("ankh", "1"),
+                Some(&FolderId::new("f1")),
+            )
+            .expect("launch");
+        let again = Effect::Run {
+            launch: Box::new(launch),
+            before: None,
+            program: Program {
+                argv: vec!["cat".into()],
+                env: vec![],
+            },
+            runtime: "fake".into(),
+        };
+        let due = part.due(&w, 30_000);
+        assert_eq!(due.next_ms, Some(START_AGAIN_MS), "the end of its rest");
+        let Outcome::Failed(why) = carry(&mut part, &again, &w) else {
+            panic!("refused");
+        };
+        assert!(
+            why.starts_with("cannot reach herdr-core at /run/hc.sock;") && why.contains("minute"),
+            "{why}"
+        );
+        assert_eq!(starts(), 1, "not asked again");
+        part.due(&w, START_AGAIN_MS);
+        let Outcome::Done { events, .. } = carry(&mut part, &again, &w) else {
+            panic!("started");
+        };
+        assert!(
+            matches!(events.as_slice(), [Event::AgentStarted { agent, .. }] if agent.0 == "author-2"),
+            "{events:?}"
+        );
+        assert_eq!(starts(), 2);
+    }
+
+    #[test]
+    fn starts_that_fail_count_toward_no_limit_so_the_issue_still_gets_its_agent() {
+        let fake = FakeRunner::default();
+        let calls = fake.calls();
+        for _ in 0..4 {
+            fake.clone()
+                .fail_next_start(RunnerError::Unreached("herdr-core is down".into()));
+        }
+        let mut runners = Runners::default();
+        runners.add(Box::new(fake));
+        let mut h = temet_work_core::Host::new(
+            World::default(),
+            vec![Box::new(Programs), Box::new(runners)],
+            Box::new(temet_work_core::host::Memory::default()),
+        );
+        for e in group_of(1, &["1"]) {
+            h.handle(0, e).expect("setup");
+        }
+        let starts = || {
+            calls
+                .lock()
+                .expect("calls")
+                .iter()
+                .filter(|c| matches!(c, fake::Call::Start(_)))
+                .count()
+        };
+        // More failed starts than the `starts` limit of three, a minute apart.
+        for n in 0..5_u64 {
+            let at = n * START_AGAIN_MS;
+            h.flush(at).expect("flush");
+            assert_eq!(starts(), (n + 1) as usize, "one start at {at}");
+            let resting = h.flush(at + 30_000).expect("flush");
+            assert_eq!(starts(), (n + 1) as usize, "none while the runner rests");
+            if n < 4 {
+                assert_eq!(resting.next_ms, Some(at + START_AGAIN_MS), "at {at}");
+            }
+        }
+        assert!(
+            !h.problems().keys().any(|k| k.starts_with("gave up")),
+            "{:?}",
+            h.problems()
+        );
+        let running: Vec<&str> = h
+            .world()
+            .agents
+            .values()
+            .filter(|a| a.state != AgentState::Ended)
+            .map(|a| a.id.0.as_str())
+            .collect();
+        assert_eq!(running, ["refiner-5"]);
+    }
+
+    #[test]
+    fn a_terminal_that_starts_for_an_agent_stopped_meanwhile_is_stopped() {
+        let (mut part, handle) = shared();
+        let mut w = world();
+        let launch = w
+            .launch(
+                &GroupId::new("watch"),
+                Role::Author,
+                &IssueId::new("ankh", "1"),
+                Some(&FolderId::new("f1")),
+            )
+            .expect("launch");
+        let agent = launch.agent.clone();
+        let run = Effect::Run {
+            launch: Box::new(launch),
+            before: None,
+            program: Program {
+                argv: vec!["cat".into()],
+                env: vec![],
+            },
+            runtime: "fake".into(),
+        };
+        let Outcome::Later { events, work } = part.carry_out(&run, &w) else {
+            panic!("the start is work");
+        };
+        apply(&mut w, &events);
+        // The loop asks for its stop before its terminal is up: it ends now.
+        let stop = Effect::StopAgent {
+            agent: agent.clone(),
+        };
+        let Outcome::Done { events, .. } = part.carry_out(&stop, &w) else {
+            panic!("ended at once");
+        };
+        assert!(ended(&events, &agent), "{events:?}");
+        apply(&mut w, &events);
+        assert_eq!(
+            settle_all(&mut part, &w, 0, work),
+            [],
+            "nothing more to say"
+        );
+        assert_eq!(stops(&handle), 1, "its terminal is stopped");
+        assert!(part.terminals.is_empty());
+    }
+
+    #[test]
+    fn a_send_that_comes_back_for_an_agent_that_ended_meanwhile_changes_nothing() {
+        let (mut part, _handle) = shared();
+        let mut w = world();
+        at_stage(&mut w, temet_work_core::model::Stage::Fixing { round: 1 });
+        let author = run(&mut part, &mut w, &["claude"]);
+        let fix = Effect::RequestFix {
+            issue: IssueId::new("ankh", "1"),
+            points: vec!["no test for a stopped clock".into()],
+        };
+        let Outcome::Later { work, .. } = part.carry_out(&fix, &w) else {
+            panic!("the fix is sent as work");
+        };
+        w.apply(&Event::AgentChanged {
+            agent: author,
+            state: AgentState::Ended,
+            lost: false,
+        });
+        assert_eq!(settle_all(&mut part, &w, 0, work), [], "no told");
+        assert_eq!(part.waiting(), 0);
+    }
+
+    #[test]
+    fn a_stop_that_comes_back_for_an_agent_that_ended_meanwhile_is_taken_quietly() {
+        let (mut part, handle) = shared();
+        let mut w = world();
+        let agent = run(&mut part, &mut w, &["cat"]);
+        let Outcome::Later { work, .. } = part.carry_out(
+            &Effect::StopAgent {
+                agent: agent.clone(),
+            },
+            &w,
+        ) else {
+            panic!("the stop is work");
+        };
+        // Its program ended by itself first.
+        w.apply(&Event::AgentChanged {
+            agent,
+            state: AgentState::Ended,
+            lost: false,
+        });
+        assert_eq!(settle_all(&mut part, &w, 0, work), []);
+        assert_eq!(stops(&handle), 1);
+        assert!(part.terminals.is_empty());
+        assert!(
+            part.due(&w, STOP_AGAIN_MS).work.is_empty(),
+            "nothing tried again"
+        );
+    }
+
+    #[test]
+    fn an_error_line_read_after_the_agent_reported_another_state_changes_nothing() {
+        let (mut part, handle) = shared();
+        let mut w = world();
+        at_stage(&mut w, temet_work_core::model::Stage::Working);
+        let author = run(&mut part, &mut w, &["claude"]);
+        step(&mut part, &mut w, 0);
+        let t1 = TerminalId("t1".into());
+        handle
+            .fake
+            .lock()
+            .expect("fake")
+            .end_in_error(&t1, OVERLOADED);
+        let due = part.due(&w, 1);
+        let [read] = <[Work; 1]>::try_from(due.work).expect("one read");
+        // It is working again before the read comes back.
+        handle.fake.lock().expect("fake").unblock(&t1);
+        handle.fake.lock().expect("fake").keep_working(&t1);
+        let _ = handle
+            .fake
+            .lock()
+            .expect("fake")
+            .send(&t1, "carry on", false);
+        let polled = step(&mut part, &mut w, 2);
+        assert!(working(&w.agents[&author].state), "{polled:?}");
+        assert_eq!(settle_all(&mut part, &w, 3, read), [], "out of date");
     }
 }

@@ -460,8 +460,9 @@ impl Host {
         &self.problems
     }
 
-    /// What `agent`'s terminal shows now, from the part that runs it.
-    pub fn screen(&mut self, agent: &crate::ids::AgentId) -> Result<String, String> {
+    /// What `agent`'s terminal shows now, from the part that runs it: the
+    /// text, or work that reads it away from the loop ([`crate::Answer`]).
+    pub fn screen(&mut self, agent: &crate::ids::AgentId) -> Result<crate::Answer, String> {
         self.parts
             .iter_mut()
             .find_map(|p| p.screen(agent))

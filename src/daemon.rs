@@ -43,9 +43,18 @@ const BATCH: usize = 256;
 /// How many pieces of blocking work run at once, across every part.
 const BLOCKING: usize = 32;
 
-/// The latest view as a reply line, for every follower at once; `None` until
-/// one is built.
-pub type Views = watch::Receiver<Option<Arc<str>>>;
+/// Where a connection that follows the view subscribes to it: the latest view
+/// as a reply line, for every follower at once; `None` until one is built.
+#[derive(Clone)]
+pub struct Views(Arc<watch::Sender<Option<Arc<str>>>>);
+
+impl Views {
+    /// A follower of the view from now on: any view built after this is sent
+    /// to it, even one built before the follower's first reply is written.
+    pub fn follow(&self) -> watch::Receiver<Option<Arc<str>>> {
+        self.0.subscribe()
+    }
+}
 
 /// The loop, with its host and inbox.
 pub struct Daemon {
@@ -56,7 +65,7 @@ pub struct Daemon {
     waiting: BTreeMap<Ticket, (Pending, Then)>,
     /// Per part, whether a wake is already in the inbox.
     woken: BTreeMap<&'static str, Arc<AtomicBool>>,
-    views: watch::Sender<Option<Arc<str>>>,
+    views: Arc<watch::Sender<Option<Arc<str>>>>,
     /// What the last view was built from: the events applied and the problems.
     viewed: Option<(u64, BTreeMap<String, String>)>,
     /// The problems last printed.
@@ -92,7 +101,7 @@ impl Daemon {
                 }
             })
         });
-        let (views, _) = watch::channel(None);
+        let views = Arc::new(watch::Sender::new(None));
         Self {
             host,
             tx,
@@ -114,7 +123,7 @@ impl Daemon {
 
     /// The latest view, for a connection that follows it (`watch`).
     pub fn views(&self) -> Views {
-        self.views.subscribe()
+        Views(Arc::clone(&self.views))
     }
 
     /// The state, before the loop starts.
@@ -260,7 +269,8 @@ impl Daemon {
     }
 
     /// Builds the view and hands it to every follower, when something follows
-    /// it and the state or the problems changed since the last one.
+    /// it and the state or the problems changed since the last one. Each
+    /// follower holds one receiver, so the count is the followers'.
     fn publish(&mut self) {
         if self.views.receiver_count() == 0 {
             return;

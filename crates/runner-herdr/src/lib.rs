@@ -16,6 +16,13 @@
 //! [`RunnerError::Unreached`], so the runner family can tell a stop that never
 //! reached the core from one whose kill may have landed.
 //!
+//! The subscription's reader runs on a thread of its own and keeps what it
+//! takes in apart from the control connection, in what the client hands the
+//! runner family as its feed ([`Runner::feed`]): the family reads it on the
+//! daemon's loop while a request may be waiting on the core, and the reader
+//! calls the family's wake after each event or list it takes in, and when the
+//! subscription ends.
+//!
 //! While `TEMET_WORK_SANDBOX` is set to anything but empty, as it is in every
 //! test run, the client opens nothing and every call fails, unless it was given
 //! a socket of its own ([`Herdr::socket`]).
@@ -28,7 +35,9 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use serde_json::{Value, json};
-use temet_work_runner::{Program, Runner, RunnerError, Start, Status, TerminalId, Update};
+use temet_work_runner::{
+    Feed, Program, Runner, RunnerError, Start, Status, TerminalId, Update, Wake,
+};
 
 /// The label every terminal this client starts carries, and the subscription's filter.
 const OWNER: (&str, &str) = ("owner", "temet-work");
@@ -439,7 +448,8 @@ struct Last {
     turns: Option<u64>,
 }
 
-/// What the event reader shares with the client.
+/// What the event reader shares with the client and its feed. Nothing holds
+/// its lock while it waits on the core.
 #[derive(Default)]
 struct Shared {
     updates: Vec<Update>,
@@ -449,6 +459,57 @@ struct Shared {
     alive: bool,
     /// The last full list of terminals, with their labels, until it is asked for.
     listed: Option<Vec<Update>>,
+    /// Why the event subscription could not be opened, at the last try.
+    unreachable: Option<String>,
+    /// Whether there is nothing to follow: the sandbox is on and no socket of
+    /// its own was given ([`Herdr::socket`]).
+    quiet: bool,
+    /// What the reader calls once it has taken something in.
+    wake: Wake,
+}
+
+/// The client's feed: what the event reader has taken in.
+struct Events(Arc<Mutex<Shared>>);
+
+impl Events {
+    fn shared(&self) -> std::sync::MutexGuard<'_, Shared> {
+        self.0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+}
+
+impl Feed for Events {
+    fn updates(&self) -> Vec<Update> {
+        std::mem::take(&mut self.shared().updates)
+    }
+
+    fn listed(&self) -> Option<Vec<Update>> {
+        self.shared().listed.take()
+    }
+
+    /// Read from what herdr-core has sent since the last `updates`: an event,
+    /// or a snapshot after a missed stretch, that the reader has turned into
+    /// updates. They stay for the next `updates`.
+    fn latest(&self, terminal: &TerminalId) -> Option<Status> {
+        temet_work_runner::latest_of(&self.shared().updates, terminal)
+    }
+
+    fn problem(&self) -> Option<String> {
+        self.shared()
+            .unreachable
+            .as_ref()
+            .map(|e| format!("agents' states are not coming in: {e}"))
+    }
+
+    fn following(&self) -> bool {
+        let s = self.shared();
+        s.alive || s.quiet
+    }
+
+    fn wake_with(&self, wake: Wake) {
+        self.shared().wake = wake;
+    }
 }
 
 /// Where a full list of terminals comes from, which says what a terminal this
@@ -623,7 +684,11 @@ fn take_event(p: &Value, s: &mut Shared) {
     }
 }
 
-fn follow(mut conn: Conn, shared: Arc<Mutex<Shared>>) {
+/// Reads the event subscription on `conn` until it ends, taking each event
+/// and list into `shared`, and calls the wake after each, so the runner family
+/// takes it in at once, and once more when the subscription ends, so it is
+/// opened again.
+fn read_events(mut conn: Conn, shared: Arc<Mutex<Shared>>) {
     let mut buf = String::new();
     loop {
         buf.clear();
@@ -634,20 +699,29 @@ fn follow(mut conn: Conn, shared: Arc<Mutex<Shared>>) {
         let Ok(msg) = serde_json::from_str::<Value>(&buf) else {
             continue;
         };
-        let Ok(mut s) = shared.lock() else { break };
-        match msg.get("method").and_then(Value::as_str) {
-            Some("event") => take_event(&msg["params"], &mut s),
-            Some("missed") => {
-                // The reader fell behind: the core sends a fresh snapshot of terminals.
-                if let Some(terminals) = msg.pointer("/params/terminals") {
-                    take_snapshot(terminals, &mut s, List::Missed);
+        let wake = {
+            let Ok(mut s) = shared.lock() else { break };
+            match msg.get("method").and_then(Value::as_str) {
+                Some("event") => take_event(&msg["params"], &mut s),
+                Some("missed") => {
+                    // The reader fell behind: the core sends a fresh snapshot of terminals.
+                    if let Some(terminals) = msg.pointer("/params/terminals") {
+                        take_snapshot(terminals, &mut s, List::Missed);
+                    }
                 }
+                // A heartbeat, or an answer: nothing to take in.
+                _ => continue,
             }
-            _ => {}
-        }
+            s.wake.clone()
+        };
+        wake.wake();
     }
-    if let Ok(mut s) = shared.lock() {
+    let wake = shared.lock().ok().map(|mut s| {
         s.alive = false;
+        s.wake.clone()
+    });
+    if let Some(wake) = wake {
+        wake.wake();
     }
 }
 
@@ -656,8 +730,6 @@ fn follow(mut conn: Conn, shared: Arc<Mutex<Shared>>) {
 pub struct Herdr {
     control: Option<Conn>,
     shared: Arc<Mutex<Shared>>,
-    /// Why the event subscription could not be opened, at the last try.
-    unreachable: Option<String>,
     /// The build of the daemon this runner is part of.
     build: Option<String>,
     /// The socket to reach instead of [`socket_path`]'s.
@@ -713,7 +785,7 @@ impl Herdr {
     /// the daemon are known again, and one this client knew that it leaves out
     /// is lost ([`List::Subscribed`]). Every failure here is
     /// [`RunnerError::Unreached`].
-    fn follow(&mut self) -> Result<(), RunnerError> {
+    fn subscribe(&mut self) -> Result<(), RunnerError> {
         if self.shared.lock().map(|s| s.alive).unwrap_or(false) {
             return Ok(());
         }
@@ -721,14 +793,18 @@ impl Herdr {
         let snapshot = events
             .call("events.subscribe", json!({"labels": {OWNER.0: OWNER.1}}))
             .map_err(unreached)?;
-        if let Ok(mut s) = self.shared.lock() {
+        let wake = self.shared.lock().ok().map(|mut s| {
             s.alive = true;
             if let Some(terminals) = snapshot.get("terminals") {
                 take_snapshot(terminals, &mut s, List::Subscribed);
             }
-        }
+            s.wake.clone()
+        });
         let shared = Arc::clone(&self.shared);
-        std::thread::spawn(move || follow(events, shared));
+        std::thread::spawn(move || read_events(events, shared));
+        if let Some(wake) = wake {
+            wake.wake();
+        }
         Ok(())
     }
 
@@ -740,7 +816,7 @@ impl Herdr {
     /// event subscription or the control connection cannot be opened, or the
     /// request's line cannot be written, the error is [`UNSENT`].
     fn request(&mut self, method: &str, params: Value) -> Result<Value, RpcError> {
-        self.follow().map_err(|e| unsent(&e))?;
+        self.subscribe().map_err(|e| unsent(&e))?;
         let kept = self.control.is_some();
         let result = self.control_call(method, &params);
         if kept && matches!(&result, Err(e) if e.kind == UNSENT) {
@@ -875,37 +951,26 @@ impl Runner for Herdr {
         )))
     }
 
-    fn listed(&mut self) -> Option<Vec<Update>> {
-        self.shared.lock().ok().and_then(|mut s| s.listed.take())
-    }
-
-    /// Read from what herdr-core has sent since the last `updates`: an event,
-    /// or a snapshot after a missed stretch, that the reader has turned into
-    /// updates. They stay for the next `updates`.
-    fn latest(&self, terminal: &TerminalId) -> Option<Status> {
-        self.shared
-            .lock()
-            .ok()
-            .and_then(|s| temet_work_runner::latest_of(&s.updates, terminal))
-    }
-
-    fn problem(&self) -> Option<String> {
-        self.unreachable
-            .as_ref()
-            .map(|e| format!("agents' states are not coming in: {e}"))
-    }
-
-    fn updates(&mut self) -> Vec<Update> {
-        // Follow events even when nothing is being started or sent, so states
-        // keep coming after a restart. A core that is down is tried again next
-        // time; starting or sending reports it.
-        if self.socket.is_some() || !sandboxed() {
-            self.unreachable = self.follow().err().map(|e| e.to_string());
+    /// Opens the event subscription, so states keep coming when nothing is
+    /// being started or sent, as after a restart; its feed says why it could
+    /// not. In the sandbox, with no socket of its own, there is nothing to
+    /// follow.
+    fn follow(&mut self) -> Result<(), RunnerError> {
+        if self.socket.is_none() && sandboxed() {
+            if let Ok(mut s) = self.shared.lock() {
+                s.quiet = true;
+            }
+            return Ok(());
         }
-        self.shared
-            .lock()
-            .map(|mut s| std::mem::take(&mut s.updates))
-            .unwrap_or_default()
+        let result = self.subscribe();
+        if let Ok(mut s) = self.shared.lock() {
+            s.unreachable = result.as_ref().err().map(ToString::to_string);
+        }
+        result
+    }
+
+    fn feed(&self) -> Arc<dyn Feed> {
+        Arc::new(Events(Arc::clone(&self.shared)))
     }
 }
 
@@ -1607,11 +1672,8 @@ mod tests {
 
     #[test]
     fn a_loss_sent_after_the_updates_were_read_is_the_latest_status_and_stays_for_the_next_read() {
-        // Every test runs with TEMET_WORK_SANDBOX=1, so `updates` opens nothing
-        // and hands back only what the test feeds the reader's shared state.
-        if !sandboxed() {
-            return;
-        }
+        // The feed hands back only what the test feeds the reader's shared
+        // state.
         let t7 = TerminalId("t7".into());
         let feed =
             |h: &Herdr, event: Value| take_event(&event, &mut h.shared.lock().expect("lock"));
@@ -1623,7 +1685,8 @@ mod tests {
         };
 
         // herdr-core's `lost` event.
-        let mut h = Herdr::default();
+        let h = Herdr::default();
+        let events = h.feed();
         feed(
             &h,
             json!({"type": "created", "terminal": "t7", "data": {"labels": agent_labels(true)}}),
@@ -1632,19 +1695,20 @@ mod tests {
             &h,
             json!({"type": "status", "terminal": "t7", "data": {"status": {"state": "idle"}}}),
         );
-        assert_eq!(h.updates().len(), 2, "the poll's read");
-        assert_eq!(h.latest(&t7), None, "nothing since");
+        assert_eq!(events.updates().len(), 2, "the family's read");
+        assert_eq!(events.latest(&t7), None, "nothing since");
         feed(&h, json!({"type": "lost", "terminal": "t7", "data": {}}));
-        assert_eq!(h.latest(&t7), Some(Status::Lost));
-        assert_eq!(h.latest(&TerminalId("t8".into())), None, "not t8's");
+        assert_eq!(events.latest(&t7), Some(Status::Lost));
+        assert_eq!(events.latest(&TerminalId("t8".into())), None, "not t8's");
         assert_eq!(
-            statuses(h.updates()),
+            statuses(events.updates()),
             [("t7".to_string(), Status::Lost)],
             "the next read still has it"
         );
 
         // A snapshot after a missed stretch that lists it recovering.
-        let mut h = Herdr::default();
+        let h = Herdr::default();
+        let events = h.feed();
         let mut idle = recovering(agent_labels(true));
         idle["reason"] = Value::Null;
         idle["status"] = json!({"state": "idle"});
@@ -1653,18 +1717,87 @@ mod tests {
             &mut h.shared.lock().expect("lock"),
             List::Subscribed,
         );
-        assert_eq!(statuses(h.updates()), [("t7".to_string(), Status::Between)]);
+        assert_eq!(
+            statuses(events.updates()),
+            [("t7".to_string(), Status::Between)]
+        );
         take_snapshot(
             &json!([recovering(agent_labels(true))]),
             &mut h.shared.lock().expect("lock"),
             List::Missed,
         );
-        assert_eq!(h.latest(&t7), Some(Status::Lost));
+        assert_eq!(events.latest(&t7), Some(Status::Lost));
         assert_eq!(
-            statuses(h.updates()),
+            statuses(events.updates()),
             [("t7".to_string(), Status::Lost)],
             "the next read still has it"
         );
+    }
+
+    #[test]
+    fn the_reader_wakes_the_family_after_each_event_it_takes_in_and_when_it_ends() {
+        let (ours, mut core) = UnixStream::pair().expect("a pair of sockets");
+        let conn = Conn {
+            writer: ours.try_clone().expect("a second handle"),
+            reader: BufReader::new(ours),
+            next: 0,
+        };
+        let h = Herdr::default();
+        let events = h.feed();
+        let (woke, woken) = std::sync::mpsc::channel();
+        events.wake_with(Wake::new(move || {
+            let _ = woke.send(());
+        }));
+        h.shared.lock().expect("lock").alive = true;
+        let shared = Arc::clone(&h.shared);
+        let reader = std::thread::spawn(move || read_events(conn, shared));
+        let wait = || woken.recv_timeout(Duration::from_secs(5));
+
+        writeln!(core, "{}", json!({"jsonrpc": "2.0", "method": "heartbeat"})).expect("write");
+        writeln!(
+            core,
+            "{}",
+            json!({"jsonrpc": "2.0", "method": "event", "params": {"type": "status",
+                   "terminal": "t7", "data": {"status": {"state": "working"}}}})
+        )
+        .expect("write");
+        assert!(wait().is_ok(), "woken by the event");
+        assert_eq!(
+            events
+                .updates()
+                .iter()
+                .map(|u| &u.status)
+                .collect::<Vec<_>>(),
+            [&Status::Working],
+            "taken in before the wake, and the heartbeat took nothing in"
+        );
+        writeln!(
+            core,
+            "{}",
+            json!({"jsonrpc": "2.0", "method": "missed", "params": {"terminals": []}})
+        )
+        .expect("write");
+        assert!(wait().is_ok(), "woken by the list");
+        assert_eq!(events.listed().map(|l| l.len()), Some(0));
+        assert!(events.following());
+
+        drop(core);
+        assert!(wait().is_ok(), "woken when the subscription ends");
+        reader.join().expect("the reader ends");
+        assert!(!events.following(), "so the family opens it again");
+    }
+
+    #[test]
+    fn in_the_sandbox_following_opens_nothing_and_says_nothing_is_wrong() {
+        if !sandboxed() {
+            return;
+        }
+        let mut h = Herdr::default();
+        let events = h.feed();
+        assert!(!events.following(), "not followed yet");
+        assert_eq!(h.follow(), Ok(()));
+        assert!(events.following(), "nothing to follow");
+        assert_eq!(events.problem(), None);
     }
 
     #[test]
