@@ -14,7 +14,8 @@ use std::collections::HashMap;
 use std::rc::Rc;
 
 use gpui::{
-    App, Context, FocusHandle, IntoElement, ParentElement, Render, SharedString, Task, Window,
+    App, Context, FocusHandle, IntoElement, ParentElement, Render, SharedString, Task, WeakEntity,
+    Window,
 };
 use temet_work_core::Command;
 use temet_work_core::ids::{AgentId, IssueId};
@@ -25,6 +26,7 @@ use crate::components::Intent;
 use crate::components::app_shell::AppShell;
 use crate::components::callout::Callout;
 use crate::components::icon::IconName;
+use crate::components::motion::Change;
 use crate::components::property_list::{PropertyItem, PropertyLink};
 use crate::components::segmented_control::{SegmentedControl, SegmentedControlOption};
 use crate::components::stage_tag::Stage;
@@ -33,6 +35,7 @@ use crate::components::toast::{OverlayToaster, Toast};
 use crate::components::{Class, classed};
 use crate::composites::group_list::{GroupList, GroupListGroup};
 use crate::composites::issue_actions::{IssueActions, IssueActionsAgent};
+use crate::composites::issue_card::Dismiss;
 use crate::composites::issue_pane::{
     IssueDecision, IssuePane, IssuePlan, IssuePullRequest, IssueTab,
 };
@@ -147,19 +150,19 @@ pub struct IssueDetail {
     pub pull: Option<IssuePullRequest>,
     pub rounds: Option<Vec<ReviewRound>>,
     pub decisions: Option<Vec<IssueDecision>>,
+    /// How many of its decisions a person can still overturn (`view_map::is_open`), as its card
+    /// says.
+    pub open: usize,
     /// The checks a person holds it to, apart from the plan's; RefineDialog opens with these when
     /// there are any.
     pub person_checks: Vec<RefineCheck>,
 }
 
 impl IssueDetail {
-    /// How many of its decisions are open: not overturned.
+    /// How many of its decisions are open: not overturned and before their point, as the card's
+    /// foot counts them.
     pub fn open_decisions(&self) -> usize {
-        self.decisions.as_ref().map_or(0, |ds| {
-            ds.iter()
-                .filter(|d| d.decision.overturned.is_none())
-                .count()
-        })
+        self.open
     }
 }
 
@@ -379,6 +382,8 @@ pub struct Project {
     actions_focus: Option<FocusHandle>,
     /// The RefineDialog, while it is open.
     refining: Option<Refining>,
+    /// The issue the pane held before the one it holds now, which closes while the new one opens.
+    previous: Option<SharedString>,
 }
 
 impl Project {
@@ -399,6 +404,7 @@ impl Project {
             sender: None,
             actions_focus: None,
             refining: None,
+            previous: None,
         };
         if let Some(key) = selected {
             page.select(&key);
@@ -473,7 +479,9 @@ impl Project {
         if self.selected.as_ref() == Some(key) && self.tab == tab {
             return false;
         }
-        self.selected = Some(key.clone());
+        if self.selected.as_ref() != Some(key) {
+            self.previous = self.selected.replace(key.clone());
+        }
         self.tab = tab;
         true
     }
@@ -481,6 +489,7 @@ impl Project {
     /// Closes the pane.
     pub fn close(&mut self) {
         self.selected = None;
+        self.previous = None;
     }
 
     /// The key of the issue open in the pane.
@@ -533,7 +542,11 @@ impl Project {
 
     /// The command that moves the selected issue to `stage`, when the daemon gave its id.
     pub fn move_command(&self, stage: Stage) -> Option<Command> {
-        let key = self.selected.as_ref()?;
+        self.move_command_for(self.selected.as_ref()?, stage)
+    }
+
+    /// The command that moves the issue `key` to `stage`, when the daemon gave its id.
+    pub fn move_command_for(&self, key: &SharedString, stage: Stage) -> Option<Command> {
         let issue = self.view.details.get(key)?.id.clone()?;
         Some(Command::Move {
             issue,
@@ -570,8 +583,16 @@ impl Project {
     /// Its answer shows in a toast: the new stage and any pull request left open, or in a danger
     /// toast why it was not done. An accepted move shows in the issue's stage from the next view.
     pub fn move_to(&mut self, stage: Stage, cx: &mut Context<Self>) {
+        if let Some(key) = self.selected.clone() {
+            self.move_issue(&key, stage, cx);
+        }
+    }
+
+    /// Moves the issue `key` to `stage`, from its card's drag or menu or the pane's menu, as
+    /// [`Project::move_to`] does for the selected issue.
+    pub fn move_issue(&mut self, key: &SharedString, stage: Stage, cx: &mut Context<Self>) {
         self.actions_open = false;
-        if let Some(command) = self.move_command(stage) {
+        if let Some(command) = self.move_command_for(key, stage) {
             self.send(command, None, cx);
         }
     }
@@ -579,7 +600,17 @@ impl Project {
     /// The command that assigns `agent` to the selected issue, or unassigns it, when the daemon
     /// gave the issue's id.
     pub fn agent_command(&self, verb: Verb, agent: &str) -> Option<Command> {
-        let key = self.selected.as_ref()?;
+        self.agent_command_for(self.selected.as_ref()?, verb, agent)
+    }
+
+    /// The command that assigns `agent` to the issue `key`, or unassigns it, when the daemon gave
+    /// the issue's id.
+    pub fn agent_command_for(
+        &self,
+        key: &SharedString,
+        verb: Verb,
+        agent: &str,
+    ) -> Option<Command> {
         let issue = self.view.details.get(key)?.id.clone()?;
         let agent = AgentId::new(agent);
         Some(match verb {
@@ -592,8 +623,23 @@ impl Project {
     /// goes to the daemon. Its answer shows in a toast, as a move's does; a refusal shows in a
     /// danger toast that names what was asked: "Assign reviewer-4 to watch#12: ...".
     pub fn send_agent(&mut self, verb: Verb, agent: &str, cx: &mut Context<Self>) {
+        if let Some(key) = self.selected.clone() {
+            self.send_agent_for(&key, verb, agent, cx);
+        }
+    }
+
+    /// Assigns `agent` to the issue `key`, or unassigns it, from its card's menu, an agent
+    /// dropped on its card or the pane's menu, as [`Project::send_agent`] does for the selected
+    /// issue.
+    pub fn send_agent_for(
+        &mut self,
+        key: &SharedString,
+        verb: Verb,
+        agent: &str,
+        cx: &mut Context<Self>,
+    ) {
         self.actions_open = false;
-        let Some(command) = self.agent_command(verb, agent) else {
+        let Some(command) = self.agent_command_for(key, verb, agent) else {
             return;
         };
         let asked = match &command {
@@ -776,13 +822,86 @@ impl Project {
 
     /// The issue open in the pane, with its milestone's row, when the view lists it.
     fn shown(&self) -> Option<&IssueSummary> {
-        let key = self.selected.as_ref()?;
+        self.summary(self.selected.as_ref()?)
+    }
+
+    /// The issue `key`'s row, when the view lists it.
+    fn summary(&self, key: &SharedString) -> Option<&IssueSummary> {
         self.view
             .milestones
             .iter()
             .flat_map(|m| m.issues.iter())
             .find(|i| &i.key == key)
     }
+}
+
+/// The actions menu for the issue `key` at `stage`, the same behind the pane's actions button and
+/// a card's: Refine, then Move to, Assign and Unassign, each sending its command for that issue.
+/// They need the issue's id from the daemon, so there is no menu without it; Move to, Assign and
+/// Unassign offer what the daemon takes, and are left out with nothing to offer. A card's menu
+/// closes with `dismiss` once an item has done its work.
+fn actions_for(
+    page: &WeakEntity<Project>,
+    key: &SharedString,
+    stage: Stage,
+    detail: &IssueDetail,
+    dismiss: Option<Dismiss>,
+) -> Option<IssueActions> {
+    detail.id.as_ref()?;
+    let done = move |window: &mut Window, cx: &mut App| {
+        if let Some(dismiss) = &dismiss {
+            dismiss(window, cx);
+        }
+    };
+    let refine_page = page.clone();
+    let refine_key = key.clone();
+    let refine_done = done.clone();
+    let mut actions =
+        IssueActions::new(stage).on_refine(move |window: &mut Window, cx: &mut App| {
+            refine_done(window, cx);
+            refine_page
+                .update(cx, |p, cx| {
+                    p.open_refine(&refine_key);
+                    cx.notify();
+                })
+                .ok();
+        });
+    if !detail.moves.is_empty() {
+        let page = page.clone();
+        let key = key.clone();
+        let done = done.clone();
+        actions = actions.move_to(detail.moves.clone()).on_move(
+            move |stage, window: &mut Window, cx: &mut App| {
+                done(window, cx);
+                page.update(cx, |p, cx| {
+                    p.move_issue(&key, stage, cx);
+                    cx.notify();
+                })
+                .ok();
+            },
+        );
+    }
+    for (verb, agents) in [
+        (Verb::Assign, detail.assignable.clone()),
+        (Verb::Unassign, detail.assigned.clone()),
+    ] {
+        let page = page.clone();
+        let key = key.clone();
+        let done = done.clone();
+        let handler = move |agent: &SharedString, window: &mut Window, cx: &mut App| {
+            done(window, cx);
+            page.update(cx, |p, cx| {
+                p.send_agent_for(&key, verb, agent, cx);
+                cx.notify();
+            })
+            .ok();
+        };
+        actions = match verb {
+            Verb::Assign => actions.assignable(agents).on_assign(handler),
+            Verb::Unassign => actions.assigned(agents).on_unassign(handler),
+        };
+    }
+    Some(actions)
 }
 
 /// Opens a web address in the person's browser, unless the app runs sandboxed, as it does under
@@ -877,7 +996,10 @@ impl Render for Project {
             .projects(view.projects.clone())
             .selected(view.project.clone())
             .child(StageCounts::new(view.stages.clone()))
-            .children((!view.groups.is_empty()).then(|| GroupList::new(view.groups.clone())));
+            .children((!view.groups.is_empty()).then(|| {
+                // On the board an agent is dragged from its row onto a card to assign it.
+                GroupList::new(view.groups.clone()).draggable_agents(true)
+            }));
 
         let control = |id: &'static str, options: Vec<SegmentedControlOption>, value| {
             SegmentedControl::new(id, options)
@@ -933,15 +1055,43 @@ impl Render for Project {
             .side_over(board)
             .children(notice)
             .child(header)
-            .child(ProblemList::new(view.problems.clone()))
+            // With no problem the list draws nothing, and takes no room between the head and the
+            // issues either.
+            .children((!view.problems.is_empty()).then(|| ProblemList::new(view.problems.clone())))
             .child(needs);
         if board {
-            // The board's cards get their actions menu with the board itself; until then the
-            // pane's menu has them.
+            // A card's drag, an agent dropped on it and its menu send the same commands as the
+            // pane's menu, for the card's issue.
+            let moving = page.clone();
+            let assigning = page.clone();
+            let menus = page.clone();
             shell = shell.wide_child(
                 StageBoard::new("board", view.lanes.clone())
                     .selected(selected.clone())
-                    .on_open(open.clone()),
+                    .pane_over(self.shown().is_some())
+                    .on_open(open.clone())
+                    .on_move(move |key, stage, _: &mut Window, cx: &mut App| {
+                        moving
+                            .update(cx, |p, cx| {
+                                p.move_issue(key, stage, cx);
+                                cx.notify();
+                            })
+                            .ok();
+                    })
+                    .on_assign(move |agent, key, _: &mut Window, cx: &mut App| {
+                        assigning
+                            .update(cx, |p, cx| {
+                                p.send_agent_for(key, Verb::Assign, agent, cx);
+                                cx.notify();
+                            })
+                            .ok();
+                    })
+                    .menu(move |issue, dismiss, _: &mut Window, cx: &mut App| {
+                        let page = menus.upgrade()?;
+                        let detail = page.read(cx).view.details.get(&issue.key)?.clone();
+                        actions_for(&menus, &issue.key, issue.stage, &detail, Some(dismiss))
+                            .map(IntoElement::into_any_element)
+                    }),
             );
         } else {
             match self.grouping.table() {
@@ -988,8 +1138,11 @@ impl Render for Project {
             }
         }
 
-        if let Some(issue) = self.shown() {
+        // The pane for an issue, open on `tab`.
+        let actions_open = self.actions_open;
+        let pane_for = |issue: &IssueSummary, tab: Option<IssueTab>| {
             let detail = view.details.get(&issue.key).cloned().unwrap_or_default();
+            let actions = actions_for(&page, &issue.key, issue.stage, &detail, None);
             let facts = detail
                 .facts
                 .iter()
@@ -1046,64 +1199,17 @@ impl Render for Project {
                 .rounds(detail.rounds)
                 .decisions(detail.decisions)
                 .shared_deadline(view.shared_deadline.clone())
-                .on_tab_change(on_tab)
-                .on_close(on_close);
-            if let Some(tab) = self.tab {
+                .on_tab_change(on_tab.clone())
+                .on_close(on_close.clone());
+            if let Some(tab) = tab {
                 pane = pane.tab(tab);
             }
-            // Refine, Move to, Assign and Unassign need the issue's id from the daemon; Move to,
-            // Assign and Unassign offer what the daemon takes, and are left out with nothing to
-            // offer.
-            let actions = detail.id.is_some().then(|| {
-                let refine_page = page.clone();
-                let key = issue.key.clone();
-                let mut actions = IssueActions::new(issue.stage).on_refine(
-                    move |_: &mut Window, cx: &mut App| {
-                        refine_page
-                            .update(cx, |p, cx| {
-                                p.open_refine(&key);
-                                cx.notify();
-                            })
-                            .ok();
-                    },
-                );
-                if !detail.moves.is_empty() {
-                    let page = page.clone();
-                    actions = actions.move_to(detail.moves.clone()).on_move(
-                        move |stage, _: &mut Window, cx: &mut App| {
-                            page.update(cx, |p, cx| {
-                                p.move_to(stage, cx);
-                                cx.notify();
-                            })
-                            .ok();
-                        },
-                    );
-                }
-                for (verb, agents) in [
-                    (Verb::Assign, detail.assignable.clone()),
-                    (Verb::Unassign, detail.assigned.clone()),
-                ] {
-                    let page = page.clone();
-                    let handler = move |agent: &SharedString, _: &mut Window, cx: &mut App| {
-                        page.update(cx, |p, cx| {
-                            p.send_agent(verb, agent, cx);
-                            cx.notify();
-                        })
-                        .ok();
-                    };
-                    actions = match verb {
-                        Verb::Assign => actions.assignable(agents).on_assign(handler),
-                        Verb::Unassign => actions.assigned(agents).on_unassign(handler),
-                    };
-                }
-                actions
-            });
             if let Some(actions) = actions {
                 let page = page.clone();
                 pane = pane
                     .actions(actions)
                     .actions_focus(&actions_focus)
-                    .actions_open(self.actions_open)
+                    .actions_open(actions_open)
                     .on_actions(move |open, _: &mut Window, cx: &mut App| {
                         page.update(cx, |p, cx| {
                             p.set_actions_open(open);
@@ -1112,7 +1218,17 @@ impl Render for Project {
                         .ok();
                     });
             }
-            shell = shell.side_fit(pane);
+            pane
+        };
+        if let Some(issue) = self.shown() {
+            let pane = pane_for(issue, self.tab);
+            // Another issue picked changes what the open pane holds; the pane stays where it is.
+            let mut change = Change::new("pane-change", issue.key.clone(), pane);
+            if let Some(before) = self.previous.as_ref().and_then(|key| self.summary(key)) {
+                let tab = Some(first_tab(view.details.get(&before.key)));
+                change = change.before(before.key.clone(), pane_for(before, tab));
+            }
+            shell = shell.side_fit(change);
         }
 
         let mut toaster = OverlayToaster::new();

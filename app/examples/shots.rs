@@ -41,6 +41,7 @@ use temet_work_app::composites::decision_row::{
 };
 use temet_work_app::composites::group_list::{GroupList, GroupListAgent, GroupListGroup};
 use temet_work_app::composites::issue_actions::{IssueActions, IssueActionsAgent};
+use temet_work_app::composites::issue_card::{IssueCard, IssueCardAgent};
 use temet_work_app::composites::issue_pane::{
     IssueDecision, IssuePane, IssuePlan, IssuePullRequest, IssueTab,
 };
@@ -52,6 +53,7 @@ use temet_work_app::composites::problem_list::{Problem as ListProblem, ProblemLi
 use temet_work_app::composites::refine_dialog::{RefineCheck, RefineDialog};
 use temet_work_app::composites::review_rounds::{ReviewPoint, ReviewRound};
 use temet_work_app::composites::side_nav::{SideNav, SideNavArea, SideNavProject};
+use temet_work_app::composites::stage_board::{BoardIssue, BoardLane, StageBoard};
 use temet_work_app::daemon::Problem;
 use temet_work_app::pages::project::{Grouping, Project, ViewMode};
 use temet_work_app::{launch, sample, theme, view_map};
@@ -194,9 +196,23 @@ fn main() -> gpui::Result<()> {
     let only = &args[1..];
     let wanted = |name: &str| only.is_empty() || only.iter().any(|o| o == name);
     for page_story in PAGES {
-        for theme_name in ["dark", "light"] {
+        // The board's stories are also drawn at the narrowest and widest desktop widths.
+        let widths: &[f32] = if page_story.mode == ViewMode::Board {
+            &[1440., 1214., 1755.]
+        } else {
+            &[1440.]
+        };
+        for (theme_name, width) in ["dark", "light"]
+            .into_iter()
+            .flat_map(|t| widths.iter().map(move |w| (t, *w)))
+        {
+            let at = if width == 1440. {
+                String::new()
+            } else {
+                format!("-{width}")
+            };
             let name = format!(
-                "page-pages-temet-work-radar--{}-{theme_name}",
+                "page-pages-temet-work-radar--{}-{theme_name}{at}",
                 page_story.id
             );
             if !wanted(&name) {
@@ -204,7 +220,7 @@ fn main() -> gpui::Result<()> {
             }
             let (mut cx, faces) = headless(theme_name)?;
             cx.update(|cx| cx.set_reduce_motion(true));
-            let window = cx.open_window(size(px(1440.), px(900.)), |window, cx| {
+            let window = cx.open_window(size(px(width), px(900.)), |window, cx| {
                 let page = cx.new(|_| {
                     let view = if page_story.running {
                         sample::running_view()
@@ -380,6 +396,11 @@ enum Story {
     MilestonePanelNotTaken,
     ProblemListDefault,
     IssueActionsInPane,
+    IssueCardDefault,
+    IssueCardQuiet,
+    IssueCardSelected,
+    IssueCardWithMenu,
+    StageBoardDefault,
 }
 
 /// Each part shot: the story's id, the story, and the frame's height, the same as the story
@@ -467,7 +488,178 @@ const PARTS: &[(&str, Story, f32)] = &[
         Story::IssueActionsInPane,
         200.,
     ),
+    ("temet-issuecard--default", Story::IssueCardDefault, 240.),
+    ("temet-issuecard--quiet", Story::IssueCardQuiet, 240.),
+    ("temet-issuecard--selected", Story::IssueCardSelected, 240.),
+    ("temet-issuecard--with-menu", Story::IssueCardWithMenu, 240.),
+    ("temet-stageboard--default", Story::StageBoardDefault, 900.),
 ];
+
+/// An agent on a card, running.
+fn running(id: &str) -> IssueCardAgent {
+    IssueCardAgent {
+        id: id.to_string().into(),
+        label: id.to_string().into(),
+        status: Status::Running,
+    }
+}
+
+/// The IssueCard stories' card: clacks#212 with two agents.
+fn story_card() -> IssueCard {
+    IssueCard::new(
+        "clacks#212",
+        "Relays drop the GNU overhead when a message passes through more than three towers",
+    )
+    .updated(Some("6 min ago".into()))
+    .agents(vec![running("author-71"), running("investigator-6")])
+    .on_open(|_, _| {})
+    .movable(true)
+    .on_agent_drop(|_, _, _| {})
+}
+
+/// An issue of the StageBoard stories.
+fn board_issue(
+    key: &str,
+    title: &str,
+    stage: Stage,
+    updated: &str,
+    agent: Option<&str>,
+) -> BoardIssue {
+    BoardIssue {
+        key: key.to_string().into(),
+        title: title.to_string().into(),
+        stage,
+        agents: agent.map(running).into_iter().collect(),
+        decisions: 0,
+        updated: Some(updated.to_string().into()),
+    }
+}
+
+/// The StageBoard stories' lanes: 0.4 and 0.5 open, Backlog closed.
+fn board_lanes() -> Vec<BoardLane> {
+    use Stage::*;
+    let lane = |id: &str, note: Option<&str>, open: bool, issues: Vec<BoardIssue>| BoardLane {
+        id: id.to_string().into(),
+        title: id.to_string().into(),
+        note: note.map(|n| n.to_string().into()),
+        default_open: open,
+        issues,
+    };
+    vec![
+        lane(
+            "0.4",
+            None,
+            true,
+            vec![
+                board_issue(
+                    "clacks#212",
+                    "Relays drop the GNU overhead when a message passes through more than three towers",
+                    Fixing,
+                    "6 min ago",
+                    Some("author-71"),
+                ),
+                board_issue(
+                    "clacks#215",
+                    "Tower status page shows a relay as up for a minute after its shutters jam",
+                    Working,
+                    "14 min ago",
+                    Some("author-69"),
+                ),
+                board_issue(
+                    "clacks#219",
+                    "Night lamps switch on by the clock instead of the light reading at each tower",
+                    Ready,
+                    "2 h ago",
+                    None,
+                ),
+                board_issue(
+                    "clacks#224",
+                    "Codebook import rejects a page with more than 64 codes",
+                    New,
+                    "9 h ago",
+                    None,
+                ),
+            ],
+        ),
+        lane(
+            "0.5",
+            None,
+            true,
+            vec![
+                board_issue(
+                    "clacks#201",
+                    "Messages queued during fog are sent in the wrong order when the fog lifts",
+                    InReview,
+                    "3 min ago",
+                    Some("reviewer-74"),
+                ),
+                board_issue(
+                    "clacks#207",
+                    "Add a per-tower message rate so the Hub can route around a slow tower",
+                    Ready,
+                    "1 h ago",
+                    None,
+                ),
+                board_issue(
+                    "clacks#208",
+                    "Shutter driver retries a failed frame forever and blocks the line behind it",
+                    Ready,
+                    "1 h ago",
+                    None,
+                ),
+                board_issue(
+                    "clacks#210",
+                    "Message search times out on a tower log with more than a million lines",
+                    Ready,
+                    "3 h ago",
+                    None,
+                ),
+                board_issue(
+                    "clacks#209",
+                    "Codebook editor shows the wrong code count after an import",
+                    Ready,
+                    "4 h ago",
+                    None,
+                ),
+                board_issue(
+                    "clacks#211",
+                    "Tower status page sorts relays by name instead of along the line",
+                    Ready,
+                    "5 h ago",
+                    None,
+                ),
+            ],
+        ),
+        lane(
+            "Backlog",
+            Some("no group takes it"),
+            false,
+            vec![
+                board_issue(
+                    "clacks#160",
+                    "Show which operator sent a message in the relay log",
+                    Ready,
+                    "4 h ago",
+                    None,
+                ),
+                board_issue(
+                    "clacks#228",
+                    "Translate the status page into \u{dc}berwaldean",
+                    New,
+                    "10 h ago",
+                    None,
+                ),
+                board_issue(
+                    "clacks#230",
+                    "Pigeon fallback for lines that are down longer than a day",
+                    New,
+                    "11 h ago",
+                    None,
+                ),
+            ],
+        ),
+    ]
+}
 
 fn st(text: &str) -> SharedString {
     SharedString::from(text.to_string())
@@ -1146,6 +1338,43 @@ impl Render for Gallery {
                         .on_unassign(|_, _, _| {}),
                 )
                 .into_any_element(),
+            Story::IssueCardDefault => story_card().into_any_element(),
+            Story::IssueCardSelected => story_card().selected(true).into_any_element(),
+            Story::IssueCardQuiet => IssueCard::new(
+                "clacks#228",
+                "Translate the status page into \u{dc}berwaldean",
+            )
+            .updated(Some("10 h ago".into()))
+            .on_open(|_, _| {})
+            .movable(true)
+            .on_agent_drop(|_, _, _| {})
+            .into_any_element(),
+            Story::IssueCardWithMenu => story_card()
+                .menu(|_, _, _| {
+                    IssueActions::new(Stage::Fixing)
+                        .on_refine(|_, _| {})
+                        .on_move(|_, _, _| {})
+                        .assignable(vec![IssueActionsAgent {
+                            id: "refiner-82".into(),
+                            label: "refiner-82".into(),
+                            detail: Some("free".into()),
+                        }])
+                        .on_assign(|_, _, _| {})
+                        .assigned(vec![IssueActionsAgent {
+                            id: "author-71".into(),
+                            label: "author-71".into(),
+                            detail: Some("clacks#212".into()),
+                        }])
+                        .on_unassign(|_, _, _| {})
+                        .into_any_element()
+                })
+                .into_any_element(),
+            Story::StageBoardDefault => StageBoard::new("story", board_lanes())
+                .selected(Some("clacks#212".into()))
+                .on_open(|_, _, _| {})
+                .on_move(|_, _, _, _| {})
+                .on_assign(|_, _, _, _| {})
+                .into_any_element(),
             Story::ProblemListDefault => div()
                 .max_w(px(720.))
                 .child(ProblemList::new(vec![
@@ -1162,6 +1391,17 @@ impl Render for Gallery {
                     },
                 ]))
                 .into_any_element(),
+        };
+        // The IssueCard stories are framed `--tm-board-col-min` wide.
+        let part = match self.story {
+            Story::IssueCardDefault
+            | Story::IssueCardQuiet
+            | Story::IssueCardSelected
+            | Story::IssueCardWithMenu => div()
+                .w(theme::size::board_col_min(cx))
+                .child(part)
+                .into_any_element(),
+            _ => part,
         };
         // The CutPanel stories are framed 520 px wide.
         let framed = match self.story {

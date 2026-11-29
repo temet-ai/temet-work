@@ -2,11 +2,15 @@
 //! milestone over one row per agent with its role, where it runs and its status. A group with
 //! no agents says so.
 
-use gpui::{App, IntoElement, ParentElement, RenderOnce, SharedString, Styled, Window, div};
+use gpui::{
+    App, AppContext, Context, InteractiveElement, IntoElement, ParentElement, Render, RenderOnce,
+    SharedString, StatefulInteractiveElement, Styled, Window, div,
+};
 
 use crate::components::heading::Heading;
 use crate::components::list_row::ListRow;
 use crate::components::status_tag::{Status, StatusTag};
+use crate::components::tag::Tag;
 use crate::components::{Class, classed};
 use crate::theme::space;
 
@@ -47,6 +51,18 @@ pub struct AgentDrag {
 pub struct GroupList {
     title: SharedString,
     groups: Vec<GroupListGroup>,
+    draggable_agents: bool,
+}
+
+/// An agent row as it follows the pointer while dragged: the agent's role as a tag.
+struct DraggedAgent {
+    role: SharedString,
+}
+
+impl Render for DraggedAgent {
+    fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+        Tag::new(self.role.clone())
+    }
 }
 
 impl GroupList {
@@ -54,12 +70,20 @@ impl GroupList {
         Self {
             title: "Groups".into(),
             groups,
+            draggable_agents: false,
         }
     }
 
     /// The heading over all the groups; "Groups" when left out.
     pub fn title(mut self, title: impl Into<SharedString>) -> Self {
         self.title = title.into();
+        self
+    }
+
+    /// Lets each agent row be dragged onto an IssueCard to assign the agent; the drag carries
+    /// an [`AgentDrag`] with its id.
+    pub fn draggable_agents(mut self, draggable: bool) -> Self {
+        self.draggable_agents = draggable;
         self
     }
 }
@@ -82,15 +106,30 @@ impl RenderOnce for GroupList {
                     .class_name(Class::GroupsGroup)
                     .class_name(Class::GroupsEmpty)
             });
-            let agents = group.agents.into_iter().map(|agent| {
+            let draggable = self.draggable_agents;
+            let agents = group.agents.into_iter().map(move |agent| {
+                let id = SharedString::from(format!("agent-{}", agent.id));
+                let role = agent.role.clone();
                 let row = ListRow::new(agent.role)
                     .compact(true)
                     .strong(true)
                     .class_name(Class::GroupsGroup)
                     .end(StatusTag::new(agent.status));
-                match agent.r#where {
+                let row = match agent.r#where {
                     Some(place) => row.meta(place),
                     None => row,
+                };
+                let selector = id.to_string();
+                let el = div().id(id).debug_selector(|| selector).child(row);
+                if draggable {
+                    let value = AgentDrag {
+                        id: agent.id.clone(),
+                    };
+                    el.cursor_grab().on_drag(value, move |_, _, _, cx| {
+                        cx.new(|_| DraggedAgent { role: role.clone() })
+                    })
+                } else {
+                    el
                 }
             });
             let block = div().child(head).children(empty).children(agents);

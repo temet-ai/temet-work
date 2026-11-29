@@ -12,7 +12,7 @@ use std::sync::Arc;
 
 use gpui::{
     AppContext, Entity, InteractiveElement, IntoElement, KeyUpEvent, Keystroke, Modifiers,
-    ParentElement, ScrollDelta, ScrollWheelEvent, Styled, TestAppContext, TestDispatcher,
+    ParentElement, ScrollDelta, ScrollEvent, Styled, TestAppContext, TestDispatcher,
     VisualTestContext, div, point, px,
 };
 use gpui_component::Root;
@@ -25,9 +25,12 @@ use temet_work_app::composites::check_list::{CheckList, PlanCheck};
 use temet_work_app::composites::decision_row::{
     Decision, DecisionOption, DecisionRow, OverturnChoice, UndoCost,
 };
-use temet_work_app::composites::issue_actions::IssueActionsAgent;
+use temet_work_app::composites::group_list::{GroupList, GroupListAgent, GroupListGroup};
+use temet_work_app::composites::issue_actions::{IssueActions, IssueActionsAgent};
+use temet_work_app::composites::issue_card::IssueCard;
 use temet_work_app::composites::issue_pane::{IssuePane, IssueTab};
 use temet_work_app::composites::refine_dialog::{RefineCheck, RefineDialog, Sending};
+use temet_work_app::composites::stage_board::{BoardIssue, BoardLane, StageBoard};
 use temet_work_app::pages::project::{Grouping, Project, ViewMode};
 use temet_work_app::{assets, sample, theme};
 use temet_work_core::Command;
@@ -77,7 +80,7 @@ fn reveal(vcx: &mut VisualTestContext, selector: &'static str) {
         }
         let main = vcx.debug_bounds("main").expect("the main column");
         let step = if bounds.top() < px(0.) { 300. } else { -300. };
-        vcx.simulate_event(ScrollWheelEvent {
+        vcx.simulate_event(ScrollEvent {
             position: main.center(),
             delta: ScrollDelta::Pixels(point(px(0.), px(step))),
             ..Default::default()
@@ -221,7 +224,7 @@ fn the_panes_head_stays_at_its_top_while_the_pane_scrolls() {
     assert_eq!(head.top(), side.top());
     let tabs = vcx.debug_bounds("tab-plan").expect("the tabs");
     let scroll = vcx.debug_bounds("pane-scroll").expect("the scroll area");
-    vcx.simulate_event(ScrollWheelEvent {
+    vcx.simulate_event(ScrollEvent {
         position: scroll.center(),
         delta: ScrollDelta::Pixels(point(px(0.), px(-400.))),
         ..Default::default()
@@ -242,6 +245,8 @@ fn a_waits_for_key_opens_that_issue() {
     let (page, vcx) = page();
     reveal(vcx, "issue-clacks#219");
     click(vcx, "issue-clacks#219");
+    // The pane's old content closes, then clacks#219's opens.
+    settle(vcx);
     last_click(vcx, "waits-for-clacks#215");
     assert_eq!(
         vcx.read_entity(&page, |p, _| p.selected().cloned())
@@ -1087,4 +1092,521 @@ fn save_with_nothing_changed_or_no_title_sends_nothing() {
         p.refining().is_some_and(|r| r.sending.is_none())
     }));
     assert!(held.borrow().is_empty(), "nothing was sent");
+}
+
+// ===== StageBoard and IssueCard: clicks, drags and how they move =====
+
+/// `view` in a test window, drawn twice: the board measures its width in the first frame and
+/// lays its columns out to it in the next.
+fn open_part<V: gpui::Render>(
+    view: impl FnOnce() -> V + 'static,
+) -> &'static mut VisualTestContext {
+    let cx = part_cx();
+    let (_, vcx) = cx.add_window_view(move |window, cx| {
+        let view = cx.new(|_| view());
+        Root::new(view, window, cx)
+    });
+    draw(vcx);
+    draw(vcx);
+    vcx
+}
+
+/// Lets every movement under way finish: the clock moves past the longest, then a frame.
+fn settle(vcx: &mut VisualTestContext) {
+    vcx.executor()
+        .advance_clock(std::time::Duration::from_millis(600));
+    draw(vcx);
+    draw(vcx);
+}
+
+/// What the handlers of a test's parts were called with, in order.
+type Calls = Rc<RefCell<Vec<String>>>;
+
+/// An issue on a test board, with no agent.
+fn board_issue(key: &str, stage: Stage) -> BoardIssue {
+    BoardIssue {
+        key: key.to_string().into(),
+        title: format!("{key}: the clacks tower drops a message").into(),
+        stage,
+        agents: Vec::new(),
+        decisions: 0,
+        updated: Some("6 min ago".into()),
+    }
+}
+
+/// The test board's lanes: 0.4 open with two cards, 0.5 open with six cards at ready (four
+/// shown), Backlog closed.
+fn board_lanes() -> Vec<BoardLane> {
+    let lane = |id: &str, open: bool, issues: Vec<BoardIssue>| BoardLane {
+        id: id.to_string().into(),
+        title: id.to_string().into(),
+        note: None,
+        default_open: open,
+        issues,
+    };
+    vec![
+        lane(
+            "0.4",
+            true,
+            vec![
+                board_issue("clacks#212", Stage::Fixing),
+                board_issue("clacks#215", Stage::Working),
+            ],
+        ),
+        lane(
+            "0.5",
+            true,
+            (1..=6)
+                .map(|n| board_issue(&format!("clacks#20{n}"), Stage::Ready))
+                .collect(),
+        ),
+        lane(
+            "Backlog",
+            false,
+            vec![board_issue("clacks#160", Stage::New)],
+        ),
+    ]
+}
+
+/// The left column's groups and a board, each part with or without its drag handlers. A move
+/// or an assign changes the board's issues, as the daemon's next view would.
+struct Board {
+    calls: Calls,
+    handlers: bool,
+    lanes: Rc<RefCell<Vec<BoardLane>>>,
+}
+
+impl gpui::Render for Board {
+    fn render(&mut self, _: &mut gpui::Window, _: &mut gpui::Context<Self>) -> impl IntoElement {
+        let groups = GroupList::new(vec![GroupListGroup {
+            id: "grand-trunk".into(),
+            name: "grand-trunk".into(),
+            note: None,
+            agents: vec![GroupListAgent {
+                id: "author-71".into(),
+                role: "author-71".into(),
+                r#where: Some("free".into()),
+                detail: None,
+                status: Status::Idle,
+            }],
+            empty: None,
+        }])
+        .draggable_agents(self.handlers);
+        let calls = self.calls.clone();
+        let mut board =
+            StageBoard::new("board", self.lanes.borrow().clone()).on_open(move |key, _, _| {
+                calls.borrow_mut().push(format!("open {key}"));
+            });
+        if self.handlers {
+            let moves = self.calls.clone();
+            let assigns = self.calls.clone();
+            let lanes = self.lanes.clone();
+            board = board
+                .on_move(move |key, stage, _, _| {
+                    moves
+                        .borrow_mut()
+                        .push(format!("move {key} {}", stage.name()));
+                    for lane in lanes.borrow_mut().iter_mut() {
+                        for issue in &mut lane.issues {
+                            if &issue.key == key {
+                                issue.stage = stage;
+                            }
+                        }
+                    }
+                })
+                .on_assign(move |agent, key, _, _| {
+                    assigns.borrow_mut().push(format!("assign {agent} {key}"));
+                });
+        }
+        // 1440 wide: the left column, then the board.
+        div()
+            .w(px(1440.))
+            .flex()
+            .child(div().w(px(260.)).flex_none().child(groups))
+            .child(div().flex_1().min_w_0().child(board))
+    }
+}
+
+fn board(handlers: bool) -> (Calls, &'static mut VisualTestContext) {
+    let calls = Calls::default();
+    let log = calls.clone();
+    let vcx = open_part(move || Board {
+        calls: log,
+        handlers,
+        lanes: Rc::new(RefCell::new(board_lanes())),
+    });
+    (calls, vcx)
+}
+
+fn drawn(vcx: &mut VisualTestContext, selector: &'static str) -> bool {
+    vcx.debug_bounds(selector).is_some()
+}
+
+#[test]
+fn show_more_opens_a_cells_other_cards_and_show_fewer_closes_them() {
+    let (_, vcx) = board(true);
+    assert!(drawn(vcx, "card-clacks#204"));
+    assert!(!drawn(vcx, "card-clacks#205"), "a cell shows four cards");
+    click(vcx, "more-0.5-ready");
+    assert!(drawn(vcx, "card-clacks#205") && drawn(vcx, "card-clacks#206"));
+    click(vcx, "more-0.5-ready");
+    assert!(
+        drawn(vcx, "card-clacks#205"),
+        "the cards Show fewer hides close before they go"
+    );
+    settle(vcx);
+    assert!(!drawn(vcx, "card-clacks#205"));
+}
+
+#[test]
+fn plus_opens_a_closed_lane_and_minus_closes_it() {
+    let (_, vcx) = board(true);
+    assert!(!drawn(vcx, "card-clacks#160"), "Backlog starts closed");
+    click(vcx, "lane-Backlog");
+    assert!(drawn(vcx, "card-clacks#160"));
+    click(vcx, "lane-Backlog");
+    settle(vcx);
+    assert!(!drawn(vcx, "card-clacks#160"));
+    click(vcx, "lane-0.4");
+    settle(vcx);
+    assert!(!drawn(vcx, "card-clacks#212"), "minus closes an open lane");
+}
+
+#[test]
+fn a_click_or_enter_on_a_card_opens_it() {
+    let (calls, vcx) = board(true);
+    click(vcx, "card-clacks#212");
+    assert_eq!(*calls.borrow(), ["open clacks#212"]);
+    // The click put the focus on the card; Enter opens it again, and Space.
+    vcx.simulate_keystrokes("enter");
+    vcx.simulate_keystrokes("space");
+    assert_eq!(
+        *calls.borrow(),
+        ["open clacks#212", "open clacks#212", "open clacks#212"]
+    );
+}
+
+/// A card with a menu of Refine and Move to.
+struct MenuCard {
+    calls: Calls,
+}
+
+impl gpui::Render for MenuCard {
+    fn render(&mut self, _: &mut gpui::Window, _: &mut gpui::Context<Self>) -> impl IntoElement {
+        let calls = self.calls.clone();
+        let opened = self.calls.clone();
+        div().p(px(16.)).w(px(146.)).child(
+            IssueCard::new("clacks#212", "Relays drop the GNU overhead")
+                .on_open(move |_, _| opened.borrow_mut().push("open".into()))
+                .menu(move |dismiss, _, _| {
+                    let refined = calls.clone();
+                    IssueActions::new(Stage::Fixing)
+                        .on_refine(move |window, cx| {
+                            refined.borrow_mut().push("refine".into());
+                            dismiss(window, cx);
+                        })
+                        .on_move(|_, _, _| {})
+                        .into_any_element()
+                }),
+        )
+    }
+}
+
+#[test]
+fn a_cards_menu_opens_from_its_button_and_an_item_closes_it() {
+    let calls = Calls::default();
+    let log = calls.clone();
+    let vcx = open_part(move || MenuCard { calls: log });
+    assert!(
+        !drawn(vcx, "issue-actions-refine"),
+        "the menu starts closed"
+    );
+    click(vcx, "card-clacks#212-actions");
+    assert!(drawn(vcx, "issue-actions-refine") && drawn(vcx, "move-to"));
+    assert!(
+        calls.borrow().is_empty(),
+        "the button does not open the card"
+    );
+    click(vcx, "move-to");
+    assert!(
+        drawn(vcx, "issue-actions-refine"),
+        "a submenu's item keeps the menu open"
+    );
+    click(vcx, "issue-actions-refine");
+    assert_eq!(*calls.borrow(), ["refine"]);
+    assert!(
+        !drawn(vcx, "issue-actions-refine"),
+        "an item that did its work closes the menu"
+    );
+}
+
+/// Presses at the middle of `from`, moves past the drag threshold and on to the middle of `to`,
+/// and lets go there. Says whether a drag was on before the release.
+fn drag(vcx: &mut VisualTestContext, from: &'static str, to: &'static str) -> bool {
+    let start = vcx
+        .debug_bounds(from)
+        .expect("the drag's start is drawn")
+        .center();
+    let end = vcx
+        .debug_bounds(to)
+        .expect("the drop's target is drawn")
+        .center();
+    let step = |p: gpui::Point<gpui::Pixels>, d: f32| point(p.x + px(d), p.y + px(d));
+    vcx.simulate_mouse_down(start, gpui::MouseButton::Left, Modifiers::none());
+    vcx.simulate_mouse_move(step(start, 8.), gpui::MouseButton::Left, Modifiers::none());
+    draw(vcx);
+    vcx.simulate_mouse_move(step(end, -1.), gpui::MouseButton::Left, Modifiers::none());
+    vcx.simulate_mouse_move(end, gpui::MouseButton::Left, Modifiers::none());
+    draw(vcx);
+    let dragging = vcx.update(|_, cx| cx.has_active_drag());
+    vcx.simulate_mouse_up(end, gpui::MouseButton::Left, Modifiers::none());
+    draw(vcx);
+    dragging
+}
+
+#[test]
+fn an_agent_dropped_on_a_card_is_assigned_to_it() {
+    let (calls, vcx) = board(true);
+    assert!(drag(vcx, "agent-author-71", "card-clacks#215"));
+    assert_eq!(*calls.borrow(), ["assign author-71 clacks#215"]);
+}
+
+#[test]
+fn a_card_dropped_on_another_stage_of_its_lane_moves_there_and_travels_in() {
+    let (calls, vcx) = board(true);
+    assert!(drag(vcx, "card-clacks#215", "cell-0.4-ready"));
+    assert_eq!(*calls.borrow(), ["move clacks#215 ready"]);
+    // It settles from where it was let go into its new cell, while the working column, now
+    // empty, narrows and the ready column widens.
+    let landing = vcx.debug_bounds("card-clacks#215").expect("the moved card");
+    settle(vcx);
+    let landed = vcx.debug_bounds("card-clacks#215").expect("the moved card");
+    let cell = vcx.debug_bounds("cell-0.4-ready").expect("the ready cell");
+    assert_eq!(landed.left(), cell.left(), "it ends in the ready column");
+    assert_eq!(landed.size.width, cell.size.width, "as wide as its column");
+    assert_ne!(landing.origin, landed.origin, "it travelled there");
+    let working = vcx
+        .debug_bounds("head-working")
+        .expect("the working column");
+    let empty = vcx.update(|_, cx| theme::size::board_col_empty(cx));
+    assert_eq!(
+        working.size.width, empty,
+        "a stage with no issue left is a narrow column"
+    );
+}
+
+#[test]
+fn a_card_dropped_on_another_lane_stays() {
+    let (calls, vcx) = board(true);
+    assert!(drag(vcx, "card-clacks#215", "cell-0.5-new"));
+    assert!(calls.borrow().is_empty(), "{:?}", calls.borrow());
+}
+
+#[test]
+fn without_handlers_nothing_can_be_dragged() {
+    let (calls, vcx) = board(false);
+    assert!(!drag(vcx, "agent-author-71", "card-clacks#215"));
+    assert!(!drag(vcx, "card-clacks#215", "cell-0.4-ready"));
+    // A press and release on the card is still a click.
+    assert!(
+        calls.borrow().iter().all(|c| c.starts_with("open")),
+        "{:?}",
+        calls.borrow()
+    );
+}
+
+/// A board under 600 px of other content, in a main column 500 px tall that scrolls as a whole.
+struct Scrolled;
+
+impl gpui::Render for Scrolled {
+    fn render(&mut self, _: &mut gpui::Window, _: &mut gpui::Context<Self>) -> impl IntoElement {
+        div().size_full().child(
+            gpui::StatefulInteractiveElement::overflow_y_scroll(div().id("main").h(px(500.)))
+                .child(div().h(px(600.)))
+                .child(StageBoard::new("board", board_lanes())),
+        )
+    }
+}
+
+#[test]
+fn the_column_heads_stay_at_the_top_while_the_board_scrolls() {
+    let vcx = open_part(|| Scrolled);
+    assert!(
+        !drawn(vcx, "board-head-stuck"),
+        "the heads are in their place"
+    );
+    let at = vcx.debug_bounds("board").expect("the board").center();
+    // Scroll the main column by 700 px: the board's head row passes above its top.
+    vcx.simulate_event(ScrollEvent {
+        position: point(at.x, px(100.)),
+        delta: ScrollDelta::Pixels(point(px(0.), px(-700.))),
+        ..Default::default()
+    });
+    draw(vcx);
+    draw(vcx);
+    let head = vcx.debug_bounds("head-new").expect("the head row");
+    assert!(head.top() < px(0.), "the head row scrolled away: {head:?}");
+    let stuck = vcx
+        .debug_bounds("board-head-stuck")
+        .expect("a copy of the head row");
+    assert_eq!(stuck.top(), px(0.), "the copy sits at the top: {stuck:?}");
+}
+
+/// A board 700 px wide, too narrow for its columns, so it scrolls sideways.
+struct Narrow;
+
+impl gpui::Render for Narrow {
+    fn render(&mut self, _: &mut gpui::Window, _: &mut gpui::Context<Self>) -> impl IntoElement {
+        div()
+            .w(px(700.))
+            .child(StageBoard::new("board", board_lanes()))
+    }
+}
+
+#[test]
+fn the_lane_names_stay_at_the_left_edge_while_the_board_scrolls_sideways() {
+    let vcx = open_part(|| Narrow);
+    let before = vcx.debug_bounds("lane-0.5").expect("the lane's button");
+    let card = vcx.debug_bounds("card-clacks#201").expect("a card");
+    let at = vcx.debug_bounds("board").expect("the board").center();
+    vcx.simulate_event(ScrollEvent {
+        position: at,
+        delta: ScrollDelta::Pixels(point(px(-300.), px(0.))),
+        ..Default::default()
+    });
+    draw(vcx);
+    draw(vcx);
+    let moved = vcx.debug_bounds("card-clacks#201").expect("a card");
+    assert!(
+        moved.left() < card.left(),
+        "the board scrolled: {card:?} {moved:?}"
+    );
+    let after = vcx.debug_bounds("lane-0.5").expect("the lane's button");
+    assert_eq!(after.left(), before.left(), "the lane's name stays put");
+}
+
+#[test]
+fn on_the_board_a_card_the_pane_would_cover_scrolls_beside_it() {
+    let (page, vcx) = page();
+    click(vcx, "option-board");
+    // clacks#201 is in review, under the pane at 1440.
+    vcx.update(|_, cx| {
+        page.update(cx, |p, cx| {
+            p.select(&"clacks#201".into());
+            cx.notify();
+        })
+    });
+    draw(vcx);
+    draw(vcx);
+    draw(vcx);
+    let card = vcx.debug_bounds("card-clacks#201").expect("the card");
+    let side = vcx.debug_bounds("side").expect("the pane");
+    assert!(
+        card.right() <= side.left(),
+        "the card shows beside the pane: {card:?}, pane from {:?}",
+        side.left()
+    );
+}
+
+/// The page on the board, its daemon taking what is sent; clacks#215 has an id, a move to ready
+/// and an agent to assign.
+fn acting_board() -> (Entity<Project>, &'static mut VisualTestContext) {
+    let (page, vcx) = acting();
+    vcx.update(|_, cx| {
+        page.update(cx, |p, cx| {
+            let mut view = p.view().clone();
+            let detail = view
+                .details
+                .get_mut("clacks#215")
+                .expect("clacks#215 has a pane");
+            detail.id = Some(IssueId::new("clacks", "215"));
+            detail.moves = vec![Stage::New, Stage::Ready];
+            p.set_view(Some(view));
+            p.set_mode(ViewMode::Board);
+            // No pane over the columns the card is dragged across.
+            p.close();
+            cx.notify();
+        })
+    });
+    draw(vcx);
+    draw(vcx);
+    (page, vcx)
+}
+
+#[test]
+fn a_cards_menu_moves_its_own_issue() {
+    let (page, vcx) = acting_board();
+    let sent = sending(&page, vcx, Ok("clacks#215 is ready"));
+    click(vcx, "card-clacks#215-actions");
+    click(vcx, "move-to");
+    click(vcx, "move-to-ready");
+    assert_eq!(
+        *sent.borrow(),
+        [Command::Move {
+            issue: IssueId::new("clacks", "215"),
+            stage: StageWord::Ready,
+        }],
+        "the card's issue, not the one in the pane"
+    );
+    assert!(
+        !drawn(vcx, "move-to"),
+        "the card's menu closes once the move is sent"
+    );
+    assert_eq!(
+        vcx.read_entity(&page, |p, _| p.toast().cloned()),
+        Some("clacks#215 is ready".into())
+    );
+}
+
+#[test]
+fn a_card_dragged_to_another_stage_sends_the_move() {
+    let (page, vcx) = acting_board();
+    let sent = sending(&page, vcx, Ok("moved"));
+    assert!(drag(vcx, "card-clacks#215", "cell-0.4-ready"));
+    assert_eq!(
+        *sent.borrow(),
+        [Command::Move {
+            issue: IssueId::new("clacks", "215"),
+            stage: StageWord::Ready,
+        }]
+    );
+}
+
+#[test]
+fn another_issue_picked_closes_the_panes_old_content_then_opens_the_new() {
+    let (page, vcx) = page();
+    assert!(
+        !drawn(vcx, "waits-for-clacks#215"),
+        "clacks#212 waits on none"
+    );
+    vcx.update(|_, cx| {
+        page.update(cx, |p, cx| {
+            p.select(&"clacks#219".into());
+            cx.notify();
+        })
+    });
+    draw(vcx);
+    assert!(
+        !drawn(vcx, "waits-for-clacks#215"),
+        "the old content closes first, in the same pane"
+    );
+    assert!(drawn(vcx, "pane"), "the pane stays open");
+    settle(vcx);
+    assert!(
+        drawn(vcx, "waits-for-clacks#215"),
+        "then clacks#219's content opens"
+    );
+}
+
+#[test]
+fn under_reduced_motion_a_dropped_card_is_in_its_new_place_at_once() {
+    let (calls, vcx) = board(true);
+    vcx.update(|_, cx| cx.set_reduce_motion(true));
+    draw(vcx);
+    assert!(drag(vcx, "card-clacks#215", "cell-0.4-ready"));
+    assert_eq!(*calls.borrow(), ["move clacks#215 ready"]);
+    draw(vcx);
+    let card = vcx.debug_bounds("card-clacks#215").expect("the moved card");
+    let cell = vcx.debug_bounds("cell-0.4-ready").expect("the ready cell");
+    assert_eq!(card.left(), cell.left(), "no travel: it is in its cell");
 }

@@ -29,7 +29,6 @@ use crate::composites::check_list::PlanCheck;
 use crate::composites::decision_row::{Decision as RowDecision, DecisionOption, UndoCost};
 use crate::composites::group_list::{GroupListAgent, GroupListGroup};
 use crate::composites::issue_actions::IssueActionsAgent;
-use crate::composites::issue_card::IssueCardAgent;
 use crate::composites::issue_pane::{IssueDecision, IssuePlan, IssuePullRequest};
 use crate::composites::issue_table::IssueSummary;
 use crate::composites::needs_you::NeedsYouDecision;
@@ -279,10 +278,17 @@ pub fn waiting(view: &View) -> Vec<&Decision> {
     waiting
 }
 
-/// How many decisions wait on a person on each issue, by its id.
-fn open_decisions(view: &View) -> HashMap<&str, usize> {
+/// Whether a person can still overturn a decision: it is not overturned, and the point after
+/// which overturning it costs more has not passed, whatever its cost. A card's "N decisions", a
+/// closed lane's count and the pane's Decisions all count these.
+pub fn is_open(d: &Decision) -> bool {
+    d.overturned_to.is_none() && d.point.as_ref().is_none_or(|p| !p.passed)
+}
+
+/// How many of each issue's decisions are open, by the issue's id.
+pub fn open_decisions(view: &View) -> HashMap<&str, usize> {
     let mut open = HashMap::new();
-    for d in waiting(view) {
+    for d in view.decisions.iter().filter(|d| is_open(d)) {
         *open.entry(d.issue.as_str()).or_default() += 1;
     }
     open
@@ -609,6 +615,7 @@ fn detail(view: &View, issue: &Issue) -> IssueDetail {
         .filter(|d| d.issue == issue.id)
         .collect();
     own.sort_by_key(|d| (rank(undo_cost(d.cost)), d.id));
+    let open = own.iter().filter(|d| is_open(d)).count();
     let decisions: Vec<IssueDecision> = own
         .into_iter()
         .map(|d| IssueDecision {
@@ -636,6 +643,7 @@ fn detail(view: &View, issue: &Issue) -> IssueDetail {
         pull,
         rounds,
         decisions: (!decisions.is_empty()).then_some(decisions),
+        open,
         person_checks: issue
             .person_checks
             .iter()
@@ -735,7 +743,7 @@ fn milestones(view: &View, project: &ProjectId, now_ms: u64) -> Vec<Milestone> {
 }
 
 /// The board's lanes: one per milestone the List shows, in the same order, closed at first when
-/// no group of the project takes it; each card with its open decisions and running agents.
+/// no group of the project takes it; each card with its open decisions.
 fn lanes(view: &View, milestones: &[Milestone]) -> Vec<BoardLane> {
     let open = open_decisions(view);
     milestones
@@ -752,15 +760,9 @@ fn lanes(view: &View, milestones: &[Milestone]) -> Vec<BoardLane> {
                     key: i.key.clone(),
                     title: i.title.clone(),
                     stage: i.stage,
-                    agents: running_on(view, &i.key)
-                        .filter_map(|a| {
-                            Some(IssueCardAgent {
-                                id: s(a.id.0.clone()),
-                                label: s(a.id.0.clone()),
-                                status: agent_status(a.state)?,
-                            })
-                        })
-                        .collect(),
+                    // The left column is the one place for the agents and what they work on, so
+                    // the cards name none.
+                    agents: Vec::new(),
                     decisions: open.get(i.key.as_ref()).copied().unwrap_or(0),
                     updated: (!i.updated.is_empty()).then(|| i.updated.clone()),
                 })

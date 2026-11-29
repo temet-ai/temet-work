@@ -602,6 +602,15 @@ pub mod shape {
     pub fn cut(cx: &App) -> Pixels {
         size_of(active(cx).tm_cut)
     }
+    /// The focus ring's width and how far outside the box it sits:
+    /// `--bp-emphasis-focus-width`, `--bp-emphasis-focus-offset`.
+    pub fn focus_ring(cx: &App) -> (Pixels, Pixels) {
+        let t = active(cx);
+        (
+            size_of(t.bp_emphasis_focus_width),
+            size_of(t.bp_emphasis_focus_offset),
+        )
+    }
 }
 
 /// Movements (Theme/Motion). For components only.
@@ -621,6 +630,39 @@ pub mod motion {
     /// each from 0 to 1.
     pub fn drift_ease(cx: &App) -> impl Fn(f32) -> f32 + use<> {
         let c = active(cx).tm_ease_linear;
+        gpui_base::animation::cubic_bezier(c.0, c.1, c.2, c.3)
+    }
+
+    /// A change of state, such as a revealed action showing (`--tm-d-state`).
+    pub fn state(cx: &App) -> Duration {
+        active(cx).tm_d_state
+    }
+    /// A small movement: an item that makes room, a row that arrives, a value that ticks
+    /// (`--tm-d-small`).
+    pub fn small(cx: &App) -> Duration {
+        active(cx).tm_d_small
+    }
+    /// A panel's movement: the pane sliding in, the item the person moved (`--tm-d-panel`).
+    pub fn panel(cx: &App) -> Duration {
+        active(cx).tm_d_panel
+    }
+    /// The gap between items that arrive one after another (`--tm-d-stagger`).
+    pub fn stagger(cx: &App) -> Duration {
+        active(cx).tm_d_stagger
+    }
+    /// Something arriving or settling, `--tm-ease-out`.
+    pub fn ease_out(cx: &App) -> impl Fn(f32) -> f32 + use<> {
+        let c = active(cx).tm_ease_out;
+        gpui_base::animation::cubic_bezier(c.0, c.1, c.2, c.3)
+    }
+    /// Something leaving, `--tm-ease-in`.
+    pub fn ease_in(cx: &App) -> impl Fn(f32) -> f32 + use<> {
+        let c = active(cx).tm_ease_in;
+        gpui_base::animation::cubic_bezier(c.0, c.1, c.2, c.3)
+    }
+    /// A change of state, `--tm-ease-state`.
+    pub fn ease_state(cx: &App) -> impl Fn(f32) -> f32 + use<> {
+        let c = active(cx).tm_ease_state;
         gpui_base::animation::cubic_bezier(c.0, c.1, c.2, c.3)
     }
 }
@@ -688,6 +730,15 @@ pub mod size {
     /// A row in a side column.
     pub fn row_side(cx: &App) -> Pixels {
         size_of(active(cx).tm_row_side)
+    }
+    /// A StageBoard column in use at its narrowest, `--tm-board-col-min`; an IssueCard's
+    /// stories are framed this wide.
+    pub fn board_col_min(cx: &App) -> Pixels {
+        size_of(active(cx).tm_board_col_min)
+    }
+    /// A StageBoard column with no issue in any lane, `--tm-board-col-empty`.
+    pub fn board_col_empty(cx: &App) -> Pixels {
+        size_of(active(cx).tm_board_col_empty)
     }
     /// A label column, as in a PropertyList.
     pub fn label(cx: &App) -> Pixels {
