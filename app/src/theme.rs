@@ -612,13 +612,13 @@ pub mod text {
     }
 }
 
-/// Corners and borders (Theme/Colours, Rules). For components only.
+/// Corners and borders (Theme/Colours). For components only.
 pub mod shape {
     use gpui::{App, Pixels};
 
     use super::{active, size_of};
 
-    /// Every corner: 2 px at most, no pills.
+    /// A corner's radius.
     pub fn radius(cx: &App) -> Pixels {
         size_of(active(cx).bp_surface_border_radius)
     }
