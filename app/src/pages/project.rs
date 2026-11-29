@@ -51,7 +51,9 @@ use crate::composites::page_header::{PageFact, PageHeader};
 use crate::composites::problem_list::{Problem, ProblemList};
 use crate::composites::refine_dialog::{RefineCheck, RefineDialog, Sending};
 use crate::composites::review_rounds::ReviewRound;
-use crate::composites::side_nav::{SideNav, SideNavAgent, SideNavArea, SideNavProject};
+use crate::composites::side_nav::{
+    SideNav, SideNavAgent, SideNavArea, SideNavPlace, SideNavProject, move_area, move_project,
+};
 use crate::composites::stage_board::{BoardLane, StageBoard};
 
 /// What the Project page shows, in the shape of its parts' props.
@@ -453,6 +455,16 @@ pub struct Project {
     stops: HashMap<SharedString, StopState>,
     /// The person's last hold or resume.
     hold: HoldState,
+    /// The projects and areas the person dragged to another place in SideNav, in order. The
+    /// window holds them, for as long as it runs; the daemon does not know of them.
+    nav_moves: Vec<NavMove>,
+}
+
+/// A project or an area the person dragged to another place in SideNav.
+#[derive(Clone, Debug)]
+enum NavMove {
+    Project(SharedString, SideNavPlace),
+    Area(SharedString, Option<SharedString>),
 }
 
 impl Project {
@@ -480,6 +492,7 @@ impl Project {
             nav_collapsed: false,
             stops: HashMap::new(),
             hold: HoldState::default(),
+            nav_moves: Vec::new(),
         };
         if let Some(key) = selected {
             page.select(&key);
@@ -752,7 +765,26 @@ impl Project {
             .flat_map(|p| p.groups.iter_mut())
             .flat_map(|g| g.agents.iter_mut())
             .for_each(mark);
+        for m in &self.nav_moves {
+            match m {
+                NavMove::Project(id, to) => move_project(&mut areas, &mut projects, id, to),
+                NavMove::Area(id, before) => move_area(&mut areas, id, before.as_ref()),
+            }
+        }
         (areas, projects)
+    }
+
+    /// Moves a project in SideNav to where the person dropped it, for as long as the window runs.
+    pub fn move_nav_project(&mut self, id: &SharedString, to: &SideNavPlace) {
+        self.nav_moves
+            .push(NavMove::Project(id.clone(), to.clone()));
+    }
+
+    /// Moves an area's card in SideNav before another (last when none), for as long as the
+    /// window runs.
+    pub fn move_nav_area(&mut self, id: &SharedString, before: Option<&SharedString>) {
+        self.nav_moves
+            .push(NavMove::Area(id.clone(), before.cloned()));
     }
 
     /// Sets the notice above the page, or clears it.
@@ -1408,6 +1440,8 @@ impl Render for Project {
             let choose = page.clone();
             let agent = page.clone();
             let collapse = page.clone();
+            let move_project = page.clone();
+            let move_area = page.clone();
             SideNav::new(areas)
                 .product("temet-work")
                 .projects(projects)
@@ -1442,6 +1476,29 @@ impl Render for Project {
                         })
                         .ok();
                 })
+                .on_move_project(
+                    move |id: &SharedString, to: &SideNavPlace, _: &mut Window, cx: &mut App| {
+                        move_project
+                            .update(cx, |p, cx| {
+                                p.move_nav_project(id, to);
+                                cx.notify();
+                            })
+                            .ok();
+                    },
+                )
+                .on_move_area(
+                    move |id: &SharedString,
+                          before: Option<&SharedString>,
+                          _: &mut Window,
+                          cx: &mut App| {
+                        move_area
+                            .update(cx, |p, cx| {
+                                p.move_nav_area(id, before);
+                                cx.notify();
+                            })
+                            .ok();
+                    },
+                )
         };
 
         let control = |id: &'static str, options: Vec<SegmentedControlOption>, value| {

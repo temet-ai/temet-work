@@ -10,9 +10,13 @@
 //! reads no colour or type, so it names the class, and the class resolves to the look the
 //! design system measured for an element with that class.
 
+use std::cell::Cell;
+use std::rc::Rc;
+
 use gpui::{
-    App, Context, Div, ElementId, Font, InteractiveElement, IntoElement, ParentElement, Pixels,
-    Render, SharedString, Stateful, Styled, StyledText, TextRun, Window, div, font, px, relative,
+    App, AppContext, Bounds, Context, Div, ElementId, Font, InteractiveElement, IntoElement,
+    ParentElement, Pixels, Render, SharedString, Stateful, StatefulInteractiveElement, Styled,
+    StyledText, TextRun, Window, div, font, px,
 };
 
 use crate::theme::look::{self, Look, State};
@@ -21,28 +25,42 @@ use crate::theme::{colour, shape, size, space, text};
 /// The design system's intents, as the components' `intent` props take them.
 pub use crate::theme::Intent;
 
+pub mod agent_mark;
+pub mod agent_row;
 pub mod alert;
 pub mod app_shell;
+pub mod area_card;
 pub mod attention_button;
 pub mod attention_text;
+pub mod bracket;
 pub mod button;
 pub mod callout;
 pub mod cut_panel;
 pub mod dialog;
+pub mod fold_button;
 pub mod form_group;
+pub mod group_head;
 pub mod heading;
 pub mod html_table;
 pub mod icon;
 pub mod input_group;
 pub mod list_row;
+pub mod loose_projects;
 pub mod menu;
 pub mod meter;
 pub mod motion;
+pub mod nav_head;
+pub mod nav_note;
 pub mod plus_minus_tree;
 pub mod popover;
 pub mod progress_bar;
+pub mod project_heading;
+pub mod project_tile;
+pub mod projects_bar;
 pub mod property_list;
 pub mod radio_group;
+pub mod rail_area;
+pub mod rail_cell;
 pub mod section;
 pub mod segmented_control;
 pub mod stage_tag;
@@ -54,6 +72,7 @@ pub mod tag;
 pub mod text_area;
 pub mod toast;
 pub mod tooltip;
+pub mod waiting_count;
 
 /// How far below the top of its line box the baseline of `size` text sits, in the text face in
 /// force, as GPUI places a line: half the leading, then the ascent. GPUI rounds a line height to
@@ -289,62 +308,6 @@ pub enum Class {
     /// `.tm-issue-decisions`: how many of an issue's decisions are open, small and muted under
     /// its title.
     IssueDecisions,
-    /// `.tm-sidenav-area` on a CutPanel: an area's body, padded by the area's rules.
-    SidenavArea,
-    /// `.tm-sidenav-product`: the app's name at the top of SideNav.
-    SidenavProduct,
-    /// `.tm-sidenav-area-name`: an area's name, bold, cut with an ellipsis.
-    SidenavAreaName,
-    /// `.tm-sidenav-note`: small muted text, such as a group's milestones or what a folded area
-    /// holds.
-    SidenavNote,
-    /// `.tm-sidenav-fold`: the plus or minus that folds an area or a project, in a square a side
-    /// row tall; with nothing in it, it holds the fold column's place.
-    SidenavFold,
-    /// `.tm-sidenav-project-head`: a project's row and its fold, with the selected wash on the
-    /// project on screen.
-    SidenavProjectHead(bool),
-    /// `.tm-sidenav-project-row`: a project's tile, name, rule and waiting count, muted but on
-    /// the project on screen.
-    SidenavProjectRow(bool),
-    /// `.tm-sidenav-tile`: a project's tile in its colour, its letters in the tile ink.
-    SidenavTile(ProjectColour),
-    /// `.tm-sidenav-name`: a project's name in capitals in the code face, at most 60% of its row.
-    SidenavName,
-    /// `.tm-sidenav-rule`: the rule from a project's name to its row's end, in its colour at 70%,
-    /// full on the project on screen.
-    SidenavRule(ProjectColour, bool),
-    /// `.tm-sidenav-waiting` on AttentionText: the Notifications icon and how many things wait.
-    SidenavWaiting,
-    /// `.tm-sidenav-group`: a group's name over its agents, indented to its project's tile.
-    SidenavGroup,
-    /// `.tm-sidenav-group::before`: the bracket in the project's colour that joins a group's name
-    /// to its last agent.
-    SidenavBracket(ProjectColour),
-    /// `.tm-sidenav-group-head`: a group's name and note, wrapping.
-    SidenavGroupHead,
-    /// `.tm-sidenav-group-name`: a group's name in its project's colour, in the code face.
-    SidenavGroupName(ProjectColour),
-    /// `.tm-sidenav-agent`: an agent's row, with the selected wash on the agent switched to.
-    SidenavAgent(bool),
-    /// `.tm-sidenav-agent-main`: an agent's name and what it is on, wrapping in the first column.
-    SidenavAgentMain,
-    /// `.tm-sidenav-agent-on`: what an agent is on, muted, in the code face.
-    SidenavAgentOn,
-    /// `.tm-sidenav-agent-state`: what became of a person's stop of an agent, at the row's right.
-    SidenavAgentState,
-    /// `.tm-sidenav-failed`: a stop that failed, in the danger colour.
-    SidenavFailed,
-    /// `.tm-sidenav-agent-error`: why a stop failed, under the agent's row, in the danger colour.
-    SidenavAgentError,
-    /// `.tm-sidenav-rail-area`: an area's tiles on the rail; after the first, apart by a quiet
-    /// rule (`false` for the first).
-    SidenavRailArea(bool),
-    /// `.tm-sidenav-cell`: a project's tile on the rail, with the selected wash on the project on
-    /// screen.
-    SidenavCell(bool),
-    /// `.tm-sidenav-cell-waiting`: the Notifications icon at a waiting tile's top right.
-    SidenavCellWaiting,
     /// `.tm-hold-label`: "Daemon", muted, before HoldControl's state.
     HoldLabel,
     /// `.tm-hold-held` on AttentionText: the Pause icon and how long the daemon has held.
@@ -356,46 +319,98 @@ pub enum Class {
     Attention,
 }
 
-/// One of the four project colours, `--tm-project-1` to `-4`.
+/// One of the five project colours, `--tm-project-1` to `-5`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ProjectColour {
     One,
     Two,
     Three,
     Four,
+    Five,
 }
 
 impl ProjectColour {
-    /// The colour of the nth project down SideNav's column, counting from 0: n mod 4 + 1, so
+    /// The colour of the nth project down SideNav's column, counting from 0: n mod 5 + 1, so
     /// neighbours differ.
     pub fn nth(n: usize) -> Self {
-        match n % 4 {
+        match n % 5 {
             0 => Self::One,
             1 => Self::Two,
             2 => Self::Three,
-            _ => Self::Four,
+            3 => Self::Four,
+            _ => Self::Five,
         }
     }
 
-    /// Its number, from 1 to 4.
+    /// Its number, from 1 to 5.
     pub fn number(self) -> u8 {
         match self {
             Self::One => 1,
             Self::Two => 2,
             Self::Three => 3,
             Self::Four => 4,
+            Self::Five => 5,
         }
     }
 }
 
-/// `max-width: 60%` on `.tm-sidenav-name`: a project's name takes at most this share of its row,
-/// so its rule always shows.
-const NAME_SHARE: f32 = 0.6;
-/// `.tm-sidenav-rule`'s colour: `color-mix(in srgb, var(--tm-project) 70%, transparent)`.
-const RULE_PERCENT: f32 = 70.;
-/// `.tm-sidenav-group::before`'s colour: `color-mix(in srgb, var(--tm-project) 60%,
-/// transparent)`.
-const BRACKET_PERCENT: f32 = 60.;
+/// Behaviour a composite hangs on a component's own element, such as a drag it starts, while
+/// the component keeps its look.
+pub type Hook = Box<dyn FnOnce(Stateful<Div>) -> Stateful<Div>>;
+
+/// Starts a drag carrying `value` from the element, with `label` following the pointer in a
+/// [`DragGhost`].
+pub fn drag_hook<T: 'static>(value: T, label: SharedString) -> Hook {
+    Box::new(move |el| {
+        el.on_drag(value, move |_, _, _, cx| {
+            let label = label.clone();
+            cx.new(|_| DragGhost::new(label))
+        })
+    })
+}
+
+/// Where a drop lands on the element that takes it: in its upper or its lower half.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Half {
+    Upper,
+    Lower,
+}
+
+/// Takes a drop of a `T` on the element: `over` is the element's look while a `T` is dragged
+/// over it, and the handler learns which half of the element the drop landed in.
+pub(crate) type DropHook = Box<dyn FnOnce(Stateful<Div>, DropLook) -> Stateful<Div>>;
+
+/// How the element taking a drop looks while one is over it, and where it was last drawn.
+pub(crate) struct DropLook {
+    pub over: Rc<dyn Fn(gpui::StyleRefinement) -> gpui::StyleRefinement>,
+    pub bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
+}
+
+/// A drop of a `T`, handled by `handler` with the half it landed in.
+pub(crate) fn drop_hook<T: 'static>(
+    handler: impl Fn(&T, Half, &mut Window, &mut App) + 'static,
+) -> DropHook {
+    Box::new(move |el, look| {
+        let over = look.over.clone();
+        let bounds = look.bounds.clone();
+        el.drag_over::<T>(move |style, _, _, _| over(style))
+            .on_drop::<T>(move |value, window, cx| {
+                let lower = bounds
+                    .get()
+                    .is_some_and(|b| window.mouse_position().y > b.center().y);
+                let half = if lower { Half::Lower } else { Half::Upper };
+                handler(value, half, window, cx);
+            })
+    })
+}
+
+/// An element that notes where it is drawn, for a drop's half: put it in the element taking
+/// the drop.
+pub(crate) fn bounds_probe(cell: Rc<Cell<Option<Bounds<Pixels>>>>) -> impl IntoElement {
+    gpui::canvas(move |b, _, _| cell.set(Some(b)), |_, _, _, _| {})
+        .absolute()
+        .size_full()
+}
 
 /// A plain button of a part's own markup with a class, as SideNav's rows are `<button
 /// className="...">`: clickable, its ground the hover surface under the pointer. `id` is its
@@ -1024,271 +1039,6 @@ pub(crate) fn apply<E: Styled>(el: E, class: Class, cx: &App) -> E {
         Class::MenuName => el.whitespace_nowrap(),
         // Measured nowhere: `.tm-issue-decisions { font-size: --tm-text-small; color: muted }`.
         Class::IssueDecisions => el.text_size(text::small(cx)).text_color(colour::muted(cx)),
-        Class::SidenavProduct => {
-            let l = look::get(cx, "SideNav", "tm-sidenav-head tm-sidenav-product", rest);
-            type_of(el, &l)
-                .min_w_0()
-                .overflow_hidden()
-                .whitespace_nowrap()
-                .text_ellipsis()
-        }
-        Class::SidenavAreaName => {
-            let l = look::get(
-                cx,
-                "SideNav",
-                "tm-sidenav-area-head tm-sidenav-area-name",
-                rest,
-            );
-            type_of(el, &l)
-                .flex_1()
-                .min_w_0()
-                .overflow_hidden()
-                .whitespace_nowrap()
-                .text_ellipsis()
-        }
-        Class::SidenavNote => {
-            let l = look::get(cx, "SideNav", "tm-sidenav-group-head tm-sidenav-note", rest);
-            type_of(el, &l).flex_none()
-        }
-        Class::SidenavFold => {
-            let l = look::get(
-                cx,
-                "SideNav",
-                "tm-sidenav-fold tm-sidenav-project-head",
-                rest,
-            );
-            el.flex()
-                .flex_none()
-                .items_center()
-                .justify_center()
-                .size(l.height)
-                .text_color(l.text)
-                .rounded(l.radius)
-        }
-        Class::SidenavProjectHead(selected) => {
-            let el = el
-                .flex()
-                .items_center()
-                .gap(space::s1(cx))
-                .min_h(size::row_side(cx));
-            if selected {
-                el.bg(colour::selected_fill(cx)).rounded(shape::radius(cx))
-            } else {
-                el
-            }
-        }
-        Class::SidenavProjectRow(selected) => {
-            let l = if selected {
-                look::get(
-                    cx,
-                    "SideNav",
-                    "selected tm-sidenav-project-head tm-sidenav-project-row",
-                    rest,
-                )
-            } else {
-                look::get(
-                    cx,
-                    "SideNav",
-                    "tm-sidenav-project-head tm-sidenav-project-row",
-                    rest,
-                )
-            };
-            type_of(el, &l)
-                .flex()
-                .flex_1()
-                .items_center()
-                .gap(space::s3(cx))
-                .min_w_0()
-                .min_h(l.height)
-                .pl(l.padding.left)
-                .pr(l.padding.right)
-                .rounded(l.radius)
-        }
-        Class::SidenavTile(c) => {
-            let l = look::get(
-                cx,
-                "SideNav",
-                "tm-sidenav-project-row tm-sidenav-tile",
-                rest,
-            );
-            // `line-height: 1`: one line as tall as the letters' size.
-            el.flex()
-                .flex_none()
-                .items_center()
-                .justify_center()
-                .size(size::project_tile(cx))
-                .rounded(l.radius)
-                .bg(colour::project(cx, c.number()))
-                .text_color(colour::project_ink(cx))
-                .text_size(l.font_size)
-                .font_weight(l.font_weight)
-                .line_height(l.font_size)
-        }
-        // The colour is the row's: muted, or the text colour on the project on screen.
-        Class::SidenavName => {
-            let l = look::get(
-                cx,
-                "SideNav",
-                "tm-sidenav-name tm-sidenav-project-row",
-                rest,
-            );
-            el.flex_none()
-                .max_w(relative(NAME_SHARE))
-                .overflow_hidden()
-                .whitespace_nowrap()
-                .text_ellipsis()
-                .font_family(text::code_family(cx))
-                .text_size(l.font_size)
-                .font_weight(l.font_weight)
-        }
-        Class::SidenavRule(c, selected) => {
-            let line = if selected {
-                colour::project(cx, c.number())
-            } else {
-                colour::project_mixed(cx, c.number(), RULE_PERCENT)
-            };
-            el.flex_1()
-                .min_w(space::s4(cx))
-                .h(size::project_rule(cx))
-                .bg(line)
-        }
-        Class::SidenavWaiting => {
-            let l = look::get(
-                cx,
-                "SideNav",
-                "tm-attention-text tm-sidenav-project-row tm-sidenav-waiting",
-                rest,
-            );
-            el.flex()
-                .flex_none()
-                .items_center()
-                .gap(space::s1(cx))
-                .text_size(l.font_size)
-        }
-        // The margin puts the bracket under the middle of the project's tile.
-        Class::SidenavGroup => el
-            .relative()
-            .flex()
-            .flex_col()
-            .gap(space::s1(cx))
-            .mt(space::s1(cx))
-            .mb(space::s2(cx))
-            .ml(space::s2(cx) + size::project_tile(cx) / 2. - space::s1(cx) / 2.)
-            .pl(space::s4(cx)),
-        Class::SidenavBracket(c) => {
-            let width = space::s1(cx);
-            el.absolute()
-                .left_0()
-                .top(text::small(cx) / 2.)
-                .bottom(size::row_side(cx) / 2.)
-                .w(space::s2(cx))
-                .border_l(width)
-                .border_t(width)
-                .border_b(width)
-                .border_color(colour::project_mixed(cx, c.number(), BRACKET_PERCENT))
-        }
-        Class::SidenavGroupHead => el
-            .flex()
-            .flex_wrap()
-            .items_baseline()
-            .gap_x(space::s3(cx))
-            .min_w_0()
-            .px(space::s2(cx)),
-        Class::SidenavGroupName(c) => {
-            let l = look::get(
-                cx,
-                "SideNav",
-                "tm-sidenav-group-head tm-sidenav-group-name",
-                rest,
-            );
-            el.min_w_0()
-                .text_color(colour::project(cx, c.number()))
-                .font_family(text::code_family(cx))
-                .text_size(l.font_size)
-        }
-        Class::SidenavAgent(selected) => {
-            let l = if selected {
-                look::get(
-                    cx,
-                    "SideNav",
-                    "selected tm-sidenav-agent tm-sidenav-group",
-                    rest,
-                )
-            } else {
-                look::get(cx, "SideNav", "tm-sidenav-agent tm-sidenav-group", rest)
-            };
-            box_of(type_of(el, &l), &l)
-                .flex()
-                .flex_col()
-                .gap(space::s1(cx))
-                .min_w_0()
-                .min_h(l.height)
-        }
-        Class::SidenavAgentMain => {
-            let l = look::get(
-                cx,
-                "SideNav",
-                "tm-sidenav-agent tm-sidenav-agent-main",
-                rest,
-            );
-            el.flex()
-                .flex_1()
-                .flex_wrap()
-                .items_baseline()
-                .gap_x(space::s3(cx))
-                .min_w_0()
-                .line_height(l.height)
-        }
-        Class::SidenavAgentOn => {
-            let l = look::get(
-                cx,
-                "SideNav",
-                "tm-sidenav-agent-main tm-sidenav-agent-on",
-                rest,
-            );
-            type_of(el, &l).font_family(text::code_family(cx))
-        }
-        Class::SidenavAgentState => el
-            .flex()
-            .flex_none()
-            .items_center()
-            .gap(space::s1(cx))
-            .text_size(text::small(cx)),
-        Class::SidenavFailed => el.text_color(colour::intent_text(cx, Intent::Danger)),
-        Class::SidenavAgentError => el
-            .text_color(colour::intent_text(cx, Intent::Danger))
-            .text_size(text::small(cx)),
-        Class::SidenavRailArea(first) => {
-            let el = el.flex().flex_col().items_center().gap(space::s1(cx));
-            if first {
-                el
-            } else {
-                el.pt(space::s4(cx))
-                    .border_t(shape::border(cx))
-                    .border_color(colour::edge_quiet(cx))
-            }
-        }
-        Class::SidenavCell(selected) => {
-            let l = if selected {
-                look::get(
-                    cx,
-                    "SideNav",
-                    "selected tm-sidenav-cell tm-sidenav-rail-area",
-                    rest,
-                )
-            } else {
-                look::get(cx, "SideNav", "tm-sidenav-cell tm-sidenav-rail-area", rest)
-            };
-            el.relative()
-                .flex()
-                .items_center()
-                .justify_center()
-                .w(size::rail_cell(cx))
-                .h(l.height)
-                .rounded(l.radius)
-                .bg(l.background)
-        }
-        Class::SidenavCellWaiting => el.absolute().top_0().right_0().flex(),
         Class::HoldLabel => el.text_color(colour::muted(cx)),
         Class::HoldHeld => el.flex().items_center().gap(space::s2(cx)),
         Class::HoldFailed => el
@@ -1313,7 +1063,6 @@ pub(crate) fn apply<E: Styled>(el: E, class: Class, cx: &App) -> E {
         | Class::GroupsGroup
         | Class::NeedsHeading
         | Class::Refine
-        | Class::SidenavArea
         | Class::Attention => el,
     }
 }

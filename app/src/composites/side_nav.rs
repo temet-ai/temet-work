@@ -1,37 +1,47 @@
-//! SideNav (`temet-sidenav`): temet-work's left column, and only that: the projects in their
-//! areas, and under each project the groups working on it with their agents, laid out as Herdr's
-//! sidebar is. It takes no children: the daemon's hold has its place in the StatusBar, and what a
-//! person does to an agent is in its issue's menu.
+//! SideNav (`temet-sidenav`): temet-work's left column, and only that, drawn as Herdr's Raster
+//! sidebar: the projects in their areas, and under each project the groups working on it with
+//! their agents. It takes no children: the daemon's hold has its place in the StatusBar, and what
+//! a person does to an agent is in its issue's menu.
 //!
-//! Each area is a CutPanel whose name folds it with plus and minus; the area holding the project
-//! on screen has the moving hue edge unless `here` is off. A project's row has a tile in the
-//! project's colour with letters no other project's tile has ([`tile_text`]), its name in capitals
-//! in the code face, a rule in its colour to the fold column (full on the project on screen, whose
-//! row takes the selected wash) and, when something waits on the person, the Notifications icon
-//! and the count; a click shows the project. Projects in no area follow the areas, outside any
-//! panel. Under a project, each group's name and milestones, and its agents joined by a bracket in
-//! the project's colour: the agent's name, what it is on, and its state only when it is not the
-//! usual one, or what became of the person's stop of it. A folded area or project says what it
-//! holds. With `collapsed` the column is the rail: the project tiles in a column, the one on
-//! screen selected, the Notifications icon on one that waits. It goes in AppShell's `nav`.
+//! "Projects" heads the list. Each area is an [`AreaCard`]; the card holding the project on
+//! screen has the moving hue edge unless `here` is off. Each project is a [`ProjectHeading`]: a
+//! tile in its colour with white letters no other project's tile has ([`tile_text`]), its name in
+//! capitals and a rule in its colour, full on the project on screen and faint on the rest. Under
+//! a project, each group's [`GroupHead`] and its [`AgentRow`]s, joined by the bracket; each row
+//! ends with its time in state, when known, and its mark. Projects in no area follow the cards.
+//!
+//! With `on_move_project` a heading drags onto another heading (above or below it, by the half
+//! it lands in), onto a card (last in that area) or onto the projects in no area; with
+//! `on_move_area` a card drags by its head onto another card. With `collapsed` the column is the
+//! rail: the project tiles in a column, the one on screen selected, the Notifications mark on one
+//! that waits. It goes in AppShell's `nav`, which sizes it. SideNav arranges its components and
+//! reads only spacing and sizes.
 
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
 use gpui::{
-    AnyElement, App, AppContext, IntoElement, ParentElement, RenderOnce, SharedString,
-    StatefulInteractiveElement, Styled, Window, div,
+    AnyElement, App, Entity, IntoElement, ParentElement, RenderOnce, SharedString, Styled, Window,
+    div,
 };
 
-use crate::components::attention_text::AttentionText;
+use crate::components::agent_row::AgentRow;
+use crate::components::area_card::AreaCard;
+use crate::components::bracket::Piece;
 use crate::components::button::{Button, Size, Variant};
-use crate::components::cut_panel::CutPanel;
-use crate::components::icon::{Icon, IconName};
-use crate::components::status_tag::{Status, StatusTag};
-use crate::components::tooltip::{Placement, Tooltip};
-use crate::components::{Class, DragGhost, ProjectColour, classed, pressable};
+use crate::components::group_head::GroupHead;
+use crate::components::icon::IconName;
+use crate::components::loose_projects::LooseProjects;
+use crate::components::nav_head::NavHead;
+use crate::components::project_heading::ProjectHeading;
+use crate::components::project_tile::ProjectTile;
+use crate::components::projects_bar::ProjectsBar;
+use crate::components::rail_area::RailArea;
+use crate::components::rail_cell::RailCell;
+use crate::components::status_tag::Status;
+use crate::components::{Half, ProjectColour};
 use crate::composites::group_list::AgentDrag;
-use crate::theme::{size, space};
+use crate::theme::space;
 
 /// An agent under its group.
 #[derive(Clone, Debug, PartialEq)]
@@ -44,8 +54,11 @@ pub struct SideNavAgent {
     pub on: Option<SharedString>,
     /// The text shown on hover over the row, such as "omit · opus".
     pub detail: Option<SharedString>,
-    /// Its state, shown as a StatusTag unless it is the nav's `usual` state.
+    /// Its state, shown as a mark unless it is the nav's `usual` state.
     pub status: Status,
+    /// How long it has been in that state, such as "14m", before the mark; none when the daemon's
+    /// view does not say.
+    pub since: Option<SharedString>,
     /// A stop the person sent is on its way: "Stopping" in place of the state.
     pub stopping: bool,
     /// Why the person's stop failed: the Error icon and "Not stopped" in place of the state, and
@@ -66,6 +79,7 @@ impl SideNavAgent {
             on: None,
             detail: None,
             status,
+            since: None,
             stopping: false,
             stop_error: None,
             stopped: false,
@@ -93,7 +107,7 @@ pub struct SideNavProject {
     /// The project's own logo for its tile; without one the tile shows [`tile_text`] of its name.
     pub icon: Option<IconName>,
     /// The project's colour; without one the nth project down the column takes colour
-    /// n mod 4 + 1.
+    /// n mod 5 + 1.
     pub colour: Option<ProjectColour>,
     /// How many things in the project wait on the person; shown with the Notifications icon when
     /// above 0.
@@ -175,13 +189,103 @@ fn count(n: usize, one: &str, many: &str) -> String {
     }
 }
 
-/// "2 waiting on you".
-fn waiting_label(n: usize) -> String {
-    format!("{n} waiting on you")
+/// Where a dragged project goes: into an area (none for the projects in no area), before
+/// another project (none for last).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct SideNavPlace {
+    pub area: Option<SharedString>,
+    pub before: Option<SharedString>,
+}
+
+/// What a dragged project heading carries.
+#[derive(Clone, Debug)]
+pub struct ProjectDrag {
+    pub id: SharedString,
+}
+
+/// What a dragged area card carries.
+#[derive(Clone, Debug)]
+pub struct AreaDrag {
+    pub id: SharedString,
+}
+
+/// The item `half` of `at` in `list` puts a dropped item before: `at` itself for the upper half,
+/// and for the lower half the next one after `at` that is not the dragged item, none when
+/// that is the end.
+pub fn before_of(
+    list: &[SharedString],
+    at: &SharedString,
+    dragged: &SharedString,
+    half: Half,
+) -> Option<SharedString> {
+    match half {
+        Half::Upper => Some(at.clone()),
+        Half::Lower => list
+            .iter()
+            .skip_while(|id| *id != at)
+            .skip(1)
+            .find(|id| *id != dragged)
+            .cloned(),
+    }
+}
+
+/// Moves project `id` to `to` in `areas` and the projects in no area, as a drop of its heading
+/// asks; an id or area not there leaves both as they were.
+pub fn move_project(
+    areas: &mut [SideNavArea],
+    loose: &mut Vec<SideNavProject>,
+    id: &SharedString,
+    to: &SideNavPlace,
+) {
+    if to
+        .area
+        .as_ref()
+        .is_some_and(|a| !areas.iter().any(|x| &x.id == a))
+    {
+        return;
+    }
+    let mut moved = None;
+    for list in areas
+        .iter_mut()
+        .map(|a| &mut a.projects)
+        .chain([&mut *loose])
+    {
+        if let Some(at) = list.iter().position(|p| &p.id == id) {
+            moved = Some(list.remove(at));
+        }
+    }
+    let Some(moved) = moved else { return };
+    let list = match &to.area {
+        Some(area) => match areas.iter_mut().find(|a| &a.id == area) {
+            Some(a) => &mut a.projects,
+            None => return,
+        },
+        None => loose,
+    };
+    let at = to
+        .before
+        .as_ref()
+        .and_then(|b| list.iter().position(|p| &p.id == b))
+        .unwrap_or(list.len());
+    list.insert(at, moved);
+}
+
+/// Moves area `id` before `before` (last when none), as a drop of its card asks.
+pub fn move_area(areas: &mut Vec<SideNavArea>, id: &SharedString, before: Option<&SharedString>) {
+    let Some(from) = areas.iter().position(|a| &a.id == id) else {
+        return;
+    };
+    let moved = areas.remove(from);
+    let at = before
+        .and_then(|b| areas.iter().position(|a| &a.id == b))
+        .unwrap_or(areas.len());
+    areas.insert(at, moved);
 }
 
 type OnId = Rc<dyn Fn(&SharedString, &mut Window, &mut App)>;
 type OnCollapsed = Rc<dyn Fn(bool, &mut Window, &mut App)>;
+type OnMoveProject = Rc<dyn Fn(&SharedString, &SideNavPlace, &mut Window, &mut App)>;
+type OnMoveArea = Rc<dyn Fn(&SharedString, Option<&SharedString>, &mut Window, &mut App)>;
 
 #[derive(IntoElement)]
 pub struct SideNav {
@@ -194,10 +298,12 @@ pub struct SideNav {
     selected_agent: Option<SharedString>,
     on_select_agent: Option<OnId>,
     draggable_agents: bool,
-    usual: Status,
+    usual: Option<Status>,
     default_closed: Vec<SharedString>,
     collapsed: bool,
     on_collapsed_change: Option<OnCollapsed>,
+    on_move_project: Option<OnMoveProject>,
+    on_move_area: Option<OnMoveArea>,
 }
 
 impl SideNav {
@@ -212,10 +318,12 @@ impl SideNav {
             selected_agent: None,
             on_select_agent: None,
             draggable_agents: false,
-            usual: Status::Running,
+            usual: None,
             default_closed: Vec::new(),
             collapsed: false,
             on_collapsed_change: None,
+            on_move_project: None,
+            on_move_area: None,
         }
     }
 
@@ -225,7 +333,7 @@ impl SideNav {
         self
     }
 
-    /// Projects in no area, after the areas, outside any panel.
+    /// Projects in no area, after the cards, outside any card.
     pub fn projects(mut self, projects: Vec<SideNavProject>) -> Self {
         self.projects = projects;
         self
@@ -237,14 +345,14 @@ impl SideNav {
         self
     }
 
-    /// Gives the area holding the selected project the moving hue edge; on by default. Set it off
+    /// Gives the card holding the selected project the moving hue edge; on by default. Set it off
     /// while another panel on screen has the edge, such as an open IssuePane's.
     pub fn here(mut self, here: bool) -> Self {
         self.here = here;
         self
     }
 
-    /// Called with a project's id when its row or its tile on the rail is clicked.
+    /// Called with a project's id when its heading or its tile on the rail is clicked.
     pub fn on_select(
         mut self,
         handler: impl Fn(&SharedString, &mut Window, &mut App) + 'static,
@@ -253,7 +361,7 @@ impl SideNav {
         self
     }
 
-    /// The id of the agent the person switched to: its row takes the selected wash.
+    /// The id of the agent the person switched to: its row takes a wash of its project's colour.
     pub fn selected_agent(mut self, id: impl Into<SharedString>) -> Self {
         self.selected_agent = Some(id.into());
         self
@@ -275,9 +383,10 @@ impl SideNav {
         self
     }
 
-    /// The state most agents are in, which their rows leave unsaid; running by default.
+    /// A state the rows leave unsaid, when nearly every agent is in it. Without it every row
+    /// shows its mark.
     pub fn usual(mut self, status: Status) -> Self {
-        self.usual = status;
+        self.usual = Some(status);
         self
     }
 
@@ -303,6 +412,28 @@ impl SideNav {
         self.on_collapsed_change = Some(Rc::new(handler));
         self
     }
+
+    /// Called when the person drops a dragged project heading: onto another heading (above or
+    /// below it, by the half it lands in), onto a card (last in that area), or onto the projects
+    /// in no area (last among them). Without it projects do not drag.
+    pub fn on_move_project(
+        mut self,
+        handler: impl Fn(&SharedString, &SideNavPlace, &mut Window, &mut App) + 'static,
+    ) -> Self {
+        self.on_move_project = Some(Rc::new(handler));
+        self
+    }
+
+    /// Called when the person drops a card dragged by its head onto another card, above or below
+    /// it by the half it lands in, with the area it goes before (none for last). Without it cards
+    /// do not drag.
+    pub fn on_move_area(
+        mut self,
+        handler: impl Fn(&SharedString, Option<&SharedString>, &mut Window, &mut App) + 'static,
+    ) -> Self {
+        self.on_move_area = Some(Rc::new(handler));
+        self
+    }
 }
 
 /// What every row of the column needs to draw itself.
@@ -311,6 +442,25 @@ struct Drawing {
     order: HashMap<SharedString, usize>,
     selected: Option<SharedString>,
     on_select: Option<OnId>,
+    closed: Entity<HashSet<SharedString>>,
+    selected_agent: Option<SharedString>,
+    on_select_agent: Option<OnId>,
+    draggable: bool,
+    usual: Option<Status>,
+    on_move_project: Option<OnMoveProject>,
+    /// Each project's area (none for the projects in no area), and the ids in each list.
+    area_of: HashMap<SharedString, Option<SharedString>>,
+    lists: HashMap<Option<SharedString>, Vec<SharedString>>,
+}
+
+/// Flips whether `id` is folded.
+fn toggle(closed: &Entity<HashSet<SharedString>>, id: &SharedString, cx: &mut App) {
+    closed.update(cx, |closed, cx| {
+        if !closed.remove(id) {
+            closed.insert(id.clone());
+        }
+        cx.notify();
+    });
 }
 
 impl Drawing {
@@ -324,65 +474,106 @@ impl Drawing {
         self.selected.as_ref() == Some(&p.id)
     }
 
-    /// A project's tile: its icon, or its letters.
-    fn tile(&self, p: &SideNavProject, cx: &App) -> gpui::Div {
-        let tile = classed(Class::SidenavTile(self.colour(p)), cx);
-        match p.icon {
-            Some(icon) => tile.child(Icon::new(icon)),
-            None => tile.child(self.texts.get(&p.id).cloned().unwrap_or_default()),
-        }
+    fn is_open(&self, id: &SharedString, cx: &App) -> bool {
+        !self.closed.read(cx).contains(id)
     }
-}
 
-/// The Notifications icon and how many wait, with "N waiting on you" on hover.
-fn waiting(id: &str, n: usize, cx: &App) -> impl IntoElement {
-    Tooltip::new(
-        SharedString::from(format!("waiting-{id}")),
-        waiting_label(n),
-    )
-    .compact(true)
-    .child(
-        div().flex().child(
-            AttentionText::new()
-                .class_name(Class::SidenavWaiting)
-                .child(Icon::new(IconName::Notifications).standard_at(waiting_icon(cx)))
-                .child(n.to_string()),
-        ),
-    )
-}
+    fn letters(&self, p: &SideNavProject) -> String {
+        self.texts.get(&p.id).cloned().unwrap_or_default()
+    }
 
-/// SideNav's small icons, `size={12}`: plus, minus, the stop's and the waiting count's icon, at
-/// the side row's small text size.
-fn waiting_icon(cx: &App) -> gpui::Pixels {
-    size::small_icon(cx)
-}
+    /// A project's tile.
+    fn tile(&self, p: &SideNavProject) -> ProjectTile {
+        ProjectTile::new(self.colour(p), self.letters(p)).icon(p.icon)
+    }
 
-/// The plus or minus that folds `id`, which `closed` holds.
-fn fold(
-    id: &SharedString,
-    open: bool,
-    closed: &gpui::Entity<HashSet<SharedString>>,
-    cx: &App,
-) -> impl IntoElement {
-    let closed = closed.clone();
-    let key = id.clone();
-    pressable(Class::SidenavFold, format!("fold-{id}"), cx)
-        .child(
-            Icon::new(if open {
-                IconName::Minus
-            } else {
-                IconName::Plus
+    /// A project's heading, and under it its groups and their agents when it is open.
+    fn project(&self, p: &SideNavProject, cx: &App) -> AnyElement {
+        let open = self.is_open(&p.id, cx);
+        let colour = self.colour(p);
+        let agents: usize = p.groups.iter().map(|g| g.agents.len()).sum();
+        let mut heading =
+            ProjectHeading::new(p.id.clone(), p.name.clone(), colour, self.letters(p))
+                .icon(p.icon)
+                .shown(self.is_selected(p))
+                .note(
+                    (!open && agents > 0)
+                        .then(|| SharedString::from(count(agents, "agent", "agents"))),
+                )
+                .waiting(p.waiting);
+        if !p.groups.is_empty() {
+            let (closed, id) = (self.closed.clone(), p.id.clone());
+            heading = heading.fold(open, move |_, cx| toggle(&closed, &id, cx));
+        }
+        if let Some(handler) = self.on_select.clone() {
+            let id = p.id.clone();
+            heading = heading.on_select(move |window, cx| handler(&id, window, cx));
+        }
+        if let Some(handler) = self.on_move_project.clone() {
+            let area = self.area_of.get(&p.id).cloned().flatten();
+            let list = self.lists.get(&area).cloned().unwrap_or_default();
+            let at = p.id.clone();
+            heading = heading
+                .drag(ProjectDrag { id: p.id.clone() })
+                .on_drop::<ProjectDrag>(move |drag, half, window, cx| {
+                    if drag.id == at {
+                        return;
+                    }
+                    let place = SideNavPlace {
+                        area: area.clone(),
+                        before: before_of(&list, &at, &drag.id, half),
+                    };
+                    handler(&drag.id, &place, window, cx);
+                });
+        }
+        let groups = open.then(|| {
+            p.groups.iter().map(move |g| {
+                let count = g.agents.len();
+                div()
+                    .flex()
+                    .flex_col()
+                    .mt(space::s1(cx))
+                    .child(
+                        GroupHead::new(g.name.clone(), colour)
+                            .note(g.note.clone())
+                            .linked(count > 0),
+                    )
+                    .children(
+                        g.agents
+                            .iter()
+                            .enumerate()
+                            .map(|(k, a)| self.agent(a, colour, Piece::of_agent(k, count))),
+                    )
             })
-            .standard_at(waiting_icon(cx)),
-        )
-        .on_click(move |_, _, cx| {
-            closed.update(cx, |closed, cx| {
-                if !closed.remove(&key) {
-                    closed.insert(key.clone());
-                }
-                cx.notify();
-            });
-        })
+        });
+        div()
+            .flex()
+            .flex_col()
+            .child(heading)
+            .children(groups.into_iter().flatten())
+            .into_any_element()
+    }
+
+    /// An agent's row.
+    fn agent(&self, a: &SideNavAgent, colour: ProjectColour, piece: Piece) -> AnyElement {
+        let mut row = AgentRow::new(a.id.clone(), a.name.clone(), a.status, colour, piece)
+            .on(a.on.clone())
+            .detail(a.detail.clone())
+            .since(a.since.clone())
+            .show_mark(Some(a.status) != self.usual)
+            .stopping(a.stopping)
+            .stop_error(a.stop_error.clone())
+            .stopped(a.stopped)
+            .selected(self.selected_agent.as_ref() == Some(&a.id));
+        if let Some(handler) = self.on_select_agent.clone() {
+            let id = a.id.clone();
+            row = row.on_click(move |window, cx| handler(&id, window, cx));
+        }
+        if self.draggable {
+            row = row.drag(AgentDrag { id: a.id.clone() });
+        }
+        row.into_any_element()
+    }
 }
 
 impl RenderOnce for SideNav {
@@ -399,6 +590,21 @@ impl RenderOnce for SideNav {
             .collect();
         let names: Vec<(SharedString, SharedString)> =
             all.iter().map(|p| (p.id.clone(), p.name.clone())).collect();
+        let mut area_of = HashMap::new();
+        let mut lists: HashMap<Option<SharedString>, Vec<SharedString>> = HashMap::new();
+        for area in &self.areas {
+            for p in &area.projects {
+                area_of.insert(p.id.clone(), Some(area.id.clone()));
+                lists
+                    .entry(Some(area.id.clone()))
+                    .or_default()
+                    .push(p.id.clone());
+            }
+        }
+        for p in &self.projects {
+            area_of.insert(p.id.clone(), None);
+            lists.entry(None).or_default().push(p.id.clone());
+        }
         let drawing = Drawing {
             texts: tile_text(&names),
             order: all
@@ -408,9 +614,17 @@ impl RenderOnce for SideNav {
                 .collect(),
             selected: self.selected.clone(),
             on_select: self.on_select.clone(),
+            closed,
+            selected_agent: self.selected_agent.clone(),
+            on_select_agent: self.on_select_agent.clone(),
+            draggable: self.draggable_agents,
+            usual: self.usual,
+            on_move_project: self.on_move_project.clone(),
+            area_of,
+            lists,
         };
 
-        let toggle = self.on_collapsed_change.clone().map(|handler| {
+        let toggle_button = self.on_collapsed_change.clone().map(|handler| {
             let collapsed = self.collapsed;
             let words = if collapsed { "Expand" } else { "Collapse" };
             Button::new("sidenav-toggle")
@@ -426,80 +640,68 @@ impl RenderOnce for SideNav {
         });
 
         if self.collapsed {
-            return self.rail(&drawing, toggle, cx).into_any_element();
+            return self.rail(&drawing, toggle_button, cx).into_any_element();
         }
 
-        let head = (self.product.is_some() || toggle.is_some()).then(|| {
-            div()
-                .flex()
-                .items_center()
-                .justify_between()
-                .gap(space::s4(cx))
-                .min_h(size::row_side(cx))
-                .pl(space::s2(cx))
-                .children(
-                    self.product
-                        .clone()
-                        .map(|p| classed(Class::SidenavProduct, cx).child(p)),
-                )
-                .children(toggle)
+        let head = (self.product.is_some() || toggle_button.is_some()).then(|| {
+            NavHead::new()
+                .product(self.product.clone())
+                .children(toggle_button)
         });
-        let rows = Rows {
-            drawing: &drawing,
-            closed: &closed,
-            selected_agent: self.selected_agent.clone(),
-            on_select_agent: self.on_select_agent.clone(),
-            draggable: self.draggable_agents,
-            usual: self.usual,
-        };
-        let open_now = |id: &SharedString, cx: &App| !closed.read(cx).contains(id);
+        let area_ids: Vec<SharedString> = self.areas.iter().map(|a| a.id.clone()).collect();
         let areas: Vec<AnyElement> = self
             .areas
             .iter()
             .map(|area| {
-                let open = open_now(&area.id, cx);
-                let waiting_here: usize = area.projects.iter().map(|p| p.waiting).sum();
+                let open = drawing.is_open(&area.id, cx);
+                let waiting: usize = area.projects.iter().map(|p| p.waiting).sum();
                 let holds = area.projects.iter().any(|p| drawing.is_selected(p));
-                let head = div()
-                    .flex()
-                    .items_center()
-                    .gap(space::s3(cx))
-                    .min_h(size::row_side(cx))
-                    .pl(space::s2(cx))
-                    .child(classed(Class::SidenavAreaName, cx).child(area.name.clone()))
-                    .children((!open).then(|| {
-                        classed(Class::SidenavNote, cx).child(count(
-                            area.projects.len(),
-                            "project",
-                            "projects",
-                        ))
-                    }))
-                    .children(
-                        (!open && waiting_here > 0)
-                            .then(|| waiting(&area.id, waiting_here, cx).into_any_element()),
-                    )
-                    .child(fold(&area.id, open, &closed, cx));
-                let projects = open.then(|| {
-                    div()
-                        .flex()
-                        .flex_col()
-                        .gap(space::s1(cx))
-                        .children(area.projects.iter().map(|p| rows.project(p, cx)))
-                });
-                CutPanel::new()
-                    .class_name(Class::SidenavArea)
+                let (closed, id) = (drawing.closed.clone(), area.id.clone());
+                let mut card = AreaCard::new(area.id.clone(), area.name.clone())
+                    .open(open)
                     .here(self.here && holds)
-                    .child(head)
-                    .children(projects)
-                    .into_any_element()
+                    .note((!open).then(|| {
+                        SharedString::from(count(area.projects.len(), "project", "projects"))
+                    }))
+                    .waiting(if open { 0 } else { waiting })
+                    .on_fold(move |_, cx| toggle(&closed, &id, cx))
+                    .children(area.projects.iter().map(|p| drawing.project(p, cx)));
+                if let Some(handler) = self.on_move_project.clone() {
+                    let into = area.id.clone();
+                    card = card.on_drop::<ProjectDrag>(move |drag, _, window, cx| {
+                        let place = SideNavPlace {
+                            area: Some(into.clone()),
+                            before: None,
+                        };
+                        handler(&drag.id, &place, window, cx);
+                    });
+                }
+                if let Some(handler) = self.on_move_area.clone() {
+                    let (at, list) = (area.id.clone(), area_ids.clone());
+                    card = card
+                        .drag(AreaDrag {
+                            id: area.id.clone(),
+                        })
+                        .on_drop::<AreaDrag>(move |drag, half, window, cx| {
+                            if drag.id == at {
+                                return;
+                            }
+                            let before = before_of(&list, &at, &drag.id, half);
+                            handler(&drag.id, before.as_ref(), window, cx);
+                        });
+                }
+                card.into_any_element()
             })
             .collect();
         let loose = (!self.projects.is_empty()).then(|| {
-            div()
-                .flex()
-                .flex_col()
-                .gap(space::s1(cx))
-                .children(self.projects.iter().map(|p| rows.project(p, cx)))
+            let mut loose =
+                LooseProjects::new().children(self.projects.iter().map(|p| drawing.project(p, cx)));
+            if let Some(handler) = self.on_move_project.clone() {
+                loose = loose.on_drop::<ProjectDrag>(move |drag, _, window, cx| {
+                    handler(&drag.id, &SideNavPlace::default(), window, cx);
+                });
+            }
+            loose
         });
         div()
             .flex()
@@ -507,168 +709,16 @@ impl RenderOnce for SideNav {
             .gap(space::s4(cx))
             .min_w_0()
             .children(head)
+            .child(ProjectsBar::new())
             .children(areas)
             .children(loose)
             .into_any_element()
     }
 }
 
-/// What a project's rows need beyond [`Drawing`].
-struct Rows<'a> {
-    drawing: &'a Drawing,
-    closed: &'a gpui::Entity<HashSet<SharedString>>,
-    selected_agent: Option<SharedString>,
-    on_select_agent: Option<OnId>,
-    draggable: bool,
-    usual: Status,
-}
-
-impl Rows<'_> {
-    /// A project's row, and under it its groups and their agents when it is open.
-    fn project(&self, p: &SideNavProject, cx: &App) -> AnyElement {
-        let d = self.drawing;
-        let open = !self.closed.read(cx).contains(&p.id);
-        let selected = d.is_selected(p);
-        let colour = d.colour(p);
-        let agents: usize = p.groups.iter().map(|g| g.agents.len()).sum();
-        let mut row = pressable(
-            Class::SidenavProjectRow(selected),
-            format!("project-{}", p.id),
-            cx,
-        )
-        .child(d.tile(p, cx))
-        .child(classed(Class::SidenavName, cx).child(p.name.to_uppercase()))
-        .child(classed(Class::SidenavRule(colour, selected), cx))
-        .children(
-            (!open && agents > 0)
-                .then(|| classed(Class::SidenavNote, cx).child(count(agents, "agent", "agents"))),
-        )
-        .children((p.waiting > 0).then(|| waiting(&p.id, p.waiting, cx)));
-        if let Some(handler) = d.on_select.clone() {
-            let id = p.id.clone();
-            row = row.on_click(move |_, window, cx| handler(&id, window, cx));
-        }
-        // Every project keeps the fold's column, so the rules end in one line.
-        let fold_column = if p.groups.is_empty() {
-            classed(Class::SidenavFold, cx).into_any_element()
-        } else {
-            fold(&p.id, open, self.closed, cx).into_any_element()
-        };
-        let head = classed(Class::SidenavProjectHead(selected), cx)
-            .child(row)
-            .child(fold_column);
-        let groups = open.then(|| {
-            p.groups.iter().map(move |g| {
-                let bracket =
-                    (!g.agents.is_empty()).then(|| classed(Class::SidenavBracket(colour), cx));
-                classed(Class::SidenavGroup, cx)
-                    .children(bracket)
-                    .child(
-                        classed(Class::SidenavGroupHead, cx)
-                            .child(
-                                classed(Class::SidenavGroupName(colour), cx).child(g.name.clone()),
-                            )
-                            .children(
-                                g.note
-                                    .clone()
-                                    .map(|n| classed(Class::SidenavNote, cx).child(n)),
-                            ),
-                    )
-                    .children(g.agents.iter().map(|a| self.agent(a, cx)))
-            })
-        });
-        div()
-            .flex()
-            .flex_col()
-            .child(head)
-            .children(groups.into_iter().flatten())
-            .into_any_element()
-    }
-
-    /// An agent's row: its name and what it is on, its state when it is not the usual one, or what
-    /// became of the person's stop of it; a failed stop's reason under it.
-    fn agent(&self, a: &SideNavAgent, cx: &App) -> AnyElement {
-        let state: Option<AnyElement> = if a.stopped {
-            Some(
-                AttentionText::new()
-                    .class_name(Class::SidenavAgentState)
-                    .child(Icon::new(IconName::Stop).standard_at(waiting_icon(cx)))
-                    .child("Stopped by you")
-                    .into_any_element(),
-            )
-        } else if a.stop_error.is_some() {
-            Some(
-                classed(Class::SidenavAgentState, cx)
-                    .child(
-                        classed(Class::SidenavFailed, cx)
-                            .flex()
-                            .items_center()
-                            .gap(space::s1(cx))
-                            .child(Icon::new(IconName::Error).standard_at(waiting_icon(cx)))
-                            .child("Not stopped"),
-                    )
-                    .into_any_element(),
-            )
-        } else if a.stopping {
-            Some(
-                classed(Class::SidenavAgentState, cx)
-                    .child(classed(Class::SidenavNote, cx).child("Stopping"))
-                    .into_any_element(),
-            )
-        } else {
-            (a.status != self.usual).then(|| {
-                div()
-                    .flex_none()
-                    .child(StatusTag::new(a.status))
-                    .into_any_element()
-            })
-        };
-        let main = classed(Class::SidenavAgentMain, cx)
-            .child(div().child(a.name.clone()))
-            .children(
-                a.on.clone()
-                    .map(|on| classed(Class::SidenavAgentOn, cx).child(on)),
-            );
-        let selected = self.selected_agent.as_ref() == Some(&a.id);
-        let mut row = pressable(Class::SidenavAgent(selected), format!("agent-{}", a.id), cx)
-            .child(
-                div()
-                    .flex()
-                    .items_start()
-                    .gap(space::s3(cx))
-                    .child(main)
-                    .children(state),
-            )
-            .children(
-                a.stop_error
-                    .clone()
-                    .filter(|_| !a.stopped)
-                    .map(|why| classed(Class::SidenavAgentError, cx).child(why)),
-            );
-        if let Some(handler) = self.on_select_agent.clone() {
-            let id = a.id.clone();
-            row = row.on_click(move |_, window, cx| handler(&id, window, cx));
-        }
-        if self.draggable && !a.stopped {
-            let name = a.name.clone();
-            row = row.on_drag(AgentDrag { id: a.id.clone() }, move |_, _, _, cx| {
-                let name = name.clone();
-                cx.new(|_| DragGhost::new(name))
-            });
-        }
-        match a.detail.clone() {
-            Some(detail) => Tooltip::new(SharedString::from(format!("agent-tip-{}", a.id)), detail)
-                .compact(true)
-                .child(row)
-                .into_any_element(),
-            None => row.into_any_element(),
-        }
-    }
-}
-
 impl SideNav {
     /// The rail: the project tiles in a column, areas apart, the one on screen selected, the
-    /// Notifications icon on a tile that waits.
+    /// Notifications mark on a tile that waits.
     fn rail(
         &self,
         drawing: &Drawing,
@@ -676,40 +726,24 @@ impl SideNav {
         cx: &App,
     ) -> impl IntoElement + use<> {
         let cell = |p: &SideNavProject| {
-            let label = if p.waiting > 0 {
-                format!("{} \u{b7} {}", p.name, waiting_label(p.waiting))
-            } else {
-                p.name.to_string()
-            };
-            let mut cell = pressable(
-                Class::SidenavCell(drawing.is_selected(p)),
-                format!("rail-{}", p.id),
-                cx,
-            )
-            .child(drawing.tile(p, cx))
-            .children((p.waiting > 0).then(|| {
-                AttentionText::new().child(
-                    classed(Class::SidenavCellWaiting, cx)
-                        .child(Icon::new(IconName::Notifications).standard_at(size::rail_mark(cx))),
-                )
-            }));
+            let mut cell = RailCell::new(p.id.clone(), p.name.clone(), drawing.tile(p))
+                .selected(drawing.is_selected(p))
+                .waiting(p.waiting);
             if let Some(handler) = drawing.on_select.clone() {
                 let id = p.id.clone();
-                cell = cell.on_click(move |_, window, cx| handler(&id, window, cx));
+                cell = cell.on_click(move |window, cx| handler(&id, window, cx));
             }
-            Tooltip::new(SharedString::from(format!("rail-tip-{}", p.id)), label)
-                .compact(true)
-                .placement(Placement::Right)
-                .child(cell)
+            cell
         };
         let mut first = true;
         let mut column = |projects: &[SideNavProject]| {
-            let area =
-                classed(Class::SidenavRailArea(first), cx).children(projects.iter().map(cell));
+            let area = RailArea::new()
+                .first(first)
+                .children(projects.iter().map(cell));
             first = false;
             area
         };
-        let mut areas: Vec<gpui::Div> = self.areas.iter().map(|a| column(&a.projects)).collect();
+        let mut areas: Vec<RailArea> = self.areas.iter().map(|a| column(&a.projects)).collect();
         if !self.projects.is_empty() {
             areas.push(column(&self.projects));
         }
@@ -718,13 +752,7 @@ impl SideNav {
             .flex_col()
             .items_center()
             .gap(space::s4(cx))
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .min_h(size::row_side(cx))
-                    .children(toggle),
-            )
+            .child(NavHead::new().rail(true).children(toggle))
             .children(areas)
     }
 }
@@ -743,6 +771,110 @@ mod tests {
                 )
             })
             .collect()
+    }
+
+    fn ids(names: &[&str]) -> Vec<SharedString> {
+        names
+            .iter()
+            .map(|n| SharedString::from(n.to_string()))
+            .collect()
+    }
+
+    #[test]
+    fn a_drop_goes_before_the_heading_on_its_upper_half_and_after_it_on_its_lower() {
+        let list = ids(&["radar", "mike", "ask-kit", "tether"]);
+        let at = |id: &str| SharedString::from(id.to_string());
+        // Dropped on mike's upper half: before mike.
+        assert_eq!(
+            before_of(&list, &at("mike"), &at("tether"), Half::Upper),
+            Some(at("mike"))
+        );
+        // On its lower half: before the one after it, skipping the dragged one.
+        assert_eq!(
+            before_of(&list, &at("mike"), &at("radar"), Half::Lower),
+            Some(at("ask-kit"))
+        );
+        assert_eq!(
+            before_of(&list, &at("mike"), &at("ask-kit"), Half::Lower),
+            Some(at("tether"))
+        );
+        // After the last: none, which is last.
+        assert_eq!(
+            before_of(&list, &at("tether"), &at("radar"), Half::Lower),
+            None
+        );
+    }
+
+    fn area(id: &str, projects: &[&str]) -> SideNavArea {
+        SideNavArea {
+            id: id.to_string().into(),
+            name: id.to_string().into(),
+            projects: projects
+                .iter()
+                .map(|p| SideNavProject::new(p.to_string()))
+                .collect(),
+        }
+    }
+
+    fn order(areas: &[SideNavArea], loose: &[SideNavProject]) -> Vec<Vec<String>> {
+        areas
+            .iter()
+            .map(|a| a.projects.iter().map(|p| p.id.to_string()).collect())
+            .chain([loose.iter().map(|p| p.id.to_string()).collect()])
+            .collect()
+    }
+
+    #[test]
+    fn a_moved_project_leaves_its_list_and_lands_where_the_drop_says() {
+        let mut areas = vec![
+            area("temet", &["radar", "mike"]),
+            area("guild", &["guild-ui"]),
+        ];
+        let mut loose = vec![SideNavProject::new("dotfiles")];
+        let to = |area: Option<&str>, before: Option<&str>| SideNavPlace {
+            area: area.map(|a| a.to_string().into()),
+            before: before.map(|b| b.to_string().into()),
+        };
+        move_project(
+            &mut areas,
+            &mut loose,
+            &"mike".into(),
+            &to(Some("guild"), Some("guild-ui")),
+        );
+        assert_eq!(
+            order(&areas, &loose),
+            [vec!["radar"], vec!["mike", "guild-ui"], vec!["dotfiles"]]
+        );
+        move_project(&mut areas, &mut loose, &"radar".into(), &to(None, None));
+        assert_eq!(
+            order(&areas, &loose),
+            [vec![], vec!["mike", "guild-ui"], vec!["dotfiles", "radar"]]
+        );
+        // An area that is not there moves nothing.
+        move_project(
+            &mut areas,
+            &mut loose,
+            &"radar".into(),
+            &to(Some("ankh"), None),
+        );
+        assert_eq!(order(&areas, &loose)[2], ["dotfiles", "radar"]);
+    }
+
+    #[test]
+    fn a_moved_area_goes_before_the_one_named_or_last() {
+        let mut areas = vec![area("temet", &[]), area("guild", &[]), area("watch", &[])];
+        let names =
+            |areas: &[SideNavArea]| areas.iter().map(|a| a.id.to_string()).collect::<Vec<_>>();
+        move_area(&mut areas, &"watch".into(), Some(&"temet".into()));
+        assert_eq!(names(&areas), ["watch", "temet", "guild"]);
+        move_area(&mut areas, &"watch".into(), None);
+        assert_eq!(names(&areas), ["temet", "guild", "watch"]);
+    }
+
+    #[test]
+    fn projects_take_the_five_colours_in_turn_down_the_column() {
+        let colours: Vec<u8> = (0..7).map(|n| ProjectColour::nth(n).number()).collect();
+        assert_eq!(colours, vec![1, 2, 3, 4, 5, 1, 2]);
     }
 
     #[test]

@@ -78,6 +78,8 @@ pub const FILES: &[(&str, &[u8])] = icons![
     "menu-open",
     "stop",
     "error",
+    "folder-open",
+    "folder-close",
     "play",
 ];
 

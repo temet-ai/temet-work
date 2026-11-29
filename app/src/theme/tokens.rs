@@ -1,6 +1,8 @@
 //! The design system's tokens, from @temet-ai/design 0.2.0, commit 0f00af5 (looks measured at 3f32b70).
 //! Written by `scripts/sync-tokens` from the design system's dist/tokens.json; do not edit, run
-//! the script again.
+//! the script again. The SideNav tokens of temet-design 98c9d9d (`--tm-project-*`,
+//! `--tm-project-tile`, `--tm-text-tiny`, `--tm-nav-*`) were set by hand from its dark.css and
+//! light.css, as there is no export of that commit to sync from.
 //!
 //! A theme is one [`Tokens`] value with a field per token, named after it: `--tm-edge-quiet` is
 //! `tm_edge_quiet`. Blueprint's ramp names hold other hues in the temet theme: blue holds the
@@ -459,6 +461,22 @@ pub struct Tokens {
     pub tm_leading_pane: f32,
     /// `--tm-meter-inline-width`
     pub tm_meter_inline_width: Px,
+    /// `--tm-nav-card-radius`
+    pub tm_nav_card_radius: Px,
+    /// `--tm-nav-indent`
+    pub tm_nav_indent: Px,
+    /// `--tm-nav-line`
+    pub tm_nav_line: Px,
+    /// `--tm-nav-link`
+    pub tm_nav_link: Px,
+    /// `--tm-nav-mark`
+    pub tm_nav_mark: Px,
+    /// `--tm-nav-row-pad`
+    pub tm_nav_row_pad: Px,
+    /// `--tm-nav-row-radius`
+    pub tm_nav_row_radius: Px,
+    /// `--tm-nav-tile-radius`
+    pub tm_nav_tile_radius: Px,
     /// `--tm-needs-col-cost`
     pub tm_needs_col_cost: Px,
     /// `--tm-needs-col-count`
@@ -473,6 +491,8 @@ pub struct Tokens {
     pub tm_project_3: Rgba,
     /// `--tm-project-4`
     pub tm_project_4: Rgba,
+    /// `--tm-project-5`
+    pub tm_project_5: Rgba,
     /// `--tm-project-ink`
     pub tm_project_ink: Rgba,
     /// `--tm-project-rule`
@@ -535,6 +555,8 @@ pub struct Tokens {
     pub tm_text_section: Px,
     /// `--tm-text-small`
     pub tm_text_small: Px,
+    /// `--tm-text-tiny`
+    pub tm_text_tiny: Px,
     /// `--tm-weight-heading`
     pub tm_weight_heading: f32,
     /// The parts' looks, by component, variant and state.
@@ -870,16 +892,25 @@ pub const DARK: Tokens = Tokens {
     tm_leading_page: 1.2,                                                      // 1.2
     tm_leading_pane: 1.3,                                                      // 1.3
     tm_meter_inline_width: Px(140.0),                                          // 140px
+    tm_nav_card_radius: Px(10.0),                                              // 10px
+    tm_nav_indent: Px(20.0),                                                   // 20px
+    tm_nav_line: Px(18.0),                                                     // 18px
+    tm_nav_link: Px(2.0),                                                      // 2px
+    tm_nav_mark: Px(7.0),                                                      // 7px
+    tm_nav_row_pad: Px(3.0),                                                   // 3px
+    tm_nav_row_radius: Px(6.0),                                                // 6px
+    tm_nav_tile_radius: Px(4.0),                                               // 4px
     tm_needs_col_cost: Px(168.0),                                              // 168px
     tm_needs_col_count: Px(96.0),                                              // 96px
     tm_needs_col_deadline: Px(128.0),                                          // 128px
-    tm_project_1: Rgba(0x8bb7fdff),                                            // #8bb7fd
-    tm_project_2: Rgba(0xa05efeff),                                            // #a05efe
-    tm_project_3: Rgba(0xf2d7f3ff),                                            // #f2d7f3
-    tm_project_4: Rgba(0xd48cb0ff),                                            // #d48cb0
-    tm_project_ink: Rgba(0x14101aff),                                          // #14101a
+    tm_project_1: Rgba(0x6191f0ff),                                            // #6191f0
+    tm_project_2: Rgba(0xdc6223ff),                                            // #dc6223
+    tm_project_3: Rgba(0x5e4af3ff),                                            // #5e4af3
+    tm_project_4: Rgba(0x399d60ff),                                            // #399d60
+    tm_project_5: Rgba(0xd9639aff),                                            // #d9639a
+    tm_project_ink: Rgba(0xffffffff),                                          // #ffffff
     tm_project_rule: Px(1.5),                                                  // 1.5px
-    tm_project_tile: Px(22.0),                                                 // 22px
+    tm_project_tile: Px(18.0),                                                 // 18px
     tm_rail_cell: Px(40.0),                                                    // 40px
     tm_rise: Px(4.0),                                                          // 4px
     tm_row_side: Px(26.0),                                                     // 26px
@@ -915,6 +946,7 @@ pub const DARK: Tokens = Tokens {
     tm_text_pane: Px(16.0),                                                    // 16px
     tm_text_section: Px(14.0),                                                 // 14px
     tm_text_small: Px(12.0),                                                   // 12px
+    tm_text_tiny: Px(11.0),                                                    // 11px
     tm_weight_heading: 600.0,                                                  // 600
     looks: &DARK_LOOKS,
 };
@@ -1248,16 +1280,25 @@ pub const LIGHT: Tokens = Tokens {
     tm_leading_page: 1.2,                                                      // 1.2
     tm_leading_pane: 1.3,                                                      // 1.3
     tm_meter_inline_width: Px(140.0),                                          // 140px
+    tm_nav_card_radius: Px(10.0),                                              // 10px
+    tm_nav_indent: Px(20.0),                                                   // 20px
+    tm_nav_line: Px(18.0),                                                     // 18px
+    tm_nav_link: Px(2.0),                                                      // 2px
+    tm_nav_mark: Px(7.0),                                                      // 7px
+    tm_nav_row_pad: Px(3.0),                                                   // 3px
+    tm_nav_row_radius: Px(6.0),                                                // 6px
+    tm_nav_tile_radius: Px(4.0),                                               // 4px
     tm_needs_col_cost: Px(168.0),                                              // 168px
     tm_needs_col_count: Px(96.0),                                              // 96px
     tm_needs_col_deadline: Px(128.0),                                          // 128px
-    tm_project_1: Rgba(0x4b6ddeff),                                            // #4b6dde
-    tm_project_2: Rgba(0x4d15efff),                                            // #4d15ef
-    tm_project_3: Rgba(0x6c0b73ff),                                            // #6c0b73
-    tm_project_4: Rgba(0xb3397aff),                                            // #b3397a
+    tm_project_1: Rgba(0x6191f0ff),                                            // #6191f0
+    tm_project_2: Rgba(0xdc6223ff),                                            // #dc6223
+    tm_project_3: Rgba(0x5e4af3ff),                                            // #5e4af3
+    tm_project_4: Rgba(0x399d60ff),                                            // #399d60
+    tm_project_5: Rgba(0xd9639aff),                                            // #d9639a
     tm_project_ink: Rgba(0xffffffff),                                          // #ffffff
     tm_project_rule: Px(1.5),                                                  // 1.5px
-    tm_project_tile: Px(22.0),                                                 // 22px
+    tm_project_tile: Px(18.0),                                                 // 18px
     tm_rail_cell: Px(40.0),                                                    // 40px
     tm_rise: Px(4.0),                                                          // 4px
     tm_row_side: Px(26.0),                                                     // 26px
@@ -1293,6 +1334,7 @@ pub const LIGHT: Tokens = Tokens {
     tm_text_pane: Px(16.0),                                                    // 16px
     tm_text_section: Px(14.0),                                                 // 14px
     tm_text_small: Px(12.0),                                                   // 12px
+    tm_text_tiny: Px(11.0),                                                    // 11px
     tm_weight_heading: 600.0,                                                  // 600
     looks: &LIGHT_LOOKS,
 };
