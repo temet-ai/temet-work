@@ -83,8 +83,8 @@ crate holds today.
 | `temet-work`, the root package | core, and each part behind its own feature | Wiring only: `src/lib.rs` registers the compiled-in parts. |
 
 The desktop app will be the one front-end crate. It may depend on the core only, and it
-is the only crate allowed a UI library. It holds the design system's tokens itself
-(`app/src/theme/tokens.rs`, written by `scripts/sync-tokens`).
+is the only crate allowed a UI library. The window is designed in it: its tokens
+(`app/src/theme/tokens.rs`), rules and parts (`docs/ui.md`).
 
 What exists today:
 
@@ -434,8 +434,7 @@ In this order:
    `runtime` setting chooses between Claude Code and Codex and the `runner` setting chooses
    the runner, and the tracker, code-host, runtime and runner families are each tested with
    two adapters.
-2. The app's theme generated from the design system's tokens, then the navbar with areas
-   through review (`docs/ui.md`).
+2. The app's theme and parts, then the navbar with areas through review (`docs/ui.md`).
 3. The desktop window on GPUI, drawing the daemon's view data.
 4. Areas, stage 2: one issue across several repositories, merged in order
    (`docs/areas.md`).
