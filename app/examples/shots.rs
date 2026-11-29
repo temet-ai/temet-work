@@ -24,38 +24,40 @@ use gpui::{
 use gpui_component::Root;
 use temet_work_app::assets::{self, Assets};
 use temet_work_app::components::Intent;
-use temet_work_app::components::app_shell::AppShell;
-use temet_work_app::components::cut_panel::CutPanel;
-use temet_work_app::components::form_group::FormGroup;
-use temet_work_app::components::icon::IconName;
-use temet_work_app::components::input_group::{InputGroup, Size as InputSize};
-use temet_work_app::components::property_list::PropertyItem;
-use temet_work_app::components::radio_group::{Radio, RadioGroup};
-use temet_work_app::components::stage_tag::{Stage, StageTag};
-use temet_work_app::components::status_tag::{Status, StatusTag};
-use temet_work_app::components::tag::Tag;
-use temet_work_app::components::text_area::TextArea;
-use temet_work_app::composites::check_list::{CheckList, PlanCheck};
-use temet_work_app::composites::decision_row::{
+use temet_work_app::components::controls::form_group::FormGroup;
+use temet_work_app::components::controls::input_group::{InputGroup, Size as InputSize};
+use temet_work_app::components::controls::radio_group::{Radio, RadioGroup};
+use temet_work_app::components::controls::text_area::TextArea;
+use temet_work_app::components::labels::icon::IconName;
+use temet_work_app::components::labels::stage_tag::{Stage, StageTag};
+use temet_work_app::components::labels::status_tag::{Status, StatusTag};
+use temet_work_app::components::labels::tag::Tag;
+use temet_work_app::components::lists::property_list::PropertyItem;
+use temet_work_app::components::surfaces::app_shell::AppShell;
+use temet_work_app::components::surfaces::cut_panel::CutPanel;
+use temet_work_app::composites::board::stage_board::{BoardIssue, BoardLane, StageBoard};
+use temet_work_app::composites::daemon::problem_list::{Problem as ListProblem, ProblemList};
+use temet_work_app::composites::decisions::decision_row::{
     Decision, DecisionOption, DecisionRow, OverturnDraft, UndoCost,
 };
-use temet_work_app::composites::group_list::{GroupList, GroupListAgent, GroupListGroup};
-use temet_work_app::composites::issue_actions::{IssueActions, IssueActionsAgent};
-use temet_work_app::composites::issue_card::{IssueCard, IssueCardAgent};
-use temet_work_app::composites::issue_pane::{
+use temet_work_app::composites::decisions::needs_you::{NeedsYou, NeedsYouDecision};
+use temet_work_app::composites::issues::check_list::{CheckList, PlanCheck};
+use temet_work_app::composites::issues::issue_actions::{IssueActions, IssueActionsAgent};
+use temet_work_app::composites::issues::issue_card::{IssueCard, IssueCardAgent};
+use temet_work_app::composites::issues::issue_pane::{
     IssueDecision, IssuePane, IssuePlan, IssuePullRequest, IssueTab,
 };
-use temet_work_app::composites::issue_table::{GroupBy, IssueSummary, IssueTable};
-use temet_work_app::composites::meter_list::{MeterList, MeterListItem};
-use temet_work_app::composites::milestone_panel::MilestonePanel;
-use temet_work_app::composites::needs_you::{NeedsYou, NeedsYouDecision};
-use temet_work_app::composites::problem_list::{Problem as ListProblem, ProblemList};
-use temet_work_app::composites::refine_dialog::{RefineCheck, RefineDialog};
-use temet_work_app::composites::review_rounds::{ReviewPoint, ReviewRound};
-use temet_work_app::composites::side_nav::{
+use temet_work_app::composites::issues::issue_table::{GroupBy, IssueSummary, IssueTable};
+use temet_work_app::composites::issues::refine_dialog::{RefineCheck, RefineDialog};
+use temet_work_app::composites::issues::review_rounds::{ReviewPoint, ReviewRound};
+use temet_work_app::composites::milestones::meter_list::{MeterList, MeterListItem};
+use temet_work_app::composites::milestones::milestone_panel::MilestonePanel;
+use temet_work_app::composites::navigation::group_list::{
+    GroupList, GroupListAgent, GroupListGroup,
+};
+use temet_work_app::composites::navigation::side_nav::{
     SideNav, SideNavAgent, SideNavArea, SideNavGroup, SideNavProject,
 };
-use temet_work_app::composites::stage_board::{BoardIssue, BoardLane, StageBoard};
 use temet_work_app::daemon::Problem;
 use temet_work_app::pages::project::{Grouping, Project, ViewMode};
 use temet_work_app::{launch, sample, theme, view_map};

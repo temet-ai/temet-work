@@ -6,17 +6,17 @@ use std::collections::HashSet;
 
 use gpui::{SharedString, px};
 use temet_work_app::assets::FILES;
-use temet_work_app::components::icon::{IconName, IconSize};
-use temet_work_app::components::stage_tag::{Stage, StageTag};
-use temet_work_app::components::status_tag::Status;
+use temet_work_app::components::labels::icon::{IconName, IconSize};
+use temet_work_app::components::labels::stage_tag::{Stage, StageTag};
+use temet_work_app::components::labels::status_tag::Status;
 
-use temet_work_app::composites::decision_row::{Decision, UndoCost};
-use temet_work_app::composites::issue_pane::{IssueTab, closes, one_deadline, tabs_shown};
-use temet_work_app::composites::issue_table::{
+use temet_work_app::composites::decisions::decision_row::{Decision, UndoCost};
+use temet_work_app::composites::issues::issue_pane::{IssueTab, closes, one_deadline, tabs_shown};
+use temet_work_app::composites::issues::issue_table::{
     Columns, GroupBy, Room, colgroup, count, grouped, optional_columns, room,
 };
-use temet_work_app::composites::milestone_panel::{progress, subtitle};
-use temet_work_app::composites::refine_dialog::RefineCheck;
+use temet_work_app::composites::issues::refine_dialog::RefineCheck;
+use temet_work_app::composites::milestones::milestone_panel::{progress, subtitle};
 use temet_work_app::pages::project::{
     Grouping, Project, ViewMode, all_issues_summary, first_tab, refine_command,
 };
@@ -571,11 +571,11 @@ fn nothing_changed_sends_nothing_unless_it_is_sent_to_a_refiner() {
 
 mod board {
     use gpui::{Pixels, SharedString, px};
-    use temet_work_app::components::stage_tag::Stage;
-    use temet_work_app::composites::issue_card::decisions_phrase;
-    use temet_work_app::composites::stage_board::{
+    use temet_work_app::components::labels::stage_tag::Stage;
+    use temet_work_app::composites::board::stage_board::{
         BoardIssue, BoardLane, column_widths, lane_note, scroll_beside_pane,
     };
+    use temet_work_app::composites::issues::issue_card::decisions_phrase;
     use temet_work_app::sample;
 
     #[test]

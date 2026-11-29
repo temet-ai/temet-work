@@ -22,20 +22,24 @@ use temet_work_core::view::{
 };
 
 use crate::components::Intent;
-use crate::components::icon::IconName;
-use crate::components::stage_tag::Stage;
-use crate::components::status_tag::Status;
-use crate::composites::check_list::PlanCheck;
-use crate::composites::decision_row::{Decision as RowDecision, DecisionOption, UndoCost};
-use crate::composites::issue_actions::IssueActionsAgent;
-use crate::composites::issue_pane::{IssueDecision, IssuePlan, IssuePullRequest};
-use crate::composites::issue_table::IssueSummary;
-use crate::composites::page_header::PageFact;
-use crate::composites::problem_list::Problem;
-use crate::composites::refine_dialog::RefineCheck;
-use crate::composites::review_rounds::{ReviewPoint, ReviewRound};
-use crate::composites::side_nav::{SideNavAgent, SideNavArea, SideNavGroup, SideNavProject};
-use crate::composites::stage_board::{BoardIssue, BoardLane};
+use crate::components::labels::icon::IconName;
+use crate::components::labels::stage_tag::Stage;
+use crate::components::labels::status_tag::Status;
+use crate::composites::board::stage_board::{BoardIssue, BoardLane};
+use crate::composites::daemon::problem_list::Problem;
+use crate::composites::decisions::decision_row::{
+    Decision as RowDecision, DecisionOption, UndoCost,
+};
+use crate::composites::issues::check_list::PlanCheck;
+use crate::composites::issues::issue_actions::IssueActionsAgent;
+use crate::composites::issues::issue_pane::{IssueDecision, IssuePlan, IssuePullRequest};
+use crate::composites::issues::issue_table::IssueSummary;
+use crate::composites::issues::refine_dialog::RefineCheck;
+use crate::composites::issues::review_rounds::{ReviewPoint, ReviewRound};
+use crate::composites::navigation::page_header::PageFact;
+use crate::composites::navigation::side_nav::{
+    SideNavAgent, SideNavArea, SideNavGroup, SideNavProject,
+};
 use crate::daemon::{Daemon, Problem as DaemonProblem};
 use crate::pages::project::{
     DaemonView, FactValue, IssueDetail, IssueFact, Milestone, Notice, Project, ProjectView,

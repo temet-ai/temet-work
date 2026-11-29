@@ -29,33 +29,33 @@ use temet_work_core::model::Check;
 use temet_work_core::view::StageWord;
 
 use crate::components::Intent;
-use crate::components::app_shell::AppShell;
-use crate::components::callout::Callout;
-use crate::components::icon::IconName;
+use crate::components::class::{Class, classed};
+use crate::components::controls::segmented_control::{SegmentedControl, SegmentedControlOption};
+use crate::components::feedback::callout::Callout;
+use crate::components::feedback::{OverlayToaster, Toast};
+use crate::components::labels::icon::IconName;
+use crate::components::labels::stage_tag::Stage;
+use crate::components::labels::status_tag::{Status, StatusTag};
+use crate::components::lists::property_list::{PropertyItem, PropertyLink};
 use crate::components::motion::{self, Change};
-use crate::components::property_list::{PropertyItem, PropertyLink};
-use crate::components::segmented_control::{SegmentedControl, SegmentedControlOption};
-use crate::components::stage_tag::Stage;
-use crate::components::status_bar::StatusBar;
-use crate::components::status_tag::{Status, StatusTag};
-use crate::components::toast::{OverlayToaster, Toast};
-use crate::components::{Class, classed};
-use crate::composites::hold_control::{HoldCommand, HoldControl};
-use crate::composites::issue_actions::{IssueActions, IssueActionsAgent};
-use crate::composites::issue_card::Dismiss;
-use crate::composites::issue_pane::{
+use crate::components::surfaces::app_shell::AppShell;
+use crate::components::surfaces::status_bar::StatusBar;
+use crate::composites::board::stage_board::{BoardLane, StageBoard};
+use crate::composites::daemon::hold_control::{HoldCommand, HoldControl};
+use crate::composites::daemon::problem_list::{Problem, ProblemList};
+use crate::composites::issues::issue_actions::{IssueActions, IssueActionsAgent};
+use crate::composites::issues::issue_card::Dismiss;
+use crate::composites::issues::issue_pane::{
     IssueDecision, IssuePane, IssuePlan, IssuePullRequest, IssueTab,
 };
-use crate::composites::issue_table::{GroupBy, IssueSummary, IssueTable};
-use crate::composites::milestone_panel::MilestonePanel;
-use crate::composites::page_header::{PageFact, PageHeader};
-use crate::composites::problem_list::{Problem, ProblemList};
-use crate::composites::refine_dialog::{RefineCheck, RefineDialog, Sending};
-use crate::composites::review_rounds::ReviewRound;
-use crate::composites::side_nav::{
+use crate::composites::issues::issue_table::{GroupBy, IssueSummary, IssueTable};
+use crate::composites::issues::refine_dialog::{RefineCheck, RefineDialog, Sending};
+use crate::composites::issues::review_rounds::ReviewRound;
+use crate::composites::milestones::milestone_panel::MilestonePanel;
+use crate::composites::navigation::page_header::{PageFact, PageHeader};
+use crate::composites::navigation::side_nav::{
     SideNav, SideNavAgent, SideNavArea, SideNavPlace, SideNavProject, move_area, move_project,
 };
-use crate::composites::stage_board::{BoardLane, StageBoard};
 
 /// What the Project page shows, in the shape of its parts' props.
 #[derive(Clone, Debug, Default, PartialEq)]
