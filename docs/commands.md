@@ -238,6 +238,13 @@ give, is `null`. `--json` on any other command is refused
 with the usage; inside a value, a title, a body, a review point or a reason it is a word
 like any other.
 
+A front end follows the view instead of asking for it again and again: `watch`
+(`{"command":"watch"}` on the socket) is answered as `view` is, and the connection then
+carries a new `view` reply each time the daemon's state or its problems change, and nothing
+while they do not. The daemon builds that view once for every follower. A follower that reads
+slowly gets the latest view, not each one in between. The desktop app follows the view this
+way; the command line has no `watch`.
+
 `temet-work mcp [--allow read|act]` serves the same views and commands as MCP tools over
 standard input and output, for an agent's MCP client. At `read`, the default, it offers
 `status`, `issue`, `closed`, `screen`, `settings`, `change`, `show`, `search` and `ci`, each

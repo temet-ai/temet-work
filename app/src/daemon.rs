@@ -1,10 +1,14 @@
 //! Plumbing: the daemon's view, read over its socket and kept fresh in an entity the window
 //! observes. It draws nothing.
 //!
-//! An ask is the CLI's `send` with a deadline: one `Request { by: None, command: View }` line
-//! to the socket, one `Reply` line back, within [`VIEW_DEADLINE`] on the executor's clock. The
-//! next ask starts [`VIEW_PERIOD`] after the last one ended, so asks never overlap. A failed ask
-//! keeps the last view and marks it stale; the next good one clears the mark.
+//! The entity follows the view: one connection, one `Request { by: None, command: Watch }`
+//! line, and a `Reply` line back within [`VIEW_DEADLINE`] on the executor's clock, then another
+//! each time the daemon's state changes, on the same connection. Nothing asks again while
+//! nothing changes. A connection that fails, or that the daemon closes, as on a restart, keeps
+//! the last view and marks it stale; [`VIEW_PERIOD`] later the entity connects again, and the
+//! next view clears the mark. A daemon from before `watch` refuses it as a request it does not
+//! know; the entity then asks it for the view once a [`VIEW_PERIOD`] instead
+//! (`Request { by: None, command: View }`), as it did before.
 //!
 //! A command the person gives in the window, such as moving an issue, goes the same way: one
 //! `Request { by: None, command }` line, as a person's request, and one `Reply` line back within
@@ -17,11 +21,13 @@
 
 use std::fmt;
 use std::io::{self, BufRead, BufReader, Write};
+use std::net::Shutdown;
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
+use std::pin::Pin;
 use std::time::Duration;
 
-use futures_channel::oneshot;
+use futures_channel::{mpsc, oneshot};
 use gpui::{BackgroundExecutor, Context, FutureExt, Task, Timeout};
 use temet_work_core::command::{COMMAND_DEADLINE, VIEW_DEADLINE, VIEW_PERIOD};
 use temet_work_core::{Command, Reply, Request, View};
@@ -80,13 +86,14 @@ impl fmt::Display for Problem {
 }
 
 /// The daemon's view as the app last read it. Observers are notified only when what it holds
-/// changes, so an idle window is not redrawn on every ask.
+/// changes, so a view sent again unchanged does not redraw the window.
 pub struct Daemon {
     path: PathBuf,
     view: Option<View>,
     problem: Option<Problem>,
-    /// The loop of asks. Dropping the entity drops it, which stops the asks.
-    _asks: Task<()>,
+    /// The loop that follows the view. Dropping the entity drops it, which closes the
+    /// connection.
+    _follows: Task<()>,
 }
 
 impl Daemon {
@@ -102,28 +109,79 @@ impl Daemon {
         Self::at(path, cx)
     }
 
-    /// Asks the daemon at `path` now and then [`VIEW_PERIOD`] after each ask ends. An ask with
-    /// no answer within [`VIEW_DEADLINE`] on the executor's clock fails.
+    /// Follows the view of the daemon at `path`: the first view within [`VIEW_DEADLINE`] on the
+    /// executor's clock, then each one the daemon sends, and a new connection [`VIEW_PERIOD`]
+    /// after one fails or ends.
     pub fn at(path: PathBuf, cx: &mut Context<Self>) -> Self {
         let socket = path.clone();
-        let asks = cx.spawn(async move |this, cx| {
+        let follows = cx.spawn(async move |this, cx| {
+            // A daemon from before `watch`: asked once a period, as before.
+            let mut asking = false;
             loop {
                 let executor = cx.background_executor().clone();
-                let answer = ask(socket.clone(), &executor).await;
-                if this
-                    .update(cx, |daemon, cx| daemon.take(answer, cx))
-                    .is_err()
+                if asking {
+                    let answer = ask(socket.clone(), &executor).await;
+                    if this.update(cx, |d, cx| d.take(answer, cx)).is_err() {
+                        return;
+                    }
+                    executor.timer(VIEW_PERIOD).await;
+                    continue;
+                }
+                let (following, mut views) = match follow(&socket, VIEW_DEADLINE) {
+                    Ok(followed) => followed,
+                    Err(problem) => {
+                        if this.update(cx, |d, cx| d.take(Err(problem), cx)).is_err() {
+                            return;
+                        }
+                        executor.timer(VIEW_PERIOD).await;
+                        continue;
+                    }
+                };
+                let first = match next(&mut views)
+                    .with_timeout(VIEW_DEADLINE, &executor)
+                    .await
                 {
+                    Err(Timeout) => Err(Problem::NoAnswer {
+                        within: VIEW_DEADLINE,
+                    }),
+                    Ok(None) => Err(Problem::Unreadable {
+                        why: "the socket closed without a reply".into(),
+                    }),
+                    Ok(Some(Err(Problem::Refused { why }))) if unknown_watch(&why) => {
+                        asking = true;
+                        drop(following);
+                        continue;
+                    }
+                    Ok(Some(answer)) => answer,
+                };
+                let following_on = first.is_ok();
+                if this.update(cx, |d, cx| d.take(first, cx)).is_err() {
                     return;
                 }
-                cx.background_executor().timer(VIEW_PERIOD).await;
+                if following_on {
+                    while let Some(answer) = next(&mut views).await {
+                        if this.update(cx, |d, cx| d.take(answer, cx)).is_err() {
+                            return;
+                        }
+                    }
+                    // The daemon closed the connection, as on a restart: the view is stale
+                    // until a new connection brings one.
+                    let gone = Err(Problem::Unreadable {
+                        why: "the daemon closed the connection".into(),
+                    });
+                    if this.update(cx, |d, cx| d.take(gone, cx)).is_err() {
+                        return;
+                    }
+                }
+                drop(following);
+                executor.timer(VIEW_PERIOD).await;
             }
         });
         Self {
             path,
             view: None,
             problem: None,
-            _asks: asks,
+            _follows: follows,
         }
     }
 
@@ -132,17 +190,17 @@ impl Daemon {
         &self.path
     }
 
-    /// The last view the daemon sent; `None` before the first good ask.
+    /// The last view the daemon sent; `None` before the first.
     pub fn view(&self) -> Option<&View> {
         self.view.as_ref()
     }
 
-    /// Why the last ask failed; `None` after a good one.
+    /// Why the last connection or ask failed; `None` since a good view.
     pub fn problem(&self) -> Option<&Problem> {
         self.problem.as_ref()
     }
 
-    /// Whether the view is from an ask before the last, which failed.
+    /// Whether the view is from before a connection or ask that failed.
     pub fn stale(&self) -> bool {
         self.view.is_some() && self.problem.is_some()
     }
@@ -182,6 +240,122 @@ pub async fn send(
         Reply::View { .. } => Err(Problem::Unreadable {
             why: "a view in place of the command's answer".into(),
         }),
+    }
+}
+
+/// What the follower's reading thread hands over: each view the daemon sends, or why a line
+/// was not one.
+type Sent = Result<View, Problem>;
+
+/// The connection a follower reads, shut down when it is dropped so its reading thread ends.
+struct Following(UnixStream);
+
+impl Drop for Following {
+    fn drop(&mut self) {
+        let _ = self.0.shutdown(Shutdown::Both);
+    }
+}
+
+/// Whether a refusal says the daemon does not know `watch`, as one from before it says of a
+/// request it cannot read.
+fn unknown_watch(why: &str) -> bool {
+    why.contains("unknown variant `watch`")
+}
+
+/// The next of `views`, or `None` once the connection has ended.
+async fn next(views: &mut mpsc::UnboundedReceiver<Sent>) -> Option<Sent> {
+    std::future::poll_fn(|cx| futures_core::Stream::poll_next(Pin::new(&mut *views), cx)).await
+}
+
+/// Connects to the socket at `path`, asks to follow the view, and hands each reply to the
+/// returned channel from a thread of its own: the first within `deadline` in real time, the
+/// later ones as they come. The channel ends when the connection does.
+fn follow(
+    path: &Path,
+    deadline: Duration,
+) -> Result<(Following, mpsc::UnboundedReceiver<Sent>), Problem> {
+    let stream = UnixStream::connect(path).map_err(|_| Problem::NoSocket {
+        path: path.to_path_buf(),
+    })?;
+    let mine = stream
+        .try_clone()
+        .map_err(|e| Problem::Unreadable { why: e.to_string() })?;
+    let (sent, views) = mpsc::unbounded();
+    std::thread::Builder::new()
+        .name("temet-work-follow".into())
+        .spawn(move || read_views(&stream, deadline, &sent))
+        .map_err(|e| Problem::Unreadable { why: e.to_string() })?;
+    Ok((Following(mine), views))
+}
+
+/// The follower's reading thread: sends the `watch` request, then reads reply lines until the
+/// connection ends, waiting at most `deadline` for the first.
+fn read_views(stream: &UnixStream, deadline: Duration, sent: &mpsc::UnboundedSender<Sent>) {
+    let failed = |e: io::Error| match e.kind() {
+        io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut => {
+            Problem::NoAnswer { within: deadline }
+        }
+        _ => Problem::Unreadable { why: e.to_string() },
+    };
+    let ask = || -> Result<(), Problem> {
+        stream.set_write_timeout(Some(deadline)).map_err(failed)?;
+        stream.set_read_timeout(Some(deadline)).map_err(failed)?;
+        let request = Request::new(None, Command::Watch);
+        let line = serde_json::to_string(&request)
+            .map_err(|e| Problem::Unreadable { why: e.to_string() })?;
+        writeln!(&*stream, "{line}").map_err(failed)
+    };
+    // A connection that will carry no views is closed once its answer is handed over, so
+    // whoever waits for it to end finds the answer there.
+    let end = |answer: Sent| {
+        let _ = sent.unbounded_send(answer);
+        let _ = stream.shutdown(Shutdown::Both);
+    };
+    if let Err(problem) = ask() {
+        end(Err(problem));
+        return;
+    }
+    let mut reader = BufReader::new(stream);
+    let mut first = true;
+    loop {
+        let mut line = String::new();
+        match reader.read_line(&mut line) {
+            // Ended with no view, the connection is closed here too.
+            Ok(0) if first => {
+                let _ = stream.shutdown(Shutdown::Both);
+                return;
+            }
+            Ok(0) => return,
+            Ok(_) => {}
+            Err(e) => {
+                // A follower that was shut down, or a later read that failed, just ends.
+                if first {
+                    end(Err(failed(e)));
+                }
+                return;
+            }
+        }
+        let was_first = std::mem::replace(&mut first, false);
+        if was_first {
+            // Later views come when the state changes, which may be hours apart.
+            let _ = stream.set_read_timeout(None);
+        }
+        let answer = match serde_json::from_str::<Reply>(&line) {
+            Ok(Reply::View { view }) => Ok(view),
+            Ok(Reply::Refused { why }) => Err(Problem::Refused { why }),
+            Ok(Reply::Done { text }) => Err(Problem::Unreadable {
+                why: format!("a done reply in place of a view: {text}"),
+            }),
+            Err(e) => Err(Problem::Unreadable { why: e.to_string() }),
+        };
+        // The first answer is not a view: the daemon follows nothing on this connection.
+        if was_first && answer.is_err() {
+            end(answer);
+            return;
+        }
+        if sent.unbounded_send(answer).is_err() {
+            return;
+        }
     }
 }
 
