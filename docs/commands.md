@@ -302,8 +302,9 @@ the command line exits 1 on it.
   nothing matches it says so. The words after PROJECT make the pattern.
 - `ci ISSUE` prints each of the issue's pull requests with each of its checks and the
   check's state: `passed`, `failed`, `running`, `waiting`, `skipped` or `cancelled`.
-  After them comes the output of each failing check's failed steps, whole: on GitHub what
-  `gh run view --job JOB --log-failed` gives, on GitLab the failed job's log. A failing
+  After them comes the output of each failing check's failed steps, whole: on GitHub the
+  lines of the Actions job's log written while its failed steps ran, by the steps' start
+  and end times, on GitLab the failed job's log. A failing
   check the code host keeps no log of, such as one an outside app reports, prints its
   summary and web address instead.
 

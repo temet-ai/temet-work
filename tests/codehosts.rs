@@ -12,13 +12,51 @@ use temet_work_core::{Effect, Event, Outcome, World};
 
 type Seen = Arc<Mutex<Vec<String>>>;
 
-struct Gh(Seen);
-
-impl temet_work_codehost_github::Transport for Gh {
-    fn gh(&mut self, args: &[&str]) -> Result<String, String> {
-        self.0.lock().expect("lock").push(args.join(" "));
-        Ok(r#"{"number":5,"state":"OPEN","mergeable":"MERGEABLE","statusCheckRollup":[{"__typename":"CheckRun","name":"rust","status":"COMPLETED","conclusion":"SUCCESS"}]}"#.into())
-    }
+/// GitHub's REST API for pull request 5 of ankh-morpork/watch, on a local
+/// socket: open, with one check that passed. It notes the path of each request.
+fn github(seen: Seen) -> String {
+    use std::io::{BufRead, BufReader, Write};
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
+    let base = format!("http://{}", listener.local_addr().expect("address"));
+    std::thread::spawn(move || {
+        for stream in listener.incoming().flatten() {
+            let mut reader = BufReader::new(stream.try_clone().expect("clone"));
+            let mut line = String::new();
+            let _ = reader.read_line(&mut line);
+            let path = line
+                .split_whitespace()
+                .nth(1)
+                .unwrap_or_default()
+                .to_string();
+            loop {
+                let mut header = String::new();
+                if reader.read_line(&mut header).unwrap_or(0) == 0 || header.trim().is_empty() {
+                    break;
+                }
+            }
+            seen.lock().expect("lock").push(path.clone());
+            let body = match path.as_str() {
+                "/repos/ankh-morpork/watch/pulls/5" => {
+                    r#"{"number":5,"state":"open","mergeable_state":"clean","head":{"sha":"c0ffee"}}"#
+                }
+                "/repos/ankh-morpork/watch/commits/c0ffee/check-runs?per_page=100" => {
+                    r#"{"total_count":1,"check_runs":[{"name":"rust","status":"completed","conclusion":"success"}]}"#
+                }
+                "/repos/ankh-morpork/watch/commits/c0ffee/status" => {
+                    r#"{"state":"pending","statuses":[]}"#
+                }
+                _ => r#"{"message":"Not Found"}"#,
+            };
+            let status = if body.contains("Not Found") { 404 } else { 200 };
+            let mut stream = stream;
+            let _ = write!(
+                stream,
+                "HTTP/1.1 {status} X\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+                body.len()
+            );
+        }
+    });
+    base
 }
 
 struct Gl(Seen);
@@ -69,9 +107,8 @@ fn world() -> World {
 fn each_project_reads_its_pull_request_through_the_adapter_its_code_host_names() {
     let (gh, gl) = (Seen::default(), Seen::default());
     let mut part = CodeHosts::default();
-    part.add(Box::new(temet_work_codehost_github::GitHub::with(
-        Box::new(Gh(gh.clone())),
-    )));
+    let api = temet_work_codehost_github::Api::new(&github(gh.clone()), None).expect("api");
+    part.add(Box::new(temet_work_codehost_github::GitHub::with(api)));
     part.add(Box::new(temet_work_codehost_gitlab::GitLab::with(
         Box::new(Gl(gl.clone())),
     )));
@@ -95,10 +132,13 @@ fn each_project_reads_its_pull_request_through_the_adapter_its_code_host_names()
     );
     let gh = gh.lock().expect("lock").clone();
     let gl = gl.lock().expect("lock").clone();
-    assert_eq!(gh.len(), 1);
-    assert!(
-        gh[0].starts_with("pr view 5 -R ankh-morpork/watch"),
-        "{gh:?}"
+    assert_eq!(
+        gh,
+        [
+            "/repos/ankh-morpork/watch/pulls/5",
+            "/repos/ankh-morpork/watch/commits/c0ffee/check-runs?per_page=100",
+            "/repos/ankh-morpork/watch/commits/c0ffee/status"
+        ]
     );
     assert_eq!(
         gl,

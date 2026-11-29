@@ -9,6 +9,10 @@ publish.workspace = true
 [dependencies]
 temet-work-codehost.workspace = true
 serde_json.workspace = true
+octocrab.workspace = true
+tokio.workspace = true
+http.workspace = true
+jiff.workspace = true
 
 [features]
 # Runs tests/contract.rs against GitHub (read only).

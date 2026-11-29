@@ -1,0 +1,10 @@
+{
+ "total_count": 1,
+ "workflow_runs": [
+  {
+   "name": "CI",
+   "status": "completed",
+   "conclusion": "success"
+  }
+ ]
+}

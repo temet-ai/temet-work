@@ -1750,8 +1750,12 @@ dependencies = [
 name = "temet-work-codehost-github"
 version = "0.0.1"
 dependencies = [
+ "http",
+ "jiff",
+ "octocrab",
  "serde_json",
  "temet-work-codehost",
+ "tokio",
 ]
 
 [[package]]

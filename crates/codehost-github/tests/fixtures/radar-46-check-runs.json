@@ -1,0 +1,65 @@
+{
+ "total_count": 5,
+ "check_runs": [
+  {
+   "id": 119754241871,
+   "name": "secrets",
+   "status": "completed",
+   "conclusion": "success",
+   "html_url": "https://github.com/temet-ai/radar/actions/runs/39757830147/job/119754241871",
+   "details_url": "https://github.com/temet-ai/radar/actions/runs/39757830147/job/119754241871",
+   "output": {
+    "title": null,
+    "summary": null
+   }
+  },
+  {
+   "id": 119754241863,
+   "name": "docs",
+   "status": "completed",
+   "conclusion": "success",
+   "html_url": "https://github.com/temet-ai/radar/actions/runs/39757830147/job/119754241863",
+   "details_url": "https://github.com/temet-ai/radar/actions/runs/39757830147/job/119754241863",
+   "output": {
+    "title": null,
+    "summary": null
+   }
+  },
+  {
+   "id": 119754241848,
+   "name": "ink",
+   "status": "completed",
+   "conclusion": "success",
+   "html_url": "https://github.com/temet-ai/radar/actions/runs/39757830147/job/119754241848",
+   "details_url": "https://github.com/temet-ai/radar/actions/runs/39757830147/job/119754241848",
+   "output": {
+    "title": null,
+    "summary": null
+   }
+  },
+  {
+   "id": 119754241644,
+   "name": "sidecar",
+   "status": "completed",
+   "conclusion": "success",
+   "html_url": "https://github.com/temet-ai/radar/actions/runs/39757830147/job/119754241644",
+   "details_url": "https://github.com/temet-ai/radar/actions/runs/39757830147/job/119754241644",
+   "output": {
+    "title": null,
+    "summary": null
+   }
+  },
+  {
+   "id": 119754241492,
+   "name": "rust",
+   "status": "completed",
+   "conclusion": "success",
+   "html_url": "https://github.com/temet-ai/radar/actions/runs/39757830147/job/119754241492",
+   "details_url": "https://github.com/temet-ai/radar/actions/runs/39757830147/job/119754241492",
+   "output": {
+    "title": null,
+    "summary": null
+   }
+  }
+ ]
+}

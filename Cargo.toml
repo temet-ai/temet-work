@@ -28,6 +28,8 @@ tokio = { version = "1", default-features = false, features = ["rt-multi-thread"
 # GitHub's REST API for the GitHub adapters, with its cache of ETags, so a read
 # of something unchanged comes back 304 and costs no rate limit.
 octocrab = { version = "0.54", default-features = false, features = ["default-client", "rustls", "rustls-ring", "follow-redirect", "timeout"] }
+# The request and header types octocrab's cache takes.
+http = "1"
 temet-work-core = { path = "crates/core" }
 temet-work-tracker = { path = "crates/tracker" }
 temet-work-codehost = { path = "crates/codehost" }
