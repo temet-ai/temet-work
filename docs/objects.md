@@ -3,6 +3,7 @@ session_id:
   - 7bb2fb4e-ea63-41fd-bb34-aad02f0a2882
   - c14f6d16-7688-4e50-99d4-32021f0e29db
   - a8be342d-b7b2-4e65-bf6b-bcd753f14a12
+  - e8a3f968-4a28-4974-9d3e-a7c97cb4efd3
 ---
 
 # What temet-work holds
@@ -24,7 +25,6 @@ its tracker gives. The other objects are not built yet.
 | Agent | a group | One session: its role (refiner, author, reviewer, arbiter, investigator), machine, work folder, terminal and state. The settings give its runtime and model by its issue and role (`docs/settings.md`). |
 | Machine | the app | Where agents run, with its build slots. |
 | Limit | the app | A runtime account's usage windows (Claude 5 hours and 7 days, Codex 5 hours). |
-| Style guide | the app | Tokens, components, the ban list and the checks used when reviewing UI work. A project may set its accent, display face and density. |
 | Rule | the app or a project | A line in an agent's brief or in the config, with where it came from (a ruling, an overturned decision, a measured change), its state (proposed, kept or dropped; on trial and reverted are not built) and what it is measured by. |
 | Milestone | a project or area | From the tracker. A group's focus is a list of milestones. |
 | Issue | a project, in a milestone or none | From the tracker. One group at a time takes it through the loop. |
@@ -49,6 +49,6 @@ can overturn, and overturns change the rules agents work by.
 
 | Column | Objects |
 |---|---|
-| Left: spans every project | projects, groups and their agents, machines and limits, the style guide, rules |
+| Left: spans every project | projects, groups and their agents, machines and limits, rules |
 | Middle: the selected project | milestones, issues grouped by milestone, stage or group, work folders |
 | Right: what was clicked | an issue's plan, pull request, review rounds and decisions; or an agent's terminal and decisions |

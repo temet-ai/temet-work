@@ -81,8 +81,6 @@ pub fn parts_with(daemon_host: Option<String>, log: Option<&Path>) -> Vec<Box<dy
     }
     #[cfg(feature = "store")]
     parts.push(Box::new(temet_work_store::Store));
-    #[cfg(feature = "style")]
-    parts.push(Box::new(temet_work_style::Style));
     #[cfg(feature = "mike")]
     parts.push(Box::new(temet_work_mike::Mike));
     parts

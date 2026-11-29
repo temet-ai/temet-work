@@ -79,8 +79,8 @@ impl std::fmt::Debug for Answer {
 }
 
 /// A part of temet-work: a family of adapters (trackers, runners, agent
-/// runtimes) or a service such as storage or the style guide. The root package
-/// registers each compiled-in part once, behind its own feature.
+/// runtimes) or a service such as storage. The root package registers each
+/// compiled-in part once, behind its own feature.
 pub trait Part: Send {
     /// A short, stable id. It is also the part's feature name.
     fn id(&self) -> &'static str;

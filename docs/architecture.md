@@ -15,6 +15,7 @@ session_id:
   - 3ee4a4e0-4c22-4ed9-ad8f-7d0dd362241c
   - 7d4c9131-a05c-43ac-ba6d-09406c95b2c6
   - 4d123743-0a41-4a7c-ace3-66065682cc3b
+  - e8a3f968-4a28-4974-9d3e-a7c97cb4efd3
 ---
 
 # temet-work architecture
@@ -77,13 +78,13 @@ crate holds today.
 | `temet-work-codehost-gitlab` | codehost only | GitLab merge requests. |
 | `temet-work-deploy` | core | Runs a project's deploy and verify commands after a merge. |
 | `temet-work-store` | core | SQLite and the event log. |
-| `temet-work-style` | core | The style guide: tokens, the generated palette, the ban list as data, and the check used when reviewing UI work. |
 | `github-rest` | nothing in the workspace | GitHub's REST API as the GitHub adapters call it: conditional reads with ETags, writes sent once, timeouts and body caps, lists read page by page. It names nothing of temet-work. |
 | `temet-work-mike` | core | Optional. Reads capture, corrected turns and lessons from a mike proxy as input to the improvement loop. |
 | `temet-work`, the root package | core, and each part behind its own feature | Wiring only: `src/lib.rs` registers the compiled-in parts. |
 
-The desktop app will be the one front-end crate. It may depend on the core and on
-`temet-work-style`, and it is the only crate allowed a UI library.
+The desktop app will be the one front-end crate. It may depend on the core only, and it
+is the only crate allowed a UI library. It holds the design system's tokens itself
+(`app/src/theme/tokens.rs`, written by `scripts/sync-tokens`).
 
 What exists today:
 
@@ -101,7 +102,6 @@ What exists today:
 | `temet-work-codehost-gitlab` | merge requests through `glab` and its sign-in, with each one's source branch, merged with `--squash`, `--rebase` or neither; a pipeline reads as failed once a job that may not fail has failed; each job of a merge request's pipeline, with each failed job's log; clones from `https://HOST/REPO.git` and reads a merge request's head at `refs/merge-requests/N/head`; passes the contract on recorded output and, read only, against GitLab (`--features live`) |
 | `temet-work-deploy` | runs the deploy command after a merge and the verify command after a deploy, each on its own thread, one at a time per project and `run_in` folder; a failed deploy is listed as a problem, a failed verify sends the issue back to ready and lists it as a problem until it is done; a handoff line naming a build other than the daemon's runs the deploy again, up to three times, then waits for `temet-work retry ISSUE` |
 | `temet-work-store` | the event log: one JSON line per event, numbered from 1, synced before it counts; a half-written last line is dropped on reading, a damaged earlier line is an error; replaying the log gives the same state as applying the events |
-| `temet-work-style` | the design system's tokens as Rust constants, written by `scripts/sync-tokens`; the ban list; tests that hold the tokens to the design system's rules. `docs/ui.md` maps the app's parts to the design system |
 | mike | a skeleton |
 | `temet-work`, the root package | the parts, the configuration (`docs/configuration.md`), `temet-workd`, which syncs GitHub issues, starts agents and answers commands on its socket after reading who sent each, and the `temet-work` command line (`docs/commands.md`) |
 

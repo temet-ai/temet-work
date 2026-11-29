@@ -1,6 +1,6 @@
 //! Motion: how the window's parts move. Each movement is one of the design system's
 //! (`MOVEMENTS` in its `ui/src/motion/movements.ts`), which `scripts/sync-tokens` writes into
-//! `temet-work-style` from the design system's export: every duration, delay, curve, from and to
+//! `app/src/theme/tokens.rs` from the design system's export: every duration, delay, curve, from and to
 //! value and reduced-motion rule played here is read from that table, through the theme module.
 //! This module holds only the code that plays them in GPUI.
 //!

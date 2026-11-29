@@ -42,7 +42,6 @@ temet-work-runner-herdr = { path = "crates/runner-herdr" }
 temet-work-runtime-claude = { path = "crates/runtime-claude" }
 temet-work-runtime-codex = { path = "crates/runtime-codex" }
 temet-work-store = { path = "crates/store" }
-temet-work-style = { path = "crates/style" }
 temet-work-mike = { path = "crates/mike" }
 
 [workspace.lints.rust]
@@ -65,14 +64,13 @@ publish.workspace = true
 # family. `cargo run --no-default-features --features tracker` builds one part
 # alone; scripts/check-mixes builds every mix that matters.
 [features]
-default = ["tracker", "runner", "runtime", "codehost", "deploy", "store", "style", "mike", "tracker-github", "tracker-jira", "runner-herdr", "runtime-claude", "runtime-codex", "codehost-github", "codehost-gitlab"]
+default = ["tracker", "runner", "runtime", "codehost", "deploy", "store", "mike", "tracker-github", "tracker-jira", "runner-herdr", "runtime-claude", "runtime-codex", "codehost-github", "codehost-gitlab"]
 tracker = ["dep:temet-work-tracker"]
 runner = ["dep:temet-work-runner"]
 runtime = ["dep:temet-work-runtime"]
 codehost = ["dep:temet-work-codehost"]
 deploy = ["dep:temet-work-deploy"]
 store = ["dep:temet-work-store"]
-style = ["dep:temet-work-style"]
 mike = ["dep:temet-work-mike"]
 tracker-github = ["tracker", "dep:temet-work-tracker-github"]
 tracker-jira = ["tracker", "dep:temet-work-tracker-jira"]
@@ -98,7 +96,6 @@ temet-work-runtime = { workspace = true, optional = true }
 temet-work-codehost = { workspace = true, optional = true }
 temet-work-deploy = { workspace = true, optional = true }
 temet-work-store = { workspace = true, optional = true }
-temet-work-style = { workspace = true, optional = true }
 temet-work-mike = { workspace = true, optional = true }
 temet-work-tracker-github = { workspace = true, optional = true }
 temet-work-tracker-jira = { workspace = true, optional = true }

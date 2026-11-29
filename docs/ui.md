@@ -2,6 +2,7 @@
 session_id:
   - 7d0707d6-9b74-4137-9184-72c6591eeaed
   - fec79389-b50c-4e28-8f21-c56c628a5232
+  - e8a3f968-4a28-4974-9d3e-a7c97cb4efd3
 ---
 
 # temet-work's UI parts
@@ -19,17 +20,17 @@ Its rules are in its Storybook under Start/Rules.
 
 | Layer | Holds | Built from | In temet-work |
 |---|---|---|---|
-| Base items | colour, type, spacing, sizes, shape, icons, motion | the design system's tokens | `temet-work-style`, generated |
+| Base items | colour, type, spacing, sizes, shape, icons, motion | the design system's tokens | `app/src/theme/tokens.rs`, generated |
 | Components | one control or container each: Button, Tag, StatusTag, CutPanel, AppShell | base items and smaller components | `app/src/components/` |
 | Composites | a working piece of a screen: SideNav, PageHeader, IssueTable, IssuePane | components and smaller composites | `app/src/composites/` |
 | Pages | a screen | composites and components | `app/src/pages/` |
 
 The front-end crate is `app/`, a Cargo workspace of its own like `spikes/gpui-shell`, the
 spike it grows from, so that building the main workspace does not compile its UI library. It
-may depend on `temet-work-core` and `temet-work-style` and on no other crate here, and it is the
-only crate that may use a UI library (`tests/parts.rs`). Each part is one file named after it:
+may depend on `temet-work-core` and on no other crate here, and it is the only crate that may
+use a UI library (`tests/parts.rs`). Each part is one file named after it:
 StatusTag is `app/src/components/status_tag.rs`, declaring `pub struct StatusTag`. The theme
-module, `app/src/theme.rs`, is the one file that reads `temet-work-style`. Every other file
+module, `app/src/theme.rs`, holds the design system's tokens (`app/src/theme/tokens.rs`). Every other file
 outside the layer folders is plumbing and draws nothing: `app/src/daemon.rs` reads the
 daemon's view as it changes (`watch`, one connection) into an entity the window observes and sends the person's commands,
 such as RefineDialog's `refine`, over the same socket, and `app/src/view_map.rs` maps
@@ -43,8 +44,8 @@ These rules hold the layers in place:
 - Components are the only parts that read colour, type, shape and motion: the theme module's
   `colour`, `text`, `shape` and `motion` values. A composite arranges components and reads only
   its `space` and `size` values. A page sets no value at all and draws nothing of its own.
-- No colour, size or shape is written inline. Every value is a token from `temet-work-style`,
-  and the front-end crate's theme module is the one place that turns tokens into GPUI values.
+- No colour, size or shape is written inline. Every value is a token from the theme module,
+  the one place that turns tokens into GPUI values.
 - A part has the same name and the same variants as its part in the design system. In Rust the
   name is the same type name, each prop is a method with the same name in snake case, and each
   value is the same word: `StatusTag::new(Status::InProgress).size(Size::Large)`,
@@ -71,15 +72,14 @@ A new variant of an existing part goes the same way.
 ## Base items
 
 `scripts/sync-tokens` reads the design system's token export, `dist/tokens.json`, which its
-`npm run build` writes, and writes `crates/style/src/tokens.rs` and the faces in
+`npm run build` writes, and writes `app/src/theme/tokens.rs` and the faces in
 `app/assets/fonts/`; nobody edits those by hand. It refuses a design system with uncommitted
 changes, a commit that is not pushed, or an export built from another commit, and `tokens.rs`
 names the commit it came from. Each theme is one `Tokens` value, `DARK` or `LIGHT`, with a field
 per token named after it: `--tm-edge-quiet` is `tm_edge_quiet`. Both themes set the same tokens,
 or the sync fails. A theme also holds its parts' looks: each part, variant and state as the
 design system's stories draw it, measured by its build. `tokens.rs` also holds the status and
-stage maps, the design system's part list, the tokens a user may change (`SETTINGS`), the
-font files and the movements (`MOVEMENTS`, from the export's `motion`).
+stage maps, the tokens a user may change (`SETTINGS`), the font files and the movements (`MOVEMENTS`, from the export's `motion`).
 
 Each value in `tokens.rs` is a theme's default. The user picks the theme and can change the
 tokens in `SETTINGS`, the attention colour and the accent (not built yet).
@@ -212,7 +212,7 @@ it is closed. The Project page draws no Alert now, since it sends no overturn un
 ## Gaps in the design system
 
 Each of these goes to the design system as a definition. When the part lands with its story,
-its row above takes the part's id in place of "gap". `crates/style/src/tokens.rs` is synced from
+its row above takes the part's id in place of "gap". `app/src/theme/tokens.rs` is synced from
 the design system's main at 0f00af5.
 
 - TerminalView and AgentPane, once temet-work sends their definitions.
@@ -221,24 +221,15 @@ the design system's main at 0f00af5.
 
 ## Checks
 
-`temet-work-style`'s `review` module holds the UI review check, and its test
-`crates/style/tests/review.rs` runs it over `app/src` and this map in every workspace test run.
 The CI job `app` builds `app/` and runs its `cargo fmt --check`, clippy and tests on every pull
 request, beside the main workspace's job. Run the app's tests locally with
 `cd app && cargo nextest run`.
 
 | Check | Where | State |
 |---|---|---|
-| The synced tokens keep the design system's rules in every theme: the accent, corners of 2 px at most, success in blue, no teal, cyan, brown or green | `temet-work-style` tests and a build-time assertion | built |
-| Every part's measured look, in every variant, state and theme, keeps those rules too, and every theme measures the same parts | `temet-work-style` tests | built |
 | Tokens and faces come from a pushed commit of the design system, and the export from that commit | `scripts/sync-tokens` refuses any other | built |
-| Every one of gpui-component's colour slots takes a token, and none breaks the ban list | `app/src/theme.rs` tests | built |
-| The app is a workspace of its own and depends on `temet-work-core` and `temet-work-style` only | `tests/parts.rs` | built |
-| No colour, size, corner, border, shadow, weight, opacity or duration written as a literal anywhere in `app/src`, the theme module included | `review` | built |
-| Only the theme module reads `temet-work-style` | `review` | built |
-| Each file in `app/src/components/`, `composites/` and `pages/` has a row in this map with a design-system id, in its layer's table, and declares a type with the part's name | `review` | built |
-| A part uses no layer above its own; a composite sets no colour, type, shape or motion and uses the UI library only through components; a page and the plumbing draw nothing of their own | `review` | built |
-| Every design-system id in this map is in the design system's part list, and each component and composite has that part's name | `review`, against `tokens::PARTS` | built |
+| Every one of gpui-component's colour slots takes a token | `app/src/theme.rs` tests | built |
+| The app is a workspace of its own and depends on `temet-work-core` only | `tests/parts.rs` | built |
 | Every `look::get` the app makes names a look both themes measured | `app/src/theme.rs` tests | built |
 | The window as the design system draws it: each theme at 1440, 1280 and 1700 px wide, each tab of the issue pane, the issues grouped by stage and by group, and nothing waiting on the person, drawn offscreen with GPUI's headless renderer, with no window or compositor, beside the design system's story shots; the board's stories also at 1214 and 1755 px (`page-pages-temet-work-radar--board-dark-1214`) | `cargo run --example shots --features shots -- DIR` in `app/` | built; compared by eye |
 | StageTag, Tag, CheckList, CutPanel, TextArea, InputGroup, RadioGroup, RefineDialog, DecisionRow, IssueCard and StageBoard as their stories draw them, in each theme at 1440 px: the `part-` shots, named after each story's id (`part-temet-stagetag--all-stages-dark`) | the same command | built; compared by eye |

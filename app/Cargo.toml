@@ -8,8 +8,8 @@ publish = false
 description = "temet-work's desktop app: draws the daemon's view data from the temet design system's parts"
 
 # The app is a workspace of its own, so building the main workspace does not compile its UI
-# library. It depends on temet-work-core and temet-work-style and on no other crate of the
-# repository (tests/parts.rs checks this). docs/ui.md says which part is built from which.
+# library. It depends on temet-work-core and on no other crate of the repository
+# (tests/parts.rs checks this). docs/ui.md says which part is built from which.
 
 [dependencies]
 # gpui-component 0.11.0 is built on `gpui-pre`, a crates.io snapshot of zed@f126950, not on
@@ -28,7 +28,6 @@ serde_json = "1"
 # builds chrono with its clock, so this adds no crate.
 chrono = { version = "0.4", default-features = false, features = ["clock"] }
 temet-work-core = { path = "../crates/core" }
-temet-work-style = { path = "../crates/style" }
 # GPUI's text system and offscreen renderer, for the screenshot tool only (feature `shots`).
 gpui_wgpu = { package = "gpui-pre-wgpu", version = "=0.3.14", optional = true }
 

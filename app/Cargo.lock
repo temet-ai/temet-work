@@ -6523,7 +6523,6 @@ dependencies = [
  "gpui-pre-wgpu",
  "serde_json",
  "temet-work-core",
- "temet-work-style",
  "tempfile",
 ]
 
@@ -6532,13 +6531,6 @@ name = "temet-work-core"
 version = "0.0.1"
 dependencies = [
  "serde",
-]
-
-[[package]]
-name = "temet-work-style"
-version = "0.0.1"
-dependencies = [
- "temet-work-core",
 ]
 
 [[package]]

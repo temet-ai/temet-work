@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// scripts/sync-tokens: writes crates/style/src/tokens.rs, and the faces in app/assets/fonts/, from
+// scripts/sync-tokens: writes app/src/theme/tokens.rs, and the faces in app/assets/fonts/, from
 // the design system's token export, @temet-ai/design's dist/tokens.json.
 //
 //   scripts/sync-tokens [design-system-ui-folder]
@@ -13,8 +13,8 @@
 // from any commit other than the checkout's. Nothing in the design system changes.
 //
 // tokens.rs holds one `Tokens` value per theme (DARK, LIGHT) with a field per token, named after
-// it, and each theme's measured component looks; then the status and stage maps, the part list,
-// the tokens a user may change, the font files and the movements (the export's `motion`: each
+// it, and each theme's measured component looks; then the status and stage maps, the tokens a
+// user may change, the font files and the movements (the export's `motion`: each
 // movement's steps with their tokens resolved). Every theme must set the same tokens.
 "use strict";
 
@@ -24,7 +24,7 @@ const os = require("node:os");
 const path = require("node:path");
 
 const ROOT = path.join(__dirname, "..");
-const OUT = path.join(ROOT, "crates", "style", "src", "tokens.rs");
+const OUT = path.join(ROOT, "app", "src", "theme", "tokens.rs");
 const FONTS_OUT = path.join(ROOT, "app", "assets", "fonts");
 
 // The tokens the design system documents (Theme/Colours, Theme/Type, Theme/Motion, the ramps
@@ -116,7 +116,7 @@ function load(ui) {
     ancestor = false;
   }
   if (!ancestor || !pushed(measured)) fail(`the looks in ${file} were measured at ${measured}, which is not a pushed ancestor of ${head.slice(0, 7)}`);
-  for (const key of ["version", "settings", "themes", "units", "fonts", "status", "stages", "parts", "components", "motion"]) {
+  for (const key of ["version", "settings", "themes", "units", "fonts", "status", "stages", "components", "motion"]) {
     if (!(key in data)) fail(`${file} has no "${key}"`);
   }
   return { data, ui, from: `@temet-ai/design ${data.version}, commit ${head.slice(0, 7)} (looks measured at ${measured.slice(0, 7)})` };
@@ -297,7 +297,7 @@ function rust(data, from) {
   out.push("");
   out.push("use std::time::Duration;");
   out.push("");
-  out.push("use crate::{");
+  out.push("use super::values::{");
   out.push("    BlueprintWait, Curve, FontFile, Intent, Look, MotionValue, Movement, Px, Reduced, ReducedKind, Rgba,");
   out.push("    Shadow, StageView, State, StatusView, Step,");
   out.push("};");
@@ -359,11 +359,6 @@ function rust(data, from) {
   out.push("/// StageTag's stages, in the order an issue goes through them.");
   out.push(`pub const STAGES: [StageView; ${data.stages.length}] = [`);
   for (const s of data.stages) out.push(`    StageView { name: "${s.name}", icon: "${s.icon}" },`);
-  out.push("];");
-  out.push("");
-  out.push("/// The design system's parts and docs entries, as (id, name): the ids its docs tools take.");
-  out.push(`pub const PARTS: [(&str, &str); ${data.parts.length}] = [`);
-  for (const p of data.parts) out.push(`    (${JSON.stringify(p.id)}, ${JSON.stringify(p.name)}),`);
   out.push("];");
   out.push("");
   out.push("/// The tokens a person may override in temet-work's settings, the same in every theme.");
@@ -439,7 +434,7 @@ try {
 const families = copyFonts(ui, data);
 console.log(
   `sync-tokens: ${count} tokens and ${looks} looks in ${themes.length} themes (${themes.join(", ")}), ` +
-    `${data.status.length} statuses, ${data.stages.length} stages, ${data.parts.length} parts, ${families} font families, ` +
+    `${data.status.length} statuses, ${data.stages.length} stages, ${families} font families, ` +
     `${movements} movements -> ` +
     `${path.relative(process.cwd(), OUT)}, ${path.relative(process.cwd(), FONTS_OUT)}`,
 );

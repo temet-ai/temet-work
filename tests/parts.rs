@@ -6,7 +6,7 @@
 //! - no UI library is named outside a front end;
 //! - the root package registers each part behind its own feature;
 //! - the desktop app, `app/`, is a workspace of its own and depends on the core
-//!   and the style part only.
+//!   only.
 //!
 //! A part is a workspace crate `temet-work-<id>` other than the core and the
 //! front ends. An adapter is `temet-work-<family>-<x>`: it belongs to its family
@@ -19,7 +19,7 @@ const APP: &str = env!("CARGO_PKG_NAME");
 
 /// Front ends draw the view data and may name UI libraries. None is a member of
 /// this workspace: the desktop app is `app/`, a workspace of its own, checked by
-/// `the_app_depends_on_core_and_style_only`.
+/// `the_app_depends_on_the_core_only`.
 const FRONT_ENDS: [&str; 0] = [];
 
 /// Tools and services only parts know. The core names none of them, in code,
@@ -40,7 +40,7 @@ const UI_WORDS: [&str; 7] = [
 ];
 
 /// Part ids that are everyday words elsewhere: only their crate name counts.
-const WORDS: [&str; 6] = ["store", "style", "tracker", "runner", "runtime", "deploy"];
+const WORDS: [&str; 5] = ["store", "tracker", "runner", "runtime", "deploy"];
 
 struct Krate {
     name: String,
@@ -319,7 +319,7 @@ fn the_root_registers_each_part_behind_its_feature() {
 }
 
 #[test]
-fn the_app_depends_on_core_and_style_only() {
+fn the_app_depends_on_the_core_only() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
     let text = std::fs::read_to_string(root.join("app/Cargo.toml")).expect("app/Cargo.toml");
     let manifest: toml::Table = text.parse().expect("app/Cargo.toml is TOML");
@@ -328,7 +328,7 @@ fn the_app_depends_on_core_and_style_only() {
         "app/Cargo.toml needs its own [workspace] table, so the main workspace does not build its UI library"
     );
     let members: Vec<String> = workspace().into_iter().map(|k| k.name).collect();
-    let allowed = [core(), format!("{APP}-style")];
+    let allowed = [core()];
     let mut found = Vec::new();
     for table in ["dependencies", "dev-dependencies", "build-dependencies"] {
         let Some(deps) = manifest.get(table).and_then(toml::Value::as_table) else {

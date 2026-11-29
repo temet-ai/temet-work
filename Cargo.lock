@@ -1122,7 +1122,6 @@ dependencies = [
  "temet-work-runtime-claude",
  "temet-work-runtime-codex",
  "temet-work-store",
- "temet-work-style",
  "temet-work-tracker",
  "temet-work-tracker-github",
  "temet-work-tracker-jira",
@@ -1223,13 +1222,6 @@ version = "0.0.1"
 dependencies = [
  "serde",
  "serde_json",
- "temet-work-core",
-]
-
-[[package]]
-name = "temet-work-style"
-version = "0.0.1"
-dependencies = [
  "temet-work-core",
 ]
 
