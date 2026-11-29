@@ -61,9 +61,9 @@ fn main() {
         .with_assets(Assets)
         .run(move |cx| {
             gpui_component::init(cx);
-            // The design system's faces, so the window never depends on what is installed.
+            // The window's faces, so it never depends on what is installed.
             if let Err(why) = cx.text_system().add_fonts(assets::faces()) {
-                eprintln!("could not load the design system's faces: {why}");
+                eprintln!("could not load the window's faces: {why}");
             }
             if let Err(why) = theme::apply(cx, &name) {
                 eprintln!("{why}");

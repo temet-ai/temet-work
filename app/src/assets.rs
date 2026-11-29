@@ -1,5 +1,5 @@
 //! The app's embedded files: Blueprint's icons as SVG (`app/assets/icons`, Apache-2.0, see its
-//! NOTICE), served to GPUI by path, such as `icons/16/pause.svg`; and the design system's faces
+//! NOTICE), served to GPUI by path, such as `icons/16/pause.svg`; and the window's faces
 //! as TTF (`app/assets/fonts`, SIL Open Font License 1.1, see its NOTICE), which the window
 //! registers with GPUI's text system before it puts a theme in force.
 
@@ -103,7 +103,7 @@ impl AssetSource for Assets {
     }
 }
 
-/// The design system's faces, each weight its type scale uses: Archivo for text, Big Shoulders
+/// The window's faces, each weight its type scale uses: Archivo for text, Big Shoulders
 /// Display for figures, IBM Plex Mono for code.
 pub const FONTS: &[(&str, &[u8])] = &[
     font!("archivo/Archivo-Regular.ttf"),

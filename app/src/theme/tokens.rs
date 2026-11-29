@@ -1,19 +1,16 @@
-//! The design system's tokens, from @temet-ai/design 0.2.0, commit 0f00af5 (looks measured at 3f32b70).
-//! Written by `scripts/sync-tokens` from the design system's dist/tokens.json; do not edit, run
-//! the script again. The SideNav tokens of temet-design 98c9d9d (`--tm-project-*`,
-//! `--tm-project-tile`, `--tm-text-tiny`, `--tm-nav-*`) were set by hand from its dark.css and
-//! light.css, as there is no export of that commit to sync from.
+//! The window's tokens: one [`Tokens`] value per theme, `DARK` and `LIGHT`, and the status and
+//! stage maps, the tokens a user may change, the font files and the movements. Edit them here;
+//! nothing writes this file. Both themes set every token.
 //!
-//! A theme is one [`Tokens`] value with a field per token, named after it: `--tm-edge-quiet` is
-//! `tm_edge_quiet`. Blueprint's ramp names hold other hues in the temet theme: blue holds the
-//! accent (`--tm-accent-1` to `-6`), green holds blue (success) and orange holds yellow (warning).
-//! Each value is the theme's default; the user's settings win over it, for the tokens in
+//! A theme has a field per token, named after it: `--tm-edge-quiet` is `tm_edge_quiet`.
+//! Blueprint's ramp names hold other hues in the temet theme: blue holds the accent
+//! (`--tm-accent-1` to `-6`), green holds blue (success) and orange holds yellow (warning). Each
+//! value is the theme's default; the user's settings win over it, for the tokens in
 //! [`SETTINGS`].
 //!
-//! A theme's `looks` are its parts as the design system's stories draw them, measured per
-//! component, variant and state. A variant is named by the classes of the element and of its
-//! part's root or nearest tm-* ancestor, sorted (`intent-primary minimal tm-row-end tm-status`),
-//! with the sub-element first where a part has several (`th: default`).
+//! A theme's `looks` are its parts' values per component, variant and state. A variant's key is
+//! the sorted class list it was first measured under (`intent-primary minimal tm-row-end
+//! tm-status`), with the sub-element first where a part has several (`th: default`).
 
 use std::time::Duration;
 

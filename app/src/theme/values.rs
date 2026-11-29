@@ -1,4 +1,4 @@
-//! The types the design system's tokens are written in (`tokens.rs`): plain values, which the
+//! The types the window's tokens are written in (`tokens.rs`): plain values, which the
 //! theme module turns into GPUI's.
 
 use std::time::Duration;
@@ -15,7 +15,7 @@ pub struct Px(pub f32);
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Curve(pub f32, pub f32, pub f32, pub f32);
 
-/// The design system's intents.
+/// The intents a part can take.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Intent {
     None,
@@ -28,7 +28,7 @@ pub enum Intent {
 /// How StatusTag draws one status: always an icon, a word and an intent.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct StatusView {
-    /// The status as the design system names it, such as `inProgress`.
+    /// The status's name, such as `inProgress`.
     pub name: &'static str,
     /// The word shown, unless the tag is given its own text.
     pub word: &'static str,
@@ -67,13 +67,13 @@ pub enum State {
     Disabled,
 }
 
-/// A part as the design system's stories draw it, in one variant and state: what the design
-/// system's build measured on the rendered element.
+/// A part's values in one variant and state: its ground, text, borders, corner, height, padding,
+/// type and shadow.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Look {
-    /// The part, as the design system names it: `Tag`, `ListRow`.
+    /// The part's name: `Tag`, `ListRow`.
     pub component: &'static str,
-    /// The classes of the element and of its part's root or nearest tm-* ancestor, sorted, such as
+    /// The variant's key: still the sorted class list it was first measured under, such as
     /// `intent-primary minimal tm-row-end tm-status`; with the sub-element first where a part has
     /// several (`th: default`); or `default`.
     pub variant: &'static str,
@@ -105,8 +105,8 @@ pub struct FontFile {
     pub licence: &'static str,
 }
 
-/// A value a movement's step moves a property from or to, as the design system's motion export
-/// writes it: a number, such as an opacity or a length in pixels, or a word, such as `current`,
+/// A value a movement's step moves a property from or to, as `MOVEMENTS` holds
+/// it: a number, such as an opacity or a length in pixels, or a word, such as `current`,
 /// `auto`, `100%` (a share of the element's own size) or `bottom` (the edge a clip hides it from).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum MotionValue {
@@ -114,7 +114,7 @@ pub enum MotionValue {
     Word(&'static str),
 }
 
-/// One property of one element changing once, in one of the design system's movements.
+/// One property of one element changing once, in one of the movements.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Step {
     /// The element that moves, in words.
@@ -148,7 +148,7 @@ pub struct Reduced {
     pub curve: Option<Curve>,
 }
 
-/// For a movement the design system gives a Blueprint component: the component, and how long its
+/// For a movement given to a Blueprint-shaped component: the component, and how long its
 /// JavaScript waits before it unmounts the content.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct BlueprintWait {
@@ -157,13 +157,12 @@ pub struct BlueprintWait {
     pub fixed_wait: Option<Duration>,
 }
 
-/// One of the design system's movements (`MOVEMENTS` in its `ui/src/motion/movements.ts`), with
-/// every token resolved: what it is for, its steps when it opens or arrives and when it closes or
+/// One of the movements in `tokens::MOVEMENTS`, with every token resolved: what it is for, its steps when it opens or arrives and when it closes or
 /// leaves, and what it does under reduced motion.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Movement {
     pub name: &'static str,
-    /// What it is for, as the design system says it.
+    /// What it is for.
     pub purpose: &'static str,
     pub open: &'static [Step],
     pub close: &'static [Step],

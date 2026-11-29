@@ -1,4 +1,4 @@
-//! Starting the app with the text rendering the design system's stories are drawn with.
+//! Starting the app with the text rendering the window is drawn with.
 //!
 //! GPUI's renderer reads its text gamma and contrast only from the environment, once, when it
 //! starts (`ZED_FONTS_GAMMA` and `ZED_FONTS_GRAYSCALE_ENHANCED_CONTRAST`, read by
@@ -13,8 +13,8 @@ use std::process::Command;
 pub const FONTS_GAMMA_VAR: &str = "ZED_FONTS_GAMMA";
 
 /// The text gamma the app runs with. With the contrast below, 1.0 brings each glyph's ink near
-/// what Chromium gives it in the design system's stories. Measured on the same words, light-theme
-/// text is within 2.5% of the stories and dark-theme text 4 to 6% lighter. GPUI's default of 1.8
+/// what Chromium gives the same words. Measured on them, light-theme text is within 2.5% of
+/// Chromium's and dark-theme text 4 to 6% lighter. GPUI's default of 1.8
 /// draws text about 10% heavier.
 pub const FONTS_GAMMA: &str = "1.0";
 
