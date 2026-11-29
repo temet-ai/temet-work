@@ -786,7 +786,7 @@ pub mod size {
         size_of(active(cx).tm_row_side)
     }
     /// A StageBoard column in use at its narrowest, `--tm-board-col-min`; an IssueCard's
-    /// stories are framed this wide.
+    /// sample is framed this wide.
     pub fn board_col_min(cx: &App) -> Pixels {
         size_of(active(cx).tm_board_col_min)
     }
@@ -1092,8 +1092,8 @@ pub mod size {
     pub fn dialog_body_max(window: Pixels) -> Pixels {
         window * 0.7
     }
-    /// RefineDialog's two columns of fields: `.tm-refine-row { grid-template-columns: minmax(0,
-    /// 3fr) minmax(0, 2fr) auto }`, as shares of the row. Laid out as flex bases that shrink by
+    /// RefineDialog's two columns of fields: shares of 3 and 2 of the row, then the Delete button at its own
+    /// width. Laid out as flex bases that shrink by
     /// their share, they leave the same widths once the gaps and the Delete button are taken.
     pub fn refine_columns() -> (gpui::DefiniteLength, gpui::DefiniteLength) {
         let fr = |share: f32| relative(share);
@@ -1179,7 +1179,7 @@ pub mod look {
         pub border: Edges<Pixels>,
         pub border_colour: Option<Hsla>,
         pub radius: Pixels,
-        /// The height the story drew it at; a part whose height follows its content reads it
+        /// The height the sample draws it at; a part whose height follows its content reads it
         /// only for a single line.
         pub height: Pixels,
         pub padding: Edges<Pixels>,

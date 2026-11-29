@@ -33,13 +33,12 @@ enum Side {
     /// Content the column pads and scrolls.
     Plain(AnyElement),
     /// A part that scrolls on its own, such as IssuePane: the column neither pads nor scrolls,
-    /// ends where the part ends, no taller than the window, with an edge under it
-    /// (`.tm-shell-pane:has(.tm-issue-pane)`).
+    /// ends where the part ends, no taller than the window, with an edge under it.
     Fit(AnyElement),
 }
 
 /// A child of the main column: one that keeps the width left of a pane lying over it, or one
-/// that runs under the pane (`.tm-shell-over > .tm-shell-main > .tm-board`).
+/// that runs under the pane, such as the board.
 enum Child {
     Narrow(AnyElement),
     Wide(AnyElement),
@@ -148,12 +147,12 @@ impl ParentElement for AppShell {
 }
 
 /// The width from which a pane lying over the main column leaves the other children the width
-/// left of it: `@media (min-width: 1100px)` in the design system's rules.
+/// left of it: 1100 px.
 const ROOM_BESIDE_PANE: f32 = 1100.;
 
 /// Where the left column goes for the width the person `wanted`: `None`, the rail, under the
 /// point between the rail and the narrowest width; else the width kept between the narrowest and
-/// the widest, in whole pixels. The design system's AppShell `place()`.
+/// the widest, in whole pixels.
 pub fn place(wanted: Pixels, rail: Pixels, min: Pixels, max: Pixels) -> Option<Pixels> {
     if wanted < (rail + min) / 2. {
         None

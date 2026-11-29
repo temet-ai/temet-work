@@ -68,8 +68,7 @@ impl Td {
     }
 
     /// A cell holding an element. In an `Issues` table the element is a tag (IssueTable's
-    /// cells hold no other), raised by `--tm-space-1` so its word lines up with the title's
-    /// (`.tm-issues .tm-status`).
+    /// cells hold no other), raised by `--tm-space-1` so its word lines up with the title's.
     pub fn element(element: impl IntoElement) -> Self {
         Self {
             content: Content::Element(element.into_any_element()),
@@ -113,8 +112,8 @@ pub(crate) struct Layout {
 }
 
 impl Layout {
-    /// A cell's box in column `i`, with the cell padding the design system measured: an
-    /// `Issues` table's cells (`.tm-issues td`), or a compact or a default table's cells.
+    /// A cell's box in column `i`, with the cell padding the sample measured: an
+    /// `Issues` table's cells, or a compact or a default table's cells.
     pub(crate) fn cell(&self, i: usize, span: bool, cx: &App) -> Div {
         let rest = State::Rest;
         let look = if self.issues {
@@ -236,7 +235,7 @@ impl RenderOnce for TableRow {
         let tag = look::get(cx, "IssueTable", "minimal tm-issues tm-status", State::Rest);
         let tag_line = tag.padding.top + size::icon(cx) - space::s1(cx) + below_baseline(window);
         // The tag is raised so its word sits on the baseline of the text in the cells beside
-        // it (`.tm-issues .tm-status`); the line of the tag's word is its height less its
+        // it; the line of the tag's word is its height less its
         // padding.
         let text = look::get(cx, "IssueTable", "tm-issue-title tm-issues", State::Rest);
         let word = tag.height - tag.padding.top - tag.padding.bottom;
@@ -293,7 +292,7 @@ impl RenderOnce for TableRow {
         }
         if let Some(handler) = self.on_click {
             // A row that opens something takes the focus by Tab, and Enter or Space on it
-            // clicks it, as the design system's rows do (`tabIndex={0}`).
+            // clicks it.
             let focus = window.use_keyed_state(
                 ElementId::Name(format!("{selector}-focus").into()),
                 cx,

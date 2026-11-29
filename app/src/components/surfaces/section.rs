@@ -75,8 +75,8 @@ impl RenderOnce for Section {
             el.border_b(shape::border(cx))
                 .border_color(colour::edge(cx))
         };
-        // The title's look as measured at its level: CutPanel's story draws an h6 title and
-        // MilestonePanel's an h2, the only levels the design system measured.
+        // The title's look as measured at its level: CutPanel's sample has an h6 title and
+        // MilestonePanel's an h2, the only levels measured.
         let title_look = match self.heading_level.unwrap_or(6) {
             6 => look::get(cx, "CutPanel", "tm-cut-body tm-section-title", State::Rest),
             _ => look::get(

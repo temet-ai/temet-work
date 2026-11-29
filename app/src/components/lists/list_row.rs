@@ -195,7 +195,7 @@ impl RenderOnce for ListRow {
         } else {
             look::get(cx, "ListRow", "tm-row", rest)
         };
-        // The group a revealed action (`.tm-reveal`) shows on.
+        // The group a revealed action shows on.
         let mut row = box_of(div(), &look)
             .group(ROW_GROUP)
             .flex()

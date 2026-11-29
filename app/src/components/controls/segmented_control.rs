@@ -21,7 +21,7 @@ pub struct SegmentedControlOption {
 
 type OnValueChange = Rc<dyn Fn(&SharedString, &mut Window, &mut App)>;
 
-/// The small control in the primary intent, as the design system's page header uses it.
+/// The small control in the primary intent, as the page header uses it.
 #[derive(IntoElement)]
 pub struct SegmentedControl {
     id: ElementId,

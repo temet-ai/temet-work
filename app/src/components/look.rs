@@ -23,7 +23,7 @@ pub(crate) fn baseline(cx: &App, size: Pixels, line: Pixels) -> Pixels {
 /// draws `size` text in on the pixel row a browser draws it in a line of `line`. A browser
 /// rounds the font's ascent and descent to whole pixels and gives the ascent side the floor of
 /// the half leading; GPUI centres the unrounded ascent and descent and rounds the result, which
-/// can put the text a pixel lower. The design system's stories are drawn by a browser.
+/// can put the text a pixel lower. The sample's text is placed as a browser places it.
 pub(crate) fn browser_line(cx: &App, size: Pixels, line: Pixels) -> Pixels {
     let system = cx.text_system();
     let id = system.resolve_font(&font(text::family(cx)));
@@ -58,8 +58,8 @@ pub(crate) fn below_baseline(window: &Window) -> Pixels {
 }
 
 /// How far to move text in `low`'s look down so its baseline meets that of text in `high`'s
-/// look beside it: the design system aligns such text on its baseline (`align-items:
-/// baseline`). A look's height is its one line box.
+/// look beside it: such text is aligned on its baseline, as a browser aligns it with
+/// `align-items: baseline`. A look's height is its one line box.
 pub(crate) fn to_baseline(cx: &App, high: &Look, low: &Look) -> Pixels {
     baseline(cx, high.font_size, high.height) - baseline(cx, low.font_size, low.height)
 }

@@ -363,7 +363,7 @@ impl RenderOnce for DecisionRow {
         } else if can && !open {
             let opening = confirm.clone();
             let options = d.options.clone();
-            // `.tm-reveal`: shown on the row under the pointer, keeping its place.
+            // Shown on the row under the pointer, keeping its place.
             Some(
                 reveal(
                     Button::new(SharedString::from(format!("overturn-{id}")))
@@ -408,7 +408,7 @@ impl RenderOnce for DecisionRow {
             (deadline, None)
         };
         // With no deadline of its own to sit beside, a long decision's action goes at the right
-        // of the meta line (`.tm-decision-buttons-top`).
+        // of the meta line.
         let (top_action, action) = if detailed && act_deadline.is_none() {
             (action, None)
         } else {
@@ -476,7 +476,7 @@ impl RenderOnce for DecisionRow {
         };
         row = row.child(PropertyList::new(items).label_width(width));
         if act_deadline.is_some() {
-            // `.tm-decision-act`: the deadline at the left, the action kept at the right.
+            // The deadline at the left, the action kept at the right.
             row = row.child(
                 div()
                     .flex()

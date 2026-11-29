@@ -1,4 +1,4 @@
-//! Clicks and keys on the Project page, drawn under GPUI's test support with the design system's
+//! Clicks and keys on the Project page, drawn under GPUI's test support with the window's
 //! faces and no window: a tab, View and Group by, a row, q and the close button, the pane's
 //! scroll, a Waits for key, the pane over the board, and a long check's plus and minus; and on
 //! parts drawn on their own: a DecisionRow's overturn confirm and RefineDialog; the pane's

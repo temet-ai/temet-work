@@ -19,7 +19,7 @@ impl NavNote {
         }
     }
 
-    /// At the tiny size, as in a group's head (`.tm-sidenav-group-head > .tm-sidenav-note`).
+    /// At the tiny size, as in a group's head.
     pub fn tiny(mut self, tiny: bool) -> Self {
         self.tiny = tiny;
         self

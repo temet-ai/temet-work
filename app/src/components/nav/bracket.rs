@@ -8,7 +8,7 @@ use gpui::{App, IntoElement, ParentElement, RenderOnce, Styled, Window, div};
 use crate::components::nav::project_colour::ProjectColour;
 use crate::theme::{colour, shape, size, space};
 
-/// `.tm-sidenav-link { opacity: 0.6 }`.
+/// The bracket's opacity.
 const OPACITY: f32 = 0.6;
 
 /// Which piece of the bracket a row holds.

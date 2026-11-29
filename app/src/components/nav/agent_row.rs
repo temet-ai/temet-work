@@ -22,8 +22,7 @@ use crate::components::nav::project_colour::ProjectColour;
 use crate::components::overlays::tooltip::Tooltip;
 use crate::theme::{colour, shape, size, space, text};
 
-/// `.tm-sidenav-agent[aria-current="true"]::before`: `color-mix(in srgb, var(--tm-project) 17%,
-/// transparent)`.
+/// The wash behind the current agent: 17% of the project's colour, over transparent.
 const WASH: f32 = 17.;
 
 type OnClick = Rc<dyn Fn(&mut Window, &mut App)>;

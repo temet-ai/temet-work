@@ -23,7 +23,7 @@ pub enum PropertyValue {
 
 type OnClick = Rc<dyn Fn(&mut Window, &mut App)>;
 
-/// A link in a value, as the design system's pages write `<a>` in a PropertyList: in Blueprint's
+/// A link in a value, as a PropertyList shows one: in Blueprint's
 /// link colour, underlined under the pointer, such as an issue key that opens that issue.
 pub struct PropertyLink {
     id: SharedString,
@@ -94,8 +94,8 @@ impl PropertyItem {
     }
 
     /// A value that is a text field, such as the reason in DecisionRow's overturn confirm:
-    /// its label sits level with the field's middle, where `.tm-overturn-fields { align-items:
-    /// baseline }` puts it beside a text area.
+    /// its label sits level with the field's middle, where it sits beside a text area, on
+    /// their shared baseline.
     pub fn field(mut self, field: bool) -> Self {
         self.field = field;
         self
@@ -152,10 +152,10 @@ impl RenderOnce for PropertyList {
             LabelWidth::Normal => size::label(cx),
             LabelWidth::Narrow => size::label_narrow(cx),
         };
-        // The list's labels have no measured look: `.tm-props dt { color: muted }`.
+        // The list's labels have no measured look: they are muted.
         let muted = colour::muted(cx);
         let tag = look::get(cx, "StatusTag", "minimal", State::Rest);
-        // The story keeps that line's fraction, and the next row lands on the next whole
+        // The sample keeps that line's fraction, and the next row lands on the next whole
         // pixel; GPUI would round it away, so it is rounded up.
         let tag_line = (tag.padding.top + size::icon(cx) + below_baseline(window)).ceil();
         let rows = self.items.into_iter().map(|item| {

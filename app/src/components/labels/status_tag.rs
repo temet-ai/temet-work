@@ -8,7 +8,7 @@ use crate::components::labels::tag::draw;
 use crate::theme::look::{self, State};
 use crate::theme::{self, Intent};
 
-/// The statuses, as the design system names them.
+/// The statuses.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Status {
     Passed,
@@ -35,7 +35,7 @@ impl Status {
         Self::Failed,
     ];
 
-    /// The design system's name for the status, such as `inProgress`.
+    /// The theme's name for the status, such as `inProgress`.
     pub fn name(self) -> &'static str {
         match self {
             Self::Passed => "passed",
@@ -50,9 +50,9 @@ impl Status {
         }
     }
 
-    /// How StatusTag draws the status: its word, icon and intent, from the design system's map.
+    /// How StatusTag draws the status: its word, icon and intent, from the theme's status map.
     pub fn view(self) -> &'static theme::StatusView {
-        theme::status(self.name()).expect("every status is in the design system's map")
+        theme::status(self.name()).expect("every status is in the theme's map")
     }
 
     /// The status's icon.
@@ -62,7 +62,7 @@ impl Status {
 }
 
 /// A minimal tag with the status's icon, word and intent, at the medium size: the size the
-/// design system measured.
+/// sample measured.
 #[derive(IntoElement)]
 pub struct StatusTag {
     status: Status,

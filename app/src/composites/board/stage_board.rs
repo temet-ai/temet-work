@@ -87,7 +87,7 @@ pub struct BoardLane {
     pub issues: Vec<BoardIssue>,
 }
 
-/// Each column's width, as `.tm-board`'s grid shares a board `width` wide: a stage in use takes
+/// Each column's width, as a board `width` wide: a stage in use takes
 /// `minmax(min, 1fr)`, one with no issue `empty`, with `gap` between columns. Columns in use
 /// never go below `min`; the board is then wider than `width` and scrolls sideways.
 pub fn column_widths(
@@ -300,8 +300,7 @@ impl StageBoard {
     /// The issue pane lies over the board's right, as AppShell lays it with `side_over`. The
     /// board keeps its width, so opening the pane moves no card, and gains room after its
     /// columns as wide as the pane, so the columns under the pane scroll into view; a selected
-    /// card the pane would cover scrolls beside it (`.tm-shell-over > .tm-shell-main >
-    /// .tm-board` in the design system).
+    /// card the pane would cover scrolls beside it (AppShell's `Wide` child).
     pub fn pane_over(mut self, over: bool) -> Self {
         self.pane_over = over;
         self

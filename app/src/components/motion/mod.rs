@@ -42,7 +42,7 @@ pub fn reduced(cx: &App) -> bool {
     cx.reduce_motion()
 }
 
-/// The steps of the design system's movements the window plays, each by its movement's name and
+/// The steps of the movements the window plays, each by its movement's name and
 /// its place among the movement's open or close steps. `theme::tests` checks that each is in the
 /// export and moves what this module plays it on.
 pub mod steps {
@@ -90,7 +90,7 @@ pub fn step((movement, close, n): (&str, bool, usize)) -> &'static Step {
     let list = if close { m.close } else { m.open };
     list.get(n).unwrap_or_else(|| {
         panic!(
-            "the design system's {movement} has no {} step {n}",
+            "the {movement} movement has no {} step {n}",
             if close { "close" } else { "open" }
         )
     })

@@ -84,9 +84,8 @@ impl Tooltip {
     }
 }
 
-/// The 1 px edge every overlay floats on, `--tm-shadow-overlay` (`0 0 0 1px var(--tm-edge)`):
-/// the design system measured it on the Toast, and its overrides give the same shadow to
-/// popovers, menus and tooltips.
+/// The 1 px edge every overlay floats on: the Toast's shadow, which popovers, menus and
+/// tooltips share.
 pub(crate) fn overlay_edge<E: Styled>(el: E, cx: &App) -> E {
     el.shadow(look::get(cx, "Toast", "default", State::Rest).shadow)
 }

@@ -74,7 +74,7 @@ impl RenderOnce for Toast {
         if let Some(handler) = self.on_dismiss {
             close = close.on_click(move |_, window, cx| handler(window, cx));
         }
-        // The story's close button has no fill but keeps a plain button's edge, the inset ring;
+        // The sample's close button has no fill but keeps a plain button's edge, the inset ring;
         // no look was measured for it, so the ring is the plain button's look's.
         let ring = look::get(cx, "Button", "default", State::Rest);
         let close = div().rounded(ring.radius).shadow(ring.shadow).child(close);

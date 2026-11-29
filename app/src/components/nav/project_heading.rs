@@ -22,10 +22,10 @@ use crate::components::nav::project_tile::ProjectTile;
 use crate::components::nav::waiting_count::WaitingCount;
 use crate::theme::{colour, shape, size, space, text};
 
-/// `.tm-sidenav-name { max-width: 60% }`: the name takes at most this share of its row, so its
+/// The name takes at most this share of its row, so its
 /// rule always shows.
 const NAME_SHARE: f32 = 0.6;
-/// `.tm-sidenav-rule`: `color-mix(in srgb, var(--tm-project) 45%, transparent)` on the rest.
+/// The rule on the rest of the row: 45% of the project's colour, over transparent.
 pub const RULE_FAINT: f32 = 45.;
 
 type OnClick = Rc<dyn Fn(&mut Window, &mut App)>;

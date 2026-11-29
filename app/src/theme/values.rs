@@ -85,7 +85,7 @@ pub struct Look {
     pub border: [Px; 4],
     pub border_colour: Option<Rgba>,
     pub radius: Px,
-    /// The rendered height. For an element whose height follows its content, it is the story's.
+    /// The rendered height. For an element whose height follows its content, it is the sample's.
     pub height: Px,
     /// Top, right, bottom, left.
     pub padding: [Px; 4],

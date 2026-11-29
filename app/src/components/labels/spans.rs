@@ -10,10 +10,9 @@ use crate::components::look::code;
 use crate::theme::look::{self, State};
 use crate::theme::text;
 
-/// The lines a long done-when shows until its row is opened: `.tm-check-clamp {
-/// -webkit-line-clamp: 3 }`.
+/// The lines a long done-when shows until its row is opened.
 pub const CHECK_LINES: usize = 3;
-/// The lines a long proven-by shows: `.tm-row-meta .tm-check-clamp { -webkit-line-clamp: 2 }`.
+/// The lines a long proven-by shows.
 pub const CHECK_META_LINES: usize = 2;
 
 /// One word of [`spans`], with its trailing space, and whether it is in the code face.
@@ -107,8 +106,8 @@ fn word_width(word: &str, in_code: bool, window: &Window, cx: &App) -> Pixels {
 ///
 /// With the paragraph's `width` known, its words are laid out in lines as a browser lays them
 /// out, a space at the end of a line taking no room, and with `lines` it shows at most that
-/// many, the last ending in an ellipsis when words are left out, as `.tm-row-meta
-/// .tm-check-clamp` shows a long proven-by. Also says whether words were left out. Until the
+/// many, the last ending in an ellipsis when words are left out, as a long proven-by
+/// shows. Also says whether words were left out. Until the
 /// width is known the words wrap as a flex row.
 pub fn spans(
     runs: Vec<(SharedString, bool)>,
@@ -178,7 +177,7 @@ pub fn spans(
     (div().children(rows), cut)
 }
 
-/// How many lines `text` takes at `width` as a check's done-when (`.tm-check-clamp`) wraps it.
+/// How many lines `text` takes at `width` as a check's done-when wraps it.
 pub fn check_lines(text: &SharedString, width: Pixels, window: &Window, cx: &App) -> usize {
     let title = look::get(cx, "CheckList", "tm-check-clamp tm-row-title", State::Rest);
     let run = TextRun {

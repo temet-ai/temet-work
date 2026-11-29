@@ -9,8 +9,7 @@ use crate::components::nav::nav_note::NavNote;
 use crate::components::nav::project_colour::ProjectColour;
 use crate::theme::{colour, size, space, text};
 
-/// `.tm-sidenav-group-name`: `color-mix(in srgb, var(--tm-project) 70%,
-/// var(--bp-typography-color-default-rest))`.
+/// The group name's colour: 70% of the project's colour mixed with the default text colour.
 const NAME_SHARE: f32 = 70.;
 
 #[derive(IntoElement)]

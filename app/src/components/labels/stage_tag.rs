@@ -8,7 +8,7 @@ use crate::components::labels::tag::draw;
 use crate::theme::look::{self, State};
 use crate::theme::{self, space};
 
-/// The stages an issue goes through, in the daemon's order, as the design system names them.
+/// The stages an issue goes through, in the daemon's order.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Stage {
     New,
@@ -57,14 +57,14 @@ impl Stage {
     }
 
     /// Whether the stage counts review rounds, so the tag shows the round with it: in review,
-    /// fixing and with arbiter (the design system's `ROUND_STAGES`).
+    /// fixing and with arbiter (the stages in `ROUND_STAGES`).
     pub fn has_round(self) -> bool {
         matches!(self, Self::InReview | Self::Fixing | Self::WithArbiter)
     }
 
-    /// The stage's icon, from the design system's map.
+    /// The stage's icon, from the theme's stage map.
     pub fn icon(self) -> IconName {
-        let view = theme::stage(self.name()).expect("every stage is in the design system's map");
+        let view = theme::stage(self.name()).expect("every stage is in the theme's map");
         IconName::from_name(view.icon).expect("every stage icon is embedded")
     }
 }

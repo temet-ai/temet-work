@@ -40,7 +40,7 @@ impl StatusBar {
 impl RenderOnce for StatusBar {
     fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
         let bar = look::get(cx, "StatusBar", "tm-statusbar", State::Rest);
-        // `.tm-statusbar-side > * { flex: none; white-space: nowrap }`.
+        // Each item keeps its size and does not wrap its text.
         let side = |items: Vec<AnyElement>| {
             div()
                 .flex()

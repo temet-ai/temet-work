@@ -1,7 +1,7 @@
 //! Components: one control or container each, drawn from the theme module's values
 //! (`docs/ui.md`, Components). Each part is a file of its own, in its family.
 
-/// The design system's intents, as the components' `intent` props take them.
+/// The intents, as the components' `intent` props take them.
 pub use crate::theme::Intent;
 
 pub mod controls;

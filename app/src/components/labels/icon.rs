@@ -254,7 +254,7 @@ impl Icon {
     }
 
     /// Draws the icon in an intent's colour, as Blueprint's `Icon intent` does and as
-    /// ProblemList draws its icon (`.tm-problems-title > svg { fill: --bp-intent-danger-rest }`).
+    /// ProblemList draws its icon, in the danger intent.
     pub fn intent(mut self, intent: crate::theme::Intent) -> Self {
         self.intent = Some(intent);
         self

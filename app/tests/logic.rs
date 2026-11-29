@@ -286,7 +286,7 @@ fn a_milestone_says_what_is_done_when_it_is_due_and_its_note() {
 fn every_status_and_stage_has_the_design_systems_view_and_an_embedded_icon() {
     let names: Vec<&str> = Status::ALL.iter().map(|s| s.name()).collect();
     let map: Vec<&str> = theme::statuses().iter().map(|s| s.name).collect();
-    assert_eq!(names, map, "the statuses, in the design system's order");
+    assert_eq!(names, map, "the statuses, in StatusTag's order");
     let stages: Vec<&str> = Stage::ALL.iter().map(|s| s.name()).collect();
     let map: Vec<&str> = theme::stages().iter().map(|s| s.name).collect();
     assert_eq!(stages, map, "the stages, in order");

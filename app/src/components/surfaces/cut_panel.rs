@@ -142,7 +142,7 @@ pub(crate) fn drift(cx: &App) -> f32 {
 
 /// The hue edge: a strip twice the panel's width, through the six colours and back to the first,
 /// slid `drift` of a panel's width to the left, painted inside `outer` in bands of one colour
-/// step each (`.tm-cut.tm-here`).
+/// step each.
 pub(crate) fn paint_here(
     window: &mut Window,
     b: Bounds<Pixels>,

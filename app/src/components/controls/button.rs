@@ -291,7 +291,7 @@ impl RenderOnce for Button {
     fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
         let tip_id = SharedString::from(format!("{}-tip", self.id));
         let off = self.disabled || self.loading;
-        // `.bp6-button.bp6-outlined.tm-attention:not(.bp6-disabled)`: AttentionButton's looks.
+        // An enabled outlined button that needs attention takes AttentionButton's looks.
         let attention = self.attention && !off;
         let look_in = |state| {
             if attention {

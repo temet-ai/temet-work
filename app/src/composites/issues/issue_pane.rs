@@ -49,7 +49,7 @@ pub enum IssueTab {
 impl IssueTab {
     pub const ALL: [IssueTab; 4] = [Self::Plan, Self::Pull, Self::Review, Self::Decisions];
 
-    /// The tab's id, as the design system names it.
+    /// The tab's id.
     pub fn id(self) -> &'static str {
         match self {
             Self::Plan => "plan",
@@ -335,7 +335,7 @@ impl RenderOnce for IssuePane {
                 .icon(IconName::Cross)
                 .on_click(move |_, window, cx| on_close(window, cx))
         });
-        // The design system's head buttons: a small minimal button with More, opening the menu
+        // The head buttons: a small minimal button with More, opening the menu
         // below it, its right edge on the button's; then the close button.
         let actions_focus = self.actions_focus;
         let on_actions = self.on_actions;

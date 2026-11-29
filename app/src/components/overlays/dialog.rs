@@ -127,7 +127,8 @@ impl RenderOnce for Dialog {
         let header = look::get(cx, "Dialog", "dialog-header: default", rest);
         let footer = look::get(cx, "Dialog", "dialog-footer: default", rest);
         let screen = window.viewport_size();
-        // `.tm-refine { width: min(var(--tm-dialog-wide), calc(100vw - 2 * var(--tm-space-6))) }`.
+        // RefineDialog is the wide dialog width, or the window's width less a margin of `s6` on each
+        // side when that is narrower.
         let width = if refine {
             size::dialog_wide(cx).min(screen.width - space::s6(cx) * 2.)
         } else {

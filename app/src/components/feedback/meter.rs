@@ -65,7 +65,7 @@ impl RenderOnce for Meter {
                     .whitespace_nowrap()
                     .child(self.reading)
                     .children(self.note.map(|note| {
-                        // `.tm-meter-note { color: muted }`: no measured look.
+                        // The note is muted: no measured look.
                         div()
                             .text_color(colour::muted(cx))
                             .child(format!(" · {note}"))
