@@ -31,7 +31,7 @@ pub mod world;
 pub use command::{At, Command, Request};
 pub use effect::Effect;
 pub use event::{Event, Verdict};
-pub use host::{Host, Journal, Outcome, Performed, Polled};
+pub use host::{Host, Journal, Outcome, Performed, Reported};
 pub use reply::Reply;
 pub use sender::{Digest, Peer, Sender};
 pub use view::View;
@@ -96,13 +96,6 @@ pub trait Part: Send {
         Due::nothing()
     }
 
-    /// What a part that has not moved to [`Part::due`] saw since it was last
-    /// asked, doing its I/O in place. It goes once every part uses `due`.
-    fn poll(&mut self, world: &World, now_ms: u64) -> Polled {
-        let _ = (world, now_ms);
-        Polled::default()
-    }
-
     /// Takes back what this part's work brought ([`Outcome::Later`],
     /// [`Due::work`]) and says what it leads to, with no I/O; a `Later` asks
     /// for more work. `note` holds the type the part's work returned.
@@ -162,7 +155,7 @@ pub trait Part: Send {
     /// The web addresses this part gives for the projects and areas it holds,
     /// made from their names in the configuration: a tracker family gives where
     /// their issues are, a code-host family where their code is. It asks nothing
-    /// of any service. The host puts them in the world each round.
+    /// of any service. The host puts them in the world after each batch.
     fn addresses(
         &self,
         world: &World,

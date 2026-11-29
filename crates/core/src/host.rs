@@ -141,7 +141,7 @@ impl PartialEq for Outcome {
 /// What a part reported when it was asked what is due and its work had run to
 /// its end ([`due_here`]): what a part's tests check.
 #[derive(Debug, Default, PartialEq, Eq)]
-pub struct Polled {
+pub struct Reported {
     /// What it saw, as events.
     pub events: Vec<Event>,
     /// What is wrong for it now, if anything ([`crate::Part::problem`]).
@@ -300,8 +300,6 @@ pub struct Host {
     queued: Vec<Job>,
     /// When each part asked to be called next.
     next: BTreeMap<&'static str, u64>,
-    /// What a part's old `poll` last said was wrong, while parts still poll.
-    polled_problems: BTreeMap<&'static str, String>,
     /// The last ticket given out.
     tickets: u64,
     /// The events each waiting command has led to so far.
@@ -374,7 +372,6 @@ impl Host {
             deferred: false,
             queued: Vec::new(),
             next: BTreeMap::new(),
-            polled_problems: BTreeMap::new(),
             tickets: 0,
             performing: BTreeMap::new(),
             answered: Vec::new(),
@@ -761,12 +758,6 @@ impl Host {
                     ticket: None,
                 },
             }));
-            let polled = part.poll(&self.world, now_ms);
-            match polled.problem {
-                Some(why) => self.polled_problems.insert(id, why),
-                None => self.polled_problems.remove(id),
-            };
-            seen.extend(polled.events);
         }
         let n = seen.len();
         for event in seen {
@@ -807,10 +798,7 @@ impl Host {
     fn report_parts(&mut self) {
         for part in &self.parts {
             let id = part.id();
-            match part
-                .problem()
-                .or_else(|| self.polled_problems.get(id).cloned())
-            {
+            match part.problem() {
                 Some(why) => self.problems.insert(id.to_string(), why),
                 None => self.problems.remove(id),
             };
@@ -858,21 +846,19 @@ impl Host {
 /// Calls `part`'s [`Part::due`] as the host does, runs its work here to its end
 /// and settles it, and returns the events and the part's problem: what a
 /// part's own tests check, with no host.
-pub fn due_here(part: &mut dyn Part, world: &World, now_ms: u64) -> Polled {
+pub fn due_here(part: &mut dyn Part, world: &World, now_ms: u64) -> Reported {
     let Due {
         mut events, work, ..
     } = part.due(world, now_ms);
-    let polled = part.poll(world, now_ms);
-    events.extend(polled.events);
     for work in work {
         let outcome = part.settled(work.wait(), world, now_ms);
         if let Outcome::Done { events: more, .. } = settle_here(part, world, now_ms, outcome) {
             events.extend(more);
         }
     }
-    Polled {
+    Reported {
         events,
-        problem: part.problem().or(polled.problem),
+        problem: part.problem(),
     }
 }
 

@@ -14,7 +14,7 @@
 //! installed build with that checkout's commit, which a deploy moves. A command
 //! asked for while another of its project or folder runs, or while a deploy
 //! there waits for its restart, is reported done without starting, and runs
-//! when the loop asks again in a later round. Projects with different folders
+//! when the loop asks again after that one ends. Projects with different folders
 //! run side by side.
 //!
 //! A deploy may restart the daemon that is running it (temet-work deploying
@@ -572,7 +572,7 @@ impl Part for Deploys {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use temet_work_core::Polled;
+    use temet_work_core::Reported;
     use temet_work_core::host::due_here;
     use temet_work_core::ids::ProjectId;
 
@@ -623,8 +623,8 @@ mod tests {
     /// Polls until the running commands finish, giving way to their threads
     /// between polls: usually within a millisecond, at most two seconds when
     /// the machine is busy.
-    fn settle(part: &mut Deploys, w: &World) -> Polled {
-        let mut out = Polled::default();
+    fn settle(part: &mut Deploys, w: &World) -> Reported {
+        let mut out = Reported::default();
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
         loop {
             let p = due_here(part, w, 0);
@@ -893,7 +893,7 @@ mod tests {
         let mut part = Deploys::with(shell()).handoff(handoff.clone(), "new-build");
         let mut events = Vec::new();
         for _ in 0..2 {
-            // The loop asks again every round while the issue is deploying.
+            // The loop asks again after every batch while the issue is deploying.
             if w.issues[&issue()].stage != temet_work_core::model::Stage::Deploying {
                 continue;
             }

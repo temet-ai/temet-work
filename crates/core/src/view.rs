@@ -1149,7 +1149,7 @@ mod tests {
                 states: vec![PointState::Open],
             },
         ];
-        // The addresses the tracker and code host give, put in each round.
+        // The addresses the tracker and code host give, put in after each batch.
         let address = |issues: Option<&str>, code: Option<&str>| Addresses {
             issues: issues.map(String::from),
             code: code.map(String::from),
@@ -1197,7 +1197,7 @@ mod tests {
         );
     }
 
-    /// A host over the snapshot world after one tick, so its problems are the
+    /// A host over the snapshot world after one batch, so its problems are the
     /// ones the daemon reports: among them a line for the blocked reviewer, naming
     /// its readers' folder, and one for the errored author, naming its work
     /// folder's path.
@@ -1207,7 +1207,7 @@ mod tests {
             ..world()
         };
         let mut host = Host::new(world, Vec::new(), Box::new(Memory::default()));
-        host.advance(0).expect("tick");
+        host.advance(0).expect("advance");
         host
     }
 
@@ -1977,7 +1977,7 @@ mod tests {
             },
         )
         .expect("ended");
-        // The host lists it until its next tick.
+        // The host lists it until its next batch.
         assert!(host.problems().contains_key("blocked: reviewer-3"));
         let view = View::new(host.world(), host.problems());
         assert!(!view.problems.contains_key("blocked: reviewer-3"));

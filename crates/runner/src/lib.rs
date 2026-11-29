@@ -2260,7 +2260,7 @@ impl Part for Runners {
 mod tests {
     use super::*;
     use crate::fake::FakeRunner;
-    use temet_work_core::Polled;
+    use temet_work_core::Reported;
     use temet_work_core::host::{carry_out_here, due_here};
 
     /// Offers `effect` to `part` as the host does, running its work here, at
@@ -4153,7 +4153,7 @@ mod tests {
     }
 
     /// Polls `after_ms` after [`STOP_DUE`] and applies the events it returns.
-    fn poll_after_due(part: &mut Runners, w: &mut World, after_ms: u64) -> Polled {
+    fn poll_after_due(part: &mut Runners, w: &mut World, after_ms: u64) -> Reported {
         let polled = due_here(part, w, STOP_DUE + after_ms);
         apply(w, &polled.events);
         polled
@@ -5880,14 +5880,14 @@ mod tests {
     }
 
     /// Polls at `now_ms`, applies the events, and returns the poll.
-    fn step_polled(part: &mut Runners, w: &mut World, now_ms: u64) -> Polled {
+    fn step_polled(part: &mut Runners, w: &mut World, now_ms: u64) -> Reported {
         let polled = due_here(part, w, now_ms);
         apply(w, &polled.events);
         polled
     }
 
     /// Whether the poll's problem lists an agent as never reported working.
-    fn never_worked(polled: &Polled) -> bool {
+    fn never_worked(polled: &Reported) -> bool {
         polled
             .problem
             .as_deref()

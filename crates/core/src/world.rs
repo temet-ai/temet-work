@@ -81,7 +81,7 @@ pub struct World {
     /// The open milestones each project's or area's tracker last listed, with
     /// each one's due date as `YYYY-MM-DD` when the tracker gives one.
     pub milestones: BTreeMap<ProjectId, BTreeMap<MilestoneId, Option<String>>>,
-    /// Each project's and area's web addresses, put in by the host each round
+    /// Each project's and area's web addresses, put in by the host after each batch
     /// from what the parts give. It is not built from events.
     pub addresses: BTreeMap<ProjectId, Addresses>,
     /// The daemon's folder that readers run in, beside its event log: a

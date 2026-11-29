@@ -1968,7 +1968,8 @@ mod tests {
         )
     }
 
-    /// A part whose every poll reads again, and where pull request 57 has no run.
+    /// A part that reads again each time it is asked what is due, and where pull
+    /// request 57 has no run.
     fn watching_57() -> CodeHosts {
         let mut part = CodeHosts::default().every(0);
         set_57(&mut part, Checks::None);

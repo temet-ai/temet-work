@@ -544,7 +544,7 @@ pub struct Trackers {
     /// The issues waiting on their reopen that a reopen call has reopened, and
     /// that no sync has listed since. The sync after the first such call comes
     /// at once; later ones wait for `sync_every`, so a tracker slow to list a
-    /// reopened issue is not asked again at every poll.
+    /// reopened issue is not asked again each time the family is asked what is due.
     reopened: BTreeSet<IssueId>,
     /// The titles a person's refine wrote, by issue, kept until a sync lists
     /// them or [`KEEP_WRITTEN_MS`] have passed ([`Trackers::keep_written`]).
@@ -652,8 +652,8 @@ pub const KEEP_WRITTEN_MS: u64 = 10 * 60 * 1000;
 /// A title a person's refine wrote to an issue's tracker.
 struct Written {
     title: String,
-    /// When it was written: the time of the first poll after the write, since
-    /// a carried-out effect has no time. None until that poll.
+    /// When it was written: the first time the family is asked what is due
+    /// after the write, since a carried-out effect has no time. None until then.
     at_ms: Option<u64>,
 }
 

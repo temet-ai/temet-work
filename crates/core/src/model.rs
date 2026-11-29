@@ -472,13 +472,13 @@ pub struct Agent {
     pub assigned_at: Option<u64>,
     /// Whether the brief for the issue a person moved it to has reached it.
     /// Until it has, a moved reviewer's verdict is refused and the loop asks
-    /// each round for the brief to be sent. False for an agent never moved.
+    /// after each batch for the brief to be sent. False for an agent never moved.
     #[serde(default)]
     pub briefed: bool,
     /// Whether a person took it off `issue` (`temet-work unassign`, or an
     /// assign of another agent in its place). It keeps `issue` for the record
     /// and its stop, but no longer works on it: its step commands for it are
-    /// refused, nothing waits on it, its stop is asked for each round until it
+    /// refused, nothing waits on it, its stop is asked for after each batch until it
     /// has ended, and no fresh agent of its role starts on the issue until then.
     #[serde(default)]
     pub unassigned: bool,

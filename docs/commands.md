@@ -373,7 +373,7 @@ Either move:
 
 - Stops every agent running on the issue: its refiner, author, reviewer and arbiter. Each
   one's step is over for good, also once a fresh agent works on the issue at the same
-  stage. The loop asks its stop again each round until it has ended, after a restart too.
+  stage. The loop asks its stop again after each batch until it has ended, after a restart too.
   It is not reminded, nothing more is typed into it (neither a fix or round queued for it
   before the move, nor `continue` after a usage limit), its end does not count toward
   `starts`, and its `plan`, `ready`, `review`, `rule`, `choose` or `set` is refused with a
@@ -538,7 +538,7 @@ review with no approval in, an arbiter while it is with the arbiter with no ruli
 - AGENT is sent the brief a fresh agent of its role on ISSUE would start with, after a line
   saying that a person moved it from its old issue to ISSUE and that its commands for the
   old one are refused. The brief reaches it when its turn ends, as fixes and next-round
-  messages do. Until it has, the loop asks for it again each round, so a restart does not
+  messages do. Until it has, the loop asks for it again after each batch, so a restart does not
   lose it, and a moved reviewer's verdict is refused. A message still waiting for AGENT
   about its old issue is dropped.
 - The issue AGENT came from gets a fresh agent of that role at once, when its stage needs
@@ -571,7 +571,7 @@ does. From then on:
   author-2's: a person unassigned author-2 from it, and its session is being stopped`. So
   is a choice on it.
 - Nothing waits on it: it is not reminded, and its end does not count toward `starts`.
-- While its stop fails, the loop asks for it again each round and Problems lists `stop
+- While its stop fails, the loop asks for it again a minute after each try and Problems lists `stop
   AGENT`, as for any stop the loop asks for.
 - No fresh agent of its role starts on ISSUE while it runs, so two sessions never do one
   step and an author's folder never has two writers. Once it has ended, ISSUE's stage gets

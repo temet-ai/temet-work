@@ -62,19 +62,29 @@ impl Part for Brains {
 /// Runs programs, as a terminal runner does, and reports what it was told to.
 #[derive(Default)]
 struct Terms {
-    polls: Vec<Polled>,
+    /// What each call of `due` reports, in turn.
+    reports: Vec<Reported>,
+    problem: Option<String>,
 }
 
 impl Part for Terms {
     fn id(&self) -> &'static str {
         "terms"
     }
-    fn poll(&mut self, _world: &World, _now_ms: u64) -> Polled {
-        if self.polls.is_empty() {
-            Polled::default()
+    fn due(&mut self, _world: &World, _now_ms: u64) -> Due {
+        let next = if self.reports.is_empty() {
+            Reported::default()
         } else {
-            self.polls.remove(0)
+            self.reports.remove(0)
+        };
+        self.problem = next.problem;
+        Due {
+            events: next.events,
+            ..Due::nothing()
         }
+    }
+    fn problem(&self) -> Option<String> {
+        self.problem.clone()
     }
     fn carry_out(&mut self, effect: &Effect, _world: &World) -> Outcome {
         let Effect::Run { launch, .. } = effect else {
@@ -334,14 +344,14 @@ fn issue_text_no_part_reads_is_refused_with_the_reason() {
 }
 
 #[test]
-fn a_failed_poll_is_a_problem_until_a_poll_succeeds() {
+fn a_parts_problem_is_listed_until_it_reports_none() {
     let terms = Terms {
-        polls: vec![
-            Polled {
+        reports: vec![
+            Reported {
                 events: vec![],
                 problem: Some("socket refused".into()),
             },
-            Polled {
+            Reported {
                 events: vec![Event::AgentChanged {
                     agent: AgentId::new("nobody"),
                     state: AgentState::Idle,
@@ -350,6 +360,7 @@ fn a_failed_poll_is_a_problem_until_a_poll_succeeds() {
                 problem: None,
             },
         ],
+        problem: None,
     };
     let mut h = host(vec![Box::new(terms)], Shared::default());
     assert_eq!(h.advance(1), Ok(0));
@@ -841,10 +852,12 @@ fn a_failed_verify_offers_no_close_once_one_repository_of_the_fix_has_merged() {
 }
 
 /// Fails every stop, as a runner whose terminal service times out, and
-/// reports what its polls hold.
+/// reports what each call of `due` holds.
 #[derive(Default)]
 struct Unstoppable {
-    polls: Vec<Polled>,
+    /// What each call of `due` reports, in turn.
+    reports: Vec<Reported>,
+    problem: Option<String>,
     stops: Arc<Mutex<Vec<AgentId>>>,
 }
 
@@ -852,12 +865,20 @@ impl Part for Unstoppable {
     fn id(&self) -> &'static str {
         "unstoppable"
     }
-    fn poll(&mut self, _world: &World, _now_ms: u64) -> Polled {
-        if self.polls.is_empty() {
-            Polled::default()
+    fn due(&mut self, _world: &World, _now_ms: u64) -> Due {
+        let next = if self.reports.is_empty() {
+            Reported::default()
         } else {
-            self.polls.remove(0)
+            self.reports.remove(0)
+        };
+        self.problem = next.problem;
+        Due {
+            events: next.events,
+            ..Due::nothing()
         }
+    }
+    fn problem(&self) -> Option<String> {
+        self.problem.clone()
     }
     fn carry_out(&mut self, effect: &Effect, _world: &World) -> Outcome {
         let Effect::StopAgent { agent } = effect else {
@@ -870,7 +891,7 @@ impl Part for Unstoppable {
 
 #[test]
 fn stop_problem_goes_when_the_agent_ends() {
-    let author_ends = Polled {
+    let author_ends = Reported {
         events: vec![Event::AgentChanged {
             agent: AgentId::new("author-1"),
             state: AgentState::Ended,
@@ -879,7 +900,8 @@ fn stop_problem_goes_when_the_agent_ends() {
         problem: None,
     };
     let unstoppable = Unstoppable {
-        polls: vec![Polled::default(), author_ends],
+        reports: vec![Reported::default(), author_ends],
+        problem: None,
         stops: Arc::default(),
     };
     let stops = unstoppable.stops.clone();
@@ -934,7 +956,7 @@ fn stop_problem_goes_when_the_agent_ends() {
 
 #[test]
 fn an_unassigned_agents_failing_stop_is_asked_each_round_and_listed_until_it_ends() {
-    let author_ends = Polled {
+    let author_ends = Reported {
         events: vec![Event::AgentChanged {
             agent: AgentId::new("author-1"),
             state: AgentState::Ended,
@@ -943,7 +965,8 @@ fn an_unassigned_agents_failing_stop_is_asked_each_round_and_listed_until_it_end
         problem: None,
     };
     let unstoppable = Unstoppable {
-        polls: vec![Polled::default(), author_ends],
+        reports: vec![Reported::default(), author_ends],
+        problem: None,
         stops: Arc::default(),
     };
     let stops = unstoppable.stops.clone();

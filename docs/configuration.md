@@ -18,10 +18,14 @@ on, the work folders agents use, and the groups of agents.
 | Configuration | `$XDG_CONFIG_HOME/temet-work/config.toml` (`~/.config/temet-work/config.toml`), or `--config FILE` |
 | Event log | `$XDG_STATE_HOME/temet-work/events.jsonl` (`~/.local/state/temet-work/events.jsonl`), or `--log FILE` |
 
-The daemon works in rounds, one every two seconds, and prints each new problem to
-stderr. `--once` stops after the first round and prints the state as text. `--hold` starts
+The daemon works in batches: it takes in whatever has come (a request, an agent's new state
+from herdr-core, a part's finished work, a time a part asked to be called at), applies it, syncs
+the event log once, and only then answers and starts the batch's work (`docs/architecture.md`,
+"The event loop"). With nothing coming in and nothing due it waits; it runs nothing on a fixed
+clock. It prints each new problem to stderr. `--once` asks each part once what is due, runs that
+work to its end, and prints the state as text. `--hold` starts
 the daemon held, as `temet-work hold` holds it (`docs/commands.md`, "Holding the daemon"):
-the hold is logged before the configuration is applied and before the first round, so the
+the hold is logged before the configuration is applied and before the first batch, so the
 daemon comes back without starting anything, and `temet-work resume` lifts it. A log that
 is held already stays held, with or without the flag.
 
@@ -267,7 +271,8 @@ home folder when left out), with `TEMET_WORK_ISSUE` (the issue, such as `radar#4
 repository) set. One deploy or verify runs per project and `run_in` folder at a time: two
 deploys would both pull and build in one checkout, and a verify compares what is installed
 with that checkout. One asked for while another of the same project or folder runs, or
-while a deploy there waits for its restart (at most ten minutes), starts in a later round.
+while a deploy there waits for its restart (at most ten minutes), starts when the loop asks
+for it again after that one ends.
 Projects with different `run_in` folders deploy side by side. The daemon reaches herdr-core at `HC_TERMINAL_SOCKET`, else at
 `$XDG_RUNTIME_DIR/herdr-core/default.sock`.
 
@@ -397,8 +402,9 @@ run author-1: cannot trust /Users/me/projects/radar on mac: temet-work on mac is
 ```
 
 Any other nonzero exit ends with the first line the command wrote to standard error, such as
-`temet-work exited 1 on mac: /Users/me/.claude.json is not a JSON object`. The daemon tries
-the start again each round, and the line goes once it succeeds.
+`temet-work exited 1 on mac: /Users/me/.claude.json is not a JSON object`. The agent is
+logged as not started (`AgentNotStarted`), which counts toward no limit, and a minute later the
+daemon starts a fresh one; the line goes once a start succeeds.
 
 A refiner, reviewer, arbiter or investigator on another machine runs in the daemon's folder for
 its project at the same path as on the daemon's machine (`readers/PROJECT` beside the event

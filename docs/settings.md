@@ -156,7 +156,7 @@ that checkout is (`docs/configuration.md`).
   the daemon makes it there, at the same path, before the agent starts, so that machine's
   user must be able to make that path. The agents of one project share the folder, and the
   daemon never empties it. A machine the terminal service cannot reach fails the start,
-  which is listed under Problems and tried again each round.
+  which is listed under Problems; a fresh agent is started a minute later.
 - A refiner, reviewer or arbiter is told in its brief, and a reviewer again on each later
   round, not to switch the folder's branch or change any file in it. It reads a pull
   request's changes from its code host. To run checks it makes a separate checkout of the
