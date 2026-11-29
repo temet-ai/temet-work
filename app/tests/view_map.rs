@@ -5,7 +5,6 @@
 use std::path::Path;
 
 use temet_work_app::components::Intent;
-use temet_work_app::components::icon::IconName;
 use temet_work_app::components::stage_tag::Stage;
 use temet_work_app::components::status_tag::Status;
 use temet_work_app::composites::decision_row::UndoCost;
@@ -996,7 +995,10 @@ fn unassign_lists_the_agents_on_the_issue_but_not_one_taken_off_ended_or_an_inve
     let page = watch(&with_assignments());
     assert_eq!(
         listed(&page.details["watch#4"].assigned),
-        [("reviewer-3".to_string(), "pseudopolis \u{b7} anthill".to_string())]
+        [(
+            "reviewer-3".to_string(),
+            "pseudopolis \u{b7} anthill".to_string()
+        )]
     );
     // watch#1 is new: nobody is on it.
     assert!(page.details["watch#1"].assigned.is_empty());
@@ -1011,6 +1013,9 @@ fn a_view_without_assignments_lists_no_agent_to_assign() {
     let page = watch(&parse(CURRENT));
     assert_eq!(
         listed(&page.details["watch#3"].assigned),
-        [("author-2".to_string(), "pseudopolis \u{b7} anthill".to_string())]
+        [(
+            "author-2".to_string(),
+            "pseudopolis \u{b7} anthill".to_string()
+        )]
     );
 }

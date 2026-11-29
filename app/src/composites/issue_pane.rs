@@ -128,7 +128,6 @@ pub struct IssuePane {
     on_actions: Option<OnActions>,
     actions_focus: Option<FocusHandle>,
     here: bool,
-    shared_deadline: Option<SharedString>,
 }
 
 impl IssuePane {
@@ -156,7 +155,6 @@ impl IssuePane {
             on_actions: None,
             actions_focus: None,
             here: false,
-            shared_deadline: None,
         }
     }
 
@@ -248,14 +246,6 @@ impl IssuePane {
     /// focus is in a text field.
     pub fn on_close(mut self, handler: impl Fn(&mut Window, &mut App) + 'static) -> Self {
         self.on_close = Some(Rc::new(handler));
-        self
-    }
-
-    /// A deadline the screen already states for every open decision, such as Needs you's
-    /// "overturn before merge": decisions with it leave it out, and only one whose deadline
-    /// differs shows its own.
-    pub fn shared_deadline(mut self, deadline: Option<SharedString>) -> Self {
-        self.shared_deadline = deadline;
         self
     }
 
@@ -472,17 +462,20 @@ impl RenderOnce for IssuePane {
         }
         if let Some(decisions) = self.decisions {
             let plain: Vec<Decision> = decisions.iter().map(|d| d.decision.clone()).collect();
-            let open = plain.iter().filter(|d| d.overturned.is_none()).count();
-            let shared = one_deadline(&plain).is_some();
-            let screen = self.shared_deadline;
+            // A deadline every open decision shares is said once, over them.
+            let shared = one_deadline(&plain);
+            let deadline = shared.clone().map(|d| {
+                classed(Class::DecisionsDeadline, cx).child(format!("Overturn before {d}"))
+            });
+            let shared = shared.is_some();
             let empty = decisions
                 .is_empty()
                 .then(|| ListRow::new("No decisions yet"));
             let on_overturn = self.on_overturn;
             let rows = decisions.into_iter().map(|d| {
                 let mut decision = d.decision;
-                // A deadline the screen states, or every decision here shares, is not said again.
-                if shared || (screen.is_some() && decision.overturn_before == screen) {
+                // A deadline every decision here shares is said over them, not on each.
+                if shared {
                     decision.overturn_before = None;
                 }
                 let row = DecisionRow::new(d.id.clone(), decision)
@@ -497,11 +490,12 @@ impl RenderOnce for IssuePane {
                     None => row,
                 }
             });
-            let panel = div().children(empty).children(rows);
+            let panel = div().children(deadline).children(empty).children(rows);
+            // The card says how many; the tab does not say it again.
             panels.push((
                 IssueTab::Decisions,
                 "Decisions",
-                Some(open),
+                None,
                 panel.into_any_element(),
             ));
         }

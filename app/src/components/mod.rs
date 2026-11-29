@@ -234,6 +234,10 @@ pub enum Class {
     ProblemsHead,
     /// `.tm-problems-title`: ProblemList's icon and title on one line.
     ProblemsTitle,
+    /// `.tm-decisions-deadline`: "Overturn before merge" over an issue's decisions when every
+    /// open one shares it, in the small muted text with a step under it. No look is measured, so
+    /// it follows its rule in `temet.css`.
+    DecisionsDeadline,
     /// `.tm-card-head`: an IssueCard's key and actions button on one line.
     CardHead,
     /// `.tm-card-head .tm-mono`: the card's key in the code face.
@@ -864,6 +868,10 @@ pub(crate) fn apply<E: Styled>(el: E, class: Class, cx: &App) -> E {
             el,
             &look::get(cx, "ProblemList", "tm-cut-body tm-problems-head", rest),
         ),
+        Class::DecisionsDeadline => el
+            .pb(space::s3(cx))
+            .text_size(text::small(cx))
+            .text_color(colour::muted(cx)),
         Class::ProblemsTitle => {
             let title = look::get(cx, "ProblemList", "tm-heading-text tm-problems-title", rest);
             type_of(el, &title)
