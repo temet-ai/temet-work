@@ -14,7 +14,8 @@
 //
 // tokens.rs holds one `Tokens` value per theme (DARK, LIGHT) with a field per token, named after
 // it, and each theme's measured component looks; then the status and stage maps, the part list,
-// the tokens a user may change and the font files. Every theme must set the same tokens.
+// the tokens a user may change, the font files and the movements (the export's `motion`: each
+// movement's steps with their tokens resolved). Every theme must set the same tokens.
 "use strict";
 
 const { execFileSync } = require("node:child_process");
@@ -115,7 +116,7 @@ function load(ui) {
     ancestor = false;
   }
   if (!ancestor || !pushed(measured)) fail(`the looks in ${file} were measured at ${measured}, which is not a pushed ancestor of ${head.slice(0, 7)}`);
-  for (const key of ["version", "settings", "themes", "units", "fonts", "status", "stages", "parts", "components"]) {
+  for (const key of ["version", "settings", "themes", "units", "fonts", "status", "stages", "parts", "components", "motion"]) {
     if (!(key in data)) fail(`${file} has no "${key}"`);
   }
   return { data, ui, from: `@temet-ai/design ${data.version}, commit ${head.slice(0, 7)} (looks measured at ${measured.slice(0, 7)})` };
@@ -186,6 +187,60 @@ function tokensOf(theme, units) {
   });
 }
 
+/** A time in milliseconds, which may have a fraction, as a Duration. */
+const millis = (ms, what) => {
+  if (typeof ms !== "number" || !(ms >= 0)) fail(`${what} is not a time in ms: ${JSON.stringify(ms)}`);
+  return Number.isInteger(ms) ? `Duration::from_millis(${ms})` : `Duration::from_micros(${Math.round(ms * 1000)})`;
+};
+const curveOf = (c, what) => {
+  if (!Array.isArray(c) || c.length !== 4 || !c.every((v) => typeof v === "number")) fail(`${what} is not a curve: ${JSON.stringify(c)}`);
+  return `Curve(${c.map(float).join(", ")})`;
+};
+const motionValue = (v, what) => {
+  if (typeof v === "number") return `MotionValue::Number(${float(v)})`;
+  if (typeof v === "string") return `MotionValue::Word(${JSON.stringify(v)})`;
+  fail(`${what} is neither a number nor a word: ${JSON.stringify(v)}`);
+};
+const REDUCED = { fade: "Fade", instant: "Instant" };
+
+/** The export's movements as Rust `Movement` values, one per movement, in the export's order. */
+function movementsOf(motion) {
+  const steps = (list, what) =>
+    `&[${(list || [])
+      .map((st, i) => {
+        const at = `${what} step ${i}`;
+        const props = (r, side) =>
+          `&[${Object.entries(r || {})
+            .map(([k, v]) => `(${JSON.stringify(k)}, ${motionValue(v, `${at} ${side} ${k}`)})`)
+            .join(", ")}]`;
+        return (
+          `\n            Step { what: ${JSON.stringify(st.what)}, from: ${props(st.from, "from")}, to: ${props(st.to, "to")}, ` +
+          `duration: ${millis(st.duration, `${at} duration`)}, curve: ${curveOf(st.curve, `${at} curve`)}, ` +
+          `delay: ${st.delay === undefined ? "None" : `Some(${millis(st.delay, `${at} delay`)})`}, ` +
+          `stagger: ${st.stagger === undefined ? "None" : `Some(${millis(st.stagger, `${at} stagger`)})`} },`
+        );
+      })
+      .join("")}${list && list.length ? "\n        " : ""}]`;
+  return Object.entries(motion).map(([name, m]) => {
+    const r = m.reduced || {};
+    if (!(r.kind in REDUCED)) fail(`movement ${name} has a reduced kind this script does not know: ${r.kind}`);
+    const reduced =
+      `Reduced { kind: ReducedKind::${REDUCED[r.kind]}, ` +
+      `duration: ${r.duration === undefined ? "None" : `Some(${millis(r.duration, `${name} reduced duration`)})`}, ` +
+      `curve: ${r.curve === undefined ? "None" : `Some(${curveOf(r.curve, `${name} reduced curve`)})`} }`;
+    const b = m.blueprint;
+    const blueprint = b
+      ? `Some(BlueprintWait { component: ${JSON.stringify(b.component)}, wait: ${millis(b.wait, `${name} wait`)}, ` +
+        `fixed_wait: ${b.fixedWait === undefined ? "None" : `Some(${millis(b.fixedWait, `${name} fixed wait`)})`} })`
+      : "None";
+    return (
+      `    Movement {\n        name: ${JSON.stringify(name)},\n        purpose: ${JSON.stringify(m.for)},\n` +
+      `        open: ${steps(m.open, `${name} open`)},\n        close: ${steps(m.close, `${name} close`)},\n` +
+      `        reduced: ${reduced},\n        blueprint: ${blueprint},\n    },`
+    );
+  });
+}
+
 /** One theme's measured looks, in the export's order. */
 function looksOf(components) {
   const out = [];
@@ -242,7 +297,10 @@ function rust(data, from) {
   out.push("");
   out.push("use std::time::Duration;");
   out.push("");
-  out.push("use crate::{Curve, FontFile, Intent, Look, Px, Rgba, Shadow, StageView, State, StatusView};");
+  out.push("use crate::{");
+  out.push("    BlueprintWait, Curve, FontFile, Intent, Look, MotionValue, Movement, Px, Reduced, ReducedKind, Rgba,");
+  out.push("    Shadow, StageView, State, StatusView, Step,");
+  out.push("};");
   out.push("");
   out.push("/// One theme: a value for every token, and its parts' measured looks.");
   out.push("#[derive(Clone, Copy, Debug, PartialEq)]");
@@ -318,7 +376,17 @@ function rust(data, from) {
     out.push(`    FontFile { family: ${JSON.stringify(f.family)}, weight: ${float(f.weight)}, file: ${JSON.stringify(f.file)}, licence: ${JSON.stringify(f.licence)} },`);
   }
   out.push("];");
-  return { text: out.join("\n") + "\n", count: tokens.length, looks: looks[names[0]].length, themes: names };
+  const movements = movementsOf(data.motion);
+  out.push("");
+  out.push("/// The design system's movements (`MOVEMENTS` in its `ui/src/motion/movements.ts`), from the");
+  out.push("/// export's `motion`, every duration, delay, stagger and curve resolved from its tokens. Each");
+  out.push("/// step's values are as `movements.ts` describes them: `current` is where an element is drawn");
+  out.push("/// now, `100%` a share of its own size, a clip's word the edge it is hidden from.");
+  out.push("#[rustfmt::skip]");
+  out.push(`pub const MOVEMENTS: [Movement; ${movements.length}] = [`);
+  for (const m of movements) out.push(m);
+  out.push("];");
+  return { text: out.join("\n") + "\n", count: tokens.length, looks: looks[names[0]].length, themes: names, movements: movements.length };
 }
 
 /** The static font files: a variable file repeats the weights the static ones give. */
@@ -361,7 +429,7 @@ function copyFonts(ui, data) {
 }
 
 const { data, ui, from } = load(designUi());
-const { text, count, looks, themes } = rust(data, from);
+const { text, count, looks, themes, movements } = rust(data, from);
 fs.writeFileSync(OUT, text);
 try {
   execFileSync("rustfmt", ["--edition", "2024", OUT], { stdio: "inherit" });
@@ -371,6 +439,7 @@ try {
 const families = copyFonts(ui, data);
 console.log(
   `sync-tokens: ${count} tokens and ${looks} looks in ${themes.length} themes (${themes.join(", ")}), ` +
-    `${data.status.length} statuses, ${data.stages.length} stages, ${data.parts.length} parts, ${families} font families -> ` +
+    `${data.status.length} statuses, ${data.stages.length} stages, ${data.parts.length} parts, ${families} font families, ` +
+    `${movements} movements -> ` +
     `${path.relative(process.cwd(), OUT)}, ${path.relative(process.cwd(), FONTS_OUT)}`,
 );

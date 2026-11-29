@@ -1,0 +1,1071 @@
+//! Motion: how the window's parts move. Each movement is one of the design system's
+//! (`MOVEMENTS` in its `ui/src/motion/movements.ts`), which `scripts/sync-tokens` writes into
+//! `temet-work-style` from the design system's export: every duration, delay, curve, from and to
+//! value and reduced-motion rule played here is read from that table, through the theme module.
+//! This module holds only the code that plays them in GPUI.
+//!
+//! - [`Places`] and [`Travel`]: items that change place in a layout move from where they were
+//!   drawn to where they are now; the item the person moved goes over the others, and an item new
+//!   to the layout arrives once the others have made room (travel).
+//! - [`Clip`]: an item closes upward to its top edge before it leaves (leave), or draws in from
+//!   its left edge and leaves back to it (join), without changing the layout around it.
+//! - [`Tick`]: a number or a short phrase changes in place: the old value rises out of its box
+//!   and the new one rises in (tick).
+//! - [`Change`]: a region's content changes in place: the old closes, then the new opens (change).
+//! - [`Tween`]: a size that eases from the value it is drawn at to a new one, such as a board
+//!   column's width (travel's columns).
+//!
+//! A movement goes on from where things are drawn when another starts during it, and nothing
+//! waits on one: what a click changes is in force at once. Under reduced motion each movement does
+//! what its `reduced` rule says: fades what appears or leaves, or takes its end state at once.
+//! Times come from the app's clock, which tests advance by hand.
+
+use std::cell::RefCell;
+use std::collections::HashMap;
+use std::rc::Rc;
+use std::time::{Duration, Instant};
+
+use gpui::{
+    AnyElement, App, Bounds, ContentMask, Element, ElementId, GlobalElementId, InspectorElementId,
+    IntoElement, LayoutId, ParentElement, Pixels, Point, RenderOnce, SharedString, Styled, Window,
+    div, point,
+};
+
+use crate::theme::motion::{self as token, MotionValue, Movement, ReducedKind, Step};
+
+/// The time now on the app's clock.
+pub fn now(cx: &App) -> Instant {
+    cx.background_executor().now()
+}
+
+/// Whether the person asked for reduced motion.
+pub fn reduced(cx: &App) -> bool {
+    cx.reduce_motion()
+}
+
+/// The steps of the design system's movements the window plays, each by its movement's name and
+/// its place among the movement's open or close steps. `theme::tests` checks that each is in the
+/// export and moves what this module plays it on.
+pub mod steps {
+    /// travel: the item the person moved, from where it was drawn or let go.
+    pub const TRAVEL_LEAD: (&str, bool, usize) = ("travel", false, 0);
+    /// travel: each other item that changed place.
+    pub const TRAVEL_OTHER: (&str, bool, usize) = ("travel", false, 1);
+    /// travel: each item new to the layout, once the others have made room.
+    pub const TRAVEL_ARRIVE: (&str, bool, usize) = ("travel", false, 2);
+    /// travel: grid columns that change width.
+    pub const TRAVEL_COLUMNS: (&str, bool, usize) = ("travel", false, 3);
+    /// leave: each item that leaves, closing to its top edge.
+    pub const LEAVE: (&str, bool, usize) = ("leave", true, 0);
+    /// join: an item drawing in from its left edge.
+    pub const JOIN_IN: (&str, bool, usize) = ("join", false, 0);
+    /// join: an item leaving back to its left edge.
+    pub const JOIN_OUT: (&str, bool, usize) = ("join", true, 0);
+    /// tick: the old value rising out.
+    pub const TICK_OLD: (&str, bool, usize) = ("tick", false, 0);
+    /// tick: the new value rising in.
+    pub const TICK_NEW: (&str, bool, usize) = ("tick", false, 1);
+    /// change: the old content closing to its top edge.
+    pub const CHANGE_OLD: (&str, bool, usize) = ("change", false, 0);
+    /// change: the new content opening from its top edge, once the old has closed.
+    pub const CHANGE_NEW: (&str, bool, usize) = ("change", false, 1);
+    /// Every step above.
+    pub const ALL: [(&str, bool, usize); 11] = [
+        TRAVEL_LEAD,
+        TRAVEL_OTHER,
+        TRAVEL_ARRIVE,
+        TRAVEL_COLUMNS,
+        LEAVE,
+        JOIN_IN,
+        JOIN_OUT,
+        TICK_OLD,
+        TICK_NEW,
+        CHANGE_OLD,
+        CHANGE_NEW,
+    ];
+}
+
+/// A step of the export's movements, as [`steps`] names it.
+pub fn step((movement, close, n): (&str, bool, usize)) -> &'static Step {
+    let m = token::movement(movement);
+    let list = if close { m.close } else { m.open };
+    list.get(n).unwrap_or_else(|| {
+        panic!(
+            "the design system's {movement} has no {} step {n}",
+            if close { "close" } else { "open" }
+        )
+    })
+}
+
+/// The movement a step of [`steps`] belongs to.
+fn movement_of((movement, _, _): (&str, bool, usize)) -> &'static Movement {
+    token::movement(movement)
+}
+
+/// When a step ends, from its movement's start: its delay, then its duration.
+pub fn ends(step: &Step) -> Duration {
+    step.delay.unwrap_or_default() + step.duration
+}
+
+/// How far `step` of a movement that started at `start` has got, from 0 to 1 on its curve, after
+/// its delay. While it runs the window draws the next frame.
+pub fn play(step: &Step, start: Instant, window: &Window, cx: &App) -> f32 {
+    eased(
+        step.delay.unwrap_or_default(),
+        step.duration,
+        step.curve,
+        start,
+        window,
+        cx,
+    )
+}
+
+fn eased(
+    delay: Duration,
+    duration: Duration,
+    curve: token::Curve,
+    start: Instant,
+    window: &Window,
+    cx: &App,
+) -> f32 {
+    let gone = now(cx).saturating_duration_since(start);
+    if gone < delay {
+        window.request_animation_frame();
+        return 0.;
+    }
+    let t = (gone - delay).as_secs_f32() / duration.as_secs_f32().max(f32::EPSILON);
+    if t >= 1. {
+        return 1.;
+    }
+    window.request_animation_frame();
+    token::ease(curve)(t)
+}
+
+/// Whether `step` of a movement that started at `start` is over.
+pub fn played(step: &Step, start: Instant, cx: &App) -> bool {
+    now(cx).saturating_duration_since(start) >= ends(step)
+}
+
+/// Under reduced motion, how far `movement`'s fade has got since `start`, from 0 to 1, when its
+/// rule is to fade; `None` when it takes its end state at once.
+fn fade(movement: &Movement, start: Instant, window: &Window, cx: &App) -> Option<f32> {
+    let r = movement.reduced;
+    match (r.kind, r.duration, r.curve) {
+        (ReducedKind::Fade, Some(duration), Some(curve)) => {
+            Some(eased(Duration::ZERO, duration, curve, start, window, cx))
+        }
+        _ => None,
+    }
+}
+
+/// How long `movement`'s fade takes under reduced motion; nothing when it is at once.
+fn fade_time(movement: &Movement) -> Duration {
+    match movement.reduced {
+        r if r.kind == ReducedKind::Fade => r.duration.unwrap_or_default(),
+        _ => Duration::ZERO,
+    }
+}
+
+/// A step's value for `property` on one side, `from` or `to`.
+fn value(side: &[(&str, MotionValue)], property: &str) -> Option<MotionValue> {
+    side.iter().find(|(p, _)| *p == property).map(|(_, v)| *v)
+}
+
+/// A value as a number: itself, or a share of the element's own size for a word such as `100%`.
+/// `current` and other words have no number.
+fn number(v: MotionValue) -> Option<f32> {
+    match v {
+        MotionValue::Number(n) => Some(n),
+        MotionValue::Word(w) => w.strip_suffix('%')?.parse::<f32>().ok().map(|n| n / 100.),
+    }
+}
+
+/// Where `property` stands a share `p` of the way through `step`; `current` stands for the
+/// value it is drawn at when the step starts.
+fn along(step: &Step, property: &str, p: f32, current: f32) -> f32 {
+    let at =
+        |side: &[(&str, MotionValue)]| value(side, property).and_then(number).unwrap_or(current);
+    let (from, to) = (at(step.from), at(step.to));
+    from + (to - from) * p
+}
+
+/// The edge a step clips its element to or from, and how much of the element shows a share `p`
+/// of the way through it. A clip's word is the edge the element is hidden from: `bottom` closes
+/// it to its top edge, `right` to its left edge; `none` shows it whole.
+fn clipped(step: &Step, p: f32) -> (Edge, f32) {
+    let word = |side: &[(&str, MotionValue)]| match value(side, "clip") {
+        Some(MotionValue::Word(w)) => w,
+        _ => "none",
+    };
+    let (from, to) = (word(step.from), word(step.to));
+    let edge = |w: &str| if w == "right" { Edge::Left } else { Edge::Top };
+    if from == "none" {
+        (edge(to), 1. - p)
+    } else {
+        (edge(from), p)
+    }
+}
+
+/// How long an item that leaves a layout takes to close (leave), or to fade under reduced
+/// motion: a layout keeps it until then.
+pub fn leave_time(cx: &App) -> Duration {
+    let movement = movement_of(steps::LEAVE);
+    if reduced(cx) {
+        fade_time(movement)
+    } else {
+        ends(step(steps::LEAVE))
+    }
+}
+
+/// Where each keyed item of one layout was laid out and drawn in the last frame, relative to the
+/// layout's own origin, so an item whose place changes travels from where it was drawn. A layout
+/// holds one across frames, such as in its keyed state, and wraps its content in
+/// [`Places::area`] and each item in [`Travel`].
+#[derive(Clone, Default)]
+pub struct Places(Rc<RefCell<Inner>>);
+
+#[derive(Default)]
+struct Inner {
+    /// The layout's origin in this frame.
+    origin: Point<Pixels>,
+    /// The frames the layout has been drawn in.
+    frame: u64,
+    /// What the layout holds, as its owner sums it up: what its items are and where they go.
+    layout: Option<u64>,
+    /// Whether the layout changed in this frame: only then does an item that changed place
+    /// travel, and an item new to the layout arrive. Between such frames items follow the layout
+    /// as it is drawn, such as columns that ease to a new width or a window that is resized.
+    changed: bool,
+    items: HashMap<SharedString, Place>,
+}
+
+struct Place {
+    /// Where it was laid out, relative to the layout's origin.
+    laid: Point<Pixels>,
+    /// Where it was drawn: laid out, plus its travel.
+    drawn: Point<Pixels>,
+    /// The frame it was last drawn in.
+    frame: u64,
+    /// Whether it has been laid out once: a place before that is no place to travel from.
+    placed: bool,
+    /// The travel under way: the offset it started from, when, and whether the person moved it.
+    moving: Option<(Point<Pixels>, Instant, bool)>,
+    /// When it came into the layout, after the layout's first frame.
+    arrived: Option<Instant>,
+}
+
+impl Places {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Notes what the layout holds in this frame, such as a hash of its items and the cells
+    /// they are in. Called before its items are made, each frame.
+    pub fn layout(&self, layout: u64) {
+        let mut inner = self.0.borrow_mut();
+        inner.changed = inner.layout.is_some_and(|l| l != layout);
+        inner.layout = Some(layout);
+    }
+
+    /// Notes that the layout changed in this frame by an item's own doing, such as a card whose
+    /// foot closed up: what moved travels.
+    pub fn changed(&self) {
+        self.0.borrow_mut().changed = true;
+    }
+
+    /// The layout's content, measured against its own origin, so scrolling the layout moves no
+    /// item within it.
+    pub fn area(&self, child: impl IntoElement) -> Area {
+        Area {
+            places: self.clone(),
+            child: Some(child.into_any_element()),
+        }
+    }
+
+    /// Whether `key` is still arriving or travelling: for a layout that keeps it in view.
+    pub fn moving(&self, key: &str, cx: &App) -> bool {
+        self.0
+            .borrow()
+            .items
+            .get(key)
+            .is_some_and(|p| p.moving.is_some() || p.arrived.is_some_and(|at| !arrived(at, cx)))
+    }
+
+    /// Forgets every item: the next frame draws them where they are, as on a first frame.
+    pub fn reset(&self) {
+        let mut inner = self.0.borrow_mut();
+        inner.items.clear();
+        inner.frame = 0;
+    }
+}
+
+/// Whether an item that came into a layout at `at` has finished arriving: travel's step for an
+/// item new to the layout, which waits for the others to make room.
+fn arrived(at: Instant, cx: &App) -> bool {
+    played(step(steps::TRAVEL_ARRIVE), at, cx)
+}
+
+/// The content of a layout whose items travel: see [`Places::area`].
+pub struct Area {
+    places: Places,
+    child: Option<AnyElement>,
+}
+
+impl Element for Area {
+    type RequestLayoutState = ();
+    type PrepaintState = ();
+
+    fn id(&self) -> Option<ElementId> {
+        None
+    }
+
+    fn source_location(&self) -> Option<&'static core::panic::Location<'static>> {
+        None
+    }
+
+    fn request_layout(
+        &mut self,
+        _: Option<&GlobalElementId>,
+        _: Option<&InspectorElementId>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> (LayoutId, ()) {
+        let child = self.child.as_mut().expect("laid out once");
+        (child.request_layout(window, cx), ())
+    }
+
+    fn prepaint(
+        &mut self,
+        _: Option<&GlobalElementId>,
+        _: Option<&InspectorElementId>,
+        bounds: Bounds<Pixels>,
+        _: &mut (),
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        {
+            let mut inner = self.places.0.borrow_mut();
+            inner.frame += 1;
+            let frame = inner.frame;
+            // An item not drawn in the last frame has left the layout.
+            inner.items.retain(|_, p| p.frame + 1 >= frame);
+            inner.origin = bounds.origin;
+        }
+        if let Some(child) = self.child.as_mut() {
+            child.prepaint(window, cx);
+        }
+    }
+
+    fn paint(
+        &mut self,
+        _: Option<&GlobalElementId>,
+        _: Option<&InspectorElementId>,
+        _: Bounds<Pixels>,
+        _: &mut (),
+        _: &mut (),
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        if let Some(child) = self.child.as_mut() {
+            child.paint(window, cx);
+        }
+    }
+}
+
+/// One item of a layout that travels when its place changes (travel). An item the person moved
+/// (`lead`) goes over the others, on travel's step for it; the others on the step for each other
+/// item. An item new to the layout opens downward from its top edge once the others have made
+/// room. Under reduced motion it takes its new place at once and fades in as travel's rule says.
+pub struct Travel {
+    key: SharedString,
+    places: Places,
+    lead: bool,
+    /// Where a lead item starts from, in window coordinates, such as where it was let go.
+    from: Option<Point<Pixels>>,
+    child: Option<AnyElement>,
+    /// Whether the child is drawn after everything else, over the others.
+    deferred: bool,
+}
+
+impl Travel {
+    /// `child`, the item `key` of the layout `places` keeps.
+    pub fn new(
+        key: impl Into<SharedString>,
+        places: &Places,
+        child: impl IntoElement,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Self {
+        let key = key.into();
+        // An item new to a layout drawn before arrives; under reduced motion it fades in.
+        let fade = {
+            let mut inner = places.0.borrow_mut();
+            let place = inner.items.get(&key);
+            if place.is_none() && inner.changed {
+                // Noted now, so this frame already holds it closed.
+                let frame = inner.frame;
+                inner.items.insert(
+                    key.clone(),
+                    Place {
+                        laid: Point::default(),
+                        drawn: Point::default(),
+                        frame,
+                        placed: false,
+                        moving: None,
+                        arrived: Some(now(cx)),
+                    },
+                );
+            }
+            inner
+                .items
+                .get(&key)
+                .and_then(|p| p.arrived)
+                .filter(|_| reduced(cx))
+                .and_then(|at| fade(movement_of(steps::TRAVEL_ARRIVE), at, window, cx))
+        };
+        let child = match fade {
+            Some(shown) if shown < 1. => div().opacity(shown).child(child).into_any_element(),
+            _ => child.into_any_element(),
+        };
+        Self {
+            key,
+            places: places.clone(),
+            lead: false,
+            from: None,
+            child: Some(child),
+            deferred: false,
+        }
+    }
+
+    /// The item the person moved: it goes over the others, from `from` when given, such as
+    /// where it was let go.
+    pub fn lead(mut self, lead: bool, from: Option<Point<Pixels>>) -> Self {
+        self.lead = lead;
+        self.from = from;
+        self
+    }
+}
+
+impl Element for Travel {
+    type RequestLayoutState = ();
+    type PrepaintState = Option<ContentMask<Pixels>>;
+
+    fn id(&self) -> Option<ElementId> {
+        None
+    }
+
+    fn source_location(&self) -> Option<&'static core::panic::Location<'static>> {
+        None
+    }
+
+    fn request_layout(
+        &mut self,
+        _: Option<&GlobalElementId>,
+        _: Option<&InspectorElementId>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> (LayoutId, ()) {
+        let child = self.child.as_mut().expect("laid out once");
+        (child.request_layout(window, cx), ())
+    }
+
+    fn prepaint(
+        &mut self,
+        _: Option<&GlobalElementId>,
+        _: Option<&InspectorElementId>,
+        bounds: Bounds<Pixels>,
+        _: &mut (),
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Option<ContentMask<Pixels>> {
+        let still = reduced(cx);
+        let (offset, mask) = {
+            let mut inner = self.places.0.borrow_mut();
+            let rel = bounds.origin - inner.origin;
+            let frame = inner.frame;
+            let origin = inner.origin;
+            let changed = inner.changed;
+            let place = inner.items.entry(self.key.clone()).or_insert(Place {
+                laid: rel,
+                drawn: rel,
+                frame,
+                placed: true,
+                moving: None,
+                arrived: None,
+            });
+            if !place.placed {
+                // Its first place: nothing to travel from.
+                place.placed = true;
+                place.laid = rel;
+                place.drawn = rel;
+            }
+            if let (true, Some(from)) = (self.lead, self.from.take()) {
+                // The item the person moved starts from where it was let go.
+                place.moving = Some((from - origin - rel, now(cx), true));
+            } else if place.laid != rel && changed {
+                // From where it was drawn, which takes in a travel under way.
+                place.moving = Some((place.drawn - rel, now(cx), self.lead));
+            }
+            place.laid = rel;
+            place.frame = frame;
+            let mut offset = Point::default();
+            if let Some((from, start, lead)) = place.moving {
+                let travel = step(if lead {
+                    steps::TRAVEL_LEAD
+                } else {
+                    steps::TRAVEL_OTHER
+                });
+                // Under reduced motion a change of place is at once.
+                let p = if still {
+                    1.
+                } else {
+                    play(travel, start, window, cx)
+                };
+                if p >= 1. {
+                    place.moving = None;
+                } else {
+                    // From where it was drawn (`current`) to its place.
+                    offset = point(
+                        Pixels::from(along(travel, "translateX", p, f32::from(from.x))),
+                        Pixels::from(along(travel, "translateY", p, f32::from(from.y))),
+                    );
+                }
+            }
+            place.drawn = rel + offset;
+            // An arriving item opens downward from its top edge once the others have made room.
+            let mask = place.arrived.and_then(|at| {
+                if still {
+                    return None;
+                }
+                let arrive = step(steps::TRAVEL_ARRIVE);
+                let p = play(arrive, at, window, cx);
+                if p >= 1. {
+                    place.arrived = None;
+                    return None;
+                }
+                Some(ContentMask {
+                    bounds: shown_part(bounds, clipped(arrive, p)),
+                })
+            });
+            (offset, mask)
+        };
+        self.deferred = self.lead && offset != Point::default();
+        let child = self.child.as_mut().expect("prepainted once");
+        if self.deferred {
+            let child = self.child.take().expect("prepainted once");
+            window.with_element_offset(offset, |window| {
+                let at = window.element_offset();
+                window.defer_draw(child, at, 1, None);
+            });
+        } else {
+            window.with_element_offset(offset, |window| {
+                window.with_content_mask(mask, |window| child.prepaint(window, cx));
+            });
+        }
+        mask
+    }
+
+    fn paint(
+        &mut self,
+        _: Option<&GlobalElementId>,
+        _: Option<&InspectorElementId>,
+        _: Bounds<Pixels>,
+        _: &mut (),
+        mask: &mut Option<ContentMask<Pixels>>,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        if let Some(child) = self.child.as_mut() {
+            window.with_content_mask(*mask, |window| child.paint(window, cx));
+        }
+    }
+}
+
+/// Which edge an item closes to, or draws in from.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Edge {
+    /// It closes upward to its top edge, or opens downward from it (leave, arrive).
+    Top,
+    /// It closes back to its left edge, or draws in from it (join).
+    Left,
+}
+
+/// An item shown in part, as it opens from or closes to an edge, keeping its place in the
+/// layout: `shown` is how much of it shows, from 0 to 1.
+pub struct Clip {
+    edge: Edge,
+    shown: f32,
+    child: Option<AnyElement>,
+}
+
+impl Clip {
+    pub fn new(edge: Edge, shown: f32, child: impl IntoElement) -> Self {
+        Self {
+            edge,
+            shown: shown.clamp(0., 1.),
+            child: Some(child.into_any_element()),
+        }
+    }
+
+    /// An item playing one of the clip steps of [`steps`] since `since`: closing to an edge, as an
+    /// item that leaves does, or opening from one, as an item that arrives does. Under reduced
+    /// motion it does what the step's movement says: fades, or takes its end state at once.
+    /// `None` once a closing item has gone.
+    pub fn playing(
+        id: (&str, bool, usize),
+        since: Instant,
+        child: impl IntoElement,
+        window: &Window,
+        cx: &App,
+    ) -> Option<AnyElement> {
+        let step = step(id);
+        let closes = !matches!(value(step.to, "clip"), Some(MotionValue::Word("none")));
+        if reduced(cx) {
+            return match fade(movement_of(id), since, window, cx) {
+                Some(p) if p < 1. => {
+                    let shown = if closes { 1. - p } else { p };
+                    Some(div().opacity(shown).child(child).into_any_element())
+                }
+                _ if closes => None,
+                _ => Some(child.into_any_element()),
+            };
+        }
+        let p = play(step, since, window, cx);
+        match (p >= 1., closes) {
+            (true, true) => None,
+            (true, false) => Some(child.into_any_element()),
+            (false, _) => {
+                let (edge, shown) = clipped(step, p);
+                Some(Self::new(edge, shown, child).into_any_element())
+            }
+        }
+    }
+}
+
+/// The part of `bounds` that shows when it is clipped to `edge` with a share `shown` left.
+fn shown_part(bounds: Bounds<Pixels>, (edge, shown): (Edge, f32)) -> Bounds<Pixels> {
+    let mut part = bounds;
+    match edge {
+        Edge::Top => part.size.height = bounds.size.height * shown,
+        Edge::Left => part.size.width = bounds.size.width * shown,
+    }
+    part
+}
+
+impl Element for Clip {
+    type RequestLayoutState = ();
+    type PrepaintState = ContentMask<Pixels>;
+
+    fn id(&self) -> Option<ElementId> {
+        None
+    }
+
+    fn source_location(&self) -> Option<&'static core::panic::Location<'static>> {
+        None
+    }
+
+    fn request_layout(
+        &mut self,
+        _: Option<&GlobalElementId>,
+        _: Option<&InspectorElementId>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> (LayoutId, ()) {
+        let child = self.child.as_mut().expect("laid out once");
+        (child.request_layout(window, cx), ())
+    }
+
+    fn prepaint(
+        &mut self,
+        _: Option<&GlobalElementId>,
+        _: Option<&InspectorElementId>,
+        bounds: Bounds<Pixels>,
+        _: &mut (),
+        window: &mut Window,
+        cx: &mut App,
+    ) -> ContentMask<Pixels> {
+        let mask = ContentMask {
+            bounds: shown_part(bounds, (self.edge, self.shown)),
+        };
+        if let Some(child) = self.child.as_mut() {
+            window.with_content_mask(Some(mask), |window| child.prepaint(window, cx));
+        }
+        mask
+    }
+
+    fn paint(
+        &mut self,
+        _: Option<&GlobalElementId>,
+        _: Option<&InspectorElementId>,
+        _: Bounds<Pixels>,
+        _: &mut (),
+        mask: &mut ContentMask<Pixels>,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        if let Some(child) = self.child.as_mut() {
+            window.with_content_mask(Some(*mask), |window| child.paint(window, cx));
+        }
+    }
+}
+
+/// An item moved by a share of its own size, without changing the layout: `x` and `y` are
+/// shares of its width and height, such as `-1.` for a full height up.
+pub struct Shift {
+    x: f32,
+    y: f32,
+    child: Option<AnyElement>,
+}
+
+impl Shift {
+    pub fn new(x: f32, y: f32, child: impl IntoElement) -> Self {
+        Self {
+            x,
+            y,
+            child: Some(child.into_any_element()),
+        }
+    }
+}
+
+impl Element for Shift {
+    type RequestLayoutState = ();
+    type PrepaintState = ();
+
+    fn id(&self) -> Option<ElementId> {
+        None
+    }
+
+    fn source_location(&self) -> Option<&'static core::panic::Location<'static>> {
+        None
+    }
+
+    fn request_layout(
+        &mut self,
+        _: Option<&GlobalElementId>,
+        _: Option<&InspectorElementId>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> (LayoutId, ()) {
+        let child = self.child.as_mut().expect("laid out once");
+        (child.request_layout(window, cx), ())
+    }
+
+    fn prepaint(
+        &mut self,
+        _: Option<&GlobalElementId>,
+        _: Option<&InspectorElementId>,
+        bounds: Bounds<Pixels>,
+        _: &mut (),
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        let offset = point(bounds.size.width * self.x, bounds.size.height * self.y);
+        if let Some(child) = self.child.as_mut() {
+            window.with_element_offset(offset, |window| child.prepaint(window, cx));
+        }
+    }
+
+    fn paint(
+        &mut self,
+        _: Option<&GlobalElementId>,
+        _: Option<&InspectorElementId>,
+        _: Bounds<Pixels>,
+        _: &mut (),
+        _: &mut (),
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        if let Some(child) = self.child.as_mut() {
+            child.paint(window, cx);
+        }
+    }
+}
+
+/// A value a [`Tick`] shows, and the one it replaced while that one rises out.
+#[derive(Clone, Debug, Default)]
+struct Ticked {
+    value: SharedString,
+    old: Option<(SharedString, Instant)>,
+}
+
+/// A number or a short phrase that changes in place (tick): the old value rises out of its box
+/// while the new one rises in, as tick's steps say. While both show, the box is as wide as the
+/// longer, so nothing beside it moves. Under reduced motion it does what tick's rule says. Its
+/// text takes the look of the element around it.
+#[derive(IntoElement)]
+pub struct Tick {
+    id: ElementId,
+    value: SharedString,
+}
+
+impl Tick {
+    /// `value`, under `id`, its identity in the window, which keeps the value it showed last.
+    pub fn new(id: impl Into<ElementId>, value: impl Into<SharedString>) -> Self {
+        Self {
+            id: id.into(),
+            value: value.into(),
+        }
+    }
+}
+
+impl RenderOnce for Tick {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let value = self.value.clone();
+        let state = window.use_keyed_state(self.id, cx, |_, _| Ticked {
+            value: value.clone(),
+            old: None,
+        });
+        let at = now(cx);
+        state.update(cx, |s, _| {
+            if s.value != value {
+                let old = std::mem::replace(&mut s.value, value.clone());
+                s.old = Some((old, at));
+            }
+        });
+        let Some((old, since)) = state.read(cx).old.clone() else {
+            return div().child(self.value).into_any_element();
+        };
+        let (out_step, in_step) = (step(steps::TICK_OLD), step(steps::TICK_NEW));
+        let still = reduced(cx);
+        let done = if still {
+            // Under reduced motion the value changes as tick's rule says: at once, or by a fade.
+            fade(movement_of(steps::TICK_NEW), since, window, cx).is_none_or(|p| p >= 1.)
+        } else {
+            played(out_step, since, cx) && played(in_step, since, cx)
+        };
+        if done {
+            state.update(cx, |s, _| s.old = None);
+            return div().child(self.value).into_any_element();
+        }
+        // Where each value stands, as shares of its own height, and how much of it shows.
+        let (old_y, old_shown, new_y, new_shown) = if still {
+            let p = fade(movement_of(steps::TICK_NEW), since, window, cx).unwrap_or(1.);
+            (0., 1. - p, 0., p)
+        } else {
+            let out = play(out_step, since, window, cx);
+            let rise = play(in_step, since, window, cx);
+            (
+                along(out_step, "translateY", out, 0.),
+                along(out_step, "opacity", out, 1.),
+                along(in_step, "translateY", rise, 0.),
+                along(in_step, "opacity", rise, 1.),
+            )
+        };
+        // The longer value holds the box's width; it takes no height.
+        let long = if old.len() > self.value.len() {
+            old.clone()
+        } else {
+            self.value.clone()
+        };
+        div()
+            .relative()
+            .overflow_hidden()
+            .child(div().h(Pixels::ZERO).invisible().child(long))
+            .child(Shift::new(
+                0.,
+                new_y,
+                div().opacity(new_shown).child(self.value),
+            ))
+            .child(div().absolute().top_0().left_0().child(Shift::new(
+                0.,
+                old_y,
+                div().opacity(old_shown).child(old),
+            )))
+            .into_any_element()
+    }
+}
+
+/// A size that eases from where it is drawn to a new value, as travel's step for grid columns
+/// that change width says, such as a board column's width; at once under reduced motion, which
+/// makes a change of size at once. A layout keeps one across frames.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Tween {
+    from: Pixels,
+    to: Option<Pixels>,
+    start: Option<Instant>,
+}
+
+impl Tween {
+    /// The value to draw now for a target of `to`: a new target starts an ease from the value
+    /// drawn last.
+    pub fn at(&mut self, to: Pixels, window: &Window, cx: &App) -> Pixels {
+        let Some(old) = self.to else {
+            self.to = Some(to);
+            self.from = to;
+            return to;
+        };
+        if old != to {
+            self.from = self.drawn(window, cx);
+            self.to = Some(to);
+            self.start = Some(now(cx));
+        }
+        self.drawn(window, cx)
+    }
+
+    fn drawn(&mut self, window: &Window, cx: &App) -> Pixels {
+        let to = self.to.unwrap_or(self.from);
+        let Some(start) = self.start.filter(|_| !reduced(cx)) else {
+            return to;
+        };
+        let p = play(step(steps::TRAVEL_COLUMNS), start, window, cx);
+        if p >= 1. {
+            self.start = None;
+            return to;
+        }
+        self.from + (to - self.from) * p
+    }
+}
+
+/// Which content a [`Change`] shows, and the content it replaced while that one closes.
+#[derive(Clone, Debug, Default)]
+struct Changed {
+    key: Option<SharedString>,
+    old: Option<(SharedString, Instant)>,
+}
+
+/// A region whose content changes in place (change), such as the issue pane when another issue
+/// is picked: the frame stays, the old content closes upward to its top edge, then the new
+/// content opens downward from it, as change's steps say. Under reduced motion each fades as
+/// change's rule says.
+#[derive(IntoElement)]
+pub struct Change {
+    id: ElementId,
+    key: SharedString,
+    content: AnyElement,
+    before: Option<(SharedString, AnyElement)>,
+}
+
+impl Change {
+    /// `content`, the content for `key`, under `id`, its identity in the window, which keeps the
+    /// key it showed last.
+    pub fn new(
+        id: impl Into<ElementId>,
+        key: impl Into<SharedString>,
+        content: impl IntoElement,
+    ) -> Self {
+        Self {
+            id: id.into(),
+            key: key.into(),
+            content: content.into_any_element(),
+            before: None,
+        }
+    }
+
+    /// The content shown for `key` before, drawn closing while it gives way.
+    pub fn before(mut self, key: impl Into<SharedString>, content: impl IntoElement) -> Self {
+        self.before = Some((key.into(), content.into_any_element()));
+        self
+    }
+}
+
+impl RenderOnce for Change {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let key = self.key.clone();
+        let state = window.use_keyed_state(self.id, cx, |_, _| Changed {
+            key: Some(key.clone()),
+            old: None,
+        });
+        let at = now(cx);
+        state.update(cx, |s, _| {
+            if s.key.as_ref() != Some(&key)
+                && let Some(old) = s.key.replace(key.clone())
+            {
+                s.old = Some((old, at));
+            }
+        });
+        let Some((old, since)) = state.read(cx).old.clone() else {
+            return self.content;
+        };
+        // First the old content closes, then the new one opens, as change's steps say; under
+        // reduced motion each fades as its rule says, one after the other.
+        let (old_step, new_step) = (step(steps::CHANGE_OLD), step(steps::CHANGE_NEW));
+        let still = reduced(cx);
+        let (closing, total) = if still {
+            let f = fade_time(movement_of(steps::CHANGE_NEW));
+            (f, f + f)
+        } else {
+            (ends(old_step), ends(old_step).max(ends(new_step)))
+        };
+        let gone = now(cx).saturating_duration_since(since);
+        if gone >= total {
+            state.update(cx, |s, _| s.old = None);
+            return self.content;
+        }
+        if gone < closing
+            && let Some((_, before)) = self.before.filter(|(k, _)| *k == old)
+            && let Some(el) = Clip::playing(steps::CHANGE_OLD, since, before, window, cx)
+        {
+            return el;
+        }
+        // The new content's step waits for the old to close; a fade starts once it has.
+        let start = if still { since + closing } else { since };
+        Clip::playing(steps::CHANGE_NEW, start, self.content, window, cx)
+            .unwrap_or_else(|| div().into_any_element())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A step's property and its value on one side, as a word or a number.
+    fn has(side: &[(&str, MotionValue)], property: &str) -> Option<MotionValue> {
+        value(side, property)
+    }
+
+    #[test]
+    fn every_step_the_window_plays_is_in_the_export_and_moves_what_it_plays() {
+        for id in steps::ALL {
+            let s = step(id);
+            assert!(!s.duration.is_zero(), "{id:?} takes no time");
+        }
+        let word = |w: &'static str| Some(MotionValue::Word(w));
+        for id in [steps::TRAVEL_LEAD, steps::TRAVEL_OTHER] {
+            let s = step(id);
+            assert_eq!(has(s.from, "translateX"), word("current"), "{id:?}");
+            assert_eq!(
+                has(s.to, "translateY"),
+                Some(MotionValue::Number(0.)),
+                "{id:?}"
+            );
+        }
+        for (id, from, to) in [
+            (steps::TRAVEL_ARRIVE, "bottom", "none"),
+            (steps::LEAVE, "none", "bottom"),
+            (steps::JOIN_IN, "right", "none"),
+            (steps::JOIN_OUT, "none", "right"),
+            (steps::CHANGE_OLD, "none", "bottom"),
+            (steps::CHANGE_NEW, "bottom", "none"),
+        ] {
+            let s = step(id);
+            assert_eq!(has(s.from, "clip"), word(from), "{id:?}");
+            assert_eq!(has(s.to, "clip"), word(to), "{id:?}");
+        }
+        assert!(has(step(steps::TRAVEL_COLUMNS).to, "width").is_some());
+        for id in [steps::TICK_OLD, steps::TICK_NEW] {
+            let s = step(id);
+            assert!(has(s.to, "translateY").is_some() && has(s.to, "opacity").is_some());
+        }
+    }
+
+    #[test]
+    fn a_step_is_read_from_its_values() {
+        // tick's old value rises out by its own height and fades; the new one rises in.
+        let out = step(steps::TICK_OLD);
+        assert_eq!(along(out, "translateY", 1., 0.), -1.);
+        assert_eq!(along(out, "opacity", 1., 1.), 0.);
+        let rise = step(steps::TICK_NEW);
+        assert_eq!(along(rise, "translateY", 0., 0.), 1.);
+        // travel moves from where the item is drawn (`current`) to its place.
+        assert_eq!(
+            along(step(steps::TRAVEL_OTHER), "translateX", 0.25, 40.),
+            30.
+        );
+        // leave closes to the top edge; join draws in from the left edge.
+        assert_eq!(clipped(step(steps::LEAVE), 0.25), (Edge::Top, 0.75));
+        assert_eq!(clipped(step(steps::JOIN_IN), 0.25), (Edge::Left, 0.25));
+        // The new content of a change waits for the old to close.
+        let (old, new) = (step(steps::CHANGE_OLD), step(steps::CHANGE_NEW));
+        assert!(new.delay.unwrap_or_default() >= old.duration);
+    }
+}

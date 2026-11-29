@@ -164,7 +164,7 @@ fn each_milestone_lists_only_its_open_issues() {
 }
 
 #[test]
-fn the_issues_and_code_facts_are_written_as_the_radar_page_writes_them() {
+fn the_issues_code_and_done_facts_are_written_as_the_radar_page_writes_them() {
     let facts: Vec<_> = sample::project_view()
         .facts
         .iter()
@@ -180,7 +180,8 @@ fn the_issues_and_code_facts_are_written_as_the_radar_page_writes_them() {
             (
                 "Code".to_string(),
                 "github.com/grand-trunk/clacks".to_string()
-            )
+            ),
+            ("Done".to_string(), "91 issues".to_string())
         ]
     );
 }
@@ -570,4 +571,129 @@ fn nothing_changed_sends_nothing_unless_it_is_sent_to_a_refiner() {
             send: true,
         })
     );
+}
+
+mod board {
+    use gpui::{Pixels, SharedString, px};
+    use temet_work_app::components::stage_tag::Stage;
+    use temet_work_app::composites::issue_card::decisions_phrase;
+    use temet_work_app::composites::stage_board::{
+        BoardIssue, BoardLane, column_widths, lane_note, scroll_beside_pane,
+    };
+    use temet_work_app::sample;
+
+    #[test]
+    fn columns_in_use_share_the_width_and_empty_ones_keep_theirs() {
+        let used = [true, false, true];
+        // 400 wide: 32 for the empty column, two gaps of 4, the rest shared.
+        let widths = column_widths(&used, px(400.), px(146.), px(32.), px(4.));
+        assert_eq!(widths, [px(180.), px(32.), px(180.)]);
+        // Too narrow: the columns in use keep their minimum and the board scrolls.
+        let widths = column_widths(&used, px(200.), px(146.), px(32.), px(4.));
+        assert_eq!(widths, [px(146.), px(32.), px(146.)]);
+    }
+
+    fn starts(widths: &[Pixels], gap: Pixels) -> Vec<Pixels> {
+        let mut x = Pixels::ZERO;
+        widths
+            .iter()
+            .map(|w| {
+                let s = x;
+                x += *w + gap;
+                s
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_card_beside_the_pane_stays_and_one_under_it_scrolls_to_a_column_start() {
+        let widths = [px(200.); 6];
+        let starts = starts(&widths, px(4.));
+        // The pane comes to rest 700 px from the board's left edge in view.
+        assert_eq!(
+            scroll_beside_pane(&starts, &widths, 2, Pixels::ZERO, px(700.)),
+            None,
+            "the third column ends at 608, left of the pane"
+        );
+        // The fourth column ends at 812: the board stops at the second column's start, the
+        // first that brings it clear, and never past the card's own column.
+        assert_eq!(
+            scroll_beside_pane(&starts, &widths, 3, Pixels::ZERO, px(700.)),
+            Some(px(204.))
+        );
+        assert_eq!(
+            scroll_beside_pane(&starts, &widths, 5, Pixels::ZERO, px(300.)),
+            Some(px(1020.)),
+            "a pane wider than the room left: the card's own column at the left edge"
+        );
+        // Scrolled past the card's column: back to its start.
+        assert_eq!(
+            scroll_beside_pane(&starts, &widths, 1, px(408.), px(700.)),
+            Some(px(204.))
+        );
+    }
+
+    fn issue(decisions: usize) -> BoardIssue {
+        BoardIssue {
+            key: SharedString::from(format!("clacks#{decisions}")),
+            title: "Night lamps switch on by the clock".into(),
+            stage: Stage::Ready,
+            agents: Vec::new(),
+            decisions,
+            updated: None,
+        }
+    }
+
+    #[test]
+    fn a_closed_lane_says_its_open_decisions_and_on_how_many_issues() {
+        let lane = |issues: Vec<BoardIssue>, note: Option<&str>| BoardLane {
+            id: "0.4".into(),
+            title: "0.4".into(),
+            note: note.map(|n| n.to_string().into()),
+            default_open: true,
+            issues,
+        };
+        let three = lane(
+            vec![issue(4), issue(0), issue(7)],
+            Some("no group takes it"),
+        );
+        assert_eq!(lane_note(&three, true), "3 issues \u{b7} no group takes it");
+        assert_eq!(
+            lane_note(&three, false),
+            "3 issues \u{b7} 11 decisions on 2 issues \u{b7} no group takes it"
+        );
+        assert_eq!(
+            lane_note(&lane(vec![issue(1)], None), false),
+            "1 issue \u{b7} 1 decision"
+        );
+        assert_eq!(
+            lane_note(&lane(vec![issue(5), issue(0)], None), false),
+            "2 issues \u{b7} 5 decisions on 1 issue"
+        );
+        assert_eq!(decisions_phrase(1), "1 decision");
+        assert_eq!(decisions_phrase(11), "11 decisions");
+    }
+
+    #[test]
+    fn the_cards_count_the_decisions_the_pane_counts() {
+        let view = sample::project_view();
+        for issue in view.lanes.iter().flat_map(|l| &l.issues) {
+            let pane = view
+                .details
+                .get(&issue.key)
+                .map_or(0, |d| d.open_decisions());
+            assert_eq!(issue.decisions, pane, "{}", issue.key);
+        }
+        let on = |key: &str| {
+            view.lanes
+                .iter()
+                .flat_map(|l| &l.issues)
+                .find(|i| i.key.as_ref() == key)
+                .map(|i| i.decisions)
+        };
+        // As the radar page's cards say them.
+        assert_eq!(on("clacks#219"), Some(4));
+        assert_eq!(on("clacks#207"), Some(7));
+        assert_eq!(on("clacks#215"), Some(1));
+    }
 }

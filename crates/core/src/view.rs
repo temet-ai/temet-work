@@ -89,6 +89,11 @@ pub struct Project {
     pub code_url: Option<String>,
     /// The area it is in; none for a project outside an area.
     pub area: Option<Area>,
+    /// How many of its issues are done; `issues` leaves them out, so a front end
+    /// counts its other stages from there and this one from here. Zero in a view
+    /// from a daemon that does not send it.
+    #[serde(default)]
+    pub done: usize,
 }
 
 /// The area a project is in.
@@ -665,6 +670,11 @@ fn project(world: &World, p: &model::Project) -> Project {
                 name: a.name.clone(),
                 issues_url: address(&a.id).issues.filter(|_| !a.tracker.is_empty()),
             }),
+        done: world
+            .issues
+            .values()
+            .filter(|i| i.id.project == p.id && i.stage == Stage::Done)
+            .count(),
     }
 }
 
@@ -1982,6 +1992,31 @@ mod tests {
         let view = View::new(host.world(), host.problems());
         assert!(!view.problems.contains_key("blocked: reviewer-3"));
         assert!(view.problems.contains_key("errored: author-4"));
+    }
+
+    #[test]
+    fn each_project_says_how_many_of_its_own_issues_are_done() {
+        let (w, problems) = (world(), problems());
+        let view = View::new(&w, &problems);
+        let done: Vec<(String, usize)> = view
+            .projects
+            .iter()
+            .map(|p| (p.id.to_string(), p.done))
+            .collect();
+        // The world's two done issues are counted once, each under its own project.
+        assert_eq!(
+            view.projects.iter().map(|p| p.done).sum::<usize>(),
+            view.done
+        );
+        assert!(done.iter().any(|(_, n)| *n > 0), "{done:?}");
+        for issue in w.issues.values().filter(|i| i.stage == Stage::Done) {
+            let p = view
+                .projects
+                .iter()
+                .find(|p| p.id == issue.id.project)
+                .expect("its project");
+            assert!(p.done > 0, "{}", p.id);
+        }
     }
 
     #[test]

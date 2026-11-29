@@ -11,12 +11,12 @@
 //! design system measured for an element with that class.
 
 use gpui::{
-    App, Div, Font, InteractiveElement, IntoElement, ParentElement, Pixels, SharedString, Styled,
-    StyledText, TextRun, Window, div, font, px,
+    App, Div, Font, InteractiveElement, IntoElement, ParentElement, Pixels, SharedString, Stateful,
+    Styled, StyledText, TextRun, Window, div, font, px,
 };
 
 use crate::theme::look::{self, Look, State};
-use crate::theme::{colour, size, space, text};
+use crate::theme::{colour, shape, size, space, text};
 
 /// The design system's intents, as the components' `intent` props take them.
 pub use crate::theme::Intent;
@@ -37,6 +37,7 @@ pub mod input_group;
 pub mod list_row;
 pub mod menu;
 pub mod meter;
+pub mod motion;
 pub mod plus_minus_tree;
 pub mod popover;
 pub mod progress_bar;
@@ -51,6 +52,7 @@ pub mod tabs;
 pub mod tag;
 pub mod text_area;
 pub mod toast;
+pub mod tooltip;
 
 /// How far below the top of its line box the baseline of `size` text sits, in the text face in
 /// force, as GPUI places a line: half the leading, then the ascent. GPUI rounds a line height to
@@ -231,6 +233,51 @@ pub enum Class {
     ProblemsHead,
     /// `.tm-problems-title`: ProblemList's icon and title on one line.
     ProblemsTitle,
+    /// `.tm-card-head`: an IssueCard's key and actions button on one line.
+    CardHead,
+    /// `.tm-card-head .tm-mono`: the card's key in the code face.
+    CardKey,
+    /// `.tm-card-menu`: the actions button, at the head's right end.
+    CardMenu,
+    /// `.tm-card-title`: the title, up to three lines, then an ellipsis.
+    CardTitle,
+    /// `.tm-card-foot`: the agents and open decisions, then how long ago it changed at the right.
+    CardFoot,
+    /// `.tm-card-agents`: the agents' tags and the open decisions, wrapping.
+    CardAgents,
+    /// `.tm-card-muted`: "11 decisions" and "Drop to assign", in the quiet text.
+    CardMuted,
+    /// `.tm-card-muted.tm-card-updated`: how long ago it changed, at the foot's right end.
+    CardUpdated,
+    /// `.tm-board-head`: a StageBoard column's head, its StageTag, on the page's ground over an
+    /// edge.
+    BoardHead,
+    /// `.tm-board-head-empty`: the head of a stage with no issue, its icon in the middle.
+    BoardHeadEmpty,
+    /// `.tm-board-icon`: an empty stage's icon, muted.
+    BoardIcon,
+    /// `.tm-board-count`: a closed lane's count at one stage, muted.
+    BoardCount,
+    /// `.tm-board-head .tm-issue-count`: how many issues a column holds, muted, after its
+    /// StageTag.
+    BoardHeadCount,
+    /// `.tm-board-lane`: a lane's head, across every column, over a quiet rule.
+    BoardLane,
+    /// `.tm-board-lane-label`: the lane's plus or minus, title and note, kept at the board's left
+    /// edge while it scrolls sideways.
+    BoardLaneLabel,
+    /// `.tm-disclosure-head` on a Button: a lane's plus or minus and title, in bold.
+    DisclosureHead,
+    /// `.tm-board-lane-note`: "5 issues · 11 decisions on 3 issues · no group takes it", muted.
+    BoardLaneNote,
+    /// `.tm-board-cell`: a lane's cards at one stage.
+    BoardCell,
+    /// `.tm-board-cell-empty`: a cell of a stage with no issue in any lane.
+    BoardCellEmpty,
+    /// `.tm-board-cell-ready`: a cell a dragged card can be dropped on.
+    BoardCellReady,
+    /// `.tm-board-cell-over`: the cell under the pointer that takes the dragged card.
+    BoardCellOver,
 }
 
 /// The group a ListRow's box belongs to, which [`reveal`] shows its action on.
@@ -443,6 +490,79 @@ pub fn check_lines(text: &SharedString, width: Pixels, window: &Window, cx: &App
         })
 }
 
+/// A 1 px line inside a box, all round, in `colour`: a card's edge in another colour.
+fn edge_in<E: Styled>(el: E, colour: gpui::Hsla, cx: &App) -> E {
+    let mut edge = look::get(cx, "IssueCard", "tm-card", State::Rest).shadow;
+    for s in &mut edge {
+        s.color = colour;
+    }
+    el.shadow(edge)
+}
+
+/// The group an IssueCard's box belongs to, which its revealed actions button shows on.
+pub(crate) const CARD_GROUP: &str = "tm-card";
+
+/// An IssueCard's box (`.tm-card`): the panel ground inside a 1 px edge, the hover ground
+/// under the pointer, and the focus ring when the keyboard puts focus on it. `selected` draws
+/// the card open in the pane (`.tm-card-selected`): the selected wash with a line above and
+/// below; `target` the card an agent is dragged over (`.tm-card-target`): a line all round.
+pub fn card(el: Stateful<Div>, selected: bool, target: bool, cx: &App) -> Stateful<Div> {
+    let variant = if selected {
+        "tm-card tm-card-selected"
+    } else {
+        "tm-card"
+    };
+    let rest = look::get(cx, "IssueCard", variant, State::Rest);
+    let hover = look::get(cx, "IssueCard", variant, State::Hover);
+    let edge = if target {
+        // `box-shadow: inset 0 0 0 1px var(--tm-selected-line)`: the edge in the line's colour.
+        let mut edge = look::get(cx, "IssueCard", "tm-card", State::Rest).shadow;
+        for s in &mut edge {
+            s.color = colour::selected_line(cx);
+        }
+        edge
+    } else {
+        rest.shadow.clone()
+    };
+    // `.tm-card:focus-visible { outline: var(--bp-emphasis-focus-width) solid
+    // var(--bp-emphasis-focus-color); outline-offset: var(--bp-emphasis-focus-offset) }`: the
+    // outline as two rings outside the box, the page's ground in the offset, then the colour.
+    let (width, offset) = shape::focus_ring(cx);
+    let mut ring = edge.clone();
+    if let Some(first) = edge.first() {
+        let mut gap = first.clone();
+        gap.inset = false;
+        gap.spread_radius = offset;
+        gap.color = colour::page(cx);
+        let mut line = gap.clone();
+        line.spread_radius = offset + width;
+        line.color = colour::focus(cx);
+        ring.push(gap);
+        ring.push(line);
+    }
+    let el = box_of(type_of(el, &rest), &rest).group(CARD_GROUP);
+    let el = if target { el.shadow(edge) } else { el };
+    el.flex()
+        .flex_col()
+        .gap(space::s2(cx))
+        .cursor_pointer()
+        .hover(move |style| style.bg(hover.background))
+        .focus_visible(move |style| style.shadow(ring))
+}
+
+/// `.tm-card-menu.tm-reveal`: a card's actions button, shown on the card under the pointer, on the
+/// selected card and while its menu is open (`shown`); it keeps its place, so nothing moves when it
+/// shows, and takes clicks while hidden.
+pub fn card_reveal(action: impl IntoElement, shown: bool, cx: &App) -> Div {
+    let el = apply(div(), Class::CardMenu, cx).flex().child(action);
+    if shown {
+        el.opacity(SHOWN)
+    } else {
+        el.opacity(HIDDEN)
+            .group_hover(CARD_GROUP, |style| style.opacity(SHOWN))
+    }
+}
+
 /// A plain element with a class, as the design system's composites write `<span
 /// className="...">`. Its children are added with `child`.
 pub fn classed(class: Class, cx: &App) -> Div {
@@ -601,6 +721,145 @@ pub(crate) fn apply<E: Styled>(el: E, class: Class, cx: &App) -> E {
                 .line_height(browser_line(cx, title.font_size, title.height))
         }
         Class::CheckToggleNone => el.invisible(),
+        Class::CardHead => {
+            let head = look::get(cx, "IssueCard", "tm-card tm-card-head", rest);
+            type_of(el, &head)
+                .flex()
+                .items_center()
+                .gap(space::s3(cx))
+                .min_h(size::row_side(cx))
+        }
+        Class::CardKey => {
+            let key = look::get(cx, "IssueCard", "tm-card-head tm-mono", rest);
+            type_of(el, &key)
+                .font_family(text::code_family(cx))
+                .line_height(key.height)
+                .min_w_0()
+                .overflow_hidden()
+                .whitespace_nowrap()
+                .text_ellipsis()
+        }
+        Class::CardMenu => el.ml_auto(),
+        Class::CardTitle => type_of(
+            el,
+            &look::get(cx, "IssueCard", "tm-card tm-card-title", rest),
+        )
+        .line_clamp(3)
+        .text_ellipsis(),
+        Class::CardFoot => el
+            .flex()
+            .flex_wrap()
+            .items_end()
+            .gap_y(space::s2(cx))
+            .gap_x(space::s3(cx)),
+        Class::CardAgents => el
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .gap(space::s2(cx))
+            .min_w_0()
+            .max_w_full(),
+        Class::CardMuted => {
+            let muted = look::get(
+                cx,
+                "IssueCard",
+                "tm-card-foot tm-card-muted tm-card-updated",
+                rest,
+            );
+            type_of(el, &muted).line_height(muted.height)
+        }
+        Class::CardUpdated => {
+            let muted = look::get(
+                cx,
+                "IssueCard",
+                "tm-card-foot tm-card-muted tm-card-updated",
+                rest,
+            );
+            type_of(el, &muted)
+                .line_height(muted.height)
+                .flex_none()
+                .ml_auto()
+                .whitespace_nowrap()
+        }
+        Class::BoardHead => {
+            let head = look::get(cx, "StageBoard", "tm-board tm-board-head", rest);
+            box_of(type_of(el, &head), &head)
+                .flex()
+                .items_center()
+                .gap(space::s3(cx))
+                .min_w_0()
+        }
+        Class::BoardHeadEmpty => el.justify_center(),
+        Class::BoardIcon => el.flex().text_color(
+            look::get(
+                cx,
+                "StageBoard",
+                "tm-board-head tm-board-head-empty tm-board-icon",
+                rest,
+            )
+            .text,
+        ),
+        Class::BoardCount => {
+            let count = look::get(cx, "StageBoard", "tm-board-cell tm-board-count", rest);
+            type_of(el, &count).line_height(count.height)
+        }
+        Class::BoardLane => {
+            let lane = look::get(cx, "StageBoard", "tm-board tm-board-lane", rest);
+            box_of(type_of(el, &lane), &lane)
+                .flex()
+                .items_center()
+                .gap(space::s3(cx))
+                .mt(space::s4(cx))
+        }
+        Class::BoardLaneLabel => {
+            let label = look::get(cx, "StageBoard", "tm-board-lane tm-board-lane-label", rest);
+            type_of(el, &label)
+                .flex()
+                .items_center()
+                .gap(space::s3(cx))
+                .h(label.height)
+        }
+        Class::BoardHeadCount => {
+            let count = look::get(cx, "StageBoard", "tm-board-head tm-issue-count", rest);
+            type_of(el, &count).line_height(count.height)
+        }
+        Class::DisclosureHead => {
+            let head = look::get(
+                cx,
+                "StageBoard",
+                "minimal tm-board-lane-label tm-disclosure-head",
+                rest,
+            );
+            el.font_weight(head.font_weight).text_color(head.text)
+        }
+        Class::BoardLaneNote => {
+            let note = look::get(
+                cx,
+                "StageBoard",
+                "tm-board-lane-label tm-board-lane-note",
+                rest,
+            );
+            type_of(el, &note)
+                .line_height(note.height)
+                .whitespace_nowrap()
+        }
+        Class::BoardCell => {
+            let cell = look::get(cx, "StageBoard", "tm-board tm-board-cell", rest);
+            box_of(el, &cell)
+                .flex()
+                .flex_col()
+                .gap(space::s3(cx))
+                .min_w_0()
+                .min_h(size::row_side(cx))
+        }
+        Class::BoardCellEmpty => el.items_center(),
+        // `box-shadow: inset 0 0 0 1px var(--tm-edge-quiet)`: a card's edge, in the quiet colour.
+        Class::BoardCellReady => edge_in(el, colour::edge_quiet(cx), cx),
+        // `background: var(--tm-selected-fill); box-shadow: inset 0 0 0 1px
+        // var(--tm-selected-line)`.
+        Class::BoardCellOver => {
+            edge_in(el, colour::selected_line(cx), cx).bg(colour::selected_fill(cx))
+        }
         Class::RefineHead => {
             let head = look::get(
                 cx,

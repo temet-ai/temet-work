@@ -602,6 +602,15 @@ pub mod shape {
     pub fn cut(cx: &App) -> Pixels {
         size_of(active(cx).tm_cut)
     }
+    /// The focus ring's width and how far outside the box it sits:
+    /// `--bp-emphasis-focus-width`, `--bp-emphasis-focus-offset`.
+    pub fn focus_ring(cx: &App) -> (Pixels, Pixels) {
+        let t = active(cx);
+        (
+            size_of(t.bp_emphasis_focus_width),
+            size_of(t.bp_emphasis_focus_offset),
+        )
+    }
 }
 
 /// Movements (Theme/Motion). For components only.
@@ -609,6 +618,8 @@ pub mod motion {
     use std::time::Duration;
 
     use gpui::App;
+    use temet_work_style::tokens;
+    pub use temet_work_style::{Curve, MotionValue, Movement, ReducedKind, Step};
 
     use super::active;
 
@@ -622,6 +633,23 @@ pub mod motion {
     pub fn drift_ease(cx: &App) -> impl Fn(f32) -> f32 + use<> {
         let c = active(cx).tm_ease_linear;
         gpui_base::animation::cubic_bezier(c.0, c.1, c.2, c.3)
+    }
+
+    /// One of the design system's movements, by its name in its `MOVEMENTS`, from the export
+    /// `scripts/sync-tokens` wrote into `temet-work-style`. The movements are the same in every
+    /// theme. A name the export does not have is a bug in the window: `tests` checks every name
+    /// the window plays.
+    pub fn movement(name: &str) -> &'static Movement {
+        tokens::MOVEMENTS
+            .iter()
+            .find(|m| m.name == name)
+            .unwrap_or_else(|| panic!("the design system has no movement named {name}"))
+    }
+
+    /// A step's curve as a function: how far along it is for the share of its time gone, each
+    /// from 0 to 1.
+    pub fn ease(curve: Curve) -> impl Fn(f32) -> f32 {
+        gpui_base::animation::cubic_bezier(curve.0, curve.1, curve.2, curve.3)
     }
 }
 
@@ -688,6 +716,15 @@ pub mod size {
     /// A row in a side column.
     pub fn row_side(cx: &App) -> Pixels {
         size_of(active(cx).tm_row_side)
+    }
+    /// A StageBoard column in use at its narrowest, `--tm-board-col-min`; an IssueCard's
+    /// stories are framed this wide.
+    pub fn board_col_min(cx: &App) -> Pixels {
+        size_of(active(cx).tm_board_col_min)
+    }
+    /// A StageBoard column with no issue in any lane, `--tm-board-col-empty`.
+    pub fn board_col_empty(cx: &App) -> Pixels {
+        size_of(active(cx).tm_board_col_empty)
     }
     /// A label column, as in a PropertyList.
     pub fn label(cx: &App) -> Pixels {

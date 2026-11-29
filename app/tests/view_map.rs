@@ -97,10 +97,12 @@ fn the_title_and_facts_come_from_the_project() {
                 "tracker.example.com ankh-morpork/watch".into()
             ),
             ("Code".into(), "git.example.com/ankh-morpork/watch".into()),
+            ("Done".into(), "2 issues".into()),
         ]
     );
     let unseen = project_view(&view, None, NOW).expect("a project");
-    assert!(unseen.facts.is_empty(), "no address, so no fact");
+    let labels: Vec<&str> = unseen.facts.iter().map(|f| f.label.as_ref()).collect();
+    assert_eq!(labels, ["Done"], "no address, so no Issues or Code fact");
     // A GitHub project's issues read as the radar page writes them.
     let mut github = view.clone();
     github.projects[1].issues_url = Some("https://github.com/ankh-morpork/watch/issues".into());
@@ -340,7 +342,7 @@ fn the_board_has_a_lane_per_milestone_closed_when_no_group_takes_it() {
 }
 
 #[test]
-fn each_card_has_its_open_decisions_and_running_agents() {
+fn each_card_has_its_open_decisions_and_names_no_agent() {
     let page = watch(&parse(CURRENT));
     let cards: Vec<_> = page
         .lanes
@@ -373,33 +375,34 @@ fn each_card_has_its_open_decisions_and_running_agents() {
                 "watch#2".to_string(),
                 Stage::Refining,
                 0,
-                vec![("refiner-1".to_string(), Status::Idle)],
+                vec![],
                 Some("11 min ago".to_string())
             ),
             (
                 "watch#3".to_string(),
                 Stage::Working,
-                0,
-                vec![("author-2".to_string(), Status::Running)],
+                1,
+                vec![],
                 Some("10 min ago".to_string())
             ),
             (
                 "watch#4".to_string(),
                 Stage::InReview,
                 1,
-                vec![("reviewer-3".to_string(), Status::Blocked)],
+                vec![],
                 Some("9 min ago".to_string())
             ),
             (
                 "watch#5".to_string(),
                 Stage::Fixing,
                 0,
-                vec![("author-4".to_string(), Status::Failed)],
+                vec![],
                 Some("8 min ago".to_string())
             ),
         ],
-        "watch#3's decision is low to undo, so none waits on a person; watch#4's decision 2 is \
-         overturned, so one of its two is open"
+        "a card counts every decision a person can still overturn, whatever its cost: watch#3's \
+         one, low to undo; watch#4's decision 2 is overturned, so one of its two is open. The \
+         agents are the left column's to show"
     );
 }
 
