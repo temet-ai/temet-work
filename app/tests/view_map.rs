@@ -97,10 +97,12 @@ fn the_title_and_facts_come_from_the_project() {
                 "tracker.example.com ankh-morpork/watch".into()
             ),
             ("Code".into(), "git.example.com/ankh-morpork/watch".into()),
+            ("Done".into(), "2 issues".into()),
         ]
     );
     let unseen = project_view(&view, None, NOW).expect("a project");
-    assert!(unseen.facts.is_empty(), "no address, so no fact");
+    let labels: Vec<&str> = unseen.facts.iter().map(|f| f.label.as_ref()).collect();
+    assert_eq!(labels, ["Done"], "no address, so no Issues or Code fact");
     // A GitHub project's issues read as the radar page writes them.
     let mut github = view.clone();
     github.projects[1].issues_url = Some("https://github.com/ankh-morpork/watch/issues".into());

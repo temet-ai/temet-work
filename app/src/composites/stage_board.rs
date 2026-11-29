@@ -3,8 +3,9 @@
 //! from the left column is dropped on a card, and every card has the same actions by its menu.
 //! A lane opens and closes with plus and minus and shows its count per stage while closed; a cell
 //! past `limit` cards shows "Show N more". Stages with no issue anywhere shrink to their icon, so
-//! the columns in use keep their width. The column heads stay at the top while the page scrolls,
-//! and the lanes' names stay at the board's left edge while it scrolls sideways.
+//! the columns in use keep their width. Each column head names its stage and how many issues it
+//! holds across the lanes. The column heads stay at the top while the page scrolls, and the lanes'
+//! names stay at the board's left edge while it scrolls sideways.
 //!
 //! How it moves (travel, leave, arrive in the design system's motion plan): a card moved to
 //! another stage travels there over the others, from where it was let go when it was dropped,
@@ -34,7 +35,7 @@ use gpui::{
 use super::issue_card::{Dismiss, IssueCard, IssueCardAgent, IssueDrag, decisions_phrase};
 use crate::components::button::{Button, Size, Variant};
 use crate::components::icon::{Icon, IconName};
-use crate::components::motion::{self, Clip, Edge, Places, Travel, Tween};
+use crate::components::motion::{self, Clip, Edge, Places, Tick, Travel, Tween};
 use crate::components::stage_tag::{Stage, StageTag};
 use crate::components::tooltip::{Placement, Tooltip};
 use crate::components::{Class, apply, classed};
@@ -295,8 +296,16 @@ fn slug(stage: Stage) -> String {
     stage.name().replace(' ', "-")
 }
 
-/// The head row: each stage's StageTag, or an empty stage's icon with its tooltip.
-fn head_row(stages: &[Stage], used: &[bool], widths: &[Pixels], copy: bool, cx: &App) -> gpui::Div {
+/// The head row: each stage's StageTag and how many issues it holds, or an empty stage's icon
+/// with its tooltip.
+fn head_row(
+    stages: &[Stage],
+    held: &[usize],
+    widths: &[Pixels],
+    copy: bool,
+    cx: &App,
+) -> gpui::Div {
+    let used: Vec<bool> = held.iter().map(|n| *n > 0).collect();
     let heads = stages.iter().enumerate().map(|(i, stage)| {
         let selector = format!("head-{}", slug(*stage));
         let id = if copy {
@@ -306,7 +315,12 @@ fn head_row(stages: &[Stage], used: &[bool], widths: &[Pixels], copy: bool, cx: 
         };
         let head = classed(Class::BoardHead, cx);
         let head = if used[i] {
+            // How many issues the stage holds across the lanes; it ticks when a card moves.
             head.child(StageTag::new(*stage))
+                .child(classed(Class::IssueCount, cx).child(Tick::new(
+                    SharedString::from(format!("{id}-count")),
+                    held[i].to_string(),
+                )))
         } else {
             let label = format!("{}: no issues", stage.name());
             apply(head, Class::BoardHeadEmpty, cx).child(
@@ -373,10 +387,11 @@ impl RenderOnce for StageBoard {
                 .collect()
         });
         let all = self.lanes.iter().flat_map(|l| l.issues.iter());
-        let used: Vec<bool> = stages
+        let held: Vec<usize> = stages
             .iter()
-            .map(|s| all.clone().any(|i| i.stage == *s))
+            .map(|s| all.clone().filter(|i| i.stage == *s).count())
             .collect();
+        let used: Vec<bool> = held.iter().map(|n| *n > 0).collect();
 
         // Which cards changed cell since the last frame: they lead the movement, and stay in
         // view past `limit` in their new cell.
@@ -557,7 +572,7 @@ impl RenderOnce for StageBoard {
 
         // The head row, measured where it is drawn.
         let measured = state.clone();
-        let head = head_row(&stages, &used, &widths, false, cx)
+        let head = head_row(&stages, &held, &widths, false, cx)
             .relative()
             .child(
                 canvas(
@@ -863,7 +878,7 @@ impl RenderOnce for StageBoard {
             (Some(head), Some((board, clip)))
                 if head.top() < clip.top() && board.bottom() > clip.top() + head.size.height =>
             {
-                let copy = head_row(&stages, &used, &widths, true, cx);
+                let copy = head_row(&stages, &held, &widths, true, cx);
                 let left = board.left().max(clip.left());
                 let right = board.right().min(clip.right());
                 Some(deferred(

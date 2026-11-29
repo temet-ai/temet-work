@@ -92,6 +92,7 @@ async function main() {
         issues_url: project.issuesUrl,
         code_url: `https://${project.codeHost}`,
         area: null,
+        done: doneCount,
       },
     ],
     milestones: milestones.map((m) => ({ project: project.id, id: m.id, done: m.done, total: m.total, due: null })),

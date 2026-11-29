@@ -799,6 +799,17 @@ pub fn project_view(view: &View, project: Option<&ProjectId>, now_ms: u64) -> Op
             icon: Some(IconName::GitBranch),
         });
     }
+    // The board's columns hold the stages up to verifying; how many issues are done is said in
+    // the page's head, as the radar page says it.
+    facts.push(PageFact {
+        label: s("Done"),
+        value: s(if shown.done == 1 {
+            "1 issue".to_string()
+        } else {
+            format!("{} issues", shown.done)
+        }),
+        icon: Some(IconName::Tick),
+    });
 
     // Needs you as on main: every decision that waits on a person, costliest first, in the
     // short form. What was weighed and why are in the issue's pane, under Decisions.

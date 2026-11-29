@@ -164,7 +164,7 @@ fn each_milestone_lists_only_its_open_issues() {
 }
 
 #[test]
-fn the_issues_and_code_facts_are_written_as_the_radar_page_writes_them() {
+fn the_issues_code_and_done_facts_are_written_as_the_radar_page_writes_them() {
     let facts: Vec<_> = sample::project_view()
         .facts
         .iter()
@@ -180,7 +180,8 @@ fn the_issues_and_code_facts_are_written_as_the_radar_page_writes_them() {
             (
                 "Code".to_string(),
                 "github.com/grand-trunk/clacks".to_string()
-            )
+            ),
+            ("Done".to_string(), "91 issues".to_string())
         ]
     );
 }
