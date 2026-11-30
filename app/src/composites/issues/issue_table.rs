@@ -1,6 +1,7 @@
 //! IssueTable: issues as a table of key, title, stage, agent and last
 //! change, and the milestone when asked. Every table takes the theme's column widths, so columns
-//! line up from panel to panel. A narrow table leaves out the Updated column, and a narrower one
+//! line up from panel to panel; the Key column is as wide as the longest key the page gives it,
+//! so a key shows whole. A narrow table leaves out the Updated column, and a narrower one
 //! the Agent column too. Grouped, each group's row says how many issues it holds. A row says
 //! under its title how many of the issue's decisions are open. With no issues it draws no table
 //! and no head row, only "No issues".
@@ -15,7 +16,7 @@ use gpui::{
 use crate::components::labels::stage_tag::{Stage, StageTag};
 use crate::components::labels::text::{Text, TextRole};
 use crate::components::lists::html_table::HTMLTable;
-use crate::components::lists::table_row::{CellKind, TableRow, Td, Th};
+use crate::components::lists::table_row::{CellKind, TableRow, Td, Th, key_width};
 use crate::theme::size::{self, IssueColumns};
 use crate::theme::space;
 
@@ -120,6 +121,7 @@ pub struct IssueTable {
     on_select: Option<OnSelect>,
     show_agent: Option<bool>,
     show_milestone: bool,
+    key_width: Option<Pixels>,
 }
 
 impl IssueTable {
@@ -134,6 +136,7 @@ impl IssueTable {
             on_select: None,
             show_agent: None,
             show_milestone: false,
+            key_width: None,
         }
     }
 
@@ -172,6 +175,22 @@ impl IssueTable {
         self.show_milestone = show;
         self
     }
+
+    /// The Key column's width, from [`key_column`] over every issue on the page, so the tables
+    /// in the page's panels line up. Without it the table fits its own keys.
+    pub fn key_width(mut self, width: Pixels) -> Self {
+        self.key_width = Some(width);
+        self
+    }
+}
+
+/// The Key column's width for `issues`: wide enough for the longest key whole, and never
+/// narrower than the theme's.
+pub fn key_column<'a>(issues: impl IntoIterator<Item = &'a IssueSummary>, cx: &App) -> Pixels {
+    issues
+        .into_iter()
+        .map(|issue| key_width(&issue.key, cx))
+        .fold(size::issue_columns(cx).key, Pixels::max)
 }
 
 /// Which of the two optional columns a table has room for.
@@ -246,7 +265,11 @@ impl RenderOnce for IssueTable {
                 .child("No issues")
                 .into_any_element();
         }
-        let columns = size::issue_columns(cx);
+        let mut columns = size::issue_columns(cx);
+        columns.key = self
+            .key_width
+            .unwrap_or_else(|| key_column(&self.issues, cx))
+            .max(columns.key);
         // The table's width, measured after layout; until then it is taken as wide.
         let width: Entity<Pixels> = window.use_keyed_state(self.id.clone(), cx, |_, _| Pixels::MAX);
         let measured = *width.read(cx);

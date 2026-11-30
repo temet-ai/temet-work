@@ -6,13 +6,13 @@ use std::rc::Rc;
 use gpui::{
     AnyElement, App, ClickEvent, Div, ElementId, InteractiveElement, IntoElement, MouseButton,
     ParentElement, Pixels, RenderOnce, SharedString, StatefulInteractiveElement, Styled, Window,
-    div,
+    div, font,
 };
 
 use crate::components::labels::text::{TextRole, in_role};
 use crate::components::look::{baseline, below_baseline, code, padded, type_of};
 use crate::theme::look::{self, Look, State};
-use crate::theme::{size, space};
+use crate::theme::{size, space, text};
 
 /// A head cell, `<th>`: a column's head over the rows, or a group row's head across them.
 pub struct Th {
@@ -37,7 +37,8 @@ impl Th {
 /// What an issue table's cell holds, which sets how its text draws.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CellKind {
-    /// An issue's key in the code face, cut short with an ellipsis.
+    /// An issue's key in the code face, cut short with an ellipsis when the column is narrower
+    /// than [`key_width`].
     Key,
     /// An issue's title: up to two lines, then an ellipsis.
     Title,
@@ -312,12 +313,35 @@ impl RenderOnce for TableRow {
     }
 }
 
+/// The Key cell's look.
+fn key_look(cx: &App) -> Look {
+    look::get(
+        cx,
+        "IssueTable",
+        "tm-issue-key tm-issues tm-mono",
+        State::Rest,
+    )
+}
+
+/// The width a Key cell needs to show `key` whole: its characters in the code face, where each
+/// takes the same width, and the cell's padding.
+pub fn key_width(key: &str, cx: &App) -> Pixels {
+    let look = key_look(cx);
+    let system = cx.text_system();
+    let id = system.resolve_font(&font(text::code_family(cx)));
+    let advance = system
+        .advance(id, look.font_size, '0')
+        .map(|size| size.width)
+        .unwrap_or(look.font_size * 0.6);
+    (advance * key.chars().count() as f32).ceil() + look.padding.left + look.padding.right
+}
+
 /// How an issue table's cell of `kind` draws its text.
 fn in_kind(cell: Div, kind: CellKind, cx: &App) -> Div {
     let rest = State::Rest;
     match kind {
         CellKind::Key => {
-            let key = look::get(cx, "IssueTable", "tm-issue-key tm-issues tm-mono", rest);
+            let key = key_look(cx);
             padded(type_of(code(cell, cx), &key), &key)
                 .overflow_hidden()
                 .whitespace_nowrap()
