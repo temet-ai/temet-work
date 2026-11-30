@@ -48,7 +48,7 @@ use crate::composites::issues::issue_card::Dismiss;
 use crate::composites::issues::issue_pane::{
     IssueDecision, IssuePane, IssuePlan, IssuePullRequest, IssueTab,
 };
-use crate::composites::issues::issue_table::{GroupBy, IssueSummary, IssueTable};
+use crate::composites::issues::issue_table::{GroupBy, IssueSummary, IssueTable, key_column};
 use crate::composites::issues::refine_dialog::{RefineCheck, RefineDialog, Sending};
 use crate::composites::issues::review_rounds::ReviewRound;
 use crate::composites::milestones::milestone_panel::MilestonePanel;
@@ -1629,6 +1629,9 @@ impl Render for Project {
                     }),
             );
         } else {
+            // Every table takes the width of the longest key on the page, so their Key columns
+            // line up.
+            let key_width = key_column(view.milestones.iter().flat_map(|m| &m.issues), cx);
             match self.grouping.table() {
                 None => {
                     for m in &view.milestones {
@@ -1643,6 +1646,7 @@ impl Render for Project {
                             SharedString::from(format!("issues-{}", m.name)),
                             m.issues.clone(),
                         )
+                        .key_width(key_width)
                         .selected(selected.clone())
                         .on_select(open.clone())
                         // The agents and their issues are the left column's to show.
@@ -1663,6 +1667,7 @@ impl Render for Project {
                         panel = panel.total(0);
                     }
                     let table = IssueTable::new("issues-all", all)
+                        .key_width(key_width)
                         .group_by(by)
                         .show_milestone(true)
                         .selected(selected.clone())
