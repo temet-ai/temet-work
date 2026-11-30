@@ -209,7 +209,7 @@ impl CodeHost for GitLab {
         "gitlab"
     }
 
-    fn pull(&mut self, repo: &str, number: &str) -> Result<Pull, CodeHostError> {
+    fn pull(&mut self, repo: &str, number: &str, ci: bool) -> Result<Pull, CodeHostError> {
         let project = encode(repo);
         let v = self.request(&project, number)?;
         let iid = v
@@ -225,8 +225,11 @@ impl CodeHost for GitLab {
             .get("head_pipeline")
             .filter(|p| p.is_object())
             .or_else(|| v.get("pipeline").filter(|p| p.is_object()));
+        // The pipeline's state comes with the merge request; its failed jobs are
+        // asked for only with its CI.
         let checks = match pipeline {
-            None => Checks::None,
+            _ if !ci => None,
+            None => Some(Checks::None),
             Some(p) => {
                 let status = p.get("status").and_then(Value::as_str).unwrap_or("pending");
                 let id = p.get("id").and_then(Value::as_u64);
@@ -238,7 +241,7 @@ impl CodeHost for GitLab {
                         self.failed_jobs(&runs_in, id)?
                     }
                 };
-                checks_of(status, &jobs, &pipeline_name(p, id))
+                Some(checks_of(status, &jobs, &pipeline_name(p, id)))
             }
         };
         Ok(Pull {
@@ -507,28 +510,28 @@ mod tests {
     fn reads_a_pull_requests_branch() {
         let mut host = GitLab::with(Box::new(Recorded));
         assert_eq!(
-            host.pull(REPO, "7").expect("recorded").branch,
+            host.pull(REPO, "7", true).expect("recorded").branch,
             "night-watch"
         );
         let body = json!({"iid": 3, "state": "opened", "source_branch": "watch-12-night-shift"});
         let mut host = GitLab::with(Box::new(Spy(Seen::default(), Ok(body.to_string()))));
         assert_eq!(
-            host.pull(REPO, "3").expect("parses").branch,
+            host.pull(REPO, "3", true).expect("parses").branch,
             "watch-12-night-shift"
         );
         let none = json!({"iid": 3, "state": "opened"});
         let mut host = GitLab::with(Box::new(Spy(Seen::default(), Ok(none.to_string()))));
-        assert_eq!(host.pull(REPO, "3").expect("parses").branch, "");
+        assert_eq!(host.pull(REPO, "3", true).expect("parses").branch, "");
     }
 
     #[test]
     fn reads_a_merged_request_whose_pipeline_passed() {
         let pull = GitLab::with(Box::new(Recorded))
-            .pull(REPO, "7")
+            .pull(REPO, "7", true)
             .expect("recorded");
         assert_eq!(pull.number, "7", "the iid, not the global id");
         assert_eq!(pull.state, PullState::Merged);
-        assert_eq!(pull.checks, Checks::Passed);
+        assert_eq!(pull.checks, Some(Checks::Passed));
         assert!(!pull.conflicting);
     }
 
@@ -584,14 +587,14 @@ mod tests {
     #[test]
     fn reads_an_open_request_with_a_failed_job() {
         let pull = GitLab::with(Box::new(Recorded))
-            .pull(REPO, "8")
+            .pull(REPO, "8", true)
             .expect("recorded");
         assert_eq!(pull.state, PullState::Open);
         assert_eq!(
             pull.checks,
-            Checks::Failed {
+            Some(Checks::Failed {
                 failing: vec!["unit-tests".into()]
-            },
+            }),
             "the job that may fail is not counted"
         );
     }
@@ -600,7 +603,7 @@ mod tests {
     fn asks_for_the_request_with_the_path_encoded() {
         let seen = Seen::default();
         let mut host = GitLab::with(Box::new(Spy(seen.clone(), Err("boom".into()))));
-        let _ = host.pull("group/sub/project", "12");
+        let _ = host.pull("group/sub/project", "12", true);
         assert_eq!(
             *seen.lock().expect("lock"),
             vec![vec![
@@ -620,11 +623,11 @@ mod tests {
         ] {
             let body = json!({"iid": 3, "id": 999, "state": state, "has_conflicts": true});
             let mut host = GitLab::with(Box::new(Spy(Seen::default(), Ok(body.to_string()))));
-            let pull = host.pull(REPO, "3").expect("parses");
+            let pull = host.pull(REPO, "3", true).expect("parses");
             assert_eq!(pull.state, want, "{state}");
             assert_eq!(pull.number, "3");
             assert!(pull.conflicting);
-            assert_eq!(pull.checks, Checks::None, "no pipeline");
+            assert_eq!(pull.checks, Some(Checks::None), "no pipeline");
         }
     }
 
@@ -699,16 +702,26 @@ mod tests {
     }
 
     #[test]
+    fn a_read_without_ci_asks_for_the_merge_request_alone() {
+        let seen = Seen::default();
+        let pull = GitLab::with(Box::new(Fork(seen.clone())))
+            .pull(REPO, "4", false)
+            .expect("parses");
+        assert_eq!(pull.checks, None);
+        assert_eq!(seen.lock().expect("lock").len(), 1, "no jobs asked for");
+    }
+
+    #[test]
     fn a_fork_pipeline_is_read_in_the_fork_and_named_when_no_job_is() {
         let seen = Seen::default();
         let pull = GitLab::with(Box::new(Fork(seen.clone())))
-            .pull(REPO, "4")
+            .pull(REPO, "4", true)
             .expect("parses");
         assert_eq!(
             pull.checks,
-            Checks::Failed {
+            Some(Checks::Failed {
                 failing: vec!["nightly".into()]
-            }
+            })
         );
         assert_eq!(
             seen.lock().expect("lock")[1][1],
@@ -749,7 +762,7 @@ mod tests {
     fn glab_errors_map_to_the_contract_errors() {
         let read = |msg: &str| {
             GitLab::with(Box::new(Spy(Seen::default(), Err(msg.into()))))
-                .pull(REPO, "1")
+                .pull(REPO, "1", true)
                 .expect_err("fails")
         };
         assert!(matches!(
