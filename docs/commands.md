@@ -318,7 +318,10 @@ kept beside the event log (`docs/privacy.md`), so readers of one repository shar
 none makes a checkout. A read at a head fetches that head first, so it shows a commit
 pushed just before it. A read at a commit the copy already holds fetches nothing. These
 reads run on a thread of their own, so the daemon answers other requests while one
-fetches. `ci` asks the code host each time.
+fetches. `ci` asks the code host each time, with the ETags of the answers the daemon
+already holds, so checks unchanged since its own last read cost GitHub's rate limit
+nothing. Asks for one pull request at the same moment share one call, and on GitHub the
+output of a failed job's steps is read once and kept while the daemon runs.
 
 ## Holding the daemon
 

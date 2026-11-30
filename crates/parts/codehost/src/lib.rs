@@ -17,6 +17,7 @@ use temet_work_core::{Answer, At, Command, Due, Effect, Event, Note, Outcome, Pa
 
 pub mod copy;
 pub mod read;
+pub mod share;
 
 use copy::{Copies, Point};
 
@@ -54,8 +55,9 @@ pub struct Pull {
     pub number: String,
     /// Whether it is open.
     pub state: PullState,
-    /// Its CI.
-    pub checks: Checks,
+    /// Its CI, when the read asked for it ([`CodeHost::pull`]); none when it
+    /// did not, as once its CI has been reported.
+    pub checks: Option<Checks>,
     /// Whether it conflicts with the branch it merges into.
     pub conflicting: bool,
     /// Whether it is a draft, which its code host will not merge until its author
@@ -143,8 +145,10 @@ pub trait CodeHost: Send {
     /// A short, stable id: the name of the service that adds it (`github`).
     fn id(&self) -> &'static str;
 
-    /// The pull request `number`.
-    fn pull(&mut self, repo: &str, number: &str) -> Result<Pull, CodeHostError>;
+    /// The pull request `number`, with its CI when `ci` is true. Without it the
+    /// code host is asked nothing about the pull request's checks, and
+    /// [`Pull::checks`] is `None`.
+    fn pull(&mut self, repo: &str, number: &str, ci: bool) -> Result<Pull, CodeHostError>;
 
     /// Merges the pull request `number` the way `how` says: `squash`, `merge` or
     /// `rebase`.
@@ -197,6 +201,38 @@ pub struct FakeCodeHost {
     /// The checks of each pull request, as (repo, number, checks); one not
     /// named here has none.
     pub runs: Vec<(String, String, Vec<CheckRun>)>,
+    /// Each read of a pull request, as (repo, number, whether its CI was asked
+    /// for), in order. Shared, so a test can read it while the part holds the fake.
+    pub reads: Reads,
+    /// Each `ci` asked of it, as (repo, number), in order.
+    pub ci_asked: Arc<Mutex<Vec<(String, String)>>>,
+    /// When set, each `ci` waits until the gate is opened ([`Gate::open`]).
+    pub ci_gate: Option<Gate>,
+}
+
+/// The reads of pull requests a [`FakeCodeHost`] was asked for, as (repo,
+/// number, whether its CI was asked for).
+pub type Reads = Arc<Mutex<Vec<(String, String, bool)>>>;
+
+/// A gate a fake's call waits at until a test opens it.
+#[derive(Clone, Default)]
+pub struct Gate(Arc<(Mutex<bool>, std::sync::Condvar)>);
+
+impl Gate {
+    /// Lets every call waiting at the gate, and every later one, through.
+    pub fn open(&self) {
+        let (open, opened) = &*self.0;
+        *open.lock().unwrap_or_else(PoisonError::into_inner) = true;
+        opened.notify_all();
+    }
+
+    fn pass(&self) {
+        let (open, opened) = &*self.0;
+        let mut is = open.lock().unwrap_or_else(PoisonError::into_inner);
+        while !*is {
+            is = opened.wait(is).unwrap_or_else(PoisonError::into_inner);
+        }
+    }
 }
 
 impl Default for FakeCodeHost {
@@ -217,6 +253,9 @@ impl FakeCodeHost {
             merged_numbers: Default::default(),
             clones: BTreeMap::new(),
             runs: Vec::new(),
+            reads: Arc::default(),
+            ci_asked: Arc::default(),
+            ci_gate: None,
         }
     }
 }
@@ -226,12 +265,21 @@ impl CodeHost for FakeCodeHost {
         self.id
     }
 
-    fn pull(&mut self, repo: &str, number: &str) -> Result<Pull, CodeHostError> {
-        self.pulls
+    fn pull(&mut self, repo: &str, number: &str, ci: bool) -> Result<Pull, CodeHostError> {
+        self.reads
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push((repo.to_string(), number.to_string(), ci));
+        let mut pull = self
+            .pulls
             .iter()
             .find(|(r, p)| r == repo && p.number == number)
             .map(|(_, p)| p.clone())
-            .ok_or_else(|| CodeHostError::NotFound(format!("{repo} pull request {number}")))
+            .ok_or_else(|| CodeHostError::NotFound(format!("{repo} pull request {number}")))?;
+        if !ci {
+            pull.checks = None;
+        }
+        Ok(pull)
     }
 
     fn merge(&mut self, repo: &str, number: &str, how: &str) -> Result<(), CodeHostError> {
@@ -259,7 +307,7 @@ impl CodeHost for FakeCodeHost {
     }
 
     fn main_pipeline(&mut self, repo: &str, number: &str) -> Result<Checks, CodeHostError> {
-        let pull = self.pull(repo, number)?;
+        let pull = self.pull(repo, number, false)?;
         if pull.state != PullState::Merged {
             return Err(CodeHostError::Other(format!(
                 "pull request {number} has not merged"
@@ -286,7 +334,14 @@ impl CodeHost for FakeCodeHost {
     }
 
     fn ci(&mut self, repo: &str, number: &str) -> Result<Vec<CheckRun>, CodeHostError> {
-        self.pull(repo, number)?;
+        self.ci_asked
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push((repo.to_string(), number.to_string()));
+        if let Some(gate) = &self.ci_gate {
+            gate.pass();
+        }
+        self.pull(repo, number, false)?;
         Ok(self
             .runs
             .iter()
@@ -328,13 +383,28 @@ pub mod contract {
             "the repository's code has an https address that holds its name",
         )?;
         let pull = host
-            .pull(&repo, &number)
+            .pull(&repo, &number, true)
             .map_err(|e| format!("pull: {e}"))?;
         ensure(
             pull.number == number,
             "a pull request reports its own number",
         )?;
         ensure(!pull.branch.is_empty(), "a pull request reports its branch")?;
+        ensure(
+            pull.checks.is_some(),
+            "a pull request read with its CI reports its CI",
+        )?;
+        let alone = host
+            .pull(&repo, &number, false)
+            .map_err(|e| format!("pull without CI: {e}"))?;
+        ensure(
+            alone.checks.is_none(),
+            "a pull request read without its CI reports none",
+        )?;
+        ensure(
+            alone.number == pull.number && alone.branch == pull.branch,
+            "a pull request read without its CI reports its number and branch",
+        )?;
         ensure(
             host.clone_address(&repo)
                 .is_some_and(|a| !a.is_empty() && a.contains(&repo)),
@@ -367,11 +437,11 @@ pub mod contract {
             "the checks of a pull request the code host does not have are an error",
         )?;
         ensure(
-            host.pull(&repo, "999999999").is_err(),
+            host.pull(&repo, "999999999", false).is_err(),
             "a pull request the code host does not have is an error",
         )?;
         ensure(
-            host.pull("no-such/repository", &number).is_err(),
+            host.pull("no-such/repository", &number, false).is_err(),
             "an unknown repository is an error",
         )?;
         ensure(
@@ -391,7 +461,7 @@ pub mod contract {
             host.merge(&repo, &n, "squash")
                 .map_err(|e| format!("merge: {e}"))?;
             let after = host
-                .pull(&repo, &n)
+                .pull(&repo, &n, false)
                 .map_err(|e| format!("pull after merge: {e}"))?;
             ensure(
                 after.state == PullState::Merged,
@@ -431,7 +501,8 @@ pub const MERGE_RETRY_AFTER: Duration = Duration::from_secs(60);
 /// they were added.
 ///
 /// It reads the CI of each pull request under review, as often as its `ci_every`
-/// setting says (30 seconds by default), and reports when it has finished. An issue
+/// setting says (30 seconds by default), and reports when it has finished; after
+/// that, until a new round, it reads the pull request without its CI. An issue
 /// that changes several repositories passes only when CI passed on every pull
 /// request. A pull request that still shows no run at a later read, while its
 /// repository runs CI, is a problem until it has one. One a person closed without
@@ -463,7 +534,14 @@ pub struct CodeHosts {
     /// The shared copies of the repositories that `change`, `show` and `search`
     /// read; none when no folder for them was given.
     copies: Option<Arc<Copies>>,
+    /// The `ci` calls in flight, by code host, repository and pull request, so
+    /// asks for the same one at once share a call.
+    ci_asks: Arc<CiAsks>,
 }
+
+/// The `ci` calls in flight, by code host, the code host's name for the
+/// repository, and pull request.
+type CiAsks = share::Shared<(&'static str, String, String), Vec<CheckRun>>;
 
 /// A code-host service, shared with the work that calls it, which holds it for
 /// one call at a time.
@@ -653,6 +731,12 @@ impl CodeHosts {
         self.copies.clone()
     }
 
+    /// How many asks for CI wait on a call another ask is making: for a test
+    /// that asks at once share one call.
+    pub fn ci_waiting(&self) -> usize {
+        self.ci_asks.waiting()
+    }
+
     /// The copies, or why there are none.
     fn shared_copies(&self) -> Result<Arc<Copies>, String> {
         self.copies.clone().ok_or_else(|| {
@@ -783,12 +867,18 @@ impl CodeHosts {
                 for (project, number, merged) in pulls {
                     asked.push((self.host_for(world, &project)?, project, number, merged));
                 }
-                // CI is read from the code host away from the loop.
+                let asks = Arc::clone(&self.ci_asks);
+                // CI is read from the code host away from the loop, and an ask
+                // for a pull request whose CI is being read takes that read's answer.
                 Ok(Answer::Later(Box::new(move || {
                     let (mut parts, mut failed) = (Vec::new(), Vec::new());
-                    for ((held, _, name), project, number, merged) in asked {
+                    for ((held, id, name), project, number, merged) in asked {
                         let what = format!("{project} ({name})");
-                        match call(&held, |h| h.ci(&name, &number).map_err(|e| e.to_string())) {
+                        let key = (id, name.clone(), number.clone());
+                        let runs = asks.ask(key, || {
+                            call(&held, |h| h.ci(&name, &number).map_err(|e| e.to_string()))
+                        });
+                        match runs {
                             Ok(runs) => parts.push(read::ci(&what, &number, merged, &runs)),
                             Err(e) => {
                                 let why = format!("{what}: pull request {number}: {e}");
@@ -883,9 +973,17 @@ impl CodeHosts {
                 });
                 continue;
             }
+            // Read without its CI, which had been reported for the round when the
+            // read began: it says nothing of CI, even if a new round has started
+            // since.
+            let Some(checks) = pull.checks else {
+                self.no_run.remove(&key);
+                pending = true;
+                continue;
+            };
             // No checks yet usually means CI has not started on the new commit; only
             // a repository that runs no CI leaves the plan's checks to the reviewer.
-            let awaited = pull.checks == Checks::None && world.repo_flag(&issue.id, &repo, "ci");
+            let awaited = checks == Checks::None && world.repo_flag(&issue.id, &repo, "ci");
             if awaited {
                 // A second read with none may mean no run is coming.
                 self.no_run
@@ -895,7 +993,7 @@ impl CodeHosts {
             } else {
                 self.no_run.remove(&key);
             }
-            match pull.checks {
+            match checks {
                 Checks::Pending => pending = true,
                 Checks::None if awaited => pending = true,
                 Checks::Passed | Checks::None => {}
@@ -1072,7 +1170,10 @@ impl CodeHosts {
         Outcome::later(Work::blocking_or(
             move || {
                 let tried = call(&held, |host| {
-                    let pull = host.pull(&name, &number).map_err(|e| e.to_string())?;
+                    // Its CI has passed already: the merge needs only its state.
+                    let pull = host
+                        .pull(&name, &number, false)
+                        .map_err(|e| e.to_string())?;
                     Ok(match pull.state {
                         // Merged already, by a person or an earlier try.
                         PullState::Merged => Ok(Tried::Merged),
@@ -1198,6 +1299,9 @@ impl Part for CodeHosts {
             }
             self.read_at.insert(issue.clone(), now_ms);
             let next = (now_ms + every).max(now_ms + 1);
+            // CI is read only until it has been reported for this round: after
+            // that only a conflict, a close or a new branch can change anything.
+            let ci = i.checks_ok.is_none();
             let mut reads = Vec::new();
             let mut missing = None;
             for repo in world.repos_of(i) {
@@ -1231,8 +1335,9 @@ impl Part for CodeHosts {
                     pulls: reads
                         .into_iter()
                         .map(|(repo, number, (held, _, name))| {
-                            let pull =
-                                call(&held, |h| h.pull(&name, &number).map_err(|e| e.to_string()));
+                            let pull = call(&held, |h| {
+                                h.pull(&name, &number, ci).map_err(|e| e.to_string())
+                            });
                             (repo, number, pull)
                         })
                         .collect(),
@@ -1411,7 +1516,7 @@ mod tests {
         Pull {
             number: number.into(),
             state: PullState::Open,
-            checks,
+            checks: Some(checks),
             conflicting: false,
             draft: false,
             // None, so that only a test about branches sees them reported.
@@ -1606,6 +1711,161 @@ mod tests {
             merged,
             "already merged"
         );
+    }
+
+    /// Takes the reads the fake was asked for since the last call, as (pull
+    /// request, whether its CI was asked for).
+    fn reads_of(reads: &Reads) -> Vec<(String, bool)> {
+        reads
+            .lock()
+            .expect("reads")
+            .drain(..)
+            .map(|(_, number, ci)| (number, ci))
+            .collect()
+    }
+
+    fn asked(pairs: &[(&str, bool)]) -> Vec<(String, bool)> {
+        pairs
+            .iter()
+            .map(|(n, ci)| ((*n).to_string(), *ci))
+            .collect()
+    }
+
+    #[test]
+    fn ci_is_read_until_it_is_reported_for_the_round_and_then_only_the_pull_request() {
+        let mut w = in_review();
+        let host = fake();
+        let reads = Arc::clone(&host.reads);
+        let mut part = CodeHosts::default().every(0);
+        part.add(Box::new(host));
+        // 57 passed and 59 failed; 58 still runs.
+        for e in due_here(&mut part, &w, 0).events {
+            w.apply(&e);
+        }
+        assert_eq!(
+            reads_of(&reads),
+            asked(&[("57", true), ("58", true), ("59", true)])
+        );
+        // ankh#1 waits on its review with its CI reported, ankh#3 went back to
+        // its author, and ankh#2's CI is still read.
+        let polled = due_here(&mut part, &w, 1);
+        assert_eq!(polled.events, vec![]);
+        assert_eq!(reads_of(&reads), asked(&[("57", false), ("58", true)]));
+        // A new round, as after the author names a new change with ready.
+        if let Some(i) = w.issues.get_mut(&IssueId::new("ankh", "1")) {
+            i.checks_ok = None;
+        }
+        let polled = due_here(&mut part, &w, 2);
+        assert_eq!(
+            polled.events,
+            vec![Event::ChecksFinished {
+                issue: IssueId::new("ankh", "1"),
+                passed: true,
+                failing: vec![],
+            }]
+        );
+        assert_eq!(reads_of(&reads), asked(&[("57", true), ("58", true)]));
+    }
+
+    #[test]
+    fn a_read_without_ci_reports_no_ci_result_in_a_round_that_started_meanwhile() {
+        let mut w = in_review();
+        let mut part = CodeHosts::default();
+        part.add(Box::new(fake()));
+        let one = IssueId::new("ankh", "1");
+        if let Some(i) = w.issues.get_mut(&one) {
+            i.checks_ok = Some(true);
+        }
+        let read = part
+            .due(&w, 0)
+            .work
+            .into_iter()
+            .next()
+            .expect("ankh#1's read")
+            .wait();
+        // The round started after the read without CI began.
+        if let Some(i) = w.issues.get_mut(&one) {
+            i.checks_ok = None;
+        }
+        assert_eq!(part.settled(read, &w, 0), Outcome::done());
+    }
+
+    #[test]
+    fn a_merge_reads_the_pull_request_without_its_ci() {
+        let w = in_review();
+        let host = fake();
+        let reads = Arc::clone(&host.reads);
+        let mut part = CodeHosts::default();
+        part.add(Box::new(host));
+        let merge = Effect::Merge {
+            issue: IssueId::new("ankh", "1"),
+        };
+        assert!(matches!(
+            carry_out_here(&mut part, &merge, &w, 0),
+            Outcome::Done { .. }
+        ));
+        assert_eq!(reads_of(&reads), asked(&[("57", false)]));
+    }
+
+    /// Waits, up to a second, until `ready` holds.
+    fn until(what: &str, ready: impl Fn() -> bool) {
+        let start = Instant::now();
+        while !ready() {
+            assert!(start.elapsed() < Duration::from_secs(1), "{what}");
+            std::thread::yield_now();
+        }
+    }
+
+    #[test]
+    fn two_ci_asks_for_one_pull_request_at_once_make_one_call_to_the_code_host() {
+        let w = in_review();
+        let gate = Gate::default();
+        let mut host = fake();
+        host.ci_gate = Some(gate.clone());
+        host.runs.push((
+            "city/ankh".into(),
+            "57".into(),
+            vec![CheckRun {
+                name: "rust".into(),
+                state: RunState::Passed,
+                log: None,
+                summary: String::new(),
+                address: None,
+            }],
+        ));
+        let calls = Arc::clone(&host.ci_asked);
+        let mut part = CodeHosts::default();
+        part.add(Box::new(host));
+        let ci = Command::Ci {
+            issue: IssueId::new("ankh", "1"),
+        };
+        let mut ask = || match part.read(&w, &ci) {
+            Some(Ok(Answer::Later(work))) => work,
+            _ => panic!("ci is answered by work"),
+        };
+        let (one, two) = (ask(), ask());
+        let one = std::thread::spawn(one);
+        let made = || calls.lock().expect("calls").len();
+        until("the first ask reached the code host", || made() == 1);
+        let two = std::thread::spawn(two);
+        until("the second ask waits on the first's call", || {
+            part.ci_waiting() == 1
+        });
+        gate.open();
+        let (one, two) = (one.join().expect("one"), two.join().expect("two"));
+        assert_eq!(
+            one,
+            Ok("ankh (city/ankh): pull request 57\n  rust: passed\n".into())
+        );
+        assert_eq!(two, one);
+        assert_eq!(made(), 1);
+        // An ask after the call ended makes one of its own.
+        let three = match part.read(&w, &ci) {
+            Some(Ok(answer)) => answer.wait(),
+            _ => panic!("ci is answered"),
+        };
+        assert_eq!(three, one);
+        assert_eq!(made(), 2);
     }
 
     #[test]
@@ -1812,7 +2072,7 @@ mod tests {
                 pulls: vec![watch_pull("57", PullState::Open, branch)],
                 ..Default::default()
             };
-            host.pulls[0].1.checks = Checks::Pending;
+            host.pulls[0].1.checks = Some(Checks::Pending);
             part.adapters = vec![Adapter::new(Box::new(host))];
         };
         let reported = |branch: &str| {
@@ -1864,9 +2124,9 @@ mod tests {
     fn a_pull_request_closed_in_review_is_reported_closed_and_its_failed_checks_are_not() {
         let mut w = watch_12_in(Stage::InReview { round: 1 }, "57");
         let (repo, mut p) = watch_pull("57", PullState::Closed, "watch-12-night-shift");
-        p.checks = Checks::Failed {
+        p.checks = Some(Checks::Failed {
             failing: vec!["rust".into()],
-        };
+        });
         // What a code host may still say of a closed one: no conflict follows.
         p.conflicting = true;
         let mut part = CodeHosts::default().every(0);
@@ -1994,7 +2254,7 @@ mod tests {
     fn no_ci_reading_waits_unless_the_project_runs_no_ci() {
         let mut w = in_review();
         let mut host = fake();
-        host.pulls[0].1.checks = Checks::None;
+        host.pulls[0].1.checks = Some(Checks::None);
         let mut part = CodeHosts::default().every(0);
         part.add(Box::new(host));
         let first = |events: Vec<Event>| {
@@ -2038,7 +2298,7 @@ mod tests {
     /// Makes pull request 57 read `checks` from now on.
     fn set_57(part: &mut CodeHosts, checks: Checks) {
         let mut host = fake();
-        host.pulls[0].1.checks = checks;
+        host.pulls[0].1.checks = Some(checks);
         part.adapters = vec![Adapter::new(Box::new(host))];
     }
 
@@ -2076,7 +2336,7 @@ mod tests {
     fn a_pull_request_without_checks_stays_listed_between_reads() {
         let w = in_review();
         let mut host = fake();
-        host.pulls[0].1.checks = Checks::None;
+        host.pulls[0].1.checks = Some(Checks::None);
         let mut part = CodeHosts::default().every(60_000);
         part.add(Box::new(host));
         assert_eq!(due_here(&mut part, &w, 0).problem, None);

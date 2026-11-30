@@ -225,7 +225,7 @@ fn codehosts(dir: &Path, origins: &[(&str, &Origin)]) -> CodeHosts {
             Pull {
                 number: "57".into(),
                 state: PullState::Open,
-                checks: Checks::Pending,
+                checks: Some(Checks::Pending),
                 conflicting: false,
                 draft: false,
                 branch: "watch-12-night-shift".into(),
@@ -758,9 +758,9 @@ fn ci_prints_each_check_and_the_output_of_each_failing_one() {
         Pull {
             number: "57".into(),
             state: PullState::Open,
-            checks: Checks::Failed {
+            checks: Some(Checks::Failed {
                 failing: vec!["rust".into(), "clacks".into()],
-            },
+            }),
             conflicting: false,
             draft: false,
             branch: "watch-12-night-shift".into(),

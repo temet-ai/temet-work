@@ -2,7 +2,9 @@
 //! temet-work's own client ([`crate::rest`]), in the daemon's process. A read is
 //! sent with the ETag of the last answer to it, so one of something unchanged
 //! comes back 304, costs no rate limit and is answered from memory; a merge is
-//! sent once, and a job's log is read without keeping it. The token is
+//! sent once. A pull request's checks are read only when the read asks for its
+//! CI, and the output of a failed job's failed steps is read once and kept
+//! ([`MOST_LOGS`]), since a finished job never changes. The token is
 //! `GITHUB_TOKEN` (or `GH_TOKEN`). Tests run against a fake of the API on a
 //! local socket; the live test reads a public repository and never writes.
 //!
@@ -13,6 +15,7 @@ use crate::Api;
 use crate::rest::{GITHUB, Kind, web_host};
 use ::codehost::{CheckRun, Checks, CodeHost, CodeHostError, Pull, PullState, RunState};
 use serde_json::{Value, json};
+use std::collections::{BTreeMap, VecDeque};
 
 /// The most check runs, or statuses, read for one commit.
 const MOST_CHECKS: usize = 1000;
@@ -40,6 +43,64 @@ impl Calls {
             .text(&format!("/repos/{repo}/actions/jobs/{job}/logs"))
             .map_err(error)
     }
+
+    /// Every check run and commit status of commit `sha` of `repo`, page by
+    /// page, so a failing one past the first page is seen.
+    fn checks_at(&self, repo: &str, sha: &str) -> Result<(Vec<Value>, Vec<Value>), CodeHostError> {
+        let runs = self.list(
+            &format!("/repos/{repo}/commits/{sha}/check-runs?per_page=100"),
+            "check_runs",
+        )?;
+        let statuses = self.list(
+            &format!("/repos/{repo}/commits/{sha}/status?per_page=100"),
+            "statuses",
+        )?;
+        Ok((runs, statuses))
+    }
+}
+
+/// The most logs of failed jobs kept, and the most bytes they may hold
+/// together; the oldest go first.
+pub const MOST_LOGS: usize = 64;
+/// See [`MOST_LOGS`].
+pub const MOST_LOG_BYTES: usize = 16 * 1024 * 1024;
+
+/// The output of the failed steps of each failed Actions job read, by
+/// repository and job, the newest [`MOST_LOGS`]. A job that has finished never
+/// changes, and a run started again runs as new jobs, so a log is read once
+/// however often `ci` is asked. A log that could not be read is not kept, and is
+/// asked for again the next time.
+#[derive(Default)]
+struct Logs {
+    kept: BTreeMap<(String, u64), String>,
+    order: VecDeque<(String, u64)>,
+    bytes: usize,
+}
+
+impl Logs {
+    fn get(&self, repo: &str, job: u64) -> Option<&String> {
+        self.kept.get(&(repo.to_string(), job))
+    }
+
+    fn keep(&mut self, repo: &str, job: u64, log: String) {
+        if log.len() > MOST_LOG_BYTES {
+            return;
+        }
+        let key = (repo.to_string(), job);
+        self.bytes += log.len();
+        match self.kept.insert(key.clone(), log) {
+            Some(was) => self.bytes -= was.len(),
+            None => self.order.push_back(key),
+        }
+        while self.order.len() > MOST_LOGS || self.bytes > MOST_LOG_BYTES {
+            let Some(oldest) = self.order.pop_front() else {
+                break;
+            };
+            if let Some(gone) = self.kept.remove(&oldest) {
+                self.bytes -= gone.len();
+            }
+        }
+    }
 }
 
 /// What GitHub's answer means for the code host: no such repository or pull
@@ -59,6 +120,8 @@ pub struct GitHub {
     api: Result<Calls, String>,
     /// The host the web and clone addresses name.
     host: String,
+    /// The logs of the failed jobs read so far.
+    logs: Logs,
 }
 
 impl Default for GitHub {
@@ -68,6 +131,7 @@ impl Default for GitHub {
         Self {
             api: Api::from_env().map(Calls).map_err(|e| e.to_string()),
             host: web_host(&std::env::var("GH_HOST").unwrap_or_default()),
+            logs: Logs::default(),
         }
     }
 }
@@ -78,6 +142,7 @@ impl GitHub {
         Self {
             api: Ok(Calls(api)),
             host: GITHUB.into(),
+            logs: Logs::default(),
         }
     }
 
@@ -95,21 +160,6 @@ impl GitHub {
         self.api
             .as_ref()
             .map_err(|why| CodeHostError::Other(why.clone()))
-    }
-
-    /// Every check run and commit status of commit `sha` of `repo`, page by
-    /// page, so a failing one past the first page is seen.
-    fn checks_at(&self, repo: &str, sha: &str) -> Result<(Vec<Value>, Vec<Value>), CodeHostError> {
-        let api = self.api()?;
-        let runs = api.list(
-            &format!("/repos/{repo}/commits/{sha}/check-runs?per_page=100"),
-            "check_runs",
-        )?;
-        let statuses = api.list(
-            &format!("/repos/{repo}/commits/{sha}/status?per_page=100"),
-            "statuses",
-        )?;
-        Ok((runs, statuses))
     }
 }
 
@@ -190,8 +240,8 @@ fn rollup(runs: &[Value], statuses: &[Value]) -> Vec<Value> {
 }
 
 /// A pull request as GitHub's REST API gives it, with `checks`, what its head's
-/// checks say.
-fn pull_of(p: &Value, checks: Checks) -> Result<Pull, CodeHostError> {
+/// checks say when they were read.
+fn pull_of(p: &Value, checks: Option<Checks>) -> Result<Pull, CodeHostError> {
     let number = p
         .get("number")
         .and_then(Value::as_u64)
@@ -325,10 +375,14 @@ impl CodeHost for GitHub {
         "github"
     }
 
-    fn pull(&mut self, repo: &str, number: &str) -> Result<Pull, CodeHostError> {
-        let p = self.api()?.get(&format!("/repos/{repo}/pulls/{number}"))?;
-        let (runs, statuses) = self.checks_at(repo, head_of(&p)?)?;
-        pull_of(&p, checks_of(&rollup(&runs, &statuses)))
+    fn pull(&mut self, repo: &str, number: &str, ci: bool) -> Result<Pull, CodeHostError> {
+        let api = self.api()?;
+        let p = api.get(&format!("/repos/{repo}/pulls/{number}"))?;
+        if !ci {
+            return pull_of(&p, None);
+        }
+        let (runs, statuses) = api.checks_at(repo, head_of(&p)?)?;
+        pull_of(&p, Some(checks_of(&rollup(&runs, &statuses))))
     }
 
     fn merge(&mut self, repo: &str, number: &str, how: &str) -> Result<(), CodeHostError> {
@@ -358,9 +412,13 @@ impl CodeHost for GitHub {
     }
 
     fn ci(&mut self, repo: &str, number: &str) -> Result<Vec<CheckRun>, CodeHostError> {
-        let api = self.api()?;
+        let api = self
+            .api
+            .as_ref()
+            .map_err(|why| CodeHostError::Other(why.clone()))?;
+        let logs = &mut self.logs;
         let p = api.get(&format!("/repos/{repo}/pulls/{number}"))?;
-        let (runs, statuses) = self.checks_at(repo, head_of(&p)?)?;
+        let (runs, statuses) = api.checks_at(repo, head_of(&p)?)?;
         let text = |v: &Value, k: &str| {
             v.pointer(k)
                 .and_then(Value::as_str)
@@ -371,14 +429,18 @@ impl CodeHost for GitHub {
         for run in &runs {
             let state = run_state(run);
             let link = text(run, "/html_url").or_else(|| text(run, "/details_url"));
-            // Only a failing check that ran as an Actions job has a log to read.
-            // A log that cannot be read leaves the check without it, not the read
-            // of every check failed.
+            // Only a failing check that ran as an Actions job has a log to read,
+            // once: it is kept. A log that cannot be read leaves the check without
+            // it, not the read of every check failed.
             let log = match (state, link.as_deref().and_then(actions_job)) {
                 (RunState::Failed, Some(job)) => job.parse::<u64>().ok().and_then(|job| {
+                    if let Some(kept) = logs.get(repo, job) {
+                        return Some(kept.clone());
+                    }
                     let steps = api.get(&format!("/repos/{repo}/actions/jobs/{job}")).ok()?;
-                    let log = api.job_log(repo, job).ok()?;
-                    Some(failed_steps(&steps, &log))
+                    let log = failed_steps(&steps, &api.job_log(repo, job).ok()?);
+                    logs.keep(repo, job, log.clone());
+                    Some(log)
                 }),
                 _ => None,
             };
@@ -689,7 +751,7 @@ mod tests {
         ] {
             let p = json!({ "number": 1, "state": "open", "mergeable_state": state });
             assert_eq!(
-                pull_of(&p, Checks::None).expect("reads").conflicting,
+                pull_of(&p, None).expect("reads").conflicting,
                 want,
                 "{state}"
             );
@@ -703,23 +765,19 @@ mod tests {
             if let Some(draft) = draft {
                 p["draft"] = draft.into();
             }
-            assert_eq!(
-                pull_of(&p, Checks::None).expect("reads").draft,
-                want,
-                "{draft:?}"
-            );
+            assert_eq!(pull_of(&p, None).expect("reads").draft, want, "{draft:?}");
         }
         let p = json!({ "number": 1, "state": "open", "head": { "ref": "watch-12-night-shift" } });
         assert_eq!(
-            pull_of(&p, Checks::None).expect("reads").branch,
+            pull_of(&p, None).expect("reads").branch,
             "watch-12-night-shift"
         );
         let none = json!({ "number": 1, "state": "open" });
-        assert_eq!(pull_of(&none, Checks::None).expect("reads").branch, "");
+        assert_eq!(pull_of(&none, None).expect("reads").branch, "");
         let fake = Fake::new();
         let pull = fake
             .github()
-            .pull("temet-ai/radar", "46")
+            .pull("temet-ai/radar", "46", true)
             .expect("recorded");
         assert_eq!(pull.branch, "docs/installation-and-guide-audit");
     }
@@ -729,13 +787,13 @@ mod tests {
         let fake = Fake::new();
         let pull = fake
             .github()
-            .pull("temet-ai/radar", "46")
+            .pull("temet-ai/radar", "46", true)
             .expect("recorded");
         assert_eq!(pull.state, PullState::Merged);
-        assert_eq!(pull.checks, Checks::Passed);
+        assert_eq!(pull.checks, Some(Checks::Passed));
         let closed = json!({ "number": 1, "state": "closed", "merged": false });
         assert_eq!(
-            pull_of(&closed, Checks::None).expect("reads").state,
+            pull_of(&closed, None).expect("reads").state,
             PullState::Closed
         );
     }
@@ -744,8 +802,8 @@ mod tests {
     fn a_second_read_of_an_unchanged_pull_request_is_conditional_and_answered_304() {
         let fake = Fake::new();
         let mut gh = fake.github();
-        let first = gh.pull("temet-ai/radar", "46").expect("first");
-        let again = gh.pull("temet-ai/radar", "46").expect("second");
+        let first = gh.pull("temet-ai/radar", "46", true).expect("first");
+        let again = gh.pull("temet-ai/radar", "46", true).expect("second");
         assert_eq!(first, again);
         let reads: Vec<(bool, u16)> = fake
             .seen()
@@ -763,6 +821,31 @@ mod tests {
                 (true, 304)
             ],
             "the pull request, its check runs and its statuses, then each again"
+        );
+    }
+
+    #[test]
+    fn a_read_without_ci_asks_for_the_pull_request_alone() {
+        let fake = Fake::new();
+        let mut gh = fake.github();
+        let alone = gh.pull("temet-ai/radar", "46", false).expect("read");
+        assert_eq!(alone.checks, None);
+        assert_eq!(
+            Pull {
+                checks: Some(Checks::Passed),
+                ..alone
+            },
+            gh.pull("temet-ai/radar", "46", true).expect("read with CI")
+        );
+        let paths: Vec<String> = fake.seen().into_iter().map(|s| s.path).collect();
+        assert_eq!(
+            paths[0], "/repos/temet-ai/radar/pulls/46",
+            "the pull request alone"
+        );
+        assert_eq!(
+            paths.len(),
+            4,
+            "then the pull request and its CI: {paths:?}"
         );
     }
 
@@ -945,6 +1028,62 @@ mod tests {
     }
 
     #[test]
+    fn a_failed_jobs_log_is_read_once_however_often_ci_is_asked() {
+        let fake = Fake::new();
+        let mut gh = fake.github();
+        let jobs = || {
+            fake.seen()
+                .iter()
+                .filter(|s| s.path.contains("/actions/jobs/") || s.path.starts_with("/blobs/"))
+                .map(|s| s.path.clone())
+                .collect::<Vec<_>>()
+        };
+        let first = gh.ci("temet-ai/ask-kit", "20").expect("first");
+        let read = jobs();
+        assert_eq!(read.len(), 4, "{read:?}");
+        for _ in 0..3 {
+            assert_eq!(gh.ci("temet-ai/ask-kit", "20").expect("again"), first);
+        }
+        let again: Vec<String> = jobs().split_off(read.len());
+        assert_eq!(
+            again,
+            vec![format!("/repos/temet-ai/ask-kit/actions/jobs/{UNLOGGED}"); 3],
+            "only the job whose steps could not be read is asked for again"
+        );
+    }
+
+    #[test]
+    fn the_kept_logs_are_the_newest_within_their_count_and_size() {
+        let mut logs = Logs::default();
+        for job in 0..(MOST_LOGS as u64 + 2) {
+            logs.keep("ankh-morpork/watch", job, format!("job {job} failed"));
+        }
+        assert_eq!(logs.get("ankh-morpork/watch", 0), None);
+        assert_eq!(logs.get("ankh-morpork/watch", 1), None);
+        assert_eq!(
+            logs.get("ankh-morpork/watch", 2).map(String::as_str),
+            Some("job 2 failed")
+        );
+        assert_eq!(logs.get("ankh-morpork/thieves", 2), None, "by repository");
+        let half = "x".repeat(MOST_LOG_BYTES / 2 + 1);
+        logs.keep("ankh-morpork/watch", 100, half.clone());
+        logs.keep("ankh-morpork/watch", 101, half);
+        assert_eq!(logs.get("ankh-morpork/watch", 100), None, "over the size");
+        assert!(logs.get("ankh-morpork/watch", 101).is_some());
+        assert!(logs.bytes <= MOST_LOG_BYTES);
+        logs.keep("ankh-morpork/watch", 102, "x".repeat(MOST_LOG_BYTES + 1));
+        assert_eq!(
+            logs.get("ankh-morpork/watch", 102),
+            None,
+            "too large to keep"
+        );
+        assert!(
+            logs.get("ankh-morpork/watch", 101).is_some(),
+            "and lets nothing go"
+        );
+    }
+
+    #[test]
     fn a_job_that_names_no_failed_step_gives_its_whole_log() {
         let log = "2026-11-23T13:01:19.1Z one\n2026-11-23T13:01:20.1Z two\n";
         assert_eq!(failed_steps(&json!({ "steps": [] }), log), log);
@@ -1063,7 +1202,7 @@ mod tests {
         if std::env::var_os("TEMET_WORK_SANDBOX").is_some_and(|v| !v.is_empty()) {
             let mut gh = GitHub::default();
             assert!(
-                gh.pull("temet-ai/radar", "46")
+                gh.pull("temet-ai/radar", "46", false)
                     .is_err_and(|e| e.to_string().contains("TEMET_WORK_SANDBOX"))
             );
         }

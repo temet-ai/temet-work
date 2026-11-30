@@ -222,7 +222,7 @@ fn host_with_tracker(
             Pull {
                 number: "57".into(),
                 state: PullState::Open,
-                checks: Checks::Passed,
+                checks: Some(Checks::Passed),
                 conflicting: false,
                 draft: false,
                 branch: String::new(),
@@ -2143,7 +2143,7 @@ areas = ["guild"]
         Pull {
             number: number.into(),
             state: PullState::Open,
-            checks,
+            checks: Some(checks),
             conflicting: false,
             draft: false,
             branch: String::new(),
@@ -3690,9 +3690,9 @@ mod reads {
                 Pull {
                     number: "57".into(),
                     state: PullState::Open,
-                    checks: Checks::Failed {
+                    checks: Some(Checks::Failed {
                         failing: vec!["rust".into()],
-                    },
+                    }),
                     conflicting: false,
                     draft: false,
                     branch: "ankh-1-clock".into(),
