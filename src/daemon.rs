@@ -564,7 +564,10 @@ projects = ["ankh"]
     fn a_file_it_cannot_read_is_a_problem_and_changes_nothing() {
         let mut d = daemon(WATCH);
         let applied = d.host.world().applied;
-        saved(&mut d, Err("config.toml: cannot read it: No such file or directory"));
+        saved(
+            &mut d,
+            Err("config.toml: cannot read it: No such file or directory"),
+        );
         let problem = d.host.problems().get(CONFIG_PROBLEM).cloned();
         assert_eq!(
             problem.as_deref(),

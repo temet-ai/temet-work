@@ -127,6 +127,12 @@ pub struct World {
     /// ([`Event::ChannelChanged`]): connected or lost. A project whose channel is
     /// off is not listed.
     pub channels: BTreeMap<ProjectId, crate::model::Channel>,
+    /// Each project that left the configuration and has gone
+    /// ([`World::drop_left`]), as it was when it went, until the file lists it
+    /// again. Its last issues' close is asked for in the event that takes it
+    /// out, so the tracker still finds where to close them. Status, scope and
+    /// sync never read it. Built from the log as it replays.
+    pub gone: BTreeMap<ProjectId, Project>,
     /// How many events have been applied.
     pub applied: u64,
 }
@@ -335,6 +341,7 @@ impl World {
                 p.code_host = code_host.clone().unwrap_or_else(|| tracker.clone());
                 p.repo = repo.clone().unwrap_or_else(|| name.clone());
                 p.leaving = false;
+                self.gone.remove(project);
             }
             Event::AreaDefined {
                 area,
@@ -1209,8 +1216,10 @@ impl World {
     /// ([`World::in_use`]); a leaving group once none of its issues is in the
     /// loop, none of its agents runs and its investigation has ended; a leaving
     /// project once none of its issues is refining or past ready, with its new
-    /// and ready issues, which nothing would take, and its milestones. It
-    /// depends on the events alone, so a replay takes out the same.
+    /// and ready issues, which nothing would take, its milestones and the
+    /// settings the file gave it and its milestones; it is kept in
+    /// [`World::gone`]. It depends on the events alone, so a replay takes out
+    /// the same.
     fn drop_left(&mut self) {
         let leaving = self.folders.values().any(|f| f.leaving)
             || self.groups.values().any(|g| g.leaving)
@@ -1260,7 +1269,15 @@ impl World {
             .map(|p| p.id.clone())
             .collect();
         for p in gone {
-            self.projects.remove(&p);
+            if let Some(left) = self.projects.remove(&p) {
+                self.gone.insert(p.clone(), left);
+            }
+            // The file's settings for it were kept while its work finished
+            // (`Config::events`); a person's stay for when it is listed again.
+            self.settings.retain(|(scope, _, _), e| {
+                e.by != FILE
+                    || !matches!(scope, Scope::Project(id) | Scope::Milestone { of: id, .. } if *id == p)
+            });
             self.milestones.remove(&p);
             self.channels.remove(&p);
             self.issues

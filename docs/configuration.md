@@ -385,8 +385,11 @@ in the loop finishes first:
   (refining, ready, or further on) finish, and then it goes. Its new issues stay new.
 - A removed project's issues are no longer synced or taken for refining. Those an agent
   works on finish, their pull requests merge and their issues close in the tracker as
-  before, even though no group lists the project any more. Then it goes, with its new and
-  ready issues, which no work folder is left for, and its milestones.
+  before, even though no group lists the project any more. They keep the settings the file
+  gave the project and its milestones (`ci`, `merge`, `[project.settings]`,
+  `[[milestone]]`), so they merge as they would have. Then it goes, with its new and ready
+  issues, which no work folder is left for, its milestones and those settings. A setting a
+  person gave it with `temet-work set` stays, for when the project is listed again.
 - `temet-work status` marks what is still finishing: `; leaving` at the end of a project's
   or group's line, and a `Leaving` section listing each folder with the issue or agent that
   holds it. `status --json` gives a group `"leaving": true`.

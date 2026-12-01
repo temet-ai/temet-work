@@ -271,7 +271,10 @@ fn a_saved_configuration_reaches_a_follower_without_a_restart() {
     let mut follower = watch(&at);
     // The group goes from the file, and so from the view: it has nothing in
     // the loop, and with queue_low 0 it started no investigation.
-    let two = one.replace("[[group]]\nid = \"watch\"\nprojects = [\"ankh\"]\nqueue_low = 0\n", "");
+    let two = one.replace(
+        "[[group]]\nid = \"watch\"\nprojects = [\"ankh\"]\nqueue_low = 0\n",
+        "",
+    );
     std::fs::write(&file, two).expect("write");
     let next = line_within(&mut follower, Duration::from_secs(2)).expect("the view after the save");
     let Reply::View { view } = serde_json::from_str::<Reply>(&next).expect("a reply") else {

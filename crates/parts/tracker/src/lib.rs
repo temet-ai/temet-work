@@ -1537,8 +1537,20 @@ impl Part for Trackers {
             Effect::File { source, .. } => source,
             _ => return Outcome::NotMine,
         };
-        let Some((_, tracker_id, name)) =
-            sources(world).into_iter().find(|(id, _, _)| id == source)
+        // A project that has gone still closes its last issues: their close is
+        // asked for in the event that takes the project out (`World::gone`).
+        let gone = match effect {
+            Effect::File { .. } => None,
+            _ => world
+                .gone
+                .get(source)
+                .filter(|p| !p.tracker.is_empty())
+                .map(|p| (p.id.clone(), p.tracker.clone(), p.name.clone())),
+        };
+        let Some((_, tracker_id, name)) = sources(world)
+            .into_iter()
+            .find(|(id, _, _)| id == source)
+            .or(gone)
         else {
             return Outcome::Failed(format!("{source} has no tracker configured"));
         };
@@ -2868,6 +2880,93 @@ mod tests {
         };
         assert_eq!(carry_out_here(&mut part, &close, &w, 0), Outcome::done());
         assert_eq!(closed_in(&mut part, "ankh/morpork"), [true, false]);
+    }
+
+    #[test]
+    fn the_last_issue_of_a_removed_project_closes_in_the_event_that_takes_the_project_out() {
+        use temet_work_core::event::Verdict;
+        use temet_work_core::ids::{FolderId, MachineId, MilestoneId};
+        use temet_work_core::model::{Plan, Role};
+        let ankh_1 = IssueId::new("ankh", "1");
+        let mut w = configured();
+        apply(
+            &mut w,
+            &[
+                Event::GroupCreated {
+                    group: GroupId::new("watch"),
+                    name: "Night watch".into(),
+                    projects: vec![ProjectId::new("ankh")],
+                    areas: Vec::new(),
+                    milestones: Vec::new(),
+                    refining_at_once: 1,
+                    model: None,
+                    queue_low: None,
+                    investigate_every: None,
+                },
+                Event::FolderAdded {
+                    folder: FolderId::new("ankh-1"),
+                    project: ProjectId::new("ankh"),
+                    machine: MachineId::new("morpork"),
+                    path: "/srv/ankh-1".into(),
+                },
+                Event::IssueSynced {
+                    issue: ankh_1.clone(),
+                    title: "Mend the clock".into(),
+                    milestone: None::<MilestoneId>,
+                    depends_on: Vec::new(),
+                    order: 1,
+                    closed: false,
+                },
+                Event::PlanWritten {
+                    issue: ankh_1.clone(),
+                    plan: Plan::default(),
+                },
+                Event::AgentStarted {
+                    agent: AgentId::new("author-1"),
+                    group: GroupId::new("watch"),
+                    role: Role::Author,
+                    issue: Some(ankh_1.clone()),
+                    machine: MachineId::new("morpork"),
+                    folder: Some(FolderId::new("ankh-1")),
+                    secret_digest: None,
+                    runtime: None,
+                    model: None,
+                },
+                Event::ProjectRemoved {
+                    project: ProjectId::new("ankh"),
+                },
+                Event::PullRequestReady {
+                    issue: ankh_1.clone(),
+                    pull: None,
+                    pulls: Default::default(),
+                    replies: Vec::new(),
+                },
+                Event::ReviewFinished {
+                    issue: ankh_1.clone(),
+                    round: 1,
+                    verdict: Verdict::Approve,
+                    failed: None,
+                    open: None,
+                },
+                Event::ChecksFinished {
+                    issue: ankh_1.clone(),
+                    passed: true,
+                    failing: vec![],
+                },
+            ],
+        );
+        let effects = w.apply(&Event::Merged {
+            issue: ankh_1.clone(),
+            repo: None,
+        });
+        let close = Effect::Close { issue: ankh_1 };
+        assert!(effects.contains(&close), "{effects:?}");
+        assert!(w.projects.is_empty(), "the merge took the project out");
+        let mut part = two();
+        assert_eq!(carry_out_here(&mut part, &close, &w, 0), Outcome::done());
+        assert_eq!(closed_in(&mut part, "ankh/morpork"), [true, false]);
+        // Nor is a gone project synced.
+        assert_eq!(due_here(&mut two(), &w, 0).events, vec![]);
     }
 
     #[test]

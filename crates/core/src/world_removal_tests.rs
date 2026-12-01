@@ -313,10 +313,17 @@ fn a_removed_project_is_not_taken_from_and_goes_with_its_new_issues_once_its_wor
     assert_eq!(effects, vec![Effect::Merge { issue: issue("3") }]);
     let effects = w.apply(&merged("3"));
     assert!(!starts_author(&effects), "{effects:?}");
+    assert!(effects.contains(&Effect::Close { issue: issue("3") }));
 
     assert!(
         !w.projects.contains_key(&ankh()),
         "gone once its work finished"
+    );
+    // Kept where the tracker finds it, to close the issue in the same event.
+    let gone = &w.gone[&ankh()];
+    assert_eq!(
+        (gone.tracker.as_str(), gone.name.as_str()),
+        ("fake", "city/ankh")
     );
     assert!(!w.milestones.contains_key(&ankh()));
     assert_eq!(
@@ -476,6 +483,57 @@ fn putting_an_item_back_after_it_went_adds_it_again() {
     );
     assert!(starts_author(&effects), "{effects:?}");
     assert!(!w.projects[&ankh()].leaving);
+    assert!(w.gone.is_empty(), "listed again, it is no longer gone");
     assert!(!w.groups[&watch()].leaving);
     assert_eq!(w.folders[&FolderId::new("ankh-1")].holder, Some(issue("4")));
+}
+
+fn set(scope: Scope, key: &str, value: Value, by: &str) -> Event {
+    Event::SettingSet {
+        scope,
+        role: None,
+        key: key.into(),
+        value,
+        by: by.into(),
+    }
+}
+
+#[test]
+fn a_removed_projects_settings_from_the_file_last_until_it_goes() {
+    let mut w = author_in_ankh_1();
+    let clocks = Scope::Milestone {
+        of: ankh(),
+        name: "Clocks".into(),
+    };
+    apply_all(
+        &mut w,
+        &[
+            set(Scope::Project(ankh()), "ci", Value::Flag(false), FILE),
+            set(clocks.clone(), "ci", Value::Flag(false), FILE),
+            set(
+                Scope::Project(ankh()),
+                "merge",
+                Value::Text("rebase".into()),
+                "person",
+            ),
+            set(Scope::Global, "ci", Value::Flag(true), FILE),
+        ],
+    );
+    w.apply(&Event::ProjectRemoved { project: ankh() });
+    w.apply(&ready("3"));
+    apply_all(&mut w, &approved("3"));
+    // Its merge still runs as the file had it.
+    assert!(!w.repo_flag(&issue("3"), &ankh(), "ci"));
+    w.apply(&merged("3"));
+    assert!(!w.projects.contains_key(&ankh()));
+    let left: Vec<_> = w
+        .settings
+        .keys()
+        .map(|(s, _, k)| (s.clone(), k.as_str()))
+        .collect();
+    assert_eq!(
+        left,
+        [(Scope::Global, "ci"), (Scope::Project(ankh()), "merge"),],
+        "the file's settings for it and its milestones go; a person's and the global stay"
+    );
 }

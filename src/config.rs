@@ -718,8 +718,18 @@ impl Config {
                     });
                 }
             }
+            // A project the world holds and the file no longer lists keeps the
+            // file's settings for it and its milestones while its issues in the
+            // loop finish; they go with it (`World::drop_left`).
+            let unlisted = |p: &ProjectId| {
+                world.projects.contains_key(p) && !self.projects.iter().any(|c| c.id == p.0)
+            };
             for (key, entry) in &world.settings {
-                if entry.by == FILE && !wanted.contains_key(key) {
+                let finishing = match &key.0 {
+                    Scope::Project(p) | Scope::Milestone { of: p, .. } => unlisted(p),
+                    _ => false,
+                };
+                if entry.by == FILE && !wanted.contains_key(key) && !finishing {
                     out.push(Event::SettingUnset {
                         scope: key.0.clone(),
                         role: key.1,
@@ -1918,6 +1928,38 @@ projects = [\"klatch\"]
             machine: MachineId::new(LOCAL),
             path: "/srv/klatch/1".into(),
         }));
+    }
+
+    #[test]
+    fn a_removed_projects_settings_from_the_file_stay_until_it_goes() {
+        let ci_off = bigger().replace(
+            "name = \"desert/klatch\"\n",
+            "name = \"desert/klatch\"\nci = false\n",
+        );
+        let big = Config::parse(&ci_off).expect("parse");
+        let (world, _) = World::replay(&big.events(&World::default()));
+        let ci = (
+            Scope::Project(ProjectId::new("klatch")),
+            None,
+            "ci".to_string(),
+        );
+        assert!(world.settings.contains_key(&ci));
+        let small = Config::parse(EXAMPLE).expect("parse");
+        let events = small.events(&world);
+        assert!(events.contains(&Event::ProjectRemoved {
+            project: ProjectId::new("klatch")
+        }));
+        assert!(
+            !events
+                .iter()
+                .any(|e| matches!(e, Event::SettingUnset { scope, .. } if *scope == ci.0)),
+            "{events:?}"
+        );
+        // With nothing in its loop it goes at once, and its settings with it.
+        let (after, _) = world.replay_onto(&events);
+        assert!(!after.projects.contains_key(&ProjectId::new("klatch")));
+        assert!(!after.settings.contains_key(&ci));
+        assert_eq!(small.events(&after), vec![]);
     }
 
     /// A part that offers runners and names no default one, so a world with no
