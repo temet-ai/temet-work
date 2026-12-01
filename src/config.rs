@@ -423,6 +423,15 @@ fn table_name(scope: &Scope, role: Option<Role>) -> String {
     }
 }
 
+/// `items` in words: `a`, `a and b`, `a, b and c`.
+fn and_list(items: &[String]) -> String {
+    match items {
+        [] => "roles".to_string(),
+        [one] => one.clone(),
+        [rest @ .., last] => format!("{} and {last}", rest.join(", ")),
+    }
+}
+
 /// A setting's value from TOML, checked against what the setting takes.
 fn value_of(key: &str, value: &toml::Value) -> Result<Value, String> {
     settings::spec(key)?;
@@ -789,11 +798,24 @@ impl Config {
                     g.id
                 ));
             }
+            // An unknown agent is named with the roles it would run as: its own
+            // role in agents, or every role agent stands for.
+            let mut runs: BTreeMap<&str, Vec<String>> = BTreeMap::new();
+            for step in &g.does {
+                let role = step.role();
+                if let Some(id) = g.agents.get(&role).or(g.agent.as_ref()) {
+                    runs.entry(id.as_str())
+                        .or_default()
+                        .push(format!("{}s", role.name()));
+                }
+            }
             for named in g.agent.iter().chain(g.agents.values()) {
                 if !agents.contains(named.as_str()) {
+                    let roles = runs.get(named.as_str()).cloned().unwrap_or_default();
                     return Err(format!(
-                        "group {} names agent {named}, which no [[agent]] is",
-                        g.id
+                        "group {}'s {} run as agent {named}, which no [[agent]] is",
+                        g.id,
+                        and_list(&roles)
                     ));
                 }
             }

@@ -272,6 +272,23 @@ fn every_setting_is_accepted_in_one_file_and_refused_in_the_other_naming_its_fil
 }
 
 #[test]
+fn the_project_files_tracker_in_a_settings_table_names_the_project_file() {
+    for text in [
+        format!("{ROTA}\n[settings]\ntracker = \"github\"\n"),
+        ROTA.replace(
+            "authors = 2\n",
+            "authors = 2\n\n[project.settings]\ntracker_project = \"WATCH\"\n",
+        ),
+    ] {
+        let why = Config::parse(&text).expect_err("the project file's");
+        assert!(
+            why.contains("belongs in the project file") && why.contains("as [project] tracker"),
+            "{why}"
+        );
+    }
+}
+
+#[test]
 fn a_key_of_the_project_file_in_a_project_entry_names_the_project_file() {
     let text = ROTA.replace("authors = 2\n", "authors = 2\nsetup = \"uv sync\"\n");
     let why = Config::parse(&text).expect_err("setup is the project's");
@@ -301,7 +318,15 @@ fn a_group_says_what_it_does_with_an_agent_for_each_role() {
         ),
         (
             ROTA.replace("agent = \"deep\"", "agent = \"shallow\""),
-            "names agent shallow, which no [[agent]] is",
+            "group watch's refiners, authors, reviewers and arbiters run as agent shallow, \
+             which no [[agent]] is",
+        ),
+        (
+            ROTA.replace(
+                "agent = \"deep\"",
+                "agent = \"deep\"\nagents = { reviewer = \"shallow\" }",
+            ),
+            "group watch's reviewers run as agent shallow, which no [[agent]] is",
         ),
         (
             ROTA.replace(

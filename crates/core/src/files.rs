@@ -455,6 +455,8 @@ pub fn misplaced(setting: &str, file: File) -> Option<String> {
                  own CI deploys"
             ));
         }
+        // The project file's own keys that are no setting: its tracker.
+        "tracker" | "tracker_project" => find(Project, "project", setting)?,
         _ => home(setting)?,
     };
     (reason.file != file).then(|| {
@@ -867,7 +869,8 @@ pub fn quote(text: &str) -> String {
 
 /// Each `key = value  # comment` line of a TOML file, with the table it is in
 /// and its comment: what a test compares with [`KEYS`]. A line that is all
-/// comment is left out, and so is a key with no comment beside it.
+/// comment is left out; a key with no comment beside it comes back with an
+/// empty one.
 pub fn commented_keys(text: &str) -> Vec<(String, String, String)> {
     let mut table = String::new();
     let mut out = Vec::new();
@@ -887,9 +890,9 @@ pub fn commented_keys(text: &str) -> Vec<(String, String, String)> {
         let Some((name, rest)) = line.split_once('=') else {
             continue;
         };
-        let Some((_, comment)) = split_comment(rest) else {
-            continue;
-        };
+        // A key with no comment beside it comes back with none, so a test that
+        // compares it with the table's fails on it.
+        let comment = split_comment(rest).map_or("", |(_, c)| c);
         out.push((
             table.clone(),
             name.trim().to_string(),
@@ -1577,6 +1580,22 @@ rounds = 1
         });
         for (table, name, said) in commented_keys(&entry) {
             assert_eq!(said, comment(Machine, &table, &name), "{table}.{name}");
+        }
+    }
+
+    #[test]
+    fn a_key_without_its_comment_comes_back_with_none_so_a_comparison_fails() {
+        let keys =
+            commented_keys("[checks]\nci = true\n\n[merge]\nhow = \"squash\"  # wrong words\n");
+        assert_eq!(
+            keys,
+            [
+                ("checks".to_string(), "ci".to_string(), String::new()),
+                ("merge".into(), "how".into(), "wrong words".into()),
+            ]
+        );
+        for (table, name, said) in keys {
+            assert_ne!(said, comment(Project, &table, &name), "{table}.{name}");
         }
     }
 
