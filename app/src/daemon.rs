@@ -2,13 +2,16 @@
 //! observes. It draws nothing.
 //!
 //! The entity follows the view: one connection, one `Request { by: None, command: Watch }`
-//! line, and a `Reply` line back within [`VIEW_DEADLINE`] on the executor's clock, then another
-//! each time the daemon's state changes, on the same connection. Nothing asks again while
-//! nothing changes. A connection that fails, or that the daemon closes, as on a restart, keeps
-//! the last view and marks it stale; [`VIEW_PERIOD`] later the entity connects again, and the
-//! next view clears the mark. A daemon from before `watch` refuses it as a request it does not
-//! know; the entity then asks it for the view once a [`VIEW_PERIOD`] instead
-//! (`Request { by: None, command: View }`), as it did before.
+//! line, and a `Reply` line back, then another each time the daemon's state changes, on the same
+//! connection. Nothing asks again while nothing changes. The first view is awaited for
+//! [`FIRST_VIEW_DEADLINE`] on the executor's clock, as long as the command line waits: under a
+//! service manager's socket unit the connection is taken and the reply comes once the daemon has
+//! started. A connection that fails, or that the daemon closes, as on a restart, keeps the last
+//! view and marks it stale. The entity then connects again after a wait of [`RECONNECT_FROM`],
+//! twice as long after each try that brings no view, up to [`RECONNECT_UP_TO`] ([`Backoff`]); a
+//! view starts the waits over and clears the mark. A daemon from before `watch` refuses it as a
+//! request it does not know: the entity shows [`Problem::DaemonTooOld`] and stops. It never asks
+//! for the whole view on a timer.
 //!
 //! A command the person gives in the window, such as moving an issue, goes the same way: one
 //! `Request { by: None, command }` line, as a person's request, and one `Reply` line back within
@@ -29,7 +32,9 @@ use std::time::Duration;
 
 use futures_channel::{mpsc, oneshot};
 use gpui::{BackgroundExecutor, Context, FutureExt, Task, Timeout};
-use temet_work_core::command::{COMMAND_DEADLINE, VIEW_DEADLINE, VIEW_PERIOD};
+use temet_work_core::command::{
+    COMMAND_DEADLINE, FIRST_VIEW_DEADLINE, RECONNECT_FROM, RECONNECT_UP_TO,
+};
 use temet_work_core::{Command, Reply, Request, View};
 
 /// Why the entity has no view, or why the one it holds is stale.
@@ -58,6 +63,10 @@ pub enum Problem {
         /// How long the ask waited.
         within: Duration,
     },
+    /// The daemon does not know `watch`, the request the app follows the view with. The app
+    /// and the daemon ship together, so this daemon is older than the app; the app asks it
+    /// nothing more.
+    DaemonTooOld,
 }
 
 impl Problem {
@@ -81,6 +90,9 @@ impl fmt::Display for Problem {
                 write!(f, "no answer within {} s", within.as_secs())
             }
             Self::NoAnswer { within } => write!(f, "no answer within {} ms", within.as_millis()),
+            Self::DaemonTooOld => f.write_str(
+                "the daemon is too old for this app: it does not know `watch`. Update the daemon",
+            ),
         }
     }
 }
@@ -109,52 +121,47 @@ impl Daemon {
         Self::at(path, cx)
     }
 
-    /// Follows the view of the daemon at `path`: the first view within [`VIEW_DEADLINE`] on the
-    /// executor's clock, then each one the daemon sends, and a new connection [`VIEW_PERIOD`]
-    /// after one fails or ends.
+    /// Follows the view of the daemon at `path`: the first view within [`FIRST_VIEW_DEADLINE`]
+    /// on the executor's clock, then each one the daemon sends, and a new connection after a
+    /// [`Backoff`] wait when one fails or ends.
     pub fn at(path: PathBuf, cx: &mut Context<Self>) -> Self {
         let socket = path.clone();
         let follows = cx.spawn(async move |this, cx| {
-            // A daemon from before `watch`: asked once a period, as before.
-            let mut asking = false;
+            let mut backoff = Backoff::new();
             loop {
                 let executor = cx.background_executor().clone();
-                if asking {
-                    let answer = ask(socket.clone(), &executor).await;
-                    if this.update(cx, |d, cx| d.take(answer, cx)).is_err() {
-                        return;
-                    }
-                    executor.timer(VIEW_PERIOD).await;
-                    continue;
-                }
-                let (following, mut views) = match follow(&socket, VIEW_DEADLINE) {
+                let (following, mut views) = match follow(&socket, FIRST_VIEW_DEADLINE) {
                     Ok(followed) => followed,
                     Err(problem) => {
                         if this.update(cx, |d, cx| d.take(Err(problem), cx)).is_err() {
                             return;
                         }
-                        executor.timer(VIEW_PERIOD).await;
+                        executor.timer(backoff.wait()).await;
                         continue;
                     }
                 };
                 let first = match next(&mut views)
-                    .with_timeout(VIEW_DEADLINE, &executor)
+                    .with_timeout(FIRST_VIEW_DEADLINE, &executor)
                     .await
                 {
                     Err(Timeout) => Err(Problem::NoAnswer {
-                        within: VIEW_DEADLINE,
+                        within: FIRST_VIEW_DEADLINE,
                     }),
                     Ok(None) => Err(Problem::Unreadable {
                         why: "the socket closed without a reply".into(),
                     }),
                     Ok(Some(Err(Problem::Refused { why }))) if unknown_watch(&why) => {
-                        asking = true;
+                        // Nothing more to ask this daemon.
                         drop(following);
-                        continue;
+                        let _ = this.update(cx, |d, cx| d.take(Err(Problem::DaemonTooOld), cx));
+                        return;
                     }
                     Ok(Some(answer)) => answer,
                 };
                 let following_on = first.is_ok();
+                if following_on {
+                    backoff.reset();
+                }
                 if this.update(cx, |d, cx| d.take(first, cx)).is_err() {
                     return;
                 }
@@ -174,7 +181,7 @@ impl Daemon {
                     }
                 }
                 drop(following);
-                executor.timer(VIEW_PERIOD).await;
+                executor.timer(backoff.wait()).await;
             }
         });
         Self {
@@ -260,6 +267,40 @@ impl Drop for Following {
 /// request it cannot read.
 fn unknown_watch(why: &str) -> bool {
     why.contains("unknown variant `watch`")
+}
+
+/// The waits between tries to connect: [`RECONNECT_FROM`], then twice as long after each try
+/// that brings no view, up to [`RECONNECT_UP_TO`]; a view starts them over.
+#[derive(Debug)]
+pub struct Backoff {
+    next: Duration,
+}
+
+impl Backoff {
+    /// A backoff whose next wait is [`RECONNECT_FROM`].
+    pub fn new() -> Self {
+        Self {
+            next: RECONNECT_FROM,
+        }
+    }
+
+    /// The wait before the next try; the one after is twice as long, up to the limit.
+    pub fn wait(&mut self) -> Duration {
+        let wait = self.next;
+        self.next = (self.next * 2).min(RECONNECT_UP_TO);
+        wait
+    }
+
+    /// Starts the waits over, as a view arriving does.
+    pub fn reset(&mut self) {
+        self.next = RECONNECT_FROM;
+    }
+}
+
+impl Default for Backoff {
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 /// The next of `views`, or `None` once the connection has ended.
@@ -356,23 +397,6 @@ fn read_views(stream: &UnixStream, deadline: Duration, sent: &mpsc::UnboundedSen
         if sent.unbounded_send(answer).is_err() {
             return;
         }
-    }
-}
-
-/// One ask: a `View` request to the socket at `path` and the view it answers, or
-/// [`Problem::NoAnswer`] once [`VIEW_DEADLINE`] has passed on `executor`'s clock.
-///
-/// A socket read blocks, so it runs on a thread of its own, raced against a timer on the
-/// executor. The timer decides the deadline, so under gpui's test executor the fake clock does.
-/// The read's own timeout is the same deadline in real time: it gives the same answer and ends
-/// the thread, which under a fake clock is all it does.
-async fn ask(path: PathBuf, executor: &BackgroundExecutor) -> Result<View, Problem> {
-    match over_socket(path, Command::View, VIEW_DEADLINE, executor).await? {
-        Reply::View { view } => Ok(view),
-        Reply::Refused { why } => Err(Problem::Refused { why }),
-        Reply::Done { text } => Err(Problem::Unreadable {
-            why: format!("a done reply in place of a view: {text}"),
-        }),
     }
 }
 

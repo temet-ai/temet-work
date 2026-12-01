@@ -1,5 +1,5 @@
 //! Opens temet-work's window on the Project page, drawn from the daemon's view, which the window
-//! asks for once a second. With no answer the page says why and shows nothing else. `--sample`
+//! follows on one connection (`watch`). With no answer the page says why and shows nothing else. `--sample`
 //! or `TEMET_WORK_SAMPLE=1` opens it on made-up sample data instead, with no daemon. The theme
 //! is dark unless `--theme light` or `TEMET_WORK_THEME=light` says otherwise. The design
 //! system's faces are embedded and registered before the theme is put in force.
@@ -10,7 +10,6 @@ use temet_work_app::assets::{self, Assets};
 use temet_work_app::daemon::{self, Daemon};
 use temet_work_app::pages::project::Project;
 use temet_work_app::{install, launch, sample, theme, view_map};
-use temet_work_core::command::VIEW_PERIOD;
 
 /// The window's app id, which the compositor shows as its class.
 const APP_ID: &str = "temet-work";
@@ -40,9 +39,9 @@ fn answer(args: &[String]) -> Option<String> {
     }
 }
 
-/// How often the window reads the build installed where it was started from: sixty view
-/// periods, a minute.
-const INSTALLED_EVERY: std::time::Duration = VIEW_PERIOD.saturating_mul(60);
+/// How long after a change of the installed executable the window reads its build: an install
+/// writes the file in steps, and the changes of one install count as one.
+const SETTLE: std::time::Duration = std::time::Duration::from_millis(500);
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -119,34 +118,53 @@ fn main() {
                     })
                     .detach();
                     // A newer build installed where this one was started from: the page says a
-                    // restart picks it up.
+                    // restart picks it up. The build is read when the file changes, not on a
+                    // timer.
                     if let Some(exe) = install::started_from() {
-                        let shown = page.downgrade();
-                        cx.spawn(async move |cx| {
-                            loop {
-                                cx.background_executor().timer(INSTALLED_EVERY).await;
-                                let path = exe.clone();
-                                let installed = cx
-                                    .background_executor()
-                                    .spawn(async move { install::installed_build(&path) })
-                                    .await;
-                                let update = installed
-                                    .filter(|b| b != install::BUILD)
-                                    .map(|b| install::newer_build_notice(&b, install::BUILD));
-                                if shown
-                                    .update(cx, |page, cx| {
-                                        if page.newer_build() != update.as_ref() {
-                                            page.set_newer_build(update.clone());
-                                            cx.notify();
+                        match install::watch_installed(&exe) {
+                            Ok(mut watch) => {
+                                let shown = page.downgrade();
+                                cx.spawn(async move |cx| {
+                                    loop {
+                                        let changed = std::future::poll_fn(|task| {
+                                            futures_core::Stream::poll_next(
+                                                std::pin::Pin::new(&mut watch.changes),
+                                                task,
+                                            )
+                                        })
+                                        .await;
+                                        if changed.is_none() {
+                                            return;
                                         }
-                                    })
-                                    .is_err()
-                                {
-                                    return;
-                                }
+                                        cx.background_executor().timer(SETTLE).await;
+                                        // The changes of the same install are one.
+                                        while watch.changes.try_recv().is_ok() {}
+                                        let path = exe.clone();
+                                        let installed = cx
+                                            .background_executor()
+                                            .spawn(async move { install::installed_build(&path) })
+                                            .await;
+                                        let update =
+                                            installed.filter(|b| b != install::BUILD).map(|b| {
+                                                install::newer_build_notice(&b, install::BUILD)
+                                            });
+                                        if shown
+                                            .update(cx, |page, cx| {
+                                                if page.newer_build() != update.as_ref() {
+                                                    page.set_newer_build(update.clone());
+                                                    cx.notify();
+                                                }
+                                            })
+                                            .is_err()
+                                        {
+                                            return;
+                                        }
+                                    }
+                                })
+                                .detach();
                             }
-                        })
-                        .detach();
+                            Err(why) => eprintln!("can't watch the installed build: {why}"),
+                        }
                     }
                     page
                 };

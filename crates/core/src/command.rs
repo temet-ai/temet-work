@@ -321,21 +321,26 @@ impl std::fmt::Display for At {
     }
 }
 
-/// How long a front end waits after one [`Command::View`] ends, answered or failed,
-/// before it sends the next. Counting from the end of an ask, not at a fixed rate,
-/// keeps asks from overlapping and a slow daemon from gathering a queue of them.
-pub const VIEW_PERIOD: Duration = Duration::from_secs(1);
+/// How long a front end waits for the first view after it sends [`Command::Watch`]. The
+/// same as the command line's wait for any answer (`LOCAL_DEADLINE` in the daemon's
+/// `socket` module): a socket a service manager holds takes the connection while its daemon
+/// is still starting, so the first view may come a minute later, and a front end that gave
+/// up sooner would leave a `watch` request the daemon subscribes and builds a view for after
+/// nobody reads it.
+pub const FIRST_VIEW_DEADLINE: Duration = Duration::from_secs(60);
 
-/// How long a front end waits for the daemon's answer to [`Command::View`] before
-/// it counts the ask as failed. A local reply takes milliseconds and the daemon
-/// answers requests one at a time, so no answer in this time means its loop is
-/// busy or stuck.
-pub const VIEW_DEADLINE: Duration = Duration::from_secs(5);
+/// How long a front end waits before it connects again after a connection failed or ended,
+/// the first time. Each wait after that is twice the one before, up to [`RECONNECT_UP_TO`],
+/// and a view that arrives starts it over.
+pub const RECONNECT_FROM: Duration = Duration::from_secs(1);
+
+/// The longest a front end waits between two tries to connect.
+pub const RECONNECT_UP_TO: Duration = Duration::from_secs(30);
 
 /// How long a front end waits for the daemon's answer to a person's command that changes
 /// something, such as `move` or `refine`, before it counts the command as unanswered. A refine
 /// that changes the title waits for the issue's tracker to take it before the daemon answers, and
-/// a tracker can take seconds, so this is longer than [`VIEW_DEADLINE`].
+/// a tracker can take seconds.
 pub const COMMAND_DEADLINE: Duration = Duration::from_secs(30);
 
 impl Command {
