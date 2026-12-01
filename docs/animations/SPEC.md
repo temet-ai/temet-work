@@ -24,8 +24,7 @@
   used: at these sizes its 1 reads as a bar.
 - Text is 16 px or more on the 960 × 600 stage, so it stays legible at the 880 px GitHub
   shows the images at. The app's own 13 px body size does not apply here.
-- A chosen or found value differs from the rest by brightness and weight as well as colour,
-  so it reads under deuteranopia and protanopia.
+- A chosen or found value differs from the rest by brightness and weight as well as colour.
 - Stages have no icons; a status has a word and its own icon.
 - Connectors are continuous, end short of the node they point at, and carry a label when
   their meaning is not obvious. Columns end near each other, with no large empty blocks.
@@ -50,4 +49,4 @@
 - `../images/how-it-runs.png`, `settings.png`, `decisions.png`: 1760 × 983, twice the 880 px
   presentation width.
 - Before a commit: `npm run check`, every GIF frame looked at, the stills at full size and at
-  880 px, and a deuteranopia simulation of each.
+  880 px.
