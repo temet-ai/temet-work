@@ -14,7 +14,7 @@
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use temet_work::config::{self, Config};
+use temet_work::config::Config;
 use temet_work_core::ids::{FolderId, GroupId, IssueId, MachineId, ProjectId};
 use temet_work_core::model::{Check, FolderKind, Plan, Stage};
 use temet_work_core::{Event, World};
