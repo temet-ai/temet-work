@@ -2931,6 +2931,7 @@ mod tests {
                     secret_digest: None,
                     runtime: None,
                     model: None,
+                    session_id: None,
                 },
                 Event::ProjectRemoved {
                     project: ProjectId::new("ankh"),

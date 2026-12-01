@@ -34,7 +34,12 @@ fn path(name: &str) -> PathBuf {
 
 /// Starts the loop over `parts` at `at`, on a thread of its own.
 fn start(at: &Path, parts: Vec<Box<dyn Part>>) {
-    let host = Host::new(World::default(), parts, Box::new(Memory::default()));
+    start_on(at, World::default(), parts);
+}
+
+/// Starts the loop over `parts` and `world` at `at`, on a thread of its own.
+fn start_on(at: &Path, world: World, parts: Vec<Box<dyn Part>>) {
+    let host = Host::new(world, parts, Box::new(Memory::default()));
     let daemon = Daemon::new(host, now_ms);
     let listener = socket::bind(at).expect("bind");
     daemon.take_requests(socket::listen_on_with(listener, daemon.views()));
@@ -296,4 +301,105 @@ fn a_saved_configuration_reaches_a_follower_without_a_restart() {
             break;
         }
     }
+}
+
+/// A part that reads one agent's session, as the runner part does: its latest
+/// reading changes when the test says, and it wakes the loop, with no event. It
+/// notes how many events the world had applied each time it was asked.
+struct Reads {
+    reading: Arc<Mutex<Option<temet_work_core::model::Reading>>>,
+    wake: Arc<Mutex<Wake>>,
+    applied: Arc<Mutex<Vec<u64>>>,
+}
+
+impl Part for Reads {
+    fn id(&self) -> &'static str {
+        "reads"
+    }
+    fn wake_with(&mut self, wake: Wake) {
+        *self.wake.lock().expect("wake") = wake;
+    }
+    fn due(&mut self, world: &World, _now_ms: u64) -> Due {
+        self.applied.lock().expect("applied").push(world.applied);
+        Due::nothing()
+    }
+    fn readings(
+        &self,
+    ) -> std::collections::BTreeMap<temet_work_core::ids::AgentId, temet_work_core::model::Reading>
+    {
+        self.reading
+            .lock()
+            .expect("reading")
+            .iter()
+            .map(|r| (temet_work_core::ids::AgentId::new("author-1"), *r))
+            .collect()
+    }
+}
+
+#[test]
+fn a_changed_reading_sends_a_new_view_with_no_event() {
+    use temet_work_core::ids::{AgentId, GroupId, MachineId};
+    use temet_work_core::model::{Reading, Role};
+    let at = path("reading");
+    let mut world = World::default();
+    world.apply_at(
+        1_795_000_000_000,
+        &Event::AgentStarted {
+            agent: AgentId::new("author-1"),
+            group: GroupId::new("night-watch"),
+            role: Role::Author,
+            issue: None,
+            machine: MachineId::new("lancre"),
+            folder: None,
+            secret_digest: None,
+            runtime: Some("claude".into()),
+            model: None,
+            session_id: Some("1b4e28ba-2fa1-41d2-883f-0016d3cca427".into()),
+        },
+    );
+    let reading = |context_tokens| Reading {
+        context_tokens,
+        context_window: Some(1_000_000),
+        total_tokens: 2 * context_tokens,
+        cost_cents: None,
+    };
+    let latest = Arc::new(Mutex::new(Some(reading(10_000))));
+    let wake = Arc::new(Mutex::new(Wake::none()));
+    let applied = Arc::new(Mutex::new(Vec::new()));
+    start_on(
+        &at,
+        world,
+        vec![Box::new(Reads {
+            reading: Arc::clone(&latest),
+            wake: Arc::clone(&wake),
+            applied: Arc::clone(&applied),
+        })],
+    );
+    let context = |line: &str| {
+        let Reply::View { view } = serde_json::from_str::<Reply>(line).expect("a reply") else {
+            panic!("{line}")
+        };
+        view.agents[0].context.map(|c| c.tokens)
+    };
+    let stream = UnixStream::connect(&at).expect("connect");
+    let mut writer = stream.try_clone().expect("clone");
+    let line = serde_json::to_string(&request(Command::Watch)).expect("json");
+    writeln!(writer, "{line}").expect("send");
+    let mut follower = BufReader::new(stream);
+    let first = line_within(&mut follower, Duration::from_secs(2)).expect("the view at once");
+    assert_eq!(context(&first), Some(10_000));
+    *latest.lock().expect("reading") = Some(reading(30_000));
+    wake.lock().expect("wake").wake();
+    let next = line_within(&mut follower, Duration::from_secs(2)).expect("a view for the reading");
+    assert_eq!(context(&next), Some(30_000));
+    assert_eq!(
+        line_within(&mut follower, Duration::from_millis(200)),
+        None,
+        "the same reading again sends nothing"
+    );
+    let applied = applied.lock().expect("applied");
+    assert!(
+        applied.iter().all(|n| *n == 1),
+        "no event was applied for the reading: {applied:?}"
+    );
 }

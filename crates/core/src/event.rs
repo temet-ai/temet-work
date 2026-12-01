@@ -220,6 +220,11 @@ pub enum Event {
         /// older logs.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         model: Option<String>,
+        /// The id its runtime was told to give its session, so the session's
+        /// own file is found again after a restart; none for a runtime that
+        /// takes none, and in older logs.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        session_id: Option<String>,
     },
     /// An agent's state changed.
     AgentChanged {

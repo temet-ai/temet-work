@@ -123,6 +123,7 @@ fn investigator(agent: &str) -> Event {
         secret_digest: None,
         runtime: None,
         model: None,
+        session_id: None,
     }
 }
 
@@ -138,6 +139,7 @@ fn started_on(agent: &str, group: &str, role: Role, on: IssueId) -> Event {
         secret_digest: None,
         runtime: None,
         model: None,
+        session_id: None,
     }
 }
 

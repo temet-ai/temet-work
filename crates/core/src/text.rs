@@ -1422,6 +1422,7 @@ Problems
                     secret_digest: None,
                     runtime: None,
                     model: None,
+                    session_id: None,
                 },
             ]
         };
@@ -1765,6 +1766,7 @@ mod review_rounds {
             secret_digest: None,
             runtime: None,
             model: None,
+            session_id: None,
         };
         let events = [
             Event::ProjectAdded {
@@ -2281,6 +2283,7 @@ mod person_stops {
             secret_digest: None,
             runtime: None,
             model: None,
+            session_id: None,
         }
     }
 

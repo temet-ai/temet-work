@@ -316,6 +316,7 @@ fn a_plain_model_keeps_the_runtime_it_was_written_for() {
             secret_digest: None,
             runtime: None,
             model: None,
+            session_id: None,
         },
     ] {
         w.apply(&event);
@@ -477,6 +478,7 @@ fn starts_changes_how_many_agents_of_a_role_are_tried_on_one_issue() {
         secret_digest: None,
         runtime: None,
         model: None,
+        session_id: None,
     };
     for e in [author(1), author(2)] {
         w.apply(&e);
@@ -1267,6 +1269,7 @@ fn refining() -> World {
             secret_digest: None,
             runtime: None,
             model: None,
+            session_id: None,
         },
     ] {
         w.apply(&event);

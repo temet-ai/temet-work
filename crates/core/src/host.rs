@@ -393,18 +393,30 @@ impl Host {
         }
     }
 
-    /// Puts in the world the web addresses the parts give for each project and
-    /// area; the first part to give one wins.
+    /// Puts in the world what the parts give that no event carries: the web
+    /// addresses for each project and area, the first part to give one winning;
+    /// the program that reads each live agent's session; and each live agent's
+    /// latest reading, the first part to give one winning.
     fn put_addresses(&mut self) {
         let mut all: BTreeMap<crate::ids::ProjectId, crate::model::Addresses> = BTreeMap::new();
+        let mut programs = BTreeMap::new();
+        let mut readings = BTreeMap::new();
         for part in &self.parts {
             for (id, given) in part.addresses(&self.world) {
                 let a = all.entry(id).or_default();
                 a.issues = a.issues.take().or(given.issues);
                 a.code = a.code.take().or(given.code);
             }
+            for (agent, program) in part.usage_programs(&self.world) {
+                programs.entry(agent).or_insert(program);
+            }
+            for (agent, reading) in part.readings() {
+                readings.entry(agent).or_insert(reading);
+            }
         }
         self.world.addresses = all;
+        self.world.usage_programs = programs;
+        self.world.readings = readings;
     }
 
     /// The loop's state.

@@ -1,0 +1,96 @@
+//! `temet-work agent-usage RUNTIME ...`, the command the daemon runs on each live
+//! agent's machine to read its session, run here as the built binary on a
+//! made-up Claude Code transcript in a scratch folder.
+
+#![cfg(feature = "harness-claude")]
+
+use std::path::{Path, PathBuf};
+use std::process::{Command, Output};
+
+const SESSION: &str = "1b4e28ba-2fa1-41d2-883f-0016d3cca427";
+
+/// Sam Vimes's session: one model call written on two lines with the same
+/// usage, then a second call.
+const TRANSCRIPT: &str = r#"{"type":"user","message":{"role":"user","content":"Find the clock."}}
+{"type":"assistant","message":{"id":"msg_01","model":"claude-opus-5-5","usage":{"input_tokens":3,"cache_creation_input_tokens":4000,"cache_read_input_tokens":12000,"output_tokens":100}}}
+{"type":"assistant","message":{"id":"msg_01","model":"claude-opus-5-5","usage":{"input_tokens":3,"cache_creation_input_tokens":4000,"cache_read_input_tokens":12000,"output_tokens":100}}}
+{"type":"assistant","message":{"id":"msg_02","model":"claude-opus-5-5","usage":{"input_tokens":5,"cache_creation_input_tokens":300,"cache_read_input_tokens":16103,"output_tokens":42}}}
+"#;
+
+/// A fresh scratch folder under the build folder, with Claude Code's user files
+/// in `config/`, holding the transcript.
+fn scratch(name: &str) -> PathBuf {
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("target/tw-test")
+        .join(format!("agent-usage-{name}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let project = dir.join("config/projects/-srv-pseudopolis-yard-watch");
+    std::fs::create_dir_all(&project).expect("scratch folder");
+    std::fs::create_dir_all(dir.join("home")).expect("home");
+    std::fs::write(project.join(format!("{SESSION}.jsonl")), TRANSCRIPT).expect("transcript");
+    dir
+}
+
+fn usage(dir: &Path, args: &[&str]) -> Output {
+    Command::new(env!("CARGO_BIN_EXE_temet-work"))
+        .arg("agent-usage")
+        .args(args)
+        .env("HOME", dir.join("home"))
+        .env("CLAUDE_CONFIG_DIR", dir.join("config"))
+        .output()
+        .expect("runs")
+}
+
+#[test]
+fn a_claude_session_is_read_from_its_transcript_and_printed_as_one_json_line() {
+    let dir = scratch("claude");
+    let out = usage(
+        &dir,
+        &[
+            "claude",
+            "--folder",
+            "/srv/pseudopolis-yard/watch",
+            "--started",
+            "1795000000000",
+            "--session-id",
+            SESSION,
+        ],
+    );
+    assert!(out.status.success(), "{out:?}");
+    let text = String::from_utf8(out.stdout).expect("utf-8");
+    assert_eq!(text.lines().count(), 1, "{text}");
+    let reading: serde_json::Value = serde_json::from_str(&text).expect("json");
+    assert_eq!(
+        reading,
+        serde_json::json!({
+            "context_tokens": 16_450,
+            "context_window": 1_000_000,
+            "total_tokens": 16_103 + 16_450,
+        })
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_session_with_no_transcript_prints_nothing_and_a_runtime_the_build_lacks_fails() {
+    let dir = scratch("none");
+    let out = usage(
+        &dir,
+        &[
+            "claude",
+            "--session-id",
+            "00000000-0000-4000-8000-000000000000",
+        ],
+    );
+    assert!(out.status.success(), "{out:?}");
+    assert!(out.stdout.is_empty(), "{out:?}");
+    let out = usage(&dir, &["the-luggage"]);
+    assert_eq!(out.status.code(), Some(1), "{out:?}");
+    assert!(
+        String::from_utf8_lossy(&out.stderr).contains("no runtime \"the-luggage\""),
+        "{out:?}"
+    );
+    let out = usage(&dir, &["claude", "--started", "dawn"]);
+    assert_eq!(out.status.code(), Some(2), "{out:?}");
+    let _ = std::fs::remove_dir_all(&dir);
+}

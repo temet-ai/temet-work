@@ -14,6 +14,8 @@ harness = ["dep:harness"]
 
 [dependencies]
 harness = { workspace = true, optional = true }
+jiff.workspace = true
+serde_json.workspace = true
 
 [lints]
 workspace = true

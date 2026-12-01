@@ -60,8 +60,18 @@ fn the_documented_example_gives_each_runtime_only_its_own_model() {
         let [Effect::Run { program, .. }] = effects.as_slice() else {
             panic!("{effects:?}");
         };
-        // The last argument is the task.
-        program.argv[..program.argv.len() - 1].join(" ")
+        // The last argument is the task, and a Claude agent's session id is
+        // fresh at each start.
+        let mut kept: Vec<&str> = Vec::new();
+        let mut args = program.argv[..program.argv.len() - 1].iter();
+        while let Some(a) = args.next() {
+            if a == "--session-id" {
+                args.next();
+            } else {
+                kept.push(a);
+            }
+        }
+        kept.join(" ")
     };
     for (key, model) in [("1", "haiku"), ("2", "opus")] {
         let issue = IssueId::new("radar", key);

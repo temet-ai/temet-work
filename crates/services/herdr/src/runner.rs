@@ -289,7 +289,8 @@ fn not_on_path(machine: Option<&str>, program: &str) -> String {
 }
 
 /// What `machine.exec` answered for `argv`, as the runner reports it: an exit of
-/// 0 is done; anything else is an error ending with the first line the program
+/// 0 is done, with what the program wrote to standard output, which herdr-core
+/// sends in base64 as `stdout`; anything else is an error ending with the first line the program
 /// wrote to standard error, where programs put the error ahead of any help. A
 /// program without the command it was given is older than this daemon, whose
 /// build is `build`: the error says to update it.
@@ -298,7 +299,7 @@ fn exec_outcome(
     machine: Option<&str>,
     argv: &[String],
     result: Result<Value, RpcError>,
-) -> Result<(), RunnerError> {
+) -> Result<String, RunnerError> {
     let program = argv.first().map_or("the program", String::as_str);
     let result = match result {
         Ok(r) => r,
@@ -328,7 +329,13 @@ fn exec_outcome(
         )));
     }
     match result.get("code").and_then(Value::as_i64) {
-        Some(0) => Ok(()),
+        Some(0) => Ok(String::from_utf8_lossy(&unbase64(
+            result
+                .get("stdout")
+                .and_then(Value::as_str)
+                .unwrap_or_default(),
+        ))
+        .into_owned()),
         // The shell's answer for a command it cannot find.
         Some(127) => Err(RunnerError::Other(format!(
             "{} (exit 127){said}",
@@ -945,7 +952,7 @@ impl Runner for Herdr {
             })
     }
 
-    fn exec(&self, machine: Option<&str>, program: &Program) -> Result<(), RunnerError> {
+    fn exec(&self, machine: Option<&str>, program: &Program) -> Result<String, RunnerError> {
         let result = self.request("machine.exec", exec_params(machine, program));
         exec_outcome(self.build.as_deref(), machine, &program.argv, result)
     }
@@ -1267,11 +1274,35 @@ mod tests {
     /// base64.
     const NO_COMMAND: &str = "bm8gY29tbWFuZCB0cnVzdC1mb2xkZXIKCnVzYWdlOiB0ZW1ldC13b3JrIENPTU1BTkQKCkFnZW50cyBhcmUga25vd24KdGhyb3VnaCBURU1FVF9XT1JLX0FHRU5ULCB3aGljaCB0aGUgZGFlbW9uIHNldHMgd2hlbiBpdCBzdGFydHMgdGhlbS4K";
 
+    /// A reading as `temet-work agent-usage` prints it, and a line break, in
+    /// base64.
+    const READING: &str = "eyJjb250ZXh0X3Rva2VucyI6ODQwMDAsImNvbnRleHRfd2luZG93IjoyMDAwMDAsInRvdGFsX3Rva2VucyI6MTI1MDAwMH0K";
+
+    #[test]
+    fn exec_answers_with_what_the_program_wrote_to_standard_output() {
+        let argv = vec![
+            "temet-work".to_string(),
+            "agent-usage".to_string(),
+            "claude".to_string(),
+        ];
+        let answer = Ok(
+            json!({"code": 0, "signal": null, "stderr": "", "stdout": READING,
+                              "timed_out": false, "truncated": false, "ms": 9}),
+        );
+        assert_eq!(
+            exec_outcome(None, Some("lancre"), &argv, answer),
+            Ok(
+                "{\"context_tokens\":84000,\"context_window\":200000,\"total_tokens\":1250000}\n"
+                    .to_string()
+            )
+        );
+    }
+
     #[test]
     fn exec_maps_an_exit_of_zero_to_done_and_any_other_to_its_first_error_line() {
         let argv = trust_on_mac().argv;
         let run = |code, stderr| exec_outcome(None, Some("mac"), &argv, exited(Some(code), stderr));
-        assert_eq!(run(0, ""), Ok(()));
+        assert_eq!(run(0, ""), Ok(String::new()));
         assert_eq!(
             run(1, NOT_JSON),
             Err(RunnerError::Other(

@@ -130,6 +130,8 @@ name = "codex"
 version = "0.0.1"
 dependencies = [
  "harness",
+ "jiff",
+ "serde_json",
 ]
 
 [[package]]
@@ -333,6 +335,7 @@ dependencies = [
 name = "harness"
 version = "0.0.1"
 dependencies = [
+ "sha2",
  "temet-work-core",
 ]
 
@@ -929,6 +932,7 @@ name = "runner"
 version = "0.0.1"
 dependencies = [
  "jiff",
+ "serde_json",
  "sha2",
  "temet-work-core",
 ]

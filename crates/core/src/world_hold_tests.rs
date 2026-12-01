@@ -182,6 +182,7 @@ fn agents_of_an_issue_with_a_pull_request_merged_are_still_waited_on_while_held(
             secret_digest: None,
             runtime: None,
             model: None,
+            session_id: None,
         });
     };
     let mut w = merging_two();
