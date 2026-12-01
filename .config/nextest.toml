@@ -12,3 +12,19 @@ fail-fast = false
 
 [profile.ci.junit]
 path = "junit.xml"
+
+# Tests that drive real git repositories start many short git programs each. Run
+# side by side with the rest of the workspace on CI's few cores, they wait on
+# each other, and each one's time, which scripts/test-budget adds up per crate,
+# grows with its neighbours' rather than its own work. They run at most two at a
+# time.
+[test-groups]
+git = { max-threads = 2 }
+
+[[profile.default.overrides]]
+filter = '(package(codehost) | package(runner) | package(temet-work)) & binary(/^(reads|prepare|onboard|old_shape)$/)'
+test-group = 'git'
+
+[[profile.ci.overrides]]
+filter = '(package(codehost) | package(runner) | package(temet-work)) & binary(/^(reads|prepare|onboard|old_shape)$/)'
+test-group = 'git'
