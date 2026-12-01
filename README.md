@@ -10,7 +10,7 @@
 
 temet-work works through a project's issues with coding agents, from a plan to merged
 code. Its daemon, `temet-workd`, gives each issue a refiner, an author
-and a reviewer in turn, as Claude Code or Codex sessions in terminals of
+and a reviewer in turn, as Claude Code, Codex, Gemini CLI or opencode sessions in terminals of
 [herdr-core](https://herdr.dev), a terminal server, and starts the next issue as soon as a
 work folder is free. When the review rounds run out, an arbiter agent rules instead of
 waiting for you, and you can overturn the ruling afterwards. It is for a developer whose
@@ -32,7 +32,8 @@ You need Rust 1.98 or later to build it, and on the machine that runs it:
 - [herdr-core](https://herdr.dev) (`hc`), running: `hc ls` answers;
 - a GitHub token in `GITHUB_TOKEN` or `GH_TOKEN`, or `glab`, signed in to GitLab, for the
   code host;
-- `claude` (Claude Code) or `codex`, installed and signed in.
+- an agent runtime, installed and signed in: `claude` (Claude Code), `codex`, `gemini`
+  (Gemini CLI) or `opencode`.
 
 ```sh
 cargo install --git https://github.com/temet-ai/temet-work --locked --root ~/.local temet-work
@@ -45,25 +46,40 @@ it must be on the `PATH` their terminals get.
 
 ## First run
 
-Write `~/.config/temet-work/config.toml` with a project, a work folder (a checkout of the
-project that agents work in) and a group:
+Add a project from its checkout on your machine. `temet-work add` reads the repository,
+asks how many authors work at once and which group and agent take its issues, and writes
+temet-work's two files: `.temet-work/config.toml` in the repository, in a pull request you
+merge, and the project's entry in `~/.config/temet-work/config.toml`
+([Adding a project](docs/commands.md#adding-a-project)):
+
+```sh
+temet-work add /home/me/src/watch
+```
+
+Or write `~/.config/temet-work/config.toml` yourself, with the project, an agent and a group:
 
 ```toml
+# ~/.config/temet-work/config.toml
 [[project]]
-id = "watch"
-tracker = "github"
-name = "ankh-morpork/watch"
+id = "watch"  # a short name, used in issue ids such as rota#12
+repo = "github:ankh-morpork/watch"  # the code host and its name for the repository, as host:owner/name
+path = "/home/me/src/watch"  # the person's own checkout of the repository on this machine
+authors = 1  # how many authors work at once, each in a git worktree temet-work makes of path; "main" for one author in path itself
 
-[[folder]]
-id = "watch-1"
-project = "watch"
-path = "/home/me/src/watch-1"
+[[agent]]
+id = "sonnet"  # a short name the groups' roles use
+runtime = "claude"  # the runtime that runs it, by its id in this build; temet-work parts lists them
+model = "sonnet"  # the model, as the runtime names it; a runtime that reaches other providers takes provider/model
+effort = "medium"  # how hard it thinks, as the runtime names it; left out for a runtime that takes none (docs/settings.md lists each runtime's)
 
 [[group]]
-id = "group-1"
-name = "Group 1"
-projects = ["watch"]
+id = "group-1"  # a short name
+projects = ["watch"]  # the projects it takes issues from
+does = ["refine", "author", "review", "arbitrate"]  # the stages it runs, from refine, author, review, arbitrate and investigate; it starts no other agent
+agent = "sonnet"  # the [[agent]] each role it runs is started as
 ```
+
+`temet-work check` reads the file and says what would run, starting nothing.
 
 Start the daemon, and from another terminal see what it is doing:
 
@@ -82,14 +98,14 @@ Issues
   temet-work#30  refining  Show which runtime each agent runs in the issue's view
 ```
 
-With one work folder, one author works at a time. Each issue starts at least three agent
-sessions, a refiner, an author and a reviewer, on your Claude Code or Codex account, on the
-model the `model` setting names. The group takes every open issue, in milestone order, so
-start with a repository whose open issues you want worked, or list the `milestones` it should
-take. Stop
-the daemon with Ctrl-C; the agents keep running in their terminals, and the next
-`temet-workd` carries on with them. [Configuring temet-workd](docs/configuration.md)
-covers more folders, Jira, areas, and work folders on other machines.
+With `authors = 1`, one author works at a time, in a git worktree of your checkout that
+temet-work makes. Each issue starts at least three agent sessions, a refiner, an author and
+a reviewer, on your Claude Code account, with the agent's model and effort. The group takes
+every open issue, in milestone order, so start with a repository whose open issues you want
+worked, or list the `milestones` it should take. Stop the daemon with Ctrl-C; the agents keep
+running in their terminals, and the next `temet-workd` carries on with them.
+[Configuring temet-work](docs/configuration.md) covers the project's own file, more authors,
+other runtimes, Jira, areas, and checkouts on other machines.
 
 ## What it does
 
@@ -119,9 +135,10 @@ the daemon over SSH, and no port is opened. There is no desktop window yet.
 
 ![The settings chain: task, milestone, project, area, global, built in, with a role's value read before the value for all roles at each level](docs/images/settings.png)
 
-The runtime and model an agent uses, the number of review rounds, the merge method and the
-other settings are looked up in one chain: task, milestone, project, area, global, then the
-built-in default. At each level the daemon reads a role's own setting, such as the
+The number of review rounds, the merge method, the machine an agent runs on and the other
+settings are looked up in one chain: task, milestone, project, area, global, then the
+built-in default. The runtime, model and effort an agent runs come from the agent its group
+names for the role, unless a person or a plan sets one for the issue. At each level the daemon reads a role's own setting, such as the
 reviewers', before the one for every role. `temet-work settings watch#12 --role reviewer` lists
 each setting in effect and the level that set it, and [Settings](docs/settings.md) lists
 every key.
@@ -145,7 +162,8 @@ each one.
 temet-work keeps its configuration and event log under your home folder, and marks
 each work folder trusted in Claude Code's `~/.claude.json`. It reaches GitHub through its
 own client for GitHub's REST API, GitLab through `glab`, Jira through `curl`, and the agents through herdr-core,
-and the Claude Code or Codex sessions it starts send what they send to Anthropic or OpenAI.
+and the agent sessions it starts send what they send to their model's provider, such as
+Anthropic, OpenAI, Google or OpenRouter.
 [What temet-work stores and sends](docs/privacy.md) lists each file and request, and
 [SECURITY.md](SECURITY.md) says how to report a security problem.
 

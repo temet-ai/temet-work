@@ -3026,12 +3026,15 @@ mod tests {
                     model: None,
                     queue_low: None,
                     investigate_every: None,
+                    does: None,
+                    agents: Default::default(),
                 },
                 Event::FolderAdded {
                     folder: FolderId::new("ankh-1"),
                     project: ProjectId::new("ankh"),
                     machine: MachineId::new("morpork"),
                     path: "/srv/ankh-1".into(),
+                    kind: Default::default(),
                 },
                 Event::IssueSynced {
                     issue: ankh_1.clone(),

@@ -19,25 +19,59 @@ use temet_work_core::model::Stage;
 use temet_work_core::{Command, Host, Peer, Request, World};
 use tracker::{FakeTracker, TrackedIssue};
 
+/// The machine file: ankh on the fake code host, one author at a time in a
+/// worktree of its checkout, and a group that does every stage as the fake
+/// runtime's agent. The group comes last, so a test can add a key to it.
 const CONFIG: &str = r#"
 [[project]]
 id = "ankh"
-tracker = "fake"
-name = "city/ankh"
+repo = "fake:city/ankh"
+path = "/srv/ankh"
 
-[project.settings]
-merge = "squash"
-
-[[folder]]
-id = "ankh-1"
-project = "ankh"
-path = "."
+[[agent]]
+id = "clerk"
+runtime = "fake"
+model = "hex"
+effort = "high"
 
 [[group]]
 id = "watch"
 name = "Night watch"
 projects = ["ankh"]
+does = ["refine", "author", "review", "arbitrate", "investigate"]
+agent = "clerk"
 "#;
+
+/// The daemon's worktrees folder in these tests: ankh's one author works in
+/// `<this>/ankh/1`, folder `ankh/1`.
+const WORKTREES: &str = "/srv/worktrees";
+
+/// The work folder of ankh's one author.
+const ANKH_1: &str = "ankh/1";
+
+/// A world before any event, whose worktrees folder is [`WORKTREES`], as the
+/// daemon puts one in at start.
+fn world() -> World {
+    World {
+        worktrees: Some(WORKTREES.into()),
+        ..World::default()
+    }
+}
+
+/// A fake runner whose every `exec` prints `done`, as the runner part's
+/// programs print once a worktree is made ready: an author starts in it.
+fn fake_runner() -> FakeRunner {
+    FakeRunner::default().prints("-c", "done\n")
+}
+
+/// [`CONFIG`] with the group's agent on Claude Code, running opus.
+#[cfg(feature = "harness-claude")]
+fn on_claude() -> String {
+    CONFIG.replace(
+        "runtime = \"fake\"\nmodel = \"hex\"",
+        "runtime = \"claude\"\nmodel = \"opus\"",
+    )
+}
 
 /// A journal the test reads after the host has taken it: the events, and the
 /// time each was logged with.
@@ -57,6 +91,7 @@ impl Kept {
         let mut world = World::default().replay_at(times.into_iter().zip(&events)).0;
         world.catalog = host.catalog.clone();
         world.addresses = host.addresses.clone();
+        world.worktrees = host.worktrees.clone();
         world
     }
 }
@@ -132,7 +167,7 @@ fn host_on(
     daemon_host: Option<&str>,
 ) -> (Host, Starts) {
     host_from(
-        World::default(),
+        world(),
         journal,
         runtimes,
         config,
@@ -211,7 +246,7 @@ fn host_with_tracker(
     let mut trackers = tracker::Trackers::default();
     trackers.add(tracker);
     let mut runners = runner::Runners::default();
-    let fake = FakeRunner::default();
+    let fake = fake_runner();
     let starts = fake.starts();
     runners.add(Box::new(fake));
     let mut code_hosts = codehost::CodeHosts::default().every(0);
@@ -270,12 +305,15 @@ fn a_synced_issue_gets_a_refiner_in_a_labelled_terminal() {
     );
 }
 
-/// An older log holds plain models and sets no global runtime. The daemon puts
-/// its build's runtimes in the world before it replays the log, so each plain
-/// model is the build's default runtime's.
+/// An older log holds plain models, a person's for ankh's reviewers and a
+/// refiner's for ankh#1, and sets no global runtime: each plain model is the
+/// build's default runtime's. Once the machine file has given the group its
+/// agent, the person's model for the project is named as replaced and no
+/// longer read, so the reviewer runs its agent's model; the refiner's model
+/// for the one issue is still its author's.
 #[cfg(feature = "store")]
 #[test]
-fn a_start_over_a_log_with_no_global_runtime_binds_its_plain_models_to_the_builds_default() {
+fn a_start_over_an_older_log_names_a_persons_project_model_as_replaced_and_runs_the_agents() {
     use temet_work_core::event::Event;
     use temet_work_core::ids::{GroupId, ProjectId};
     use temet_work_core::model::Role;
@@ -313,6 +351,8 @@ fn a_start_over_a_log_with_no_global_runtime_binds_its_plain_models_to_the_build
                 model: None,
                 queue_low: None,
                 investigate_every: None,
+                does: None,
+                agents: Default::default(),
             },
             Event::IssueSynced {
                 issue: issue.clone(),
@@ -333,9 +373,9 @@ fn a_start_over_a_log_with_no_global_runtime_binds_its_plain_models_to_the_build
             written.append(0, &event).expect("logged");
         }
     }
-    let host = temet_work::start(&log, vec![Box::new(fake_runtimes())]).expect("start");
-    let w = host.world();
-    let kept: Vec<(Option<Role>, &str, String)> = w
+    let mut host = temet_work::start(&log, vec![Box::new(fake_runtimes())]).expect("start");
+    let kept: Vec<(Option<Role>, &str, String)> = host
+        .world()
         .settings
         .iter()
         .map(|((_, role, key), e)| (*role, key.as_str(), e.value.to_string()))
@@ -347,6 +387,16 @@ fn a_start_over_a_log_with_no_global_runtime_binds_its_plain_models_to_the_build
             (Some(Role::Author), "model.fake", "opus".to_string()),
         ]
     );
+    // The start applies the machine file, as the daemon does.
+    for event in Config::parse(CONFIG).expect("config").events(host.world()) {
+        host.handle(0, event).expect("config event");
+    }
+    let w = host.world();
+    assert_eq!(
+        temet_work::config::replaced(w),
+        ["model.fake = haiku at ankh for reviewers, set by person"],
+        "named once, the task's model not among them"
+    );
     let brief = |role| {
         w.launch(&GroupId::new("watch"), role, &issue, None)
             .expect("known")
@@ -354,22 +404,26 @@ fn a_start_over_a_log_with_no_global_runtime_binds_its_plain_models_to_the_build
             .model
     };
     assert_eq!(brief(Role::Author).as_deref(), Some("opus"));
-    assert_eq!(brief(Role::Reviewer).as_deref(), Some("haiku"));
+    assert_eq!(brief(Role::Reviewer).as_deref(), Some("hex"), "the agent's");
 }
 
-/// A reviewer set to run Codex starts as the Codex program in a labelled
-/// terminal; the author of the same issue keeps the build's default runtime.
+/// A group whose reviewers' agent runs Codex starts its reviewer as the Codex
+/// program, with that agent's model and effort, in a labelled terminal; the
+/// author of the same issue runs the group's other agent, on the fake runtime.
 #[cfg(feature = "harness-codex")]
 #[test]
-fn a_reviewer_set_to_codex_starts_the_codex_program() {
+fn a_reviewer_whose_agent_runs_codex_starts_the_codex_program() {
     use temet_work::socket::{Reply, answer};
-    use temet_work_core::model::{Check, Plan, Role};
-    use temet_work_core::settings::Target;
+    use temet_work_core::model::{Check, Plan};
 
     let mut runtimes = harness::Harnesses::default();
     runtimes.add(Box::new(FakeHarness));
     runtimes.add(Box::new(codex::harness::Codex));
-    let (mut host, starts) = host_with_runtimes(Box::new(Memory::default()), runtimes);
+    let config = CONFIG.replace(
+        "agent = \"clerk\"\n",
+        "agent = \"clerk\"\nagents = { reviewer = \"scribe\" }\n",
+    ) + "\n[[agent]]\nid = \"scribe\"\nruntime = \"codex\"\nmodel = \"gpt-5-codex\"\neffort = \"medium\"\n";
+    let (mut host, starts) = host_on(Box::new(Memory::default()), runtimes, &config, None);
     let run = |host: &mut Host, by: Option<&str>, command: Command| {
         let request = from(&starts, by, command);
         match answer(host, 1, &request, &Peer::Unchecked).expect("answer") {
@@ -378,16 +432,6 @@ fn a_reviewer_set_to_codex_starts_the_codex_program() {
             Reply::View { view } => panic!("a view: {view:?}"),
         }
     };
-    run(
-        &mut host,
-        None,
-        Command::Set {
-            target: Target::parse("ankh"),
-            role: Some(Role::Reviewer),
-            key: "runtime".into(),
-            value: "codex".into(),
-        },
-    );
     host.advance(0).expect("sync");
     let issue = IssueId::new("ankh", "1");
     let plan = Plan {
@@ -428,13 +472,17 @@ fn a_reviewer_set_to_codex_starts_the_codex_program() {
         )
     };
     let reviewer = screen(&mut host, "reviewer-1");
-    assert!(reviewer.contains("$ codex --approve-for-me "), "{reviewer}");
+    assert!(
+        reviewer.contains("$ codex --approve-for-me --model gpt-5-codex "),
+        "{reviewer}"
+    );
     let author = screen(&mut host, "author-1");
     assert!(author.contains("$ fake-agent "), "{author}");
 }
 
 /// A person keeps the project's agents in plan mode. A refiner cannot move the
-/// issue to Codex, which ignores `permission`, so the author runs Claude in it.
+/// issue to Codex, whose plan mode is its own read-only sandbox, not Claude
+/// Code's, so the author runs Claude in it.
 #[cfg(all(feature = "harness-claude", feature = "harness-codex"))]
 #[test]
 fn a_refiners_plan_naming_runtime_is_refused_and_the_author_runs_claude_in_plan_mode() {
@@ -452,7 +500,8 @@ fn a_refiners_plan_naming_runtime_is_refused_and_the_author_runs_claude_in_plan_
     runtimes.add(Box::new(claude::harness::Claude));
     runtimes.add(Box::new(codex::harness::Codex));
     let kept = Kept::default();
-    let (mut host, starts) = host_with_runtimes(Box::new(kept.clone()), runtimes);
+    // The group's agent runs Claude.
+    let (mut host, starts) = host_on(Box::new(kept.clone()), runtimes, &on_claude(), None);
     let run = |host: &mut Host, by: Option<&str>, command: Command| {
         let request = from(&starts, by, command);
         answer(host, 1, &request, &Peer::Unchecked).expect("answer")
@@ -542,13 +591,12 @@ fn a_refiners_plan_naming_runtime_is_refused_and_the_author_runs_claude_in_plan_
 
 #[test]
 fn a_folder_on_another_machine_needs_daemon_host_before_an_agent_starts_there() {
-    // The project's agents are sent to mac, where its folder is.
-    let config = CONFIG
-        .replace("path = \".\"", "machine = \"mac\"\npath = \"/work/ankh\"")
-        .replace(
-            "merge = \"squash\"\n",
-            "merge = \"squash\"\nmachine = \"mac\"\n",
-        );
+    // The project's agents are sent to mac, where it has a checkout of its own.
+    let config = CONFIG.replace(
+        "path = \"/srv/ankh\"\n",
+        "path = \"/srv/ankh\"\n\n[project.settings]\nmachine = \"mac\"\n\n\
+         [[project.checkout]]\nmachine = \"mac\"\npath = \"/work/ankh\"\n",
+    );
     let (mut host, _) = host_on(Box::new(Memory::default()), fake_runtimes(), &config, None);
     host.advance(0).expect("advance");
     assert!(host.world().agents.is_empty(), "no agent started");
@@ -877,7 +925,7 @@ fn a_persons_assign_and_unassign_reach_the_daemon_and_exit_0_and_an_agents_are_r
 
     let config = format!("{CONFIG}refining_at_once = 2\n");
     let (mut host, starts) = host_from(
-        World::default(),
+        world(),
         Box::new(Memory::default()),
         fake_runtimes(),
         &config,
@@ -1018,7 +1066,7 @@ fn the_issue_command_shows_the_text_the_last_sync_read_above_the_plan() {
     let (name, mut issue) = tracked("city/ankh", "1", 1);
     issue.body = body.into();
     let (mut host, starts) = host_tracking(
-        World::default(),
+        world(),
         Box::new(Memory::default()),
         fake_runtimes(),
         CONFIG,
@@ -1042,7 +1090,7 @@ fn the_issue_command_shows_the_text_the_last_sync_read_above_the_plan() {
 #[test]
 fn the_issue_command_before_the_first_sync_says_the_text_was_not_read() {
     // A daemon that restarted: its log holds the issue, and it has not synced.
-    let (world, _) = World::replay(&[temet_work_core::Event::IssueSynced {
+    let (world, _) = world().replay_onto(&[temet_work_core::Event::IssueSynced {
         issue: IssueId::new("ankh", "1"),
         title: "Mend the clock".into(),
         milestone: None,
@@ -1188,7 +1236,7 @@ fn an_issue_goes_from_plan_through_two_review_rounds_with_one_reviewer() {
         host.problems()
     );
     assert!(host.world().issues[&issue].closed_by_loop);
-    let folder = &host.world().folders[&temet_work_core::ids::FolderId::new("ankh-1")];
+    let folder = &host.world().folders[&temet_work_core::ids::FolderId::new(ANKH_1)];
     assert_eq!(folder.holder, None, "the folder is free for the next issue");
     assert!(host.problems().is_empty(), "{:?}", host.problems());
     // The log of a live run, with parts carrying out effects, replays to the same
@@ -1254,6 +1302,17 @@ mod settings_commands {
         use temet_work_core::model::Role;
         let kept = Kept::default();
         let (mut host, _) = host_with(Box::new(kept.clone()));
+        // ankh's own file, as the code host read it from its default branch.
+        host.handle(
+            0,
+            Event::ProjectFileRead {
+                project: temet_work_core::ids::ProjectId::new("ankh"),
+                commit: "9d2f1c3a7b5e".into(),
+                text: Some("[merge]\nhow = \"rebase\"\n".into()),
+                briefs: Default::default(),
+            },
+        )
+        .expect("the project file");
         host.advance(0).expect("sync");
         // A plain model is the global runtime's, the build's default here, and
         // the reply names the key it is recorded under.
@@ -1277,11 +1336,11 @@ mod settings_commands {
         assert!(shown.starts_with("ankh#1, author\n"), "{shown}");
         assert_eq!(row(&shown, "model"), "opus task, set by person");
         assert_eq!(row(&shown, "starts"), "3 built in");
-        assert_eq!(row(&shown, "runtime"), "fake built in");
+        assert_eq!(row(&shown, "runtime"), "fake agent clerk of group watch");
         assert_eq!(
             row(&shown, "merge"),
-            "squash project",
-            "from the file's project"
+            "rebase project, set by project file",
+            "from the project's own file"
         );
         let for_reviewer = done(ask(
             &mut host,
@@ -1325,18 +1384,16 @@ mod settings_commands {
             .iter()
             .filter(|e| matches!(e, Event::SettingSet { .. } | Event::SettingUnset { .. }))
             .collect();
-        assert_eq!(settings.len(), 4, "{settings:?}");
+        // The machine file sets nothing here, and the project's file is one
+        // event of its own.
+        assert_eq!(settings.len(), 3, "{settings:?}");
         assert!(matches!(
             settings[0],
-            Event::SettingSet { key, by, .. } if key == "merge" && by == "file"
-        ));
-        assert!(matches!(
-            settings[1],
             Event::SettingSet { scope: Scope::Task(_), key, value: Value::Text(v), by, .. }
                 if key == "model.fake" && v == "opus" && by == "person"
         ));
         assert!(matches!(
-            settings[3],
+            settings[2],
             Event::SettingUnset { key, .. } if key == "model.fake"
         ));
     }
@@ -1346,11 +1403,23 @@ mod settings_commands {
         use temet_work_core::model::{Check, Plan, Role};
         let (mut host, starts) = host();
         host.advance(0).expect("sync");
+        // A model for the whole project is the group's agent's: a person sets
+        // one for one issue only.
+        let why = refused(ask(
+            &mut host,
+            None,
+            set("ankh", Some(Role::Reviewer), "model", "opus"),
+        ));
+        assert!(
+            why.contains("model is set by the machine file's [[agent]]s")
+                && why.contains("reviewer clerk (fake hex high)"),
+            "{why}"
+        );
         for role in [Role::Reviewer, Role::Arbiter] {
             done(ask(
                 &mut host,
                 None,
-                set("ankh", Some(role), "model", "opus"),
+                set("ankh#1", Some(role), "model", "opus"),
             ));
         }
         let refiner = |host: &mut Host, command: Command| {
@@ -1397,7 +1466,7 @@ mod settings_commands {
             };
             row(&done(ask(&mut host, None, command)), "model")
         };
-        assert_eq!(shown(Role::Reviewer), "opus project, set by person");
+        assert_eq!(shown(Role::Reviewer), "opus task, set by person");
         assert_eq!(shown(Role::Author), "sonnet task, set by refiner-1");
         let status = done(ask(&mut host, None, Command::Status));
         assert!(
@@ -1426,10 +1495,16 @@ mod settings_commands {
         let why = refused(ask(
             &mut host,
             None,
-            set("global", None, "runtime", "nonesuch"),
+            set("ankh#1", None, "runtime", "nonesuch"),
         ));
         assert!(
             why.contains("nonesuch") && why.contains("this build has: fake"),
+            "{why}"
+        );
+        // Above one issue, a runtime is the groups' agents'.
+        let why = refused(ask(&mut host, None, set("global", None, "runtime", "fake")));
+        assert!(
+            why.contains("runtime is set by the machine file's [[agent]]s"),
             "{why}"
         );
         let why = refused(ask(
@@ -2104,6 +2179,8 @@ mod two_repositories {
     use temet_work_core::ids::{FolderId, ProjectId};
     use temet_work_core::model::{Check, Plan};
 
+    /// The area's tracker holds its issues; each repository has one author's
+    /// worktree.
     const AREA: &str = r#"
 [[area]]
 id = "guild"
@@ -2113,28 +2190,26 @@ tracker_project = "GLD"
 
 [[project]]
 id = "ui"
-name = "group/ui"
-code_host = "fake"
+repo = "fake:group/ui"
+path = "/srv/ui"
 
 [[project]]
 id = "svc"
-name = "group/svc"
-code_host = "fake"
+repo = "fake:group/svc"
+path = "/srv/svc"
 
-[[folder]]
-id = "ui-1"
-project = "ui"
-path = "."
-
-[[folder]]
-id = "svc-1"
-project = "svc"
-path = "."
+[[agent]]
+id = "clerk"
+runtime = "fake"
+model = "hex"
+effort = "high"
 
 [[group]]
 id = "watch"
 name = "Night watch"
 areas = ["guild"]
+does = ["refine", "author", "review", "arbitrate", "investigate"]
+agent = "clerk"
 "#;
 
     struct Fixture {
@@ -2176,7 +2251,7 @@ areas = ["guild"]
             ..FakeTracker::default()
         }));
         let mut runners = runner::Runners::default();
-        let runner = FakeRunner::default();
+        let runner = fake_runner();
         let starts = runner.starts();
         runners.add(Box::new(runner));
         let fake = FakeCodeHost {
@@ -2192,7 +2267,7 @@ areas = ["guild"]
         code_hosts.add(Box::new(fake));
         let kept = Kept::default();
         let mut host = Host::new(
-            World::default(),
+            world(),
             vec![
                 Box::new(trackers),
                 Box::new(runners),
@@ -2247,8 +2322,8 @@ areas = ["guild"]
             },
         ));
         let i = &f.host.world().issues[&issue];
-        assert_eq!(i.folder, Some(FolderId::new("ui-1")));
-        assert_eq!(i.other_folders, vec![FolderId::new("svc-1")]);
+        assert_eq!(i.folder, Some(FolderId::new("ui/1")));
+        assert_eq!(i.other_folders, vec![FolderId::new("svc/1")]);
         let ready = Command::Ready {
             issue: issue.clone(),
             pull: None,
@@ -2682,40 +2757,42 @@ daemon_host = "omit"
 
 [[project]]
 id = "ankh"
-tracker = "fake"
-name = "city/ankh"
+repo = "fake:city/ankh"
+path = "/srv/ankh"
 
 [[project]]
 id = "klatch"
-tracker = "fake"
-name = "city/klatch"
+repo = "fake:city/klatch"
+path = "/srv/klatch"
 
 [project.settings]
 machine = "mac"
 
-[[folder]]
-id = "ankh-1"
-project = "ankh"
-path = "."
-
-[[folder]]
-id = "klatch-1"
-project = "klatch"
+[[project.checkout]]
 machine = "mac"
 path = "/work/klatch"
+
+[[agent]]
+id = "clerk"
+runtime = "fake"
+model = "hex"
+effort = "high"
 
 [[group]]
 id = "watch"
 name = "Night watch"
 projects = ["ankh", "klatch"]
 refining_at_once = 2
+does = ["refine", "author", "review", "arbitrate", "investigate"]
+agent = "clerk"
 "#;
 
     #[cfg(feature = "store")]
     #[test]
     fn every_agent_gets_a_secret_of_its_own_and_none_is_logged_or_shown() {
         let log = scratch("log").join("events.jsonl");
-        let (journal, world) = temet_work::journal(&log, Default::default()).expect("log");
+        let (journal, mut world) = temet_work::journal(&log, Default::default()).expect("log");
+        world.worktrees = Some(WORKTREES.into());
         let (mut host, starts) = host_from(
             world,
             journal,
@@ -2924,7 +3001,7 @@ refining_at_once = 2
         );
         let issues = || vec![tracked("city/ankh", "1", 1), tracked("city/ankh", "2", 2)];
         let (mut first, starts) = host_from(
-            World::default(),
+            world(),
             Box::new(kept.clone()),
             fake_runtimes(),
             &config,
@@ -2968,8 +3045,10 @@ refining_at_once = 2
             .collect();
 
         // The second daemon has only the log.
+        let mut replayed = store::replay(&entries);
+        replayed.worktrees = Some(WORKTREES.into());
         let (mut second, _) = host_from(
-            store::replay(&entries),
+            replayed,
             Box::new(Memory::default()),
             fake_runtimes(),
             &config,
@@ -3019,7 +3098,7 @@ refining_at_once = 2
     /// rule proposed from each, and the agents `(id, role, secret)` on ankh#1. The host has
     /// no parts: what the commands lead to is not under test.
     fn tree_host(agents: &[(&str, Role, &str)], stage: Stage) -> Host {
-        let mut w = World::default();
+        let mut w = world();
         for event in Config::parse(CONFIG).expect("config").events(&w) {
             w.apply(&event);
         }
@@ -3416,13 +3495,14 @@ mod investigations {
     const SHORT: &str = r#"
 [[project]]
 id = "ankh"
-tracker = "fake"
-name = "city/ankh"
+repo = "fake:city/ankh"
+path = "/srv/ankh"
 
-[[folder]]
-id = "ankh-1"
-project = "ankh"
-path = "."
+[[agent]]
+id = "clerk"
+runtime = "fake"
+model = "hex"
+effort = "high"
 
 [[group]]
 id = "watch"
@@ -3430,6 +3510,8 @@ name = "Night watch"
 projects = ["ankh"]
 milestones = ["First"]
 refining_at_once = 2
+does = ["refine", "author", "review", "arbitrate", "investigate"]
+agent = "clerk"
 "#;
 
     /// A host whose group, with one issue to refine and a free slot, is short of work.
@@ -3438,7 +3520,7 @@ refining_at_once = 2
         let mut one = tracked("city/ankh", "1", 1);
         one.1.milestone = Some("First".into());
         let (host, starts) = host_tracking(
-            World::default(),
+            world(),
             Box::new(kept.clone()),
             fake_runtimes(),
             SHORT,
@@ -3939,7 +4021,7 @@ mod moves {
             issue: issue.clone(),
             stage,
         };
-        // author-1's stop works at once, so a new author takes ankh-1 in the
+        // author-1's stop works at once, so a new author takes ankh/1 in the
         // same round: the issue is working again, with no pull request.
         assert_eq!(
             ask(&mut host, None, back(StageWord::Ready)),
@@ -4043,11 +4125,13 @@ mod moves {
         let dir = real_run("daemon-move");
         std::fs::write(
             dir.join("config.toml"),
-            "[[project]]\nid = \"ankh\"\ntracker = \"github\"\nname = \"ankh-morpork/watch\"\n\
-             [[group]]\nid = \"watch\"\nname = \"Night watch\"\nprojects = [\"ankh\"]\n",
+            "[[project]]\nid = \"ankh\"\nrepo = \"github:ankh-morpork/watch\"\npath = \"/srv/ankh\"\n\
+             [[agent]]\nid = \"deep\"\nruntime = \"claude\"\nmodel = \"opus\"\neffort = \"high\"\n\
+             [[group]]\nid = \"watch\"\nname = \"Night watch\"\nprojects = [\"ankh\"]\n\
+             does = [\"refine\"]\nagent = \"deep\"\n",
         )
         .expect("a config");
-        // ankh#1 planned and ready, with no folder for an author; ankh#2 holds
+        // ankh#1 planned and ready, with no group that authors it; ankh#2 holds
         // the group's one refining slot, so ankh#1 stays at new once moved.
         let (mut log, _) = store::Log::open(&dir.join("events.jsonl")).expect("a log");
         let synced = |key: &str, order| Event::IssueSynced {
@@ -4077,6 +4161,8 @@ mod moves {
                 model: None,
                 queue_low: None,
                 investigate_every: None,
+                does: None,
+                agents: Default::default(),
             },
             synced("1", 1),
             Event::PlanWritten {
@@ -4225,7 +4311,7 @@ fn titled() -> (Host, Starts, Kept, Titled) {
     let titled = Titled::default();
     titled.fake.lock().expect("fake").issues = vec![tracked("city/ankh", "1", 1)];
     let (mut host, starts) = host_with_tracker(
-        World::default(),
+        world(),
         Box::new(kept.clone()),
         fake_runtimes(),
         CONFIG,
@@ -4436,11 +4522,14 @@ fn a_claude_agent_is_read_by_its_session_id_and_the_log_holds_no_reading() {
     let mut runners = runner::Runners::default();
     runners.add(Box::new(fake));
     let mut host = Host::new(
-        World::default(),
+        world(),
         vec![Box::new(trackers), Box::new(runners), Box::new(runtimes)],
         Box::new(kept.clone()),
     );
-    for event in Config::parse(CONFIG).expect("config").events(host.world()) {
+    for event in Config::parse(&on_claude())
+        .expect("config")
+        .events(host.world())
+    {
         host.handle(0, event).expect("config event");
     }
     host.advance(0).expect("advance");

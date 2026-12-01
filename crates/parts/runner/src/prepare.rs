@@ -1,0 +1,355 @@
+//! The programs that make a work folder ready for an issue's author, switch a
+//! main folder back to its default branch after a merge and remove a worktree,
+//! and how the runner part reads what they print.
+//!
+//! Each program is `sh -c SCRIPT sh ARGS...`, run to its end on the folder's
+//! machine with [`crate::Runner::exec_within`], so the same script runs on this
+//! machine and on another one herdr-core reaches. A script keeps the output of
+//! each command it runs, prints one verdict on standard output and exits 0, so
+//! the part reads the verdict whatever a runner does with standard error:
+//!
+//! | Verdict | Meaning |
+//! |---|---|
+//! | `done` | the folder is ready, switched back or removed |
+//! | `waits DEFAULT BRANCH COUNT` | a main folder is not clean on its default branch: it is on `BRANCH` (`-` with HEAD detached) and has `COUNT` uncommitted files |
+//! | `failed WHAT` | the step `WHAT` failed; the last lines it printed follow |
+//!
+//! Its first line on standard error says what it is doing, so a runner that
+//! ends it at its time limit says what was running.
+
+use std::time::Duration;
+
+use crate::Program;
+
+/// How long one of these programs may run before its runner ends it: a fetch,
+/// and a setup command such as `uv sync`, can take minutes. herdr-core ends a
+/// program after 600 s at most.
+pub const WITHIN: Duration = Duration::from_secs(600);
+
+/// How many of the last lines a failed step printed its problem names.
+pub const LAST_LINES: usize = 5;
+
+/// The shell functions every script uses. `run WHAT COMMAND...` runs a command
+/// with its output kept in `out` and fails as `WHAT` when it exits nonzero;
+/// `default_branch PATH` sets `default` to the branch `origin/HEAD` names,
+/// setting `origin/HEAD` from the remote first when it is missing;
+/// `uncommitted PATH` sets `count` to the number of lines `git status
+/// --porcelain` prints there.
+const PRELUDE: &str = r#"set -u
+fail() {
+	printf 'failed %s\n' "$1"
+	if [ -n "${2:-}" ]; then printf '%s\n' "$2" | tail -n 20; fi
+	exit 0
+}
+run() {
+	what=$1
+	shift
+	out=$("$@" 2>&1) || fail "$what exited $?" "$out"
+}
+default_branch() {
+	ref=$(git -C "$1" symbolic-ref --quiet --short refs/remotes/origin/HEAD) || {
+		run "git remote set-head origin --auto in $1" git -C "$1" remote set-head origin --auto
+		ref=$(git -C "$1" symbolic-ref --quiet --short refs/remotes/origin/HEAD) ||
+			fail "origin/HEAD names no branch in $1 after git remote set-head origin --auto"
+	}
+	default=${ref#origin/}
+}
+uncommitted() {
+	changed=$(git -C "$1" status --porcelain 2>/dev/null) || {
+		run "git status in $1" git -C "$1" status --porcelain
+		changed=$out
+	}
+	count=0
+	[ -z "$changed" ] || count=$(printf '%s\n' "$changed" | wc -l | tr -d ' ')
+}
+"#;
+
+/// Makes the worktree at `$2` of the checkout at `$1` when it is missing, then
+/// fetches and puts it at the head of the default branch, detached, with
+/// nothing uncommitted. `git clean -fd` leaves ignored files, such as a build
+/// folder or a virtualenv, so the next setup starts warm.
+const WORKTREE: &str = r#"checkout=$1
+path=$2
+echo "preparing the worktree $path of $checkout" >&2
+if [ ! -e "$path/.git" ]; then
+	parent=$(dirname "$path")
+	run "mkdir -p $parent" mkdir -p "$parent"
+	run "git -C $checkout worktree prune" git -C "$checkout" worktree prune
+	run "git -C $checkout worktree add --detach $path" git -C "$checkout" worktree add --detach "$path"
+fi
+run "git fetch origin in $path" git -C "$path" fetch --quiet origin
+default_branch "$path"
+run "git checkout --detach origin/$default in $path" git -C "$path" checkout --quiet --detach --force "origin/$default"
+run "git reset --hard origin/$default in $path" git -C "$path" reset --quiet --hard "origin/$default"
+run "git clean -fd in $path" git -C "$path" clean -fdq
+echo done
+"#;
+
+/// Checks the person's own checkout at `$1`: clean and on its default branch,
+/// or it waits. It changes nothing there.
+const MAIN: &str = r#"path=$1
+echo "checking the main folder $path" >&2
+default_branch "$path"
+uncommitted "$path"
+branch=$(git -C "$path" symbolic-ref --quiet --short HEAD) || branch=-
+if [ "$count" -gt 0 ] || [ "$branch" != "$default" ]; then
+	echo "waits $default $branch $count"
+	exit 0
+fi
+echo done
+"#;
+
+/// Runs the project's setup command `$2` with `sh -c` in the folder `$1`.
+const SETUP: &str = r#"path=$1
+setup=$2
+echo "running the setup of $path: $setup" >&2
+cd "$path" 2>/dev/null || fail "cannot enter $path to run its setup"
+run "setup \`$setup\` in $path" sh -c "$setup"
+echo done
+"#;
+
+/// Switches the main folder at `$1` to its default branch when nothing there is
+/// uncommitted; otherwise leaves it and says why.
+const SWITCH_BACK: &str = r#"path=$1
+echo "switching $path back to its default branch" >&2
+default_branch "$path"
+branch=$(git -C "$path" symbolic-ref --quiet --short HEAD) || branch=-
+if [ "$branch" = "$default" ]; then
+	echo done
+	exit 0
+fi
+uncommitted "$path"
+if [ "$count" -gt 0 ]; then
+	echo "waits $default $branch $count"
+	exit 0
+fi
+run "git switch $default in $path" git -C "$path" switch --quiet "$default"
+echo done
+"#;
+
+/// Removes the worktree at `$2` of the checkout at `$1`, whatever it holds,
+/// then prunes the checkout's list of worktrees.
+const REMOVE: &str = r#"checkout=$1
+path=$2
+echo "removing the worktree $path of $checkout" >&2
+if [ -e "$path" ]; then
+	run "git -C $checkout worktree remove --force $path" git -C "$checkout" worktree remove --force "$path"
+fi
+run "git -C $checkout worktree prune" git -C "$checkout" worktree prune
+echo done
+"#;
+
+/// `sh -c` with the prelude and `body`, given `args` as `$1`, `$2`... A git
+/// command that would ask for a password fails instead: there is no one to
+/// type it.
+fn script(body: &str, args: &[&str], git: bool) -> Program {
+    let mut argv = vec![
+        "sh".to_string(),
+        "-c".to_string(),
+        format!("{PRELUDE}{body}"),
+        "sh".to_string(),
+    ];
+    argv.extend(args.iter().map(|a| (*a).to_string()));
+    let env = if git {
+        vec![("GIT_TERMINAL_PROMPT".to_string(), "0".to_string())]
+    } else {
+        Vec::new()
+    };
+    Program { argv, env }
+}
+
+/// The program that makes and resets the worktree at `path` of the checkout
+/// at `checkout`.
+pub fn worktree(checkout: &str, path: &str) -> Program {
+    script(WORKTREE, &[checkout, path], true)
+}
+
+/// The program that checks the main folder at `path`.
+pub fn main_folder(path: &str) -> Program {
+    script(MAIN, &[path], true)
+}
+
+/// The program that runs the setup command `command` in `path`.
+pub fn setup(path: &str, command: &str) -> Program {
+    script(SETUP, &[path, command], false)
+}
+
+/// The program that switches the main folder at `path` back to its default
+/// branch.
+pub fn switch_back(path: &str) -> Program {
+    script(SWITCH_BACK, &[path], true)
+}
+
+/// The program that removes the worktree at `path` of the checkout at
+/// `checkout`.
+pub fn remove_worktree(checkout: &str, path: &str) -> Program {
+    script(REMOVE, &[checkout, path], true)
+}
+
+/// What one of these programs printed.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Said {
+    /// It did its job.
+    Done,
+    /// A main folder is not clean on its default branch.
+    Waits {
+        /// The default branch.
+        default: String,
+        /// The branch it is on; none with HEAD detached.
+        branch: Option<String>,
+        /// How many files are uncommitted there.
+        uncommitted: u64,
+    },
+    /// A step failed.
+    Failed {
+        /// The step and how it ended, such as `setup `uv sync` in /wt exited 3`.
+        what: String,
+        /// The last lines it printed, at most [`LAST_LINES`], blank ones left out.
+        last: Vec<String>,
+    },
+}
+
+/// Reads a verdict from what a program printed on standard output; `None`
+/// when it printed none.
+pub fn said(stdout: &str) -> Option<Said> {
+    let mut lines = stdout.lines().skip_while(|l| l.trim().is_empty());
+    let first = lines.next()?.trim();
+    let (word, rest) = first.split_once(' ').unwrap_or((first, ""));
+    match word {
+        "done" => Some(Said::Done),
+        "waits" => {
+            let mut fields = rest.split_whitespace();
+            let default = fields.next()?.to_string();
+            let branch = fields.next()?;
+            let uncommitted = fields.next()?.parse().ok()?;
+            Some(Said::Waits {
+                default,
+                branch: (branch != "-").then(|| branch.to_string()),
+                uncommitted,
+            })
+        }
+        "failed" => {
+            let printed: Vec<String> = lines
+                .map(str::trim_end)
+                .filter(|l| !l.trim().is_empty())
+                .map(String::from)
+                .collect();
+            let last = printed[printed.len().saturating_sub(LAST_LINES)..].to_vec();
+            Some(Said::Failed {
+                what: rest.to_string(),
+                last,
+            })
+        }
+        _ => None,
+    }
+}
+
+/// Why a main folder at `path` waits: its uncommitted files, and the branch it
+/// is on when that is not `default`, as `3 uncommitted files in PATH` or `PATH
+/// is on branch x, not main`. `place` follows `path`, as ` on mac`.
+pub fn waits_why(
+    path: &str,
+    place: &str,
+    default: &str,
+    branch: Option<&str>,
+    uncommitted: u64,
+) -> String {
+    let mut why = Vec::new();
+    if uncommitted > 0 {
+        let files = if uncommitted == 1 { "file" } else { "files" };
+        why.push(format!(
+            "{uncommitted} uncommitted {files} in {path}{place}"
+        ));
+    }
+    match branch {
+        Some(b) if b == default => {}
+        Some(b) => why.push(format!("{path}{place} is on branch {b}, not {default}")),
+        None => why.push(format!(
+            "{path}{place} is on no branch (HEAD detached), not {default}"
+        )),
+    }
+    why.join(", and ")
+}
+
+/// A failed step, its machine and the last lines it printed, in one line:
+/// `setup `uv sync` in /wt exited 3 on mac; its last lines: a | b`.
+pub fn failed_why(what: &str, place: &str, last: &[String]) -> String {
+    if last.is_empty() {
+        format!("{what}{place}")
+    } else {
+        format!("{what}{place}; its last lines: {}", last.join(" | "))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reads_each_verdict() {
+        assert_eq!(said("done\n"), Some(Said::Done));
+        assert_eq!(
+            said("waits main watch-12 3\n"),
+            Some(Said::Waits {
+                default: "main".into(),
+                branch: Some("watch-12".into()),
+                uncommitted: 3
+            })
+        );
+        assert_eq!(
+            said("waits main - 0\n"),
+            Some(Said::Waits {
+                default: "main".into(),
+                branch: None,
+                uncommitted: 0
+            })
+        );
+        assert_eq!(said(""), None);
+        assert_eq!(said("Cloning into...\n"), None);
+    }
+
+    #[test]
+    fn a_failure_keeps_the_last_lines_it_printed_without_blank_ones() {
+        let out = "failed setup `make` in /wt exited 2\n1\n2\n\n3\n4\n5\n6\n";
+        assert_eq!(
+            said(out),
+            Some(Said::Failed {
+                what: "setup `make` in /wt exited 2".into(),
+                last: ["2", "3", "4", "5", "6"].map(String::from).to_vec(),
+            })
+        );
+    }
+
+    #[test]
+    fn a_main_folder_waits_naming_its_files_and_its_branch() {
+        let why = |branch, n| waits_why("/home/vimes/watch", "", "main", branch, n);
+        assert_eq!(
+            why(Some("main"), 3),
+            "3 uncommitted files in /home/vimes/watch"
+        );
+        assert_eq!(
+            why(Some("main"), 1),
+            "1 uncommitted file in /home/vimes/watch"
+        );
+        assert_eq!(
+            why(Some("x"), 0),
+            "/home/vimes/watch is on branch x, not main"
+        );
+        assert_eq!(
+            why(None, 2),
+            "2 uncommitted files in /home/vimes/watch, and /home/vimes/watch is on no branch \
+             (HEAD detached), not main"
+        );
+    }
+
+    #[test]
+    fn every_program_is_sh_with_its_script_and_arguments() {
+        let p = worktree("/home/vimes/watch", "/home/vimes/wt/1");
+        assert_eq!(p.argv[..2], ["sh", "-c"]);
+        assert_eq!(p.argv[3..], ["sh", "/home/vimes/watch", "/home/vimes/wt/1"]);
+        assert_eq!(p.env, [("GIT_TERMINAL_PROMPT".into(), "0".into())]);
+        let s = setup("/home/vimes/wt/1", "uv sync");
+        assert_eq!(s.argv[3..], ["sh", "/home/vimes/wt/1", "uv sync"]);
+        assert!(s.env.is_empty());
+    }
+}

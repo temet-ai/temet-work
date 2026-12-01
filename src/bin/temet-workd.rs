@@ -84,15 +84,36 @@ fn run() -> Result<(), String> {
             }
         }
     }
+    config::set_machine_file(config_path.clone());
     let text = std::fs::read_to_string(&config_path).map_err(|e| {
         format!(
             "cannot read the configuration at {}: {e}. docs/configuration.md has an example.",
             config_path.display()
         )
     })?;
-    // A file that does not parse stops the start before the log is opened;
-    // the whole check is [`config::prepare`]'s, once the log is replayed.
-    Config::parse(&text).map_err(|e| format!("{}: {e}", config_path.display()))?;
+    // A file that does not parse, or is in the shape before #271, stops the
+    // start before the log is opened; so does a value that is not true of this
+    // machine: a checkout missing or of another repository, or an agent whose
+    // runtime's program does not run here (`temet-work check` names the same).
+    // The whole check against the world is [`config::prepare`]'s, once the log
+    // is replayed.
+    let parsed = Config::parse(&text).map_err(|e| format!("{}: {e}", config_path.display()))?;
+    let untrue = if temet_work::check::checks_here() {
+        temet_work::check::untrue(
+            &parsed,
+            &temet_work::check::Local,
+            &temet_work::agent_program,
+        )
+    } else {
+        Vec::new()
+    };
+    if !untrue.is_empty() {
+        return Err(format!(
+            "{}: not true of this machine:\n- {}",
+            config_path.display(),
+            untrue.join("\n- ")
+        ));
+    }
     if let Some(dir) = log_path.parent() {
         std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
     }
@@ -128,6 +149,16 @@ fn run() -> Result<(), String> {
         host.handle(now_ms(), Event::Held)?;
     }
     prepared.apply(&mut host, &config_path, now_ms())?;
+    // Named once, at start: the groups' agents replace them, and they are no
+    // longer read.
+    let replaced = config::replaced(host.world());
+    if !replaced.is_empty() {
+        eprintln!(
+            "temet-workd: no longer read, replaced by the groups' agents in {}: {}",
+            config_path.display(),
+            replaced.join("; ")
+        );
+    }
     if once {
         // Asks each part once what is due, runs that work here, and syncs the log.
         host.flush(now_ms())?;

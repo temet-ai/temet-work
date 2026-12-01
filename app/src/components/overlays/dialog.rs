@@ -1,13 +1,14 @@
 //! Dialog: a modal window over the page, for a task that needs the person's full attention, such
 //! as editing an issue's plan. A header with its icon, title and close button, the body, and a
 //! footer with its actions at the right, over the backdrop. It closes on its close button, on
-//! Escape and on a click on the backdrop, through `on_close`.
+//! Escape and on a click on the backdrop, through `on_close`. A body taller than 70% of the window
+//! scrolls.
 
 use std::rc::Rc;
 
 use gpui::{
     AnyElement, App, FocusHandle, InteractiveElement, IntoElement, ParentElement, Pixels, Point,
-    RenderOnce, SharedString, Styled, Window, anchored, deferred, div,
+    RenderOnce, SharedString, StatefulInteractiveElement, Styled, Window, anchored, deferred, div,
 };
 
 use crate::components::controls::button::{Button, Variant};
@@ -32,6 +33,7 @@ pub struct Dialog {
     title: Option<SharedString>,
     icon: Option<IconName>,
     wide: bool,
+    widest: bool,
     on_close: Option<OnClose>,
     actions: Vec<AnyElement>,
     children: Vec<AnyElement>,
@@ -46,6 +48,7 @@ impl Dialog {
             title: None,
             icon: None,
             wide: false,
+            widest: false,
             on_close: None,
             actions: Vec::new(),
             children: Vec::new(),
@@ -72,6 +75,13 @@ impl Dialog {
     /// The wide dialog, as RefineDialog's, as wide as the window allows up to its limit.
     pub fn wide(mut self, wide: bool) -> Self {
         self.wide = wide;
+        self
+    }
+
+    /// The widest dialog, as AddProjectDialog's, which shows a configuration file's lines
+    /// whole: the wide dialog's look at `--tm-dialog-widest`, as wide as the window allows.
+    pub fn widest(mut self, widest: bool) -> Self {
+        self.widest = widest;
         self
     }
 
@@ -118,7 +128,7 @@ impl RenderOnce for Dialog {
             return div().hidden().into_any_element();
         }
         let rest = State::Rest;
-        let refine = self.wide;
+        let refine = self.wide || self.widest;
         let card = if refine {
             look::get(cx, "RefineDialog", "tm-refine: tm-refine", rest)
         } else {
@@ -128,8 +138,10 @@ impl RenderOnce for Dialog {
         let footer = look::get(cx, "Dialog", "dialog-footer: default", rest);
         let screen = window.viewport_size();
         // RefineDialog is the wide dialog width, or the window's width less a margin of `s6` on each
-        // side when that is narrower.
-        let width = if refine {
+        // side when that is narrower; the widest the same at its own width.
+        let width = if self.widest {
+            size::dialog_widest(cx).min(screen.width - space::s6(cx) * 2.)
+        } else if refine {
             size::dialog_wide(cx).min(screen.width - space::s6(cx) * 2.)
         } else {
             size::dialog(cx)
@@ -178,7 +190,15 @@ impl RenderOnce for Dialog {
         let corners = &mut head.style().corner_radii;
         corners.bottom_left = Some(Pixels::ZERO.into());
         corners.bottom_right = Some(Pixels::ZERO.into());
-        let body = div().flex_1().m(size::form_gap(cx)).children(self.children);
+        // A body taller than `dialog_body_max` scrolls, as Blueprint's
+        // `.bp6-dialog-body-scroll-container`, such as the files Add project shows.
+        let body = div()
+            .id(SharedString::from(format!("{}-body", self.id)))
+            .flex_1()
+            .m(size::form_gap(cx))
+            .max_h(size::dialog_body_max(screen.height))
+            .overflow_y_scroll()
+            .children(self.children);
         let foot = (!self.actions.is_empty()).then(|| {
             box_of(type_of(div(), &footer), &footer)
                 .flex()

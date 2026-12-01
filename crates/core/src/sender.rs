@@ -196,6 +196,8 @@ impl Command {
     /// The command's name, as the command line spells it.
     pub fn name(&self) -> &'static str {
         match self {
+            Self::ReadRepo { .. } => "read_repo",
+            Self::AddProject { .. } => "add_project",
             Self::Status => "status",
             Self::View => "view",
             Self::Watch => "watch",
@@ -237,6 +239,7 @@ impl Command {
             Self::Status
                 | Self::View
                 | Self::Watch
+                | Self::ReadRepo { .. }
                 | Self::Issue { .. }
                 | Self::Closed { .. }
                 | Self::Screen { .. }

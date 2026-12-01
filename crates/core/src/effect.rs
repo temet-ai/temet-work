@@ -1,7 +1,7 @@
 //! What the loop asks the daemon to do. The daemon does the I/O and reports
 //! back with events.
 
-use crate::ids::{FolderId, GroupId, IssueId};
+use crate::ids::{FolderId, GroupId, IssueId, MachineId, ProjectId};
 use crate::launch::{Launch, Program};
 use crate::model::Role;
 
@@ -94,6 +94,49 @@ pub enum Effect {
         /// The agent.
         agent: crate::ids::AgentId,
     },
+    /// Make `folder` ready for `issue`'s author, on its machine, away from the
+    /// loop: a worktree is made when it is missing, fetched, put at the head of
+    /// the default branch, detached, with nothing uncommitted, and set up with
+    /// the project's `setup`; a main folder is checked to be clean and on its
+    /// default branch, and set up. The part that does it reports
+    /// [`crate::Event::FolderPrepared`]; while it cannot, it says why, and the
+    /// loop asks again after each batch.
+    Prepare {
+        /// The issue.
+        issue: IssueId,
+        /// The folder.
+        folder: FolderId,
+    },
+    /// Switch a main folder back to its default branch, after its issue's pull
+    /// request merged, when nothing there is uncommitted, so the next author
+    /// can start. Nothing else in the folder changes.
+    SwitchBack {
+        /// The machine it is on.
+        machine: MachineId,
+        /// Where it is.
+        path: String,
+    },
+    /// Remove a worktree the configuration no longer lists, now that no issue
+    /// holds it.
+    RemoveWorktree {
+        /// The project it is a worktree of.
+        project: ProjectId,
+        /// The machine it is on.
+        machine: MachineId,
+        /// The person's checkout it is a worktree of.
+        checkout: String,
+        /// Where it is.
+        path: String,
+    },
+    /// Check what an author named ready before it counts: a pull request whose
+    /// change adds, edits or removes a file under `.temet-work/` is refused,
+    /// since only a person changes a project's configuration. The part that
+    /// reads pull requests reports `event`, a [`crate::Event::PullRequestReady`],
+    /// when none does.
+    CheckReady {
+        /// The event the author's `ready` leads to.
+        event: Box<crate::Event>,
+    },
     /// Run an agent's program in a terminal. The part that turns a brief into
     /// a program asks for this; the part that runs terminals carries it out.
     Run {
@@ -127,6 +170,15 @@ impl Effect {
             Self::Run { launch, .. } => format!("run {}", launch.agent),
             Self::StopAgent { agent } => format!("stop {agent}"),
             Self::Brief { agent, issue } => format!("send {agent} its brief for {issue}"),
+            Self::Prepare { issue, folder } => format!("prepare {folder} for {issue}"),
+            Self::SwitchBack { path, .. } => {
+                format!("switch {path} back to its default branch")
+            }
+            Self::RemoveWorktree { path, .. } => format!("remove the worktree {path}"),
+            Self::CheckReady { event } => match event.as_ref() {
+                crate::Event::PullRequestReady { issue, .. } => format!("check {issue} is ready"),
+                _ => "check a pull request is ready".to_string(),
+            },
         }
     }
 

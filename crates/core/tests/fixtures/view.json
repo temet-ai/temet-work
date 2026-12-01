@@ -55,7 +55,14 @@
       "milestones": [
         "The Clacks"
       ],
-      "refining_at_once": 2
+      "refining_at_once": 2,
+      "does": [
+        "refine",
+        "author",
+        "review",
+        "arbitrate",
+        "investigate"
+      ]
     }
   ],
   "issues": [
@@ -83,7 +90,8 @@
       ],
       "stopped": null,
       "stopped_since": null,
-      "assignable": []
+      "assignable": [],
+      "waits": null
     },
     {
       "id": "watch#1",
@@ -105,7 +113,8 @@
       "moves": [],
       "stopped": null,
       "stopped_since": null,
-      "assignable": []
+      "assignable": [],
+      "waits": null
     },
     {
       "id": "watch#2",
@@ -131,7 +140,8 @@
       ],
       "stopped": "refiner-1",
       "stopped_since": 1795001860000,
-      "assignable": []
+      "assignable": [],
+      "waits": null
     },
     {
       "id": "watch#3",
@@ -167,7 +177,8 @@
       ],
       "stopped": null,
       "stopped_since": null,
-      "assignable": []
+      "assignable": [],
+      "waits": null
     },
     {
       "id": "watch#4",
@@ -236,7 +247,8 @@
       ],
       "stopped": null,
       "stopped_since": null,
-      "assignable": []
+      "assignable": [],
+      "waits": null
     },
     {
       "id": "watch#5",
@@ -290,7 +302,8 @@
       ],
       "stopped": null,
       "stopped_since": null,
-      "assignable": []
+      "assignable": [],
+      "waits": "no group authors watch's issues with no milestone"
     }
   ],
   "done": 2,

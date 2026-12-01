@@ -4,7 +4,7 @@
 use crate::ids::{
     AgentId, DecisionId, FolderId, GroupId, IssueId, MachineId, MilestoneId, ProjectId, RuleId,
 };
-use crate::model::{AgentState, Channel, Decision, Plan, Role, Rule};
+use crate::model::{AgentSpec, AgentState, Channel, Decision, FolderKind, Plan, Role, Rule, Step};
 use crate::sender::Digest;
 use crate::settings::{Scope, Value};
 
@@ -33,6 +33,37 @@ pub enum Event {
         machine: MachineId,
         /// Where it is on that machine.
         path: String,
+        /// What kind of checkout it is; a hand-made clone in older logs.
+        #[serde(default, skip_serializing_if = "FolderKind::is_clone")]
+        kind: FolderKind,
+    },
+    /// A worktree or main folder was made ready for an issue's author: a
+    /// worktree fetched, put at the default branch's head with nothing
+    /// uncommitted and set up, a main folder found clean on its default branch
+    /// and set up. Its author may start there.
+    FolderPrepared {
+        /// The folder.
+        folder: FolderId,
+        /// The issue it was prepared for.
+        issue: IssueId,
+    },
+    /// The code host's copy of a project's repository was read at the head of
+    /// its default branch: its `.temet-work/config.toml` and the brief files it
+    /// names. The file's values replace those of the last good file; a file
+    /// that does not parse leaves them in place and is listed as a problem.
+    ProjectFileRead {
+        /// The project.
+        project: ProjectId,
+        /// The commit at the head of the default branch it was read at.
+        commit: String,
+        /// The file's text; none when that commit has no such file, so every
+        /// key takes its default.
+        #[serde(default)]
+        text: Option<String>,
+        /// The text of each brief file the file names that is at that commit,
+        /// by its path in the repository.
+        #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+        briefs: std::collections::BTreeMap<String, String>,
     },
     /// The configuration no longer lists a work folder. No new author starts in
     /// it; an issue that holds it keeps it until it lets it go, and then it goes.
@@ -165,6 +196,12 @@ pub enum Event {
         /// start; 120 when left out, as in older logs.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         investigate_every: Option<u64>,
+        /// The stages it does; none in older logs, whose groups do every one.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        does: Option<Vec<Step>>,
+        /// The agent each of its roles is started as; none in older logs.
+        #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+        agents: std::collections::BTreeMap<Role, AgentSpec>,
     },
     /// The tracker reported an issue, new or changed.
     IssueSynced {

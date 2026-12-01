@@ -49,6 +49,7 @@ fn refining(rounds: u64) -> World {
             project: ProjectId::new("watch"),
             machine: MachineId::new("pseudopolis"),
             path: "/srv/pseudopolis-yard/watch".into(),
+            kind: Default::default(),
         },
         Event::SettingSet {
             scope: Scope::Project(ProjectId::new("watch")),
@@ -67,6 +68,8 @@ fn refining(rounds: u64) -> World {
             model: None,
             queue_low: None,
             investigate_every: None,
+            does: None,
+            agents: Default::default(),
         },
         Event::IssueSynced {
             issue: watch4(),

@@ -422,6 +422,8 @@ pub struct Tokens {
     pub tm_d_toast: Duration,
     /// `--tm-dialog-wide`
     pub tm_dialog_wide: Px,
+    /// `--tm-dialog-widest`
+    pub tm_dialog_widest: Px,
     /// `--tm-ease-in`
     pub tm_ease_in: Curve,
     /// `--tm-ease-linear`
@@ -895,6 +897,7 @@ pub const DARK: Tokens = Tokens {
     tm_d_state: Duration::from_millis(100),                                     // 100ms
     tm_d_toast: Duration::from_millis(5000),                                    // 5000ms
     tm_dialog_wide: Px(720.0),                                                  // 720px
+    tm_dialog_widest: Px(1100.0),                                               // 1100px
     tm_ease_in: Curve(0.3, 0.0, 1.0, 1.0), // cubic-bezier(0.3, 0, 1, 1)
     tm_ease_linear: Curve(0.0, 0.0, 1.0, 1.0), // cubic-bezier(0, 0, 1, 1)
     tm_ease_out: Curve(0.0, 0.0, 0.0, 1.0), // cubic-bezier(0, 0, 0, 1)
@@ -1295,6 +1298,7 @@ pub const LIGHT: Tokens = Tokens {
     tm_d_state: Duration::from_millis(100),                                     // 100ms
     tm_d_toast: Duration::from_millis(5000),                                    // 5000ms
     tm_dialog_wide: Px(720.0),                                                  // 720px
+    tm_dialog_widest: Px(1100.0),                                               // 1100px
     tm_ease_in: Curve(0.3, 0.0, 1.0, 1.0), // cubic-bezier(0.3, 0, 1, 1)
     tm_ease_linear: Curve(0.0, 0.0, 1.0, 1.0), // cubic-bezier(0, 0, 1, 1)
     tm_ease_out: Curve(0.0, 0.0, 0.0, 1.0), // cubic-bezier(0, 0, 0, 1)

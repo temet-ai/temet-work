@@ -122,6 +122,7 @@ fn setup(refining_at_once: usize) -> Vec<Event> {
             project: ProjectId::new("ankh"),
             machine: MachineId::new("morpork"),
             path: "/srv/ankh/f1".into(),
+            kind: Default::default(),
         },
         Event::GroupCreated {
             group: GroupId::new("watch"),
@@ -133,6 +134,8 @@ fn setup(refining_at_once: usize) -> Vec<Event> {
             model: None,
             queue_low: None,
             investigate_every: None,
+            does: None,
+            agents: Default::default(),
         },
     ]
 }
@@ -989,5 +992,51 @@ fn flush_names_the_earliest_time_a_part_asked_for() {
         none.flush(1_000).expect("flush").next_ms,
         None,
         "nothing due: no clock"
+    );
+}
+
+#[test]
+fn a_project_file_that_was_not_applied_is_listed_until_one_is() {
+    let mut h = host(Vec::new(), Shared::default());
+    let read = |commit: &str, text: &str| Event::ProjectFileRead {
+        project: ProjectId::new("ankh"),
+        commit: commit.into(),
+        text: Some(text.into()),
+        briefs: Default::default(),
+    };
+    h.handle(1, read("bad2222222222222", "[checks\n"))
+        .expect("logged");
+    h.advance(2).expect("advanced");
+    let key = "ankh's .temet-work/config.toml at bad222222222";
+    let line = h.problems().get(key).cloned().expect("listed");
+    assert!(line.ends_with("; every key keeps its default"), "{line}");
+    // Status and the view list it under Problems, as they list a given-up issue.
+    let status = crate::text::text(h.world(), h.problems());
+    assert!(
+        status.contains(&format!("Problems\n  {key}: {line}\n")),
+        "{status}"
+    );
+    let view = crate::view::View::new(h.world(), h.problems());
+    assert_eq!(view.problems.get(key), Some(&line));
+    // A later file that does not parse either takes its place, at its commit.
+    h.handle(3, read("bad3333333333333", "[merge]\nhow = \"fast\"\n"))
+        .expect("logged");
+    h.advance(4).expect("advanced");
+    let listed: Vec<&String> = h
+        .problems()
+        .keys()
+        .filter(|k| crate::files::of_a_project_file(k))
+        .collect();
+    assert_eq!(listed, ["ankh's .temet-work/config.toml at bad333333333"]);
+    // A file that is applied takes the line away.
+    h.handle(5, read("c0ffee55555555", "[checks]\nci = false\n"))
+        .expect("logged");
+    h.advance(6).expect("advanced");
+    assert!(
+        !h.problems()
+            .keys()
+            .any(|k| crate::files::of_a_project_file(k)),
+        "{:?}",
+        h.problems()
     );
 }

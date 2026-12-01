@@ -219,6 +219,7 @@ fn watch_project(folders: &[&str]) -> Logged {
         project: pid("watch"),
         machine: MachineId::new("morpork"),
         path: format!("/srv/watch/{f}"),
+        kind: Default::default(),
     }));
     l.apply_all([
         Event::SettingSet {
@@ -238,6 +239,8 @@ fn watch_project(folders: &[&str]) -> Logged {
             model: None,
             queue_low: None,
             investigate_every: None,
+            does: None,
+            agents: Default::default(),
         },
     ]);
     l
@@ -550,12 +553,14 @@ fn guild() -> Logged {
             project: pid("ui"),
             machine: MachineId::new("morpork"),
             path: "/srv/ui-1".into(),
+            kind: Default::default(),
         },
         Event::FolderAdded {
             folder: FolderId::new("api-1"),
             project: pid("api"),
             machine: MachineId::new("morpork"),
             path: "/srv/api-1".into(),
+            kind: Default::default(),
         },
         Event::GroupCreated {
             group: group(),
@@ -567,6 +572,8 @@ fn guild() -> Logged {
             model: None,
             queue_low: None,
             investigate_every: None,
+            does: None,
+            agents: Default::default(),
         },
     ]);
     l

@@ -1,0 +1,296 @@
+//! opencode sessions: `opencode mini --standalone [--agent plan] [--model
+//! PROVIDER/MODEL[#EFFORT]] --prompt TASK` starts opencode's interactive
+//! terminal with its model and the task as its first prompt. A model such as
+//! `openrouter/google/gemini-2.5-pro` reaches OpenRouter through it. It is
+//! written against opencode 2.4.3, from its `--help` and its own code; no session
+//! has been started from it, so the contract test is its only proof.
+//!
+//! `mini` is the interactive command that takes a model: the top-level
+//! `opencode` takes `--auto` and `--prompt` but no model, and `opencode run` sends
+//! one message and does not stay open. `mini` sends `--prompt` as the session's
+//! first prompt.
+//!
+//! `--standalone` starts a server of the agent's own, as a child of its program,
+//! in place of the person's background service: the agent's tools then run under
+//! its terminal, with its environment (the agent's id and secret that its
+//! commands are told apart by, the proxy variables and the code host's
+//! sign-in), and the server reads the permission rules below.
+//!
+//! The effort is the model's variant, `provider/model#effort` (decision 124).
+//! Which variants a model has depends on its provider; opencode 2.4.3 names them
+//! from `none`, `minimal`, `low`, `medium`, `high`, `xhigh` and `max`. A variant
+//! belongs to a model, so an effort goes on only with one.
+//!
+//! `mini` has no `--auto`, so `permission` reaches opencode as configuration:
+//! `OPENCODE_CONFIG_CONTENT`, which opencode reads as one more configuration file
+//! ([`PERMISSIONS`]). For `auto` and `bypassPermissions` it adds one rule that
+//! allows every tool use. opencode adds a file's rules after its own and in
+//! 2.4.3 the last rule that matches wins, so the rule also overrides a rule of
+//! the person's that asks or denies: for opencode, `auto` is `bypassPermissions`.
+//! `plan` starts opencode's plan agent, which changes no file. With `default`
+//! opencode's own rules decide: in 2.4.3 they allow every tool and ask before a
+//! `.env` file is read or a pinned skill runs. It takes neither `acceptEdits` nor
+//! `dontAsk`, and a value it does not take runs as `default`.
+//!
+//! The part gives opencode no session id: one it does not make may not be taken
+//! as a new session's. There is no reader of its usage yet.
+
+use ::harness::{Brief, Harness, Program, Takes};
+
+/// The models opencode takes: `provider/model`.
+pub const MODELS: [&str; 1] = ["*/*"];
+
+/// The efforts it takes, as its models' variants.
+pub const EFFORTS: [&str; 7] = ["none", "minimal", "low", "medium", "high", "xhigh", "max"];
+
+/// The configuration that allows every tool use.
+const ALLOW_ALL: &str = r#"{"permissions":[{"action":"*","resource":"*","effect":"allow"}]}"#;
+
+/// Each `permission` value it takes, with the flags it adds and the
+/// `OPENCODE_CONFIG_CONTENT` it starts with.
+pub const PERMISSIONS: [(&str, &[&str], Option<&str>); 4] = [
+    ("default", &[], None),
+    ("plan", &["--agent", "plan"], None),
+    ("auto", &[], Some(ALLOW_ALL)),
+    ("bypassPermissions", &[], Some(ALLOW_ALL)),
+];
+
+/// The variable opencode reads one more configuration file from.
+pub const CONFIG_VAR: &str = "OPENCODE_CONFIG_CONTENT";
+
+/// The opencode service.
+#[derive(Default)]
+pub struct Opencode;
+
+impl Opencode {
+    /// The flags and configuration `permission` starts opencode with:
+    /// `default`'s for a value it does not take.
+    pub fn permission(permission: &str) -> (&'static [&'static str], Option<&'static str>) {
+        PERMISSIONS
+            .iter()
+            .find(|(p, ..)| *p == permission)
+            .map_or((&[], None), |(_, flags, config)| (*flags, *config))
+    }
+}
+
+impl Harness for Opencode {
+    fn id(&self) -> &'static str {
+        "opencode"
+    }
+
+    fn takes(&self) -> Takes {
+        Takes {
+            models: MODELS.map(String::from).to_vec(),
+            efforts: EFFORTS.map(String::from).to_vec(),
+            permissions: PERMISSIONS.iter().map(|(p, ..)| p.to_string()).collect(),
+        }
+    }
+
+    fn program(&self, brief: &Brief) -> Program {
+        let (flags, config) = Self::permission(&brief.permission);
+        let mut argv = vec!["opencode".to_string(), "mini".into(), "--standalone".into()];
+        argv.extend(flags.iter().map(|f| f.to_string()));
+        if let Some(model) = &brief.model {
+            argv.push("--model".into());
+            argv.push(match &brief.effort {
+                Some(effort) => format!("{model}#{effort}"),
+                None => model.clone(),
+            });
+        }
+        argv.push("--prompt".into());
+        argv.push(brief.task.clone());
+        let mut env = ::harness::passed_on_env();
+        env.extend(provider_key(brief.model.as_deref(), |k| {
+            std::env::var(k).ok()
+        }));
+        if let Some(config) = config {
+            env.push((CONFIG_VAR.into(), config.into()));
+        }
+        Program { argv, env }
+    }
+}
+
+/// The sign-in of the provider a model names (`openrouter/...` reads
+/// `OPENROUTER_API_KEY`), passed on when the daemon has it: a terminal gets its
+/// terminal service's environment, not the daemon's, so an agent started from
+/// the daemon would not reach its provider otherwise. Only that provider's key
+/// is passed on, never another's.
+pub fn provider_key(
+    model: Option<&str>,
+    get: impl Fn(&str) -> Option<String>,
+) -> Option<(String, String)> {
+    let provider = model?.split_once('/')?.0;
+    let var = format!(
+        "{}_API_KEY",
+        provider.to_ascii_uppercase().replace(['-', '.'], "_")
+    );
+    let value = get(&var).filter(|v| !v.is_empty())?;
+    Some((var, value))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ::harness::{IssueId, Role};
+
+    fn brief() -> Brief {
+        Brief {
+            role: Role::Author,
+            issue: Some(IssueId::new("ankh-morpork/watch", "12")),
+            task: "Mend the clock".into(),
+            runtime: Some("opencode".into()),
+            model: Some("openrouter/google/gemini-2.5-pro".into()),
+            effort: None,
+            permission: "auto".into(),
+            folder: None,
+            session_id: None,
+        }
+    }
+
+    fn config(program: &Program) -> Option<&str> {
+        program
+            .env
+            .iter()
+            .find(|(k, _)| k == CONFIG_VAR)
+            .map(|(_, v)| v.as_str())
+    }
+
+    #[test]
+    fn passes_the_runtime_contract() {
+        assert_eq!(::harness::contract::check(&Opencode), Ok(()));
+    }
+
+    #[test]
+    fn argv_starts_mini_with_its_model_and_the_task_as_the_first_prompt() {
+        let program = Opencode.program(&brief());
+        assert_eq!(
+            program.argv,
+            [
+                "opencode",
+                "mini",
+                "--standalone",
+                "--model",
+                "openrouter/google/gemini-2.5-pro",
+                "--prompt",
+                "Mend the clock"
+            ]
+        );
+        assert_eq!(config(&program), Some(ALLOW_ALL));
+        assert!(!Opencode.takes_session_id());
+    }
+
+    #[test]
+    fn the_effort_reaches_the_argv_as_the_models_variant() {
+        let with = Brief {
+            effort: Some("high".into()),
+            ..brief()
+        };
+        assert_eq!(
+            Opencode.program(&with).argv[3..5],
+            ["--model", "openrouter/google/gemini-2.5-pro#high"]
+        );
+        // A variant belongs to a model: with none, the effort goes nowhere.
+        let alone = Brief {
+            model: None,
+            ..with
+        };
+        assert_eq!(
+            Opencode.program(&alone).argv,
+            [
+                "opencode",
+                "mini",
+                "--standalone",
+                "--prompt",
+                "Mend the clock"
+            ]
+        );
+        assert_eq!(
+            Opencode.takes().check_effort("opencode", "extreme"),
+            Err(
+                "extreme is not an effort opencode takes; it takes none, minimal, low, medium, \
+                 high, xhigh, max"
+                    .into()
+            )
+        );
+    }
+
+    #[test]
+    fn each_permission_it_takes_maps_to_flags_or_configuration() {
+        let program = |permission: &str| {
+            Opencode.program(&Brief {
+                permission: permission.into(),
+                model: None,
+                ..brief()
+            })
+        };
+        let plain = [
+            "opencode",
+            "mini",
+            "--standalone",
+            "--prompt",
+            "Mend the clock",
+        ];
+        let default = program("default");
+        assert_eq!(default.argv, plain);
+        assert_eq!(config(&default), None);
+        let plan = program("plan");
+        assert_eq!(
+            plan.argv,
+            [
+                "opencode",
+                "mini",
+                "--standalone",
+                "--agent",
+                "plan",
+                "--prompt",
+                "Mend the clock"
+            ]
+        );
+        assert_eq!(config(&plan), None);
+        for allows in ["auto", "bypassPermissions"] {
+            let p = program(allows);
+            assert_eq!(p.argv, plain, "{allows}");
+            assert_eq!(config(&p), Some(ALLOW_ALL), "{allows}");
+        }
+        for asks in ["acceptEdits", "dontAsk"] {
+            let p = program(asks);
+            assert_eq!(p.argv, plain, "{asks} is not taken: it runs as default");
+            assert_eq!(config(&p), None, "{asks}");
+            assert!(Opencode.takes().check_permission("opencode", asks).is_err());
+        }
+    }
+
+    #[test]
+    fn it_takes_provider_slash_model_and_refuses_a_bare_name() {
+        let takes = Opencode.takes();
+        for model in [
+            "openrouter/google/gemini-2.5-pro",
+            "anthropic/claude-sonnet-4-6",
+            "openai/gpt-5-codex",
+        ] {
+            assert_eq!(takes.check_model("opencode", model), Ok(()), "{model}");
+        }
+        assert_eq!(
+            takes.check_model("opencode", "gemini-2.5-pro"),
+            Err("gemini-2.5-pro is not a model opencode takes; it takes */*".into())
+        );
+    }
+
+    #[test]
+    fn only_the_sign_in_of_the_models_provider_is_passed_on() {
+        let get = |k: &str| match k {
+            "OPENROUTER_API_KEY" => Some("sk-or-vimes".to_string()),
+            "OPENAI_API_KEY" => Some("sk-openai".to_string()),
+            _ => None,
+        };
+        assert_eq!(
+            super::provider_key(Some("openrouter/~google/gemini-pro-latest"), get),
+            Some(("OPENROUTER_API_KEY".into(), "sk-or-vimes".into()))
+        );
+        assert_eq!(
+            super::provider_key(Some("anthropic/claude-opus"), get),
+            None
+        );
+        assert_eq!(super::provider_key(None, get), None);
+    }
+}

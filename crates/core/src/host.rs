@@ -317,6 +317,12 @@ pub fn catalog(parts: &[Box<dyn Part>]) -> BTreeMap<String, crate::settings::Cho
         .collect()
 }
 
+/// What [`Host::perform`] answers when no part in the build carries `effect`
+/// out, so a caller can tell that from a part's refusal.
+pub fn no_part(effect: &Effect) -> String {
+    format!("no part in this build can {}", effect.describe())
+}
+
 /// Whether the problem under `key` is one the host writes for a stopped agent
 /// ([`stopped`]).
 pub(crate) fn of_a_stopped_agent(key: &str) -> bool {
@@ -504,10 +510,7 @@ impl Host {
                 Ok(Performed::Now(Ok(events)))
             }
             Outcome::Failed(why) => Ok(Performed::Now(Err(why))),
-            Outcome::NotMine => Ok(Performed::Now(Err(format!(
-                "no part in this build can {}",
-                effect.describe()
-            )))),
+            Outcome::NotMine => Ok(Performed::Now(Err(no_part(effect)))),
             later @ Outcome::Later { .. } => {
                 self.tickets += 1;
                 let ticket = Ticket(self.tickets);
@@ -580,6 +583,10 @@ impl Host {
                 "a person has to look at it".into(),
             );
         }
+        // A project's own file that was not applied, until one is.
+        self.problems
+            .retain(|k, _| !crate::files::of_a_project_file(k));
+        self.problems.extend(self.world.project_file_problems());
         self.run(
             now_ms,
             missing.start.into_iter().rev().map(Step::Effect).collect(),

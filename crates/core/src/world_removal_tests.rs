@@ -40,6 +40,8 @@ fn group(projects: &[&str]) -> Event {
         model: None,
         queue_low: None,
         investigate_every: None,
+        does: None,
+        agents: Default::default(),
     }
 }
 
@@ -49,6 +51,7 @@ fn folder(id: &str) -> Event {
         project: ankh(),
         machine: MachineId::new("morpork"),
         path: format!("/srv/{id}"),
+        kind: Default::default(),
     }
 }
 

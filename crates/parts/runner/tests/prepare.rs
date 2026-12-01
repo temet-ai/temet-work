@@ -1,0 +1,791 @@
+//! Work folders made ready for an author, a main folder switched back after a
+//! merge, and worktrees removed: the runner part's own programs, run on real
+//! git repositories in a temporary folder by a runner that runs each program
+//! on this machine, and sent to another machine through the fake runner.
+//!
+//! Each git test makes its own repositories under `CARGO_TARGET_TMPDIR`: a
+//! bare `origin.git` with a `main` branch, made from `seed`, and the person's
+//! clone of it, `watch`. Every git command runs with no global or system
+//! configuration, so the person's own settings, hooks and signing stay out.
+
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::sync::{Arc, Mutex};
+
+use runner::fake::{Call, FakeRunner};
+use runner::{
+    Feed, PREPARE_AGAIN_MS, Program, Runner, RunnerError, Runners, Start, TerminalId, Update,
+};
+use temet_work_core::Part;
+use temet_work_core::host::carry_out_here;
+use temet_work_core::ids::{FolderId, GroupId, IssueId, MachineId, ProjectId};
+use temet_work_core::model::{FolderKind, Role};
+use temet_work_core::settings::{Scope, Value};
+use temet_work_core::world::LOCAL;
+use temet_work_core::{Effect, Event, Outcome, World};
+
+/// The environment every git command here runs with: no configuration but the
+/// repository's own, and a home of the test's own.
+fn hermetic(command: &mut Command, home: &Path) {
+    command
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .env("HOME", home)
+        .env("GIT_AUTHOR_NAME", "Sam Vimes")
+        .env("GIT_AUTHOR_EMAIL", "vimes@example.com")
+        .env("GIT_COMMITTER_NAME", "Sam Vimes")
+        .env("GIT_COMMITTER_EMAIL", "vimes@example.com")
+        .stdin(Stdio::null());
+}
+
+/// A runner that runs each program to its end on this machine, wherever it
+/// was sent, as herdr-core runs one there, and records where it was sent.
+#[derive(Clone)]
+struct Local {
+    home: PathBuf,
+    /// The machine each program was sent to, in order.
+    sent: Arc<Mutex<Vec<Option<String>>>>,
+}
+
+impl Local {
+    fn new(home: &Path) -> Self {
+        Self {
+            home: home.to_path_buf(),
+            sent: Arc::default(),
+        }
+    }
+
+    /// How many programs it has run.
+    fn runs(&self) -> usize {
+        self.sent.lock().expect("lock").len()
+    }
+
+    /// The machines its programs were sent to.
+    fn machines(&self) -> Vec<Option<String>> {
+        self.sent.lock().expect("lock").clone()
+    }
+}
+
+/// A feed with nothing in it: these tests start no terminal.
+struct Quiet;
+
+impl Feed for Quiet {
+    fn updates(&self) -> Vec<Update> {
+        Vec::new()
+    }
+}
+
+impl Runner for Local {
+    fn id(&self) -> &'static str {
+        "local"
+    }
+
+    fn is_default(&self) -> bool {
+        true
+    }
+
+    fn start(&self, _start: &Start) -> Result<TerminalId, RunnerError> {
+        Err(RunnerError::NotBuilt("terminals".into()))
+    }
+
+    /// As herdr-core's `machine.exec`: what it wrote to standard output on an
+    /// exit of 0, else the exit and the first line it wrote to standard error.
+    fn exec(&self, machine: Option<&str>, program: &Program) -> Result<String, RunnerError> {
+        self.sent
+            .lock()
+            .expect("lock")
+            .push(machine.map(String::from));
+        let mut command = Command::new(&program.argv[0]);
+        command
+            .args(&program.argv[1..])
+            .envs(program.env.iter().cloned());
+        hermetic(&mut command, &self.home);
+        let out = command
+            .output()
+            .map_err(|e| RunnerError::Other(e.to_string()))?;
+        if out.status.success() {
+            return Ok(String::from_utf8_lossy(&out.stdout).into_owned());
+        }
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        Err(RunnerError::Other(format!(
+            "{} exited {:?}: {}",
+            program.argv[0],
+            out.status.code(),
+            stderr.lines().next().unwrap_or_default()
+        )))
+    }
+
+    fn send(&self, _: &TerminalId, _: &str, _: bool) -> Result<(), RunnerError> {
+        Err(RunnerError::NotBuilt("terminals".into()))
+    }
+
+    fn screen(&self, _: &TerminalId) -> Result<String, RunnerError> {
+        Err(RunnerError::NotBuilt("terminals".into()))
+    }
+
+    fn stop(&self, _: &TerminalId) -> Result<(), RunnerError> {
+        Err(RunnerError::NotBuilt("terminals".into()))
+    }
+
+    fn feed(&self) -> Arc<dyn Feed> {
+        Arc::new(Quiet)
+    }
+}
+
+/// A test's repositories.
+struct Repos {
+    /// The test's folder, which holds the rest.
+    root: PathBuf,
+    /// Where commits are made and pushed to `origin.git` from.
+    seed: PathBuf,
+    /// The bare repository every clone fetches from.
+    origin: PathBuf,
+    /// The person's own clone.
+    watch: PathBuf,
+}
+
+impl Repos {
+    /// A worktree's place under the test's folder, made by the part.
+    fn worktree(&self, n: u32) -> PathBuf {
+        self.root.join(format!("worktrees/watch/{n}"))
+    }
+}
+
+/// Runs git in `dir` and returns what it printed; panics when it fails.
+fn git(dir: &Path, args: &[&str]) -> String {
+    let out = git_status(dir, args);
+    assert!(
+        out.0,
+        "git {} in {} failed: {}",
+        args.join(" "),
+        dir.display(),
+        out.2
+    );
+    out.1
+}
+
+/// Runs git in `dir`: whether it exited 0, its standard output trimmed, and
+/// its standard error.
+fn git_status(dir: &Path, args: &[&str]) -> (bool, String, String) {
+    let mut command = Command::new("git");
+    command.arg("-C").arg(dir).args(args);
+    hermetic(&mut command, dir);
+    let out = command.output().expect("git runs");
+    (
+        out.status.success(),
+        String::from_utf8_lossy(&out.stdout).trim().to_string(),
+        String::from_utf8_lossy(&out.stderr).into_owned(),
+    )
+}
+
+/// `seed` with one commit on `main`, the bare `origin.git` cloned from it and
+/// the person's clone `watch`, in a folder of the test's own.
+fn repos(case: &str) -> Repos {
+    let root = PathBuf::from(env!("CARGO_TARGET_TMPDIR"))
+        .join("prepare")
+        .join(case);
+    let _ = std::fs::remove_dir_all(&root);
+    std::fs::create_dir_all(&root).expect("the test's folder");
+    let r = Repos {
+        seed: root.join("seed"),
+        origin: root.join("origin.git"),
+        watch: root.join("watch"),
+        root,
+    };
+    git(&r.root, &["init", "--quiet", "-b", "main", "seed"]);
+    std::fs::write(r.seed.join("README"), "The Night Watch\n").expect("write");
+    std::fs::write(r.seed.join(".gitignore"), "target/\n").expect("write");
+    git(&r.seed, &["add", "."]);
+    git(&r.seed, &["commit", "--quiet", "-m", "Found the Watch"]);
+    git(
+        &r.root,
+        &["clone", "--quiet", "--bare", "seed", "origin.git"],
+    );
+    git(&r.root, &["clone", "--quiet", "origin.git", "watch"]);
+    r
+}
+
+/// Commits `text` as the README in `seed` and pushes it to `origin.git`'s
+/// `main`, which is then at that commit.
+fn push_to_origin(r: &Repos, text: &str) -> String {
+    std::fs::write(r.seed.join("README"), text).expect("write");
+    git(&r.seed, &["commit", "--quiet", "-am", text.trim()]);
+    git(&r.seed, &["push", "--quiet", "../origin.git", "main"]);
+    git(&r.origin, &["rev-parse", "main"])
+}
+
+fn issue() -> IssueId {
+    IssueId::new("watch", "12")
+}
+
+fn folder() -> FolderId {
+    FolderId::new("watch-1")
+}
+
+/// A world with the work folder `watch-1` of `kind` at `path` on `machine`,
+/// and the project's `setup` when one is given.
+fn world(kind: FolderKind, path: &Path, machine: &str, setup: Option<&str>) -> World {
+    let mut w = World::default();
+    w.apply(&Event::FolderAdded {
+        folder: folder(),
+        project: ProjectId::new("watch"),
+        machine: MachineId::new(machine),
+        path: path.display().to_string(),
+        kind,
+    });
+    w.apply(&Event::IssueSynced {
+        issue: issue(),
+        title: "Find the stolen dragon".into(),
+        milestone: None,
+        depends_on: vec![],
+        order: 1,
+        closed: false,
+    });
+    if let Some(setup) = setup {
+        w.apply(&Event::SettingSet {
+            scope: Scope::Project(ProjectId::new("watch")),
+            role: None,
+            key: "setup".into(),
+            value: Value::Text(setup.into()),
+            by: "file".into(),
+        });
+    }
+    w
+}
+
+/// The worktree `watch-1` at `r`'s first worktree place, of the checkout `watch`.
+fn worktree_world(r: &Repos, machine: &str, setup: Option<&str>) -> World {
+    let kind = FolderKind::Worktree {
+        checkout: r.watch.display().to_string(),
+    };
+    world(kind, &r.worktree(1), machine, setup)
+}
+
+fn part(runner: impl Runner + 'static) -> Runners {
+    let mut part = Runners::default();
+    part.add(Box::new(runner));
+    part
+}
+
+fn prepare(part: &mut Runners, w: &World, now_ms: u64) -> Outcome {
+    let effect = Effect::Prepare {
+        issue: issue(),
+        folder: folder(),
+    };
+    carry_out_here(part, &effect, w, now_ms)
+}
+
+fn prepared() -> Outcome {
+    Outcome::Done {
+        events: vec![Event::FolderPrepared {
+            folder: folder(),
+            issue: issue(),
+        }],
+        effects: Vec::new(),
+    }
+}
+
+fn failed(outcome: Outcome) -> String {
+    match outcome {
+        Outcome::Failed(why) => why,
+        other => panic!("not a failure: {other:?}"),
+    }
+}
+
+/// Whether `dir` has HEAD detached at `commit`.
+fn detached_at(dir: &Path, commit: &str) -> bool {
+    !git_status(dir, &["symbolic-ref", "--quiet", "HEAD"]).0
+        && git(dir, &["rev-parse", "HEAD"]) == commit
+}
+
+#[test]
+fn a_missing_worktree_is_made_detached_at_origins_main_head_and_reported_prepared() {
+    let r = repos("made");
+    let local = Local::new(&r.root);
+    let mut part = part(local.clone());
+    let w = worktree_world(&r, "mac", None);
+    assert_eq!(prepare(&mut part, &w, 0), prepared());
+    let main = git(&r.origin, &["rev-parse", "main"]);
+    assert!(detached_at(&r.worktree(1), &main));
+    let listed = git(&r.watch, &["worktree", "list", "--porcelain"]);
+    assert!(
+        listed.contains(&r.worktree(1).display().to_string()),
+        "{listed}"
+    );
+    assert_eq!(
+        local.machines(),
+        [Some("mac".to_string())],
+        "sent to the folder's machine"
+    );
+}
+
+#[test]
+fn a_used_worktree_is_put_at_origins_new_head_with_its_changes_and_branch_gone_and_ignored_files_kept()
+ {
+    let r = repos("reset");
+    let mut part = part(Local::new(&r.root));
+    let w = worktree_world(&r, LOCAL, None);
+    assert_eq!(prepare(&mut part, &w, 0), prepared());
+    // An author's leftovers: a branch with a commit, a change, new files, and
+    // a build folder git ignores.
+    let wt = r.worktree(1);
+    git(&wt, &["switch", "--quiet", "-c", "watch-12"]);
+    std::fs::write(wt.join("README"), "Carrot was here\n").expect("write");
+    git(&wt, &["commit", "--quiet", "-am", "Carrot was here"]);
+    std::fs::write(wt.join("README"), "and Nobby\n").expect("write");
+    std::fs::write(wt.join("notes.txt"), "the dragon\n").expect("write");
+    std::fs::create_dir_all(wt.join("scratch")).expect("mkdir");
+    std::fs::write(wt.join("scratch/plan"), "find it\n").expect("write");
+    std::fs::create_dir_all(wt.join("target/debug")).expect("mkdir");
+    std::fs::write(wt.join("target/debug/watch"), "built\n").expect("write");
+    let head = push_to_origin(&r, "The Night Watch, at Pseudopolis Yard\n");
+
+    assert_eq!(prepare(&mut part, &w, 1), prepared());
+    assert!(detached_at(&wt, &head), "at the head origin's main has now");
+    assert_eq!(git(&wt, &["status", "--porcelain"]), "");
+    assert_eq!(
+        std::fs::read_to_string(wt.join("README")).expect("read"),
+        "The Night Watch, at Pseudopolis Yard\n"
+    );
+    assert!(!wt.join("notes.txt").exists() && !wt.join("scratch").exists());
+    assert!(wt.join("target/debug/watch").exists(), "ignored files stay");
+}
+
+#[test]
+fn a_checkout_without_origin_head_gets_it_from_the_remote() {
+    let r = repos("set-head");
+    git(&r.watch, &["remote", "set-head", "origin", "--delete"]);
+    let mut part = part(Local::new(&r.root));
+    let w = worktree_world(&r, LOCAL, None);
+    assert_eq!(prepare(&mut part, &w, 0), prepared());
+    assert_eq!(
+        git(&r.watch, &["symbolic-ref", "refs/remotes/origin/HEAD"]),
+        "refs/remotes/origin/main"
+    );
+    let main = git(&r.origin, &["rev-parse", "main"]);
+    assert!(detached_at(&r.worktree(1), &main));
+}
+
+#[test]
+fn the_projects_setup_runs_in_the_worktree_before_it_counts_as_prepared() {
+    let r = repos("setup");
+    let mut part = part(Local::new(&r.root));
+    let w = worktree_world(&r, LOCAL, Some("pwd > ../setup-ran"));
+    assert_eq!(prepare(&mut part, &w, 0), prepared());
+    let ran = std::fs::read_to_string(r.root.join("worktrees/watch/setup-ran")).expect("ran");
+    assert_eq!(ran.trim(), r.worktree(1).display().to_string());
+}
+
+#[test]
+fn a_failing_setup_names_its_command_worktree_exit_and_last_lines_and_prepares_nothing() {
+    let r = repos("setup-fails");
+    let local = Local::new(&r.root);
+    let mut part = part(local.clone());
+    let setup = "echo Resolving; echo 'error: no pyproject.toml in Pseudopolis Yard' >&2; exit 3";
+    let w = worktree_world(&r, LOCAL, Some(setup));
+    let why = failed(prepare(&mut part, &w, 0));
+    assert_eq!(
+        why,
+        format!(
+            "setup `{setup}` in {} exited 3; its last lines: Resolving | error: no \
+             pyproject.toml in Pseudopolis Yard",
+            r.worktree(1).display()
+        )
+    );
+    assert_eq!(local.runs(), 2, "the git program, then the setup");
+    // Within a minute the folder is not prepared again: the reason stands.
+    let again = prepare(&mut part, &w, PREPARE_AGAIN_MS - 1);
+    assert_eq!(failed(again), why);
+    assert_eq!(local.runs(), 2);
+    // A minute on, it is.
+    let later = prepare(&mut part, &w, PREPARE_AGAIN_MS);
+    assert_eq!(failed(later), why);
+    assert_eq!(local.runs(), 4);
+}
+
+#[test]
+fn a_worktree_is_removed_from_disk_and_from_its_checkouts_list() {
+    let r = repos("removed");
+    let mut part = part(Local::new(&r.root));
+    let w = worktree_world(&r, LOCAL, None);
+    assert_eq!(prepare(&mut part, &w, 0), prepared());
+    let wt = r.worktree(1);
+    std::fs::write(wt.join("notes.txt"), "the dragon\n").expect("write");
+    let remove = Effect::RemoveWorktree {
+        project: ProjectId::new("watch"),
+        machine: MachineId::new(LOCAL),
+        checkout: r.watch.display().to_string(),
+        path: wt.display().to_string(),
+    };
+    assert_eq!(carry_out_here(&mut part, &remove, &w, 1), Outcome::done());
+    assert!(!wt.exists());
+    let listed = git(&r.watch, &["worktree", "list", "--porcelain"]);
+    assert!(!listed.contains(&wt.display().to_string()), "{listed}");
+    // Removing one that is gone already only prunes.
+    assert_eq!(carry_out_here(&mut part, &remove, &w, 2), Outcome::done());
+}
+
+#[test]
+fn two_worktrees_of_one_checkout_prepared_at_once_are_both_prepared() {
+    let r = repos("two");
+    let mut part = part(Local::new(&r.root));
+    let mut w = worktree_world(&r, LOCAL, None);
+    w.apply(&Event::FolderAdded {
+        folder: FolderId::new("watch-2"),
+        project: ProjectId::new("watch"),
+        machine: MachineId::new(LOCAL),
+        path: r.worktree(2).display().to_string(),
+        kind: FolderKind::Worktree {
+            checkout: r.watch.display().to_string(),
+        },
+    });
+    let other = IssueId::new("watch", "13");
+    let effects = [
+        Effect::Prepare {
+            issue: issue(),
+            folder: folder(),
+        },
+        Effect::Prepare {
+            issue: other.clone(),
+            folder: FolderId::new("watch-2"),
+        },
+    ];
+    let works: Vec<_> = effects
+        .iter()
+        .map(|e| match part.carry_out(e, &w, 0) {
+            Outcome::Later { work, .. } => work,
+            other => panic!("{other:?}"),
+        })
+        .collect();
+    let notes: Vec<_> = works
+        .into_iter()
+        .map(|work| std::thread::spawn(move || work.wait()))
+        .collect::<Vec<_>>()
+        .into_iter()
+        .map(|t| t.join().expect("no panic"))
+        .collect();
+    let outcomes: Vec<Outcome> = notes
+        .into_iter()
+        .map(|note| part.settled(note, &w, 1))
+        .collect();
+    let main = git(&r.origin, &["rev-parse", "main"]);
+    assert_eq!(outcomes[0], prepared());
+    assert_eq!(
+        outcomes[1],
+        Outcome::Done {
+            events: vec![Event::FolderPrepared {
+                folder: FolderId::new("watch-2"),
+                issue: other,
+            }],
+            effects: Vec::new(),
+        }
+    );
+    assert!(detached_at(&r.worktree(1), &main) && detached_at(&r.worktree(2), &main));
+}
+
+#[test]
+fn a_main_folder_with_uncommitted_files_waits_and_is_left_as_it_is() {
+    let r = repos("main-dirty");
+    std::fs::write(r.watch.join("README"), "Vimes's own notes\n").expect("write");
+    std::fs::write(r.watch.join("cigars.txt"), "one left\n").expect("write");
+    let local = Local::new(&r.root);
+    let mut part = part(local.clone());
+    let w = world(
+        FolderKind::Main,
+        &r.watch,
+        LOCAL,
+        Some("touch ../setup-ran"),
+    );
+    let why = failed(prepare(&mut part, &w, 0));
+    assert_eq!(
+        why,
+        format!(
+            "watch#12 waits: 2 uncommitted files in {}",
+            r.watch.display()
+        )
+    );
+    assert_eq!(local.runs(), 1, "no setup");
+    assert!(!r.root.join("setup-ran").exists());
+    assert_eq!(
+        std::fs::read_to_string(r.watch.join("README")).expect("read"),
+        "Vimes's own notes\n"
+    );
+    assert!(r.watch.join("cigars.txt").exists());
+}
+
+#[test]
+fn a_main_folder_on_another_branch_waits_and_stays_on_it() {
+    let r = repos("main-branch");
+    git(&r.watch, &["switch", "--quiet", "-c", "watch-12"]);
+    let mut part = part(Local::new(&r.root));
+    let w = world(FolderKind::Main, &r.watch, LOCAL, None);
+    let why = failed(prepare(&mut part, &w, 0));
+    assert_eq!(
+        why,
+        format!(
+            "watch#12 waits: {} is on branch watch-12, not main",
+            r.watch.display()
+        )
+    );
+    assert_eq!(git(&r.watch, &["branch", "--show-current"]), "watch-12");
+}
+
+#[test]
+fn a_clean_main_folder_on_its_default_branch_is_set_up_and_prepared() {
+    let r = repos("main-clean");
+    let mut part = part(Local::new(&r.root));
+    let w = world(
+        FolderKind::Main,
+        &r.watch,
+        LOCAL,
+        Some("pwd > ../setup-ran"),
+    );
+    assert_eq!(prepare(&mut part, &w, 0), prepared());
+    let ran = std::fs::read_to_string(r.root.join("setup-ran")).expect("ran");
+    assert_eq!(ran.trim(), r.watch.display().to_string());
+    assert_eq!(git(&r.watch, &["branch", "--show-current"]), "main");
+}
+
+fn switch_back(r: &Repos) -> Effect {
+    Effect::SwitchBack {
+        machine: MachineId::new(LOCAL),
+        path: r.watch.display().to_string(),
+    }
+}
+
+#[test]
+fn after_the_merge_a_clean_main_folder_is_switched_back_to_its_default_branch() {
+    let r = repos("switch-back");
+    git(&r.watch, &["switch", "--quiet", "-c", "watch-12"]);
+    std::fs::write(r.watch.join("README"), "Found the dragon\n").expect("write");
+    git(&r.watch, &["commit", "--quiet", "-am", "Found the dragon"]);
+    let mut part = part(Local::new(&r.root));
+    let w = world(FolderKind::Main, &r.watch, LOCAL, None);
+    assert_eq!(
+        carry_out_here(&mut part, &switch_back(&r), &w, 0),
+        Outcome::done()
+    );
+    assert_eq!(git(&r.watch, &["branch", "--show-current"]), "main");
+    assert_eq!(part.problem(), None);
+    // The next author may start there.
+    assert_eq!(prepare(&mut part, &w, 1), prepared());
+}
+
+#[test]
+fn a_main_folder_with_uncommitted_files_is_not_switched_back_and_says_why_until_it_is_clean() {
+    let r = repos("switch-back-dirty");
+    git(&r.watch, &["switch", "--quiet", "-c", "watch-12"]);
+    std::fs::write(r.watch.join("cigars.txt"), "one left\n").expect("write");
+    let mut part = part(Local::new(&r.root));
+    let w = world(FolderKind::Main, &r.watch, LOCAL, None);
+    assert_eq!(
+        carry_out_here(&mut part, &switch_back(&r), &w, 0),
+        Outcome::done()
+    );
+    assert_eq!(git(&r.watch, &["branch", "--show-current"]), "watch-12");
+    assert!(r.watch.join("cigars.txt").exists());
+    assert_eq!(
+        part.problem(),
+        Some(format!(
+            "{} stays on branch watch-12, not main: it has 1 uncommitted file, and only a \
+             clean folder is switched back",
+            r.watch.display()
+        ))
+    );
+    // The person tidies up and switches back; the next preparation finds it
+    // clean on main, and the line goes.
+    std::fs::remove_file(r.watch.join("cigars.txt")).expect("rm");
+    git(&r.watch, &["switch", "--quiet", "main"]);
+    assert_eq!(prepare(&mut part, &w, 1), prepared());
+    assert_eq!(part.problem(), None);
+}
+
+// The programs sent to another machine, through the fake runner, which runs
+// nothing and answers `done` for every `sh -c`.
+
+const CHECKOUT: &str = "/Users/vimes/watch";
+const WORKTREE: &str = "/Users/vimes/.local/state/temet-work/worktrees/watch/1";
+
+/// Every `exec` the fake was given: its machine, the script and the script's
+/// arguments.
+fn execs(fake: &FakeRunner) -> Vec<(Option<String>, String, Vec<String>)> {
+    let calls = fake.calls();
+    let calls = calls.lock().expect("lock");
+    calls
+        .iter()
+        .filter_map(|c| match c {
+            Call::Exec { machine, program } => {
+                assert_eq!(program.argv[..2], ["sh", "-c"]);
+                assert_eq!(program.argv[3], "sh");
+                Some((
+                    machine.clone(),
+                    program.argv[2].clone(),
+                    program.argv[4..].to_vec(),
+                ))
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+fn done_on_mac() -> (FakeRunner, Runners) {
+    let fake = FakeRunner::default().prints("-c", "done\n");
+    let part = part(fake.clone());
+    (fake, part)
+}
+
+fn on_mac(kind: FolderKind, path: &str, setup: Option<&str>) -> World {
+    world(kind, Path::new(path), "mac", setup)
+}
+
+#[test]
+fn a_worktree_on_another_machine_is_made_reset_and_set_up_there() {
+    let (fake, mut part) = done_on_mac();
+    let kind = FolderKind::Worktree {
+        checkout: CHECKOUT.into(),
+    };
+    let w = on_mac(kind, WORKTREE, Some("uv sync"));
+    assert_eq!(prepare(&mut part, &w, 0), prepared());
+    let sent = execs(&fake);
+    let [(m1, git, args1), (m2, setup, args2)] = sent.as_slice() else {
+        panic!("{sent:?}");
+    };
+    let mac = Some("mac".to_string());
+    assert_eq!((m1, m2), (&mac, &mac));
+    assert_eq!(args1, &[CHECKOUT, WORKTREE]);
+    for command in [
+        r#"git -C "$checkout" worktree prune"#,
+        r#"git -C "$checkout" worktree add --detach "$path""#,
+        r#"git -C "$path" fetch --quiet origin"#,
+        "git -C \"$1\" remote set-head origin --auto",
+        r#"git -C "$path" checkout --quiet --detach --force "origin/$default""#,
+        r#"git -C "$path" reset --quiet --hard "origin/$default""#,
+        r#"git -C "$path" clean -fdq"#,
+    ] {
+        assert!(git.contains(command), "{command} in {git}");
+    }
+    assert_eq!(args2, &[WORKTREE, "uv sync"]);
+    assert!(setup.contains(r#"sh -c "$setup""#), "{setup}");
+}
+
+#[test]
+fn a_main_folder_on_another_machine_is_checked_and_set_up_there() {
+    let (fake, mut part) = done_on_mac();
+    let w = on_mac(FolderKind::Main, CHECKOUT, Some("uv sync"));
+    assert_eq!(prepare(&mut part, &w, 0), prepared());
+    let sent = execs(&fake);
+    let [(m1, check, args1), (m2, setup, args2)] = sent.as_slice() else {
+        panic!("{sent:?}");
+    };
+    let mac = Some("mac".to_string());
+    assert_eq!((m1, m2), (&mac, &mac));
+    assert_eq!(args1, &[CHECKOUT]);
+    for command in [
+        "git -C \"$1\" status --porcelain",
+        r#"git -C "$path" symbolic-ref --quiet --short HEAD"#,
+    ] {
+        assert!(check.contains(command), "{command} in {check}");
+    }
+    for changes in ["reset", "clean", "stash", "switch", "checkout"] {
+        let body = check
+            .split("uncommitted() {")
+            .nth(1)
+            .expect("the main body");
+        assert!(
+            !body.contains(&format!("git -C \"$path\" {changes}")),
+            "{changes}"
+        );
+    }
+    assert_eq!(args2, &[CHECKOUT, "uv sync"]);
+    assert!(setup.contains(r#"sh -c "$setup""#), "{setup}");
+}
+
+#[test]
+fn a_switch_back_and_a_removal_on_another_machine_run_there() {
+    let (fake, mut part) = done_on_mac();
+    let w = on_mac(FolderKind::Main, CHECKOUT, None);
+    let back = Effect::SwitchBack {
+        machine: MachineId::new("mac"),
+        path: CHECKOUT.into(),
+    };
+    assert_eq!(carry_out_here(&mut part, &back, &w, 0), Outcome::done());
+    let remove = Effect::RemoveWorktree {
+        project: ProjectId::new("watch"),
+        machine: MachineId::new("mac"),
+        checkout: CHECKOUT.into(),
+        path: WORKTREE.into(),
+    };
+    assert_eq!(carry_out_here(&mut part, &remove, &w, 0), Outcome::done());
+    let sent = execs(&fake);
+    let [(m1, switch, args1), (m2, removal, args2)] = sent.as_slice() else {
+        panic!("{sent:?}");
+    };
+    let mac = Some("mac".to_string());
+    assert_eq!((m1, m2), (&mac, &mac));
+    assert_eq!(args1, &[CHECKOUT]);
+    assert!(
+        switch.contains(r#"git -C "$path" switch --quiet "$default""#),
+        "{switch}"
+    );
+    assert_eq!(args2, &[CHECKOUT, WORKTREE]);
+    for command in [
+        r#"git -C "$checkout" worktree remove --force "$path""#,
+        r#"git -C "$checkout" worktree prune"#,
+    ] {
+        assert!(removal.contains(command), "{command} in {removal}");
+    }
+}
+
+#[test]
+fn a_folder_being_prepared_is_not_prepared_twice_at_once() {
+    let (fake, mut part) = done_on_mac();
+    let w = on_mac(FolderKind::Main, CHECKOUT, None);
+    let effect = Effect::Prepare {
+        issue: issue(),
+        folder: folder(),
+    };
+    let Outcome::Later { work, .. } = part.carry_out(&effect, &w, 0) else {
+        panic!("no work");
+    };
+    assert_eq!(part.carry_out(&effect, &w, 0), Outcome::done());
+    assert_eq!(part.carry_out(&effect, &w, 0), Outcome::done());
+    assert_eq!(part.settled(work.wait(), &w, 1), prepared());
+    assert_eq!(execs(&fake).len(), 1);
+}
+
+#[test]
+fn a_preparation_that_fails_holds_back_no_start_on_its_machine() {
+    let fake =
+        FakeRunner::default().exec_fails(RunnerError::Other("sh exited 1 on this machine".into()));
+    let mut part = part(fake.clone());
+    let w = world(FolderKind::Main, Path::new(CHECKOUT), LOCAL, None);
+    assert_eq!(
+        failed(prepare(&mut part, &w, 0)),
+        format!("cannot prepare {CHECKOUT}: sh exited 1 on this machine")
+    );
+    let launch = w
+        .launch(
+            &GroupId::new("watch"),
+            Role::Author,
+            &issue(),
+            Some(&folder()),
+        )
+        .expect("launch");
+    let run = Effect::Run {
+        launch: Box::new(launch),
+        runtime: "fake".into(),
+        program: Program {
+            argv: vec!["cat".into()],
+            env: vec![],
+        },
+        before: None,
+    };
+    let Outcome::Done { events, .. } = carry_out_here(&mut part, &run, &w, 1) else {
+        panic!("not started");
+    };
+    assert!(
+        matches!(events.as_slice(), [Event::AgentStarted { .. }]),
+        "{events:?}"
+    );
+    assert_eq!(fake.starts().lock().expect("lock").len(), 1);
+}

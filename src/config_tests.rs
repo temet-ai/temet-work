@@ -1,0 +1,646 @@
+use super::*;
+use temet_work_core::files::{File, KEYS};
+use temet_work_core::settings::{Choice, Takes};
+
+/// A machine file in the new shape: one project in worktrees, one agent, one
+/// group that does every stage but investigate.
+const ROTA: &str = r#"
+[[project]]
+id = "rota"
+repo = "github:ankh-morpork/rota"
+path = "/home/vimes/src/rota"
+authors = 2
+
+[[agent]]
+id = "deep"
+runtime = "claude"
+model = "opus"
+effort = "high"
+
+[[group]]
+id = "watch"
+name = "Night watch"
+projects = ["rota"]
+milestones = ["Clocks"]
+does = ["refine", "author", "review", "arbitrate"]
+agent = "deep"
+"#;
+
+/// A world whose worktrees folder is `/srv/worktrees`.
+fn world() -> World {
+    World {
+        worktrees: Some("/srv/worktrees".into()),
+        ..World::default()
+    }
+}
+
+/// A world that knows the runtimes claude, codex, gemini and opencode and
+/// what each takes, as the harness part says.
+fn runtimes() -> World {
+    let mut w = world();
+    let takes = |efforts: &[&str], models: &[&str]| Takes {
+        models: models.iter().map(|m| (*m).to_string()).collect(),
+        efforts: efforts.iter().map(|e| (*e).to_string()).collect(),
+        permissions: vec!["auto".into(), "plan".into()],
+    };
+    w.catalog.insert(
+        "runtime".into(),
+        Choice {
+            key: "runtime".into(),
+            allowed: vec![
+                "claude".into(),
+                "codex".into(),
+                "gemini".into(),
+                "opencode".into(),
+            ],
+            default: Some("claude".into()),
+            takes: [
+                (
+                    "claude",
+                    takes(
+                        &["low", "medium", "high", "xhigh", "max"],
+                        &["opus", "sonnet", "claude-*"],
+                    ),
+                ),
+                (
+                    "codex",
+                    takes(&["minimal", "low", "medium", "high", "xhigh"], &["gpt-*"]),
+                ),
+                ("gemini", takes(&[], &["gemini-*"])),
+                ("opencode", takes(&["low", "medium", "high"], &["*/*"])),
+            ]
+            .into_iter()
+            .map(|(r, t)| (r.to_string(), t))
+            .collect(),
+        },
+    );
+    w
+}
+
+fn world_of(text: &str) -> World {
+    let config = Config::parse(text).expect("parse");
+    let (world, _) = world().replay_onto(&config.events(&world()));
+    assert_eq!(config.events(&world), vec![], "nothing new the second time");
+    world
+}
+
+#[test]
+fn reads_the_daemon_host() {
+    let c = Config::parse("daemon_host = \"omit\"\n").expect("config");
+    assert_eq!(c.daemon_host.as_deref(), Some("omit"));
+    assert_eq!(Config::parse("").expect("config").daemon_host, None);
+}
+
+#[test]
+fn a_project_with_authors_gets_that_many_worktrees_of_its_checkout() {
+    let w = world_of(ROTA);
+    let p = &w.projects[&ProjectId::new("rota")];
+    assert_eq!(
+        (p.tracker.as_str(), p.code_host.as_str(), p.repo.as_str()),
+        ("github", "github", "ankh-morpork/rota")
+    );
+    let folders: Vec<(&str, &str, &FolderKind)> = w
+        .folders
+        .values()
+        .map(|f| (f.id.0.as_str(), f.path.as_str(), &f.kind))
+        .collect();
+    let worktree = FolderKind::Worktree {
+        checkout: "/home/vimes/src/rota".into(),
+    };
+    assert_eq!(
+        folders,
+        [
+            ("rota/1", "/srv/worktrees/rota/1", &worktree),
+            ("rota/2", "/srv/worktrees/rota/2", &worktree),
+        ]
+    );
+    let g = &w.groups[&GroupId::new("watch")];
+    assert_eq!(
+        g.does,
+        [Step::Refine, Step::Author, Step::Review, Step::Arbitrate]
+    );
+    let deep = AgentSpec {
+        id: "deep".into(),
+        runtime: "claude".into(),
+        model: "opus".into(),
+        effort: Some("high".into()),
+    };
+    assert_eq!(g.agents.len(), 4);
+    assert!(g.agents.values().all(|a| *a == deep));
+}
+
+#[test]
+fn lowering_authors_lets_the_extra_worktrees_go_and_main_is_the_checkout_itself() {
+    let w = world_of(ROTA);
+    let one = Config::parse(&ROTA.replace("authors = 2", "authors = 1")).expect("parse");
+    assert_eq!(
+        one.events(&w),
+        [Event::FolderRemoved {
+            folder: FolderId::new("rota/2")
+        }]
+    );
+    let main = Config::parse(&ROTA.replace("authors = 2", "authors = \"main\"")).expect("parse");
+    let events = main.events(&w);
+    let (w, _) = w.replay_onto(&events);
+    let f = &w.folders[&FolderId::new("rota/main")];
+    assert_eq!(
+        (f.path.as_str(), &f.kind),
+        ("/home/vimes/src/rota", &FolderKind::Main)
+    );
+    assert!(w.folders.values().filter(|f| !f.leaving).count() == 1);
+}
+
+#[test]
+fn a_checkout_on_another_machine_gets_its_worktrees_there() {
+    let text = ROTA.replace(
+        "authors = 2\n",
+        "authors = 1\n\n[[project.checkout]]\nmachine = \"mac\"\npath = \"/Users/vimes/rota\"\nauthors = 2\n",
+    );
+    let w = world_of(&text);
+    let on_mac: Vec<(&str, &str)> = w
+        .folders
+        .values()
+        .filter(|f| f.machine.0 == "mac")
+        .map(|f| (f.id.0.as_str(), f.path.as_str()))
+        .collect();
+    assert_eq!(
+        on_mac,
+        [
+            ("rota@mac/1", "/srv/worktrees/rota/1"),
+            ("rota@mac/2", "/srv/worktrees/rota/2")
+        ]
+    );
+    assert!(
+        w.folders
+            .values()
+            .filter(|f| f.machine.0 == "mac")
+            .all(|f| f.kind
+                == FolderKind::Worktree {
+                    checkout: "/Users/vimes/rota".into()
+                })
+    );
+}
+
+/// The machine file as this machine had it before #271, in its parts.
+const OLD: &str = r#"
+[[project]]
+id = "temet-work"
+tracker = "github"
+name = "temet-ai/temet-work"
+
+[[folder]]
+id = "temet-work-1"
+project = "temet-work"
+path = "/srv/temet-work-1"
+
+[[group]]
+id = "core"
+projects = ["temet-work"]
+milestones = ["Next"]
+model = "sonnet"
+"#;
+
+#[test]
+fn a_file_in_the_old_shape_stops_the_start_naming_each_old_key_and_its_replacement() {
+    let why = Config::parse(OLD).expect_err("old shape");
+    for (old, new) in [
+        ("[[folder]] (temet-work-1)", "authors = N"),
+        (
+            "[[project]] temet-work name",
+            "repo = \"github:temet-ai/temet-work\"",
+        ),
+        ("[[project]] temet-work tracker", "[project] tracker"),
+        ("[[group]] core has no does", "does = [\"refine\""),
+        ("[[group]] core model = \"sonnet\"", "[[agent]]"),
+    ] {
+        assert!(why.contains(old) && why.contains(new), "{old}: {why}");
+    }
+    assert_eq!(why.matches("\n- ").count(), 5, "one line each: {why}");
+}
+
+#[test]
+fn every_setting_is_accepted_in_one_file_and_refused_in_the_other_naming_its_file() {
+    let rota = |settings: &str| format!("{ROTA}\n[settings]\n{settings}\n");
+    for spec in settings::specs() {
+        let value = match spec.kind {
+            settings::Kind::Flag => "true".to_string(),
+            settings::Kind::Count(min) => (min + 1).to_string(),
+            settings::Kind::OneOf(words) => format!("\"{}\"", words[0]),
+            settings::Kind::Text => "\"x\"".to_string(),
+        };
+        let key = files::home(spec.key);
+        let machine = match spec.key {
+            // The project-level only key of the machine file lives on [[project]].
+            "webhook_channel" => Config::parse(&ROTA.replace(
+                "authors = 2\n",
+                &format!("authors = 2\nwebhook_channel = {value}\n"),
+            )),
+            k => Config::parse(&rota(&format!("{k} = {value}"))),
+        };
+        // The project file holds it in the table its key names.
+        let project = match key {
+            Some(k) if k.file == File::Project && k.table == "briefs" => {
+                files::parse_project(&format!("[briefs]\nreviewer = {value}\n"))
+            }
+            Some(k) if k.file == File::Project => {
+                files::parse_project(&format!("[{}]\n{} = {value}\n", k.table, k.name))
+            }
+            // A machine key, written in a table of the project file that takes
+            // settings.
+            _ => files::parse_project(&format!("[checks]\n{} = {value}\n", spec.key)),
+        };
+        match key.map(|k| k.file) {
+            Some(File::Project) => {
+                project.unwrap_or_else(|e| panic!("{}: {e}", spec.key));
+                let why = machine.expect_err(spec.key);
+                assert!(why.contains("project file"), "{}: {why}", spec.key);
+            }
+            Some(File::Machine) => {
+                machine.unwrap_or_else(|e| panic!("{}: {e}", spec.key));
+                let why = project.expect_err(spec.key);
+                assert!(why.contains("machine file"), "{}: {why}", spec.key);
+            }
+            // runtime, model and effort: an [[agent]]'s, in neither file's settings.
+            None => {
+                let why = machine.expect_err(spec.key);
+                assert!(why.contains("[[agent]]"), "{}: {why}", spec.key);
+                let why = project.expect_err(spec.key);
+                assert!(why.contains("[[agent]]"), "{}: {why}", spec.key);
+            }
+        }
+    }
+}
+
+#[test]
+fn a_key_of_the_project_file_in_a_project_entry_names_the_project_file() {
+    let text = ROTA.replace("authors = 2\n", "authors = 2\nsetup = \"uv sync\"\n");
+    let why = Config::parse(&text).expect_err("setup is the project's");
+    assert!(
+        why.contains("project file") && why.contains("[checkout] setup"),
+        "{why}"
+    );
+}
+
+#[test]
+fn a_group_says_what_it_does_with_an_agent_for_each_role() {
+    for (bad, said) in [
+        (
+            ROTA.replace(
+                "does = [\"refine\", \"author\", \"review\", \"arbitrate\"]",
+                "does = []",
+            ),
+            "does nothing",
+        ),
+        (
+            ROTA.replace("\"arbitrate\"]", "\"arbitrate\", \"deploy\"]"),
+            "no stage deploy",
+        ),
+        (
+            ROTA.replace("agent = \"deep\"", "agents = { author = \"deep\" }"),
+            "group watch does refine with no agent for its refiners",
+        ),
+        (
+            ROTA.replace("agent = \"deep\"", "agent = \"shallow\""),
+            "names agent shallow, which no [[agent]] is",
+        ),
+        (
+            ROTA.replace(
+                "agent = \"deep\"",
+                "agent = \"deep\"\nagents = { investigator = \"deep\" }",
+            ),
+            "names an agent for its investigators, but does not investigate",
+        ),
+        (
+            ROTA.replace("effort = \"high\"\n", "effort = \"high\"\nrole = \"x\"\n"),
+            "[[agent]] deep: [agent] role",
+        ),
+        (
+            ROTA.replace("model = \"opus\"\n", ""),
+            "[[agent]] deep has no model",
+        ),
+    ] {
+        let why = Config::parse(&bad).expect_err(said);
+        assert!(why.contains(said), "{said}: {why}");
+    }
+}
+
+#[test]
+fn a_group_may_name_one_agent_for_all_roles_and_another_for_one() {
+    let text = ROTA.replace(
+        "agent = \"deep\"",
+        "agent = \"deep\"\nagents = { author = \"coder\" }",
+    ) + "\n[[agent]]\nid = \"coder\"\nruntime = \"codex\"\nmodel = \"gpt-5-codex\"\neffort = \"medium\"\n";
+    let w = world_of(&text);
+    let g = &w.groups[&GroupId::new("watch")];
+    assert_eq!(g.agents[&Role::Author].id, "coder");
+    assert_eq!(g.agents[&Role::Refiner].id, "deep");
+}
+
+#[test]
+fn two_groups_that_do_one_stage_for_one_project_and_milestone_are_refused() {
+    let text = format!(
+        "{ROTA}\n[[group]]\nid = \"planning\"\nprojects = [\"rota\"]\ndoes = [\"refine\"]\nagent = \"deep\"\n"
+    );
+    let why = Config::parse(&text).expect_err("both refine");
+    assert!(
+        why.contains("groups watch and planning both refine rota's Clocks issues"),
+        "{why}"
+    );
+    // Other milestones, or other stages, are no overlap.
+    let apart = text.replace(
+        "does = [\"refine\"]",
+        "milestones = [\"Bells\"]\ndoes = [\"refine\"]",
+    );
+    Config::parse(&apart).expect("other milestones");
+    let research = text.replace("does = [\"refine\"]", "does = [\"investigate\"]");
+    Config::parse(&research).expect("another stage");
+}
+
+#[test]
+fn an_effort_or_model_the_agents_runtime_does_not_take_is_refused_naming_what_it_takes() {
+    let world = runtimes();
+    let agent = |runtime: &str, model: &str, effort: Option<&str>| {
+        let effort = effort.map_or_else(String::new, |e| format!("effort = \"{e}\"\n"));
+        ROTA.replace(
+            "runtime = \"claude\"\nmodel = \"opus\"\neffort = \"high\"\n",
+            &format!("runtime = \"{runtime}\"\nmodel = \"{model}\"\n{effort}"),
+        )
+    };
+    for (text, said) in [
+        (
+            agent("gemini", "gemini-2.5-pro", Some("high")),
+            "gemini takes no effort; the runtimes that take one are claude, codex, opencode",
+        ),
+        (
+            agent("claude", "opus", Some("minimal")),
+            "minimal is not an effort claude takes; it takes low, medium, high, xhigh, max",
+        ),
+        (
+            agent("codex", "gpt-5-codex", None),
+            "agent deep has no effort: codex takes minimal, low, medium, high, xhigh",
+        ),
+        (
+            agent("codex", "opus", Some("high")),
+            "opus is not a model codex takes",
+        ),
+        (
+            agent("hex", "x", None),
+            "runtime \"hex\" is not in this build",
+        ),
+    ] {
+        let config = Config::parse(&text).expect("well formed");
+        let why = config.check_build(&world).expect_err(said);
+        assert!(why.contains(said), "{said}: {why}");
+    }
+    for text in [
+        agent("gemini", "gemini-2.5-pro", None),
+        agent("opencode", "openrouter/google/gemini-2.5-pro", Some("high")),
+        agent("codex", "gpt-5-codex", Some("xhigh")),
+    ] {
+        Config::parse(&text)
+            .expect("parse")
+            .check_build(&world)
+            .expect("taken");
+    }
+}
+
+#[test]
+fn a_permission_an_agents_runtime_does_not_take_is_refused() {
+    let text = format!("{ROTA}\n[settings]\npermission = \"bypassPermissions\"\n");
+    let why = Config::parse(&text)
+        .expect("parse")
+        .check_build(&runtimes())
+        .expect_err("claude here takes auto and plan");
+    assert!(
+        why.contains("permission bypassPermissions is not one claude takes"),
+        "{why}"
+    );
+}
+
+#[test]
+fn no_two_authors_share_a_path() {
+    let root = Path::new("/srv/worktrees");
+    let two = |second: &str| {
+        Config::parse(&format!(
+            "{ROTA}\n[[project]]\nid = \"klatch\"\nrepo = \"github:klatch/klatch\"\npath = \"{second}\"\n"
+        ))
+        .expect("parse")
+    };
+    for (path, said) in [
+        (
+            "/home/vimes/src/rota",
+            "project rota and project klatch share the path /home/vimes/src/rota on this machine",
+        ),
+        (
+            "/home/vimes/src/rota/vendor/klatch",
+            "project klatch's path lies inside project rota's on this machine",
+        ),
+        (
+            "/srv/worktrees/klatch",
+            "project klatch: /srv/worktrees/klatch and /srv/worktrees",
+        ),
+    ] {
+        let why = two(path).check_paths(root).expect_err(said);
+        assert!(why.contains(said), "{said}: {why}");
+    }
+    two("/home/vimes/src/klatch")
+        .check_paths(root)
+        .expect("apart");
+    // On another machine a path may repeat one of this machine's.
+    let remote = ROTA.replace(
+        "authors = 2\n",
+        "authors = 2\n\n[[project.checkout]]\nmachine = \"mac\"\npath = \"/home/vimes/src/rota\"\n",
+    );
+    Config::parse(&remote)
+        .expect("parse")
+        .check_paths(root)
+        .expect("another machine");
+}
+
+#[test]
+fn every_key_a_file_writes_carries_the_tables_comment() {
+    // The project entry `temet-work add` writes, and a group and an agent.
+    let text = [
+        files::write_machine_project(&files::MachineProject {
+            id: "rota".into(),
+            repo: "github:ankh-morpork/rota".into(),
+            path: "/home/vimes/src/rota".into(),
+            authors: Authors::Worktrees(3),
+        }),
+        files::write_agent(&files::NewAgent {
+            id: "deep".into(),
+            runtime: "claude".into(),
+            model: "opus".into(),
+            effort: Some("high".into()),
+        }),
+        files::write_group(&files::NewGroup {
+            id: "watch".into(),
+            projects: vec!["rota".into()],
+            does: vec![Step::Refine, Step::Author],
+            agent: "deep".into(),
+        }),
+    ]
+    .join("\n");
+    Config::parse(&text).expect("it reads");
+    let keys = files::commented_keys(&text);
+    assert!(keys.len() >= 9, "{keys:?}");
+    for (table, name, said) in keys {
+        let k = KEYS
+            .iter()
+            .find(|k| k.file == File::Machine && k.table == table && k.name == name)
+            .unwrap_or_else(|| panic!("{table}.{name} is in the table"));
+        assert_eq!(said, k.comment, "{table}.{name}");
+    }
+}
+
+#[test]
+fn the_files_settings_are_this_machines_and_an_old_files_model_is_unset() {
+    let text = format!(
+        "{ROTA}\n[settings]\nremind_after = 5\n\n[settings.reviewer]\npermission = \"plan\"\n"
+    );
+    let config = Config::parse(&text).expect("parse");
+    // An older file's group model, set by the file at the project level.
+    let old = Event::SettingSet {
+        scope: Scope::Project(ProjectId::new("rota")),
+        role: None,
+        key: "model.claude".into(),
+        value: Value::Text("sonnet".into()),
+        by: FILE.into(),
+    };
+    let (before, _) = world().replay_onto(&[old]);
+    let events = config.events(&before);
+    assert!(events.contains(&Event::SettingUnset {
+        scope: Scope::Project(ProjectId::new("rota")),
+        role: None,
+        key: "model.claude".into(),
+        by: FILE.into(),
+    }));
+    let (w, _) = before.replay_onto(&events);
+    assert_eq!(
+        w.settings[&(Scope::Global, None, "remind_after".into())].value,
+        Value::Number(5)
+    );
+    assert_eq!(
+        w.settings[&(Scope::Global, Some(Role::Reviewer), "permission".into())].value,
+        Value::Text("plan".into())
+    );
+}
+
+#[test]
+fn a_persons_runtime_or_model_set_before_is_named_as_replaced() {
+    let set = |scope: Scope, key: &str| Event::SettingSet {
+        scope,
+        role: Some(Role::Refiner),
+        key: key.into(),
+        value: Value::Text("opus".into()),
+        by: temet_work_core::command::PERSON.into(),
+    };
+    let (w, _) = world().replay_onto(&[
+        set(Scope::Project(ProjectId::new("rota")), "model.claude"),
+        set(
+            Scope::Task(temet_work_core::ids::IssueId::new("rota", "12")),
+            "model.claude",
+        ),
+    ]);
+    assert_eq!(
+        replaced(&w),
+        ["model.claude = opus at rota for refiners, set by person"]
+    );
+}
+
+/// A part that offers runners and names no default one, so a world with no
+/// global runner cannot start.
+struct Runners;
+
+impl temet_work_core::Part for Runners {
+    fn id(&self) -> &'static str {
+        "runners"
+    }
+    fn choices(&self) -> Vec<settings::Choice> {
+        vec![settings::Choice {
+            key: "runner".into(),
+            allowed: vec!["clacks".into()],
+            default: None,
+            takes: Default::default(),
+        }]
+    }
+}
+
+fn host() -> Host {
+    Host::new(
+        world(),
+        vec![Box::new(Runners)],
+        Box::new(temet_work_core::host::Memory::default()),
+    )
+}
+
+const RUNNER: &str = "\n[settings]\nrunner = \"clacks\"\n";
+
+/// The start's and a save's path: [`prepare`], then [`Prepared::apply`].
+fn apply(host: &mut Host, path: &Path, text: &str, now_ms: u64) -> Result<(), String> {
+    prepare(host.world(), path, text)?.apply(host, path, now_ms)
+}
+
+#[test]
+fn apply_sets_the_daemon_host_and_a_file_without_one_takes_it_away() {
+    let path = Path::new("config.toml");
+    let mut host = host();
+    let text = format!("daemon_host = \"omit\"\n{ROTA}{RUNNER}");
+    apply(&mut host, path, &text, 0).expect("applied");
+    assert_eq!(host.world().daemon_host.as_deref(), Some("omit"));
+    apply(&mut host, path, &format!("{ROTA}{RUNNER}"), 0).expect("applied");
+    assert_eq!(host.world().daemon_host, None);
+}
+
+#[test]
+fn apply_refuses_an_old_file_or_a_key_it_does_not_know_and_changes_nothing() {
+    let path = Path::new("config.toml");
+    let mut host = host();
+    apply(&mut host, path, &format!("{ROTA}{RUNNER}"), 0).expect("applied");
+    let applied = host.world().applied;
+    for text in [
+        format!("night_shift = true\n{ROTA}{RUNNER}"),
+        format!("{OLD}{RUNNER}"),
+    ] {
+        let why = apply(&mut host, path, &text, 0).expect_err("refused");
+        assert!(why.starts_with("config.toml: "), "{why}");
+        assert_eq!(host.world().applied, applied);
+    }
+}
+
+#[test]
+fn apply_refuses_a_file_that_leaves_the_build_unable_to_start_and_applies_none_of_it() {
+    let path = Path::new("config.toml");
+    let mut host = host();
+    apply(&mut host, path, &format!("{ROTA}{RUNNER}"), 0).expect("applied");
+    let applied = host.world().applied;
+    let why = apply(&mut host, path, ROTA, 0).expect_err("refused");
+    assert!(why.contains("no default runner"), "{why}");
+    assert_eq!(host.world().applied, applied, "none of its events");
+}
+
+#[test]
+fn a_folder_of_an_older_log_the_file_no_longer_lists_leaves_once_its_issue_finishes() {
+    // An older log's hand-made clone, held by an issue being worked.
+    let (mut w, _) = world().replay_onto(&Config::parse(ROTA).expect("parse").events(&world()));
+    w.apply(&Event::FolderAdded {
+        folder: FolderId::new("rota-1"),
+        project: ProjectId::new("rota"),
+        machine: MachineId::new(LOCAL),
+        path: "/srv/rota-1".into(),
+        kind: FolderKind::Clone,
+    });
+    if let Some(f) = w.folders.get_mut(&FolderId::new("rota-1")) {
+        f.holder = Some(temet_work_core::ids::IssueId::new("rota", "12"));
+    }
+    let events = Config::parse(ROTA).expect("parse").events(&w);
+    assert_eq!(
+        events,
+        [Event::FolderRemoved {
+            folder: FolderId::new("rota-1")
+        }]
+    );
+    let (w, _) = w.replay_onto(&events);
+    let f = &w.folders[&FolderId::new("rota-1")];
+    assert!(f.leaving && f.holder.is_some(), "it stays while held");
+}

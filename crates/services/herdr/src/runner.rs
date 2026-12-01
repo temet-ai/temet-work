@@ -113,6 +113,12 @@ impl Conn {
         Ok(conn)
     }
 
+    /// Makes a read on this connection wait at most `wait`. Its reader is a
+    /// copy of the same socket, so the limit holds for both.
+    fn wait_at_most(&self, wait: Duration) -> std::io::Result<()> {
+        self.writer.set_read_timeout(Some(wait))
+    }
+
     /// Sends one request and returns its result, skipping notifications. A
     /// line that cannot be written is an [`UNSENT`] error; a failure after it
     /// was written is `io`, as the core may have acted on it.
@@ -249,10 +255,10 @@ fn run_params(start: &Start) -> Value {
 
 /// The `machine.exec` parameters for running `program` to its end: its
 /// arguments as given, no shell, a timeout, and `on` for another machine.
-fn exec_params(machine: Option<&str>, program: &Program) -> Value {
+fn exec_params(machine: Option<&str>, program: &Program, limit: Duration) -> Value {
     let mut params = json!({
         "argv": program.argv,
-        "timeout": EXEC_TIMEOUT.as_secs(),
+        "timeout": limit.as_secs(),
     });
     if !program.env.is_empty() {
         params["env"] = Value::Object(
@@ -298,6 +304,7 @@ fn exec_outcome(
     build: Option<&str>,
     machine: Option<&str>,
     argv: &[String],
+    limit: Duration,
     result: Result<Value, RpcError>,
 ) -> Result<String, RunnerError> {
     let program = argv.first().map_or("the program", String::as_str);
@@ -325,7 +332,7 @@ fn exec_outcome(
         return Err(RunnerError::Other(format!(
             "{program} did not finish on {} within {} s{said}",
             place(machine),
-            EXEC_TIMEOUT.as_secs()
+            limit.as_secs()
         )));
     }
     match result.get("code").and_then(Value::as_i64) {
@@ -773,6 +780,10 @@ const IDLE_KEPT: usize = 4;
 /// core ends it and answers before the request stops waiting.
 const EXEC_TIMEOUT: Duration = Duration::from_secs(8);
 
+/// The most time a program run to its end may be given
+/// ([`Runner::exec_within`]): herdr-core ends one at 600 s at most.
+const EXEC_TIMEOUT_MAX: Duration = Duration::from_secs(600);
+
 /// How long the event connection may stay silent; the core sends a heartbeat
 /// every 15 s, so a longer silence means the connection is dead.
 const EVENTS_TIMEOUT: Duration = Duration::from_secs(45);
@@ -869,12 +880,24 @@ impl Herdr {
     /// connection cannot be opened, or the request's line cannot be written,
     /// the error is [`UNSENT`].
     fn request(&self, method: &str, params: Value) -> Result<Value, RpcError> {
+        self.request_within(method, params, REQUEST_TIMEOUT)
+    }
+
+    /// [`Herdr::request`], waiting up to `wait` for the answer: for a request
+    /// the core takes longer to answer, as a program given more time than
+    /// [`EXEC_TIMEOUT`] ([`Runner::exec_within`]).
+    fn request_within(
+        &self,
+        method: &str,
+        params: Value,
+        wait: Duration,
+    ) -> Result<Value, RpcError> {
         self.subscribe().map_err(|e| unsent(&e))?;
         let kept = self.idle().pop();
         let had = kept.is_some();
-        let result = self.control_call(kept, method, &params);
+        let result = self.control_call(kept, method, &params, wait);
         if had && matches!(&result, Err(e) if e.kind == UNSENT) {
-            return self.control_call(None, method, &params);
+            return self.control_call(None, method, &params, wait);
         }
         result
     }
@@ -885,13 +908,15 @@ impl Herdr {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
-    /// Sends one request on `conn`, or on a new connection, and keeps the
-    /// connection for later unless it broke.
+    /// Sends one request on `conn`, or on a new connection, waiting up to
+    /// `wait` for its answer, and keeps the connection for later, waiting
+    /// [`REQUEST_TIMEOUT`] again, unless it broke.
     fn control_call(
         &self,
         conn: Option<Conn>,
         method: &str,
         params: &Value,
+        wait: Duration,
     ) -> Result<Value, RpcError> {
         let mut conn = match conn {
             Some(conn) => conn,
@@ -900,8 +925,16 @@ impl Herdr {
                 Conn::open(&path, REQUEST_TIMEOUT).map_err(|e| unsent(&e))?
             }
         };
+        let longer = wait != REQUEST_TIMEOUT;
+        if longer {
+            conn.wait_at_most(wait).map_err(|e| RpcError {
+                kind: UNSENT.into(),
+                message: format!("cannot wait {} s for herdr-core: {e}", wait.as_secs()),
+            })?;
+        }
         let result = conn.call(method, params.clone());
-        if !matches!(&result, Err(e) if e.kind == "io" || e.kind == UNSENT) {
+        let kept = !longer || conn.wait_at_most(REQUEST_TIMEOUT).is_ok();
+        if kept && !matches!(&result, Err(e) if e.kind == "io" || e.kind == UNSENT) {
             let mut idle = self.idle();
             if idle.len() < IDLE_KEPT {
                 idle.push(conn);
@@ -953,8 +986,30 @@ impl Runner for Herdr {
     }
 
     fn exec(&self, machine: Option<&str>, program: &Program) -> Result<String, RunnerError> {
-        let result = self.request("machine.exec", exec_params(machine, program));
-        exec_outcome(self.build.as_deref(), machine, &program.argv, result)
+        let result = self.request("machine.exec", exec_params(machine, program, EXEC_TIMEOUT));
+        exec_outcome(
+            self.build.as_deref(),
+            machine,
+            &program.argv,
+            EXEC_TIMEOUT,
+            result,
+        )
+    }
+
+    /// Gives the program up to `limit`, from [`EXEC_TIMEOUT`] to
+    /// [`EXEC_TIMEOUT_MAX`], and waits for the core's answer as much longer
+    /// than that as `exec` does.
+    fn exec_within(
+        &self,
+        machine: Option<&str>,
+        program: &Program,
+        limit: Duration,
+    ) -> Result<String, RunnerError> {
+        let limit = limit.clamp(EXEC_TIMEOUT, EXEC_TIMEOUT_MAX);
+        let wait = limit + (REQUEST_TIMEOUT - EXEC_TIMEOUT);
+        let result =
+            self.request_within("machine.exec", exec_params(machine, program, limit), wait);
+        exec_outcome(self.build.as_deref(), machine, &program.argv, limit, result)
     }
 
     fn send(
@@ -1227,7 +1282,7 @@ mod tests {
 
     #[test]
     fn exec_sends_its_arguments_as_given_with_the_machine_and_the_environment() {
-        let params = exec_params(Some("mac"), &trust_on_mac());
+        let params = exec_params(Some("mac"), &trust_on_mac(), EXEC_TIMEOUT);
         assert_eq!(params["on"], "mac");
         assert_eq!(
             params["argv"],
@@ -1243,7 +1298,7 @@ mod tests {
                 .as_u64()
                 .is_some_and(|t| t < REQUEST_TIMEOUT.as_secs())
         );
-        let here = exec_params(None, &Program::default());
+        let here = exec_params(None, &Program::default(), EXEC_TIMEOUT);
         assert!(
             here.get("on").is_none() && here.get("env").is_none(),
             "{here}"
@@ -1290,7 +1345,7 @@ mod tests {
                               "timed_out": false, "truncated": false, "ms": 9}),
         );
         assert_eq!(
-            exec_outcome(None, Some("lancre"), &argv, answer),
+            exec_outcome(None, Some("lancre"), &argv, EXEC_TIMEOUT, answer),
             Ok(
                 "{\"context_tokens\":84000,\"context_window\":200000,\"total_tokens\":1250000}\n"
                     .to_string()
@@ -1301,7 +1356,15 @@ mod tests {
     #[test]
     fn exec_maps_an_exit_of_zero_to_done_and_any_other_to_its_first_error_line() {
         let argv = trust_on_mac().argv;
-        let run = |code, stderr| exec_outcome(None, Some("mac"), &argv, exited(Some(code), stderr));
+        let run = |code, stderr| {
+            exec_outcome(
+                None,
+                Some("mac"),
+                &argv,
+                EXEC_TIMEOUT,
+                exited(Some(code), stderr),
+            )
+        };
         assert_eq!(run(0, ""), Ok(String::new()));
         assert_eq!(
             run(1, NOT_JSON),
@@ -1320,7 +1383,15 @@ mod tests {
     #[test]
     fn exec_says_a_temet_work_without_the_command_is_older_than_the_daemon() {
         let argv = trust_on_mac().argv;
-        let run = |build| exec_outcome(build, Some("mac"), &argv, exited(Some(2), NO_COMMAND));
+        let run = |build| {
+            exec_outcome(
+                build,
+                Some("mac"),
+                &argv,
+                EXEC_TIMEOUT,
+                exited(Some(2), NO_COMMAND),
+            )
+        };
         assert_eq!(
             run(Some("v0.4-1-gdeadbee")),
             Err(RunnerError::Other(
@@ -1339,9 +1410,13 @@ mod tests {
     #[test]
     fn exec_maps_exit_127_and_a_missing_program_to_not_on_the_other_machines_path() {
         let argv = trust_on_mac().argv;
-        let Err(RunnerError::Other(why)) =
-            exec_outcome(None, Some("mac"), &argv, exited(Some(127), NOT_FOUND))
-        else {
+        let Err(RunnerError::Other(why)) = exec_outcome(
+            None,
+            Some("mac"),
+            &argv,
+            EXEC_TIMEOUT,
+            exited(Some(127), NOT_FOUND),
+        ) else {
             panic!("not an error");
         };
         assert!(
@@ -1353,7 +1428,9 @@ mod tests {
             kind: "spawn_failed".into(),
             message: "cannot start temet-work: No such file or directory (os error 2)".into(),
         });
-        let Err(RunnerError::Other(why)) = exec_outcome(None, Some("mac"), &argv, missing) else {
+        let Err(RunnerError::Other(why)) =
+            exec_outcome(None, Some("mac"), &argv, EXEC_TIMEOUT, missing)
+        else {
             panic!("not an error");
         };
         assert!(why.starts_with("temet-work is not on mac's PATH"), "{why}");
@@ -1366,11 +1443,25 @@ mod tests {
             json!({"code": null, "signal": 9, "stderr": "", "stdout": "",
                                   "timed_out": true, "truncated": false, "ms": 8000}),
         );
-        let Err(RunnerError::Other(why)) = exec_outcome(None, Some("mac"), &argv, timed_out) else {
+        let Err(RunnerError::Other(why)) =
+            exec_outcome(None, Some("mac"), &argv, EXEC_TIMEOUT, timed_out)
+        else {
             panic!("not an error");
         };
         assert!(why.contains("did not finish on mac within 8 s"), "{why}");
-        let Err(RunnerError::Other(why)) = exec_outcome(None, Some("mac"), &argv, exited(None, ""))
+        // A program given longer says how long it was given.
+        let timed_out = Ok(
+            json!({"code": null, "signal": 9, "stderr": "", "stdout": "",
+                   "timed_out": true, "truncated": false, "ms": 600_000}),
+        );
+        let Err(RunnerError::Other(why)) =
+            exec_outcome(None, Some("mac"), &argv, EXEC_TIMEOUT_MAX, timed_out)
+        else {
+            panic!("not an error");
+        };
+        assert!(why.contains("did not finish on mac within 600 s"), "{why}");
+        let Err(RunnerError::Other(why)) =
+            exec_outcome(None, Some("mac"), &argv, EXEC_TIMEOUT, exited(None, ""))
         else {
             panic!("not an error");
         };
@@ -1379,7 +1470,8 @@ mod tests {
             kind: "machine_unknown".into(),
             message: "unknown machine \"lancre\"".into(),
         });
-        let Err(RunnerError::Other(why)) = exec_outcome(None, Some("lancre"), &argv, unknown)
+        let Err(RunnerError::Other(why)) =
+            exec_outcome(None, Some("lancre"), &argv, EXEC_TIMEOUT, unknown)
         else {
             panic!("not an error");
         };

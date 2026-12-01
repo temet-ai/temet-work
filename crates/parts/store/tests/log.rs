@@ -37,12 +37,15 @@ fn events() -> Vec<Event> {
             model: None,
             queue_low: None,
             investigate_every: None,
+            does: None,
+            agents: Default::default(),
         },
         Event::FolderAdded {
             folder: FolderId::new("f1"),
             project: ProjectId::new("ankh"),
             machine: MachineId::new("morpork"),
             path: "/srv/ankh/f1".into(),
+            kind: Default::default(),
         },
         Event::IssueSynced {
             issue: IssueId::new("ankh", "1"),

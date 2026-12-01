@@ -1,5 +1,7 @@
-//! The daemon does not start with a setting in its file that names a runtime or
-//! runner this build lacks, and says which ones it has. `--hold` starts it held.
+//! The daemon does not start with an agent in its file whose runtime this
+//! build lacks, or a setting that names a runner it lacks, and says which ones
+//! it has. It names once a model set before #271 that it no longer reads.
+//! `--hold` starts it held.
 
 #![cfg(all(
     feature = "harness-claude",
@@ -8,6 +10,16 @@
 ))]
 
 use std::process::Command;
+
+/// A project in the machine file, with a made-up checkout: the sandbox does not
+/// look for it on disk.
+const ANKH: &str = "[[project]]\nid = \"ankh\"\nrepo = \"github:ankh-morpork/watch\"\n\
+                    path = \"/srv/ankh\"\n";
+
+/// An agent this build runs.
+#[cfg(feature = "store")]
+const DEEP: &str =
+    "[[agent]]\nid = \"deep\"\nruntime = \"claude\"\nmodel = \"opus\"\neffort = \"high\"\n";
 
 fn start(name: &str, config: &str) -> std::process::Output {
     start_with(name, config, &[])
@@ -57,9 +69,11 @@ fn ankh_1_after_a_round(name: &str, flags: &[&str]) -> String {
     }
     // The daemon takes the log's lock.
     drop(log);
-    let config = "[[project]]\nid = \"ankh\"\ntracker = \"github\"\nname = \"ankh-morpork/watch\"\n\
-                  [[group]]\nid = \"watch\"\nname = \"Night watch\"\nprojects = [\"ankh\"]\n";
-    let out = start_with(name, config, flags);
+    let config = format!(
+        "{ANKH}{DEEP}[[group]]\nid = \"watch\"\nname = \"Night watch\"\n\
+         projects = [\"ankh\"]\ndoes = [\"refine\"]\nagent = \"deep\"\n"
+    );
+    let out = start_with(name, &config, flags);
     assert!(out.status.success(), "{out:?}");
     String::from_utf8_lossy(&out.stdout)
         .lines()
@@ -92,30 +106,89 @@ fn hold_starts_the_daemon_held_and_its_log_keeps_one_hold_through_restarts() {
     assert_eq!(log.matches(r#""event":"Held""#).count(), 1, "{log}");
 }
 
+/// A person's model for ankh's reviewers, in a log written before #271, is
+/// no longer read: the groups' agents replaced it. The start names it once,
+/// with where it is and who set it, and goes on.
+#[cfg(feature = "store")]
 #[test]
-fn a_runtime_this_build_lacks_in_the_file_stops_the_daemon_listing_the_ones_it_has() {
-    let out = start("start-runtime", "[settings]\nruntime = \"nonesuch\"\n");
+fn a_start_over_a_log_with_a_persons_project_model_names_it_once_as_replaced() {
+    use temet_work_core::Event;
+    use temet_work_core::ids::ProjectId;
+    use temet_work_core::model::Role;
+    use temet_work_core::settings::{Scope, Value};
+
+    let name = "start-replaced";
+    let dir = std::path::PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(name);
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("a folder");
+    let (mut log, _) = store::Log::open(&dir.join("events.jsonl")).expect("a log");
+    for event in [
+        Event::LogStarted { id: "lamp".into() },
+        Event::ProjectAdded {
+            project: ProjectId::new("ankh"),
+            tracker: "github".into(),
+            name: "ankh-morpork/watch".into(),
+            code_host: None,
+            repo: None,
+        },
+        Event::SettingSet {
+            scope: Scope::Project(ProjectId::new("ankh")),
+            role: Some(Role::Reviewer),
+            key: "model".into(),
+            value: Value::Text("haiku".into()),
+            by: "person".into(),
+        },
+    ] {
+        log.append(1, &event).expect("logged");
+    }
+    // The daemon takes the log's lock.
+    drop(log);
+    let out = start_with(name, ANKH, &["--hold"]);
+    assert!(out.status.success(), "{out:?}");
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(
+        err.matches("no longer read, replaced by the groups' agents in ")
+            .count(),
+        1,
+        "{err}"
+    );
+    assert!(
+        err.contains("model.claude = haiku at ankh for reviewers, set by person"),
+        "{err}"
+    );
+}
+
+#[test]
+fn an_agents_runtime_this_build_lacks_stops_the_daemon_listing_the_ones_it_has() {
+    let out = start(
+        "start-runtime",
+        "[[agent]]\nid = \"far\"\nruntime = \"nonesuch\"\nmodel = \"hex\"\n",
+    );
     assert!(!out.status.success());
     let err = String::from_utf8_lossy(&out.stderr);
-    assert!(err.contains("nonesuch"), "{err}");
+    assert!(err.contains("agent far: runtime \"nonesuch\""), "{err}");
     assert!(err.contains("this build has: claude, codex"), "{err}");
 }
 
 #[test]
 fn a_runner_this_build_lacks_at_any_level_stops_the_daemon_too() {
-    let config = "[[project]]\nid = \"radar\"\ntracker = \"github\"\nname = \"temet-ai/radar\"\n\
-                  [project.settings.reviewer]\nrunner = \"nonesuch\"\n";
-    let out = start("start-runner", config);
+    let config = format!("{ANKH}[project.settings.reviewer]\nrunner = \"nonesuch\"\n");
+    let out = start("start-runner", &config);
     assert!(!out.status.success());
     let err = String::from_utf8_lossy(&out.stderr);
     assert!(err.contains("nonesuch") && err.contains("herdr"), "{err}");
 }
 
+/// The machine file names Jira as an area's tracker: its projects' own files
+/// name a project's.
 #[cfg(feature = "tracker-jira")]
 #[test]
-fn a_project_on_the_jira_tracker_loads_and_the_daemon_polls_it() {
-    let config = "[[project]]\nid = \"eng\"\ntracker = \"jira\"\nname = \"ENG\"\n";
-    let out = start("start-jira", config);
+fn an_area_on_the_jira_tracker_loads_and_the_daemon_polls_it() {
+    let config = format!(
+        "{ANKH}[[area]]\nid = \"guild\"\nprojects = [\"ankh\"]\ntracker = \"jira\"\n\
+         tracker_project = \"ENG\"\n"
+    );
+    let out = start("start-jira", &config);
     assert!(
         out.status.success(),
         "{}",

@@ -8,44 +8,757 @@ session_id:
   - eb217f0e-246e-4b24-827a-85da18bcc2dc
 ---
 
-# Configuring temet-workd
+# Configuring temet-work
 
-`temet-workd` reads one TOML file at start, and again each time it is saved. It lists the
-projects whose issues it works on, the work folders agents use, and the groups of agents.
+This document is for setting up a project for temet-work: the two files it reads, what each
+key in them does, and example setups to start from.
 
-| What | Where |
+| File | Where | What it holds |
+|---|---|---|
+| The project file | `.temet-work/config.toml` in the project's repository, read at the head of its default branch | What is true of the project on any machine: where its issues are, whether its CI decides a merge, how it merges, its review rounds, the command that sets up a checkout, and the project's own text for each role's brief |
+| The machine file | `$XDG_CONFIG_HOME/temet-work/config.toml` (`~/.config/temet-work/config.toml`), or `temet-workd --config FILE` | What is true of this machine: where each project's checkout is and how many authors work in it, the agents that can run here, the groups that divide the work, the areas, and how this daemon runs agents |
+| Worktrees | `worktrees/<project>/<n>` beside the event log (`~/.local/state/temet-work/worktrees/rota/1`) | The git worktrees temet-work makes for authors, and removes |
+| Event log | `$XDG_STATE_HOME/temet-work/events.jsonl` (`~/.local/state/temet-work/events.jsonl`), or `temet-workd --log FILE` | Everything the daemon did, replayed at start |
+
+The project file lives in the repository so that everyone who works on the project gets the
+same values. The machine file stays on the machine because its checkout paths, author
+counts, agents and groups are true of that machine and differ on the next.
+
+Each key of both files has a one-line comment saying what it does. The files `temet-work add`
+writes, the desktop app's Add project screens and every example below show the same comment
+beside each key.
+
+## Adding a project
+
+`temet-work add` adds a repository that exists, given as its folder on this machine or as
+its name on the code host:
+
+```sh
+temet-work add /home/vimes/src/rota
+temet-work add github:ankh-morpork/rota
+```
+
+It reads what the repository says: the code host and the tracker from its remote, whether it
+has CI, and a setup command from its lock file. It asks what the repository and its flags do
+not answer, such as how many authors work at once and which group takes its issues
+(`docs/commands.md` lists each question). When the default branch has no
+`.temet-work/config.toml`, it opens a pull request that adds one, and it writes the project's
+entry into the machine file. `--print` writes nothing and prints both files.
+
+`temet-work new` makes a new repository on the code host, commits `.temet-work/config.toml`
+as its first commit in a new checkout and pushes it, and writes the machine entry, asking the
+same questions. `temet-work check` reads both files and says what would run, starting nothing.
+`docs/commands.md`, "Adding a project", has each command's questions and flags.
+
+In the desktop app, Add project asks the same questions in the same order, with each key's
+comment as its help, and the daemon writes the same two files as `temet-work add` would for
+the same answers.
+
+You can also write both files by hand from the setups below.
+
+## Example setups
+
+### temet-work itself
+
+temet-work is written in Rust. Its issues and its CI are on GitHub. Its checkouts need no
+setup, since `cargo` fetches what it needs as it builds. This is its own project file:
+
+```toml
+# .temet-work/config.toml
+[project]
+tracker = "github"  # the tracker that holds its issues, by its id in this build; the code host's own tracker when left out
+
+[checks]
+ci = true  # true: the project's own CI decides whether a pull request may merge; false: it has none, and the reviewer runs the plan's checks
+
+[merge]
+how = "squash"  # how a pull request merges: squash, merge or rebase
+
+[briefs]
+refiner = ".temet-work/briefs/refiner.md"  # a file in the repository whose text is added to this role's brief
+author = ".temet-work/briefs/author.md"  # a file in the repository whose text is added to this role's brief
+reviewer = ".temet-work/briefs/reviewer.md"  # a file in the repository whose text is added to this role's brief
+arbiter = ".temet-work/briefs/arbiter.md"  # a file in the repository whose text is added to this role's brief
+investigator = ".temet-work/briefs/investigator.md"  # a file in the repository whose text is added to this role's brief
+```
+
+The files under `[briefs]` hold temet-work's own rules for each role, such as how an author
+pushes after a rebase. Another project gets none of them unless its own file names them.
+
+On the machine that works on it, four authors work at once, each in a worktree of the
+checkout. One group refines, authors, reviews and arbitrates the issues in milestone `Next`,
+and runs no investigator. Its refiners run Claude's `opus` and its other roles `sonnet`:
+
+```toml
+# ~/.config/temet-work/config.toml
+[[project]]
+id = "temet-work"  # a short name, used in issue ids such as rota#12
+repo = "github:temet-ai/temet-work"  # the code host and its name for the repository, as host:owner/name
+path = "/home/vimes/src/temet-work"  # the person's own checkout of the repository on this machine
+authors = 4  # how many authors work at once, each in a git worktree temet-work makes of path; "main" for one author in path itself
+
+[[agent]]
+id = "sonnet"  # a short name the groups' roles use
+runtime = "claude"  # the runtime that runs it, by its id in this build; temet-work parts lists them
+model = "sonnet"  # the model, as the runtime names it; a runtime that reaches other providers takes provider/model
+effort = "medium"  # how hard it thinks, as the runtime names it; left out for a runtime that takes none (docs/settings.md lists each runtime's)
+
+[[agent]]
+id = "opus"  # a short name the groups' roles use
+runtime = "claude"  # the runtime that runs it, by its id in this build; temet-work parts lists them
+model = "opus"  # the model, as the runtime names it; a runtime that reaches other providers takes provider/model
+effort = "high"  # how hard it thinks, as the runtime names it; left out for a runtime that takes none (docs/settings.md lists each runtime's)
+
+[[group]]
+id = "core"  # a short name
+projects = ["temet-work"]  # the projects it takes issues from
+milestones = ["Next"]  # the milestones it works through, first to last; every issue when left out
+does = ["refine", "author", "review", "arbitrate"]  # the stages it runs, from refine, author, review, arbitrate and investigate; it starts no other agent
+refining_at_once = 5  # how many issues it refines at once
+agent = "sonnet"  # the [[agent]] each role it runs is started as
+agents = { refiner = "opus" }  # an [[agent]] for one role, which wins over agent: refiner, author, reviewer, arbiter, investigator
+```
+
+### A Python project with its own CI
+
+`rota` is a Python project on GitHub. Its own CI checks each pull request and deploys each
+merge. Each checkout needs `uv sync` before code in it runs:
+
+```toml
+# .temet-work/config.toml
+[checks]
+ci = true  # true: the project's own CI decides whether a pull request may merge; false: it has none, and the reviewer runs the plan's checks
+
+[checkout]
+setup = "uv sync"  # run in each checkout before an author starts there, such as uv sync; nothing when left out
+
+[merge]
+how = "squash"  # how a pull request merges: squash, merge or rebase
+```
+
+`tracker` is left out, so its issues are GitHub's, where its code is. temet-work merges a
+pull request once the review approves and the project's CI passes. Its CI then deploys, and
+the issue is done. Before an author starts in a
+worktree, temet-work runs `uv sync` there, and the author starts only once it exits 0.
+
+```toml
+# ~/.config/temet-work/config.toml
+[[project]]
+id = "rota"  # a short name, used in issue ids such as rota#12
+repo = "github:ankh-morpork/rota"  # the code host and its name for the repository, as host:owner/name
+path = "/home/vimes/src/rota"  # the person's own checkout of the repository on this machine
+authors = 3  # how many authors work at once, each in a git worktree temet-work makes of path; "main" for one author in path itself
+
+[[agent]]
+id = "deep"  # a short name the groups' roles use
+runtime = "claude"  # the runtime that runs it, by its id in this build; temet-work parts lists them
+model = "opus"  # the model, as the runtime names it; a runtime that reaches other providers takes provider/model
+effort = "high"  # how hard it thinks, as the runtime names it; left out for a runtime that takes none (docs/settings.md lists each runtime's)
+
+[[group]]
+id = "watch"  # a short name
+projects = ["rota"]  # the projects it takes issues from
+does = ["refine", "author", "review", "arbitrate"]  # the stages it runs, from refine, author, review, arbitrate and investigate; it starts no other agent
+agent = "deep"  # the [[agent]] each role it runs is started as
+```
+
+### A project worked in its main folder
+
+With `authors = "main"`, one author works in the person's own checkout, at `path`, and
+temet-work makes no worktree:
+
+```toml
+# ~/.config/temet-work/config.toml
+[[project]]
+id = "rota"  # a short name, used in issue ids such as rota#12
+repo = "github:ankh-morpork/rota"  # the code host and its name for the repository, as host:owner/name
+path = "/home/vimes/src/rota"  # the person's own checkout of the repository on this machine
+authors = "main"  # how many authors work at once, each in a git worktree temet-work makes of path; "main" for one author in path itself
+
+[[agent]]
+id = "deep"  # a short name the groups' roles use
+runtime = "claude"  # the runtime that runs it, by its id in this build; temet-work parts lists them
+model = "opus"  # the model, as the runtime names it; a runtime that reaches other providers takes provider/model
+effort = "high"  # how hard it thinks, as the runtime names it; left out for a runtime that takes none (docs/settings.md lists each runtime's)
+
+[[group]]
+id = "watch"  # a short name
+projects = ["rota"]  # the projects it takes issues from
+does = ["refine", "author", "review", "arbitrate"]  # the stages it runs, from refine, author, review, arbitrate and investigate; it starts no other agent
+agent = "deep"  # the [[agent]] each role it runs is started as
+```
+
+An author starts there only while `git status` shows nothing uncommitted and the checkout is
+on its default branch. Otherwise the issue waits, and `temet-work status` says why, such as
+`3 uncommitted files` or `on branch fix-clock, not main`. So you can keep working in the
+folder yourself: while you have changes there, no author starts.
+
+temet-work never resets, cleans, stashes or switches the folder, with one exception: after
+the issue's pull request merges, it switches the folder back to the default branch when
+nothing there is uncommitted, so the next author can start. The project's `setup`, when it
+has one, runs there before each author, as in a worktree.
+
+### Groups that only refine or only research
+
+A group does only the stages its `does` names. Here `planning` writes the plans of the issues
+in milestone `Next` and stops there, `build` authors, reviews and arbitrates every issue of
+`rota` once it has a plan, and `research` reads the project and files issues when there is
+too little work left:
+
+```toml
+# ~/.config/temet-work/config.toml
+[[project]]
+id = "rota"  # a short name, used in issue ids such as rota#12
+repo = "github:ankh-morpork/rota"  # the code host and its name for the repository, as host:owner/name
+path = "/home/vimes/src/rota"  # the person's own checkout of the repository on this machine
+authors = 2  # how many authors work at once, each in a git worktree temet-work makes of path; "main" for one author in path itself
+
+[[agent]]
+id = "deep"  # a short name the groups' roles use
+runtime = "claude"  # the runtime that runs it, by its id in this build; temet-work parts lists them
+model = "opus"  # the model, as the runtime names it; a runtime that reaches other providers takes provider/model
+effort = "high"  # how hard it thinks, as the runtime names it; left out for a runtime that takes none (docs/settings.md lists each runtime's)
+
+[[agent]]
+id = "quick"  # a short name the groups' roles use
+runtime = "claude"  # the runtime that runs it, by its id in this build; temet-work parts lists them
+model = "sonnet"  # the model, as the runtime names it; a runtime that reaches other providers takes provider/model
+effort = "medium"  # how hard it thinks, as the runtime names it; left out for a runtime that takes none (docs/settings.md lists each runtime's)
+
+[[group]]
+id = "planning"  # a short name
+projects = ["rota"]  # the projects it takes issues from
+milestones = ["Next"]  # the milestones it works through, first to last; every issue when left out
+does = ["refine"]  # the stages it runs, from refine, author, review, arbitrate and investigate; it starts no other agent
+refining_at_once = 3  # how many issues it refines at once
+agent = "deep"  # the [[agent]] each role it runs is started as
+
+[[group]]
+id = "build"  # a short name
+projects = ["rota"]  # the projects it takes issues from
+does = ["author", "review", "arbitrate"]  # the stages it runs, from refine, author, review, arbitrate and investigate; it starts no other agent
+agent = "quick"  # the [[agent]] each role it runs is started as
+agents = { reviewer = "deep" }  # an [[agent]] for one role, which wins over agent: refiner, author, reviewer, arbiter, investigator
+
+[[group]]
+id = "research"  # a short name
+projects = ["rota"]  # the projects it takes issues from
+does = ["investigate"]  # the stages it runs, from refine, author, review, arbitrate and investigate; it starts no other agent
+queue_low = 4  # below how many open issues it starts an investigator; 0 for never
+agent = "deep"  # the [[agent]] each role it runs is started as
+```
+
+`planning` starts refiners only. An issue it has planned stays ready until `build` takes it,
+and from then on `build` holds it. `build` never takes a new issue to refine, so an issue
+outside `Next` waits unrefined: no group refines it. `research` starts investigators only.
+It counts the open issues of `rota`, whichever group holds them, and starts an investigator
+when fewer than 4 are open. "Groups and stages", below, has the rules.
+
+Here research means the investigator's work, which reads the project and files an issue for
+each piece of work it finds. A group that writes findings instead of issues would need a
+role temet-work does not have.
+
+### Agents on `claude`, `codex`, `gemini` and `opencode`
+
+An agent is a runtime, a model and an effort. Each role a group does names one. Here plans
+and arbiters' rulings come from Claude, code from Codex, reviews from Gemini, and the
+investigator reaches OpenRouter through opencode:
+
+```toml
+# ~/.config/temet-work/config.toml
+[[project]]
+id = "rota"  # a short name, used in issue ids such as rota#12
+repo = "github:ankh-morpork/rota"  # the code host and its name for the repository, as host:owner/name
+path = "/home/vimes/src/rota"  # the person's own checkout of the repository on this machine
+authors = 3  # how many authors work at once, each in a git worktree temet-work makes of path; "main" for one author in path itself
+
+[[agent]]
+id = "deep"  # a short name the groups' roles use
+runtime = "claude"  # the runtime that runs it, by its id in this build; temet-work parts lists them
+model = "opus"  # the model, as the runtime names it; a runtime that reaches other providers takes provider/model
+effort = "high"  # how hard it thinks, as the runtime names it; left out for a runtime that takes none (docs/settings.md lists each runtime's)
+
+[[agent]]
+id = "coder"  # a short name the groups' roles use
+runtime = "codex"  # the runtime that runs it, by its id in this build; temet-work parts lists them
+model = "gpt-5-codex"  # the model, as the runtime names it; a runtime that reaches other providers takes provider/model
+effort = "medium"  # how hard it thinks, as the runtime names it; left out for a runtime that takes none (docs/settings.md lists each runtime's)
+
+[[agent]]
+id = "gem"  # a short name the groups' roles use
+runtime = "gemini"  # the runtime that runs it, by its id in this build; temet-work parts lists them
+model = "gemini-2.5-pro"  # the model, as the runtime names it; a runtime that reaches other providers takes provider/model
+
+[[agent]]
+id = "wide"  # a short name the groups' roles use
+runtime = "opencode"  # the runtime that runs it, by its id in this build; temet-work parts lists them
+model = "openrouter/openai/gpt-5.2"  # the model, as the runtime names it; a runtime that reaches other providers takes provider/model
+effort = "high"  # how hard it thinks, as the runtime names it; left out for a runtime that takes none (docs/settings.md lists each runtime's)
+
+[[group]]
+id = "watch"  # a short name
+projects = ["rota"]  # the projects it takes issues from
+does = ["refine", "author", "review", "arbitrate", "investigate"]  # the stages it runs, from refine, author, review, arbitrate and investigate; it starts no other agent
+agents = { refiner = "deep", author = "coder", reviewer = "gem", arbiter = "deep", investigator = "wide" }  # an [[agent]] for one role, which wins over agent: refiner, author, reviewer, arbiter, investigator
+```
+
+The `gemini` agent has no effort, because Gemini CLI takes none. "Agents", below, says what
+each runtime is started with.
+
+## The project file
+
+`.temet-work/config.toml` is read from the head of the project's default branch, through the
+code host's copy of the repository (the one `temet-work show` reads), at start and each time
+that head moves. A pull request that changes the file has no effect until it merges. A
+project whose default branch has no such file runs with every key's default.
+
+Every key may be left out. This example has each of them:
+
+```toml
+# .temet-work/config.toml
+[project]
+tracker = "jira"  # the tracker that holds its issues, by its id in this build; the code host's own tracker when left out
+tracker_project = "WATCH"  # the tracker's name for the project, such as a project key; the repository's name when left out
+
+[checks]
+ci = true  # true: the project's own CI decides whether a pull request may merge; false: it has none, and the reviewer runs the plan's checks
+
+[checkout]
+setup = "pnpm install --frozen-lockfile"  # run in each checkout before an author starts there, such as uv sync; nothing when left out
+
+[merge]
+how = "rebase"  # how a pull request merges: squash, merge or rebase
+
+[review]
+rounds = 2  # review rounds before an arbiter rules
+
+[investigate]
+focus = "The clacks code under clacks/ belongs to the Grand Trunk team: file nothing there."  # lines added to the investigator's brief, such as parts of the code another team owns
+
+[briefs]
+reviewer = ".temet-work/briefs/reviewer.md"  # a file in the repository whose text is added to this role's brief
+
+[[milestone]]
+name = "Hogswatch release"  # a milestone, as the tracker names it; the tables under it give its issues their own checks, merge and review
+
+[milestone.review]
+rounds = 1  # review rounds before an arbiter rules
+```
+
+| Key | Where it is used | Left out |
+|---|---|---|
+| `[project] tracker`, `tracker_project` | The tracker the project's issues are synced from, and its name for the project ("Jira", below) | The code host's own tracker and the repository's name |
+| `[checks] ci` | Whether a pull request waits for the project's CI before it merges ("CI and merging", below) | `true` |
+| `[checkout] setup` | Run in each worktree, or the main folder, before an author starts there ("Where authors work", below) | Nothing runs |
+| `[merge] how` | How the code host merges a pull request: `squash`, `merge` or `rebase` | `squash` |
+| `[review] rounds` | How many review rounds an issue gets before an arbiter rules | 3 |
+| `[investigate] focus` | Added to each investigator's brief under the project's name | Nothing added |
+| `[briefs] ROLE` | The file whose text is added to that role's brief, for `refiner`, `author`, `reviewer`, `arbiter` and `investigator` | Nothing added |
+| `[[milestone]]` | `name`, and `[milestone.checks]`, `[milestone.merge]` and `[milestone.review]` for that milestone's issues | The project's values |
+
+A brief file is read from the default branch with the config, and its text is added to that
+role's brief under the project's name, within the brief's byte limit (`docs/commands.md`,
+"What a brief holds"). It is how a project gives its agents its own rules for a role. The
+agents read the repository's `AGENTS.md` or `CLAUDE.md` themselves, so a brief file is for
+what a role needs on top of that.
+
+The file's values are settings (`docs/settings.md`), recorded as set by `project file`.
+`temet-work settings` lists one as `project, set by project file`. A value a person sets
+with `temet-work set` for the project or one of its milestones wins over the file's: a read
+of the file does not overwrite it, and once the person unsets it, the file's value comes back
+the next time the file is read. A value the file gave and no longer gives is unset.
+
+A file that does not parse, holds a key it does not know, or names a brief file the
+repository does not have at that commit is not applied. The values of the last file that was
+applied stay, and `temet-work status` shows a problem naming the project, the commit and the
+error. The file refuses some keys by name:
+
+- a key of the machine file, such as `authors` or `[[agent]]`, naming that file;
+- `runtime`, `model` and `effort`, which come from the machine file's agents ("Agents",
+  below);
+- `deploy`, `verify` and `run_in`: temet-work runs no command after a merge, and the
+  project's own CI deploys.
+
+Only a person changes the project file. `temet-work ready` refuses an author's pull request
+that adds, edits or removes any file under `.temet-work/`, naming each file. Without this,
+an agent's merged change could set `ci`, `review_rounds` or a brief's text, which only a
+person sets. The pull request `temet-work add` opens belongs to no issue, so the loop never
+merges it; you merge it.
+
+## The machine file
+
+The daemon reads the machine file at start and again each time it is saved. This example
+has nearly every key; the setups above show the usual ones:
+
+```toml
+# ~/.config/temet-work/config.toml
+daemon_host = "hex"  # this machine as other machines reach it over SSH; needed when a checkout is on another machine
+
+[settings]
+permission = "auto"  # what an agent's runtime lets it do without asking: auto, or another mode docs/settings.md lists for each runtime
+sync_every = 60  # seconds between reads of a project's issues
+
+[settings.reviewer]
+remind_after = 20  # minutes an agent its issue waits on may sit idle before it is reminded
+
+[[project]]
+id = "rota"  # a short name, used in issue ids such as rota#12
+repo = "github:ankh-morpork/rota"  # the code host and its name for the repository, as host:owner/name
+path = "/home/vimes/src/rota"  # the person's own checkout of the repository on this machine
+authors = 3  # how many authors work at once, each in a git worktree temet-work makes of path; "main" for one author in path itself
+webhook_channel = "https://smee.io/AbCdEf123"  # the address the repository's webhook deliveries stream from; its issues and pull requests are read on a timer when left out
+
+[project.settings]
+ci_every = 60  # seconds between reads of a pull request's CI
+
+[[project.checkout]]
+machine = "mac"  # another machine the runner knows that has a checkout of the repository
+path = "/Users/vimes/src/rota"  # the checkout on that machine
+authors = 2  # how many authors work there at once, each in a worktree of that checkout; "main" for one in the checkout itself
+
+[[project]]
+id = "rota-api"  # a short name, used in issue ids such as rota#12
+repo = "gitlab:ankh-morpork/watch/rota-api"  # the code host and its name for the repository, as host:owner/name
+path = "/home/vimes/src/rota-api"  # the person's own checkout of the repository on this machine
+authors = "main"  # how many authors work at once, each in a git worktree temet-work makes of path; "main" for one author in path itself
+
+[[area]]
+id = "city"  # a short name, shared with the projects', for projects that work together
+name = "City Watch"  # its name as shown; the id when left out
+projects = ["rota", "rota-api"]  # the projects in it
+tracker = "jira"  # the tracker of the area's own issues, when one tracker project serves all its projects
+tracker_project = "WATCH"  # the tracker's name for that project
+
+[[milestone]]
+of = "city"  # the project or area whose tracker names the milestone
+name = "Hogswatch release"  # the milestone, as its tracker names it
+
+[milestone.settings.author]
+machine = "mac"  # the machine an agent runs on: any with a checkout for an author, and this one for the others, when left out
+
+[[agent]]
+id = "deep"  # a short name the groups' roles use
+runtime = "claude"  # the runtime that runs it, by its id in this build; temet-work parts lists them
+model = "opus"  # the model, as the runtime names it; a runtime that reaches other providers takes provider/model
+effort = "high"  # how hard it thinks, as the runtime names it; left out for a runtime that takes none (docs/settings.md lists each runtime's)
+
+[[agent]]
+id = "quick"  # a short name the groups' roles use
+runtime = "claude"  # the runtime that runs it, by its id in this build; temet-work parts lists them
+model = "sonnet"  # the model, as the runtime names it; a runtime that reaches other providers takes provider/model
+effort = "medium"  # how hard it thinks, as the runtime names it; left out for a runtime that takes none (docs/settings.md lists each runtime's)
+
+[[group]]
+id = "night"  # a short name
+name = "Night watch"  # its name as shown; the id when left out
+areas = ["city"]  # the areas it takes issues from: each area's own and its projects'
+milestones = ["Hogswatch release", "Later"]  # the milestones it works through, first to last; every issue when left out
+does = ["refine", "author", "review", "arbitrate", "investigate"]  # the stages it runs, from refine, author, review, arbitrate and investigate; it starts no other agent
+refining_at_once = 2  # how many issues it refines at once
+queue_low = 4  # below how many open issues it starts an investigator; 0 for never
+investigate_every = 120  # minutes from one investigation's end before the next may start
+agent = "quick"  # the [[agent]] each role it runs is started as
+agents = { refiner = "deep", arbiter = "deep" }  # an [[agent]] for one role, which wins over agent: refiner, author, reviewer, arbiter, investigator
+```
+
+### Projects
+
+A `[[project]]` is one repository. `id` names it in issue ids (`rota#12`) and in the rest of
+the file. `repo` is the code host, a colon, and the code host's name for the repository:
+`github:owner/name`, or `gitlab:` and the full path with every namespace. `path` is your own
+checkout of it on this machine, as a whole path. `authors` says how authors work in it: a
+count of worktrees, or `"main"` for one author in the checkout itself; it is 1 when left out.
+"Where authors work", below, has what each does. `webhook_channel` is in "A webhook channel",
+below, and `[[project.checkout]]` in "A checkout on another machine".
+
+A project's `[project.settings]` holds this machine's settings for it, the same keys as
+`[settings]`.
+
+### Settings
+
+`[settings]` holds the settings of how this daemon runs agents, for every project: `runner`,
+`permission`, `machine`, `remind_after`, `reminders`, `starts`, `sync_every` and `ci_every`.
+A table named for a role, such as `[settings.reviewer]`, holds that role's values.
+`[project.settings]`, an area's `[area.settings]` and a `[[milestone]]`'s
+`[milestone.settings]` hold the same keys for that project, area or milestone. `docs/settings.md`
+has each setting, the levels it is read at and what it does.
+
+A setting whose home is the project file, such as `ci` or `review_rounds`, is refused here,
+naming the project file and its key there. So are `runtime`, `model` and `effort`, which an
+`[[agent]]` gives.
+
+A `[[milestone]]` names its project or area with `of`, and its name as the tracker names it.
+In Jira, that is a fix version.
+
+### Areas
+
+An `[[area]]` is a set of projects that work together, such as an interface and the service
+behind it: `docs/areas.md` says why it exists and how an issue across several repositories
+is worked. When one tracker project holds the issues of all its repositories, the area names
+it with `tracker` and `tracker_project`, both or neither, and its projects' own trackers are
+not read. An area shares its ids with the projects, and a project is in one area at most.
+
+### Agents
+
+An `[[agent]]` is what a role is started as: a runtime, a model and an effort. A group names
+one for all the roles it runs with `agent`, and one for a single role with `agents`, which
+wins over `agent`. The machine file is refused when a role a group does has no agent, when a
+group names an agent that is not listed, or when `agents` names a role the group does not do.
+
+| `runtime` | Program | `model` | `effort` |
+|---|---|---|---|
+| `claude` | Claude Code | `opus`, `sonnet`, `haiku` and the other names Claude Code takes, or `claude-*` | `low`, `medium`, `high`, `xhigh` or `max`, passed as `--effort` |
+| `codex` | Codex CLI | `gpt-*`, such as `gpt-5-codex`, or `o1*`, `o3*`, `o4*`, `codex-*` | `minimal`, `low`, `medium`, `high` or `xhigh`, passed as `-c model_reasoning_effort=E` |
+| `gemini` | Gemini CLI | `gemini-*`, such as `gemini-2.5-pro`, or `auto`, `pro`, `flash`, `flash-lite` | none: Gemini CLI has no effort option |
+| `opencode` | opencode | `provider/model`; OpenRouter's models are `openrouter/...` | `none`, `minimal`, `low`, `medium`, `high`, `xhigh` or `max`, as the model's variant `provider/model#E`; which of them a model has depends on its provider |
+
+`docs/settings.md`, "What each runtime takes", has the full lists, the program each runtime
+starts and how each `permission` value reaches it.
+
+An effort the runtime does not take is refused, naming the ones it takes. An agent with no
+effort, on a runtime that takes one, is refused too, and an effort on `gemini` is refused,
+naming the runtimes that take one. `temet-work check` prints each agent with the program and
+arguments it would start.
+
+The runtime, model and effort of an agent come only from the agents in the machine file,
+and for one issue from a person or a plan. `temet-work set rota#12 model opus` gives one
+issue another model, recorded for the runtime its author runs, and a refiner's plan may name
+a model or an effort for the issue's author. A value at a project, area, milestone or global level is
+not read, and `temet-work set` refuses one there (`docs/settings.md`, "Runtime, model and
+effort").
+
+## Where authors work
+
+Each issue's author works in a folder of its own: a worktree, or the project's main folder.
+A refiner, reviewer, arbiter or investigator never works in one: it runs in an empty folder
+of the daemon's, `readers/PROJECT` beside the event log, which the daemon makes before such
+an agent starts and never empties.
+
+Before each agent starts in a folder, the `claude` runtime marks the folder trusted
+(`hasTrustDialogAccepted`) in Claude Code's own user file, `.claude.json` in the folder
+`CLAUDE_CONFIG_DIR` names, else in your home folder. It changes only that folder's entry
+and leaves a folder already trusted alone. For a folder on another machine this happens on
+that machine, in its user file ("A checkout on another machine", below). An agent stopped at
+a prompt the daemon cannot answer is listed under Problems with its name, its folder and the
+prompt, and the line goes when the agent goes on or ends. An agent whose turn ended in an
+error, such as a usage limit, is listed the same way with the line its turn ended on
+(`docs/architecture.md`, "Who coordinates").
+
+### Worktrees
+
+With `authors = 3`, temet-work makes three git worktrees of the checkout at `path`, in
+`worktrees/rota/1`, `worktrees/rota/2` and `worktrees/rota/3` beside the event log
+(`~/.local/state/temet-work/worktrees/rota/1` with the default log). They share the
+checkout's `.git`. temet-work makes, sets up and removes them through herdr-core on the
+checkout's machine, never on the daemon's loop.
+
+Before an issue's author starts in a worktree, temet-work makes it ready:
+
+1. It fetches from the code host.
+2. It puts the worktree at the head of the default branch, detached, since your checkout
+   holds the default branch itself.
+3. It removes whatever an earlier author left uncommitted.
+4. It runs the project's `setup` there, such as `uv sync`.
+
+The author starts only after `setup` exits 0, so no author branches from leftover changes or
+works without the project's dependencies. A `setup` that fails starts no author, and
+`temet-work status` shows a problem naming the command, the worktree, the exit code and the
+last lines of its output.
+
+Lowering `authors` removes the worktrees no issue holds. One an issue holds goes once that
+issue finishes. temet-work never changes the files or the branch of your checkout at `path`;
+it makes worktrees of it.
+
+### The main folder
+
+With `authors = "main"`, the one author works in `path` itself, under the rules in "A project
+worked in its main folder", above: it starts only while the checkout is clean and on its
+default branch, and temet-work's only change there is switching it back to the default
+branch after a merge.
+
+### No two authors share a path
+
+The machine file is refused, at start and on each save, when:
+
+- two checkouts on one machine have the same path;
+- one checkout's path lies inside another's;
+- a checkout's path lies inside the worktrees folder, or the worktrees folder inside it;
+- a project's `path` is missing or is not a checkout of the project's repository.
+
+Each refusal names both entries, or the path. An author never starts in a folder another
+issue holds.
+
+## Groups and stages
+
+A group takes issues from its `projects`, its `areas` (each area's own issues and those of
+its projects) and its `milestones`, first to last, or every issue when `milestones` is left
+out. It does only the stages in `does`:
+
+| Stage | What the group does |
 |---|---|
-| Configuration | `$XDG_CONFIG_HOME/temet-work/config.toml` (`~/.config/temet-work/config.toml`), or `--config FILE` |
-| Event log | `$XDG_STATE_HOME/temet-work/events.jsonl` (`~/.local/state/temet-work/events.jsonl`), or `--log FILE` |
+| `refine` | Takes new issues, `refining_at_once` at a time, and starts a refiner on each to write its plan |
+| `author` | Starts an author on a ready issue once a folder is free, and from then on holds the issue |
+| `review` | Starts the reviewer of each round |
+| `arbitrate` | Starts the arbiter when the review rounds run out |
+| `investigate` | Starts an investigator when its queue runs short, which reads the projects and files issues |
 
-The daemon works in batches: it takes in whatever has come (a request, an agent's new state
-from herdr-core, a part's finished work, a time a part asked to be called at), applies it, syncs
-the event log once, and only then answers and starts the batch's work (`docs/architecture.md`,
-"The event loop"). With nothing coming in and nothing due it waits; it runs nothing on a fixed
-clock. It prints each new problem to stderr. `--once` asks each part once what is due, runs that
-work to its end, and prints the state as text. `--hold` starts
-the daemon held, as `temet-work hold` holds it (`docs/commands.md`, "Holding the daemon"):
-the hold is logged before the configuration is applied and before the first batch, so the
-daemon comes back without starting anything, and `temet-work resume` lifts it. A log that
-is held already stays held, with or without the flag.
+A group without `does` is refused. Two groups that do the same stage for the same project and
+milestone are refused when the file is read, since only one group's agent can run a stage:
+
+```text
+groups planning and watch both refine rota's Next issues, but only one group's agent can run a stage: take refine out of one's does, or give them other projects or milestones
+```
+
+A group that leaves `milestones` out covers every milestone, so it shares a stage with any
+group that does that stage for the same project.
+
+An issue whose next stage no group does waits, and `temet-work status` and `temet-work
+issue` say so, such as `no group authors rota's Next issues`, or `no group refines rota's
+issues with no milestone` for an issue with no milestone.
+
+### Taking issues and starting authors
+
+A group that refines takes its projects' new issues in milestone order, then in the
+tracker's order. A group that authors starts an author on a ready issue when one of the
+project's folders is free (on the issue's `machine`, when that setting names one) and every
+issue in the issue's "Depends on" lines is done. A project with `authors = 2` has at most two
+authors working at once. A folder whose issue has merged or been closed is not free while
+that issue's author still runs, as when its stop failed. Reviewers and arbiters come from the
+group that holds the issue when it does that stage, else from the group that does the stage
+for the issue's project and milestone.
+
+A merged pull request named in a "Depends on" line counts as done. In such a line, `#491` is
+number 491 of the same project. An issue of another project or area has that project's or
+area's id, or its tracker's name for it, before the number: `klatch#4` or `owner/repo#4`.
+For a dependency the daemon has not synced, a sync asks the tracker of its project or area
+whether it is closed. When no configured tracker can be asked about it, or the tracker answers
+with an error, `temet-work status` lists the dependency under Problems with the reason, and
+the issue waits. The dependency is also listed under Problems when the tracker says it is open
+but a sync of its project or area, once one has worked, does not list it, as GitHub lists no
+pull request among the issues. The daemon then never syncs it, and the issue waits on it.
+
+### Out of scope
+
+An issue leaves a group's scope when the group no longer lists its milestone, project or
+area, because the issue moved or the group changed. An agent already working on it
+finishes its step: a refiner its plan, an author its change or the fixes it has heard, a
+reviewer its round, an arbiter its ruling. After that the group does not start an agent on
+it, send a fix or a new review round, or merge an approved change. The issue keeps its
+work folders and its idle author, which hold its branch and what the author knew.
+`temet-work status` and `temet-work issue` show its stage followed by "out of scope".
+Three cases go differently:
+
+- A refined issue no author has started on holds no agent or folder, so another group
+  that authors it takes it, without refining it again.
+- A refining issue whose refiner stops before its plan is in goes back to the new issues.
+  It holds no refining slot while it is out, and is refined from the start when a group
+  takes it.
+- An issue with one of its pull requests merged finishes: the rest merge in the plan's
+  order, then it is done and closed in its tracker.
+
+When the issue is back in its group's lists it carries on from the stage it reached: the
+agent that stage needs starts or is told, or the merge goes ahead. An issue with a plan is
+not refined again.
+
+### The work queue and investigations
+
+A group that refines or authors has a work queue: the refining, ready and new issues in its
+scope (its milestones, projects and areas), meaning those it is refining or has refined and
+not started, and those no group has taken yet. An issue moved out of them does not hold off
+an investigator, and counts again once it is back. Refining and new issues count whatever
+they depend on. A ready issue counts only while it would start once a folder is free, even
+in a project with none yet, decided by the same rule that starts its author: its group
+covers it and every issue in its "Depends on" lines is done. A group that only investigates
+holds no issue, so its queue is the open issues of its projects and milestones, whichever
+group holds them.
+
+`temet-work status` lists each ready issue that would not start under Waiting, with a line
+for each reason:
+
+- `rota#44 waiting on rota#51, never synced`: the daemon holds no issue by that name, in the
+  issue's own project or another, so nothing says it is done.
+- `rota#44 waiting on rota#51, out of scope (Later is not a milestone of core)`: the
+  dependency is open and in a milestone the group does not take, even when another group takes
+  it. The brackets say `no group covers it` when no group covers the dependency at all. A
+  dependency on a repository that no project or area matches is one no group covers: no tracker
+  is asked about it, and the line shows it as the issue's text writes it, such as `nowhere#5`.
+- `rota#44 waiting on rota#51, not done (working)`: the dependency is open and in scope, at
+  the stage in the brackets. It counts in its own place while it is new, refining or ready.
+- `rota#44 waiting, out of scope (Later is not a milestone of core)`: the group no longer
+  covers the issue itself, and no other group does. The brackets name what the group no longer
+  lists: the milestone, the project or area, or, for an issue with no milestone, `it has no
+  milestone`.
+
+An open dependency in scope is followed to its own dependencies, and the line names the one
+where that walk ends: one whose own open dependencies all lead back to it, as in a cycle,
+where each of two issues names the other. `through rota#47` names the issues between when
+rota#44 reaches it through rota#47. The issue counts again once nothing holds it: the
+dependency is done or back in scope, its "Depends on" line is gone, or the issue is back in its
+group's lists.
+
+When the queue of a group that investigates holds fewer than `queue_low` issues, the daemon
+starts one investigator for it. Left out, `queue_low` is twice the folders of the group's
+projects and of the projects in its areas, or 2 when they have none; 0 starts no
+investigator. The next one starts once the queue is short again and `investigate_every`
+minutes have passed since the last one ended: 120 when left out, and at least 1. A group
+never investigated may start one at once. `temet-work status` shows how many issues the
+group's queue holds, the count compared with `queue_low`, beside `queue_low` itself, and
+`investigating: investigator-N` while one runs.
+
+The investigator holds no folder and changes no file. It runs in the daemon's empty folder
+for the group's first project, as a refiner or reviewer does (`docs/settings.md`, "Which
+machine an agent runs on"). It reads each project's docs for planned work that is not built
+and the open issues, and files an issue for each planned item no open issue covers
+(`temet-work file`, `docs/commands.md`). It reads docs and code at the current head of each
+repository's default branch, not as a checkout's files stand: it fetches, then reads with `git
+show` or in a separate checkout outside the checkouts its brief names and the folder it runs
+in. A project's `[investigate] focus` adds lines to its brief.
+
+Each issue it files goes in the last milestone of the group's list unless it names another
+the group takes, and is in the loop as soon as it is filed.
+
+Closing an issue is how a person says no to it: the brief lists the issues a person closed in
+the group's projects and areas, as many as fit, `temet-work closed GROUP` prints every one,
+and the investigator files none of them again. The list holds issues the daemon saw open
+while syncing. A close in the tracker counts as a person's unless the daemon made it after
+the issue's last pull request merged, or one of the issue's pull requests had merged before
+it, since a pull request can close its issue as it merges. For the same reason the daemon
+ignores a close while the issue merges. Reopening a done issue clears the merge. A person who
+wants a listed issue built reopens it.
+
+The investigation ends when the investigator runs `temet-work investigated GROUP` or its
+session ends. An idle investigator is reminded and then stopped after `remind_after` and
+`reminders`, like any agent the loop waits on.
+
+## CI and merging
+
+temet-work runs no check of its own. While `[checks] ci` is true, it reads the result of the
+project's own CI from the code host, and a pull request merges once its review approved and
+its CI passed, in the way `[merge] how` says. With `ci = false` the project has no CI, and the
+reviewer runs the plan's checks.
+
+After the merge the issue is done and is closed in its tracker. temet-work runs no command
+after a merge, and neither file has `deploy`, `verify` or `run_in`: the project's own CI
+deploys, when it does. The one step temet-work takes after a merge is switching a main
+folder back to its default branch.
 
 ## Jira
 
-A project whose issues are in Jira Cloud names the tracker `jira` and its project key:
+A project whose issues are in Jira Cloud names the tracker in its project file, with the
+Jira project key:
 
 ```toml
-[[project]]
-id = "eng"
-tracker = "jira"
-name = "ENG"              # the Jira project key
-repo = "temet-ai/eng"     # Jira holds no code: name the code host's repository
-code_host = "github"
+# .temet-work/config.toml
+[project]
+tracker = "jira"  # the tracker that holds its issues, by its id in this build; the code host's own tracker when left out
+tracker_project = "WATCH"  # the tracker's name for the project, such as a project key; the repository's name when left out
 ```
 
-An area can name a Jira project the same way with `tracker = "jira"` and `tracker_project = "ENG"`.
+Its code stays where its `repo` in the machine file says. An area names a Jira project the
+same way, in the machine file, with `tracker = "jira"` and `tracker_project = "WATCH"`.
 
 The service calls the Jira Cloud REST API v3 with `curl`. The site and the sign-in come from
-the daemon's environment, never from this file:
+the daemon's environment, never from either file:
 
 | Variable | Holds |
 |---|---|
@@ -62,25 +775,28 @@ Closing an issue takes the transition that leads to a Done status.
 
 ## GitLab code host
 
-A project whose merge requests are on GitLab names the code host `gitlab`, whatever its tracker:
+A project whose merge requests are on GitLab says so in its `repo`, with the full path and
+every namespace:
 
 ```toml
+# ~/.config/temet-work/config.toml
 [[project]]
-id = "rota"
-tracker = "github"
-name = "example-org/rota"
-code_host = "gitlab"
-repo = "example-group/sub/rota"   # the full group path, with every namespace
+id = "rota"  # a short name, used in issue ids such as rota#12
+repo = "gitlab:ankh-morpork/watch/rota"  # the code host and its name for the repository, as host:owner/name
+path = "/home/vimes/src/rota"  # the person's own checkout of the repository on this machine
+authors = 2  # how many authors work at once, each in a git worktree temet-work makes of path; "main" for one author in path itself
 ```
 
-`repo` is the full path with its namespaces. The service runs `glab`, so `glab` must be
-signed in (`glab auth login`) for the daemon's user, and no token goes in this file. It
-reaches the host `glab` uses by default; for another one, set `GITLAB_HOST` for the daemon.
-A pipeline reads as failed as soon as a job that may not fail has failed. A merge request is
-merged at once, in the way the `merge` setting says (`squash`, `merge` or `rebase`), and
-`glab` is not asked to remove its source branch. After one repository of an area's issue
-merges, the next waits for the newest pipeline of that commit on the target branch; one held
-at a manual job has not passed and is listed as a problem until someone runs the job.
+temet-work has no GitLab tracker, so the project's own file names one: `tracker = "jira"`, or
+`tracker = "github"` with the GitHub repository as `tracker_project`.
+
+The service runs `glab`, so `glab` must be signed in (`glab auth login`) for the daemon's
+user, and no token goes in either file. It reaches the host `glab` uses by default; for
+another one, set `GITLAB_HOST` for the daemon. A pipeline reads as failed as soon as a job
+that may not fail has failed. A merge request is merged at once, in the way `[merge] how`
+says, and `glab` is not asked to remove its source branch. After one repository of an area's
+issue merges, the next waits for the newest pipeline of that commit on the target branch; one
+held at a manual job has not passed and is listed as a problem until someone runs the job.
 
 ## A webhook channel
 
@@ -123,16 +839,16 @@ the channel or the webhook. To set one up for `ankh-morpork/watch`:
      -f 'events[]=push'
    ```
 
-4. Set the project's `webhook_channel`, in the file or with `temet-work set watch
+4. Set the project's `webhook_channel` in the machine file, or with `temet-work set watch
    webhook_channel https://smee.io/AbCdEf123`:
 
    ```toml
+   # ~/.config/temet-work/config.toml
    [[project]]
-   id = "watch"
-   tracker = "github"
-   name = "ankh-morpork/watch"
-   [project.settings]
-   webhook_channel = "https://smee.io/AbCdEf123"
+   id = "watch"  # a short name, used in issue ids such as rota#12
+   repo = "github:ankh-morpork/watch"  # the code host and its name for the repository, as host:owner/name
+   path = "/home/vimes/src/watch"  # the person's own checkout of the repository on this machine
+   webhook_channel = "https://smee.io/AbCdEf123"  # the address the repository's webhook deliveries stream from; its issues and pull requests are read on a timer when left out
    ```
 
 `webhook_channel` is read for a project only, and only a person sets it. What each delivery
@@ -163,241 +879,10 @@ A project without a channel is read every `sync_every` and `ci_every`, as before
 that failed while the channel is connected, until it works. A pull request whose read found no
 CI run is read once more `ci_every` later, since no delivery may come for it: CI that skips the
 change, as for one that touches only docs, or a pull request that conflicts, starts no run.
-So is one whose second read found none either, once its `ci` setting is set to false, as the
+So is one whose second read found none either, once its project's `ci` is set to false, as the
 problem line asks: that read reports its checks as passed.
 
-## Example
-
-```toml
-# A project: a repository and the tracker its issues come from.
-[[project]]
-id = "radar"              # short id, used in issue ids such as radar#44
-tracker = "github"        # the tracker service
-name = "temet-ai/radar"   # the tracker's name for it
-# code_host = "github"    # where its pull requests are ("github" or "gitlab"); the tracker when left out
-# repo = "temet-ai/radar" # the code host's name for it; name when left out
-# ci = false              # its pull requests run no CI; the plan's checks are left to the reviewer
-
-# Settings (docs/settings.md): [settings] is global, [settings.reviewer] is for one role,
-# and takes only the settings that take a role (docs/settings.md, Roles).
-# A model belongs to a runtime, so a `model` table names the runtime each one is for.
-# [settings]
-# runtime = "claude"
-# [settings.model]
-# claude = "sonnet"
-# [settings.reviewer]
-# runtime = "codex"
-#
-# A project's, an area's and a milestone's own: under the project, the area or [[milestone]].
-# [project.settings.model]
-# claude = "haiku"
-#
-# [[milestone]]
-# of = "radar"                 # a project or an area
-# name = "Slack sign-in rework"
-# [milestone.settings.model]
-# claude = "opus"
-
-# A work folder: a checkout an author works in, one issue at a time.
-[[folder]]
-id = "radar-1"
-project = "radar"
-path = "/home/me/src/radar-1"
-# machine = "local"       # the default
-
-[[folder]]
-id = "radar-2"
-project = "radar"
-path = "/home/me/src/radar-2"
-
-# An area: projects that work together (docs/areas.md). When one tracker project
-# serves all of them, the area names it and its projects name no tracker of their own.
-# [[area]]
-# id = "guild"
-# name = "Thieves' Guild"
-# projects = ["guild-ui", "guild-api"]
-# tracker = "jira"
-# tracker_project = "GLD"
-
-# A group: agents working through some projects' issues.
-[[group]]
-id = "group-1"
-name = "Group 1"
-projects = ["radar"]
-# areas = ["guild"]                        # whole areas: their own issues and their projects'
-milestones = ["Slack sign-in rework"]   # first to last; leave out for every issue
-refining_at_once = 1                    # the default
-# queue_low = 4                         # starts an investigator below this many issues in its queue
-# investigate_every = 120               # minutes from one investigation's end to the next; the default
-```
-
-A group takes its projects' open issues in milestone order, then in the tracker's order.
-It refines `refining_at_once` issues at a time. It starts an author on a refined issue
-when one of the project's folders is free (on the issue's `machine`, when that setting
-names one) and every issue in the issue's "Depends on" lines is done. A project with two
-folders has at most two authors working at once. A folder whose issue has merged or been
-closed is not free while that issue's author still runs, as when its stop failed.
-
-A merged pull request named in a "Depends on" line counts as done. In such a line, `#491` is
-number 491 of the same project. An issue of another project or area has that project's or
-area's id, or its tracker's name for it, before the number: `klatch#4` or `owner/repo#4`.
-For a dependency the daemon has not synced, a sync asks the tracker of its project or area
-whether it is closed. When no configured tracker can be asked about it, or the tracker answers
-with an error, `temet-work status` lists the dependency under Problems with the reason, and
-the issue waits. The dependency is also listed under Problems when the tracker says it is open
-but a sync of its project or area, once one has worked, does not list it, as GitHub lists no
-pull request among the issues. The daemon then never syncs it, and the issue waits on it.
-
-An issue leaves a group's scope when the group no longer lists its milestone, project or
-area, because the issue moved or the group changed. An agent already working on it
-finishes its step: a refiner its plan, an author its change or the fixes it has heard, a
-reviewer its round, an arbiter its ruling. After that the group does not start an agent on
-it, send a fix or a new review round, or merge an approved change. The issue keeps its
-work folders and its idle author, which hold its branch and what the author knew.
-`temet-work status` and `temet-work issue` show its stage followed by "out of scope".
-Three cases go differently:
-
-- A refined issue no author has started on holds no agent or folder, so another group
-  whose lists cover it takes it, without refining it again.
-- A refining issue whose refiner stops before its plan is in goes back to the new issues.
-  It holds no refining slot while it is out, and is refined from the start when a group
-  takes it.
-- An issue with one of its pull requests merged finishes: the rest merge in the plan's
-  order, then it is done and closed in its tracker.
-
-When the issue is back in its group's lists it carries on from the stage it reached: the
-agent that stage needs starts or is told, or the merge goes ahead. An issue with a plan is
-not refined again.
-
-A group's work queue is the refining, ready and new issues in its scope (its milestones,
-projects and areas): those it is refining or has refined and not started, and those no group
-has taken yet. An issue moved out of them does not hold off an investigator, and counts again
-once it is back. Refining and new issues count whatever they depend on. A ready issue counts
-only while it would start once a work folder is free, even in a project with none yet, decided
-by the same rule that starts its author: its group covers it and every issue in its "Depends
-on" lines is done.
-`temet-work status` lists each ready issue that would not start under Waiting, with a line for
-each reason:
-
-- `radar#44 waiting on radar#51, never synced`: the daemon holds no issue by that name, in the
-  issue's own project or another, so nothing says it is done.
-- `radar#44 waiting on radar#51, out of scope (Later is not a milestone of core)`: the
-  dependency is open and in a milestone the group does not take, even when another group takes
-  it. The brackets say `no group covers it` when no group covers the dependency at all. A
-  dependency on a repository that no project or area matches is one no group covers: no tracker
-  is asked about it, and the line shows it as the issue's text writes it, such as `nowhere#5`.
-- `radar#44 waiting on radar#51, not done (working)`: the dependency is open and in scope, at
-  the stage in the brackets. It counts in its own place while it is new, refining or ready.
-- `radar#44 waiting, out of scope (Later is not a milestone of core)`: the group no longer
-  covers the issue itself, and no other group does. The brackets name what the group no longer
-  lists: the milestone, the project or area, or, for an issue with no milestone, `it has no
-  milestone`.
-
-An open dependency in scope is followed to its own dependencies, and the line names the one
-where that walk ends: one whose own open dependencies all lead back to it, as in a cycle,
-where each of two issues names the other. `through radar#47` names the issues between when
-radar#44 reaches it through radar#47. The issue counts again once nothing holds it: the
-dependency is done or back in scope, its "Depends on" line is gone, or the issue is back in its
-group's lists.
-
-When the queue holds fewer than `queue_low` issues, the daemon starts one investigator for
-the group. Left out, `queue_low` is twice the work folders of the group's projects and of
-the projects in its areas, or 2 when they have none; 0 starts no investigator. The
-investigator holds no work folder and changes no file. It runs in the daemon's empty folder
-for the group's first project, as a refiner or reviewer does (`docs/settings.md`, "Which
-machine an agent runs on"). It reads each project's docs for planned work that is not built
-and the open issues, and files an issue for each planned item no open issue covers
-(`temet-work file`, `docs/commands.md`). It files none for a defect in merged work: review
-blocks on a defect a pull request brings in, so the defect is fixed in that pull request.
-It reads docs and code at the current head of each repository's default branch, not as a
-checkout's files stand: it fetches, then reads with `git show` or in a separate checkout
-outside the checkouts its brief names and the folder it runs in. Each issue it files goes in
-the last milestone of the group's list unless it names another the group takes, and is in
-the loop as soon as it is filed. A project's `investigate` setting adds lines to the
-investigator's brief (`docs/settings.md`). Closing an issue is how a person says no to it:
-the brief lists the issues a person closed in the group's projects and areas, as many as
-fit, `temet-work closed GROUP` prints every one, and the investigator files none of them
-again. The list holds issues the daemon saw open while syncing. A close in the tracker counts as a person's unless the daemon made it after
-the issue's last pull request merged, or one of the issue's pull requests had merged before
-it, since a pull request can close its issue as it merges. For the same reason the daemon
-ignores a close while the issue merges. Reopening a done issue clears the merge. A
-person who wants a listed issue built reopens it.
-
-The investigation ends when the investigator runs `temet-work investigated GROUP` or its
-session ends. An idle investigator is reminded and then stopped after `remind_after` and
-`reminders`, like any agent the loop waits on. The next one starts once the queue is short
-again and `investigate_every` minutes have passed since the last one ended: 120 when left
-out, and at least 1. A group never investigated may start one at once. `temet-work status`
-shows how many issues the group's queue holds, the count compared with `queue_low`, beside
-`queue_low` itself, and `investigating: investigator-N` while one runs.
-
-The daemon reaches herdr-core at `HC_TERMINAL_SOCKET`, else at
-`$XDG_RUNTIME_DIR/herdr-core/default.sock`.
-
-Settings at every level, from global down to one task, are in `docs/settings.md`. The
-tables `[settings]` (with `[settings.<role>]` inside it), `[project.settings]`,
-`[area.settings]` and `[[milestone]]` become `SettingSet` events recorded as set by
-`file`. The daemon reads the file when it starts and again each time it is saved, and
-applies what changed ("Changing the file while the daemon runs", below). A `model` table in any of them, or in a role's table, gives a model per
-runtime: `[settings.model]` with `claude = "sonnet"` is the setting `model.claude`. A
-plain `model = "..."` is recorded as `model.<runtime>` of the file's global runtime (its
-`[settings]` `runtime`, else the build's default), and stops the daemon at start, naming
-`model.<runtime>`, in a table whose scope and role run another runtime. A runtime a person
-set by command counts for that as well as one the file gives, except where it is the
-global runtime a person moved. A group's `model` and a project's `ci` are still accepted
-and are read as settings at their level, so an existing file behaves as before.
-temet-work does not deploy: `deploy`, `verify` and `run_in`, on a project or in a settings
-table, are still accepted and not read, and the daemon names them in one line on standard
-error each time it reads the file. A group's `model` is bound to the file's global runtime and never
-stops the start; under a project on another runtime, that project's agents run their
-runtime's default. A key the
-daemon does not know is an error naming the key, and so is a key in a role's table that
-takes no role (`docs/settings.md`, Roles). `sync_every` or `investigate` in a
-`[[milestone]]`'s settings stops the daemon at start, naming the levels that read it
-(`docs/settings.md`, "The settings"). A value that names a runtime or runner the
-build does not have, or a model for such a runtime, stops the daemon at start, with the
-ones it has listed, and so does a build with no default runtime or runner and no global
-value for it. What a person or an agent has set since is not overwritten by the file; a
-value taken out of the file is unset.
-
-Listing a folder under `[[folder]]` is your choice to let authors work in it. A refiner,
-reviewer, arbiter or investigator runs in a folder of the daemon's instead, `readers/PROJECT`
-beside the event log, which the daemon makes before such an agent starts and never empties.
-Before each agent starts in a folder, the `claude` runtime marks the folder trusted
-(`hasTrustDialogAccepted`) in Claude Code's own user file, `.claude.json` in the folder
-`CLAUDE_CONFIG_DIR` names, else in your home folder. It changes only that folder's entry
-and leaves a folder already trusted alone. For a folder on another machine this happens
-on that machine, in its user file ("A work folder on another machine", below). An agent
-stopped at a prompt the daemon cannot answer is listed under Problems with its name, its
-folder and the prompt, and the line goes when the agent goes on or ends. An agent whose
-turn ended in an error, such as a usage limit, is listed the same way with the line its
-turn ended on (`docs/architecture.md`, "Who coordinates").
-
-Each project, folder and group in the file becomes an event in the log the first time the
-daemon reads it, and again when the daemon finds it changed. One the file no longer lists
-is removed by an event too (`FolderRemoved`, `ProjectRemoved`, `GroupRemoved`), and what is
-in the loop finishes first:
-
-- A removed folder that an issue holds stays until that issue lets it go and no agent
-  that held it still runs; then it goes. No new author starts in it. A free one goes at
-  once.
-- A removed group takes no new issue and starts no investigation. Its issues in the loop
-  (refining, ready, or further on) finish, and then it goes. Its new issues stay new.
-- A removed project's issues are no longer synced or taken for refining. Those an agent
-  works on finish, their pull requests merge and their issues close in the tracker as
-  before, even though no group lists the project any more. They keep the settings the file
-  gave the project and its milestones (`ci`, `merge`, `[project.settings]`,
-  `[[milestone]]`), so they merge as they would have. Then it goes, with its new and ready
-  issues, which no work folder is left for, its milestones and those settings. A setting a
-  person gave it with `temet-work set` stays, for when the project is listed again.
-- `temet-work status` marks what is still finishing: `; leaving` at the end of a project's
-  or group's line, and a `Leaving` section listing each folder with the issue or agent that
-  holds it. `status --json` gives a group `"leaving": true`.
-- The checkout on disk is left alone: the daemon only stops using it.
-- Listing the item in the file again adds it back, while it is still finishing or after
-  it has gone.
-
-## Changing the file while the daemon runs
+## Changing the machine file while the daemon runs
 
 The daemon watches the file's folder (inotify, on Linux), so a save is applied at once,
 however the editor saves: by writing the file, or by renaming a new file over it. A file
@@ -408,12 +893,13 @@ daemon reads the file again in case one of them was a save. `temet-workd --once`
 watch.
 
 A saved file the daemon refuses changes nothing: one it cannot read, one that does not
-parse or holds a key it does not know, one whose settings name a runtime or runner the
-build does not have, and one that would leave the build unable to start. What stops the
-daemon at start is refused whole on a save, so no part of such a file is applied. The
-daemon keeps the file it last applied and lists the reason under Problems, in `status` and
-in the desktop app, as `config: PATH: REASON; the daemon keeps the file it last read`. The
-next good save applies and clears it.
+parse or holds a key it does not know, one in the old shape, one that names a value that is
+not true of this machine (what `temet-work check` names), and one that would leave the build
+unable to start. What stops the daemon at start is refused whole on a save, so no part of
+such a file is applied. The daemon keeps the file it last applied and lists the reason under
+Problems, in `status` and in the desktop app, as `config: PATH: REASON; the daemon keeps the
+file it last read`. The next good save applies and clears it. Run `temet-work check` before
+you save to see what the daemon would say.
 
 A save that changes `daemon_host` applies it too: the next agent started on another
 machine reaches the daemon by the new name. An agent already running there keeps the
@@ -424,26 +910,84 @@ was starting is applied too. When the watch stops, as when the file's folder is 
 `config` under Problems says so, and a later save is not applied until the daemon starts
 again.
 
-## A work folder on another machine
+Each project, folder and group in the file becomes an event in the log the first time the
+daemon reads it, and again when the daemon finds it changed. The folders are the worktrees
+and main folders the projects' `authors` give, with ids such as `rota/1`, `rota/main` and
+`rota@mac/1`. One the file no longer lists is removed by an event too (`FolderRemoved`,
+`ProjectRemoved`, `GroupRemoved`), and what is in the loop finishes first:
 
-An agent can run on another machine, in a checkout there. Give the folder that machine
-and say how the machine reaches the daemon:
+- A removed folder that an issue holds stays until that issue lets it go and no agent
+  that held it still runs; then it goes, and temet-work removes the worktree. No new author
+  starts in it. A free one goes at once.
+- A removed group takes no new issue and starts no investigation. Its issues in the loop
+  (refining, ready, or further on) finish, and then it goes. Its new issues stay new.
+- A removed project's issues are no longer synced or taken for refining. Those an agent
+  works on finish, their pull requests merge and their issues close in the tracker as
+  before, even though no group lists the project any more. They keep the settings they had
+  (`[project.settings]`, `[[milestone]]` and the project file's), so they merge as they would
+  have. Then it goes, with its new and ready issues, which no folder is left for, its
+  milestones and those settings. A setting a person gave it with `temet-work set` stays, for
+  when the project is listed again.
+- `temet-work status` marks what is still finishing: `; leaving` at the end of a project's
+  or group's line, and a `Leaving` section listing each folder with the issue or agent that
+  holds it. `status --json` gives a group `"leaving": true`.
+- Your own checkout at `path` is left alone: the daemon only stops using it.
+- Listing the item in the file again adds it back, while it is still finishing or after
+  it has gone.
 
-```toml
-daemon_host = "omit"      # this machine, as the other machine's ssh names it
+## A machine file in the old shape
 
-[[folder]]
-id = "radar-mac"
-project = "radar"
-machine = "mac"           # a machine herdr-core knows (`hc machine add`)
-path = "/Users/me/projects/radar"
+A machine file written before the two files existed has `[[folder]]` entries, groups without
+`does`, a group's `model`, or a project with `name` and no `repo`. The daemon does not start
+on one. It stops with one message that names each old key and the key that replaced it:
+
+```text
+/home/vimes/.config/temet-work/config.toml: this file is in the shape before temet-work#271, which this build no longer reads; docs/configuration.md shows the new one. Replace:
+- [[folder]] (rota-1, rota-2): each [[project]] says how many authors work at once with authors = N, each in a git worktree temet-work makes of its path, or authors = "main" for one author in path itself
+- [[project]] rota name: repo = "github:ankh-morpork/rota", the code host and its name for the repository, and path, the person's own checkout
+- [[project]] rota tracker: [project] tracker in the project's own .temet-work/config.toml; the code host's own tracker when left out
+- [[group]] night has no does: name the stages it runs, such as does = ["refine", "author", "review", "arbitrate"]
 ```
 
-The daemon starts the agent through herdr-core on `machine`, with `TEMET_WORK_DAEMON=ssh://omit` in its
-environment (`ssh://omit/PATH/TO/daemon.sock` when this daemon was started with
+The same holds for `code_host`, `ci`, `deploy`, `verify` and `run_in` on a project. A save of
+such a file while the daemon runs is refused, and the daemon keeps the file it last applied.
+An event log written before the change still replays: the old folders, which the new file
+does not list, leave once their issues finish, and no issue changes stage.
+
+## A checkout on another machine
+
+An author can work on another machine, in a worktree of a checkout there. List that checkout
+under the project, and say how the other machine reaches the daemon:
+
+```toml
+# ~/.config/temet-work/config.toml
+daemon_host = "hex"  # this machine as other machines reach it over SSH; needed when a checkout is on another machine
+
+[[project]]
+id = "rota"  # a short name, used in issue ids such as rota#12
+repo = "github:ankh-morpork/rota"  # the code host and its name for the repository, as host:owner/name
+path = "/home/vimes/src/rota"  # the person's own checkout of the repository on this machine
+authors = 2  # how many authors work at once, each in a git worktree temet-work makes of path; "main" for one author in path itself
+
+[[project.checkout]]
+machine = "mac"  # another machine the runner knows that has a checkout of the repository
+path = "/Users/vimes/src/rota"  # the checkout on that machine
+authors = 2  # how many authors work there at once, each in a worktree of that checkout; "main" for one in the checkout itself
+```
+
+`machine` is a machine herdr-core knows (`hc machine add`). A project lists one checkout per
+machine, and `local`, the daemon's own machine, is the project's `path`. `authors` works
+there as on this machine, and is 1 when left out. temet-work makes, readies, sets up and
+removes that machine's worktrees through herdr-core with the same steps as on this one. It
+makes them at the path they have on this machine, under the daemon's worktrees folder
+(`/home/vimes/.local/state/temet-work/worktrees/rota/1`, with the folder id `rota@mac/1`), so
+that machine's user must be able to make that path.
+
+The daemon starts the agent through herdr-core on `machine`, with `TEMET_WORK_DAEMON=ssh://hex` in its
+environment (`ssh://hex/PATH/TO/daemon.sock` when this daemon was started with
 `TEMET_WORK_SOCKET`, so a second daemon on the same machine is reached too; the path
 after the host is the daemon's socket there, and none means its default). Every `temet-work` command the agent runs then goes over
-`ssh -o BatchMode=yes omit temet-work relay --build BUILD --host NAME [--socket PATH]`,
+`ssh -o BatchMode=yes hex temet-work relay --build BUILD --host NAME [--socket PATH]`,
 which hands the request to the daemon's local socket when `BUILD`, the build of the agent's
 `temet-work`, is the build of the running daemon. No port is opened and no new
 secret is made. `BatchMode` makes a missing
@@ -457,10 +1001,10 @@ The other machine needs five things, and each has a command that checks it:
 | Needs | Check |
 |---|---|
 | SSH access from the daemon's machine | `ssh -o BatchMode=yes mac true` on the daemon's machine |
-| SSH access back to the daemon's machine, under the name in `daemon_host` | `ssh -o BatchMode=yes omit true` on the other machine |
-| `temet-work` on the `PATH` a non-interactive SSH session gets, and on the one herdr-core runs programs with there | `ssh mac temet-work parts` and `hc exec --on mac temet-work parts`, and `ssh omit temet-work parts` from the other machine |
-| `temet-work` at the daemon's build | `ssh mac 'TEMET_WORK_DAEMON=ssh://omit temet-work status'`: at another build it is refused, naming both builds |
-| The checkout at `path`, and the agent runtime (such as `claude`) | `ssh mac 'cd /Users/me/projects/radar && git status -sb && command -v claude'` |
+| SSH access back to the daemon's machine, under the name in `daemon_host` | `ssh -o BatchMode=yes hex true` on the other machine |
+| `temet-work` on the `PATH` a non-interactive SSH session gets, and on the one herdr-core runs programs with there | `ssh mac temet-work parts` and `hc exec --on mac temet-work parts`, and `ssh hex temet-work parts` from the other machine |
+| `temet-work` at the daemon's build | `ssh mac 'TEMET_WORK_DAEMON=ssh://hex temet-work status'`: at another build it is refused, naming both builds |
+| The checkout at `path`, and the agent runtime (such as `claude`) | `ssh mac 'cd /Users/vimes/src/rota && git status -sb && command -v claude'` |
 
 The build is what `git describe --always --dirty` said where the program was built.
 `temet-workd --build` prints the build of the installed binary, which is the running
@@ -489,8 +1033,8 @@ machine, and writes nothing when the folder already is. The daemon's log has a l
 each step, in this order:
 
 ```text
-trusted: /Users/me/projects/radar on mac, for author-1
-started: author-1 on mac in /Users/me/projects/radar (terminal mac/t3)
+trusted: /home/vimes/.local/state/temet-work/worktrees/rota/1 on mac, for author-1
+started: author-1 on mac in /home/vimes/.local/state/temet-work/worktrees/rota/1 (terminal mac/t3)
 ```
 
 When the step fails, no terminal is started, and the start is listed under Problems in one
@@ -498,15 +1042,20 @@ line naming the folder, the machine and the reason, such as the command missing 
 `PATH` herdr-core uses there:
 
 ```text
-run author-1: cannot trust /Users/me/projects/radar on mac: temet-work is not on mac's PATH for programs herdr-core runs there; `hc exec --on mac which temet-work` checks it
+run author-1: cannot trust /home/vimes/.local/state/temet-work/worktrees/rota/1 on mac: temet-work is not on mac's PATH for programs herdr-core runs there; `hc exec --on mac which temet-work` checks it
 ```
 
 A `temet-work` there with no `trust-folder` command is reported as older than the daemon,
 and the line names the daemon's build, the one to update it to:
 
 ```text
-run author-1: cannot trust /Users/me/projects/radar on mac: temet-work on mac is older than this daemon (build Y): update it
+run author-1: cannot trust /home/vimes/.local/state/temet-work/worktrees/rota/1 on mac: temet-work on mac is older than this daemon (build Y): update it
 ```
+
+Any other nonzero exit ends with the first line the command wrote to standard error, such as
+`temet-work exited 1 on mac: /Users/vimes/.claude.json is not a JSON object`. The agent is
+logged as not started (`AgentNotStarted`), which counts toward no limit, and a minute later the
+daemon starts a fresh one; the line goes once a start succeeds.
 
 Once a minute the daemon also reads each live agent's session on its machine the same way:
 herdr-core runs `temet-work agent-usage RUNTIME ...` there, which reads the agent's Claude Code
@@ -514,11 +1063,6 @@ transcript or Codex rollout in that machine's own user files and prints the agen
 and usage. A `temet-work` there without the command, or a machine that cannot be reached,
 leaves the agent's last reading as it was, or its context and usage cells empty, and lists no
 problem: the reading is shown, and the loop decides nothing on it.
-
-Any other nonzero exit ends with the first line the command wrote to standard error, such as
-`temet-work exited 1 on mac: /Users/me/.claude.json is not a JSON object`. The agent is
-logged as not started (`AgentNotStarted`), which counts toward no limit, and a minute later the
-daemon starts a fresh one; the line goes once a start succeeds.
 
 A refiner, reviewer, arbiter or investigator on another machine runs in the daemon's folder for
 its project at the same path as on the daemon's machine (`readers/PROJECT` beside the event
@@ -530,7 +1074,7 @@ names `sh`, and ends with the first line the failing step wrote to standard erro
 
 The daemon does not answer Claude Code's other first-run prompt, "Allow this read outside
 the working directories?". On a new machine, start `claude --permission-mode auto` once in
-the work folder and answer it with "Yes, and keep allowing": an unattended agent stops at
+a worktree and answer it with "Yes, and keep allowing": an unattended agent stops at
 that prompt on its first read outside the folder.
 
 A failed hop says which step failed in one line: `could not connect` (ssh, either
@@ -552,60 +1096,75 @@ line, so they win over `~/.ssh/config`. After `no answer within 60 s`, or a link
 dropped in the middle of a request, the daemon may already have applied the command:
 run `temet-work issue ISSUE` before you send it again.
 
-To send one command from your own shell the same way: `TEMET_WORK_DAEMON=ssh://omit temet-work status`.
+To send one command from your own shell the same way: `TEMET_WORK_DAEMON=ssh://hex temet-work status`.
 
 ## Sending work to one machine
 
-The `machine` setting (`docs/settings.md`) names the machine whose work folders an issue's
-authors may be given, and the machine its other agents run on. This project has a checkout
-on the daemon's own machine (`local`) and one on a Mac. Agents for the issues in the milestone run on the Mac, and their reviewers
-stay on the daemon's machine:
+The `machine` setting (`docs/settings.md`) names the machine whose folders an issue's authors
+may be given, and the machine its other agents run on. Here `rota` has a checkout on the
+daemon's own machine (`local`, whatever its host name) and one on a Mac. The authors of the
+issues in milestone `Clacks rework` work on the Mac. The table is for authors only, so that
+milestone's refiners, reviewers and arbiters stay on the daemon's machine, where an agent
+other than an author runs when `machine` names none:
 
 ```toml
-daemon_host = "omit"
+# ~/.config/temet-work/config.toml
+daemon_host = "hex"  # this machine as other machines reach it over SSH; needed when a checkout is on another machine
 
 [[project]]
-id = "radar"
-tracker = "github"
-name = "temet-ai/radar"
+id = "rota"  # a short name, used in issue ids such as rota#12
+repo = "github:ankh-morpork/rota"  # the code host and its name for the repository, as host:owner/name
+path = "/home/vimes/src/rota"  # the person's own checkout of the repository on this machine
+authors = 1  # how many authors work at once, each in a git worktree temet-work makes of path; "main" for one author in path itself
 
-[[folder]]
-id = "radar-1"
-project = "radar"
-machine = "local"
-path = "/home/me/src/radar-1"
-
-[[folder]]
-id = "radar-mac"
-project = "radar"
-machine = "mac"
-path = "/Users/me/projects/radar"
+[[project.checkout]]
+machine = "mac"  # another machine the runner knows that has a checkout of the repository
+path = "/Users/vimes/src/rota"  # the checkout on that machine
+authors = 2  # how many authors work there at once, each in a worktree of that checkout; "main" for one in the checkout itself
 
 [[milestone]]
-of = "radar"
-name = "Slack sign-in rework"
+of = "rota"  # the project or area whose tracker names the milestone
+name = "Clacks rework"  # the milestone, as its tracker names it
 
-[milestone.settings]
-machine = "mac"
+[milestone.settings.author]
+machine = "mac"  # the machine an agent runs on: any with a checkout for an author, and this one for the others, when left out
 
-[milestone.settings.reviewer]
-machine = "local"
+[[agent]]
+id = "deep"  # a short name the groups' roles use
+runtime = "claude"  # the runtime that runs it, by its id in this build; temet-work parts lists them
+model = "opus"  # the model, as the runtime names it; a runtime that reaches other providers takes provider/model
+effort = "high"  # how hard it thinks, as the runtime names it; left out for a runtime that takes none (docs/settings.md lists each runtime's)
 
 [[group]]
-id = "group-1"
-projects = ["radar"]
+id = "watch"  # a short name
+projects = ["rota"]  # the projects it takes issues from
+does = ["refine", "author", "review", "arbitrate"]  # the stages it runs, from refine, author, review, arbitrate and investigate; it starts no other agent
+agent = "deep"  # the [[agent]] each role it runs is started as
 ```
 
 When no folder on that machine is free, the issue stays ready, even while a folder on
 another machine is free, and its author starts when a folder on that machine is released.
-`temet-work status` lists it as `radar#44 waiting for a work folder on mac`.
+`temet-work status` lists it as `rota#44 waiting for a work folder on mac`. A `machine`
+without `.author` moves every role: a refiner, reviewer, arbiter or investigator runs on the
+machine it names, in the daemon's folder for its project, and never waits for a folder.
 
-`machine` picks which `[[folder]]` an author is given, and so which machine it runs on. The
-folder's own `machine` field still says where that folder is. A refiner, reviewer, arbiter or
-investigator runs on the machine `machine` names, in the daemon's folder for its project, and
-never waits for a work folder. The daemon's own machine is `local`, whatever its host name.
+## Running the daemon
 
-## Starting the daemon when anything asks
+`temet-workd` works in batches: it takes in whatever has come (a request, an agent's new
+state from herdr-core, a part's finished work, a time a part asked to be called at), applies
+it, syncs the event log once, and only then answers and starts the batch's work
+(`docs/architecture.md`, "The event loop"). With nothing coming in and nothing due it waits;
+it runs nothing on a fixed clock. It prints each new problem to stderr. `--once` asks each
+part once what is due, runs that work to its end, and prints the state as text. `--hold`
+starts the daemon held, as `temet-work hold` holds it (`docs/commands.md`, "Holding the
+daemon"): the hold is logged before the configuration is applied and before the first batch,
+so the daemon comes back without starting anything, and `temet-work resume` lifts it. A log
+that is held already stays held, with or without the flag.
+
+The daemon reaches herdr-core at `HC_TERMINAL_SOCKET`, else at
+`$XDG_RUNTIME_DIR/herdr-core/default.sock`.
+
+### Starting the daemon when anything asks
 
 Under systemd, a socket unit lets anything that talks to the daemon start it: `temet-work`,
 the desktop app and an agent's MCP calls. systemd holds the socket, so the daemon can be
@@ -661,4 +1220,43 @@ cannot start gives an error, not a command that never returns.
 `scripts/install-app` builds the desktop app in release and installs `temet-work-app` beside
 the daemon, with its launcher entry, `temet-work.desktop`. A window already open watches the
 installed file and, when it changes and the build is not its own, says a restart picks it up.
-`temet-work-app --version` and `--build` print its version and build.
+`temet-work-app --version` and `--build` print its version and build. Its Add project action
+asks the questions `temet-work add` asks ("Adding a project", above).
+
+## In the code
+
+- `KEYS` in `crates/core/src/files.rs` holds every key of both files with its comment, and
+  the setting each gives a value to. `temet-work add`, the desktop app and these docs take
+  each comment from it.
+- `files::parse_project` reads the project file, and `config::Config::parse` the machine
+  file.
+- `tests/own_files.rs` reads each TOML example in this document whose first line names its
+  file, and fails when one does not load or a key's comment differs from `KEYS`.
+
+## Decided, open to change
+
+These choices were made with the two files, in
+[temet-work#271](https://github.com/temet-ai/temet-work/issues/271). The numbers are the
+decisions recorded on that issue.
+
+- Two files: what is true of the project in its repository, what is true of one machine on
+  that machine.
+- temet-work runs no CI and no command after a merge; `deploy`, `verify` and `run_in` are
+  gone (decision 120). Most projects deploy from their own CI.
+- `ready` refuses an agent's pull request that changes `.temet-work/` (decision 121), so only
+  a person changes `ci`, `review_rounds` or a brief's text.
+- A checkout on another machine is listed under its project as `[[project.checkout]]`
+  (decision 122).
+- A machine file in the old shape stops the start, naming each old key and its replacement
+  (decision 123).
+- Effort reaches Claude Code as `--effort`, Codex as `-c model_reasoning_effort` and opencode
+  as the model's variant (decision 124).
+- Runtime, model and effort come only from the machine file's agents, and for one issue from
+  a person or a plan (decision 125).
+- Worktrees live in `worktrees/<project>/<n>` beside the event log (decision 126). Worktrees
+  of the person's checkout replace clones made by hand; they share one `.git`, and
+  temet-work makes and removes them.
+- A group does only the stages in its `does`, and a group without `does` is refused
+  (decision 127).
+- Research is the investigator's work, which files issues; a group that writes findings
+  instead would need a new role.

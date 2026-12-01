@@ -147,6 +147,7 @@ fn watch_project(folders: &[&str]) -> Logged {
         project: pid("watch"),
         machine: MachineId::new("morpork"),
         path: format!("/srv/watch/{f}"),
+        kind: Default::default(),
     }));
     l.apply_all([
         Event::SettingSet {
@@ -166,6 +167,8 @@ fn watch_project(folders: &[&str]) -> Logged {
             model: None,
             queue_low: None,
             investigate_every: None,
+            does: None,
+            agents: Default::default(),
         },
     ]);
     l
@@ -315,6 +318,8 @@ fn missing_asks_again_to_stop_a_refiner_whose_plan_is_in() {
         model: None,
         queue_low: None,
         investigate_every: None,
+        does: None,
+        agents: Default::default(),
     });
     let w = l.replayed();
     assert!(w.paused(&w.issues[&watch("12")]));
@@ -481,12 +486,14 @@ fn guild() -> Logged {
             project: pid("ui"),
             machine: MachineId::new("morpork"),
             path: "/srv/ui-1".into(),
+            kind: Default::default(),
         },
         Event::FolderAdded {
             folder: FolderId::new("api-1"),
             project: pid("api"),
             machine: MachineId::new("morpork"),
             path: "/srv/api-1".into(),
+            kind: Default::default(),
         },
         Event::GroupCreated {
             group: GroupId::new("watch"),
@@ -498,6 +505,8 @@ fn guild() -> Logged {
             model: None,
             queue_low: None,
             investigate_every: None,
+            does: None,
+            agents: Default::default(),
         },
     ]);
     l
@@ -603,6 +612,8 @@ fn missing_asks_again_to_stop_the_old_author_of_a_reopened_issue_left_in_new() {
         model: None,
         queue_low: None,
         investigate_every: None,
+        does: None,
+        agents: Default::default(),
     });
     let w = l.replayed();
     assert_eq!(w.issues[&watch("12")].stage, Stage::New);

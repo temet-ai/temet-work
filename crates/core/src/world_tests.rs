@@ -21,6 +21,8 @@ fn group(milestones: &[&str], refining_at_once: usize) -> Event {
         model: None,
         queue_low: None,
         investigate_every: None,
+        does: None,
+        agents: Default::default(),
     }
 }
 
@@ -30,6 +32,7 @@ fn folder(id: &str) -> Event {
         project: ProjectId::new("ankh"),
         machine: MachineId::new("morpork"),
         path: format!("/srv/ankh/{id}"),
+        kind: Default::default(),
     }
 }
 
@@ -788,10 +791,12 @@ fn an_author_replacing_one_that_ended_is_given_the_pull_request_to_fix() {
     });
     let task = replace_author(&mut w, "author-2", "author-3");
     assert!(task.contains(GIVEN_57), "{task}");
+    // ankh's own file names no author's rules: a merge and a push.
     assert!(
-        task.contains("push your own branch with `git push --force-with-lease`"),
+        task.contains("merge that branch into your own branch, then push your own branch"),
         "{task}"
     );
+    assert!(!task.contains("--force-with-lease"), "{task}");
     assert!(
         crate::brief::before_stop(&task).ends_with("run: temet-work ready ankh#1"),
         "{task}"
@@ -876,12 +881,15 @@ fn watch_12_working() -> World {
             model: None,
             queue_low: None,
             investigate_every: None,
+            does: None,
+            agents: Default::default(),
         },
         Event::FolderAdded {
             folder: FolderId::new("w1"),
             project: pid("watch"),
             machine: MachineId::new("morpork"),
             path: "/srv/watch/w1".into(),
+            kind: Default::default(),
         },
         Event::IssueSynced {
             issue: watch_12(),
@@ -1115,7 +1123,7 @@ fn an_author_told_of_a_closed_pull_request_is_asked_for_a_number() {
 /// as the runner makes it, and the brief of a reviewer newly launched on it.
 fn told_a_reviewer(w: &World, issue: &IssueId, round: u8) -> [String; 2] {
     let i = &w.issues[issue];
-    let again = crate::brief::next_round(i, round, &w.pulled(i));
+    let again = crate::brief::next_round(i, round, &w.pulled(i), &[]);
     [again, launched_task(w, Role::Reviewer, issue)]
 }
 
@@ -1253,8 +1261,8 @@ fn a_conflict_names_the_branch_to_push() {
         assert_eq!(
             w.issues[&watch_12()].fix,
             [
-                "the pull request conflicts with the branch it merges into: rebase onto that \
-                 branch, then push watch-12-night-shift with `git push --force-with-lease`"
+                "the pull request conflicts with the branch it merges into: merge that branch \
+                 into watch-12-night-shift, then push watch-12-night-shift"
             ]
         );
     }
@@ -2067,6 +2075,7 @@ fn a_folder_moved_to_another_project_is_updated() {
         project: ProjectId::new("klatch"),
         machine: MachineId::new("morpork"),
         path: "/srv/klatch".into(),
+        kind: Default::default(),
     });
     assert_eq!(
         w.folders[&FolderId::new("f1")].project,
@@ -2243,8 +2252,8 @@ fn a_conflict_seen_in_review_or_arbitration_goes_back_with_the_same_round() {
     assert_eq!(
         w.issues[&issue("1")].fix,
         [
-            "the pull request conflicts with the branch it merges into: rebase onto that branch, \
-             then push your own branch with `git push --force-with-lease`"
+            "the pull request conflicts with the branch it merges into: merge that branch into \
+             your own branch, then push your own branch"
         ]
     );
     let mut w = in_review();
@@ -2264,8 +2273,18 @@ fn a_conflict_seen_in_review_or_arbitration_goes_back_with_the_same_round() {
 }
 
 #[test]
-fn a_conflict_fix_names_the_rebase_the_push_and_ready_in_that_order() {
+fn a_conflict_fix_names_the_projects_rules_the_push_and_ready_in_that_order() {
     let mut w = in_review();
+    // ankh's own file names temet-work's briefs: its authors rebase and push
+    // with --force-with-lease.
+    w.apply(&Event::ProjectAdded {
+        project: ProjectId::new("ankh"),
+        tracker: "fake".into(),
+        name: "city/ankh".into(),
+        code_host: None,
+        repo: None,
+    });
+    w.apply(&crate::brief::tests::own_briefs_read("ankh"));
     let effects = w.apply(&Event::PullConflicts {
         issue: issue("1"),
         repo: None,
@@ -2276,8 +2295,8 @@ fn a_conflict_fix_names_the_rebase_the_push_and_ready_in_that_order() {
     let i = &w.issues[&issue("1")];
     let told = crate::brief::fixes(i, &w.repos_of(i), points);
     let steps = [
-        "rebase onto that branch",
-        "git push --force-with-lease",
+        "bring your own branch up to date with that branch as ankh's own rules in your brief say",
+        "and push it",
         "temet-work ready ankh#1",
     ];
     let at: Vec<usize> = steps
@@ -2285,6 +2304,26 @@ fn a_conflict_fix_names_the_rebase_the_push_and_ready_in_that_order() {
         .map(|s| told.find(s).unwrap_or_else(|| panic!("no {s:?} in {told}")))
         .collect();
     assert!(at.is_sorted(), "{told}");
+    // The rules are in the brief of the author that hears it.
+    w.apply(&ended("author-1"));
+    let brief = w
+        .launch(
+            &GroupId::new("watch"),
+            Role::Author,
+            &issue("1"),
+            Some(&FolderId::new("f1")),
+        )
+        .expect("launch")
+        .brief
+        .task;
+    assert!(
+        brief.contains(
+            "ankh's own rules for this role, from its .temet-work/briefs:\nWhen a pull request \
+             conflicts with the branch it merges into, rebase onto that branch, then push your \
+             branch with `git push --force-with-lease`."
+        ),
+        "{brief}"
+    );
 }
 
 /// The review's verdict on issue 1.
@@ -2816,12 +2855,14 @@ fn area_events() -> Vec<Event> {
             project: ProjectId::new("ui"),
             machine: MachineId::new("morpork"),
             path: "/srv/ui-1".into(),
+            kind: Default::default(),
         },
         Event::FolderAdded {
             folder: FolderId::new("api-1"),
             project: ProjectId::new("api"),
             machine: MachineId::new("morpork"),
             path: "/srv/api-1".into(),
+            kind: Default::default(),
         },
         Event::GroupCreated {
             group: GroupId::new("watch"),
@@ -2833,6 +2874,8 @@ fn area_events() -> Vec<Event> {
             model: None,
             queue_low: None,
             investigate_every: None,
+            does: None,
+            agents: Default::default(),
         },
     ]
 }
@@ -3010,6 +3053,7 @@ fn an_issue_holds_a_folder_in_each_repository_its_plan_names_or_none() {
         project: pid("api"),
         machine: MachineId::new("morpork"),
         path: "/srv/api-1".into(),
+        kind: Default::default(),
     });
     assert_eq!(
         effects,
@@ -3118,8 +3162,8 @@ fn a_conflict_in_one_of_several_pull_requests_names_its_repository() {
     assert_eq!(
         w.issues[&gld()].fix,
         [
-            "the pull request in api conflicts with the branch it merges into: rebase onto that \
-             branch, then push your own branch with `git push --force-with-lease`"
+            "the pull request in api conflicts with the branch it merges into: merge that branch \
+             into your own branch, then push your own branch"
         ]
     );
 }
@@ -3336,6 +3380,7 @@ fn folder_on(id: &str, project: &str, machine: &str) -> Event {
         project: pid(project),
         machine: MachineId::new(machine),
         path: format!("/srv/{id}"),
+        kind: Default::default(),
     }
 }
 

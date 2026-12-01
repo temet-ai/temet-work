@@ -14,7 +14,7 @@ use crate::effect::Effect;
 use crate::event::Event;
 use crate::ids::{AgentId, GroupId, IssueId, MachineId, MilestoneId, ProjectId};
 use crate::launch::Launch;
-use crate::model::{AgentState, Group, Investigation, Issue, Role, Stage};
+use crate::model::{AgentState, Group, Investigation, Issue, Role, Stage, Step};
 use crate::settings::Scope;
 use crate::world::{LOCAL, World};
 
@@ -23,25 +23,42 @@ use crate::world::{LOCAL, World};
 pub const QUEUE_LOW_WITHOUT_FOLDERS: usize = 2;
 
 impl World {
-    /// The group's work queue: its issues refining or ready, and the new issues
-    /// it would take that no group has taken yet, each only while in its scope.
-    /// The new ones count because the group refines them next; leaving them out
-    /// would start investigations that file them again. One out of scope is no
-    /// work for the group until it comes back. A ready one counts only while it
-    /// would start once a work folder is free ([`World::start_waits`]), so the
-    /// count never holds off an investigator with issues no author starts on,
-    /// nor counts one of a project the configuration no longer lists.
+    /// The group's work queue: its issues refining or ready, the ready ones it
+    /// authors that a group that only refines holds, and, for a group that
+    /// refines, the new issues it would take that no group has taken yet, each
+    /// only while in its scope. The new ones count because the group refines
+    /// them next; leaving them out would start investigations that file them
+    /// again. A group that does not refine never takes a new issue, so none
+    /// counts for it. One out of scope is no work for the group until it comes
+    /// back. A ready one counts only while it would start once a work folder is
+    /// free ([`World::start_waits`]), so the count never holds off an
+    /// investigator with issues no author starts on, nor counts one of a project
+    /// the configuration no longer lists.
     pub fn queue(&self, group: &Group) -> usize {
+        // A group that only investigates holds no issue: its queue is the open
+        // issues of its projects and milestones, whichever group holds them.
+        if !group.does(Step::Refine) && !group.does(Step::Author) {
+            return self
+                .issues
+                .values()
+                .filter(|i| {
+                    i.stage != Stage::Done
+                        && self.unlisted(group, i).is_none()
+                        && !self.project_leaving(i)
+                })
+                .count();
+        }
         self.issues
             .values()
             .filter(|i| match i.stage {
                 Stage::Refining => i.group.as_ref() == Some(&group.id) && self.in_scope(group, i),
                 Stage::Ready => {
-                    i.group.as_ref() == Some(&group.id)
+                    (i.group.as_ref() == Some(&group.id)
+                        || self.stage_group(i, Step::Author).as_ref() == Some(&group.id))
                         && !self.project_leaving(i)
                         && self.start_waits(group, i).is_empty()
                 }
-                Stage::New => i.group.is_none() && self.takes(group, i),
+                Stage::New => group.does(Step::Refine) && i.group.is_none() && self.takes(group, i),
                 _ => false,
             })
             .count()
@@ -152,7 +169,10 @@ impl World {
         }
         let mut names: Vec<String> = Vec::new();
         for g in self.groups.values() {
-            if g.leaving || (g.projects.is_empty() && g.areas.is_empty()) {
+            if g.leaving
+                || (g.projects.is_empty() && g.areas.is_empty())
+                || !g.does(Step::Investigate)
+            {
                 continue;
             }
             let last = self.investigations.get(&g.id);
@@ -212,6 +232,7 @@ impl World {
         self.groups
             .values()
             .filter(|g| !g.leaving && !(g.projects.is_empty() && g.areas.is_empty()))
+            .filter(|g| g.does(Step::Investigate))
             .filter_map(|g| {
                 let last = self.investigations.get(&g.id)?;
                 if last.running() {
@@ -308,13 +329,16 @@ impl World {
                 Some((p, text))
             })
             .collect();
+        let chosen = self.chosen(group, Role::Investigator, None);
         Some(Launch {
             agent: investigation.agent.clone(),
             group: group.clone(),
             machine,
             folder: None,
             brief: crate::launch::Brief {
-                model: self.text_at(&scope, Some(Role::Investigator), "model"),
+                runtime: chosen.runtime,
+                model: chosen.model,
+                effort: chosen.effort,
                 permission: self
                     .text_at(&scope, Some(Role::Investigator), "permission")
                     .unwrap_or_default(),
@@ -330,6 +354,7 @@ impl World {
                         folder,
                         shared: false,
                         held: Vec::new(),
+                        notes: self.brief_notes(&self.group_repos(g), Role::Investigator),
                     },
                     &self.kept_rules(),
                 )
@@ -353,11 +378,21 @@ impl World {
 
     /// One place an investigator files issues in, with the repositories it reads.
     fn covered(&self, source: &ProjectId) -> brief::Covered {
+        // The person's own checkout of a project worked in worktrees, which is
+        // there before any worktree is made; else a folder of the project.
         let folder_of = |p: &ProjectId| {
-            self.folders
-                .values()
-                .find(|f| &f.project == p)
-                .map(|f| f.path.clone())
+            let mut of_project = self.folders.values().filter(|f| &f.project == p);
+            of_project
+                .clone()
+                .find_map(|f| match &f.kind {
+                    crate::model::FolderKind::Worktree { checkout }
+                        if f.machine.0 == crate::world::LOCAL =>
+                    {
+                        Some(checkout.clone())
+                    }
+                    _ => None,
+                })
+                .or_else(|| of_project.next().map(|f| f.path.clone()))
         };
         let repos = match self.areas.get(source) {
             Some(a) => a.projects.clone(),

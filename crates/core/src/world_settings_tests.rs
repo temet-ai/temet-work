@@ -30,6 +30,7 @@ fn working() -> World {
             project: ProjectId::new(project),
             machine: MachineId::new("morpork"),
             path: format!("/srv/{folder}"),
+            kind: Default::default(),
         });
     }
     events.push(Event::GroupCreated {
@@ -42,6 +43,8 @@ fn working() -> World {
         model: None,
         queue_low: None,
         investigate_every: None,
+        does: None,
+        agents: Default::default(),
     });
     for (n, (project, key)) in [("ankh", "1"), ("ankh", "2"), ("klatch", "1")]
         .into_iter()
@@ -137,47 +140,139 @@ fn review_rounds_on_one_issue_sends_only_that_issue_to_the_arbiter() {
     )));
 }
 
+/// Names, for each role in `agents`, the agent group watch starts it as: its
+/// id, runtime, model and effort, as the machine file's `[[agent]]`s do.
+fn name_agents(w: &mut World, agents: &[(Role, &str, &str, &str, Option<&str>)]) {
+    w.apply(&Event::GroupCreated {
+        group: GroupId::new("watch"),
+        name: "Night watch".into(),
+        projects: vec![ProjectId::new("ankh"), ProjectId::new("klatch")],
+        areas: Vec::new(),
+        milestones: Vec::new(),
+        refining_at_once: 3,
+        model: None,
+        queue_low: None,
+        investigate_every: None,
+        does: None,
+        agents: agents
+            .iter()
+            .map(|(role, agent, runtime, model, effort)| {
+                (
+                    *role,
+                    crate::model::AgentSpec {
+                        id: (*agent).into(),
+                        runtime: (*runtime).into(),
+                        model: (*model).into(),
+                        effort: effort.map(Into::into),
+                    },
+                )
+            })
+            .collect(),
+    });
+}
+
 #[test]
-fn a_model_on_a_project_reaches_the_brief_of_that_projects_issues_only() {
+fn a_runtime_or_model_a_person_set_on_a_project_before_agents_is_not_read_and_set_refuses_one_there()
+ {
     let mut w = working();
-    set(
+    name_agents(
         &mut w,
-        Scope::Project(ProjectId::new("ankh")),
-        None,
-        "model",
-        Value::Text("opus".into()),
+        &[
+            (Role::Author, "coder", "beta", "gpt-x", Some("medium")),
+            (Role::Reviewer, "deep", "alpha", "opus", Some("high")),
+        ],
     );
+    // What a person set on ankh before groups named agents, in an older log.
+    let ankh = || Scope::Project(ProjectId::new("ankh"));
+    set(&mut w, ankh(), None, "runtime", Value::Text("gamma".into()));
+    set(&mut w, ankh(), None, "model", Value::Text("haiku".into()));
     let group = GroupId::new("watch");
-    let model = |w: &World, project: &str| {
-        w.launch(&group, Role::Reviewer, &id(project, "1"), None)
+    let brief = |w: &World, role: Role, project: &str| {
+        let b = w
+            .launch(&group, role, &id(project, "1"), None)
             .expect("known")
-            .brief
-            .model
+            .brief;
+        (b.runtime, b.model, b.effort)
     };
-    assert_eq!(model(&w, "ankh").as_deref(), Some("opus"));
-    assert_eq!(model(&w, "klatch"), None);
-    // A task of its own beats the project, and only for that issue.
-    set(
-        &mut w,
-        Scope::Task(id("ankh", "2")),
-        None,
-        "model",
-        Value::Text("haiku".into()),
+    let runs = |runtime: &str, model: &str, effort: &str| {
+        (
+            Some(runtime.to_string()),
+            Some(model.to_string()),
+            Some(effort.to_string()),
+        )
+    };
+    // Neither is read: each agent runs what its group's agent says.
+    for project in ["ankh", "klatch"] {
+        assert_eq!(
+            brief(&w, Role::Author, project),
+            runs("beta", "gpt-x", "medium")
+        );
+        assert_eq!(
+            brief(&w, Role::Reviewer, project),
+            runs("alpha", "opus", "high")
+        );
+    }
+    assert_eq!(w.setting_text(&id("ankh", "1"), None, "runtime"), None);
+    assert_eq!(w.setting_text(&id("ankh", "1"), None, "model"), None);
+    // A person's set of a runtime, model or effort there is refused, naming the
+    // group's agents; so is one at any level but one issue.
+    let named = "at ankh: group watch: author coder (beta gpt-x medium), reviewer deep \
+                 (alpha opus high)";
+    for key in ["runtime", "model", "model.alpha", "effort"] {
+        let why = w
+            .events(None, &set_command("ankh", key, "opus"))
+            .expect_err("refused");
+        let name = key.split('.').next().unwrap_or(key);
+        assert_eq!(
+            why,
+            format!(
+                "{name} is set by the machine file's [[agent]]s, which a group's agent or agents \
+                 name, and for one issue only; {named}"
+            )
+        );
+    }
+    for target in ["global", "ankh:Clocks"] {
+        let why = w
+            .events(None, &set_command(target, "model", "opus"))
+            .expect_err("refused");
+        assert!(why.contains("group watch: author coder"), "{target}: {why}");
+    }
+    // The values stay where a person can see them and unset them.
+    assert!(
+        w.settings
+            .contains_key(&(ankh(), None, "runtime".to_string()))
     );
-    let launch = |w: &World, key: &str| {
-        w.launch(&group, Role::Author, &id("ankh", key), None)
-            .expect("known")
-            .brief
-            .model
-    };
-    assert_eq!(launch(&w, "2").as_deref(), Some("haiku"));
-    assert_eq!(launch(&w, "1").as_deref(), Some("opus"));
+    for key in ["runtime", "model"] {
+        let events = w
+            .events(None, &unset_command("ankh", key))
+            .expect("a person may take an old value away");
+        for event in events {
+            w.apply(&event);
+        }
+    }
+    assert!(w.settings.is_empty(), "{:?}", w.settings);
+    // One issue's own values are a person's to set.
+    for (key, value) in [("runtime", "alpha"), ("effort", "low")] {
+        let events = w
+            .events(None, &set_command("ankh#1", key, value))
+            .expect("one issue's");
+        for event in events {
+            w.apply(&event);
+        }
+    }
+    assert_eq!(
+        brief(&w, Role::Author, "ankh"),
+        (Some("alpha".into()), None, Some("low".into())),
+        "gpt-x is beta's"
+    );
 }
 
 /// The documented example, with stand-in runtimes: `alpha` is the build's
-/// default and set globally, with a model for every role; reviewers run `beta`;
-/// the project and a milestone of it have a plain model of their own. ankh#1 is
-/// in no milestone, ankh#2 is in "Clocks".
+/// default and `beta`. Group watch's authors, arbiters and refiners are deep, on
+/// alpha with sonnet; its reviewers are wide, on beta with gpt-x. A person set
+/// a runtime and models globally, on the project and on a milestone before
+/// groups named agents, which are no longer read. ankh#1 is in no milestone,
+/// ankh#2 is in "Clocks".
 fn two_runtimes() -> World {
     let mut w = working();
     w.catalog.insert(
@@ -186,7 +281,17 @@ fn two_runtimes() -> World {
             key: "runtime".into(),
             allowed: vec!["alpha".into(), "beta".into()],
             default: Some("alpha".into()),
+            takes: Default::default(),
         },
+    );
+    name_agents(
+        &mut w,
+        &[
+            (Role::Refiner, "deep", "alpha", "sonnet", None),
+            (Role::Author, "deep", "alpha", "sonnet", None),
+            (Role::Reviewer, "wide", "beta", "gpt-x", None),
+            (Role::Arbiter, "deep", "alpha", "sonnet", None),
+        ],
     );
     w.apply(&Event::IssueSynced {
         issue: id("ankh", "2"),
@@ -202,7 +307,7 @@ fn two_runtimes() -> World {
         name: "Clocks".into(),
     };
     set(&mut w, Scope::Global, None, "runtime", text("alpha"));
-    set(&mut w, Scope::Global, None, "model", text("sonnet"));
+    set(&mut w, Scope::Global, None, "model", text("fable"));
     set(
         &mut w,
         Scope::Global,
@@ -232,19 +337,46 @@ fn briefed(w: &World, role: Role, key: &str) -> Option<String> {
 #[test]
 fn a_model_reaches_only_its_runtime() {
     let mut w = two_runtimes();
+    // Each runs its group's agent's model: none a person set before groups
+    // named agents is read.
     for key in ["1", "2"] {
-        assert_eq!(briefed(&w, Role::Reviewer, key), None, "ankh#{key}");
+        assert_eq!(
+            briefed(&w, Role::Reviewer, key).as_deref(),
+            Some("gpt-x"),
+            "ankh#{key}"
+        );
+        assert_eq!(
+            briefed(&w, Role::Author, key).as_deref(),
+            Some("sonnet"),
+            "ankh#{key}"
+        );
     }
-    assert_eq!(briefed(&w, Role::Author, "1").as_deref(), Some("haiku"));
-    assert_eq!(briefed(&w, Role::Author, "2").as_deref(), Some("opus"));
-    // Nor does a plain model for the reviewers themselves, or for their task.
-    for (scope, role) in [
-        (Scope::Global, Some(Role::Reviewer)),
-        (Scope::Task(id("ankh", "1")), None),
-    ] {
-        set(&mut w, scope, role, "model", Value::Text("fable".into()));
-        assert_eq!(briefed(&w, Role::Reviewer, "1"), None);
-    }
+    // One issue's model, alpha's, reaches its alpha agents only.
+    set(
+        &mut w,
+        Scope::Task(id("ankh", "1")),
+        None,
+        "model.alpha",
+        Value::Text("fable".into()),
+    );
+    assert_eq!(briefed(&w, Role::Author, "1").as_deref(), Some("fable"));
+    assert_eq!(briefed(&w, Role::Arbiter, "1").as_deref(), Some("fable"));
+    assert_eq!(briefed(&w, Role::Reviewer, "1").as_deref(), Some("gpt-x"));
+    assert_eq!(briefed(&w, Role::Author, "2").as_deref(), Some("sonnet"));
+    // An author a person put on beta for that issue gets neither: fable and its
+    // agent's sonnet are alpha's.
+    set(
+        &mut w,
+        Scope::Task(id("ankh", "1")),
+        Some(Role::Author),
+        "runtime",
+        Value::Text("beta".into()),
+    );
+    assert_eq!(briefed(&w, Role::Author, "1"), None);
+    let launch = w
+        .launch(&GroupId::new("watch"), Role::Author, &id("ankh", "1"), None)
+        .expect("known");
+    assert_eq!(launch.brief.runtime.as_deref(), Some("beta"));
 }
 
 #[test]
@@ -261,6 +393,7 @@ fn a_plain_model_keeps_the_runtime_it_was_written_for() {
             key: "runtime".into(),
             allowed: vec!["alpha".into(), "beta".into()],
             default: Some("alpha".into()),
+            takes: Default::default(),
         },
     );
     let text = |t: &str| Value::Text(t.into());
@@ -272,6 +405,7 @@ fn a_plain_model_keeps_the_runtime_it_was_written_for() {
             code_host: None,
             repo: None,
         },
+        // Its authors are deep, on alpha with sonnet.
         Event::GroupCreated {
             group: GroupId::new("watch"),
             name: "Night watch".into(),
@@ -282,15 +416,19 @@ fn a_plain_model_keeps_the_runtime_it_was_written_for() {
             model: None,
             queue_low: None,
             investigate_every: None,
+            does: None,
+            agents: [(
+                Role::Author,
+                crate::model::AgentSpec {
+                    id: "deep".into(),
+                    runtime: "alpha".into(),
+                    model: "sonnet".into(),
+                    effort: None,
+                },
+            )]
+            .into(),
         },
-        Event::SettingSet {
-            scope: Scope::Global,
-            role: None,
-            key: "runtime".into(),
-            value: text("alpha"),
-            by: "person".into(),
-        },
-        // ankh has model = "haiku" in the file.
+        // An older log's ankh had model = "haiku" in the file: no longer read.
         Event::SettingSet {
             scope: Scope::Project(ankh.clone()),
             role: None,
@@ -339,7 +477,13 @@ fn a_plain_model_keeps_the_runtime_it_was_written_for() {
             settings: [("model".to_string(), text("opus"))].into(),
         },
     };
+    // The author runs alpha, its group's agent's runtime, so opus is alpha's.
     run(&mut w, Some("refiner-1"), plan);
+    assert!(w.settings.contains_key(&(
+        Scope::Task(issue.clone()),
+        Some(Role::Author),
+        "model.alpha".to_string()
+    )));
     let author = |w: &World| {
         w.launch(&GroupId::new("watch"), Role::Author, &issue, None)
             .expect("known")
@@ -347,20 +491,25 @@ fn a_plain_model_keeps_the_runtime_it_was_written_for() {
             .model
     };
     assert_eq!(author(&w).as_deref(), Some("opus"));
+    // A person puts this issue's author on beta.
     let set = |role: Option<Role>, value: &str| Command::Set {
-        target: Target::Global,
+        target: Target::Issue(issue.clone()),
         role,
         key: "runtime".into(),
         value: value.into(),
     };
-    run(&mut w, None, set(None, "beta"));
+    run(&mut w, None, set(Some(Role::Author), "beta"));
     assert_eq!(
         w.setting_text(&issue, Some(Role::Author), "runtime")
             .as_deref(),
         Some("beta")
     );
-    assert_eq!(author(&w), None, "neither opus nor haiku is beta's");
-    // Both are still alpha's, and reach an alpha author again.
+    assert_eq!(
+        author(&w),
+        None,
+        "opus and its agent's sonnet are alpha's, and haiku is never read"
+    );
+    // Opus is still alpha's, and reaches an alpha author again.
     run(&mut w, None, set(Some(Role::Author), "alpha"));
     assert_eq!(author(&w).as_deref(), Some("opus"));
 }
@@ -368,18 +517,17 @@ fn a_plain_model_keeps_the_runtime_it_was_written_for() {
 #[test]
 fn a_runtimes_own_model_reaches_the_agents_of_that_runtime_only() {
     let mut w = two_runtimes();
+    // One for ankh#2's reviewers, which run beta.
     set(
         &mut w,
-        Scope::Global,
+        Scope::Task(id("ankh", "2")),
         Some(Role::Reviewer),
         "model.beta",
-        Value::Text("gpt-x".into()),
+        Value::Text("gpt-z".into()),
     );
-    for key in ["1", "2"] {
-        assert_eq!(briefed(&w, Role::Reviewer, key).as_deref(), Some("gpt-x"));
-    }
-    assert_eq!(briefed(&w, Role::Author, "1").as_deref(), Some("haiku"));
-    assert_eq!(briefed(&w, Role::Author, "2").as_deref(), Some("opus"));
+    assert_eq!(briefed(&w, Role::Reviewer, "2").as_deref(), Some("gpt-z"));
+    assert_eq!(briefed(&w, Role::Reviewer, "1").as_deref(), Some("gpt-x"));
+    assert_eq!(briefed(&w, Role::Author, "2").as_deref(), Some("sonnet"));
     // The same for every role still leaves the other runtime's authors alone.
     set(
         &mut w,
@@ -389,18 +537,18 @@ fn a_runtimes_own_model_reaches_the_agents_of_that_runtime_only() {
         Value::Text("gpt-y".into()),
     );
     assert_eq!(briefed(&w, Role::Reviewer, "1").as_deref(), Some("gpt-y"));
-    assert_eq!(briefed(&w, Role::Author, "1").as_deref(), Some("haiku"));
+    assert_eq!(briefed(&w, Role::Author, "1").as_deref(), Some("sonnet"));
 }
 
 #[test]
-fn a_runtimes_own_model_is_looked_up_level_by_level_and_a_plain_one_is_the_same_key() {
+fn a_tasks_model_comes_before_its_agents_and_a_plain_one_is_its_runtimes_key() {
     let mut w = two_runtimes();
     let text = |t: &str| Value::Text(t.into());
     let task = || Scope::Task(id("ankh", "1"));
+    // A global model.alpha is not read: the group's agent's model is.
     set(&mut w, Scope::Global, None, "model.alpha", text("global"));
-    // The project's plain model is nearer than the global model.alpha.
-    assert_eq!(briefed(&w, Role::Author, "1").as_deref(), Some("haiku"));
-    // So is a refiner's task-level model.
+    assert_eq!(briefed(&w, Role::Author, "1").as_deref(), Some("sonnet"));
+    // A refiner's task-level model comes before it.
     w.apply(&Event::SettingSet {
         scope: task(),
         role: Some(Role::Author),
@@ -423,11 +571,11 @@ fn a_runtimes_own_model_is_looked_up_level_by_level_and_a_plain_one_is_the_same_
         "every plain model was bound to alpha"
     );
     // And the role's own model before every role's.
-    let project = || Scope::Project(ProjectId::new("klatch"));
-    set(&mut w, project(), None, "model.alpha", text("everyone"));
+    let klatch_1 = || Scope::Task(id("klatch", "1"));
+    set(&mut w, klatch_1(), None, "model.alpha", text("everyone"));
     set(
         &mut w,
-        project(),
+        klatch_1(),
         Some(Role::Author),
         "model",
         text("authors"),
@@ -440,22 +588,38 @@ fn a_runtimes_own_model_is_looked_up_level_by_level_and_a_plain_one_is_the_same_
     };
     assert_eq!(klatch(&w, Role::Author).as_deref(), Some("authors"));
     assert_eq!(klatch(&w, Role::Arbiter).as_deref(), Some("everyone"));
+    assert_eq!(klatch(&w, Role::Reviewer).as_deref(), Some("gpt-x"));
 }
 
 #[test]
 fn a_reviewers_only_runtime_reaches_reviewers_and_not_authors() {
     let mut w = working();
+    // A global one from an older log is not read.
     set(
         &mut w,
         Scope::Global,
         Some(Role::Reviewer),
         "runtime",
+        Value::Text("gamma".into()),
+    );
+    // One for ankh#1's reviewers is.
+    set(
+        &mut w,
+        Scope::Task(id("ankh", "1")),
+        Some(Role::Reviewer),
+        "runtime",
         Value::Text("beta".into()),
     );
-    let runtime = |role| w.setting_text(&id("ankh", "1"), Some(role), "runtime");
-    assert_eq!(runtime(Role::Reviewer).as_deref(), Some("beta"));
-    assert_eq!(runtime(Role::Author), None);
-    assert_eq!(runtime(Role::Arbiter), None);
+    let runtime = |role, project| {
+        w.launch(&GroupId::new("watch"), role, &id(project, "1"), None)
+            .expect("known")
+            .brief
+            .runtime
+    };
+    assert_eq!(runtime(Role::Reviewer, "ankh").as_deref(), Some("beta"));
+    assert_eq!(runtime(Role::Author, "ankh"), None);
+    assert_eq!(runtime(Role::Arbiter, "ankh"), None);
+    assert_eq!(runtime(Role::Reviewer, "klatch"), None);
 }
 
 #[test]
@@ -598,7 +762,7 @@ fn an_old_role_value_for_a_setting_not_read_per_role_replays_as_nothing() {
 }
 
 #[test]
-fn an_older_log_with_commands_and_a_group_model_reads_ci_and_the_model_as_settings() {
+fn an_older_log_with_commands_and_a_group_model_reads_ci_and_keeps_the_model_unread() {
     let mut w = working();
     w.apply(&Event::ProjectCommandsSet {
         project: ProjectId::new("ankh"),
@@ -617,6 +781,8 @@ fn an_older_log_with_commands_and_a_group_model_reads_ci_and_the_model_as_settin
         model: Some("haiku".into()),
         queue_low: None,
         investigate_every: None,
+        does: None,
+        agents: Default::default(),
     });
     let i = id("ankh", "1");
     // temet-work no longer deploys: the commands are not kept.
@@ -629,8 +795,19 @@ fn an_older_log_with_commands_and_a_group_model_reads_ci_and_the_model_as_settin
             .any(|(_, _, key)| crate::settings::retired(key))
     );
     assert!(!w.setting_flag(&i, None, "ci"));
-    assert_eq!(w.setting_text(&i, None, "model").as_deref(), Some("haiku"));
-    assert_eq!(w.setting_text(&id("klatch", "1"), None, "model"), None);
+    // The group's model is kept as the project's, where a person can unset it,
+    // and no agent reads it: a group's agents say what runs (decision 125).
+    let kept = &w.settings[&(
+        Scope::Project(ProjectId::new("ankh")),
+        None,
+        "model".to_string(),
+    )];
+    assert_eq!(kept.value, Value::Text("haiku".into()));
+    assert_eq!(w.setting_text(&i, None, "model"), None);
+    let launch = w
+        .launch(&GroupId::new("watch"), Role::Author, &i, None)
+        .expect("known");
+    assert_eq!(launch.brief.model, None);
 }
 
 #[test]
@@ -704,6 +881,8 @@ fn machines(folders: &[(&str, &str)]) -> World {
         model: None,
         queue_low: None,
         investigate_every: None,
+        does: None,
+        agents: Default::default(),
     });
     events.extend(["1", "2"].map(|key| Event::IssueSynced {
         issue: id("ankh", key),
@@ -728,6 +907,7 @@ fn work_folder(folder: &str, machine: &str) -> Event {
         project: ProjectId::new("ankh"),
         machine: MachineId::new(machine),
         path: format!("/srv/{folder}"),
+        kind: Default::default(),
     }
 }
 
@@ -818,6 +998,7 @@ fn pinned_below_unpinned(held: Option<&str>) -> World {
             project: watch.clone(),
             machine: MachineId::new(machine),
             path: format!("/srv/{folder}"),
+            kind: Default::default(),
         });
     }
     events.push(Event::GroupCreated {
@@ -830,6 +1011,8 @@ fn pinned_below_unpinned(held: Option<&str>) -> World {
         model: None,
         queue_low: None,
         investigate_every: None,
+        does: None,
+        agents: Default::default(),
     });
     let blocker = id("watch", "WATCH-11");
     events.extend(
@@ -1132,6 +1315,7 @@ fn an_issue_across_repositories_takes_all_its_folders_on_its_machine_or_none() {
         project: ProjectId::new(repo),
         machine: MachineId::new(machine),
         path: format!("/srv/{folder}"),
+        kind: Default::default(),
     };
     let issue = id("guild", "1");
     let (mut w, _) = World::replay(&[
@@ -1157,6 +1341,8 @@ fn an_issue_across_repositories_takes_all_its_folders_on_its_machine_or_none() {
             model: None,
             queue_low: None,
             investigate_every: None,
+            does: None,
+            agents: Default::default(),
         },
         Event::IssueSynced {
             issue: issue.clone(),
@@ -1250,6 +1436,8 @@ fn refining() -> World {
             model: None,
             queue_low: None,
             investigate_every: None,
+            does: None,
+            agents: Default::default(),
         },
         Event::IssueSynced {
             issue: id("ankh", "44"),
@@ -1403,13 +1591,18 @@ fn a_setting_is_accepted_at_the_levels_that_read_it() {
             assert!(set.is_ok(), "{target} {key}: {set:?}");
         }
     }
-    // Every other setting is read at every level.
+    // Every other setting is read at every level, but what one issue's agents
+    // run and what one repository holds.
     for spec in crate::settings::specs() {
         let levels: Vec<&str> = spec.levels.iter().map(|l| l.name()).collect();
         let want: &[&str] = if FROM_PROJECT.iter().any(|(key, _)| *key == spec.key) {
             &["project", "area", "global"]
-        } else if spec.key == "webhook_channel" {
-            // A channel carries one repository's deliveries.
+        } else if ["runtime", "model", "effort"].contains(&spec.key) {
+            // Its group's agent says, else one issue's own value (decision 125).
+            &["task"]
+        } else if ["webhook_channel", "setup", "brief"].contains(&spec.key) {
+            // A channel carries one repository's deliveries; a setup command and
+            // a brief text are in one repository's own file.
             &["project"]
         } else {
             &["task", "milestone", "project", "area", "global"]
@@ -1516,4 +1709,163 @@ fn the_listing_passes_over_a_value_at_a_level_that_never_reads_it() {
     ] {
         assert!(status.contains(held), "{status}");
     }
+}
+
+/// ankh#44 being refined, in a build whose runtimes say what they take, with
+/// group watch's author on `runtime` with `model`. The core names no runtime,
+/// so they are stand-ins: alpha takes opus, sonnet and haiku with an effort from
+/// low to max; beta takes any gpt- model with one from minimal to xhigh; gamma
+/// takes any model and no effort.
+fn on_runtimes(runtime: &str, model: &str) -> World {
+    let mut w = refining();
+    let takes = |models: &[&str], efforts: &[&str]| crate::settings::Takes {
+        models: models.iter().map(ToString::to_string).collect(),
+        efforts: efforts.iter().map(ToString::to_string).collect(),
+        permissions: Vec::new(),
+    };
+    w.catalog.insert(
+        "runtime".into(),
+        crate::settings::Choice {
+            key: "runtime".into(),
+            allowed: vec!["alpha".into(), "beta".into(), "gamma".into()],
+            default: Some("alpha".into()),
+            takes: [
+                (
+                    "alpha".to_string(),
+                    takes(
+                        &["opus", "sonnet", "haiku"],
+                        &["low", "medium", "high", "xhigh", "max"],
+                    ),
+                ),
+                (
+                    "beta".to_string(),
+                    takes(&["gpt-*"], &["minimal", "low", "medium", "high", "xhigh"]),
+                ),
+                ("gamma".to_string(), takes(&[], &[])),
+            ]
+            .into(),
+        },
+    );
+    w.apply(&Event::GroupCreated {
+        group: GroupId::new("watch"),
+        name: "Night watch".into(),
+        projects: vec![ProjectId::new("ankh")],
+        areas: Vec::new(),
+        milestones: Vec::new(),
+        refining_at_once: 1,
+        model: None,
+        queue_low: None,
+        investigate_every: None,
+        does: None,
+        agents: [(
+            Role::Author,
+            crate::model::AgentSpec {
+                id: "coder".into(),
+                runtime: runtime.into(),
+                model: model.into(),
+                effort: None,
+            },
+        )]
+        .into(),
+    });
+    w
+}
+
+/// ankh#44's plan, with `settings`.
+fn plan_with(settings: &[(&str, &str)]) -> Command {
+    Command::Plan {
+        issue: id("ankh", "44"),
+        plan: crate::model::Plan {
+            checks: vec![crate::model::Check {
+                done_when: "the clock strikes thirteen".into(),
+                proven_by: "listening at midnight".into(),
+                state: None,
+            }],
+            repos: Vec::new(),
+            settings: settings
+                .iter()
+                .map(|(k, v)| (k.to_string(), Value::Text(v.to_string())))
+                .collect(),
+        },
+    }
+}
+
+#[test]
+fn a_plans_model_reaches_an_author_whose_runtime_takes_it_and_is_refused_for_one_that_does_not() {
+    let refiner = AgentId::new("refiner-1");
+    let opus = plan_with(&[("model", "opus"), ("effort", "high")]);
+    // The author runs alpha, which takes opus and high: both reach it.
+    let mut w = on_runtimes("alpha", "sonnet");
+    for event in w.events(Some(&refiner), &opus).expect("accepted") {
+        w.apply(&event);
+    }
+    assert!(w.settings.contains_key(&(
+        Scope::Task(id("ankh", "44")),
+        Some(Role::Author),
+        "model.alpha".to_string()
+    )));
+    let brief = w
+        .launch(
+            &GroupId::new("watch"),
+            Role::Author,
+            &id("ankh", "44"),
+            None,
+        )
+        .expect("known")
+        .brief;
+    assert_eq!(
+        (brief.runtime, brief.model, brief.effort),
+        (
+            Some("alpha".into()),
+            Some("opus".into()),
+            Some("high".into())
+        )
+    );
+    // The author runs beta, which takes no opus: the plan is refused, by its
+    // check as by its events, and nothing of it is recorded.
+    let w = on_runtimes("beta", "gpt-x");
+    let before = w.clone();
+    let refused = "the plan's settings: the author of ankh#44 runs beta: opus is not a model \
+                   beta takes; it takes gpt-*";
+    assert_eq!(w.events(Some(&refiner), &opus), Err(refused.into()));
+    assert_eq!(w.check(Some(&refiner), &opus), Err(refused.into()));
+    assert_eq!(w, before);
+    assert_eq!(w.issues[&id("ankh", "44")].stage, Stage::Refining);
+    // Nor an effort it does not take; ones it takes are accepted.
+    assert_eq!(
+        w.events(Some(&refiner), &plan_with(&[("effort", "max")])),
+        Err(
+            "the plan's settings: the author of ankh#44 runs beta: max is not an effort beta \
+             takes; it takes minimal, low, medium, high, xhigh"
+                .into()
+        )
+    );
+    let events = w
+        .events(
+            Some(&refiner),
+            &plan_with(&[("model", "gpt-y"), ("effort", "xhigh")]),
+        )
+        .expect("accepted");
+    assert!(
+        matches!(&events[..], [
+            Event::SettingSet { key: effort, .. },
+            Event::SettingSet { key: model, .. },
+            Event::PlanWritten { .. },
+        ] if effort == "effort" && model == "model.beta"),
+        "{events:?}"
+    );
+    // A person's set for the issue is held to the same.
+    assert_eq!(
+        w.events(None, &set_command("ankh#44", "model", "opus")),
+        Err(
+            "the author of ankh#44 runs beta: opus is not a model beta takes; it takes gpt-*"
+                .into()
+        )
+    );
+    // A runtime that takes no effort refuses one.
+    let w = on_runtimes("gamma", "anything");
+    assert_eq!(
+        w.events(Some(&refiner), &plan_with(&[("effort", "low")])),
+        Err("the plan's settings: the author of ankh#44 runs gamma: gamma takes no effort".into())
+    );
 }

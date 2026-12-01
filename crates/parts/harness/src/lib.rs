@@ -8,19 +8,25 @@
 //! how full the agent's context is and what it has used. The part gives the
 //! program that does that on each live agent's machine
 //! ([`Part::usage_programs`]); the runner part runs it.
+//!
+//! Each harness says what it takes ([`Harness::takes`]): the models, efforts
+//! and permissions an agent of it may name. The part reports them with the
+//! `runtime` choice, so the core refuses a model or an effort the runtime an
+//! agent runs does not take.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use temet_work_core::ids::AgentId;
 use temet_work_core::model::AgentState;
-use temet_work_core::settings::{Choice, Scope};
+use temet_work_core::settings::Choice;
 use temet_work_core::{Effect, Outcome, Part, World};
 
 /// The core types this contract uses, re-exported so services need no other crate.
 pub use temet_work_core::ids::IssueId;
 pub use temet_work_core::launch::{Brief, Program};
 pub use temet_work_core::model::{Reading, Role};
+pub use temet_work_core::settings::Takes;
 
 /// An agent's session, as a reader of its runtime's own files finds it
 /// ([`Harness::usage`]).
@@ -54,15 +60,25 @@ pub trait Harness: Send {
     /// A short, stable id: the name of the service that adds it (`claude`).
     fn id(&self) -> &'static str;
 
-    /// Whether this is the harness used when no setting names one. The build's
-    /// first default one wins.
+    /// Whether this is the harness used when neither the issue nor its group's
+    /// agent names one. The build's first default one wins.
     fn is_default(&self) -> bool {
         false
     }
 
     /// The program that starts an agent with this brief: its task as the first
-    /// prompt, and the model when the brief names one.
+    /// prompt, the model when the brief names one, and the effort when the
+    /// brief names one and this runtime takes efforts ([`Harness::takes`]).
     fn program(&self, brief: &Brief) -> Program;
+
+    /// What an agent of this runtime may name: its models, as patterns where
+    /// `*` stands for any run of characters, the efforts it takes (none: it
+    /// takes no effort, and a brief's effort is not passed on) and the
+    /// `permission` values it maps. The default takes any model and any
+    /// permission, and no effort.
+    fn takes(&self) -> Takes {
+        Takes::default()
+    }
 
     /// Marks `folder` as one the person lets agents work in, before an agent
     /// starts there (the program [`Harness::trust_program`] gives runs this), in the harness's own user files under `home` (the person's
@@ -197,7 +213,8 @@ pub fn passed_on_from(get: impl Fn(&str) -> Option<String>) -> Vec<(String, Stri
         .collect()
 }
 
-/// A harness for tests: `fake-agent [--model M] TASK`.
+/// A harness for tests: `fake-agent [--model M] [--effort E] --permission P
+/// TASK`. It takes the efforts `low` and `high`.
 #[derive(Default)]
 pub struct FakeHarness;
 
@@ -210,11 +227,22 @@ impl Harness for FakeHarness {
         true
     }
 
+    fn takes(&self) -> Takes {
+        Takes {
+            efforts: vec!["low".into(), "high".into()],
+            ..Takes::default()
+        }
+    }
+
     fn program(&self, brief: &Brief) -> Program {
         let mut argv = vec!["fake-agent".to_string()];
         if let Some(model) = &brief.model {
             argv.push("--model".into());
             argv.push(model.clone());
+        }
+        if let Some(effort) = &brief.effort {
+            argv.push("--effort".into());
+            argv.push(effort.clone());
         }
         argv.push("--permission".into());
         argv.push(brief.permission.clone());
@@ -245,7 +273,9 @@ pub mod contract {
             role: Role::Author,
             issue: Some(IssueId::new("contract", "1")),
             task: "Add the contract-check test, then stop.".into(),
+            runtime: None,
             model: model.map(String::from),
+            effort: None,
             permission: "auto".into(),
             folder: None,
             session_id: None,
@@ -269,6 +299,7 @@ pub mod contract {
         if !with_model.argv.iter().any(|a| a == "contract-model") {
             return Err("the brief's model reaches the program".into());
         }
+        effort(runtime, &with_model)?;
         let folder = std::path::Path::new("/contract/folder");
         if let Some(trust) = runtime.trust_program(folder)
             && !trust.argv.iter().any(|a| a == "/contract/folder")
@@ -303,6 +334,46 @@ pub mod contract {
             return Err(
                 "the program that reads a session names its runtime, folder and session id".into(),
             );
+        }
+        Ok(())
+    }
+
+    /// Checks effort as [`check`] checks the model (decision 124): each effort
+    /// the runtime takes reaches the program, beside the model, in an argument
+    /// the program without it lacks; a runtime that takes none starts the same
+    /// program with an effort as without one, so none is passed on.
+    fn effort(runtime: &dyn Harness, with_model: &super::Program) -> Result<(), String> {
+        let named = |effort: &str| Brief {
+            effort: Some(effort.into()),
+            ..brief(Some("contract-model"))
+        };
+        let efforts = runtime.takes().efforts;
+        if efforts.is_empty() {
+            let program = runtime.program(&named("contract-effort"));
+            let passed = program.argv != with_model.argv
+                || program
+                    .env
+                    .iter()
+                    .any(|(_, v)| v.contains("contract-effort"));
+            if passed {
+                return Err("a runtime that takes no effort passes none on".into());
+            }
+            return Ok(());
+        }
+        for effort in &efforts {
+            let program = runtime.program(&named(effort));
+            if !program
+                .argv
+                .iter()
+                .any(|a| a.contains(effort.as_str()) && !with_model.argv.contains(a))
+            {
+                return Err(format!("the brief's effort {effort} reaches the program"));
+            }
+            if !program.argv.iter().any(|a| a.contains("contract-model")) {
+                return Err(format!(
+                    "the brief's model reaches the program beside effort {effort}"
+                ));
+            }
         }
         Ok(())
     }
@@ -396,12 +467,7 @@ impl Harnesses {
     /// trust-folder` runs this on the machine a folder is on, as the program
     /// each start runs first.
     pub fn trust(&self, id: &str, folder: &Path) -> Result<(), String> {
-        let runtime = self.adapters.iter().find(|a| a.id() == id).ok_or_else(|| {
-            format!(
-                "no runtime \"{id}\" in this build; this build has: {}",
-                list(&self.ids())
-            )
-        })?;
+        let runtime = self.runtime(id)?;
         let home = self
             .home
             .as_ref()
@@ -413,13 +479,36 @@ impl Harnesses {
     /// files on this machine; `Ok(None)` when they say nothing about it.
     /// `temet-work agent-usage` runs this on the agent's machine.
     pub fn usage(&self, id: &str, session: &Session) -> Result<Option<Reading>, String> {
-        let runtime = self.adapters.iter().find(|a| a.id() == id).ok_or_else(|| {
-            format!(
-                "no runtime \"{id}\" in this build; this build has: {}",
-                list(&self.ids())
-            )
-        })?;
-        Ok(runtime.usage(session))
+        Ok(self.runtime(id)?.usage(session))
+    }
+
+    /// The program the runtime `id` starts for `brief`, as an agent's start
+    /// would run it, with no session id given: `temet-work check` prints it for
+    /// each agent, starting nothing. An id this build lacks is refused, naming
+    /// the ids it has.
+    pub fn program(&self, id: &str, brief: &Brief) -> Result<Program, String> {
+        Ok(self.runtime(id)?.program(brief))
+    }
+
+    /// What the runtime `id` takes ([`Harness::takes`]); none when this build
+    /// lacks it.
+    pub fn takes(&self, id: &str) -> Option<Takes> {
+        self.runtime(id).ok().map(|r| r.takes())
+    }
+
+    /// The runtime `id`, or why there is none: this build lacks it, and has
+    /// these.
+    fn runtime(&self, id: &str) -> Result<&dyn Harness, String> {
+        self.adapters
+            .iter()
+            .find(|a| a.id() == id)
+            .map(|a| a.as_ref())
+            .ok_or_else(|| {
+                format!(
+                    "no runtime \"{id}\" in this build; this build has: {}",
+                    list(&self.ids())
+                )
+            })
     }
 
     /// The ids of the harnesses in this build.
@@ -435,32 +524,28 @@ impl Harnesses {
             .map(|a| a.id())
     }
 
-    /// The harness an agent of `role` runs at `scope` (its issue's, or its
-    /// group's for an agent with none): the one its `runtime` setting names, else
-    /// this build's default.
-    fn pick(&self, world: &World, scope: &Scope, role: Role) -> Result<&dyn Harness, String> {
-        let named = world.text_at(scope, Some(role), "runtime");
-        let id = named
+    /// The harness `launch` runs: the runtime its brief names (the loop chose
+    /// it: the issue's own, else its group's agent for the role), else this
+    /// build's default. A runtime this build lacks is refused, naming the ones
+    /// it has.
+    fn pick(&self, launch: &temet_work_core::launch::Launch) -> Result<&dyn Harness, String> {
+        let brief = &launch.brief;
+        let id = brief
+            .runtime
             .as_deref()
             .or_else(|| self.default_id())
             .ok_or_else(|| {
+                let whose = match &brief.issue {
+                    Some(issue) => format!("{issue}'s {}", brief.role.name()),
+                    None => format!("{}'s {}", launch.group, brief.role.name()),
+                };
                 format!(
-                    "no runtime is set for {scope}'s {}s and this build has no default; \
-                     set runtime globally. This build has: {}",
-                    role.name(),
+                    "no runtime is named for {whose} and this build has no default; name one \
+                     in the [[agent]] its group gives the role. This build has: {}",
                     list(&self.ids())
                 )
             })?;
-        self.adapters
-            .iter()
-            .find(|a| a.id() == id)
-            .map(|a| a.as_ref())
-            .ok_or_else(|| {
-                format!(
-                    "no runtime \"{id}\" in this build; this build has: {}",
-                    list(&self.ids())
-                )
-            })
+        self.runtime(id)
     }
 }
 
@@ -501,11 +586,17 @@ impl Part for Harnesses {
         "harness"
     }
 
+    /// The runtimes this build has, its default, and what each takes.
     fn choices(&self) -> Vec<Choice> {
         vec![Choice {
             key: "runtime".into(),
             allowed: self.ids().into_iter().map(String::from).collect(),
             default: self.default_id().map(String::from),
+            takes: self
+                .adapters
+                .iter()
+                .map(|a| (a.id().to_string(), a.takes()))
+                .collect(),
         }]
     }
 
@@ -535,7 +626,8 @@ impl Part for Harnesses {
     }
 
     /// Turns the loop's decision to start an agent into a program to run, with
-    /// the harness the `runtime` setting names for that issue and role.
+    /// the runtime the loop chose for it ([`Brief::runtime`]), else this build's
+    /// default.
     fn carry_out(&mut self, effect: &Effect, world: &World, _now_ms: u64) -> Outcome {
         let (group, role, issue, folder) = match effect {
             Effect::StartAgent {
@@ -547,18 +639,19 @@ impl Part for Harnesses {
             // A review with no reviewer running starts one; a running one is
             // told of the next round elsewhere.
             Effect::StartReview { issue, .. } if world.running(issue, Role::Reviewer).is_none() => {
-                let Some(group) = world.issues.get(issue).and_then(|i| i.group.clone()) else {
+                // The group that reviews the issue's project and milestone, which
+                // need not be the group that holds it (decision 127).
+                let Some(group) = world
+                    .issues
+                    .get(issue)
+                    .and_then(|i| world.stage_group(i, temet_work_core::model::Step::Review))
+                else {
                     return Outcome::Failed(format!("{issue} has no group to review it"));
                 };
                 (group, Role::Reviewer, Some(issue), None)
             }
             Effect::Investigate { group } => (group.clone(), Role::Investigator, None, None),
             _ => return Outcome::NotMine,
-        };
-        let scope = world.agent_scope(&group, issue);
-        let runtime = match self.pick(world, &scope, role) {
-            Ok(r) => r,
-            Err(e) => return Outcome::Failed(e),
         };
         let launch = match issue {
             Some(issue) => world.launch(&group, role, issue, folder),
@@ -573,6 +666,10 @@ impl Part for Harnesses {
                     format!("cannot start an investigator for {group}: it runs no investigation")
                 }
             });
+        };
+        let runtime = match self.pick(&launch) {
+            Ok(r) => r,
+            Err(e) => return Outcome::Failed(e),
         };
         // An agent that holds no work folder, a reader, runs in its readers'
         // folder, which is made before it starts. An author's work folder is a
@@ -1000,16 +1097,280 @@ mod tests {
         part.add(Box::new(FakeHarness));
         part.add(Box::new(Other));
         world.apply(&Event::SettingSet {
-            scope: Scope::Global,
+            scope: Scope::Task(IssueId::new("ankh", "1")),
             role: None,
             key: "runtime".into(),
             value: Value::Text("nonesuch".into()),
-            by: "file".into(),
+            by: "person".into(),
         });
         assert!(matches!(
             part.carry_out(&start(Role::Author, "1"), &world, 0),
             Outcome::Failed(e) if e.contains("nonesuch") && e.contains("fake, other")
         ));
+    }
+
+    /// A world with ankh#1 and ankh#2 and the group watch, whose roles run the
+    /// agents `agents` names.
+    fn with_agents(agents: &[(Role, &str, &str, Option<&str>)]) -> World {
+        use temet_work_core::Event;
+        use temet_work_core::ids::{GroupId, ProjectId};
+        use temet_work_core::model::AgentSpec;
+        let mut world = world_with_issue();
+        world.apply(&Event::GroupCreated {
+            group: GroupId::new("watch"),
+            name: "Night watch".into(),
+            projects: vec![ProjectId::new("ankh")],
+            areas: vec![],
+            milestones: vec![],
+            refining_at_once: 1,
+            model: None,
+            queue_low: None,
+            investigate_every: None,
+            does: None,
+            agents: agents
+                .iter()
+                .map(|(role, runtime, model, effort)| {
+                    let spec = AgentSpec {
+                        id: format!("{runtime}-{}", role.name()),
+                        runtime: (*runtime).into(),
+                        model: (*model).into(),
+                        effort: effort.map(String::from),
+                    };
+                    (*role, spec)
+                })
+                .collect(),
+        });
+        world
+    }
+
+    fn run_of(part: &mut Harnesses, world: &World, effect: &Effect) -> (String, Program) {
+        let Outcome::Done { effects, .. } = part.carry_out(effect, world, 0) else {
+            panic!("not done");
+        };
+        let [
+            Effect::Run {
+                runtime, program, ..
+            },
+        ] = effects.as_slice()
+        else {
+            panic!("{effects:?}");
+        };
+        (runtime.clone(), program.clone())
+    }
+
+    #[test]
+    fn the_runtime_comes_from_the_launch_its_groups_agent_else_the_default() {
+        let world = with_agents(&[(Role::Reviewer, "other", "vetinari", None)]);
+        let mut part = Harnesses::default();
+        part.add(Box::new(Other));
+        part.add(Box::new(FakeHarness));
+        // The group's agent names other for reviewers.
+        let (runtime, program) = run_of(&mut part, &world, &start(Role::Reviewer, "1"));
+        assert_eq!(
+            (runtime.as_str(), program.argv[0].as_str()),
+            ("other", "other-agent")
+        );
+        // Its authors have no agent, so they run the build's default.
+        let (runtime, _) = run_of(&mut part, &world, &start(Role::Author, "1"));
+        assert_eq!(runtime, "fake");
+        // A runtime setting no longer read is left alone: only the launch names it.
+        let mut global = with_agents(&[(Role::Reviewer, "other", "vetinari", None)]);
+        global.apply(&temet_work_core::Event::SettingSet {
+            scope: temet_work_core::settings::Scope::Global,
+            role: None,
+            key: "runtime".into(),
+            value: temet_work_core::settings::Value::Text("other".into()),
+            by: "file".into(),
+        });
+        let (runtime, _) = run_of(&mut part, &global, &start(Role::Author, "1"));
+        assert_eq!(runtime, "fake", "a global runtime is not read");
+    }
+
+    #[test]
+    fn a_groups_agent_on_a_runtime_the_build_lacks_is_refused_naming_the_ones_it_has() {
+        let world = with_agents(&[(Role::Author, "gemini", "gemini-2.5-pro", None)]);
+        let mut part = Harnesses::default();
+        part.add(Box::new(FakeHarness));
+        part.add(Box::new(Other));
+        let Outcome::Failed(why) = part.carry_out(&start(Role::Author, "1"), &world, 0) else {
+            panic!("started");
+        };
+        assert_eq!(
+            why,
+            "no runtime \"gemini\" in this build; this build has: fake, other"
+        );
+    }
+
+    #[test]
+    fn the_model_and_effort_of_the_groups_agent_reach_the_program() {
+        let world = with_agents(&[(Role::Author, "fake", "vetinari", Some("high"))]);
+        let mut part = Harnesses::default();
+        part.add(Box::new(FakeHarness));
+        let (_, program) = run_of(&mut part, &world, &start(Role::Author, "1"));
+        assert_eq!(
+            program.argv[..6],
+            [
+                "fake-agent",
+                "--model",
+                "vetinari",
+                "--effort",
+                "high",
+                "--permission"
+            ]
+        );
+    }
+
+    #[test]
+    fn the_runtime_choice_says_what_each_runtime_takes() {
+        let mut part = Harnesses::default();
+        part.add(Box::new(FakeHarness));
+        part.add(Box::new(Other));
+        let [choice] = part.choices().try_into().expect("one choice");
+        assert_eq!(choice.key, "runtime");
+        assert_eq!(choice.allowed, ["fake", "other"]);
+        assert_eq!(choice.default.as_deref(), Some("fake"));
+        assert_eq!(
+            choice.takes.keys().map(String::as_str).collect::<Vec<_>>(),
+            ["fake", "other"]
+        );
+        assert_eq!(choice.takes["fake"].efforts, ["low", "high"]);
+        assert_eq!(
+            choice.takes["other"],
+            Takes::default(),
+            "the trait's default"
+        );
+        assert!(
+            choice.takes["fake"].check_effort("fake", "max").is_err(),
+            "the core refuses an effort the runtime does not take"
+        );
+    }
+
+    #[test]
+    fn the_part_gives_a_runtimes_program_and_what_it_takes_by_id() {
+        let mut part = Harnesses::default();
+        part.add(Box::new(FakeHarness));
+        part.add(Box::new(Other));
+        let brief = Brief {
+            role: Role::Author,
+            issue: Some(IssueId::new("ankh", "1")),
+            task: "Wind the clock".into(),
+            runtime: None,
+            model: Some("vetinari".into()),
+            effort: Some("low".into()),
+            permission: "plan".into(),
+            folder: None,
+            session_id: None,
+        };
+        assert_eq!(
+            part.program("fake", &brief).map(|p| p.argv),
+            Ok(vec![
+                "fake-agent".to_string(),
+                "--model".into(),
+                "vetinari".into(),
+                "--effort".into(),
+                "low".into(),
+                "--permission".into(),
+                "plan".into(),
+                "Wind the clock".into()
+            ])
+        );
+        assert_eq!(
+            part.program("other", &brief).map(|p| p.argv),
+            Ok(vec!["other-agent".to_string(), "Wind the clock".into()])
+        );
+        assert_eq!(
+            part.program("nonesuch", &brief),
+            Err("no runtime \"nonesuch\" in this build; this build has: fake, other".into())
+        );
+        assert_eq!(
+            part.takes("fake").map(|t| t.efforts),
+            Some(vec!["low".into(), "high".into()])
+        );
+        assert_eq!(part.takes("nonesuch"), None);
+    }
+
+    #[test]
+    fn the_contract_checks_effort_as_it_checks_the_model() {
+        /// Takes efforts and drops them.
+        struct DropsTheEffort;
+        impl Harness for DropsTheEffort {
+            fn id(&self) -> &'static str {
+                "drops-the-effort"
+            }
+            fn takes(&self) -> Takes {
+                FakeHarness.takes()
+            }
+            fn program(&self, brief: &Brief) -> Program {
+                FakeHarness.program(&Brief {
+                    effort: None,
+                    ..brief.clone()
+                })
+            }
+        }
+        assert_eq!(
+            contract::check(&DropsTheEffort),
+            Err("the brief's effort low reaches the program".into())
+        );
+        /// Takes none and passes one on all the same.
+        struct PassesOne;
+        impl Harness for PassesOne {
+            fn id(&self) -> &'static str {
+                "passes-one"
+            }
+            fn program(&self, brief: &Brief) -> Program {
+                FakeHarness.program(brief)
+            }
+        }
+        assert_eq!(
+            contract::check(&PassesOne),
+            Err("a runtime that takes no effort passes none on".into())
+        );
+        /// Takes none and passes one on in its environment.
+        struct InItsEnvironment;
+        impl Harness for InItsEnvironment {
+            fn id(&self) -> &'static str {
+                "in-its-environment"
+            }
+            fn program(&self, brief: &Brief) -> Program {
+                let mut program = Other.program(&Brief {
+                    effort: None,
+                    ..brief.clone()
+                });
+                program.argv.push(brief.model.clone().unwrap_or_default());
+                program.env = brief
+                    .effort
+                    .iter()
+                    .map(|e| ("EFFORT".to_string(), e.clone()))
+                    .collect();
+                program
+            }
+        }
+        assert_eq!(
+            contract::check(&InItsEnvironment),
+            Err("a runtime that takes no effort passes none on".into())
+        );
+        /// Puts the effort in place of the model.
+        struct InPlaceOfTheModel;
+        impl Harness for InPlaceOfTheModel {
+            fn id(&self) -> &'static str {
+                "in-place-of-the-model"
+            }
+            fn takes(&self) -> Takes {
+                FakeHarness.takes()
+            }
+            fn program(&self, brief: &Brief) -> Program {
+                let model = brief.effort.clone().or_else(|| brief.model.clone());
+                FakeHarness.program(&Brief {
+                    model,
+                    effort: None,
+                    ..brief.clone()
+                })
+            }
+        }
+        assert_eq!(
+            contract::check(&InPlaceOfTheModel),
+            Err("the brief's model reaches the program beside effort low".into())
+        );
     }
 
     #[test]
@@ -1030,10 +1391,14 @@ mod tests {
         let mut part = Harnesses::default();
         part.add(Box::new(NoDefault));
         assert_eq!(part.choices()[0].default, None);
-        assert!(matches!(
+        assert_eq!(
             part.carry_out(&start(Role::Author, "1"), &world, 0),
-            Outcome::Failed(e) if e.contains("set runtime globally")
-        ));
+            Outcome::Failed(
+                "no runtime is named for ankh#1's author and this build has no default; name \
+                 one in the [[agent]] its group gives the role. This build has: no-default"
+                    .into()
+            )
+        );
     }
 
     struct DropsTheModel;
@@ -1105,6 +1470,7 @@ mod tests {
             project: ProjectId::new("ankh"),
             machine: MachineId::new(machine),
             path: "/work/a".into(),
+            kind: Default::default(),
         });
         world
     }
@@ -1246,6 +1612,9 @@ mod tests {
             fn program(&self, brief: &Brief) -> Program {
                 FakeHarness.program(brief)
             }
+            fn takes(&self) -> Takes {
+                FakeHarness.takes()
+            }
             fn trust_program(&self, _folder: &Path) -> Option<Program> {
                 Some(Program {
                     argv: vec!["trust".into()],
@@ -1260,10 +1629,10 @@ mod tests {
     }
 
     #[test]
-    fn an_investigation_starts_its_investigator_with_the_runtime_of_its_groups_project() {
+    fn an_investigation_starts_its_investigator_with_the_runtime_of_its_groups_agent() {
         use temet_work_core::Event;
         use temet_work_core::ids::{AgentId, GroupId, ProjectId};
-        use temet_work_core::settings::{Scope, Value};
+        use temet_work_core::model::AgentSpec;
         let mut world = World::default();
         let watch = GroupId::new("watch");
         for e in [
@@ -1284,13 +1653,17 @@ mod tests {
                 model: None,
                 queue_low: None,
                 investigate_every: None,
-            },
-            Event::SettingSet {
-                scope: Scope::Project(ProjectId::new("ankh")),
-                role: Some(Role::Investigator),
-                key: "runtime".into(),
-                value: Value::Text("other".into()),
-                by: "person".into(),
+                does: None,
+                agents: [(
+                    Role::Investigator,
+                    AgentSpec {
+                        id: "wide".into(),
+                        runtime: "other".into(),
+                        model: "librarian".into(),
+                        effort: None,
+                    },
+                )]
+                .into(),
             },
         ] {
             world.apply(&e);
@@ -1495,6 +1868,7 @@ mod tests {
                 project: ProjectId::new("ankh"),
                 machine: MachineId::new(machine),
                 path: gone.join("w1").display().to_string(),
+                kind: Default::default(),
             });
             let mut part = Harnesses::default().with_home("/h");
             part.add(Box::new(FakeHarness));

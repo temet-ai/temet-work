@@ -28,6 +28,21 @@ const READERS: [(&str, bool); 9] = [
 /// Where the readers are written, so they pass a key on.
 const RESOLVER: &str = "crates/core/src/settings.rs";
 
+/// The settings read without a reader, each with the file and the words that
+/// read it: an agent's runtime, model and effort, the issue's own over its
+/// group's agent's for the role (`World::chosen`), and a role's brief text
+/// from the project's file (`World::brief_notes`). Each is read for a role.
+const READ_ELSEWHERE: [(&str, &str, &str); 4] = [
+    ("runtime", "crates/core/src/stages.rs", "task(\"runtime\")"),
+    ("model", "crates/core/src/stages.rs", "task(\"model\")"),
+    ("effort", "crates/core/src/stages.rs", "task(\"effort\")"),
+    (
+        "brief",
+        "crates/core/src/stages.rs",
+        "\"brief\".to_string()",
+    ),
+];
+
 fn root() -> &'static Path {
     Path::new(env!("CARGO_MANIFEST_DIR"))
 }
@@ -137,7 +152,22 @@ fn arguments(after: &str) -> Vec<String> {
 fn readers_match_per_role() {
     let mut wrong = Vec::new();
     let mut read = BTreeSet::new();
-    for (file, text) in sources() {
+    let sources = sources();
+    for (key, file, words) in READ_ELSEWHERE {
+        let text = sources
+            .iter()
+            .find(|(f, _)| f == file)
+            .map_or("", |(_, t)| t.as_str());
+        if !text.contains(words) {
+            wrong.push(format!("{file} no longer reads {key} with {words}"));
+        } else if !spec(key).is_ok_and(|s| s.per_role) {
+            wrong.push(format!(
+                "{file} reads {key} for a role, but its Spec has per_role: false"
+            ));
+        }
+        read.insert(key);
+    }
+    for (file, text) in sources {
         for (name, takes_role) in READERS {
             // The resolver asks for the global runtime itself, for every role.
             if file == RESOLVER && name == "resolve" {

@@ -832,6 +832,12 @@ pub const MERGE_RETRY_AFTER: Duration = Duration::from_secs(60);
 /// merge, and its CI no longer counts. It merges an issue's pull requests when
 /// the loop asks, one repository at a time in the plan's order, each after the
 /// previous one's main pipeline passed.
+///
+/// With a folder for copies, it also reads each project's own file
+/// (`.temet-work/config.toml`) and the brief files it names at the head of the
+/// default branch, and reports each new head's ([`Event::ProjectFileRead`]);
+/// and it checks what an author names ready ([`Effect::CheckReady`]), refusing
+/// a pull request whose change touches `.temet-work/`.
 #[derive(Default)]
 pub struct CodeHosts {
     adapters: Vec<Adapter>,
@@ -898,6 +904,128 @@ pub struct CodeHosts {
     refused: BTreeMap<ProjectId, String>,
     /// The wake each service's channel is given.
     wake: Wake,
+    /// The read of each project's own file at its default branch's head, by
+    /// project.
+    files: BTreeMap<ProjectId, Watched>,
+}
+
+/// The read of one project's own file (`.temet-work/config.toml`) and its
+/// brief files at the head of its default branch: at start, every
+/// `sync_every` while its channel is not connected or the last read failed,
+/// at once after a push to its default branch, and once after its channel
+/// connects again.
+#[derive(Default)]
+struct Watched {
+    /// When the last read started, on the daemon's clock; none before the
+    /// first.
+    at_ms: Option<u64>,
+    /// Whether a read runs now.
+    reading: bool,
+    /// Whether a delivery since the last read started says a push moved the
+    /// default branch, so it is read at once.
+    pushed: bool,
+    /// Whether the channel connected again since, so a push may have been
+    /// missed: it is read once, `sync_every` after the last read at the
+    /// earliest.
+    owed: bool,
+    /// Why the last read failed, until one works.
+    error: Option<String>,
+}
+
+/// What a read of a project's own file found.
+struct FileRead {
+    project: ProjectId,
+    read: Result<read::ProjectFileAt, String>,
+}
+
+/// A pull request ready names, with the files its change adds, edits or
+/// removes under `.temet-work/`.
+struct Touched {
+    project: ProjectId,
+    name: String,
+    number: String,
+    files: Vec<(String, read::Touch)>,
+}
+
+/// What reading the change of each pull request an author named ready found,
+/// with the event the ready leads to.
+struct ReadyChecked {
+    event: Event,
+    found: Result<Vec<Touched>, String>,
+}
+
+/// The folder of a project's configuration in its repository, which only a
+/// person changes.
+const CONFIG_FOLDER: &str = ".temet-work";
+
+/// `items` as a list in words: `a`, `a and b`, `a, b and c`.
+fn listed(items: &[String]) -> String {
+    match items {
+        [] => String::new(),
+        [one] => one.clone(),
+        [rest @ .., last] => format!("{} and {last}", rest.join(", ")),
+    }
+}
+
+/// Why a ready whose pull requests change files under `.temet-work/` is
+/// refused, naming each file and what the change does to it.
+fn config_refusal(touching: &[&Touched]) -> String {
+    let clauses: Vec<String> = touching
+        .iter()
+        .map(|t| {
+            let files: Vec<String> = t
+                .files
+                .iter()
+                .map(|(path, touch)| format!("{} {path}", touch.word()))
+                .collect();
+            format!(
+                "pull request {} in {} ({}) {}",
+                t.number,
+                t.project,
+                t.name,
+                listed(&files)
+            )
+        })
+        .collect();
+    let files: usize = touching.iter().map(|t| t.files.len()).sum();
+    let (them, pulls) = match (files, touching.len()) {
+        (1, _) => ("that change", "the pull request"),
+        (_, 1) => ("those changes", "the pull request"),
+        _ => ("those changes", "the pull requests"),
+    };
+    format!(
+        "{}; only a person changes the project's configuration under {CONFIG_FOLDER}/, so take \
+         {them} out of {pulls} and run ready again",
+        clauses.join("; ")
+    )
+}
+
+/// Reads the files each of `wanted` changes under `.temet-work/`, each from
+/// the copy at its pull request's head, against where its branch left the
+/// default branch.
+fn read_touched(
+    copies: &Arc<Copies>,
+    wanted: Vec<(Route, ProjectId, String)>,
+) -> Result<Vec<Touched>, String> {
+    let mut found = Vec::new();
+    for (route, project, number) in wanted {
+        let repo = repo_of(&route, &project)?;
+        let name = repo.name.clone();
+        let head = route.0.pull_ref(&number);
+        let pull = read::Pull {
+            repo,
+            number: number.clone(),
+            head,
+        };
+        let files = read::touched(Arc::clone(copies), pull, CONFIG_FOLDER)?;
+        found.push(Touched {
+            project,
+            name,
+            number,
+            files,
+        });
+    }
+    Ok(found)
 }
 
 /// What a repository's channel is followed on: the code host, its name for
@@ -1244,6 +1372,13 @@ impl CodeHosts {
                         main.woken = true;
                     }
                 }
+            }
+            // The project's own file: read at once after a push to its default
+            // branch, and once after a connect, for a push that came while it
+            // was down. One not read yet is read at the next ask anyway.
+            if let Some(file) = self.files.get_mut(id) {
+                file.pushed |= h.base_moved;
+                file.owed |= reconnected && h.connected;
             }
             let every = self.every_of(world, id);
             let catch_up = match self.owed.get(id) {
@@ -1941,6 +2076,196 @@ impl CodeHosts {
             }
         }
     }
+
+    /// Starts a read of each project's own file whose time has come, from the
+    /// copy at the head of its default branch, away from the loop, and says
+    /// when the next one is due. Only projects whose code host is in this
+    /// build are read, and only by a part that keeps copies.
+    fn read_files(&mut self, world: &World, now_ms: u64) -> (Vec<Work>, Option<u64>) {
+        let Some(copies) = self.copies.clone() else {
+            return (Vec::new(), None);
+        };
+        let projects: Vec<(ProjectId, Route)> = world
+            .projects
+            .values()
+            .filter(|p| !p.leaving)
+            .filter_map(|p| Some((p.id.clone(), self.host_for(world, &p.id).ok()?)))
+            .collect();
+        self.files
+            .retain(|id, _| projects.iter().any(|(p, _)| p == id));
+        let (mut work, mut next_ms) = (Vec::new(), None::<u64>);
+        for (project, route) in projects {
+            let every = world
+                .source_number(&project, "sync_every")
+                .saturating_mul(1000)
+                .max(1);
+            let connected = self.connected.contains(&project);
+            let file = self.files.entry(project.clone()).or_default();
+            if file.reading {
+                continue;
+            }
+            let at = match file.at_ms {
+                None => now_ms,
+                Some(_) if file.pushed => now_ms,
+                Some(last) if file.error.is_some() || file.owed || !connected => last + every,
+                // Connected and read: a push says when the head moves.
+                Some(_) => continue,
+            };
+            if now_ms < at {
+                next_ms = Some(next_ms.map_or(at, |n| n.min(at)));
+                continue;
+            }
+            file.reading = true;
+            file.pushed = false;
+            file.owed = false;
+            file.at_ms = Some(now_ms);
+            // Reported only when the head is not the commit the world read last.
+            let last = world
+                .project_files
+                .get(&project)
+                .map(|s| s.commit.clone())
+                .filter(|c| !c.is_empty());
+            let copies = Arc::clone(&copies);
+            let lost = project.clone();
+            work.push(Work::blocking_or(
+                move || {
+                    let read = repo_of(&route, &project)
+                        .and_then(|repo| read::project_file(copies, repo, last));
+                    FileRead { project, read }
+                },
+                move |why| FileRead {
+                    project: lost,
+                    read: Err(why),
+                },
+            ));
+        }
+        (work, next_ms)
+    }
+
+    /// Takes in what a read of a project's own file found: the file and its
+    /// briefs at the new head, reported once for each commit the world has not
+    /// read; or why it failed, listed until a read works.
+    fn file_read(&mut self, world: &World, read: FileRead) -> Outcome {
+        let FileRead { project, read } = read;
+        let Some(file) = self.files.get_mut(&project) else {
+            return Outcome::done();
+        };
+        file.reading = false;
+        let at = match read {
+            Ok(at) => at,
+            Err(e) => {
+                file.error = Some(e);
+                return Outcome::done();
+            }
+        };
+        file.error = None;
+        let held = world.project_files.get(&project).map(|s| s.commit.as_str());
+        match at.file {
+            Some(found) if held != Some(at.commit.as_str()) => Outcome::Done {
+                events: vec![Event::ProjectFileRead {
+                    project,
+                    commit: at.commit,
+                    text: found.text,
+                    briefs: found.briefs,
+                }],
+                effects: Vec::new(),
+            },
+            _ => Outcome::done(),
+        }
+    }
+
+    /// Checks what an author named ready before it counts: reads the change of
+    /// each pull request the issue has open once it does (those it names, and
+    /// those on record that have not merged, whose branch may have moved since
+    /// they were named), as `change` does, and refuses it when any adds, edits
+    /// or removes a file under `.temet-work/`. A part that keeps no copies
+    /// reads no change, and leaves the check to another part.
+    fn check_ready(&mut self, world: &World, event: &Event) -> Outcome {
+        let Event::PullRequestReady {
+            issue, pull, pulls, ..
+        } = event
+        else {
+            return Outcome::NotMine;
+        };
+        let Ok(copies) = self.shared_copies() else {
+            return Outcome::NotMine;
+        };
+        let Some(i) = world.issues.get(issue) else {
+            return Outcome::Failed(format!("there is no issue {issue}"));
+        };
+        let mut open: BTreeMap<ProjectId, String> = i
+            .pulls
+            .iter()
+            .filter(|(repo, _)| !i.merged.contains(*repo))
+            .map(|(repo, number)| (repo.clone(), number.clone()))
+            .collect();
+        // An older log's single pull request is the first repository's.
+        if let Some(number) = pull
+            && let Some(first) = world.repos_of(i).into_iter().next()
+        {
+            open.insert(first, number.clone());
+        }
+        open.extend(pulls.iter().map(|(r, n)| (r.clone(), n.clone())));
+        if open.is_empty() {
+            return Outcome::Done {
+                events: vec![event.clone()],
+                effects: Vec::new(),
+            };
+        }
+        let mut wanted = Vec::new();
+        for (project, number) in open {
+            match self.host_for(world, &project) {
+                Ok(route) => wanted.push((route, project, number)),
+                Err(e) => return Outcome::Failed(format!("{issue}: {e}")),
+            }
+        }
+        let (event, lost) = (event.clone(), event.clone());
+        Outcome::later(Work::blocking_or(
+            move || {
+                let found = read_touched(&copies, wanted);
+                ReadyChecked { event, found }
+            },
+            move |why| ReadyChecked {
+                event: lost,
+                found: Err(why),
+            },
+        ))
+    }
+}
+
+/// Takes in what reading a ready's pull requests found: the event it leads
+/// to, when none changes a file under `.temet-work/` and the issue is still
+/// being worked on; else why it is refused.
+fn ready_checked(world: &World, checked: ReadyChecked) -> Outcome {
+    let ReadyChecked { event, found } = checked;
+    let Event::PullRequestReady { issue, .. } = &event else {
+        return Outcome::done();
+    };
+    let found = match found {
+        Ok(found) => found,
+        Err(e) => {
+            return Outcome::Failed(format!(
+                "{issue}: its pull requests' change could not be read to check it: {e}; run \
+                 ready again"
+            ));
+        }
+    };
+    let touching: Vec<&Touched> = found.iter().filter(|t| !t.files.is_empty()).collect();
+    if !touching.is_empty() {
+        return Outcome::Failed(config_refusal(&touching));
+    }
+    // The issue may have moved on while the change was read.
+    match world.issues.get(issue).map(|i| i.stage) {
+        Some(Stage::Working | Stage::Fixing { .. }) => Outcome::Done {
+            events: vec![event],
+            effects: Vec::new(),
+        },
+        Some(now) => Outcome::Failed(format!(
+            "{issue} is {}, not being worked on",
+            temet_work_core::text::stage(now)
+        )),
+        None => Outcome::Failed(format!("there is no issue {issue}")),
+    }
 }
 
 impl Part for CodeHosts {
@@ -2088,6 +2413,9 @@ impl Part for CodeHosts {
                 },
             ));
         }
+        // Each project's own file, at its default branch's head.
+        let (files, file_next) = self.read_files(world, now_ms);
+        work.extend(files);
         // A failed merge and a main pipeline's answer matter only while their
         // issue merges: once it has moved on they are forgotten.
         let merging = |id: &IssueId| {
@@ -2150,6 +2478,7 @@ impl Part for CodeHosts {
             .chain(retries)
             .chain(rereads)
             .chain(owed)
+            .chain(file_next)
             .min();
         Due {
             events,
@@ -2180,6 +2509,13 @@ impl Part for CodeHosts {
                 }))
                 .chain(self.refused.iter().map(|(repo, why)| {
                     format!("{repo}: a delivery on its channel was refused: {why}")
+                }))
+                .chain(self.files.iter().filter_map(|(project, file)| {
+                    let why = file.error.as_ref()?;
+                    Some(format!(
+                        "{project}: its {} at the default branch's head could not be read: {why}",
+                        temet_work_core::files::File::Project.path()
+                    ))
                 }))
                 .collect();
         (!problems.is_empty()).then(|| problems.join("; "))
@@ -2230,16 +2566,27 @@ impl Part for CodeHosts {
             }
             Err(note) => note,
         };
-        match note.downcast::<MergeTried>() {
+        let note = match note.downcast::<MergeTried>() {
             Ok(tried) => {
                 self.merging.remove(&tried.issue);
-                self.merge_tried(*tried, now_ms)
+                return self.merge_tried(*tried, now_ms);
             }
+            Err(note) => note,
+        };
+        let note = match note.downcast::<FileRead>() {
+            Ok(read) => return self.file_read(world, *read),
+            Err(note) => note,
+        };
+        match note.downcast::<ReadyChecked>() {
+            Ok(checked) => ready_checked(world, *checked),
             Err(_) => Outcome::done(),
         }
     }
 
     fn carry_out(&mut self, effect: &Effect, world: &World, now_ms: u64) -> Outcome {
+        if let Effect::CheckReady { event } = effect {
+            return self.check_ready(world, event);
+        }
         let Effect::Merge { issue } = effect else {
             return Outcome::NotMine;
         };
