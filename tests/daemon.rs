@@ -441,7 +441,8 @@ fn a_refiners_plan_naming_runtime_is_refused_and_the_author_runs_claude_in_plan_
     use temet_work_core::settings::{Scope, Target, Value};
     use temet_work_core::{Event, text};
 
-    // The Claude service marks the folder trusted in this home, never the real one.
+    // The Claude service would mark a folder trusted in this home, never the real
+    // one. The loop marks none itself: the runner runs the trust program first.
     let home = std::path::PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("runtime-plan-home");
     let _ = std::fs::remove_dir_all(&home);
     std::fs::create_dir_all(&home).expect("home");
@@ -526,7 +527,10 @@ fn a_refiners_plan_naming_runtime_is_refused_and_the_author_runs_claude_in_plan_
         author.contains("$ claude --permission-mode plan "),
         "{author}"
     );
-    assert!(home.join(".claude.json").exists(), "trusted in the scratch");
+    assert!(
+        !home.join(".claude.json").exists(),
+        "the loop writes no file: the runner runs the trust program before the author"
+    );
     assert!(
         host.problems().is_empty(),
         "{}",
