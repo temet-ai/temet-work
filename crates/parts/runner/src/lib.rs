@@ -1468,7 +1468,11 @@ impl Runners {
             .push((AGENT_VAR.to_string(), launch.agent.0.clone()));
         program.env.push((SECRET_VAR.to_string(), secret));
         let socket = std::env::var("TEMET_WORK_SOCKET").ok();
-        match daemon_env(remote.as_deref(), socket.as_deref(), self.programs.0.as_deref()) {
+        match daemon_env(
+            remote.as_deref(),
+            socket.as_deref(),
+            self.programs.0.as_deref(),
+        ) {
             Ok(env) => {
                 // The program run first on this machine, which makes and trusts
                 // the folder with `temet-work`, finds the daemon's own command
@@ -3736,7 +3740,11 @@ mod tests {
             seed: Ok([8; 32]),
             made: 0,
         };
-        assert_ne!(other.next().expect("secret"), a, "another seed, other secrets");
+        assert_ne!(
+            other.next().expect("secret"),
+            a,
+            "another seed, other secrets"
+        );
         let mut broken = Secrets {
             seed: Err("/dev/urandom: gone".to_string()),
             made: 0,
@@ -3747,7 +3755,11 @@ mod tests {
     #[test]
     fn the_daemons_own_socket_rides_in_the_address() {
         assert_eq!(
-            daemon_env(Some("omit"), Some("/run/user/1000/temet-work/daemon.sock"), None),
+            daemon_env(
+                Some("omit"),
+                Some("/run/user/1000/temet-work/daemon.sock"),
+                None
+            ),
             Ok(vec![(
                 "TEMET_WORK_DAEMON".to_string(),
                 "ssh://omit/run/user/1000/temet-work/daemon.sock".to_string()
