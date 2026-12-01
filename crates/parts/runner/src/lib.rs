@@ -15,7 +15,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use temet_work_core::brief;
@@ -619,6 +619,61 @@ pub struct Runners {
     daemon_host: Option<String>,
     /// The time zone an error's reset time ("resets 5pm") is read in.
     zone: Zone,
+    /// The folder of the daemon's own programs, put first on a local agent's
+    /// `PATH`.
+    programs: Programs,
+    /// Where each new agent's secret comes from.
+    secrets: Secrets,
+}
+
+/// The folder of the daemon's own programs, read once when the part is made:
+/// finding it reads `/proc/self/exe`, which is file work, and the part decides
+/// on the loop.
+struct Programs(Option<PathBuf>);
+
+impl Default for Programs {
+    fn default() -> Self {
+        Self(
+            std::env::current_exe()
+                .ok()
+                .and_then(|exe| exe.parent().map(PathBuf::from)),
+        )
+    }
+}
+
+/// New agents' secrets. 256 bits are read from the system's random source once,
+/// when the part is made; each secret is then the SHA-256 of those bits and a
+/// count, so making one on the loop reads no file. The bits stay in this
+/// process only, so a secret cannot be worked out from the ones before it or
+/// from the digests the log keeps.
+struct Secrets {
+    seed: Result<[u8; 32], String>,
+    made: u64,
+}
+
+impl Default for Secrets {
+    fn default() -> Self {
+        use std::io::Read;
+        let mut seed = [0u8; 32];
+        let seed = std::fs::File::open("/dev/urandom")
+            .and_then(|mut f| f.read_exact(&mut seed))
+            .map(|()| seed)
+            .map_err(|e| format!("/dev/urandom: {e}"));
+        Self { seed, made: 0 }
+    }
+}
+
+impl Secrets {
+    /// The next secret: 256 bits as 64 hex digits.
+    fn next(&mut self) -> Result<String, String> {
+        use sha2::Digest as _;
+        let seed = self.seed.as_ref().map_err(Clone::clone)?;
+        self.made += 1;
+        let mut hash = sha2::Sha256::new();
+        hash.update(seed);
+        hash.update(self.made.to_le_bytes());
+        Ok(Digest::from_bytes(&hash.finalize()).0)
+    }
 }
 
 /// The machine's time zone, read once when the part is made: reading it takes
@@ -1401,7 +1456,7 @@ impl Runners {
         // Commands the agent runs are recorded as its own, carry a secret
         // only it was given, and reach this daemon with this daemon's own
         // command line.
-        let secret = match secret() {
+        let secret = match self.secrets.next() {
             Ok(s) => s,
             Err(e) => {
                 return Outcome::Failed(format!("cannot make a secret for {}: {e}", launch.agent));
@@ -1413,7 +1468,7 @@ impl Runners {
             .push((AGENT_VAR.to_string(), launch.agent.0.clone()));
         program.env.push((SECRET_VAR.to_string(), secret));
         let socket = std::env::var("TEMET_WORK_SOCKET").ok();
-        match daemon_env(remote.as_deref(), socket.as_deref()) {
+        match daemon_env(remote.as_deref(), socket.as_deref(), self.programs.0.as_deref()) {
             Ok(env) => {
                 // The program run first on this machine, which makes and trusts
                 // the folder with `temet-work`, finds the daemon's own command
@@ -1921,6 +1976,7 @@ fn limit_reset(
 fn daemon_env(
     remote_daemon_host: Option<&str>,
     socket: Option<&str>,
+    programs: Option<&Path>,
 ) -> Result<Vec<(String, String)>, String> {
     if let Some(host) = remote_daemon_host {
         // The daemon's own socket rides in the address, so a second daemon on the
@@ -1938,10 +1994,7 @@ fn daemon_env(
         )]);
     }
     let mut env = Vec::new();
-    if let Some(dir) = std::env::current_exe()
-        .ok()
-        .and_then(|exe| exe.parent().map(PathBuf::from))
-    {
+    if let Some(dir) = programs {
         let path = std::env::var("PATH").unwrap_or_default();
         env.push(("PATH".to_string(), format!("{}:{path}", dir.display())));
     }
@@ -1956,18 +2009,6 @@ fn daemon_env(
 
 /// The variable that tells `temet-work` how to reach the daemon.
 const DAEMON_VAR: &str = "TEMET_WORK_DAEMON";
-
-/// A new agent's secret: 256 random bits as 64 hex digits, read from the
-/// system's random source. It goes into the agent's environment only; the log
-/// keeps its [`digest`].
-fn secret() -> Result<String, String> {
-    use std::io::Read;
-    let mut bytes = [0u8; 32];
-    std::fs::File::open("/dev/urandom")
-        .and_then(|mut f| f.read_exact(&mut bytes))
-        .map_err(|e| format!("/dev/urandom: {e}"))?;
-    Ok(Digest::from_bytes(&bytes).0)
-}
 
 /// The SHA-256 digest of a secret, the form the log and the core keep.
 pub fn digest(secret: &str) -> Digest {
@@ -3682,9 +3723,31 @@ mod tests {
     }
 
     #[test]
+    fn each_secret_is_new_and_made_without_reading_a_file() {
+        let mut secrets = Secrets {
+            seed: Ok([7; 32]),
+            made: 0,
+        };
+        let a = secrets.next().expect("secret");
+        let b = secrets.next().expect("secret");
+        assert_ne!(a, b);
+        assert_eq!(a.len(), 64, "{a}");
+        let mut other = Secrets {
+            seed: Ok([8; 32]),
+            made: 0,
+        };
+        assert_ne!(other.next().expect("secret"), a, "another seed, other secrets");
+        let mut broken = Secrets {
+            seed: Err("/dev/urandom: gone".to_string()),
+            made: 0,
+        };
+        assert_eq!(broken.next(), Err("/dev/urandom: gone".to_string()));
+    }
+
+    #[test]
     fn the_daemons_own_socket_rides_in_the_address() {
         assert_eq!(
-            daemon_env(Some("omit"), Some("/run/user/1000/temet-work/daemon.sock")),
+            daemon_env(Some("omit"), Some("/run/user/1000/temet-work/daemon.sock"), None),
             Ok(vec![(
                 "TEMET_WORK_DAEMON".to_string(),
                 "ssh://omit/run/user/1000/temet-work/daemon.sock".to_string()
@@ -3694,13 +3757,13 @@ mod tests {
 
     #[test]
     fn a_relative_daemon_socket_is_a_problem_for_a_remote_agent_not_a_silent_default() {
-        let why = daemon_env(Some("omit"), Some("daemon.sock")).expect_err("refused");
+        let why = daemon_env(Some("omit"), Some("daemon.sock"), None).expect_err("refused");
         assert!(
             why.contains("TEMET_WORK_SOCKET") && why.contains("absolute"),
             "{why}"
         );
         assert!(
-            daemon_env(None, Some("daemon.sock")).is_ok(),
+            daemon_env(None, Some("daemon.sock"), None).is_ok(),
             "a local agent is unaffected"
         );
     }

@@ -395,15 +395,17 @@ be reached, through `Part::problem`; the line stays listed until that is `None`.
 
 ## Who sent a command
 
-The runner part makes each agent a random secret when it starts it, puts it in the
-agent's environment, and records only its SHA-256 digest, in `AgentStarted`. For each
+The runner part makes each agent a secret when it starts it, puts it in the
+agent's environment, and records only its SHA-256 digest, in `AgentStarted`. The part
+reads 256 random bits from the system once, when it is made, and each secret is the
+SHA-256 of those bits and a count, so making one on the loop reads no file. For each
 request the daemon hashes the secret the request carries and, on Linux, the secrets it
 finds in the environments of the sending process and its parents (`src/peer.rs`, through
 `SO_PEERCRED` and `/proc`), relayed or not; `temet-work relay` marks what it forwards
 from another machine, and the mark only adds refusals. The core's `World::admit` compares those digests with the ones on record and
 refuses a request it cannot take at its word, before the step checks run
-(`docs/commands.md`). Making a secret and reading another process are I/O, so the core
-does neither.
+(`docs/commands.md`). Reading the system's random source and reading another process
+are I/O, so the core does neither.
 
 ## Rules the tests enforce
 
