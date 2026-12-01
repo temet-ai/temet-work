@@ -1186,13 +1186,7 @@ impl gpui::Render for Board {
             id: "grand-trunk".into(),
             name: "grand-trunk".into(),
             note: None,
-            agents: vec![GroupListAgent {
-                id: "author-71".into(),
-                role: "author-71".into(),
-                r#where: Some("free".into()),
-                detail: None,
-                status: Status::Idle,
-            }],
+            agents: vec![GroupListAgent::new("author-71", Status::Idle)],
             empty: None,
         }])
         .draggable_agents(self.handlers);
@@ -1371,7 +1365,7 @@ fn drag(vcx: &mut VisualTestContext, from: &'static str, to: &'static str) -> bo
 #[test]
 fn an_agent_dropped_on_a_card_is_assigned_to_it() {
     let (calls, vcx) = board(true);
-    assert!(drag(vcx, "agent-author-71", "card-clacks#215"));
+    assert!(drag(vcx, "agent-row-author-71", "card-clacks#215"));
     assert_eq!(*calls.borrow(), ["assign author-71 clacks#215"]);
 }
 
@@ -1409,7 +1403,7 @@ fn a_card_dropped_on_another_lane_stays() {
 #[test]
 fn without_handlers_nothing_can_be_dragged() {
     let (calls, vcx) = board(false);
-    assert!(!drag(vcx, "agent-author-71", "card-clacks#215"));
+    assert!(!drag(vcx, "agent-row-author-71", "card-clacks#215"));
     assert!(!drag(vcx, "card-clacks#215", "cell-0.4-ready"));
     // A press and release on the card is still a click.
     assert!(

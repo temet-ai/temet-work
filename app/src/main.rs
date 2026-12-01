@@ -117,6 +117,30 @@ fn main() {
                         });
                     })
                     .detach();
+                    // The view's times are read against the clock: at each new minute the view is
+                    // mapped again, so each agent's time in state and its last 30 minutes move on
+                    // between views. The daemon is not asked.
+                    let ticking = page.downgrade();
+                    let clock = daemon.clone();
+                    cx.spawn(async move |cx| {
+                        loop {
+                            let now = std::time::SystemTime::now()
+                                .duration_since(std::time::UNIX_EPOCH)
+                                .map_or(0, |d| d.as_millis());
+                            let wait = u64::try_from(60_000 - now % 60_000).unwrap_or(60_000);
+                            cx.background_executor()
+                                .timer(std::time::Duration::from_millis(wait))
+                                .await;
+                            let synced = ticking.update(cx, |page, cx| {
+                                view_map::sync(page, clock.read(cx));
+                                cx.notify();
+                            });
+                            if synced.is_err() {
+                                return;
+                            }
+                        }
+                    })
+                    .detach();
                     // A newer build installed where this one was started from: the page says a
                     // restart picks it up. The build is read when the file changes, not on a
                     // timer.

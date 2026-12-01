@@ -3,7 +3,8 @@
 //! it, and a click on an agent opens its issue. The column keeps the width the person dragged it
 //! to and folds to the rail, for the life of the window. The middle has the page head with View
 //! and Group by, the daemon's problems, and the issues as a board of stages or a list of
-//! milestones, each issue saying how many of its decisions are open; the right has the issue open
+//! milestones, each issue saying how many of its decisions are open, or the project's agents as
+//! one dense row each under their groups (Agents); the right has the issue open
 //! in the pane. On the board the pane lies over the board's right, so its columns keep their
 //! width. The status row says whether the daemon answers and is held, with Hold or Resume, and how
 //! many agents run.
@@ -52,6 +53,7 @@ use crate::composites::issues::issue_table::{GroupBy, IssueSummary, IssueTable, 
 use crate::composites::issues::refine_dialog::{RefineCheck, RefineDialog, Sending};
 use crate::composites::issues::review_rounds::ReviewRound;
 use crate::composites::milestones::milestone_panel::MilestonePanel;
+use crate::composites::navigation::group_list::{GroupList, GroupListGroup};
 use crate::composites::navigation::page_header::{PageFact, PageHeader};
 use crate::composites::navigation::side_nav::{
     SideNav, SideNavAgent, SideNavArea, SideNavPlace, SideNavProject, move_area, move_project,
@@ -79,6 +81,8 @@ pub struct ProjectView {
     pub milestones: Vec<Milestone>,
     /// The same issues as the board's lanes.
     pub lanes: Vec<BoardLane>,
+    /// The groups that work on the project and their live agents, for the Agents view.
+    pub groups: Vec<GroupListGroup>,
     /// What each issue's pane shows beyond its row, by key.
     pub details: HashMap<SharedString, IssueDetail>,
     /// What the status row says of the daemon.
@@ -206,22 +210,25 @@ impl IssueDetail {
     }
 }
 
-/// How the middle column shows the issues: a board of stages or a list of milestones.
+/// What the middle column shows: the issues as a board of stages or a list of milestones, or
+/// the project's agents under their groups.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum ViewMode {
     Board,
     #[default]
     List,
+    Agents,
 }
 
 impl ViewMode {
-    pub const ALL: [ViewMode; 2] = [Self::Board, Self::List];
+    pub const ALL: [ViewMode; 3] = [Self::Board, Self::List, Self::Agents];
 
     /// The option's value in the View control.
     pub fn value(self) -> &'static str {
         match self {
             Self::Board => "board",
             Self::List => "list",
+            Self::Agents => "agents",
         }
     }
 
@@ -229,6 +236,7 @@ impl ViewMode {
         match self {
             Self::Board => "Board",
             Self::List => "List",
+            Self::Agents => "Agents",
         }
     }
 
@@ -1626,6 +1634,20 @@ impl Render for Project {
                             .map(IntoElement::into_any_element)
                     }),
             );
+        } else if self.mode == ViewMode::Agents {
+            // One row per live agent, as wide as the main column; a click opens its issue.
+            let agent = page.clone();
+            shell = shell.child(GroupList::new(view.groups.clone()).on_select_agent(
+                move |id: &SharedString, _: &mut Window, cx: &mut App| {
+                    agent
+                        .update(cx, |p, cx| {
+                            if p.open_agent(id) {
+                                cx.notify();
+                            }
+                        })
+                        .ok();
+                },
+            ));
         } else {
             // Every table takes the width of the longest key on the page, so their Key columns
             // line up.

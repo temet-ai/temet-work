@@ -7,8 +7,10 @@ use std::path::Path;
 use temet_work_app::components::Intent;
 use temet_work_app::components::labels::stage_tag::Stage;
 use temet_work_app::components::labels::status_tag::Status;
+use temet_work_app::components::nav::agent_row::{ContextFill, Minute, Used};
 use temet_work_app::composites::decisions::decision_row::UndoCost;
 use temet_work_app::composites::issues::issue_actions::IssueActionsAgent;
+use temet_work_app::composites::navigation::group_list::GroupListAgent;
 use temet_work_app::daemon::Problem;
 use temet_work_app::pages::project::{FactValue, Grouping, Project, ProjectView};
 use temet_work_app::view_map::{self, ago, due, notice, project_view, show};
@@ -1016,4 +1018,204 @@ fn a_view_without_assignments_lists_no_agent_to_assign() {
             "pseudopolis \u{b7} anthill".to_string()
         )]
     );
+}
+
+// ===== The agents' rows: time in state, the series, readings and shared folders =====
+
+/// The agent `id` of the view.
+fn agent_mut<'a>(view: &'a mut View, id: &str) -> &'a mut temet_work_core::view::Agent {
+    view.agents
+        .iter_mut()
+        .find(|a| a.id.0 == id)
+        .unwrap_or_else(|| panic!("{id} is in the fixture"))
+}
+
+/// The rows of the Agents view of watch at `now`, by agent id.
+fn rows(view: &View, now: u64) -> Vec<GroupListAgent> {
+    view_map::agent_groups(view, &ProjectId::new("watch"), now)
+        .into_iter()
+        .flat_map(|g| g.agents)
+        .collect()
+}
+
+fn row<'a>(rows: &'a [GroupListAgent], id: &str) -> &'a GroupListAgent {
+    rows.iter()
+        .find(|a| a.id.as_ref() == id)
+        .unwrap_or_else(|| panic!("{id} has a row"))
+}
+
+#[test]
+fn an_agents_time_in_state_is_how_long_since_its_state_last_changed() {
+    let mut view = parse(CURRENT);
+    agent_mut(&mut view, "author-2").state_since_ms = None;
+    // reviewer-3 became blocked at 1795001260000; the clock is 14 minutes on.
+    let now = 1_795_001_260_000 + 14 * 60_000;
+    let groups = view_map::nav_groups(&view, &ProjectId::new("watch"), now);
+    let since = |id: &str| {
+        groups
+            .iter()
+            .flat_map(|g| &g.agents)
+            .find(|a| a.id.as_ref() == id)
+            .unwrap_or_else(|| panic!("{id} is listed"))
+            .since
+            .clone()
+    };
+    assert_eq!(since("reviewer-3").as_deref(), Some("14m"));
+    assert_eq!(since("author-2"), None, "no time, no since");
+    assert_eq!(
+        row(&rows(&view, now), "reviewer-3").since.as_deref(),
+        Some("14m")
+    );
+    let at = |minutes: u64| view_map::in_state(minutes * 60_000 + 59_000, 0).to_string();
+    assert_eq!(at(0), "0m");
+    assert_eq!(at(59), "59m");
+    assert_eq!(at(61), "1h");
+    assert_eq!(at(25 * 60), "1d");
+    assert_eq!(
+        view_map::in_state(0, 60_000).as_ref(),
+        "0m",
+        "ahead of the clock"
+    );
+}
+
+#[test]
+fn between_views_each_series_moves_on_by_the_clock_and_ends_in_the_state_now() {
+    use temet_work_core::view::StateWord;
+    let mut view = parse(CURRENT);
+    let as_of = view.as_of_ms.expect("the fixture has a time");
+    // author-2 was working at the view's time; say it is blocked now.
+    let author = agent_mut(&mut view, "author-2");
+    author.state = StateWord::Blocked;
+    let then = author.recent.clone();
+    assert_eq!(then.len(), 30);
+    let moved = view_map::move_series(&then, StateWord::Blocked, Some(as_of), as_of + 3 * 60_000);
+    assert_eq!(moved.len(), 30);
+    assert_eq!(moved[..27], then[3..], "moved 3 places");
+    assert_eq!(moved[27..], [Some(StateWord::Blocked); 3]);
+    let drawn = row(&rows(&view, as_of + 3 * 60_000), "author-2")
+        .series
+        .clone();
+    assert_eq!(drawn.len(), 30);
+    assert_eq!(drawn[27..], [Some(Minute::Blocked); 3]);
+    assert_eq!(drawn[26], Some(Minute::Working));
+    // The clock in the view's own minute or behind it, a view with no time, or an empty series:
+    // nothing moves. Past 30 minutes every minute is the state now.
+    let minute_start = as_of - as_of % 60_000;
+    for now in [as_of - 60_000, as_of, minute_start + 59_999] {
+        assert_eq!(
+            view_map::move_series(&then, StateWord::Blocked, Some(as_of), now),
+            then
+        );
+    }
+    assert_eq!(
+        view_map::move_series(&then, StateWord::Blocked, None, as_of + 600_000),
+        then
+    );
+    assert!(
+        view_map::move_series(&[], StateWord::Blocked, Some(as_of), as_of + 600_000).is_empty()
+    );
+    assert_eq!(
+        view_map::move_series(&then, StateWord::Idle, Some(as_of), as_of + 40 * 60_000),
+        vec![Some(StateWord::Idle); 30]
+    );
+}
+
+#[test]
+fn the_agents_view_has_a_row_per_live_agent_of_the_project_with_what_it_read() {
+    let view = parse(CURRENT);
+    let rows = rows(&view, NOW);
+    let ids: Vec<&str> = rows.iter().map(|a| a.id.as_ref()).collect();
+    assert_eq!(
+        ids,
+        ["author-2", "author-4", "refiner-1", "reviewer-3"],
+        "author-5 has ended"
+    );
+    let author = row(&rows, "author-2");
+    assert_eq!(author.on.as_deref(), Some("watch#3"));
+    assert_eq!(author.model.as_deref(), Some("anthill"));
+    assert_eq!(author.status, Status::Running);
+    assert_eq!(author.activity.as_deref(), Some("winding the clock"));
+    assert_eq!(
+        author.context,
+        Some(ContextFill {
+            tokens: 84_000,
+            window: Some(200_000)
+        })
+    );
+    assert_eq!(
+        author.usage,
+        Some(Used {
+            tokens: 1_250_000,
+            cost_cents: None
+        })
+    );
+    // The clock is before the view's time, so the series is as the view sent it.
+    assert_eq!(author.series.len(), 30);
+    assert_eq!(author.series[12], None, "before it started");
+    assert_eq!(author.series[13], Some(Minute::Idle));
+    assert_eq!(author.series[29], Some(Minute::Working));
+    let failed = row(&rows, "author-4");
+    assert_eq!(failed.status, Status::Failed);
+    assert_eq!(failed.activity.as_deref(), Some("usage limit reached"));
+    assert_eq!(failed.usage.and_then(|u| u.cost_cents), Some(1234));
+    let blocked = row(&rows, "reviewer-3");
+    assert_eq!(blocked.status, Status::Blocked);
+    assert_eq!(blocked.activity.as_deref(), Some("permission"));
+    assert_eq!(
+        blocked.context,
+        Some(ContextFill {
+            tokens: 20_500,
+            window: None
+        }),
+        "a window not known"
+    );
+    let stopped = row(&rows, "refiner-1");
+    assert!(stopped.stopped);
+    assert_eq!(
+        (stopped.activity.clone(), stopped.context, stopped.usage),
+        (None, None, None),
+        "no reading: empty cells"
+    );
+}
+
+#[test]
+fn two_live_agents_in_one_folder_share_it_and_an_ended_one_changes_neither() {
+    let view = parse(CURRENT);
+    let shared = |rows: &[GroupListAgent], id: &str| {
+        row(rows, id)
+            .shared
+            .as_ref()
+            .map(|s| (s.folder.to_string(), s.agents))
+    };
+    let all = rows(&view, NOW);
+    let yard = Some(("yard-1".to_string(), 2));
+    assert_eq!(shared(&all, "author-2"), yard);
+    assert_eq!(shared(&all, "author-4"), yard);
+    assert_eq!(shared(&all, "reviewer-3"), None, "no folder");
+    assert_eq!(shared(&all, "refiner-1"), None, "no folder");
+    // author-5 has ended in yard-1: without it the rows are the same.
+    let mut without = view.clone();
+    without.agents.retain(|a| a.id.0 != "author-5");
+    assert_eq!(rows(&without, NOW), all);
+    // With author-4 ended too, author-2 is alone in its folder.
+    let mut alone = view.clone();
+    agent_mut(&mut alone, "author-4").state = temet_work_core::view::StateWord::Ended;
+    assert_eq!(shared(&rows(&alone, NOW), "author-2"), None);
+}
+
+#[test]
+fn an_older_view_maps_its_agents_with_empty_cells() {
+    for text in [BEFORE_COSTS, BEFORE_STATES] {
+        let view = parse(text);
+        let rows = rows(&view, NOW);
+        assert_eq!(rows.len(), 4);
+        for a in &rows {
+            assert_eq!(
+                (&a.since, &a.activity, a.context, a.usage, a.series.len()),
+                (&None, &None, None, None, 0),
+                "{}",
+                a.id
+            );
+        }
+    }
 }

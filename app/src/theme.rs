@@ -856,6 +856,11 @@ pub mod size {
     pub fn issue_columns(cx: &App) -> IssueColumns {
         IssueColumns::of(active(cx))
     }
+    /// An agent row's column widths and the sizes of its marks (`--tm-agent-*`), the same in
+    /// every row.
+    pub fn agent_columns(cx: &App) -> AgentColumns {
+        AgentColumns::of(active(cx))
+    }
 
     /// `n` of Blueprint's spacing steps, `--bp-surface-spacing`.
     fn steps(cx: &App, n: f32) -> Pixels {
@@ -1129,6 +1134,47 @@ pub mod size {
     /// A small spinner, as a loading button draws it: `SpinnerSize.SMALL`, five spacing steps.
     pub fn spinner_small(cx: &App) -> Pixels {
         steps(cx, 5.)
+    }
+
+    /// An agent row's column widths (`--tm-agent-col-*`) and its marks' sizes. The activity
+    /// takes what is left, and keeps at least `activity` before the row shows the columns that
+    /// drop.
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    pub struct AgentColumns {
+        pub name: Pixels,
+        pub model: Pixels,
+        pub state: Pixels,
+        pub activity: Pixels,
+        pub context: Pixels,
+        pub usage: Pixels,
+        pub series: Pixels,
+        /// A gauge cell's width and the gap after it.
+        pub cell: Pixels,
+        pub cell_gap: Pixels,
+        /// A minute mark's width and the gap after it.
+        pub minute: Pixels,
+        pub minute_gap: Pixels,
+        /// The height of a gauge cell and of a minute's full mark.
+        pub bar: Pixels,
+    }
+
+    impl AgentColumns {
+        pub(super) fn of(t: &super::Tokens) -> Self {
+            Self {
+                name: size_of(t.tm_agent_col_name),
+                model: size_of(t.tm_agent_col_model),
+                state: size_of(t.tm_agent_col_state),
+                activity: size_of(t.tm_agent_col_activity),
+                context: size_of(t.tm_agent_col_context),
+                usage: size_of(t.tm_agent_col_usage),
+                series: size_of(t.tm_agent_col_series),
+                cell: size_of(t.tm_agent_cell),
+                cell_gap: size_of(t.tm_agent_cell_gap),
+                minute: size_of(t.tm_agent_minute),
+                minute_gap: size_of(t.tm_agent_minute_gap),
+                bar: size_of(t.tm_agent_bar),
+            }
+        }
     }
 
     /// The issue table's column widths (`--tm-issue-col-*`). The title takes what is left, and
