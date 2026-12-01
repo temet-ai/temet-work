@@ -128,7 +128,10 @@ mod tests {
         rx
     }
 
-    const WAIT: Duration = Duration::from_millis(500);
+    /// How long a test waits for the watch to hear something: long enough for
+    /// its thread to be scheduled on a machine busy with other builds, and
+    /// only ever waited out when the watch heard nothing.
+    const WAIT: Duration = Duration::from_secs(5);
 
     #[test]
     fn a_write_of_the_file_is_heard() {
