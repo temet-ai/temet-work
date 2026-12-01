@@ -994,10 +994,12 @@ mod tests {
                 while reader.read_line(&mut line).is_ok_and(|n| n > 0) && line != "\r\n" {
                     line.clear();
                 }
+                // Counted before the `ready` that tells the client it is
+                // connected, so a test that sees it connected sees it counted.
+                *count.lock().expect("count") += 1;
                 let _ = stream.write_all(
                     b"HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\n\r\nevent: ready\ndata: {}\n\n",
                 );
-                *count.lock().expect("count") += 1;
                 // Reads until the client closes it, then says so.
                 let closed = closed.clone();
                 std::thread::spawn(move || {
