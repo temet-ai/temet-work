@@ -1378,10 +1378,6 @@ impl Runners {
         work
     }
 
-    /// Starts work that opens each runner's feed whose updates are not coming
-    /// in, once the wait after the last try has passed ([`FOLLOW_AGAIN_MS`],
-    /// doubled by each failed try up to [`FOLLOW_AGAIN_MAX_MS`]), and notes the
-    /// next try in `next`.
     /// Starts each read of a live agent's session that is due: once
     /// [`READ_USAGE_EVERY_MS`] has passed since the last was asked for, with the
     /// program the world holds for the agent ([`World::usage_programs`]), run to
@@ -1459,6 +1455,10 @@ impl Runners {
         work
     }
 
+    /// Starts work that opens each runner's feed whose updates are not coming
+    /// in, once the wait after the last try has passed ([`FOLLOW_AGAIN_MS`],
+    /// doubled by each failed try up to [`FOLLOW_AGAIN_MAX_MS`]), and notes the
+    /// next try in `next`.
     fn follow(&mut self, now_ms: u64, next: &mut Next) -> Vec<Work> {
         let mut work = Vec::new();
         for (i, a) in self.adapters.iter_mut().enumerate() {
