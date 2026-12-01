@@ -1480,15 +1480,16 @@ impl Part for CodeHosts {
             // read again on the timer. So is one whose read found no CI run
             // only once: no delivery may ever come for it, as when CI skips
             // the change or the pull request conflicts, and only a second read
-            // says so.
+            // says so. Nor may one come after the person sets `ci` to false for
+            // a repository that runs none, as that problem tells them to: the
+            // timer reads it, and the read reports the checks.
             let recheck = self.recheck.get(&issue).copied();
             let rechecked = recheck.is_some_and(|at| now_ms >= at);
             let woken = self.pending.contains(&issue) || rechecked;
             let quiet = !self.errors.contains_key(&issue)
-                && !self
-                    .no_run
-                    .iter()
-                    .any(|((id, ..), again)| *id == issue && !*again)
+                && !self.no_run.iter().any(|((id, repo, _), again)| {
+                    *id == issue && (!*again || !world.repo_flag(id, repo, "ci"))
+                })
                 && i.pulls
                     .keys()
                     .filter(|repo| !i.merged.contains(*repo))

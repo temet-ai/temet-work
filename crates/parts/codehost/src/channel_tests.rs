@@ -332,6 +332,41 @@ fn a_pull_request_whose_read_found_no_ci_run_is_read_again_ci_every_later() {
 }
 
 #[test]
+fn setting_ci_to_false_after_a_second_read_with_no_ci_run_reads_it_ci_every_later() {
+    // The problem tells the person to set ci to false; no delivery follows.
+    let (mut part, reads, _, mut w) = no_run_on_57();
+    assert_eq!(read_at(&mut part, &reads, &mut w, 30_000), ["57"]);
+    assert!(part.problem().is_some(), "the second read lists it");
+    w.apply(&Event::SettingSet {
+        scope: Scope::Project(ProjectId::new("ankh")),
+        role: None,
+        key: "ci".into(),
+        value: Value::Flag(false),
+        by: "person".into(),
+    });
+    assert_eq!(part.due(&w, 30_001).next_ms, Some(60_000));
+    assert!(read_at(&mut part, &reads, &mut w, 59_999).is_empty());
+    let reported = due_here(&mut part, &w, 60_000);
+    assert_eq!(reads.lock().expect("reads").len(), 5, "57 read once more");
+    assert_eq!(
+        reported.events,
+        [Event::ChecksFinished {
+            issue: IssueId::new("ankh", "1"),
+            passed: true,
+            failing: vec![],
+        }]
+    );
+    for e in &reported.events {
+        w.apply(e);
+    }
+    assert_eq!(part.problem(), None, "57 is no longer listed");
+    assert_eq!(part.due(&w, 60_001).next_ms, None);
+    for t in (3..=120).map(|n| n * 30_000) {
+        assert!(read_at(&mut part, &reads, &mut w, t).is_empty(), "at {t}");
+    }
+}
+
+#[test]
 fn a_conflict_worked_out_after_a_read_with_no_ci_run_is_reported_on_the_second_read() {
     let (mut part, reads, answers, w) = no_run_on_57();
     // GitHub had not worked out the conflict at the first read.

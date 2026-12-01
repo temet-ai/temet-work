@@ -162,6 +162,8 @@ A project without a channel is read every `sync_every` and `ci_every`, as before
 that failed while the channel is connected, until it works. A pull request whose read found no
 CI run is read once more `ci_every` later, since no delivery may come for it: CI that skips the
 change, as for one that touches only docs, or a pull request that conflicts, starts no run.
+So is one whose second read found none either, once its `ci` setting is set to false, as the
+problem line asks: that read reports its checks as passed.
 
 ## Example
 
