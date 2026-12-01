@@ -205,6 +205,8 @@ pub fn says(repo: &str, paths: &[String]) -> RepoSays {
         lock_file,
         has_file: paths.iter().any(|p| p == File::Project.path()),
         path: None,
+        groups: Vec::new(),
+        agents: Vec::new(),
     }
 }
 
@@ -830,7 +832,18 @@ pub fn printed(added: &Added, print: bool) -> String {
 pub fn answer(command: &temet_work_core::Command, host: &dyn Host) -> Result<String, String> {
     match command {
         temet_work_core::Command::ReadRepo { source, path } => {
-            let says = read(source, path.as_deref())?;
+            // With the machine file's groups and agents, so the window asks
+            // what add asks: a runtime, model and effort for a new agent only.
+            let machine = crate::config::machine_file();
+            let listed = std::fs::read_to_string(&machine)
+                .ok()
+                .and_then(|t| Config::parse(&t).ok())
+                .unwrap_or_default();
+            let says = RepoSays {
+                groups: listed.groups.iter().map(|g| g.id.clone()).collect(),
+                agents: listed.agents.iter().map(|a| a.id.clone()).collect(),
+                ..read(source, path.as_deref())?
+            };
             serde_json::to_string(&says).map_err(|e| e.to_string())
         }
         temet_work_core::Command::AddProject { answers, print } => {

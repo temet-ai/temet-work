@@ -1046,6 +1046,14 @@ pub struct RepoSays {
     /// Its checkout on this machine, when it was given as a folder or one is
     /// known.
     pub path: Option<String>,
+    /// The groups the machine file lists, which a person may name instead of a
+    /// new one; filled in by the daemon's `read_repo`.
+    #[serde(default)]
+    pub groups: Vec<String>,
+    /// The agents the machine file lists: a group's agent that is one of these
+    /// needs no runtime, model or effort; filled in by the daemon's `read_repo`.
+    #[serde(default)]
+    pub agents: Vec<String>,
 }
 
 /// The answers to [`QUESTIONS`], each also a flag of `temet-work add`.
