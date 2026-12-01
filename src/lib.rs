@@ -77,6 +77,20 @@ pub fn parts_with(log: Option<&Path>) -> Vec<Box<dyn Part>> {
     parts
 }
 
+/// What this build's runtimes offer, from the harness part alone: the
+/// `runtime` choice with what each runtime takes. `temet-work add` checks a new
+/// agent against it without making the other parts.
+pub fn runtimes() -> Catalog {
+    #[cfg(feature = "harness")]
+    {
+        temet_work_core::host::catalog(&[Box::new(harnesses()) as Box<dyn Part>])
+    }
+    #[cfg(not(feature = "harness"))]
+    {
+        Catalog::new()
+    }
+}
+
 /// The harness part, with each harness compiled into this build.
 #[cfg(feature = "harness")]
 fn harnesses() -> harness::Harnesses {

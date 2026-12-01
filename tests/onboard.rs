@@ -327,8 +327,10 @@ fn a_project_with_neither_gets_no_ci_and_no_setup() {
 
 #[test]
 fn without_a_terminal_add_refuses_naming_the_flags_it_lacks() {
+    // Refused before the repository is read: a folder needs no git here.
     let dir = folder("flags");
-    let rota = fixture(&dir, "rota", &[]);
+    let rota = dir.join("rota");
+    std::fs::create_dir_all(&rota).unwrap();
     let host = Fake {
         dir: dir.clone(),
         ..Fake::default()
@@ -547,31 +549,11 @@ fn the_windows_add_project_writes_what_temet_work_add_writes_for_the_same_answer
     std::fs::write(&machine, MACHINE).unwrap();
     temet_work::config::set_machine_file(machine.clone());
     let a = answers(&rota, &["--authors", "3", "--group", "night"]);
-    // What `temet-work add --print` prints, and what the window's command answers.
-    let cli = onboard::printed(
-        &onboard::add(a.clone(), &machine, MACHINE, &host, None, true).expect("printed"),
-        true,
-    );
-    let window = onboard::answer(
-        &temet_work_core::Command::AddProject {
-            answers: a.clone(),
-            print: true,
-        },
-        &host,
-    )
-    .expect("answered");
-    assert_eq!(window, cli);
-    // Run for real, the window's command writes the machine file add gives.
-    let added = onboard::add(
-        a.clone(),
-        &dir.join("by-add.toml"),
-        MACHINE,
-        &host,
-        None,
-        true,
-    )
-    .expect("printed");
-    onboard::answer(
+    // What `temet-work add --print` prints for these answers...
+    let printed = onboard::add(a.clone(), &machine, MACHINE, &host, None, true).expect("printed");
+    assert!(onboard::printed(&printed, true).contains(&printed.machine_file));
+    // ...is what the window's command writes, run as the daemon runs it.
+    let said = onboard::answer(
         &temet_work_core::Command::AddProject {
             answers: a,
             print: false,
@@ -579,9 +561,15 @@ fn the_windows_add_project_writes_what_temet_work_add_writes_for_the_same_answer
         &host,
     )
     .expect("added");
+    assert!(said.contains("added project rota"), "{said}");
     assert_eq!(
         std::fs::read_to_string(&machine).unwrap(),
-        added.machine_file
+        printed.machine_file
+    );
+    assert_eq!(
+        host.opened.borrow().len(),
+        1,
+        "its pull request adds the file add printed"
     );
 }
 

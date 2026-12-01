@@ -539,8 +539,9 @@ fn machine_with(
 /// A world holding what this build's parts offer, such as the efforts each
 /// runtime takes.
 fn build() -> temet_work_core::World {
+    static CATALOG: std::sync::OnceLock<crate::Catalog> = std::sync::OnceLock::new();
     temet_work_core::World {
-        catalog: temet_work_core::host::catalog(&crate::parts()),
+        catalog: CATALOG.get_or_init(crate::runtimes).clone(),
         ..temet_work_core::World::default()
     }
 }
@@ -593,7 +594,17 @@ fn write_whole(path: &Path, text: &str) -> Result<(), String> {
 /// Proposes `text` as the project file of the checkout at `path`, on a
 /// branch of its own pushed to origin, in a pull request; returns its address.
 fn propose(host: &dyn Host, repo: &str, path: &Path, text: &str) -> Result<String, String> {
-    let base = default_branch(path)?;
+    // The read before fetched and named the default branch.
+    let base = git(
+        path,
+        &[
+            "symbolic-ref",
+            "--quiet",
+            "--short",
+            "refs/remotes/origin/HEAD",
+        ],
+    )
+    .or_else(|_| default_branch(path))?;
     // Inside the checkout's own git folder: out of the person's file tree, and
     // writable only by whoever owns the checkout.
     let common = git(
@@ -643,8 +654,14 @@ pub fn add(
     print: bool,
 ) -> Result<Added, String> {
     let config = Config::parse(machine).map_err(|e| format!("{}: {e}", machine_path.display()))?;
+    // What is missing is known before the repository is read: whether it was
+    // given as a folder, which is its checkout.
+    let given = RepoSays {
+        path: Path::new(&a.source).is_dir().then(|| a.source.clone()),
+        ..RepoSays::default()
+    };
+    let a = complete(a, &given, &config, ask)?;
     let says = read(&a.source, a.path.as_deref())?;
-    let a = complete(a, &says, &config, ask)?;
     let id = a.id.clone().unwrap_or_else(|| says.id.clone());
     if config.projects.iter().any(|p| p.id == id) {
         return Err(format!(
