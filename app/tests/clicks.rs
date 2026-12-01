@@ -1614,12 +1614,15 @@ fn under_reduced_motion_a_dropped_card_is_in_its_new_place_at_once() {
 }
 
 /// What the daemon answers `read_repo` with for `github:ankh-morpork/rota` with no checkout
-/// here: its name, and nothing read from it.
+/// here: its name, nothing read from it, and the machine file's groups and agent. The view lists
+/// grand-trunk and not pseudopolis-yard.
 fn rota_says() -> RepoSays {
     RepoSays {
         repo: "github:ankh-morpork/rota".into(),
         id: "rota".into(),
         tracker: "github".into(),
+        groups: vec!["grand-trunk".into(), "pseudopolis-yard".into()],
+        agents: vec!["steady".into()],
         ..RepoSays::default()
     }
 }
@@ -1673,9 +1676,20 @@ fn add_project_asks_the_cores_questions_in_its_order_and_sends_what_add_runs() {
         vcx.read_entity(&page, |p, _| p.adding().map(|d| d.screen)),
         Some(AddScreen::Questions)
     );
-    // A group the view does not list is a new one: every question is asked, each under the one
-    // before it, in the core's order.
+    // The machine file's groups, as `read_repo` gives them, are offered under the group's field.
+    assert!(drawn(vcx, "option-grand-trunk"));
+    assert!(drawn(vcx, "option-pseudopolis-yard"));
+    // A group the machine file does not list is a new one, asked its stages and agent; an agent
+    // it lists is asked no runtime, model or effort, as `add` asks them.
     add(vcx, &page, AddEvent::Answer("group", "night-watch".into()));
+    add(vcx, &page, AddEvent::Answer("agent", "steady".into()));
+    assert!(drawn(vcx, "add-field-agent"));
+    for flag in ["add-field-runtime", "add-field-model", "add-field-effort"] {
+        assert!(!drawn(vcx, flag), "{flag} is not asked for steady");
+    }
+    // A new agent is: every question is asked, each under the one before it, in the core's
+    // order.
+    add(vcx, &page, AddEvent::Answer("agent", "deep".into()));
     let tops: Vec<_> = QUESTIONS
         .iter()
         .map(|q| {
@@ -1693,7 +1707,6 @@ fn add_project_asks_the_cores_questions_in_its_order_and_sends_what_add_runs() {
         ("path", "/home/vimes/src/rota"),
         ("authors", "3"),
         ("does", "refine"),
-        ("agent", "deep"),
         ("runtime", "claude"),
         ("model", "opus"),
     ] {

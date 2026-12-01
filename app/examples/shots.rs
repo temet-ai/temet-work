@@ -156,6 +156,10 @@ const PAGES: &[PageStory] = &[
     adding("add-project-read-repository", add_read_repository),
     adding("add-project-questions", add_questions),
     adding(
+        "add-project-questions-existing-agent",
+        add_questions_existing_agent,
+    ),
+    adding(
         "add-project-questions-existing-group",
         add_questions_existing,
     ),
@@ -170,7 +174,8 @@ const PAGES: &[PageStory] = &[
 const ROTA: &str = "github:ankh-morpork/rota";
 const FOLDER: &str = "/home/vimes/src/rota";
 
-/// What `read_repo` gives for the checkout at `FOLDER`.
+/// What `read_repo` gives for the checkout at `FOLDER`, with the group and agent of the machine
+/// file the sample's daemon holds ([`printed`]).
 fn rota_in_folder() -> RepoSays {
     RepoSays {
         repo: ROTA.into(),
@@ -181,15 +186,20 @@ fn rota_in_folder() -> RepoSays {
         lock_file: Some("uv.lock".into()),
         has_file: false,
         path: Some(FOLDER.into()),
+        groups: vec!["grand-trunk".into()],
+        agents: vec!["steady".into()],
     }
 }
 
-/// What `read_repo` gives for `ROTA` with no checkout here: its name alone, nothing read.
+/// What `read_repo` gives for `ROTA` with no checkout here: its name alone, nothing read, and
+/// the machine file's group and agent.
 fn rota_unread() -> RepoSays {
     RepoSays {
         repo: ROTA.into(),
         id: "rota".into(),
         tracker: "github".into(),
+        groups: vec!["grand-trunk".into()],
+        agents: vec!["steady".into()],
         ..RepoSays::default()
     }
 }
@@ -226,8 +236,8 @@ fn add_read_repository() -> AddDraft {
     }
 }
 
-/// The questions for the repository with no checkout here, joining a new group: every
-/// question, the effort left out.
+/// The questions for the repository with no checkout here, joining a new group with a new
+/// agent: every question, the effort left out.
 fn add_questions() -> AddDraft {
     AddDraft {
         screen: AddScreen::Questions,
@@ -245,7 +255,24 @@ fn add_questions() -> AddDraft {
     }
 }
 
-/// The questions for the folder joining a group the view lists, with an answer add would refuse.
+/// The questions for the repository with no checkout here, joining a new group whose agent the
+/// machine file lists: no runtime, model or effort.
+fn add_questions_existing_agent() -> AddDraft {
+    AddDraft {
+        screen: AddScreen::Questions,
+        answers: answered(&[
+            ("path", FOLDER),
+            ("authors", "3"),
+            ("group", "night-watch"),
+            ("does", "refine, author, review"),
+            ("agent", "steady"),
+        ]),
+        ..add_read_repository()
+    }
+}
+
+/// The questions for the folder joining a group the machine file lists, with an answer add
+/// would refuse.
 fn add_questions_existing() -> AddDraft {
     AddDraft {
         screen: AddScreen::Questions,

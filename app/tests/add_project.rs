@@ -10,7 +10,7 @@ use temet_work_core::files::{self, AddAnswers, File, KEYS, QUESTIONS, Question, 
 use temet_work_core::model::Step;
 
 /// What `github:ankh-morpork/rota` says, with its checkout at `path` when it was given as a
-/// folder.
+/// folder, and the groups and agents the machine file lists.
 fn rota(path: Option<&str>) -> RepoSays {
     RepoSays {
         repo: "github:ankh-morpork/rota".into(),
@@ -21,6 +21,8 @@ fn rota(path: Option<&str>) -> RepoSays {
         lock_file: Some("uv.lock".into()),
         has_file: false,
         path: path.map(Into::into),
+        groups: vec!["watch".into(), "planning".into()],
+        agents: vec!["steady".into()],
     }
 }
 
@@ -31,38 +33,90 @@ fn given(pairs: &[(&'static str, &str)]) -> Answers {
         .collect()
 }
 
-/// The groups the view lists.
-fn groups() -> Vec<SharedString> {
-    vec!["watch".into(), "planning".into()]
-}
-
 fn flags(asked: &[&Question]) -> Vec<&'static str> {
     asked.iter().map(|q| q.flag).collect()
 }
 
+/// A new group whose agent is new too: no group and no agent of the machine file.
+fn new_group_and_agent() -> Answers {
+    given(&[("group", "night-watch"), ("agent", "deep")])
+}
+
 #[test]
-fn a_repository_with_no_checkout_and_a_new_group_is_asked_every_question_in_the_cores_order() {
-    let shown = asked(&rota(None), &given(&[("group", "night-watch")]), &groups());
+fn a_repository_with_no_checkout_a_new_group_and_agent_is_asked_every_question_in_order() {
+    let shown = asked(&rota(None), &new_group_and_agent());
     let all: Vec<&str> = QUESTIONS.iter().map(|q| q.flag).collect();
     assert_eq!(flags(&shown), all);
 }
 
 #[test]
-fn a_folder_joining_a_group_the_view_lists_is_asked_its_authors_and_group() {
+fn a_folder_joining_a_group_the_machine_file_lists_is_asked_its_authors_and_group() {
     // Its id is the repository's, as `temet-work add` takes it: no question.
     let folder = rota(Some("/home/vimes/src/rota"));
-    let shown = asked(&folder, &given(&[("group", "watch")]), &groups());
+    let shown = asked(&folder, &given(&[("group", "watch")]));
     assert_eq!(flags(&shown), ["authors", "group"]);
     // Before a group is answered, nothing after it is asked.
     assert_eq!(
-        flags(&asked(&folder, &Answers::new(), &groups())),
+        flags(&asked(&folder, &Answers::new())),
         ["authors", "group"]
+    );
+    // A group the machine file does not list is a new one, asked its stages and agent.
+    assert_eq!(
+        flags(&asked(&folder, &given(&[("group", "night-watch")]))),
+        ["authors", "group", "does", "agent"]
     );
 }
 
 #[test]
+fn a_new_group_naming_an_agent_the_machine_file_lists_is_asked_no_runtime_model_or_effort() {
+    let says = rota(None);
+    let source = "github:ankh-morpork/rota";
+    // As `add` asks them: the runtime, model and effort only for an agent the file lacks.
+    let mut typed = given(&[
+        ("path", "/home/vimes/src/rota"),
+        ("authors", "2"),
+        ("group", "night-watch"),
+        ("does", "refine, author"),
+        ("agent", "steady"),
+        ("runtime", "claude"),
+        ("model", "opus"),
+        ("effort", "high"),
+    ]);
+    let shown = asked(&says, &typed);
+    assert_eq!(flags(&shown), ["path", "authors", "group", "does", "agent"]);
+    // What was typed for them before the agent was changed is not sent.
+    let sent = answers(source, &shown, &typed).expect("every needed answer");
+    assert_eq!(sent.agent.as_deref(), Some("steady"));
+    assert_eq!((sent.runtime, sent.model, sent.effort), (None, None, None));
+    // Before the agent is answered, nothing after it is asked.
+    typed.remove("agent");
+    assert_eq!(
+        flags(&asked(&says, &typed)),
+        ["path", "authors", "group", "does", "agent"]
+    );
+    // A new agent is asked all three, and Next waits for its runtime and model, as `add`
+    // refuses a new agent without them; the effort may be left out.
+    typed.insert("agent", "deep".into());
+    let shown = asked(&says, &typed);
+    assert_eq!(
+        flags(&shown),
+        [
+            "path", "authors", "group", "does", "agent", "runtime", "model", "effort"
+        ]
+    );
+    typed.remove("effort");
+    let sent = answers(source, &shown, &typed).expect("every needed answer");
+    assert_eq!(
+        (sent.runtime.as_deref(), sent.model.as_deref(), sent.effort),
+        (Some("claude"), Some("opus"), None)
+    );
+    typed.remove("model");
+    assert_eq!(answers(source, &shown, &typed), None);
+}
+
+#[test]
 fn each_fields_label_is_its_question_and_its_help_the_comment_of_its_key() {
-    let shown = asked(&rota(None), &given(&[("group", "night-watch")]), &groups());
+    let shown = asked(&rota(None), &new_group_and_agent());
     let drawn = fields(&shown);
     assert_eq!(drawn.len(), QUESTIONS.len());
     // Each is compared with the core's table as it is now, so a question or a comment changed in
@@ -104,7 +158,7 @@ fn next_waits_for_each_needed_answer_and_sends_only_what_was_asked() {
         ("model", "opus"),
     ]);
     let source = "github:ankh-morpork/rota";
-    let shown = asked(&says, &typed, &groups());
+    let shown = asked(&says, &typed);
     assert_eq!(
         answers(source, &shown, &typed),
         Some(AddAnswers {
@@ -121,9 +175,9 @@ fn next_waits_for_each_needed_answer_and_sends_only_what_was_asked() {
             effort: None,
         })
     );
-    // Joining a group the view lists sends no stages or agent, though they were typed.
+    // Joining a group the machine file lists sends no stages or agent, though they were typed.
     typed.insert("group", "watch".into());
-    let shown = asked(&says, &typed, &groups());
+    let shown = asked(&says, &typed);
     let sent = answers(source, &shown, &typed).expect("every needed answer");
     assert_eq!(
         (sent.does, sent.agent, sent.runtime),

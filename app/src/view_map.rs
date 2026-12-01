@@ -977,7 +977,6 @@ pub fn project_view(view: &View, project: Option<&ProjectId>, now_ms: u64) -> Op
             .collect(),
         lanes: lanes(view, &milestones, &details),
         groups: agent_groups(view, id, now_ms),
-        group_ids: view.groups.iter().map(|g| s(g.id.0.clone())).collect(),
         milestones,
         details,
         daemon: daemon(view, now_ms),

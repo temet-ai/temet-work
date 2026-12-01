@@ -90,9 +90,6 @@ pub struct ProjectView {
     pub lanes: Vec<BoardLane>,
     /// The groups that work on the project and their live agents, for the Agents view.
     pub groups: Vec<GroupListGroup>,
-    /// The ids of every group the daemon's view lists, of every project: Add project's group
-    /// answer among them joins that group, and any other makes a new one.
-    pub group_ids: Vec<SharedString>,
     /// What each issue's pane shows beyond its row, by key.
     pub details: HashMap<SharedString, IssueDetail>,
     /// What the status row says of the daemon.
@@ -1243,7 +1240,6 @@ impl Project {
     /// `add_project`. Back keeps the answers. Nothing is sent, and the dialog does not close,
     /// while an answer is awaited.
     pub fn add_event(&mut self, event: &AddEvent, cx: &mut Context<Self>) {
-        let groups = self.view.group_ids.clone();
         let Some(d) = &mut self.adding else {
             return;
         };
@@ -1287,7 +1283,7 @@ impl Project {
             }
             AddEvent::Next if d.screen == AddScreen::Questions => {
                 let says = d.says().cloned().unwrap_or_default();
-                let asked = add_project_dialog::asked(&says, &d.answers, &groups);
+                let asked = add_project_dialog::asked(&says, &d.answers);
                 add_project_dialog::answers(&d.source, &asked, &d.answers).map(|answers| {
                     (
                         AddSending::Print,
@@ -1300,7 +1296,7 @@ impl Project {
             }
             AddEvent::Add if d.files.is_some() && d.done.is_none() => {
                 let says = d.says().cloned().unwrap_or_default();
-                let asked = add_project_dialog::asked(&says, &d.answers, &groups);
+                let asked = add_project_dialog::asked(&says, &d.answers);
                 add_project_dialog::answers(&d.source, &asked, &d.answers).map(|answers| {
                     (
                         AddSending::Add,
@@ -1565,22 +1561,19 @@ impl Project {
         StatusBar::new().start(start)
     }
 
-    /// AddProjectDialog, while it is open, with the groups the view lists.
+    /// AddProjectDialog, while it is open.
     fn add_dialog(&self, page: &gpui::WeakEntity<Project>) -> Option<AddProjectDialog> {
         let draft = self.adding.clone()?;
         let page = page.clone();
-        Some(
-            AddProjectDialog::new(draft)
-                .groups(self.view.group_ids.clone())
-                .is_open(true)
-                .on_event(move |event: &AddEvent, _: &mut Window, cx: &mut App| {
-                    page.update(cx, |p, cx| {
-                        p.add_event(event, cx);
-                        cx.notify();
-                    })
-                    .ok();
-                }),
-        )
+        Some(AddProjectDialog::new(draft).is_open(true).on_event(
+            move |event: &AddEvent, _: &mut Window, cx: &mut App| {
+                page.update(cx, |p, cx| {
+                    p.add_event(event, cx);
+                    cx.notify();
+                })
+                .ok();
+            },
+        ))
     }
 }
 

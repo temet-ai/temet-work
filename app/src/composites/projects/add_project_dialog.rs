@@ -5,14 +5,14 @@
 //! screen lists it ([`said`]): its code host and name, tracker, and from a checkout its CI, setup
 //! and the lock file the setup comes from, and whether its default branch has the project file.
 //! Nothing on it is asked about. Questions asks the questions of [`QUESTIONS`] that `add` would
-//! ask, in that order ([`asked`]): each field's label is the question and its help line the
-//! comment of the key its answer gives, from `files::KEYS` ([`Question::help`]). The id is one of
-//! them, filled in with the one the repository gives; at a terminal `add` takes that id unasked,
-//! and another only as `--id`. Files shows both files as the daemon's answer to `add_project`
-//! with `print` gives them; Add sends it without `print` and shows what the daemon did, or why it
-//! did not. A refusal marks the fields whose flags it names ([`named`]). The page holds the
-//! screen, the answers and what is being sent ([`AddDraft`]); the dialog draws them and hands
-//! each press to the page ([`AddEvent`]).
+//! ask, in that order, from what the repository says and the groups and agents the machine file
+//! lists, which `read_repo` gives with it ([`asked`]): each field's label is the question and its
+//! help line the comment of the key its answer gives, from `files::KEYS` ([`Question::help`]).
+//! The id is the repository's, as `add` takes it unasked. Files shows both files as the daemon's
+//! answer to `add_project` with `print` gives them; Add sends it without `print` and shows what
+//! the daemon did, or why it did not. A refusal marks the fields whose flags it names
+//! ([`named`]). The page holds the screen, the answers and what is being sent ([`AddDraft`]); the
+//! dialog draws them and hands each press to the page ([`AddEvent`]).
 
 use std::collections::BTreeMap;
 use std::rc::Rc;
@@ -111,33 +111,30 @@ pub enum AddEvent {
     Close,
 }
 
-/// The questions an answer is needed for before Next. `id` has what the repository says, the
-/// effort may be left out, and the runtime and model are needed only for a new agent, which
-/// the window cannot tell ([`asked`]).
-const NEEDED: [&str; 5] = ["path", "authors", "group", "does", "agent"];
+/// The questions an answer is needed for before Next, when they are asked, as `add` needs them:
+/// only the effort may be left out.
+const NEEDED: [&str; 7] = [
+    "path", "authors", "group", "does", "agent", "runtime", "model",
+];
 
 /// The questions of [`QUESTIONS`] the Questions screen asks, in that order, as `temet-work add`
 /// asks them: `path` only when the repository has no checkout here (`says.path`); `does` and
-/// `agent` only for a new group, one whose id is not among `groups`, the groups the view lists.
-///
-/// `add` asks `runtime`, `model` and `effort` only for an agent the machine file lacks, and the
-/// machine file's agents are not in the view. The simplest choice that keeps `add`'s order is to
-/// ask them with `does` and `agent`, whenever the group is new, and send only what was answered:
-/// `add` writes them only for an agent the file lacks, ignores them for one it has, and for a new
-/// agent without a runtime or model refuses, naming them. A question this list does not name is
-/// asked.
-pub fn asked(
-    says: &RepoSays,
-    answers: &Answers,
-    groups: &[SharedString],
-) -> Vec<&'static Question> {
-    let group = answers.get("group").map_or("", |g| g.trim());
-    let new_group = !group.is_empty() && !groups.iter().any(|g| g.as_ref() == group);
+/// `agent` only for a new group, one the machine file does not list (`says.groups`); `runtime`,
+/// `model` and `effort` only when that group's agent is new too, one the machine file does not
+/// list (`says.agents`). A question this list does not name is asked.
+pub fn asked(says: &RepoSays, answers: &Answers) -> Vec<&'static Question> {
+    let new = |flag: &str, listed: &[String]| {
+        let id = answers.get(flag).map_or("", |a| a.trim());
+        !id.is_empty() && !listed.iter().any(|l| l == id)
+    };
+    let new_group = new("group", &says.groups);
+    let new_agent = new_group && new("agent", &says.agents);
     QUESTIONS
         .iter()
         .filter(|q| match q.flag {
             "path" => says.path.is_none(),
-            "does" | "agent" | "runtime" | "model" | "effort" => new_group,
+            "does" | "agent" => new_group,
+            "runtime" | "model" | "effort" => new_agent,
             _ => true,
         })
         .collect()
@@ -291,7 +288,6 @@ type OnEvent = Rc<dyn Fn(&AddEvent, &mut Window, &mut App)>;
 #[derive(IntoElement)]
 pub struct AddProjectDialog {
     draft: AddDraft,
-    groups: Vec<SharedString>,
     is_open: bool,
     on_event: Option<OnEvent>,
 }
@@ -301,17 +297,9 @@ impl AddProjectDialog {
     pub fn new(draft: AddDraft) -> Self {
         Self {
             draft,
-            groups: Vec::new(),
             is_open: false,
             on_event: None,
         }
-    }
-
-    /// The ids of the groups the view lists: a group answer among them is an existing group,
-    /// and they are offered under the group's field.
-    pub fn groups(mut self, groups: Vec<SharedString>) -> Self {
-        self.groups = groups;
-        self
     }
 
     pub fn is_open(mut self, open: bool) -> Self {
@@ -416,7 +404,7 @@ impl RenderOnce for AddProjectDialog {
             }
             AddScreen::Questions => {
                 let says = says.clone().unwrap_or_default();
-                let asked = asked(&says, &d.answers, &self.groups);
+                let asked = asked(&says, &d.answers);
                 let ready = answers(&d.source, &asked, &d.answers).is_some();
                 let refused = d.not_done.as_deref().map_or_else(Vec::new, named);
                 let rows = fields(&asked).into_iter().map(|f| {
@@ -440,17 +428,17 @@ impl RenderOnce for AddProjectDialog {
                                 }
                             })
                     };
-                    // The groups the view lists, under the group's field after a muted
+                    // The groups the machine file lists, under the group's field after a muted
                     // "Existing": one picks it, and the one answered shows as chosen.
-                    let groups = (f.flag == "group" && !self.groups.is_empty()).then(|| {
+                    let groups = (f.flag == "group" && !says.groups.is_empty()).then(|| {
                         let on_event = on_event.clone();
                         let mut control = SegmentedControl::new(
                             "add-groups",
-                            self.groups
+                            says.groups
                                 .iter()
                                 .map(|g| SegmentedControlOption {
-                                    label: g.clone(),
-                                    value: g.clone(),
+                                    label: g.clone().into(),
+                                    value: g.clone().into(),
                                 })
                                 .collect(),
                         )
