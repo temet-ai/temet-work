@@ -308,6 +308,25 @@ fn a_project_with_neither_gets_no_ci_and_no_setup() {
     let clocks = fixture(&dir, "clocks", &[("notes.txt", "tick\n")]);
     let says = onboard::read_folder(&clocks).expect("reads");
     assert!(!says.ci && says.setup.is_none() && !says.has_file);
+    // Added against the fake code host, its project file says no CI and names
+    // no setup.
+    let host = Fake {
+        dir: dir.clone(),
+        ..Fake::default()
+    };
+    let added = add(
+        &dir,
+        answers(&clocks, &["--authors", "1", "--group", "night"]),
+        &host,
+        false,
+    )
+    .expect("added");
+    let file = added.project_file.expect("proposed");
+    assert!(file.contains("ci = false  # "), "{file}");
+    assert!(file.contains("# setup = "), "setup is left out: {file}");
+    let read = files::parse_project(&file).expect("reads");
+    assert!(read.settings.iter().all(|(_, k, _)| k != "setup"), "{file}");
+    assert_eq!(host.opened.borrow().len(), 1, "a pull request adds it");
     // Every lock file the issue names gives its setup.
     for (lock, setup) in [
         ("poetry.lock", Some("poetry install")),
@@ -566,9 +585,20 @@ fn the_windows_add_project_writes_what_temet_work_add_writes_for_the_same_answer
         std::fs::read_to_string(&machine).unwrap(),
         printed.machine_file
     );
+    assert_eq!(host.opened.borrow().len(), 1, "one pull request");
+    // The project file that pull request adds is the one add printed.
+    let shown = Command::new("git")
+        .arg("-C")
+        .arg(dir.join("rota.git"))
+        .args([
+            "show",
+            &format!("{}:.temet-work/config.toml", onboard::BRANCH),
+        ])
+        .output()
+        .unwrap();
     assert_eq!(
-        host.opened.borrow().len(),
-        1,
+        Some(String::from_utf8_lossy(&shown.stdout).into_owned()),
+        printed.project_file,
         "its pull request adds the file add printed"
     );
 }
@@ -646,4 +676,101 @@ fn print_reads_a_repository_with_no_checkout_here_as_add_will_and_writes_nothing
         })
         .collect();
     assert!(left.is_empty(), "the shallow copy is removed");
+}
+
+#[test]
+fn given_a_repository_and_no_path_add_asks_for_the_checkout_or_refuses_naming_path() {
+    let dir = folder("no-path");
+    fixture(&dir, "rota", &[("uv.lock", "")]);
+    let host = Fake {
+        dir: dir.clone(),
+        ..Fake::default()
+    };
+    let machine = dir.join("config.toml");
+    std::fs::write(&machine, MACHINE).unwrap();
+    let repo = || {
+        onboard::answers(&[
+            "github:ankh-morpork/rota".into(),
+            "--authors".into(),
+            "1".into(),
+            "--group".into(),
+            "night".into(),
+        ])
+        .unwrap()
+        .0
+    };
+    let why = onboard::add(repo(), &machine, MACHINE, &host, None, true).expect_err("no path");
+    assert!(why.contains("give the flag: --path"), "{why}");
+    let mut ask = Scripted {
+        answers: vec!["/home/vimes/src/rota"],
+        asked: Vec::new(),
+    };
+    let added =
+        onboard::add(repo(), &machine, MACHINE, &host, Some(&mut ask), true).expect("printed");
+    // Asked for the checkout, with its key's comment, and nothing else.
+    assert_eq!(
+        ask.asked,
+        [(
+            "path",
+            files::comment(files::File::Machine, "project", "path")
+        )]
+    );
+    assert!(
+        added
+            .machine_file
+            .contains("path = \"/home/vimes/src/rota\"")
+    );
+    assert!(
+        added
+            .project_file
+            .is_some_and(|f| f.contains("setup = \"uv sync\""))
+    );
+}
+
+#[test]
+fn new_asks_what_add_asks_in_order_at_a_terminal_and_refuses_naming_the_flags_without_one() {
+    let dir = folder("new-asks");
+    let host = Fake {
+        dir: dir.clone(),
+        ..Fake::default()
+    };
+    let machine = dir.join("config.toml");
+    std::fs::write(&machine, MACHINE).unwrap();
+    let source = || AddAnswers {
+        source: "github:ankh-morpork/bells".into(),
+        ..AddAnswers::default()
+    };
+    let why = onboard::new(source(), &machine, MACHINE, &host, None, true).expect_err("asks");
+    assert!(why.contains("--path, --authors, --group"), "{why}");
+    let path = dir.join("bells").to_string_lossy().into_owned();
+    let path: &'static str = Box::leak(path.into_boxed_str());
+    let mut ask = Scripted {
+        answers: vec![
+            path,
+            "2",
+            "bell-ringers",
+            "refine author",
+            "wide",
+            "opencode",
+            "openrouter/~google/gemini-pro-latest",
+            "high",
+        ],
+        asked: Vec::new(),
+    };
+    let added =
+        onboard::new(source(), &machine, MACHINE, &host, Some(&mut ask), true).expect("printed");
+    let flags: Vec<&str> = ask.asked.iter().map(|(f, _)| *f).collect();
+    assert_eq!(
+        flags,
+        [
+            "path", "authors", "group", "does", "agent", "runtime", "model", "effort"
+        ]
+    );
+    let order: Vec<&str> = files::QUESTIONS.iter().map(|q| q.flag).collect();
+    assert_eq!(flags, order, "every question, in files::QUESTIONS order");
+    for (flag, help) in &ask.asked {
+        let q = files::QUESTIONS.iter().find(|q| q.flag == *flag).unwrap();
+        assert_eq!(*help, files::comment(q.file, q.table, q.key));
+    }
+    assert!(added.machine_file.contains("id = \"bell-ringers\""));
 }

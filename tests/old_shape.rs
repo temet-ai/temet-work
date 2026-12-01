@@ -109,7 +109,6 @@ fn an_old_file_stops_the_start_with_one_message_naming_each_old_key_and_its_repl
     assert!(!dir.join("events.jsonl").exists(), "nothing is logged");
 }
 
-
 #[test]
 fn a_log_written_before_the_change_replays_and_its_clones_leave_once_their_issues_finish() {
     let dir = dir("old-log-replay");
@@ -283,5 +282,8 @@ fn old_model_tables_and_a_name_beside_an_owner_name_repo_are_named_in_the_one_me
     ] {
         assert!(why.contains(old) && why.contains(new), "{old}: {why}");
     }
-    assert!(!why.contains("is not a setting, and is not a role either"), "{why}");
+    assert!(
+        !why.contains("is not a setting, and is not a role either"),
+        "{why}"
+    );
 }
