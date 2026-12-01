@@ -595,7 +595,9 @@ is unset. The daemon's first line says whether it took the socket from systemd, 
 both paths when the socket is not where `temet-work` looks.
 
 A daemon built before it could take the socket from systemd finds the socket already
-answering and exits, so install the new build before you enable the socket unit. To pause the
+answering and exits, so install the new build before you enable the socket unit. A new
+build runs once the daemon restarts: `systemctl --user restart temet-workd.service` after
+the install, and the daemon comes back as it was, held or not. To pause the
 work, use `temet-work hold`, not `systemctl stop`: the next request starts the daemon
 again, and it comes back held. `temet-work` waits 60 s for an answer, so a daemon that
 cannot start gives an error, not a command that never returns.

@@ -35,12 +35,13 @@ You need Rust 1.98 or later to build it, and on the machine that runs it:
 - `claude` (Claude Code) or `codex`, installed and signed in.
 
 ```sh
-cargo install --git https://github.com/temet-ai/temet-work --locked temet-work
+cargo install --git https://github.com/temet-ai/temet-work --locked --root ~/.local temet-work
 ```
 
 This installs `temet-workd`, the daemon, and `temet-work`, its command line, into
-`~/.cargo/bin`. Agents run `temet-work` to report each step, so it must be on the `PATH`
-their terminals get.
+`~/.local/bin`, where the systemd unit in `docs/configuration.md` runs the daemon from and
+`scripts/install-app` puts the desktop app. Agents run `temet-work` to report each step, so
+it must be on the `PATH` their terminals get.
 
 ## First run
 

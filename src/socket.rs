@@ -303,7 +303,6 @@ impl Ssh {
     /// `deadline`; after that it is killed and reaped. Its pipes are written and
     /// drained on threads, so a full one cannot block the wait.
     fn wait(&self, mut child: Child, line: String) -> Result<Ran, String> {
-        let started = Instant::now();
         if let Some(mut stdin) = child.stdin.take() {
             std::thread::spawn(move || {
                 // A hop that fails early closes its end before it reads: the exit
@@ -313,20 +312,14 @@ impl Ssh {
         }
         let stdout = drain(child.stdout.take());
         let stderr = drain(child.stderr.take());
-        let status = loop {
-            if let Some(status) = child.try_wait().map_err(|e| self.hop(&e.to_string()))? {
-                break status;
-            }
-            let left = self.deadline.saturating_sub(started.elapsed());
-            if left.is_zero() {
-                // It may have exited since the check: the kill then does nothing.
-                let _ = child.kill();
-                let _ = child.wait();
-                let limit = self.deadline.as_secs_f64();
-                return Err(self.hop(&format!("no answer within {limit} s")));
-            }
-            std::thread::sleep(left.min(Duration::from_millis(5)));
-        };
+        if !exited_within(&child, self.deadline) {
+            // Not reaped yet, so the kill reaches this child and no other.
+            let _ = child.kill();
+            let _ = child.wait();
+            let limit = self.deadline.as_secs_f64();
+            return Err(self.hop(&format!("no answer within {limit} s")));
+        }
+        let status = child.wait().map_err(|e| self.hop(&e.to_string()))?;
         let until = Instant::now() + SSH_OUTPUT_GRACE;
         Ok(Ran {
             status,
@@ -334,6 +327,25 @@ impl Ssh {
             stderr: stderr.take(until),
         })
     }
+}
+
+/// Whether `child` exited within `limit`. A thread waits for it with `waitid`
+/// and `WNOWAIT`, which does not reap it, so its pid stays its own until the
+/// caller reaps it, after a kill if it did not exit: nothing checks it on a
+/// timer, and a kill cannot reach a process that took over a reaped pid.
+fn exited_within(child: &Child, limit: Duration) -> bool {
+    use rustix::process::{Pid, WaitId, WaitIdOptions, waitid};
+    let Some(pid) = i32::try_from(child.id()).ok().and_then(Pid::from_raw) else {
+        return false;
+    };
+    let (ended, end) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let _ = ended.send(waitid(
+            WaitId::Pid(pid),
+            WaitIdOptions::EXITED | WaitIdOptions::NOWAIT,
+        ));
+    });
+    matches!(end.recv_timeout(limit), Ok(Ok(_)))
 }
 
 /// One of a child's pipes, being read on a thread of its own.

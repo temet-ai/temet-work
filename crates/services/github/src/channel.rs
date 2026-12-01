@@ -627,9 +627,19 @@ async fn run(
             host(&line.url),
             wait.as_millis()
         );
-        tokio::select! {
-            () = tokio::time::sleep(wait) => {}
-            () = line.stop.notified() => continue,
+        // The wait ends early only when no one follows the line any more: a stop
+        // left from a follower that went while others stayed does not cut it.
+        let sleep = tokio::time::sleep(wait);
+        tokio::pin!(sleep);
+        loop {
+            tokio::select! {
+                () = &mut sleep => break,
+                () = line.stop.notified() => {
+                    if !followed(&lines, &line) {
+                        return;
+                    }
+                }
+            }
         }
         wait = (wait * 2).min(most);
     }
@@ -681,9 +691,14 @@ pub mod smee {
             .get(&line.url)
             .header(reqwest::header::ACCEPT, "text/event-stream")
             .send();
+        // A channel that takes the connection and never answers is given up
+        // after the same idle time as a silent one.
         let asked = tokio::select! {
             asked = asked => asked,
             () = line.stop.notified() => return (false, None),
+            () = tokio::time::sleep(IDLE) => {
+                return (false, Some(format!("no answer within {} s", IDLE.as_secs())));
+            }
         };
         let mut answer = match asked {
             Ok(a) if a.status().is_success() => a,
@@ -962,14 +977,16 @@ mod tests {
 
     /// A channel on a local socket that answers each connection with a `ready`
     /// event and holds it open; how many connections it took.
-    fn channel_server() -> (String, Arc<Mutex<usize>>) {
-        use std::io::{BufRead as _, BufReader, Write as _};
+    /// A channel that answers each connection with a `ready` event and keeps it
+    /// open; how many it took, and a line saying when one the client closed ended.
+    fn channel_server() -> (String, Arc<Mutex<usize>>, std::sync::mpsc::Receiver<()>) {
+        use std::io::{BufRead as _, BufReader, Read as _, Write as _};
         let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
         let url = format!("http://{}/watch", listener.local_addr().expect("addr"));
         let taken = Arc::new(Mutex::new(0));
         let count = Arc::clone(&taken);
+        let (closed, ended) = std::sync::mpsc::channel();
         std::thread::spawn(move || {
-            let mut open = Vec::new();
             for stream in listener.incoming() {
                 let Ok(mut stream) = stream else { continue };
                 let mut reader = BufReader::new(stream.try_clone().expect("clone"));
@@ -981,30 +998,41 @@ mod tests {
                     b"HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\n\r\nevent: ready\ndata: {}\n\n",
                 );
                 *count.lock().expect("count") += 1;
-                open.push(stream);
+                // Reads until the client closes it, then says so.
+                let closed = closed.clone();
+                std::thread::spawn(move || {
+                    let _ = reader.read_to_end(&mut Vec::new());
+                    let _ = closed.send(());
+                });
             }
         });
-        (url, taken)
+        (url, taken, ended)
     }
 
-    fn wait_until(what: &str, mut done: impl FnMut() -> bool) {
-        let until = Instant::now() + Duration::from_secs(5);
+    /// Waits on `wakes` until `done`, failing with `what` after 5 s without one.
+    fn wait_for(wakes: &std::sync::mpsc::Receiver<()>, what: &str, mut done: impl FnMut() -> bool) {
         while !done() {
-            assert!(Instant::now() < until, "{what}");
-            std::thread::sleep(Duration::from_millis(5));
+            assert!(wakes.recv_timeout(Duration::from_secs(5)).is_ok(), "{what}");
         }
     }
 
     #[test]
     fn both_services_share_one_connection_one_reports_it_and_it_ends_with_its_last_follower() {
-        let (url, taken) = channel_server();
+        let (url, taken, ended) = channel_server();
         let channels = Channels::new(None);
+        let (woke, wakes) = std::sync::mpsc::channel();
+        for who in ["tracker", "codehost"] {
+            let woke = woke.clone();
+            channels.wake_with(who, move || {
+                let _ = woke.send(());
+            });
+        }
         let registered = || lock(&channels.lines).get(&url).map(|l| l.live().len());
         channels.follow("tracker", "ankh-morpork/watch", &url);
         assert_eq!(registered(), Some(1), "joined before its task started");
         channels.follow("codehost", "Ankh-Morpork/Watch", &url);
         assert_eq!(registered(), Some(2), "one connection, shared");
-        wait_until("connected", || {
+        wait_for(&wakes, "connected", || {
             channels.take("tracker", "ankh-morpork/watch").connected
                 && channels.take("codehost", "ankh-morpork/watch").connected
         });
@@ -1018,9 +1046,12 @@ mod tests {
         channels.follow("tracker", "ankh-morpork/watch", "");
         assert!(channels.reports("codehost", "ankh-morpork/watch"));
         channels.follow("codehost", "ankh-morpork/watch", "");
-        wait_until("taken out of the registry", || registered().is_none());
+        assert!(
+            ended.recv_timeout(Duration::from_secs(5)).is_ok(),
+            "the connection ends with its last follower"
+        );
         channels.follow("tracker", "ankh-morpork/watch", &url);
-        wait_until("connected again", || {
+        wait_for(&wakes, "connected again", || {
             channels.take("tracker", "ankh-morpork/watch").connected
         });
         assert_eq!(*lock(&taken), 2);
@@ -1029,12 +1060,17 @@ mod tests {
 
     /// A channel that answers each connection with a `ready` event and closes
     /// it at once; the times it was connected to.
-    fn closes_at_once() -> (String, Arc<Mutex<Vec<Instant>>>) {
+    fn closes_at_once() -> (
+        String,
+        Arc<Mutex<Vec<Instant>>>,
+        std::sync::mpsc::Receiver<()>,
+    ) {
         use std::io::{BufRead as _, BufReader, Write as _};
         let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
         let url = format!("http://{}/watch", listener.local_addr().expect("addr"));
         let at = Arc::new(Mutex::new(Vec::new()));
         let seen = Arc::clone(&at);
+        let (connected, connects) = std::sync::mpsc::channel();
         std::thread::spawn(move || {
             for stream in listener.incoming() {
                 let Ok(mut stream) = stream else { continue };
@@ -1044,21 +1080,27 @@ mod tests {
                     line.clear();
                 }
                 lock(&seen).push(Instant::now());
+                let _ = connected.send(());
                 let _ = stream.write_all(
                     b"HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\nconnection: close\r\n\r\nevent: ready\ndata: {}\n\n",
                 );
             }
         });
-        (url, at)
+        (url, at, connects)
     }
 
     #[test]
     fn a_channel_that_closes_at_once_waits_longer_before_each_connect() {
-        let (url, at) = closes_at_once();
+        let (url, at, connects) = closes_at_once();
         let channels =
             Channels::new(None).waits(Duration::from_millis(5), Duration::from_millis(80));
         channels.follow("tracker", "ankh-morpork/watch", &url);
-        wait_until("four connects", || lock(&at).len() >= 4);
+        for _ in 0..4 {
+            assert!(
+                connects.recv_timeout(Duration::from_secs(5)).is_ok(),
+                "four connects"
+            );
+        }
         channels.follow("tracker", "ankh-morpork/watch", "");
         let at = lock(&at).clone();
         let gaps: Vec<Duration> = at.windows(2).map(|w| w[1] - w[0]).collect();

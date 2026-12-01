@@ -106,7 +106,7 @@ codex = { workspace = true, optional = true }
 
 # SO_PEERCRED, to read who sent a request on the daemon's socket.
 [target.'cfg(target_os = "linux")'.dependencies]
-rustix.workspace = true
+rustix = { workspace = true, features = ["process"] }
 
 [dev-dependencies]
 serde_json.workspace = true
