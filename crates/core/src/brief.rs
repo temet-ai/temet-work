@@ -3525,7 +3525,10 @@ pub(crate) mod tests {
             ..crate::model::Plan::default()
         });
         let rules = "Ring the bell before the hour. ".repeat(4_000);
-        assert!(rules.len() > fit::LIMIT, "the project's text alone is over the limit");
+        assert!(
+            rules.len() > fit::LIMIT,
+            "the project's text alone is over the limit"
+        );
         for role in [Role::Author, Role::Reviewer] {
             let brief = write(
                 role,
@@ -3551,5 +3554,4 @@ pub(crate) mod tests {
             );
         }
     }
-
 }

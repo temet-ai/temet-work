@@ -956,6 +956,17 @@ impl Config {
     /// machine with one path, one inside another's, or one inside the
     /// worktrees folder `root`. Each refusal names both entries or the path.
     pub fn check_paths(&self, root: &Path) -> Result<(), String> {
+        let all = self.paths_refused(root);
+        if all.is_empty() {
+            Ok(())
+        } else {
+            Err(all.join("; "))
+        }
+    }
+
+    /// Each refusal [`Config::check_paths`] makes, all of them.
+    pub fn paths_refused(&self, root: &Path) -> Vec<String> {
+        let mut out = Vec::new();
         let mut by_machine: BTreeMap<&str, Vec<(String, &str)>> = BTreeMap::new();
         for p in &self.projects {
             by_machine
@@ -978,7 +989,7 @@ impl Config {
             for (i, (a, pa)) in list.iter().enumerate() {
                 let pa = Path::new(pa);
                 if pa.starts_with(root) || root.starts_with(pa) {
-                    return Err(format!(
+                    out.push(format!(
                         "{a}: {} and {}, the folder temet-work makes and removes worktrees in on \
                          {place}, must not lie one inside the other",
                         pa.display(),
@@ -988,15 +999,14 @@ impl Config {
                 for (b, pb) in &list[i + 1..] {
                     let pb = Path::new(pb);
                     if pa == pb {
-                        return Err(format!(
+                        out.push(format!(
                             "{a} and {b} share the path {} on {place}: two authors would work in \
                              one folder",
                             pa.display()
                         ));
-                    }
-                    if pa.starts_with(pb) || pb.starts_with(pa) {
+                    } else if pa.starts_with(pb) || pb.starts_with(pa) {
                         let (inner, outer) = if pa.starts_with(pb) { (a, b) } else { (b, a) };
-                        return Err(format!(
+                        out.push(format!(
                             "{inner}'s path lies inside {outer}'s on {place}: an author in one \
                              would change the other"
                         ));
@@ -1004,7 +1014,7 @@ impl Config {
                 }
             }
         }
-        Ok(())
+        out
     }
 
     /// Every setting the file's tables give.
@@ -1064,27 +1074,43 @@ impl Config {
     /// Why this build cannot run with the file: a setting that names a runner
     /// it lacks, an agent whose runtime it lacks, or a model, effort or
     /// permission an agent's runtime does not take (its harness says which).
+    /// Every reason, one after another.
     pub fn check_build(&self, world: &World) -> Result<(), String> {
-        for ((scope, _, key), value) in self.wanted()? {
-            world
-                .check_choice(&key, &value)
-                .map_err(|e| format!("the settings of {scope}: {e}"))?;
+        let all = self.build_refused(world);
+        if all.is_empty() {
+            Ok(())
+        } else {
+            Err(all.join("; "))
         }
-        if let Some(c) = world.catalog.get("runtime") {
-            for a in &self.agents {
-                check_agent(a, c)?;
-            }
-        }
-        self.check_permissions(world)
     }
 
-    /// Refuses a `permission` the file sets that the runtime of an agent it
-    /// reaches does not take.
-    fn check_permissions(&self, world: &World) -> Result<(), String> {
-        let Some(c) = world.catalog.get("runtime") else {
-            return Ok(());
+    /// Each refusal [`Config::check_build`] makes, all of them.
+    pub fn build_refused(&self, world: &World) -> Vec<String> {
+        let wanted = match self.wanted() {
+            Ok(w) => w,
+            Err(e) => return vec![e],
         };
-        for ((scope, role, key), value) in self.wanted()? {
+        let mut out: Vec<String> = wanted
+            .iter()
+            .filter_map(|((scope, _, key), value)| {
+                world
+                    .check_choice(key, value)
+                    .err()
+                    .map(|e| format!("the settings of {scope}: {e}"))
+            })
+            .collect();
+        if let Some(c) = world.catalog.get("runtime") {
+            out.extend(self.agents.iter().filter_map(|a| check_agent(a, c).err()));
+            out.extend(self.permissions_refused(&wanted, c));
+        }
+        out
+    }
+
+    /// Each `permission` the file sets that the runtime of an agent it reaches
+    /// does not take.
+    fn permissions_refused(&self, wanted: &Wanted, runtimes: &settings::Choice) -> Vec<String> {
+        let mut out = Vec::new();
+        for ((scope, role, key), value) in wanted {
             if key != "permission" {
                 continue;
             }
@@ -1093,24 +1119,22 @@ impl Config {
                     if role.is_some_and(|role| role != r) {
                         continue;
                     }
-                    let Some(takes) = c.takes.get(&a.runtime) else {
+                    let Some(takes) = runtimes.takes.get(&a.runtime) else {
                         continue;
                     };
-                    takes
-                        .check_permission(&a.runtime, &value.to_string())
-                        .map_err(|e| {
-                            format!(
-                                "{}: group {}'s {}s run agent {}: {e}",
-                                table_name(&scope, role),
-                                g.id,
-                                r.name(),
-                                a.id
-                            )
-                        })?;
+                    if let Err(e) = takes.check_permission(&a.runtime, &value.to_string()) {
+                        out.push(format!(
+                            "{}: group {}'s {}s run agent {}: {e}",
+                            table_name(scope, *role),
+                            g.id,
+                            r.name(),
+                            a.id
+                        ));
+                    }
                 }
             }
         }
-        Ok(())
+        out
     }
 
     /// The events that bring `world` in line with this file: one for each

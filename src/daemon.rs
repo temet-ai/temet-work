@@ -106,6 +106,9 @@ pub struct Daemon {
     clock: fn() -> u64,
     /// The configuration file, once [`Daemon::watch_config`] names it.
     config: Option<Watched>,
+    /// Whether each save is held to this machine ([`true_here`]): outside the
+    /// test sandbox, or when a test asks ([`Daemon::check_here`]).
+    check_here: bool,
 }
 
 /// The time now, in milliseconds since the Unix epoch.
@@ -148,7 +151,14 @@ impl Daemon {
             blocking: Arc::new(Semaphore::new(BLOCKING)),
             clock,
             config: None,
+            check_here: crate::check::checks_here(),
         }
+    }
+
+    /// Holds each save of the configuration to this machine, or not, whatever
+    /// the sandbox says: for a test of the refusal.
+    pub fn check_here(&mut self, on: bool) {
+        self.check_here = on;
     }
 
     /// Applies the configuration at `path` again each time it is saved, from
@@ -160,11 +170,12 @@ impl Daemon {
     pub fn watch_config(&mut self, path: PathBuf, applied: String) -> std::io::Result<()> {
         let tx = self.tx.clone();
         let file = path.clone();
+        let check_here = self.check_here;
         crate::watch::watch(&path, move |heard| {
             let read = match heard {
                 Ok(()) => std::fs::read_to_string(&file)
                     .map_err(|e| format!("{}: cannot read it: {e}", file.display()))
-                    .and_then(|text| true_here(&file, text)),
+                    .and_then(|text| true_here(&file, text, check_here)),
                 Err(why) => Err(format!(
                     "{}: the daemon stopped watching it, so a save is not applied until it \
                      starts again: {why}",
@@ -459,8 +470,8 @@ fn answer(pending: Pending, reply: Reply) {
 /// `text`, the machine file at `file`, when every value in it is true of this
 /// machine; else why not, as `temet-work check` names it. Run where the file is
 /// read, away from the loop, since it asks git and each runtime's program.
-fn true_here(file: &std::path::Path, text: String) -> Result<String, String> {
-    if !crate::check::checks_here() {
+fn true_here(file: &std::path::Path, text: String, check_here: bool) -> Result<String, String> {
+    if !check_here {
         return Ok(text);
     }
     let Ok(config) = crate::config::Config::parse(&text) else {

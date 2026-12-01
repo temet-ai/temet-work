@@ -163,11 +163,16 @@ fn line(p: &Program) -> String {
 
 /// Whether the daemon holds its machine file to this machine at start and on
 /// each save: not under `TEMET_WORK_SANDBOX`, where tests start daemons on
-/// made-up checkouts and start no third-party program (`.cargo/config.toml`).
-/// `temet-work check` always does.
+/// made-up checkouts and start no third-party program (`.cargo/config.toml`),
+/// unless [`CHECK_HERE`] asks for it. `temet-work check` always does.
 pub fn checks_here() -> bool {
-    std::env::var_os("TEMET_WORK_SANDBOX").is_none_or(|v| v.is_empty())
+    let set = |name: &str| std::env::var_os(name).is_some_and(|v| !v.is_empty());
+    !set("TEMET_WORK_SANDBOX") || set(CHECK_HERE)
 }
+
+/// Set, the daemon holds its file to this machine under the sandbox too: a
+/// test of the refusal at start sets it.
+pub const CHECK_HERE: &str = "TEMET_WORK_CHECK_HERE";
 
 /// Each value of `config` that is not true of this machine: a checkout that is
 /// missing or not the project's repository, or an agent whose program does not
@@ -222,12 +227,9 @@ pub fn check(
         }
     };
     let root = config::worktrees_of(world);
-    for e in [config.check_paths(&root), config.check_build(world)]
-        .into_iter()
-        .filter_map(Result::err)
-    {
-        r.untrue.push(e);
-    }
+    // Every value that is not true, not only the first.
+    r.untrue.extend(config.paths_refused(&root));
+    r.untrue.extend(config.build_refused(world));
     let permission = config
         .settings
         .as_ref()
@@ -500,5 +502,88 @@ agents = { reviewer = "wide" }
             "https://github.com/klatch/rota",
             "ankh-morpork/rota"
         ));
+    }
+
+    #[test]
+    fn names_every_effort_and_permission_a_runtime_does_not_take_in_one_run() {
+        use temet_work_core::settings::{Choice, Takes};
+        let mut w = world();
+        w.catalog.insert(
+            "runtime".into(),
+            Choice {
+                key: "runtime".into(),
+                allowed: vec!["claude".into(), "gemini".into()],
+                default: Some("claude".into()),
+                takes: [
+                    (
+                        "claude".to_string(),
+                        Takes {
+                            models: vec!["opus".into()],
+                            efforts: vec!["low".into(), "high".into()],
+                            permissions: vec!["auto".into(), "plan".into()],
+                        },
+                    ),
+                    ("gemini".to_string(), Takes::default()),
+                ]
+                .into(),
+            },
+        );
+        let file = FILE
+            .replace("effort = \"high\"", "effort = \"turbo\"")
+            .replace(
+                "model = \"gemini-2.5-pro\"",
+                "model = \"gemini-2.5-pro\"\neffort = \"high\"",
+            )
+            + "\n[settings]\npermission = \"bypassPermissions\"\n";
+        let here = Fake {
+            checkouts: [(
+                "/home/vimes/src/rota",
+                "git@github.com:ankh-morpork/rota.git",
+            )]
+            .into(),
+            programs: vec!["claude", "gemini"],
+            file: None,
+        };
+        let r = check(&file, &w, &here, &program);
+        for said in [
+            "agent deep: turbo is not an effort claude takes; it takes low, high",
+            "agent wide: gemini takes no effort",
+            "permission bypassPermissions is not one claude takes",
+        ] {
+            assert!(
+                r.untrue.iter().any(|u| u.contains(said)),
+                "{said}: {:?}",
+                r.untrue
+            );
+        }
+        assert!(r.untrue.len() >= 3, "{:?}", r.untrue);
+    }
+
+    #[test]
+    fn names_every_path_refused_in_one_run() {
+        let file = format!(
+            "{FILE}\n[[project]]\nid = \"klatch\"\nrepo = \"github:klatch/klatch\"\npath = \"/home/vimes/src/rota\"\n\n\
+             [[project]]\nid = \"ephebe\"\nrepo = \"github:ephebe/ephebe\"\npath = \"/srv/worktrees/ephebe\"\n"
+        );
+        let here = Fake {
+            checkouts: [(
+                "/home/vimes/src/rota",
+                "git@github.com:ankh-morpork/rota.git",
+            )]
+            .into(),
+            programs: vec!["claude", "gemini"],
+            file: None,
+        };
+        let r = check(&file, &world(), &here, &program);
+        for said in [
+            "project rota and project klatch share the path /home/vimes/src/rota",
+            "project ephebe: /srv/worktrees/ephebe and /srv/worktrees",
+        ] {
+            assert!(
+                r.untrue.iter().any(|u| u.contains(said)),
+                "{said}: {:?}",
+                r.untrue
+            );
+        }
     }
 }
