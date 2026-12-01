@@ -400,7 +400,9 @@ The daemon watches the file's folder (inotify, on Linux), so a save is applied a
 however the editor saves: by writing the file, or by renaming a new file over it. A file
 that is a link is followed, and a save to the file it points at counts too. The daemon
 reads the text and applies only what differs from the file it last applied, so a save
-that changes nothing logs nothing. `temet-workd --once` does not watch.
+that changes nothing logs nothing. When the kernel drops events it could not queue, the
+daemon reads the file again in case one of them was a save. `temet-workd --once` does not
+watch.
 
 A saved file the daemon refuses changes nothing: one it cannot read, one that does not
 parse or holds a key it does not know, one whose settings name a runtime or runner the
@@ -410,9 +412,14 @@ daemon keeps the file it last applied and lists the reason under Problems, in `s
 in the desktop app, as `config: PATH: REASON; the daemon keeps the file it last read`. The
 next good save applies and clears it.
 
-`daemon_host` is read at start only: the runner was made with it. A save that changes it
-applies everything else and lists under `config` that agents on other machines still reach
-the daemon by the old name until it starts again.
+A save that changes `daemon_host` applies it too: the next agent started on another
+machine reaches the daemon by the new name. An agent already running there keeps the
+name it was started with.
+
+The watch reads the file once as soon as it is in place, so a save made while the daemon
+was starting is applied too. When the watch stops, as when the file's folder is removed,
+`config` under Problems says so, and a later save is not applied until the daemon starts
+again.
 
 ## A work folder on another machine
 

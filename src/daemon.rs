@@ -12,8 +12,9 @@
 //! ([`Daemon::views`]).
 //!
 //! The configuration file is read again each time it is saved
-//! ([`Daemon::watch_config`]): the kernel says it was, and the loop applies
-//! what changed ([`crate::config::apply`]).
+//! ([`Daemon::watch_config`]): the kernel says it was, a thread of the watch's
+//! own reads it, and the loop applies what changed
+//! ([`crate::config::prepare`]).
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
@@ -35,8 +36,10 @@ pub enum Input {
     Finished(Finished),
     /// A part's service has news: the parts are asked what is due.
     Wake(&'static str),
-    /// The configuration file was saved: it is read and applied again.
-    Config,
+    /// The configuration file was saved, or the watch on it began: its text,
+    /// read away from the loop, or why it could not be read or watched. The
+    /// loop applies what changed.
+    Config(Result<String, String>),
     /// The socket stopped listening.
     Closed,
 }
@@ -44,13 +47,11 @@ pub enum Input {
 /// Where the loop lists a configuration file it refused on a reload.
 pub const CONFIG_PROBLEM: &str = "config";
 
-/// The configuration file the loop reads again when it is saved, with the text
-/// it last applied.
+/// The configuration file the loop applies again when it is saved, with the
+/// text it last applied.
 struct Watched {
     path: PathBuf,
     applied: String,
-    /// The file's `daemon_host` at start, which the runner part was made with.
-    daemon_host: Option<String>,
 }
 
 /// How many inputs wait in the inbox before their senders wait too.
@@ -147,82 +148,67 @@ impl Daemon {
         }
     }
 
-    /// Reads the configuration at `path` again each time it is saved, from
-    /// now on; `applied` is the text the start applied. Whatever the kernel says
-    /// comes in through the inbox ([`Input::Config`]). Without inotify the file
-    /// is read at start only, and the error says why.
+    /// Applies the configuration at `path` again each time it is saved, from
+    /// now on; `applied` is the text the start applied. A thread of the watch's
+    /// own reads the file once the watch is in place, so a save made while the
+    /// daemon started is not missed, and again on each save; its text comes in
+    /// through the inbox ([`Input::Config`]). Without inotify the file is not
+    /// watched, and the error says why.
     pub fn watch_config(&mut self, path: PathBuf, applied: String) -> std::io::Result<()> {
         let tx = self.tx.clone();
-        crate::watch::watch(&path, move || tx.blocking_send(Input::Config).is_ok())?;
-        self.read_config_from(path, applied);
+        let file = path.clone();
+        crate::watch::watch(&path, move |heard| {
+            let read = match heard {
+                Ok(()) => std::fs::read_to_string(&file)
+                    .map_err(|e| format!("{}: cannot read it: {e}", file.display())),
+                Err(why) => Err(format!(
+                    "{}: the daemon stopped watching it, so a save is not applied until it \
+                     starts again: {why}",
+                    file.display()
+                )),
+            };
+            tx.blocking_send(Input::Config(read)).is_ok()
+        })?;
+        self.config_applied(path, applied);
         Ok(())
     }
 
-    /// Names the configuration file an [`Input::Config`] reads, with the text
-    /// already applied, without watching it: [`Daemon::watch_config`]'s first
-    /// half, for a test that sends the inputs itself.
-    pub fn read_config_from(&mut self, path: PathBuf, applied: String) {
-        let daemon_host = crate::config::Config::parse(&applied)
-            .ok()
-            .and_then(|c| c.daemon_host);
-        self.config = Some(Watched {
-            path,
-            applied,
-            daemon_host,
-        });
+    /// Names the configuration file an [`Input::Config`] comes from, with the
+    /// text already applied, without watching it: [`Daemon::watch_config`]'s
+    /// second half, for a test that sends the inputs itself.
+    pub fn config_applied(&mut self, path: PathBuf, applied: String) {
+        self.config = Some(Watched { path, applied });
     }
 
-    /// Reads the configuration file again and applies it when its text changed.
-    /// A file it cannot read or refuses changes nothing: the loop keeps what it
-    /// has and lists why under [`CONFIG_PROBLEM`] until a good file is saved.
-    fn reload(&mut self, now_ms: u64) -> Result<(), String> {
+    /// Applies the configuration file's text `read` when it differs from the
+    /// text last applied. A file that could not be read, or that is refused
+    /// ([`crate::config::prepare`]), changes nothing: the loop keeps what it has
+    /// and lists why under [`CONFIG_PROBLEM`] until a good file is saved. Only
+    /// an event that cannot be logged is an error.
+    fn reload(&mut self, now_ms: u64, read: Result<String, String>) -> Result<(), String> {
         let Some(watched) = &self.config else {
             return Ok(());
         };
-        let path = watched.path.clone();
-        let text = match std::fs::read_to_string(&path) {
+        let text = match read {
+            Ok(text) if text == watched.applied => {
+                self.host.set_problem(CONFIG_PROBLEM, None);
+                return Ok(());
+            }
             Ok(text) => text,
-            Err(e) => {
-                let why = format!(
-                    "{}: cannot read it: {e}; the daemon keeps the file it last read",
-                    path.display()
-                );
+            Err(why) => {
+                let why = format!("{why}; the daemon keeps the file it last read");
                 self.host.set_problem(CONFIG_PROBLEM, Some(why));
                 return Ok(());
             }
         };
-        if text == watched.applied {
-            self.host.set_problem(CONFIG_PROBLEM, None);
-            return Ok(());
-        }
+        let path = watched.path.clone();
         match crate::config::prepare(self.host.world(), &path, &text) {
-            Ok((config, events)) => {
-                for event in events {
-                    self.host.handle(now_ms, event)?;
-                }
-                let ignored = config.ignored();
-                if !ignored.is_empty() {
-                    eprintln!(
-                        "temet-workd: {}: {}: no longer read: temet-work does not deploy",
-                        path.display(),
-                        ignored.join(", ")
-                    );
-                }
-                // The runner part was made with the start's `daemon_host`.
-                let host_moved = (config.daemon_host != watched.daemon_host).then(|| {
-                    format!(
-                        "{}: daemon_host changed to {}; agents on other machines still reach                          this one as {} until the daemon starts again",
-                        path.display(),
-                        config.daemon_host.as_deref().unwrap_or("none"),
-                        watched.daemon_host.as_deref().unwrap_or("none"),
-                    )
-                });
-                self.host.set_problem(CONFIG_PROBLEM, host_moved);
-                let daemon_host = watched.daemon_host.clone();
+            Ok(prepared) => {
+                prepared.apply(&mut self.host, &path, now_ms)?;
+                self.host.set_problem(CONFIG_PROBLEM, None);
                 self.config = Some(Watched {
                     path,
                     applied: text,
-                    daemon_host,
                 });
             }
             Err(why) => {
@@ -334,7 +320,7 @@ impl Daemon {
                     flag.store(false, Ordering::SeqCst);
                 }
             }
-            Input::Config => self.reload(now_ms)?,
+            Input::Config(read) => self.reload(now_ms, read)?,
             Input::Closed => return Err("the socket stopped listening".into()),
         }
         Ok(())
@@ -487,45 +473,52 @@ id = "watch"
 projects = ["ankh"]
 "#;
 
-    /// A loop over `text`, applied, read again from a file of its own.
-    fn daemon(name: &str, text: &str) -> (Daemon, PathBuf) {
-        let dir = std::env::temp_dir().join(format!(
-            "temet-work-daemon-config-{}-{name}",
-            std::process::id()
-        ));
-        std::fs::create_dir_all(&dir).expect("test folder");
-        let path = dir.join("config.toml");
-        std::fs::write(&path, text).expect("write");
+    const PATH: &str = "config.toml";
+
+    /// A loop over `text`, applied.
+    fn daemon(text: &str) -> Daemon {
+        let path = PathBuf::from(PATH);
         let mut host = Host::new(World::default(), Vec::new(), Box::new(Memory::default()));
-        crate::config::apply(&mut host, &path, text, 0).expect("applied");
+        crate::config::prepare(host.world(), &path, text)
+            .expect("prepared")
+            .apply(&mut host, &path, 0)
+            .expect("applied");
         let mut daemon = Daemon::new(host, || 0);
-        daemon.read_config_from(path.clone(), text.into());
-        (daemon, path)
+        daemon.config_applied(path, text.into());
+        daemon
     }
 
-    /// The loop takes one saved-file input.
-    fn saved(daemon: &mut Daemon) {
+    /// The loop takes one read of the saved file.
+    fn saved(daemon: &mut Daemon, read: Result<&str, &str>) {
+        let read = read.map(String::from).map_err(String::from);
         daemon
-            .take(0, Input::Config, &mut Vec::new())
+            .take(0, Input::Config(read), &mut Vec::new())
             .expect("taken");
     }
 
     #[test]
     fn a_saved_file_is_applied() {
-        let (mut d, path) = daemon("saved", WATCH);
+        let mut d = daemon(WATCH);
         assert!(d.host.world().groups.contains_key(&GroupId::new("watch")));
         let without_group = WATCH.replace("[[group]]\nid = \"watch\"\nprojects = [\"ankh\"]\n", "");
-        std::fs::write(&path, &without_group).expect("write");
-        saved(&mut d);
+        saved(&mut d, Ok(&without_group));
         assert!(!d.host.world().groups.contains_key(&GroupId::new("watch")));
     }
 
     #[test]
+    fn a_saved_daemon_host_is_the_one_agents_get_without_a_restart() {
+        let mut d = daemon(WATCH);
+        assert_eq!(d.host.world().daemon_host, None);
+        saved(&mut d, Ok(&format!("daemon_host = \"omit\"\n{WATCH}")));
+        assert_eq!(d.host.world().daemon_host.as_deref(), Some("omit"));
+        assert_eq!(d.host.problems().get(CONFIG_PROBLEM), None);
+    }
+
+    #[test]
     fn a_bad_file_is_a_problem_until_a_good_one_is_saved() {
-        let (mut d, path) = daemon("bad", WATCH);
+        let mut d = daemon(WATCH);
         let applied = d.host.world().applied;
-        std::fs::write(&path, format!("{WATCH}\nnight_shift = true\n")).expect("write");
-        saved(&mut d);
+        saved(&mut d, Ok(&format!("{WATCH}\nnight_shift = true\n")));
         let problem = d
             .host
             .problems()
@@ -533,14 +526,14 @@ projects = ["ankh"]
             .cloned()
             .unwrap_or_default();
         assert!(
-            problem.contains("night_shift")
+            problem.starts_with("config.toml: ")
+                && problem.contains("night_shift")
                 && problem.ends_with("the daemon keeps the file it last read"),
             "{problem}"
         );
         assert_eq!(d.host.world().applied, applied, "nothing applied");
         let good = WATCH.replace("path = \"/srv/ankh/1\"", "path = \"/srv/ankh/one\"");
-        std::fs::write(&path, &good).expect("write");
-        saved(&mut d);
+        saved(&mut d, Ok(&good));
         assert_eq!(d.host.problems().get(CONFIG_PROBLEM), None);
         assert_eq!(
             d.host.world().folders[&FolderId::new("ankh-1")].path,
@@ -550,12 +543,11 @@ projects = ["ankh"]
 
     #[test]
     fn the_same_text_again_applies_nothing() {
-        let (mut d, path) = daemon("same", WATCH);
+        let mut d = daemon(WATCH);
         let more = format!(
             "{WATCH}\n[[folder]]\nid = \"ankh-2\"\nproject = \"ankh\"\npath = \"/srv/ankh/2\"\n"
         );
-        std::fs::write(&path, &more).expect("write");
-        saved(&mut d);
+        saved(&mut d, Ok(&more));
         let applied = d.host.world().applied;
         assert!(
             d.host
@@ -564,17 +556,23 @@ projects = ["ankh"]
                 .contains_key(&FolderId::new("ankh-2"))
         );
         // An editor's save says so more than once.
-        saved(&mut d);
+        saved(&mut d, Ok(&more));
         assert_eq!(d.host.world().applied, applied);
     }
 
     #[test]
     fn a_file_it_cannot_read_is_a_problem_and_changes_nothing() {
-        let (mut d, path) = daemon("gone", WATCH);
+        let mut d = daemon(WATCH);
         let applied = d.host.world().applied;
-        std::fs::remove_file(&path).expect("remove");
-        saved(&mut d);
-        assert!(d.host.problems().contains_key(CONFIG_PROBLEM));
+        saved(&mut d, Err("config.toml: cannot read it: No such file or directory"));
+        let problem = d.host.problems().get(CONFIG_PROBLEM).cloned();
+        assert_eq!(
+            problem.as_deref(),
+            Some(
+                "config.toml: cannot read it: No such file or directory; the daemon keeps the \
+                 file it last read"
+            )
+        );
         assert_eq!(d.host.world().applied, applied);
         assert!(
             d.host
@@ -582,5 +580,25 @@ projects = ["ankh"]
                 .folders
                 .contains_key(&FolderId::new("ankh-1"))
         );
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn the_first_read_after_the_watch_begins_applies_a_save_made_during_the_start() {
+        let dir = std::env::temp_dir().join(format!(
+            "temet-work-daemon-config-{}-start",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("test folder");
+        let path = dir.join(PATH);
+        let mut d = daemon(WATCH);
+        // Saved after the start read the file, before the watch began.
+        let later = format!("daemon_host = \"omit\"\n{WATCH}");
+        std::fs::write(&path, &later).expect("write");
+        d.watch_config(path, WATCH.into()).expect("watched");
+        let input = d.rx.blocking_recv().expect("the first read");
+        d.take(0, input, &mut Vec::new()).expect("taken");
+        assert_eq!(d.host.world().daemon_host.as_deref(), Some("omit"));
     }
 }

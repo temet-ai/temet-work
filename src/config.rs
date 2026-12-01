@@ -1,6 +1,6 @@
 //! The daemon's configuration: which projects it works on and where their
 //! issues come from, the work folders agents use, and the groups of agents.
-//! It is TOML, read at start and again each time it is saved ([`apply`]);
+//! It is TOML, read at start and again each time it is saved ([`prepare`]);
 //! `docs/configuration.md` has an example.
 //!
 //! The configuration becomes events, so the log records when a project, folder
@@ -764,12 +764,20 @@ impl Config {
     }
 }
 
-/// The configuration `text`, the file at `path`, checked whole against `world`,
-/// with the events that bring `world` in line with it. It is refused when it does
-/// not parse, names what this build lacks ([`Config::check_build`]), or leaves a
+/// A configuration file checked whole against the world, with the events that
+/// bring the world in line with it ([`prepare`]).
+#[derive(Debug)]
+pub struct Prepared {
+    config: Config,
+    events: Vec<Event>,
+}
+
+/// The configuration `text`, the file at `path`, checked whole against `world`:
+/// the daemon's start and each save of the file. It is refused when it does not
+/// parse, names what this build lacks ([`Config::check_build`]), or leaves a
 /// world that cannot start ([`World::unready`]). Nothing is applied here, so a
 /// file refused changes nothing.
-pub fn prepare(world: &World, path: &Path, text: &str) -> Result<(Config, Vec<Event>), String> {
+pub fn prepare(world: &World, path: &Path, text: &str) -> Result<Prepared, String> {
     let config = Config::parse(text).map_err(|e| format!("{}: {e}", path.display()))?;
     config
         .check_build(world)
@@ -780,20 +788,34 @@ pub fn prepare(world: &World, path: &Path, text: &str) -> Result<(Config, Vec<Ev
     if !unready.is_empty() {
         return Err(format!("{}: {}", path.display(), unready.join("; ")));
     }
-    Ok((config, events))
+    Ok(Prepared { config, events })
 }
 
-/// Brings `host` in line with the configuration `text`, the file at `path`:
-/// the daemon's start and each reload of a saved file. Returns the keys the
-/// file holds that are no longer read ([`Config::ignored`]). A file refused
-/// ([`prepare`]) changes nothing; an event that cannot be logged is an error
-/// too.
-pub fn apply(host: &mut Host, path: &Path, text: &str, now_ms: u64) -> Result<Vec<String>, String> {
-    let (config, events) = prepare(host.world(), path, text)?;
-    for event in events {
-        host.handle(now_ms, event)?;
+impl Prepared {
+    /// Brings `host` in line with the file at `path`: its `daemon_host`, then
+    /// its events, and a line on standard error naming the keys it holds that
+    /// are no longer read ([`Config::ignored`]). The only error is an event that
+    /// cannot be logged.
+    pub fn apply(self, host: &mut Host, path: &Path, now_ms: u64) -> Result<(), String> {
+        host.set_daemon_host(self.config.daemon_host.clone());
+        for event in self.events {
+            host.handle(now_ms, event)?;
+        }
+        let ignored = self.config.ignored();
+        if !ignored.is_empty() {
+            eprintln!(
+                "temet-workd: {}: {}: no longer read: temet-work does not deploy",
+                path.display(),
+                ignored.join(", ")
+            );
+        }
+        Ok(())
     }
-    Ok(config.ignored())
+
+    /// The events it applies.
+    pub fn events(&self) -> &[Event] {
+        &self.events
+    }
 }
 
 #[cfg(test)]
@@ -1924,6 +1946,22 @@ projects = [\"klatch\"]
     }
 
     const RUNNER: &str = "[settings]\nrunner = \"clacks\"\n";
+
+    /// The start's and a save's path: [`prepare`], then [`Prepared::apply`].
+    fn apply(host: &mut Host, path: &Path, text: &str, now_ms: u64) -> Result<(), String> {
+        prepare(host.world(), path, text)?.apply(host, path, now_ms)
+    }
+
+    #[test]
+    fn apply_sets_the_daemon_host_and_a_file_without_one_takes_it_away() {
+        let path = Path::new("config.toml");
+        let mut host = host();
+        let text = format!("daemon_host = \"omit\"\n{RUNNER}{EXAMPLE}");
+        apply(&mut host, path, &text, 0).expect("applied");
+        assert_eq!(host.world().daemon_host.as_deref(), Some("omit"));
+        apply(&mut host, path, &format!("{RUNNER}{EXAMPLE}"), 0).expect("applied");
+        assert_eq!(host.world().daemon_host, None);
+    }
 
     #[test]
     fn apply_handles_a_folder_the_file_dropped() {

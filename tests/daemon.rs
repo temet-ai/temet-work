@@ -214,7 +214,6 @@ fn host_with_tracker(
     let fake = FakeRunner::default();
     let starts = fake.starts();
     runners.add(Box::new(fake));
-    let runners = runners.daemon_host(daemon_host.map(String::from));
     let mut code_hosts = codehost::CodeHosts::default().every(0);
     code_hosts.add(Box::new(FakeCodeHost {
         pulls: vec![(
@@ -242,6 +241,7 @@ fn host_with_tracker(
         ],
         journal,
     );
+    host.set_daemon_host(daemon_host.map(String::from));
     for event in Config::parse(config).expect("config").events(host.world()) {
         host.handle(0, event).expect("config event");
     }
@@ -2195,7 +2195,7 @@ areas = ["guild"]
             World::default(),
             vec![
                 Box::new(trackers),
-                Box::new(runners.daemon_host(None)),
+                Box::new(runners),
                 Box::new(fake_runtimes()),
                 Box::new(code_hosts),
             ],

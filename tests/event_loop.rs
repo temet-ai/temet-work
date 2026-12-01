@@ -251,7 +251,10 @@ fn a_saved_configuration_reaches_a_follower_without_a_restart() {
                [[group]]\nid = \"watch\"\nprojects = [\"ankh\"]\nqueue_low = 0\n";
     std::fs::write(&file, one).expect("write");
     let mut host = Host::new(World::default(), Vec::new(), Box::new(Memory::default()));
-    temet_work::config::apply(&mut host, &file, one, now_ms()).expect("applied");
+    temet_work::config::prepare(host.world(), &file, one)
+        .expect("prepared")
+        .apply(&mut host, &file, now_ms())
+        .expect("applied");
     let mut daemon = Daemon::new(host, now_ms);
     daemon
         .watch_config(file.clone(), one.into())

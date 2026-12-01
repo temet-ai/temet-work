@@ -418,6 +418,12 @@ impl Host {
         &self.problems
     }
 
+    /// Sets this machine's name as other machines reach it over SSH
+    /// ([`World::daemon_host`]); an empty name is none.
+    pub fn set_daemon_host(&mut self, host: Option<String>) {
+        self.world.daemon_host = host.filter(|h| !h.is_empty());
+    }
+
     /// Sets what is wrong under `key`, or clears it with `None`: for what the
     /// daemon finds outside the parts, as a configuration file it refused.
     pub fn set_problem(&mut self, key: &str, problem: Option<String>) {

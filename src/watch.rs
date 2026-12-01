@@ -4,16 +4,23 @@
 //! The file's folder is watched, not the file: an editor that saves by writing
 //! a new file and renaming it over the old one replaces the file, and a watch
 //! on the file itself would end with it. A file that is a link is followed to
-//! where it points, and that folder is watched too.
+//! where it points, and that folder is watched too. The watch says once that
+//! it is in place, so a save made before then is read too.
 
 use std::path::{Path, PathBuf};
 
-/// Calls `saved` from a thread of its own each time `file` is written and
-/// closed, or a file is renamed into its place, until `saved` returns false.
-/// An editor's save may call it more than once; the caller reads the file and
-/// keeps what it already had when the text is the same.
+/// Calls `heard` from a thread of its own: with `Ok` once the watch is in place,
+/// so a save made before it is not missed, and again each time `file` is
+/// written and closed, a file is renamed into its place, or the kernel dropped
+/// events it could not queue; with `Err` once, saying why, when the watch
+/// stops, after which it is not called again. It stops too when `heard`
+/// returns false. An editor's save may call it more than once; the caller reads
+/// the file and keeps what it already had when the text is the same.
 #[cfg(target_os = "linux")]
-pub fn watch(file: &Path, mut saved: impl FnMut() -> bool + Send + 'static) -> std::io::Result<()> {
+pub fn watch(
+    file: &Path,
+    mut heard: impl FnMut(Result<(), String>) -> bool + Send + 'static,
+) -> std::io::Result<()> {
     use rustix::fs::inotify::{self, CreateFlags, ReadFlags, WatchFlags};
     use std::mem::MaybeUninit;
 
@@ -32,24 +39,40 @@ pub fn watch(file: &Path, mut saved: impl FnMut() -> bool + Send + 'static) -> s
     std::thread::Builder::new()
         .name("config-watch".into())
         .spawn(move || {
+            if !heard(Ok(())) {
+                return;
+            }
             let mut buf = [MaybeUninit::<u8>::uninit(); 4096];
             let mut reader = inotify::Reader::new(&fd, &mut buf);
             loop {
                 let hit = match reader.next() {
+                    // Events were lost: one of them may have been a save.
+                    Ok(event) if event.events().contains(ReadFlags::QUEUE_OVERFLOW) => true,
+                    // The folder went, and its watch with it.
+                    Ok(event) if event.events().contains(ReadFlags::IGNORED) => {
+                        watched.retain(|(wd, _)| *wd != event.wd());
+                        if watched.is_empty() {
+                            heard(Err("its folder was removed or moved".into()));
+                            return;
+                        }
+                        false
+                    }
                     Ok(event) => {
                         use std::os::unix::ffi::OsStrExt;
-                        !event.events().contains(ReadFlags::IGNORED)
-                            && watched.iter().any(|(wd, name)| {
-                                *wd == event.wd()
-                                    && event
-                                        .file_name()
-                                        .is_some_and(|n| n.to_bytes() == name.as_bytes())
-                            })
+                        watched.iter().any(|(wd, name)| {
+                            *wd == event.wd()
+                                && event
+                                    .file_name()
+                                    .is_some_and(|n| n.to_bytes() == name.as_bytes())
+                        })
                     }
                     Err(rustix::io::Errno::INTR) => false,
-                    Err(_) => return,
+                    Err(e) => {
+                        heard(Err(format!("reading its inotify events failed: {e}")));
+                        return;
+                    }
                 };
-                if hit && !saved() {
+                if hit && !heard(Ok(())) {
                     return;
                 }
             }
@@ -59,7 +82,10 @@ pub fn watch(file: &Path, mut saved: impl FnMut() -> bool + Send + 'static) -> s
 
 /// Not watched on a system without inotify: the file is read at start only.
 #[cfg(not(target_os = "linux"))]
-pub fn watch(_file: &Path, _saved: impl FnMut() -> bool + Send + 'static) -> std::io::Result<()> {
+pub fn watch(
+    _file: &Path,
+    _heard: impl FnMut(Result<(), String>) -> bool + Send + 'static,
+) -> std::io::Result<()> {
     Err(std::io::Error::new(
         std::io::ErrorKind::Unsupported,
         "this system has no inotify",
@@ -93,9 +119,12 @@ mod tests {
         dir
     }
 
-    fn watching(file: &Path) -> mpsc::Receiver<()> {
+    /// What the watch on `file` hears, after its first call, which says the
+    /// watch is in place.
+    fn watching(file: &Path) -> mpsc::Receiver<Result<(), String>> {
         let (tx, rx) = mpsc::channel();
-        watch(file, move || tx.send(()).is_ok()).expect("watch");
+        watch(file, move |heard| tx.send(heard).is_ok()).expect("watch");
+        assert_eq!(rx.recv_timeout(WAIT), Ok(Ok(())), "in place");
         rx
     }
 
@@ -108,7 +137,7 @@ mod tests {
         std::fs::write(&file, "a").expect("write");
         let saves = watching(&file);
         std::fs::write(&file, "b").expect("write");
-        saves.recv_timeout(WAIT).expect("heard the write");
+        assert_eq!(saves.recv_timeout(WAIT), Ok(Ok(())), "heard the write");
     }
 
     #[test]
@@ -123,7 +152,7 @@ mod tests {
         // The two writes above name other files.
         assert!(saves.recv_timeout(Duration::from_millis(50)).is_err());
         std::fs::rename(&new, &file).expect("rename");
-        saves.recv_timeout(WAIT).expect("heard the rename");
+        assert_eq!(saves.recv_timeout(WAIT), Ok(Ok(())), "heard the rename");
     }
 
     #[test]
@@ -136,8 +165,26 @@ mod tests {
         std::os::unix::fs::symlink(&real, &link).expect("link");
         let saves = watching(&link);
         std::fs::write(&real, "b").expect("write");
-        saves
-            .recv_timeout(WAIT)
-            .expect("heard the write through the link");
+        assert_eq!(
+            saves.recv_timeout(WAIT),
+            Ok(Ok(())),
+            "heard the write through the link"
+        );
+    }
+
+    #[test]
+    fn a_folder_removed_ends_the_watch_and_says_so() {
+        let dir = folder("removed");
+        let file = dir.join("config.toml");
+        std::fs::write(&file, "a").expect("write");
+        let saves = watching(&file);
+        std::fs::remove_dir_all(&dir).expect("remove");
+        let why = loop {
+            match saves.recv_timeout(WAIT).expect("heard") {
+                Ok(()) => {}
+                Err(why) => break why,
+            }
+        };
+        assert!(why.contains("removed"), "{why}");
     }
 }

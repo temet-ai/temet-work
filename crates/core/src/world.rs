@@ -90,6 +90,12 @@ pub struct World {
     /// author is given. Put in by the daemon at start; it is not built from
     /// events. None runs readers in no folder.
     pub readers: Option<std::path::PathBuf>,
+    /// This machine as another machine reaches it over SSH (`daemon_host` in the
+    /// configuration): an agent started on another machine reports back to it.
+    /// Put in by the daemon at start and each time it reads the configuration
+    /// again ([`crate::Host::set_daemon_host`]); it is not built from events.
+    /// None starts no agent on another machine.
+    pub daemon_host: Option<String>,
     /// When each issue last changed, from the times events were applied at.
     pub updated: Updated,
     /// Whether a person has held the daemon (`temet-work hold`, or

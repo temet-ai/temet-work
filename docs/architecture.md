@@ -299,6 +299,9 @@ parts' I/O runs elsewhere. Everything reaches it through one bounded inbox:
 - the work a part asked for, coming back;
 - a wake from a part's service that has news, such as herdr-core reporting a terminal's new
   state (`Wake`).
+- the configuration file's text, read by the thread that watches the file once its watch
+  is in place and again each time the file is saved (`Config`); the loop applies only what
+  differs from the text it last applied (`config::prepare`).
 
 The loop takes whatever is queued, applies it, and ends the batch with `Host::flush`: each
 part is asked what is due, the agents issues are missing are started, the log is synced once,

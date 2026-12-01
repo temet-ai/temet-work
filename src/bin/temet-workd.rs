@@ -90,15 +90,9 @@ fn run() -> Result<(), String> {
             config_path.display()
         )
     })?;
-    let config = Config::parse(&text).map_err(|e| format!("{}: {e}", config_path.display()))?;
-    let ignored = config.ignored();
-    if !ignored.is_empty() {
-        eprintln!(
-            "temet-workd: {}: {}: no longer read: temet-work does not deploy",
-            config_path.display(),
-            ignored.join(", ")
-        );
-    }
+    // A file that does not parse stops the start before the log is opened;
+    // the whole check is [`config::prepare`]'s, once the log is replayed.
+    Config::parse(&text).map_err(|e| format!("{}: {e}", config_path.display()))?;
     if let Some(dir) = log_path.parent() {
         std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
     }
@@ -114,7 +108,7 @@ fn run() -> Result<(), String> {
     let host = temet_work::start(
         &log_path,
         // The code-host part keeps its copies of the repositories next to the log.
-        temet_work::parts_with(config.daemon_host.clone(), Some(&log_path)),
+        temet_work::parts_with(Some(&log_path)),
     )?;
     // The daemon's work waits for the log to be synced and runs away from the
     // loop, the work the startup events lead to as well; `--once` runs it in
@@ -128,14 +122,12 @@ fn run() -> Result<(), String> {
     // A file this build cannot run with (a setting that names a runtime or
     // runner it lacks, or a world left unable to start) stops the start before
     // anything is logged; on a reload it changes nothing ([`config::prepare`]).
-    let (_, events) = config::prepare(host.world(), &config_path, &text)?;
+    let prepared = config::prepare(host.world(), &config_path, &text)?;
     // Before the configuration's events, since each of those places work.
     if hold && !host.world().held {
         host.handle(now_ms(), Event::Held)?;
     }
-    for event in events {
-        host.handle(now_ms(), event)?;
-    }
+    prepared.apply(&mut host, &config_path, now_ms())?;
     if once {
         // Asks each part once what is due, runs that work here, and syncs the log.
         host.flush(now_ms())?;
@@ -178,7 +170,8 @@ fn run() -> Result<(), String> {
     // The file is read again each time it is saved, and what changed applied.
     if let Err(e) = daemon.watch_config(config_path.clone(), text) {
         eprintln!(
-            "temet-workd: cannot watch {}: {e}; a change to it is read at the next start",
+            "temet-workd: cannot watch {}: {e}; a change to it is not applied until the \
+             daemon starts again",
             config_path.display()
         );
     }
