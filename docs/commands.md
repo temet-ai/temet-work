@@ -713,4 +713,12 @@ starts in a folder on its own machine. For a folder on another machine the daemo
 on that machine through herdr-core. It exits 0 when the folder is trusted or already was,
 and 1 with the reason on one line of standard error otherwise; a runtime that needs no
 folder trusted, such as `codex`, exits 0 and writes nothing.
+The hidden command `temet-work agent-usage RUNTIME [--folder PATH] [--started MS]
+[--task-sha256 HEX] [--session-id ID]` reads an agent's session from the runtime's own files
+on the machine it runs on and prints one line of JSON: `context_tokens`, `context_window` when
+it is known, `total_tokens`, and `cost_cents` where the runtime reports a cost. It prints
+nothing when the files say nothing about the session, and exits 0 either way; a runtime the
+build lacks exits 1 with the reason on standard error. The daemon runs it once a minute on
+each live agent's machine through herdr-core, and shows what it prints in the view
+(`docs/findings/session-usage.md`).
 `docs/configuration.md` says how to set up a work folder on another machine.

@@ -469,6 +469,32 @@ pub struct Agent {
     /// has ended, and no fresh agent of its role starts on the issue until then.
     #[serde(default)]
     pub unassigned: bool,
+    /// The id its runtime knows its session by, when the runtime was given one
+    /// at its start, so its session's own file is found again after a restart;
+    /// none for a runtime that takes none, and in older logs.
+    #[serde(default)]
+    pub session_id: Option<String>,
+}
+
+/// The latest reading of an agent's session, from its runtime's own file on the
+/// agent's machine: how full its context is and what it has used. The host puts
+/// each live agent's latest reading in the world ([`crate::World::readings`]);
+/// none is logged, so a restart reads them again.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct Reading {
+    /// The tokens in its context now: what its last model call took in and
+    /// gave out.
+    pub context_tokens: u64,
+    /// The context window of the model it runs; none when its runtime's file
+    /// does not say and the runtime's table does not know the model.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub context_window: Option<u64>,
+    /// The tokens it has used in all, cached input included.
+    pub total_tokens: u64,
+    /// What it has cost, in cents of a US dollar; only where its runtime
+    /// reports a cost while the session runs.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cost_cents: Option<u64>,
 }
 
 impl AgentState {

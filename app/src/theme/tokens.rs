@@ -352,6 +352,30 @@ pub struct Tokens {
     pub tm_accent_5: Rgba,
     /// `--tm-accent-6`
     pub tm_accent_6: Rgba,
+    /// `--tm-agent-bar`
+    pub tm_agent_bar: Px,
+    /// `--tm-agent-cell`
+    pub tm_agent_cell: Px,
+    /// `--tm-agent-cell-gap`
+    pub tm_agent_cell_gap: Px,
+    /// `--tm-agent-col-activity`
+    pub tm_agent_col_activity: Px,
+    /// `--tm-agent-col-context`
+    pub tm_agent_col_context: Px,
+    /// `--tm-agent-col-model`
+    pub tm_agent_col_model: Px,
+    /// `--tm-agent-col-name`
+    pub tm_agent_col_name: Px,
+    /// `--tm-agent-col-series`
+    pub tm_agent_col_series: Px,
+    /// `--tm-agent-col-state`
+    pub tm_agent_col_state: Px,
+    /// `--tm-agent-col-usage`
+    pub tm_agent_col_usage: Px,
+    /// `--tm-agent-minute`
+    pub tm_agent_minute: Px,
+    /// `--tm-agent-minute-gap`
+    pub tm_agent_minute_gap: Px,
     /// `--tm-attention`
     pub tm_attention: Rgba,
     /// `--tm-backdrop`
@@ -836,6 +860,18 @@ pub const DARK: Tokens = Tokens {
     tm_accent_4: Rgba(0x7c3aedff),                                              // #7c3aed
     tm_accent_5: Rgba(0xa66bffff),                                              // #a66bff
     tm_accent_6: Rgba(0xc29bffff),                                              // #c29bff
+    tm_agent_bar: Px(12.0),                                                     // 12px
+    tm_agent_cell: Px(6.0),                                                     // 6px
+    tm_agent_cell_gap: Px(2.0),                                                 // 2px
+    tm_agent_col_activity: Px(160.0),                                           // 160px
+    tm_agent_col_context: Px(112.0),                                            // 112px
+    tm_agent_col_model: Px(88.0),                                               // 88px
+    tm_agent_col_name: Px(232.0),                                               // 232px
+    tm_agent_col_series: Px(152.0),                                             // 152px
+    tm_agent_col_state: Px(128.0),                                              // 128px
+    tm_agent_col_usage: Px(56.0),                                               // 56px
+    tm_agent_minute: Px(4.0),                                                   // 4px
+    tm_agent_minute_gap: Px(1.0),                                               // 1px
     tm_attention: Rgba(0xff9e4aff),                                             // #ff9e4a
     tm_backdrop: Rgba(0x14101ab3),                                              // #14101a at 70%
     tm_board_col_empty: Px(32.0),                                               // 32px
@@ -1224,6 +1260,18 @@ pub const LIGHT: Tokens = Tokens {
     tm_accent_4: Rgba(0x7c3aedff),                                              // #7c3aed
     tm_accent_5: Rgba(0xa66bffff),                                              // #a66bff
     tm_accent_6: Rgba(0xc29bffff),                                              // #c29bff
+    tm_agent_bar: Px(12.0),                                                     // 12px
+    tm_agent_cell: Px(6.0),                                                     // 6px
+    tm_agent_cell_gap: Px(2.0),                                                 // 2px
+    tm_agent_col_activity: Px(160.0),                                           // 160px
+    tm_agent_col_context: Px(112.0),                                            // 112px
+    tm_agent_col_model: Px(88.0),                                               // 88px
+    tm_agent_col_name: Px(232.0),                                               // 232px
+    tm_agent_col_series: Px(152.0),                                             // 152px
+    tm_agent_col_state: Px(128.0),                                              // 128px
+    tm_agent_col_usage: Px(56.0),                                               // 56px
+    tm_agent_minute: Px(4.0),                                                   // 4px
+    tm_agent_minute_gap: Px(1.0),                                               // 1px
     tm_attention: Rgba(0xbf330cff),                                             // #bf330c
     tm_backdrop: Rgba(0x1b16223d),                                              // #1b1622 at 24%
     tm_board_col_empty: Px(32.0),                                               // 32px

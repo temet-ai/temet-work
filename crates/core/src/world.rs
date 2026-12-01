@@ -11,21 +11,23 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use crate::activity::Activity;
 use crate::brief;
 use crate::effect::Effect;
 use crate::event::{Event, Verdict};
 use crate::ids::{
     AgentId, DecisionId, FolderId, GroupId, IssueId, MachineId, MilestoneId, ProjectId, RuleId,
 };
-use crate::launch::Launch;
+use crate::launch::{Launch, Program};
 use crate::model::Decision;
 use crate::model::{
     Addresses, Agent, AgentState, Area, CheckState, ClosedPull, DecisionKind, Folder, Group,
-    INVESTIGATE_EVERY, Investigation, Issue, PointState, Project, Review, Role, Rule, RuleState,
-    Stage,
+    INVESTIGATE_EVERY, Investigation, Issue, PointState, Project, Reading, Review, Role, Rule,
+    RuleState, Stage,
 };
 use crate::placement::Unlisted;
 use crate::settings::{self, FILE, Scope, Value};
+use crate::view::StateWord;
 
 /// What [`World::missing`] finds.
 #[derive(Debug, Default, PartialEq, Eq)]
@@ -135,6 +137,18 @@ pub struct World {
     pub gone: BTreeMap<ProjectId, Project>,
     /// How many events have been applied.
     pub applied: u64,
+    /// When each agent's state word changed, from the times events were
+    /// applied at ([`World::apply_at`]); a world replayed without times has
+    /// none.
+    pub activity: Activity,
+    /// Each live agent's latest reading of its session, put in by the host
+    /// after each batch from what the parts give. It is not built from events
+    /// and is not logged, so a restart reads them again.
+    pub readings: BTreeMap<AgentId, Reading>,
+    /// The program that reads each live agent's session on its machine, for an
+    /// agent whose runtime has a reader, put in by the host after each batch
+    /// from what the parts give. It is not built from events.
+    pub usage_programs: BTreeMap<AgentId, Program>,
 }
 
 /// When each issue last changed: the time of the last event after which its
@@ -250,6 +264,7 @@ impl World {
     pub fn apply(&mut self, event: &Event) -> Vec<Effect> {
         let out = self.change(event);
         self.updated.note(&self.issues, None);
+        self.note_activity(event, None);
         out
     }
 
@@ -261,6 +276,7 @@ impl World {
     pub fn apply_at(&mut self, at_ms: u64, event: &Event) -> Vec<Effect> {
         let out = self.change(event);
         self.updated.note(&self.issues, Some(at_ms));
+        self.note_activity(event, Some(at_ms));
         if *event == Event::Held && self.held_since.is_none() {
             self.held_since = Some(at_ms);
         }
@@ -270,6 +286,43 @@ impl World {
             at.get_or_insert(at_ms);
         }
         out
+    }
+
+    /// Notes in [`World::activity`] that `event` was applied, at `at_ms` when
+    /// it had a time, with the word of the agent whose state it may have
+    /// changed. Only an agent's start, a change of its state, its terminal not
+    /// starting and a `continue` change an agent's state.
+    fn note_activity(&mut self, event: &Event, at_ms: Option<u64>) {
+        let named = match event {
+            Event::AgentStarted { agent, .. }
+            | Event::AgentChanged { agent, .. }
+            | Event::AgentNotStarted { agent, .. }
+            | Event::Continued { agent, .. } => self.agents.get(agent),
+            _ => None,
+        };
+        let word = named.map(|a| (&a.id, StateWord::from(&a.state)));
+        self.activity.note(word, at_ms);
+    }
+
+    /// The folder `agent` runs in: an author's work folder, or the readers'
+    /// folder a refiner, reviewer, arbiter or investigator runs in, as it was
+    /// worked out when the agent started. None when it runs in no folder.
+    pub fn agent_folder(&self, agent: &Agent) -> Option<std::path::PathBuf> {
+        if let Some(f) = agent.folder.as_ref().and_then(|f| self.folders.get(f)) {
+            return Some(std::path::PathBuf::from(&f.path));
+        }
+        match (
+            agent.role,
+            agent.issue.as_ref().and_then(|i| self.issues.get(i)),
+        ) {
+            (Role::Author, _) => None,
+            (Role::Investigator, _) => self
+                .groups
+                .get(&agent.group)
+                .and_then(|g| self.investigator_place(g).1),
+            (role, Some(issue)) => self.reader_place(issue, role).1,
+            (_, None) => None,
+        }
     }
 
     /// Changes the state for one event and returns what the daemon must do.
@@ -564,6 +617,7 @@ impl World {
                 secret_digest,
                 runtime,
                 model,
+                session_id,
             } => {
                 // An author holds its issue's folders, one per repository; an
                 // older log's author may name none of them.
@@ -596,6 +650,7 @@ impl World {
                         assigned_at: None,
                         briefed: false,
                         unassigned: false,
+                        session_id: session_id.clone(),
                     },
                 );
                 // A new agent hears what its stage needs in its brief.

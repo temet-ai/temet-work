@@ -25,6 +25,7 @@ use crate::components::Intent;
 use crate::components::labels::icon::IconName;
 use crate::components::labels::stage_tag::Stage;
 use crate::components::labels::status_tag::Status;
+use crate::components::nav::agent_row::{ContextFill, Minute, SharedFolder, Used};
 use crate::composites::board::stage_board::{BoardIssue, BoardLane};
 use crate::composites::daemon::problem_list::Problem;
 use crate::composites::decisions::decision_row::{
@@ -36,6 +37,7 @@ use crate::composites::issues::issue_pane::{IssueDecision, IssuePlan, IssuePullR
 use crate::composites::issues::issue_table::IssueSummary;
 use crate::composites::issues::refine_dialog::RefineCheck;
 use crate::composites::issues::review_rounds::{ReviewPoint, ReviewRound};
+use crate::composites::navigation::group_list::{GroupListAgent, GroupListGroup};
 use crate::composites::navigation::page_header::PageFact;
 use crate::composites::navigation::side_nav::{
     SideNavAgent, SideNavArea, SideNavGroup, SideNavProject,
@@ -134,6 +136,140 @@ pub fn ago(now_ms: u64, then_ms: u64) -> SharedString {
         1..=59 => format!("{minutes} min ago"),
         60..=1439 => format!("{} h ago", minutes / 60),
         _ => format!("{} d ago", minutes / 1440),
+    })
+}
+
+/// How long an agent has been in its state at `now_ms`, since `since_ms`: "14m" under an hour,
+/// "2h" under a day, then "3d"; "0m" under a minute and for a time ahead of the clock.
+pub fn in_state(now_ms: u64, since_ms: u64) -> SharedString {
+    let minutes = now_ms.saturating_sub(since_ms) / 60_000;
+    s(match minutes {
+        0..=59 => format!("{minutes}m"),
+        60..=1439 => format!("{}h", minutes / 60),
+        _ => format!("{}d", minutes / 1440),
+    })
+}
+
+/// The minute a time falls in, counted from 1970.
+fn minute_of(ms: u64) -> u64 {
+    ms / 60_000
+}
+
+/// An agent's series of the last 30 minutes moved on to the clock: with `now_ms` k whole minutes
+/// past the minute of the view's `as_of_ms`, the first k entries drop and k entries of the
+/// agent's state now join the end, so it keeps its length. A clock at or behind the view's time,
+/// a view with no time, or an empty series changes nothing.
+pub fn move_series(
+    recent: &[Option<StateWord>],
+    state: StateWord,
+    as_of_ms: Option<u64>,
+    now_ms: u64,
+) -> Vec<Option<StateWord>> {
+    let Some(as_of) = as_of_ms else {
+        return recent.to_vec();
+    };
+    let k = minute_of(now_ms).saturating_sub(minute_of(as_of));
+    if recent.is_empty() || k == 0 {
+        return recent.to_vec();
+    }
+    let k = usize::try_from(k).unwrap_or(usize::MAX).min(recent.len());
+    recent[k..]
+        .iter()
+        .copied()
+        .chain(std::iter::repeat_n(Some(state), k))
+        .collect()
+}
+
+/// A minute's state as the row draws it; a word this build lacks draws as an empty minute.
+fn minute(word: StateWord) -> Option<Minute> {
+    match word {
+        StateWord::Working => Some(Minute::Working),
+        StateWord::Idle => Some(Minute::Idle),
+        StateWord::Blocked => Some(Minute::Blocked),
+        StateWord::Errored => Some(Minute::Errored),
+        StateWord::Ended => Some(Minute::Ended),
+        StateWord::Unknown => None,
+    }
+}
+
+/// The folder `agent` works in, and how many live agents of the view work in it, itself counted:
+/// none for an agent with no folder, and none when it is alone there. An ended agent is not
+/// counted.
+pub fn shared_folder(view: &View, agent: &Agent) -> Option<SharedFolder> {
+    let folder = agent.folder.as_ref()?;
+    let agents = running(view)
+        .filter(|a| a.folder.as_ref() == Some(folder))
+        .count();
+    (agents >= 2).then(|| SharedFolder {
+        folder: s(folder.0.clone()),
+        agents,
+    })
+}
+
+/// An agent as the Agents view lists it: its name and issue, model, state and time in it, its
+/// own line, its context and usage as last read, its series moved on to the clock, and the folder
+/// it shares. An agent on no issue is idle, as SideNav draws it.
+pub fn list_agent(view: &View, a: &Agent, now_ms: u64) -> GroupListAgent {
+    let status = match &a.issue {
+        Some(_) => agent_status(a.state).unwrap_or(Status::Idle),
+        None => Status::Idle,
+    };
+    GroupListAgent {
+        id: s(a.id.0.clone()),
+        name: s(a.id.0.clone()),
+        on: a.issue.clone().map(SharedString::from),
+        model: a.model.clone().map(SharedString::from),
+        status,
+        since: a.state_since_ms.map(|since| in_state(now_ms, since)),
+        activity: a.activity.clone().map(SharedString::from),
+        context: a.context.map(|c| ContextFill {
+            tokens: c.tokens,
+            window: c.window,
+        }),
+        usage: a.usage.map(|u| Used {
+            tokens: u.tokens,
+            cost_cents: u.cost_cents,
+        }),
+        series: move_series(&a.recent, a.state, view.as_of_ms, now_ms)
+            .into_iter()
+            .map(|word| word.and_then(minute))
+            .collect(),
+        shared: shared_folder(view, a),
+        stopped: a.stopped_by_person,
+    }
+}
+
+/// The Agents view: the groups that work on `project`, each with one row per live agent on one
+/// of the project's issues or on none.
+pub fn agent_groups(view: &View, project: &ProjectId, now_ms: u64) -> Vec<GroupListGroup> {
+    groups_of(view, project)
+        .into_iter()
+        .map(|g| GroupListGroup {
+            id: s(g.id.0.clone()),
+            name: s(g.name.clone()),
+            note: milestones_note(g),
+            agents: running(view)
+                .filter(|a| a.group == g.id)
+                .filter(|a| {
+                    a.issue
+                        .as_deref()
+                        .is_none_or(|issue| project_of(issue) == project.0)
+                })
+                .map(|a| list_agent(view, a, now_ms))
+                .collect(),
+            empty: None,
+        })
+        .collect()
+}
+
+/// The milestones a group takes, as the muted note after its name; none when it takes every one.
+fn milestones_note(g: &Group) -> Option<SharedString> {
+    (!g.milestones.is_empty()).then(|| {
+        s(g.milestones
+            .iter()
+            .map(|m| m.0.as_str())
+            .collect::<Vec<_>>()
+            .join(", "))
     })
 }
 
@@ -262,7 +398,11 @@ pub fn open_decisions(view: &View) -> HashMap<&str, usize> {
 /// with its groups and their agents, and the count of its decisions that wait on a person, but for
 /// the project on screen, whose issues each say how many of their decisions are open. A tile shows
 /// the project's letters, so no project has an icon.
-fn projects(view: &View, shown: &ProjectId) -> (Vec<SideNavArea>, Vec<SideNavProject>) {
+fn projects(
+    view: &View,
+    shown: &ProjectId,
+    now_ms: u64,
+) -> (Vec<SideNavArea>, Vec<SideNavProject>) {
     let waiting = waiting(view);
     let mut areas: Vec<SideNavArea> = Vec::new();
     let mut loose = Vec::new();
@@ -280,7 +420,7 @@ fn projects(view: &View, shown: &ProjectId) -> (Vec<SideNavArea>, Vec<SideNavPro
                     .filter(|d| project_of(&d.issue) == project.id.0)
                     .count()
             },
-            groups: nav_groups(view, &project.id),
+            groups: nav_groups(view, &project.id, now_ms),
         };
         let Some(area) = &project.area else {
             loose.push(item);
@@ -322,8 +462,9 @@ fn running_on<'a>(view: &'a View, issue: &'a str) -> impl Iterator<Item = &'a Ag
 }
 
 /// An agent as SideNav lists it: its id, the issue it is on, its state (idle when it is on no
-/// issue), whether a person stopped it, and on hover what it is doing and where it runs.
-fn nav_agent(a: &Agent) -> SideNavAgent {
+/// issue) and how long it has been in it at `now_ms`, whether a person stopped it, and on hover
+/// what it is doing and where it runs.
+fn nav_agent(a: &Agent, now_ms: u64) -> SideNavAgent {
     let status = match &a.issue {
         Some(_) => agent_status(a.state).unwrap_or(Status::Idle),
         None => Status::Idle,
@@ -344,8 +485,7 @@ fn nav_agent(a: &Agent) -> SideNavAgent {
         on: a.issue.clone().map(SharedString::from),
         detail: (!detail.is_empty()).then(|| s(detail)),
         status,
-        // The daemon's view gives no time an agent entered its state.
-        since: None,
+        since: a.state_since_ms.map(|since| in_state(now_ms, since)),
         stopping: false,
         stop_error: None,
         stopped: a.stopped_by_person,
@@ -355,7 +495,7 @@ fn nav_agent(a: &Agent) -> SideNavAgent {
 /// The groups that work on `project`, each with its agents under it: those that have not ended
 /// and are on one of the project's issues or on none, and the agent a person stopped on one of its
 /// issues, which stays, saying so, until a person starts the issue again.
-pub fn nav_groups(view: &View, project: &ProjectId) -> Vec<SideNavGroup> {
+pub fn nav_groups(view: &View, project: &ProjectId, now_ms: u64) -> Vec<SideNavGroup> {
     let stopped: Vec<&str> = view
         .issues
         .iter()
@@ -367,13 +507,7 @@ pub fn nav_groups(view: &View, project: &ProjectId) -> Vec<SideNavGroup> {
         .map(|g| SideNavGroup {
             id: s(g.id.0.clone()),
             name: s(g.name.clone()),
-            note: (!g.milestones.is_empty()).then(|| {
-                s(g.milestones
-                    .iter()
-                    .map(|m| m.0.as_str())
-                    .collect::<Vec<_>>()
-                    .join(", "))
-            }),
+            note: milestones_note(g),
             agents: view
                 .agents
                 .iter()
@@ -385,7 +519,7 @@ pub fn nav_groups(view: &View, project: &ProjectId) -> Vec<SideNavGroup> {
                         .is_none_or(|issue| project_of(issue) == project.0);
                     (a.state != StateWord::Ended && here) || stopped.contains(&a.id.0.as_str())
                 })
-                .map(nav_agent)
+                .map(|a| nav_agent(a, now_ms))
                 .collect(),
         })
         .collect()
@@ -825,7 +959,7 @@ pub fn project_view(view: &View, project: Option<&ProjectId>, now_ms: u64) -> Op
         .map(|i| (s(i.id.clone()), detail(view, i)))
         .collect();
     let milestones = milestones(view, id, now_ms);
-    let (areas, projects) = projects(view, id);
+    let (areas, projects) = projects(view, id, now_ms);
     Some(ProjectView {
         areas,
         projects,
@@ -842,6 +976,7 @@ pub fn project_view(view: &View, project: Option<&ProjectId>, now_ms: u64) -> Op
             })
             .collect(),
         lanes: lanes(view, &milestones, &details),
+        groups: agent_groups(view, id, now_ms),
         milestones,
         details,
         daemon: daemon(view, now_ms),

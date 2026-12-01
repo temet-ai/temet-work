@@ -33,6 +33,9 @@ use temet_work_app::components::labels::stage_tag::{Stage, StageTag};
 use temet_work_app::components::labels::status_tag::{Status, StatusTag};
 use temet_work_app::components::labels::tag::Tag;
 use temet_work_app::components::lists::property_list::PropertyItem;
+use temet_work_app::components::nav::agent_row::{
+    AgentRow, ContextFill, Minute, SharedFolder, Used,
+};
 use temet_work_app::components::surfaces::app_shell::AppShell;
 use temet_work_app::components::surfaces::cut_panel::CutPanel;
 use temet_work_app::composites::board::stage_board::{BoardIssue, BoardLane, StageBoard};
@@ -67,6 +70,9 @@ use temet_work_core::View;
 const FIXTURE: &str = include_str!("../../crates/core/tests/fixtures/view.json");
 /// The fixture's latest change, 1795000900000 ms, and five minutes on: the clock the shots use.
 const NOW_MS: u64 = 1_795_001_200_000;
+/// A minute after the fixture's view was taken (`as_of_ms`, 1795002040000): the Agents shot's
+/// clock, so its series has moved on one minute and its times in state are those of the view.
+const AGENTS_NOW_MS: u64 = 1_795_002_100_000;
 const SOCKET: &str = "/run/user/1000/temet-work.sock";
 
 /// One of the radar page's shots, as the Project page draws it: the shot's id, whether the
@@ -146,14 +152,15 @@ enum Source {
     File,
 }
 
-/// A `live-` or `real-` shot: its name, theme, the page's View and selected issue, and its
-/// source.
+/// A `live-` or `real-` shot: its name, theme, the page's View and selected issue (none closes
+/// the pane), its source and its clock.
 struct Shot {
     name: &'static str,
     theme: &'static str,
     mode: ViewMode,
-    selected: &'static str,
+    selected: Option<&'static str>,
     source: Source,
+    now: u64,
 }
 
 const fn shot(name: &'static str, theme: &'static str, source: Source) -> Shot {
@@ -161,8 +168,9 @@ const fn shot(name: &'static str, theme: &'static str, source: Source) -> Shot {
         name,
         theme,
         mode: ViewMode::List,
-        selected: "watch#4",
+        selected: Some("watch#4"),
         source,
+        now: NOW_MS,
     }
 }
 
@@ -170,12 +178,18 @@ const SHOTS: &[Shot] = &[
     shot("live-dark-1440", "dark", Source::Live),
     shot("live-light-1440", "light", Source::Live),
     Shot {
-        selected: "watch#5",
+        selected: Some("watch#5"),
         ..shot("live-dark-1440-checks", "dark", Source::Live)
     },
     Shot {
         mode: ViewMode::Board,
         ..shot("live-dark-1440-board", "dark", Source::Live)
+    },
+    Shot {
+        mode: ViewMode::Agents,
+        selected: None,
+        now: AGENTS_NOW_MS,
+        ..shot("live-dark-1440-agents", "dark", Source::Live)
     },
     shot("live-stale-dark-1440", "dark", Source::Stale),
     shot("live-down-dark-1440", "dark", Source::Down),
@@ -198,7 +212,14 @@ fn main() -> gpui::Result<()> {
         anyhow_exit("usage: shots DIR [NAME...]");
     };
     let only = &args[1..];
-    let wanted = |name: &str| only.is_empty() || only.iter().any(|o| o == name);
+    // A name asks for that shot, or for every shot it begins, up to a `--`: `part-temet-agentrow`
+    // asks for `part-temet-agentrow--full-dark` and the rest of AgentRow's.
+    let wanted = |name: &str| {
+        only.is_empty()
+            || only
+                .iter()
+                .any(|o| o == name || name.starts_with(&format!("{o}--")))
+    };
     for page_story in PAGES {
         // The board's shots are also drawn at the narrowest and widest desktop widths.
         let widths: &[f32] = if page_story.mode == ViewMode::Board {
@@ -269,8 +290,8 @@ fn main() -> gpui::Result<()> {
             .or(fixture.issues.first())
             .map(|i| i.id.clone());
         let selected = match (s.source, chosen) {
-            (Source::File, Some(key)) => key,
-            _ => s.selected.to_string(),
+            (Source::File, Some(key)) => Some(key),
+            _ => s.selected.map(str::to_string),
         };
         let path = std::path::Path::new(SOCKET);
         let window = cx.open_window(size(px(1440.), px(900.)), |window, cx| {
@@ -286,8 +307,13 @@ fn main() -> gpui::Result<()> {
                     }),
                     _ => None,
                 };
-                view_map::show(&mut page, view, problem.as_ref(), path, NOW_MS);
-                page.select(&selected.clone().into());
+                view_map::show(&mut page, view, problem.as_ref(), path, s.now);
+                match &selected {
+                    Some(key) => {
+                        page.select(&key.clone().into());
+                    }
+                    None => page.close(),
+                }
                 page.set_mode(s.mode);
                 page
             });
@@ -409,6 +435,8 @@ enum Story {
     IssueCardSelected,
     IssueCardWithMenu,
     StageBoardDefault,
+    AgentRowFull,
+    AgentRowNarrow,
 }
 
 /// Each part shot: its id, the part, and the frame's height.
@@ -508,6 +536,8 @@ const PARTS: &[(&str, Story, f32)] = &[
     ("temet-issuecard--selected", Story::IssueCardSelected, 240.),
     ("temet-issuecard--with-menu", Story::IssueCardWithMenu, 240.),
     ("temet-stageboard--default", Story::StageBoardDefault, 900.),
+    ("temet-agentrow--full", Story::AgentRowFull, 200.),
+    ("temet-agentrow--narrow", Story::AgentRowNarrow, 200.),
 ];
 
 /// An agent on a card, running.
@@ -856,12 +886,9 @@ fn pane(story: Story) -> IssuePane {
 /// Needs you lists the same issues' decisions.
 fn in_the_shell(cx: &App) -> AnyElement {
     let _ = cx;
-    let agent = |id: &str, role: &str, place: &str, detail: &str, status| GroupListAgent {
-        id: st(id),
-        role: st(role),
-        r#where: Some(st(place)),
-        detail: Some(st(detail)),
-        status,
+    let agent = |id: &str, model: &str, status| GroupListAgent {
+        model: Some(st(model)),
+        ..GroupListAgent::new(id, status)
     };
     let nav = div()
         .child(GroupList::new(vec![GroupListGroup {
@@ -869,27 +896,9 @@ fn in_the_shell(cx: &App) -> AnyElement {
             name: st("radar sign-in"),
             note: Some(st("radar 0.4")),
             agents: vec![
-                agent(
-                    "a1",
-                    "author",
-                    "omit \u{b7} sonnet",
-                    "Claude \u{b7} omit \u{b7} sonnet",
-                    Status::Running,
-                ),
-                agent(
-                    "a2",
-                    "reviewer",
-                    "deus \u{b7} gpt-5-codex",
-                    "Codex \u{b7} deus \u{b7} gpt-5-codex",
-                    Status::Waiting,
-                ),
-                agent(
-                    "a3",
-                    "arbiter",
-                    "omit \u{b7} opus",
-                    "Claude \u{b7} omit \u{b7} opus",
-                    Status::Idle,
-                ),
+                agent("author-1", "sonnet", Status::Running),
+                agent("reviewer-2", "gpt-5-codex", Status::Waiting),
+                agent("arbiter-3", "opus", Status::Idle),
             ],
             empty: None,
         }]))
@@ -1495,6 +1504,9 @@ impl Render for Gallery {
                         .into_any_element()
                 })
                 .into_any_element(),
+            Story::AgentRowFull | Story::AgentRowNarrow => {
+                div().children(agent_rows()).into_any_element()
+            }
             Story::StageBoardDefault => StageBoard::new("story", board_lanes())
                 .selected(Some("clacks#212".into()))
                 .on_open(|_, _, _| {})
@@ -1536,6 +1548,8 @@ impl Render for Gallery {
             | Story::CutPanelHere
             | Story::CutPanelHereWithAttention
             | Story::CutPanelMachinesWithOneHere => div().max_w(px(520.)).child(part),
+            // Narrow enough that the series and the gauge drop and usage stays.
+            Story::AgentRowNarrow => div().w(px(760.)).child(part),
             _ => div().child(part),
         };
         div()
@@ -1549,6 +1563,76 @@ impl Render for Gallery {
             .child(framed)
             .into_any_element()
     }
+}
+
+/// AgentRow's dense rows, as the view fixture's agents read: at work in a shared folder, failed
+/// with a cost, blocked with no known window, and stopped by the person with no reading.
+fn agent_rows() -> Vec<AgentRow> {
+    let since_start = |idle_at: usize, then: Minute| {
+        let mut series = vec![None; idle_at];
+        series.push(Some(Minute::Idle));
+        series.resize(30, Some(then));
+        series
+    };
+    let yard = || {
+        Some(SharedFolder {
+            folder: st("yard-1"),
+            agents: 2,
+        })
+    };
+    vec![
+        AgentRow::dense("author-2", "author-2", Status::Running)
+            .on(Some(st("watch#3")))
+            .model(Some(st("anthill")))
+            .since(Some(st("2m")))
+            .activity(Some(st(
+                "winding the clock and checking each gear against the escapement drawing",
+            )))
+            .context(Some(ContextFill {
+                tokens: 84_000,
+                window: Some(200_000),
+            }))
+            .usage(Some(Used {
+                tokens: 1_250_000,
+                cost_cents: None,
+            }))
+            .series(since_start(12, Minute::Working))
+            .shared(yard()),
+        AgentRow::dense("author-4", "author-4", Status::Failed)
+            .on(Some(st("watch#5")))
+            .model(Some(st("anthill")))
+            .since(Some(st("12m")))
+            .activity(Some(st("usage limit reached")))
+            .context(Some(ContextFill {
+                tokens: 176_000,
+                window: Some(258_400),
+            }))
+            .usage(Some(Used {
+                tokens: 2_900_000,
+                cost_cents: Some(1234),
+            }))
+            .series(since_start(16, Minute::Errored))
+            .shared(yard()),
+        AgentRow::dense("reviewer-3", "reviewer-3", Status::Blocked)
+            .on(Some(st("watch#4")))
+            .model(Some(st("anthill")))
+            .since(Some(st("14m")))
+            .activity(Some(st("permission")))
+            .context(Some(ContextFill {
+                tokens: 20_500,
+                window: None,
+            }))
+            .usage(Some(Used {
+                tokens: 41_000,
+                cost_cents: None,
+            }))
+            .series(since_start(14, Minute::Blocked)),
+        AgentRow::dense("refiner-1", "refiner-1", Status::Idle)
+            .on(Some(st("watch#2")))
+            .since(Some(st("19m")))
+            .series(since_start(10, Minute::Idle))
+            .stopped(true),
+    ]
 }
 
 fn anyhow_exit(message: &str) -> ! {

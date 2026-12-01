@@ -508,6 +508,13 @@ and the line names the daemon's build, the one to update it to:
 run author-1: cannot trust /Users/me/projects/radar on mac: temet-work on mac is older than this daemon (build Y): update it
 ```
 
+Once a minute the daemon also reads each live agent's session on its machine the same way:
+herdr-core runs `temet-work agent-usage RUNTIME ...` there, which reads the agent's Claude Code
+transcript or Codex rollout in that machine's own user files and prints the agent's context
+and usage. A `temet-work` there without the command, or a machine that cannot be reached,
+leaves the agent's last reading as it was, or its context and usage cells empty, and lists no
+problem: the reading is shown, and the loop decides nothing on it.
+
 Any other nonzero exit ends with the first line the command wrote to standard error, such as
 `temet-work exited 1 on mac: /Users/me/.claude.json is not a JSON object`. The agent is
 logged as not started (`AgentNotStarted`), which counts toward no limit, and a minute later the

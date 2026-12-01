@@ -24,6 +24,7 @@ fn main() -> ExitCode {
         Some("mcp") => return mcp(&args[1..]),
         Some("relay") => return relay(&args[1..]),
         Some("trust-folder") => return trust_folder(&args[1..]),
+        Some("agent-usage") => return agent_usage(&args[1..]),
         Some("--version") => {
             return output(&format!(
                 "temet-work {} ({})",
@@ -234,6 +235,54 @@ fn trust_folder(args: &[String]) -> ExitCode {
     };
     match temet_work::trust_folder(runtime, std::path::Path::new(path)) {
         Ok(()) => ExitCode::SUCCESS,
+        Err(e) => {
+            eprintln!("{e}");
+            ExitCode::from(1)
+        }
+    }
+}
+
+/// `temet-work agent-usage RUNTIME [--folder PATH] [--started MS]
+/// [--task-sha256 HEX] [--session-id ID]` (hidden): prints the latest reading of
+/// an agent's session from the runtime's own files on this machine, as one line
+/// of JSON, or nothing when they say nothing about it, and exits 0. The daemon
+/// runs it on each live agent's machine once a minute. Exits 2 on arguments it
+/// cannot read, and 1 with the reason on one line of standard error for a
+/// runtime this build lacks.
+fn agent_usage(args: &[String]) -> ExitCode {
+    const USAGE: &str = "temet-work agent-usage RUNTIME [--folder PATH] [--started MS] \
+                         [--task-sha256 HEX] [--session-id ID]";
+    let Some((runtime, mut rest)) = args.split_first() else {
+        eprintln!("{USAGE}");
+        return ExitCode::from(2);
+    };
+    let mut session = temet_work::AgentSession::default();
+    while let [flag, value, more @ ..] = rest {
+        match flag.as_str() {
+            "--folder" => session.folder = Some(value.into()),
+            "--started" => match value.parse() {
+                Ok(ms) => session.started_ms = Some(ms),
+                Err(_) => {
+                    eprintln!("--started takes milliseconds since 1970, not {value}");
+                    return ExitCode::from(2);
+                }
+            },
+            "--task-sha256" => session.task_sha256 = Some(value.clone()),
+            "--session-id" => session.session_id = Some(value.clone()),
+            _ => {
+                eprintln!("{USAGE}");
+                return ExitCode::from(2);
+            }
+        }
+        rest = more;
+    }
+    if !rest.is_empty() {
+        eprintln!("{USAGE}");
+        return ExitCode::from(2);
+    }
+    match temet_work::agent_usage(runtime, &session) {
+        Ok(Some(line)) => output(&line),
+        Ok(None) => ExitCode::SUCCESS,
         Err(e) => {
             eprintln!("{e}");
             ExitCode::from(1)

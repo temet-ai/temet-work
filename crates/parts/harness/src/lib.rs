@@ -3,16 +3,51 @@
 //!
 //! This crate holds the [`Harness`] contract, a [`FakeHarness`] and the
 //! [`contract`] every harness service runs. Services depend on this crate only.
+//!
+//! A harness may also read its own files about a session ([`Harness::usage`]):
+//! how full the agent's context is and what it has used. The part gives the
+//! program that does that on each live agent's machine
+//! ([`Part::usage_programs`]); the runner part runs it.
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
+use temet_work_core::ids::AgentId;
+use temet_work_core::model::AgentState;
 use temet_work_core::settings::{Choice, Scope};
 use temet_work_core::{Effect, Outcome, Part, World};
 
 /// The core types this contract uses, re-exported so services need no other crate.
 pub use temet_work_core::ids::IssueId;
 pub use temet_work_core::launch::{Brief, Program};
-pub use temet_work_core::model::Role;
+pub use temet_work_core::model::{Reading, Role};
+
+/// An agent's session, as a reader of its runtime's own files finds it
+/// ([`Harness::usage`]).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Session {
+    /// The folder it runs in.
+    pub folder: Option<PathBuf>,
+    /// When it started, in milliseconds since 1970.
+    pub started_ms: Option<u64>,
+    /// The SHA-256 of its task, the first prompt it was given, as 64 lower-case
+    /// hex digits ([`task_sha256`]); none for an agent this daemon did not
+    /// start, as after a restart, since no task is logged.
+    pub task_sha256: Option<String>,
+    /// The id its runtime was told to give its session, for a runtime that
+    /// takes one.
+    pub session_id: Option<String>,
+}
+
+/// The SHA-256 of `task` with the white space at its ends left out, as 64
+/// lower-case hex digits: how [`Session::task_sha256`] names a task.
+pub fn task_sha256(task: &str) -> String {
+    use sha2::Digest as _;
+    sha2::Sha256::digest(task.trim().as_bytes())
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
+}
 
 /// One harness, added by a service.
 pub trait Harness: Send {
@@ -44,6 +79,63 @@ pub trait Harness: Send {
     /// when the harness needs no folder trusted.
     fn trust_program(&self, _folder: &Path) -> Option<Program> {
         None
+    }
+
+    /// Whether this runtime takes the id its session is to have, as Claude
+    /// Code's `--session-id` does: the part then gives each agent a fresh one
+    /// in its brief ([`Brief::session_id`]), which the program passes on and the
+    /// agent's start logs. The default takes none.
+    fn takes_session_id(&self) -> bool {
+        false
+    }
+
+    /// The latest reading of `session` from this runtime's own files on this
+    /// machine: how full its context is and what it has used, or `None` when
+    /// they say nothing about it. `temet-work agent-usage` runs this on the
+    /// agent's machine ([`Harness::usage_program`]). The default has no reader.
+    fn usage(&self, _session: &Session) -> Option<Reading> {
+        None
+    }
+
+    /// The program that runs [`Harness::usage`] on the agent's machine, this
+    /// one or another: the loop does no file work, so the runner runs it as
+    /// work. `None`, the default, for a runtime with no reader.
+    fn usage_program(&self, _session: &Session) -> Option<Program> {
+        None
+    }
+}
+
+/// The command line's hidden command that prints the latest reading of an
+/// agent's session for a harness, `temet-work agent-usage RUNTIME` with the
+/// session's folder, start, task digest and id as they are known, and
+/// `CLAUDE_CONFIG_DIR` from the daemon's environment when it is set, as each
+/// agent gets it, so the reader looks where the agent writes. A harness whose
+/// [`Harness::usage`] reads something returns this from
+/// [`Harness::usage_program`].
+pub fn usage_program(runtime: &str, session: &Session) -> Program {
+    let mut argv: Vec<String> = vec!["temet-work".into(), "agent-usage".into(), runtime.into()];
+    let mut flag = |name: &str, value: Option<String>| {
+        if let Some(value) = value {
+            argv.push(format!("--{name}"));
+            argv.push(value);
+        }
+    };
+    flag(
+        "folder",
+        session
+            .folder
+            .as_ref()
+            .map(|f| f.to_string_lossy().into_owned()),
+    );
+    flag("started", session.started_ms.map(|t| t.to_string()));
+    flag("task-sha256", session.task_sha256.clone());
+    flag("session-id", session.session_id.clone());
+    Program {
+        argv,
+        env: passed_on_env()
+            .into_iter()
+            .filter(|(k, _)| k == "CLAUDE_CONFIG_DIR")
+            .collect(),
     }
 }
 
@@ -156,6 +248,7 @@ pub mod contract {
             model: model.map(String::from),
             permission: "auto".into(),
             folder: None,
+            session_id: None,
         }
     }
 
@@ -182,6 +275,35 @@ pub mod contract {
         {
             return Err("the program that trusts a folder on another machine names it".into());
         }
+        if runtime.takes_session_id() {
+            let named = Brief {
+                session_id: Some("contract-session".into()),
+                ..brief(None)
+            };
+            if !runtime
+                .program(&named)
+                .argv
+                .iter()
+                .any(|a| a == "contract-session")
+            {
+                return Err("the session id the brief names reaches the program".into());
+            }
+        }
+        let session = super::Session {
+            folder: Some(folder.into()),
+            started_ms: Some(1_795_000_000_000),
+            task_sha256: None,
+            session_id: Some("contract-session".into()),
+        };
+        if let Some(read) = runtime.usage_program(&session)
+            && !(read.argv.iter().any(|a| a == runtime.id())
+                && read.argv.iter().any(|a| a == "/contract/folder")
+                && read.argv.iter().any(|a| a == "contract-session"))
+        {
+            return Err(
+                "the program that reads a session names its runtime, folder and session id".into(),
+            );
+        }
         Ok(())
     }
 }
@@ -191,6 +313,12 @@ pub struct Harnesses {
     adapters: Vec<Box<dyn Harness>>,
     /// Where the harnesses' user files are, for [`Harness::trust`].
     home: Option<PathBuf>,
+    /// Where fresh session ids come from.
+    ids: SessionIds,
+    /// The digest of the task of each agent this part started and that has not
+    /// ended, for its reader ([`Session::task_sha256`]). It is not logged, so
+    /// an agent started before a restart has none.
+    tasks: BTreeMap<AgentId, String>,
 }
 
 impl Default for Harnesses {
@@ -198,7 +326,55 @@ impl Default for Harnesses {
         Self {
             adapters: Vec::new(),
             home: user_home(),
+            ids: SessionIds::default(),
+            tasks: BTreeMap::new(),
         }
+    }
+}
+
+/// Fresh session ids, as random version 4 UUIDs. 256 bits are read from the
+/// system's random source once, when the part is made; each id is then made
+/// from the SHA-256 of those bits and a count, so making one on the loop reads
+/// no file.
+struct SessionIds {
+    seed: Option<[u8; 32]>,
+    made: u64,
+}
+
+impl Default for SessionIds {
+    fn default() -> Self {
+        use std::io::Read;
+        let mut seed = [0u8; 32];
+        let seed = std::fs::File::open("/dev/urandom")
+            .and_then(|mut f| f.read_exact(&mut seed))
+            .ok()
+            .map(|()| seed);
+        Self { seed, made: 0 }
+    }
+}
+
+impl SessionIds {
+    /// The next id, such as `1b4e28ba-2fa1-41d2-883f-0016d3cca427`; none when
+    /// the random source could not be read.
+    fn next(&mut self) -> Option<String> {
+        use sha2::Digest as _;
+        let seed = self.seed?;
+        self.made += 1;
+        let mut hash = sha2::Sha256::new();
+        hash.update(seed);
+        hash.update(self.made.to_le_bytes());
+        let mut b: [u8; 16] = hash.finalize()[..16].try_into().ok()?;
+        b[6] = (b[6] & 0x0f) | 0x40;
+        b[8] = (b[8] & 0x3f) | 0x80;
+        let hex: String = b.iter().map(|x| format!("{x:02x}")).collect();
+        Some(format!(
+            "{}-{}-{}-{}-{}",
+            &hex[..8],
+            &hex[8..12],
+            &hex[12..16],
+            &hex[16..20],
+            &hex[20..]
+        ))
     }
 }
 
@@ -231,6 +407,19 @@ impl Harnesses {
             .as_ref()
             .ok_or("neither CLAUDE_CONFIG_DIR nor HOME is set, so there are no user files")?;
         runtime.trust(folder, home)
+    }
+
+    /// The latest reading of `session` for the harness `id`, from its own
+    /// files on this machine; `Ok(None)` when they say nothing about it.
+    /// `temet-work agent-usage` runs this on the agent's machine.
+    pub fn usage(&self, id: &str, session: &Session) -> Result<Option<Reading>, String> {
+        let runtime = self.adapters.iter().find(|a| a.id() == id).ok_or_else(|| {
+            format!(
+                "no runtime \"{id}\" in this build; this build has: {}",
+                list(&self.ids())
+            )
+        })?;
+        Ok(runtime.usage(session))
     }
 
     /// The ids of the harnesses in this build.
@@ -320,6 +509,31 @@ impl Part for Harnesses {
         }]
     }
 
+    /// The program that reads each live agent's session on its machine, from
+    /// the runtime it was started with, when that runtime has a reader. An
+    /// ended agent, an agent from a log older than runtimes, and one whose
+    /// runtime this build lacks or has no reader get none.
+    fn usage_programs(&self, world: &World) -> BTreeMap<AgentId, Program> {
+        world
+            .agents
+            .values()
+            .filter(|a| a.state != AgentState::Ended)
+            .filter_map(|a| {
+                let id = a.runtime.as_deref()?;
+                let runtime = self.adapters.iter().find(|h| h.id() == id)?;
+                let session = Session {
+                    folder: world.agent_folder(a),
+                    started_ms: world.activity.started_ms(&a.id),
+                    task_sha256: self.tasks.get(&a.id).cloned(),
+                    session_id: a.session_id.clone(),
+                };
+                runtime
+                    .usage_program(&session)
+                    .map(|program| (a.id.clone(), program))
+            })
+            .collect()
+    }
+
     /// Turns the loop's decision to start an agent into a program to run, with
     /// the harness the `runtime` setting names for that issue and role.
     fn carry_out(&mut self, effect: &Effect, world: &World, _now_ms: u64) -> Outcome {
@@ -378,12 +592,32 @@ impl Part for Harnesses {
             }
             None => None,
         };
+        let mut launch = launch;
+        let takes_id = runtime.takes_session_id();
+        let id = runtime.id();
+        if takes_id {
+            launch.brief.session_id = self.ids.next();
+        }
+        // The reader of a runtime that cannot be given a session id finds the
+        // session by its first prompt, so the task's digest is kept while the
+        // agent runs.
+        self.tasks.retain(|id, _| {
+            world
+                .agents
+                .get(id)
+                .is_none_or(|a| a.state != AgentState::Ended)
+        });
+        self.tasks
+            .insert(launch.agent.clone(), task_sha256(&launch.brief.task));
+        let Some(runtime) = self.adapters.iter().find(|a| a.id() == id) else {
+            return Outcome::Failed(format!("no runtime \"{id}\" in this build"));
+        };
         let program = runtime.program(&launch.brief);
         Outcome::Done {
             events: Vec::new(),
             effects: vec![Effect::Run {
                 launch: Box::new(launch),
-                runtime: runtime.id().to_string(),
+                runtime: id.to_string(),
                 program,
                 before,
             }],
@@ -447,6 +681,192 @@ mod tests {
                 .last()
                 .is_some_and(|t| t.contains("Mend the clock"))
         );
+    }
+
+    /// A runtime that takes a session id and has a reader, as Claude's does.
+    struct Reads;
+
+    impl Harness for Reads {
+        fn id(&self) -> &'static str {
+            "reads"
+        }
+        fn is_default(&self) -> bool {
+            true
+        }
+        fn program(&self, brief: &Brief) -> Program {
+            let mut argv = vec!["reads-agent".to_string()];
+            if let Some(model) = &brief.model {
+                argv.extend(["--model".to_string(), model.clone()]);
+            }
+            if let Some(id) = &brief.session_id {
+                argv.extend(["--session-id".to_string(), id.clone()]);
+            }
+            argv.push(brief.task.clone());
+            Program {
+                argv,
+                env: Vec::new(),
+            }
+        }
+        fn takes_session_id(&self) -> bool {
+            true
+        }
+        fn usage_program(&self, session: &Session) -> Option<Program> {
+            Some(usage_program(self.id(), session))
+        }
+    }
+
+    fn launched(part: &mut Harnesses, world: &World, key: &str) -> temet_work_core::launch::Launch {
+        let Outcome::Done { effects, .. } = part.carry_out(&start(Role::Refiner, key), world, 0)
+        else {
+            panic!("not done");
+        };
+        let [
+            Effect::Run {
+                launch, program, ..
+            },
+        ] = effects.as_slice()
+        else {
+            panic!("{effects:?}");
+        };
+        let id = launch.brief.session_id.clone().expect("a session id");
+        assert!(
+            program
+                .argv
+                .windows(2)
+                .any(|w| w == ["--session-id", id.as_str()]),
+            "{:?}",
+            program.argv
+        );
+        (**launch).clone()
+    }
+
+    #[test]
+    fn a_runtime_that_takes_a_session_id_gets_a_fresh_uuid_for_each_agent() {
+        let world = world_with_issue();
+        let mut part = Harnesses::default();
+        part.add(Box::new(Reads));
+        let first = launched(&mut part, &world, "1")
+            .brief
+            .session_id
+            .expect("id");
+        let second = launched(&mut part, &world, "2")
+            .brief
+            .session_id
+            .expect("id");
+        assert_ne!(first, second);
+        for id in [&first, &second] {
+            let groups: Vec<usize> = id.split('-').map(str::len).collect();
+            assert_eq!(groups, [8, 4, 4, 4, 12], "{id}");
+            assert_eq!(id.as_bytes()[14], b'4', "a version 4 UUID: {id}");
+            assert!(
+                id.chars().all(|c| c == '-' || c.is_ascii_hexdigit()),
+                "{id}"
+            );
+        }
+        // A runtime that takes none is given none.
+        let mut plain = Harnesses::default();
+        plain.add(Box::new(FakeHarness));
+        let Outcome::Done { effects, .. } = plain.carry_out(&start(Role::Refiner, "1"), &world, 0)
+        else {
+            panic!("not done");
+        };
+        let [Effect::Run { launch, .. }] = effects.as_slice() else {
+            panic!("{effects:?}");
+        };
+        assert_eq!(launch.brief.session_id, None);
+    }
+
+    #[test]
+    fn each_live_agent_whose_runtime_has_a_reader_gets_the_program_that_reads_its_session() {
+        use temet_work_core::Event;
+        use temet_work_core::ids::{AgentId, GroupId, MachineId};
+        let mut world = world_with_issue();
+        let mut part = Harnesses::default();
+        part.add(Box::new(Reads));
+        part.add(Box::new(FakeHarness));
+        let vimes = launched(&mut part, &world, "1");
+        let started =
+            |agent: &str, runtime: &str, session_id: Option<String>| Event::AgentStarted {
+                agent: AgentId::new(agent),
+                group: GroupId::new("watch"),
+                role: Role::Refiner,
+                issue: Some(IssueId::new("ankh", "1")),
+                machine: MachineId::new("lancre"),
+                folder: None,
+                secret_digest: None,
+                runtime: Some(runtime.into()),
+                model: None,
+                session_id,
+            };
+        world.apply_at(
+            1_795_000_000_000,
+            &started(&vimes.agent.0, "reads", vimes.brief.session_id.clone()),
+        );
+        world.apply_at(1_795_000_060_000, &started("refiner-9", "fake", None));
+        world.apply_at(1_795_000_120_000, &started("refiner-10", "reads", None));
+        world.apply_at(
+            1_795_000_180_000,
+            &Event::AgentChanged {
+                agent: AgentId::new("refiner-10"),
+                state: AgentState::Ended,
+                lost: false,
+            },
+        );
+        let programs = part.usage_programs(&world);
+        assert_eq!(
+            programs.keys().map(|a| a.0.as_str()).collect::<Vec<_>>(),
+            [vimes.agent.0.as_str()],
+            "the fake runtime has no reader, and refiner-10 has ended"
+        );
+        let argv = &programs[&vimes.agent].argv;
+        let flag = |name: &str| argv.windows(2).find(|w| w[0] == name).map(|w| w[1].clone());
+        assert_eq!(argv[..3], ["temet-work", "agent-usage", "reads"]);
+        assert_eq!(flag("--started").as_deref(), Some("1795000000000"));
+        assert_eq!(flag("--session-id"), vimes.brief.session_id);
+        assert_eq!(
+            flag("--task-sha256"),
+            Some(task_sha256(&vimes.brief.task)),
+            "the task of an agent this part started"
+        );
+        // After a restart the part holds no task, and the reader goes without.
+        let fresh = {
+            let mut p = Harnesses::default();
+            p.add(Box::new(Reads));
+            p
+        };
+        let again = fresh.usage_programs(&world);
+        assert!(
+            !again[&vimes.agent]
+                .argv
+                .iter()
+                .any(|a| a == "--task-sha256"),
+            "{:?}",
+            again[&vimes.agent].argv
+        );
+    }
+
+    #[test]
+    fn the_contract_rejects_a_runtime_that_drops_its_session_id() {
+        struct Drops;
+        impl Harness for Drops {
+            fn id(&self) -> &'static str {
+                "drops"
+            }
+            fn program(&self, brief: &Brief) -> Program {
+                Program {
+                    argv: vec!["drops".into(), brief.task.clone(), "contract-model".into()],
+                    env: Vec::new(),
+                }
+            }
+            fn takes_session_id(&self) -> bool {
+                true
+            }
+        }
+        assert_eq!(
+            contract::check(&Drops),
+            Err("the session id the brief names reaches the program".into())
+        );
+        assert_eq!(contract::check(&Reads), Ok(()));
     }
 
     #[test]

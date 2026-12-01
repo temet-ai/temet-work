@@ -5,8 +5,11 @@
 //! reply to each point and whether the next round resolved it, each agent's
 //! runtime and model, milestones with their progress and due dates, what
 //! overturning a decision costs, where each project's issues and code are,
-//! whether a person has held the daemon, and which agents a person stopped and
-//! which issues start no agent until a person starts them again.
+//! whether a person has held the daemon, which agents a person stopped and
+//! which issues start no agent until a person starts them again, and for each
+//! agent its own line, how long it has been in its state, the state it held in
+//! each of the last 30 minutes, and the latest reading of its session's
+//! context and usage.
 //! A state the log does not hold, as in a log from before states were kept, is
 //! null: the window then draws no status tag, and no word stands in for it.
 //! Times are in milliseconds since 1970 and dates are `YYYY-MM-DD`; the window
@@ -72,6 +75,12 @@ pub struct View {
     /// not held, or when its log does not say.
     #[serde(default)]
     pub held_since: Option<u64>,
+    /// The time of the last event the daemon applied with a time, in
+    /// milliseconds since 1970: each agent's `recent` ends with its minute, and a
+    /// front end moves the series on from it with its own clock. Null for a world
+    /// replayed without times, and in a view from a daemon that does not send it.
+    #[serde(default)]
+    pub as_of_ms: Option<u64>,
 }
 
 /// A project.
@@ -466,6 +475,54 @@ pub struct Agent {
     /// not ended yet: it no longer works on the issue and is being stopped.
     #[serde(default)]
     pub unassigned: bool,
+    /// Its own line on what it is doing, without work folders' paths: a working
+    /// agent's line, a blocked agent's reason, an errored agent's line when it
+    /// has one. Null for an idle or ended agent, for an empty line, and in a
+    /// view from a daemon that does not send it. A front end shows this and
+    /// parses no text.
+    #[serde(default)]
+    pub activity: Option<String>,
+    /// When its state word last changed, in milliseconds since 1970: the time
+    /// of the event after which it did. A new line from a working agent does
+    /// not change it. Null when that event had no time, and in a view from a
+    /// daemon that does not send it.
+    #[serde(default)]
+    pub state_since_ms: Option<u64>,
+    /// Its state in each of the last 30 minutes, oldest first, ending with the
+    /// minute of the view's `as_of_ms`: the state that most needs a person
+    /// among those it held in that minute (blocked, errored, working, idle,
+    /// ended), null before it started. Empty when the view has no time, and
+    /// in a view from a daemon that does not send it.
+    #[serde(default)]
+    pub recent: Vec<Option<StateWord>>,
+    /// How full its context is, from the latest reading of its session; null
+    /// until it has been read, when its runtime has no reader or its session
+    /// says nothing, and in a view from a daemon that does not send it.
+    #[serde(default)]
+    pub context: Option<Context>,
+    /// What it has used, from the same reading; null whenever `context` is.
+    #[serde(default)]
+    pub usage: Option<Usage>,
+}
+
+/// How full an agent's context is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Context {
+    /// The tokens in it now.
+    pub tokens: u64,
+    /// The model's context window; null when it is not known.
+    pub window: Option<u64>,
+}
+
+/// What an agent has used.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Usage {
+    /// Tokens in all, cached input included.
+    pub tokens: u64,
+    /// What it has cost, in cents of a US dollar; only where its runtime
+    /// reports a cost while the session runs.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cost_cents: Option<u64>,
 }
 
 /// What an agent is doing, as one word.
@@ -566,6 +623,7 @@ impl View {
             problems: shown(world, problems),
             held: world.held,
             held_since: world.held_since,
+            as_of_ms: world.activity.as_of_ms(),
         }
     }
 }
@@ -785,7 +843,31 @@ fn agent(world: &World, a: &model::Agent) -> Agent {
         stopped_at: world.person_stopped(&a.id).flatten(),
         assigned: a.assigned(),
         unassigned: a.unassigned && a.state != AgentState::Ended,
+        activity: activity(world, &a.state),
+        state_since_ms: world.activity.since_ms(&a.id),
+        recent: world.activity.series(&a.id),
+        context: world.readings.get(&a.id).map(|r| Context {
+            tokens: r.context_tokens,
+            window: r.context_window,
+        }),
+        usage: world.readings.get(&a.id).map(|r| Usage {
+            tokens: r.total_tokens,
+            cost_cents: r.cost_cents,
+        }),
     }
+}
+
+/// An agent's own line on what it is doing, for its state, without work
+/// folders' paths; none for an idle or ended agent, or an empty line.
+fn activity(world: &World, state: &AgentState) -> Option<String> {
+    let line = match state {
+        AgentState::Working { doing } => doing,
+        AgentState::Blocked { reason } => reason,
+        AgentState::Errored { line, .. } => line,
+        AgentState::Idle | AgentState::Ended => return None,
+    };
+    let line = line.trim();
+    (!line.is_empty()).then(|| without_paths(world, line))
 }
 
 fn decision(world: &World, d: &model::Decision) -> Decision {
@@ -1032,6 +1114,7 @@ mod tests {
                 secret_digest: Some(digest(n)),
                 runtime: runtime.map(String::from),
                 model: model.map(String::from),
+                session_id: None,
             });
             events.push(Event::AgentChanged {
                 agent: AgentId::new(agent),
@@ -1059,6 +1142,27 @@ mod tests {
             // A person stopped the idle refiner, so watch#2 starts no agent.
             Event::AgentStoppedByPerson {
                 agent: AgentId::new("refiner-1"),
+            },
+            // author-2 finished a turn and started another; its new line in the
+            // same turn leaves the time it went working alone.
+            Event::AgentChanged {
+                agent: AgentId::new("author-2"),
+                state: AgentState::Idle,
+                lost: false,
+            },
+            Event::AgentChanged {
+                agent: AgentId::new("author-2"),
+                state: AgentState::Working {
+                    doing: "oiling the escapement".into(),
+                },
+                lost: false,
+            },
+            Event::AgentChanged {
+                agent: AgentId::new("author-2"),
+                state: AgentState::Working {
+                    doing: "winding the clock".into(),
+                },
+                lost: false,
             },
         ]);
         let (mut w, _) =
@@ -1187,6 +1291,30 @@ mod tests {
             .get_mut(&AgentId::new("author-2"))
             .expect("started")
             .continued = Some(CONTINUED_MS);
+        // The latest readings of the live agents' sessions, put in after each
+        // batch: author-2's runtime knows its model's window, reviewer-3's does
+        // not, author-4's reports a cost, and the stopped refiner has none.
+        let reading = |context_tokens, context_window, total_tokens, cost_cents| model::Reading {
+            context_tokens,
+            context_window,
+            total_tokens,
+            cost_cents,
+        };
+        w.readings = [
+            (
+                AgentId::new("author-2"),
+                reading(84_000, Some(200_000), 1_250_000, None),
+            ),
+            (
+                AgentId::new("reviewer-3"),
+                reading(20_500, None, 41_000, None),
+            ),
+            (
+                AgentId::new("author-4"),
+                reading(176_000, Some(258_400), 2_900_000, Some(1_234)),
+            ),
+        ]
+        .into();
         w
     }
 
@@ -1326,7 +1454,251 @@ mod tests {
             // Nor, from before assign, who a person assigned or may assign.
             assert!(view.issues.iter().all(|i| i.assignable.is_empty()));
             assert!(view.agents.iter().all(|a| !a.assigned && !a.unassigned));
+            // Nor, from before #225, any agent's line, time in state, series or
+            // reading, nor the view's time.
+            assert_eq!(view.as_of_ms, None);
+            assert!(!view.agents.is_empty(), "{old}");
+            for a in &view.agents {
+                assert_eq!(a.activity, None, "{}", a.id);
+                assert_eq!(a.state_since_ms, None, "{}", a.id);
+                assert!(a.recent.is_empty(), "{}", a.id);
+                assert_eq!((a.context, a.usage), (None, None), "{}", a.id);
+            }
         }
+    }
+
+    /// An agent started at `at_ms` in `world`, by `w`'s clock.
+    fn start_at(w: &mut World, at_ms: u64, agent: &str, key: &str) {
+        w.apply_at(
+            at_ms,
+            &Event::AgentStarted {
+                agent: AgentId::new(agent),
+                group: GroupId::new("night-watch"),
+                role: Role::Reviewer,
+                issue: Some(IssueId::new("watch", key)),
+                machine: MachineId::new("pseudopolis"),
+                folder: None,
+                secret_digest: None,
+                runtime: Some(RUNTIME.into()),
+                model: None,
+                session_id: None,
+            },
+        );
+    }
+
+    fn change_at(w: &mut World, at_ms: u64, agent: &str, state: AgentState) {
+        w.apply_at(
+            at_ms,
+            &Event::AgentChanged {
+                agent: AgentId::new(agent),
+                state,
+                lost: false,
+            },
+        );
+    }
+
+    fn working(doing: &str) -> AgentState {
+        AgentState::Working {
+            doing: doing.into(),
+        }
+    }
+
+    #[test]
+    fn each_agent_shows_its_own_line_for_its_state_without_folder_paths() {
+        let view = View::new(&world(), &BTreeMap::new());
+        let line = |id: &str| agent_of(&view, id).activity.clone();
+        assert_eq!(line("author-2").as_deref(), Some("winding the clock"));
+        assert_eq!(line("reviewer-3").as_deref(), Some("permission"));
+        assert_eq!(line("author-4").as_deref(), Some("usage limit reached"));
+        assert_eq!(line("refiner-1"), None, "idle");
+        assert_eq!(line("author-5"), None, "ended");
+        // A path in an agent's line is written as its folder's id, as in
+        // `state_text`; an errored agent with no line has none.
+        let mut w = world();
+        change_at(
+            &mut w,
+            minute(60),
+            "author-2",
+            working(&format!("editing {FOLDER_PATH}/clock.rs")),
+        );
+        change_at(
+            &mut w,
+            minute(61),
+            "author-4",
+            AgentState::Errored {
+                line: String::new(),
+                resets_ms: None,
+            },
+        );
+        let view = View::new(&w, &BTreeMap::new());
+        assert_eq!(
+            agent_of(&view, "author-2").activity.as_deref(),
+            Some("editing folder yard-1/clock.rs")
+        );
+        assert_eq!(agent_of(&view, "author-4").activity, None);
+    }
+
+    #[test]
+    fn the_time_in_state_starts_when_the_state_word_changes_not_the_line() {
+        let mut w = World::default();
+        start_at(&mut w, minute(0), "reviewer-1", "4");
+        change_at(&mut w, minute(1), "reviewer-1", working("reading the diff"));
+        change_at(
+            &mut w,
+            minute(2),
+            "reviewer-1",
+            working("ringing the bells"),
+        );
+        let since =
+            |w: &World| agent_of(&View::new(w, &BTreeMap::new()), "reviewer-1").state_since_ms;
+        assert_eq!(since(&w), Some(minute(1)), "a new line in the same state");
+        change_at(
+            &mut w,
+            minute(3) + 20_000,
+            "reviewer-1",
+            AgentState::Blocked {
+                reason: "permission".into(),
+            },
+        );
+        assert_eq!(since(&w), Some(minute(3) + 20_000));
+        assert_eq!(
+            View::new(&w, &BTreeMap::new()).as_of_ms,
+            Some(minute(3) + 20_000)
+        );
+    }
+
+    #[test]
+    fn a_minute_shows_the_state_that_most_needs_a_person_and_minutes_before_the_start_none() {
+        // A start on a minute's edge, so each event's minute is plain.
+        let zero: u64 = 1_800_000_000_000; // 30,000,000 whole minutes
+        let mut w = World::default();
+        start_at(&mut w, zero + 5_000, "reviewer-1", "4");
+        change_at(&mut w, zero + 10_000, "reviewer-1", working("reading"));
+        change_at(
+            &mut w,
+            zero + 60_000 + 10_000,
+            "reviewer-1",
+            AgentState::Blocked {
+                reason: "permission".into(),
+            },
+        );
+        change_at(
+            &mut w,
+            zero + 60_000 + 30_000,
+            "reviewer-1",
+            working("reading"),
+        );
+        change_at(
+            &mut w,
+            zero + 3 * 60_000 + 1,
+            "reviewer-1",
+            AgentState::Idle,
+        );
+        let view = View::new(&w, &BTreeMap::new());
+        let recent = &agent_of(&view, "reviewer-1").recent;
+        assert_eq!(recent.len(), 30);
+        assert_eq!(
+            recent[26..],
+            [
+                Some(StateWord::Working),
+                Some(StateWord::Blocked),
+                Some(StateWord::Working),
+                Some(StateWord::Working),
+            ],
+            "blocked for 20 s inside a working minute shows blocked; idle came \
+             after work in the last minute"
+        );
+        assert!(recent[..26].iter().all(Option::is_none), "{recent:?}");
+    }
+
+    #[test]
+    fn a_world_replayed_without_times_has_no_time_in_state_series_or_view_time_but_keeps_lines() {
+        let events = [
+            Event::AgentStarted {
+                agent: AgentId::new("reviewer-1"),
+                group: GroupId::new("night-watch"),
+                role: Role::Reviewer,
+                issue: Some(IssueId::new("watch", "4")),
+                machine: MachineId::new("pseudopolis"),
+                folder: None,
+                secret_digest: None,
+                runtime: None,
+                model: None,
+                session_id: None,
+            },
+            Event::AgentChanged {
+                agent: AgentId::new("reviewer-1"),
+                state: working("ringing the bells"),
+                lost: false,
+            },
+        ];
+        let (w, _) = World::replay(&events);
+        let view = View::new(&w, &BTreeMap::new());
+        let a = agent_of(&view, "reviewer-1");
+        assert_eq!(view.as_of_ms, None);
+        assert_eq!(a.state_since_ms, None);
+        assert!(a.recent.is_empty());
+        assert_eq!(a.activity.as_deref(), Some("ringing the bells"));
+    }
+
+    #[test]
+    fn the_readings_in_the_world_reach_the_view_and_an_agent_with_none_shows_none() {
+        let view = View::new(&world(), &BTreeMap::new());
+        let author = agent_of(&view, "author-2");
+        assert_eq!(
+            author.context,
+            Some(Context {
+                tokens: 84_000,
+                window: Some(200_000)
+            })
+        );
+        assert_eq!(
+            author.usage,
+            Some(Usage {
+                tokens: 1_250_000,
+                cost_cents: None
+            })
+        );
+        assert_eq!(
+            agent_of(&view, "reviewer-3").context.map(|c| c.window),
+            Some(None),
+            "a window the runtime does not know"
+        );
+        assert_eq!(
+            agent_of(&view, "author-4").usage.and_then(|u| u.cost_cents),
+            Some(1_234)
+        );
+        let refiner = agent_of(&view, "refiner-1");
+        assert_eq!((refiner.context, refiner.usage), (None, None));
+    }
+
+    #[test]
+    fn an_agents_session_id_comes_back_when_its_log_is_replayed() {
+        let started = Event::AgentStarted {
+            agent: AgentId::new("author-1"),
+            group: GroupId::new("night-watch"),
+            role: Role::Author,
+            issue: Some(IssueId::new("watch", "3")),
+            machine: MachineId::new("pseudopolis"),
+            folder: None,
+            secret_digest: None,
+            runtime: Some(RUNTIME.into()),
+            model: None,
+            session_id: Some("1b4e28ba-2fa1-41d2-883f-0016d3cca427".into()),
+        };
+        let line = serde_json::to_string(&started).expect("json");
+        let (w, _) = World::replay(&[serde_json::from_str::<Event>(&line).expect("reads")]);
+        assert_eq!(
+            w.agents[&AgentId::new("author-1")].session_id.as_deref(),
+            Some("1b4e28ba-2fa1-41d2-883f-0016d3cca427")
+        );
+        // An older line has none.
+        let old: Event = serde_json::from_str(
+            r#"{"AgentStarted":{"agent":"author-9","group":"night-watch","role":"Author","issue":null,"machine":"pseudopolis","folder":null}}"#,
+        )
+        .expect("an older line reads");
+        let (w, _) = World::replay(&[old]);
+        assert_eq!(w.agents[&AgentId::new("author-9")].session_id, None);
     }
 
     #[test]
@@ -1466,6 +1838,7 @@ mod tests {
                 secret_digest: None,
                 runtime: Some(RUNTIME.into()),
                 model: None,
+                session_id: None,
             },
             // A state change that moves no stage changes no issue.
             Event::AgentChanged {
@@ -1708,6 +2081,7 @@ mod tests {
             secret_digest: None,
             runtime: None,
             model: None,
+            session_id: None,
         };
         let events = [
             added("watch", "fake", "ankh-morpork/watch"),

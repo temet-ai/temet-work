@@ -77,12 +77,15 @@ impl Views {
     }
 }
 
-/// What a view was built from: the events applied, the problems, and the web
-/// addresses the parts gave, which no event carries.
+/// What a view was built from: the events applied, the problems, and what the
+/// parts gave that no event carries: the web addresses, and each live agent's
+/// latest reading of its session, so a new reading sends a new view with no
+/// event.
 type Viewed = (
     u64,
     BTreeMap<String, String>,
     BTreeMap<temet_work_core::ids::ProjectId, temet_work_core::model::Addresses>,
+    BTreeMap<temet_work_core::ids::AgentId, temet_work_core::model::Reading>,
 );
 
 /// The loop, with its host and inbox.
@@ -404,7 +407,8 @@ impl Daemon {
     }
 
     /// Builds the view and hands it to every follower, when something follows
-    /// it and the state or the problems changed since the last one. Each
+    /// it and the state, the problems, the addresses or the readings changed
+    /// since the last one. Each
     /// follower holds one receiver, so the count is the followers'.
     fn publish(&mut self) {
         if self.views.receiver_count() == 0 {
@@ -415,6 +419,7 @@ impl Daemon {
             world.applied,
             self.host.problems().clone(),
             world.addresses.clone(),
+            world.readings.clone(),
         );
         if self.viewed.as_ref() == Some(&key) {
             return;

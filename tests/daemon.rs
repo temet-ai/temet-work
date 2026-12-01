@@ -3044,6 +3044,7 @@ refining_at_once = 2
                 secret_digest: Some(temet_work::peer::digest(secret)),
                 runtime: None,
                 model: None,
+                session_id: None,
             });
         }
         // Decision 1 is the one to overturn; decision 2's rule is proposed too.
@@ -4402,4 +4403,89 @@ fn a_send_through_the_daemon_stops_the_refiner_and_starts_one_with_the_persons_c
             text: "nothing changed on ankh#1".into()
         }
     );
+}
+
+/// A Claude agent starts with a fresh session id, logged with its start, so a
+/// replayed log gives it the same id; the reading of its session, which the
+/// runner part asks for on the agent's machine, reaches the view; and no event
+/// the daemon logs holds any of it.
+#[cfg(feature = "harness-claude")]
+#[test]
+fn a_claude_agent_is_read_by_its_session_id_and_the_log_holds_no_reading() {
+    let mut runtimes = harness::Harnesses::default();
+    runtimes.add(Box::new(claude::harness::Claude));
+    let kept = Kept::default();
+    let mut trackers = tracker::Trackers::default();
+    trackers.add(Box::new(FakeTracker {
+        issues: vec![tracked("city/ankh", "1", 1)],
+        ..FakeTracker::default()
+    }));
+    let fake = FakeRunner::default().prints(
+        "agent-usage",
+        "{\"context_tokens\":84000,\"context_window\":1000000,\"total_tokens\":1250000}\n",
+    );
+    let (starts, calls) = (fake.starts(), fake.calls());
+    let mut runners = runner::Runners::default();
+    runners.add(Box::new(fake));
+    let mut host = Host::new(
+        World::default(),
+        vec![Box::new(trackers), Box::new(runners), Box::new(runtimes)],
+        Box::new(kept.clone()),
+    );
+    for event in Config::parse(CONFIG).expect("config").events(host.world()) {
+        host.handle(0, event).expect("config event");
+    }
+    host.advance(0).expect("advance");
+    let refiner = AgentId::new("refiner-1");
+    let id = host.world().agents[&refiner]
+        .session_id
+        .clone()
+        .expect("a session id");
+    let argv = starts.lock().expect("starts")[0].program.argv.clone();
+    assert!(
+        argv.windows(2).any(|w| w == ["--session-id", id.as_str()]),
+        "{argv:?}"
+    );
+    assert_eq!(
+        kept.replayed(host.world()).agents[&refiner]
+            .session_id
+            .as_deref(),
+        Some(id.as_str()),
+        "the log gives the agent the same id after a restart"
+    );
+    // The next batch reads its session; the one after puts the reading in the
+    // world.
+    host.advance(1).expect("advance");
+    host.advance(2).expect("advance");
+    let read: Vec<String> = calls
+        .lock()
+        .expect("calls")
+        .iter()
+        .filter_map(|c| match c {
+            runner::fake::Call::Exec { program, .. } if program.argv[1] == "agent-usage" => {
+                Some(program.argv.join(" "))
+            }
+            _ => None,
+        })
+        .filter(|argv| argv.contains(&id))
+        .collect();
+    assert_eq!(read.len(), 1, "read once: {read:?}");
+    assert!(
+        read[0].starts_with("temet-work agent-usage claude"),
+        "{read:?}"
+    );
+    let view = temet_work_core::View::new(host.world(), host.problems());
+    let shown = view.agents.iter().find(|a| a.id == refiner).expect("shown");
+    assert_eq!(
+        shown.context.map(|c| (c.tokens, c.window)),
+        Some((84_000, Some(1_000_000)))
+    );
+    assert_eq!(shown.usage.map(|u| u.tokens), Some(1_250_000));
+    for event in kept.0.lock().expect("journal").iter() {
+        let line = serde_json::to_string(event).expect("json");
+        assert!(
+            !line.contains("context_tokens") && !line.contains("total_tokens"),
+            "an event holds a reading: {line}"
+        );
+    }
 }

@@ -11,8 +11,13 @@
 //! for reviewers. Like the other runtimes it passes on the daemon's proxy
 //! variables and code-host sign-in (`::harness::PASSED_ON`). Codex's own
 //! sign-in stays in `~/.codex` and is not copied.
+//!
+//! [`Codex::usage`] reads an agent's context and usage from its session's
+//! rollout file ([`usage`]).
 
-use ::harness::{Brief, Harness, Program};
+use ::harness::{Brief, Harness, Program, Reading, Session};
+
+pub mod usage;
 
 /// The Codex service.
 #[derive(Default)]
@@ -41,6 +46,20 @@ impl Harness for Codex {
             env: ::harness::passed_on_env(),
         }
     }
+
+    /// The context and usage in the session's rollout, under the folder
+    /// `CODEX_HOME` names, else `~/.codex`.
+    fn usage(&self, session: &Session) -> Option<Reading> {
+        usage::read(&usage::home()?, session)
+    }
+
+    /// `temet-work agent-usage codex ...` for a session whose folder and start
+    /// are known; without them its rollout cannot be told from others.
+    fn usage_program(&self, session: &Session) -> Option<Program> {
+        session.folder.as_ref()?;
+        session.started_ms?;
+        Some(::harness::usage_program(self.id(), session))
+    }
 }
 
 #[cfg(test)]
@@ -56,6 +75,7 @@ mod tests {
             model: None,
             permission: "auto".into(),
             folder: None,
+            session_id: None,
         }
     }
 

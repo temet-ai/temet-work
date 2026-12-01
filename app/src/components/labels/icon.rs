@@ -72,11 +72,13 @@ pub enum IconName {
     // An area's tile in SideNav, open and folded.
     FolderOpen,
     FolderClose,
+    // AgentRow's mark on an agent whose work folder other live agents share.
+    FolderShared,
 }
 
 impl IconName {
     /// Every icon the app embeds.
-    pub const ALL: [IconName; 47] = [
+    pub const ALL: [IconName; 48] = [
         Self::TickCircle,
         Self::Refresh,
         Self::Time,
@@ -124,6 +126,7 @@ impl IconName {
         Self::Play,
         Self::FolderOpen,
         Self::FolderClose,
+        Self::FolderShared,
     ];
 
     /// Blueprint's name for the icon, such as `tick-circle`.
@@ -176,6 +179,7 @@ impl IconName {
             Self::Play => "play",
             Self::FolderOpen => "folder-open",
             Self::FolderClose => "folder-close",
+            Self::FolderShared => "folder-shared",
         }
     }
 

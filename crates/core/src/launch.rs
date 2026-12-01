@@ -59,6 +59,11 @@ pub struct Brief {
     pub permission: String,
     /// The folder it works in.
     pub folder: Option<PathBuf>,
+    /// The id its runtime is to give its session, for a runtime that takes one,
+    /// so the session's own file is found again; the harness part sets it, and
+    /// the agent's start logs it.
+    #[serde(default)]
+    pub session_id: Option<String>,
 }
 
 /// An agent about to start: who it is, where it runs, and its brief. The loop

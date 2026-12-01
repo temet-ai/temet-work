@@ -688,6 +688,7 @@ fn started(agent: &str, role: Role, key: &str) -> Event {
         secret_digest: None,
         runtime: None,
         model: None,
+        session_id: None,
     }
 }
 
@@ -835,6 +836,7 @@ fn on_watch_12(event: Event) -> Event {
             secret_digest,
             runtime,
             model,
+            session_id,
             ..
         } => Event::AgentStarted {
             agent,
@@ -846,6 +848,7 @@ fn on_watch_12(event: Event) -> Event {
             secret_digest,
             runtime,
             model,
+            session_id,
         },
         other => other,
     }
@@ -1166,6 +1169,7 @@ fn a_reviewer_of_several_repositories_is_given_the_replacement_of_a_closed_one()
         secret_digest: None,
         runtime: None,
         model: None,
+        session_id: None,
     });
     let ready = Command::Ready {
         issue: gld(),
@@ -1299,6 +1303,7 @@ fn a_closed_pull_request_in_one_repository_is_reopened_or_replaced_there() {
         secret_digest: None,
         runtime: None,
         model: None,
+        session_id: None,
     });
     let task = w
         .launch(

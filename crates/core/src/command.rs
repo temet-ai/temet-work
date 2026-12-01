@@ -1666,6 +1666,7 @@ mod tests {
             secret_digest: None,
             runtime: None,
             model: None,
+            session_id: None,
         }
     }
 
@@ -2805,6 +2806,7 @@ mod plan_settings {
                 secret_digest: None,
                 runtime: None,
                 model: None,
+                session_id: None,
             },
         ]);
         w
@@ -3924,6 +3926,7 @@ mod ready_in_several_repositories {
             secret_digest: None,
             runtime: None,
             model: None,
+            session_id: None,
         });
         World::replay(&events).0
     }

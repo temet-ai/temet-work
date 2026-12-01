@@ -71,6 +71,8 @@ struct Fake {
     starts: Starts,
     calls: Calls,
     exec_error: Option<RunnerError>,
+    /// What an `exec` prints, by the program's second argument (its command).
+    prints: BTreeMap<String, String>,
     /// What the next stops fail with, in order, changing nothing.
     stop_errors: std::collections::VecDeque<RunnerError>,
     /// What the next starts fail with, in order, starting nothing.
@@ -124,6 +126,7 @@ impl FakeRunner {
                 starts: Starts::default(),
                 calls: Calls::default(),
                 exec_error: None,
+                prints: BTreeMap::new(),
                 stop_errors: std::collections::VecDeque::new(),
                 start_errors: std::collections::VecDeque::new(),
                 send_error: None,
@@ -151,6 +154,21 @@ impl FakeRunner {
     #[must_use]
     pub fn exec_fails(self, error: RunnerError) -> Self {
         self.fake().exec_error = Some(error);
+        self
+    }
+
+    /// Makes every `exec` work again after [`FakeRunner::exec_fails`].
+    #[must_use]
+    pub fn exec_works(self) -> Self {
+        self.fake().exec_error = None;
+        self
+    }
+
+    /// Makes every `exec` whose second argument is `command`, as `agent-usage`
+    /// in `temet-work agent-usage ...`, print `output` and exit 0.
+    #[must_use]
+    pub fn prints(self, command: &str, output: &str) -> Self {
+        self.fake().prints.insert(command.into(), output.into());
         self
     }
 
@@ -412,8 +430,10 @@ impl Fake {
     }
 
     /// Runs nothing: it records the call, and fails as told to by
-    /// [`FakeRunner::exec_fails`], or when the program is [`FAIL_PROGRAM`].
-    fn exec(&mut self, machine: Option<&str>, program: &Program) -> Result<(), RunnerError> {
+    /// [`FakeRunner::exec_fails`], or when the program is [`FAIL_PROGRAM`];
+    /// otherwise it answers with what [`FakeRunner::prints`] set for the
+    /// program's second argument, or nothing.
+    fn exec(&mut self, machine: Option<&str>, program: &Program) -> Result<String, RunnerError> {
         if let Ok(mut calls) = self.calls.lock() {
             calls.push(Call::Exec {
                 machine: machine.map(String::from),
@@ -426,7 +446,8 @@ impl Fake {
         if program.argv.first().map(String::as_str) == Some(FAIL_PROGRAM) {
             return Err(RunnerError::Other(format!("{FAIL_PROGRAM} exited 1")));
         }
-        Ok(())
+        let command = program.argv.get(1).map_or("", String::as_str);
+        Ok(self.prints.get(command).cloned().unwrap_or_default())
     }
 
     fn send(
@@ -506,8 +527,9 @@ impl Runner for FakeRunner {
     }
 
     /// Runs nothing: it records the call, and fails as told to by
-    /// [`FakeRunner::exec_fails`], or when the program is [`FAIL_PROGRAM`].
-    fn exec(&self, machine: Option<&str>, program: &Program) -> Result<(), RunnerError> {
+    /// [`FakeRunner::exec_fails`], or when the program is [`FAIL_PROGRAM`];
+    /// otherwise it answers with what [`FakeRunner::prints`] set.
+    fn exec(&self, machine: Option<&str>, program: &Program) -> Result<String, RunnerError> {
         self.fake().exec(machine, program)
     }
 

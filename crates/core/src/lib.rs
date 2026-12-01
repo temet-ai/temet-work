@@ -5,6 +5,7 @@
 //! tests in `tests/parts.rs` check all three. It changes only for something every
 //! part gains.
 
+pub mod activity;
 mod assign;
 pub mod brief;
 pub mod command;
@@ -168,6 +169,27 @@ pub trait Part: Send {
         world: &World,
     ) -> std::collections::BTreeMap<ids::ProjectId, model::Addresses> {
         let _ = world;
+        std::collections::BTreeMap::new()
+    }
+
+    /// The program that reads each live agent's session on the agent's
+    /// machine, for each agent whose runtime has a reader: it prints one line,
+    /// a [`model::Reading`] as JSON, or nothing. A harness part gives them; it
+    /// asks nothing of any service. The host puts them in the world after each
+    /// batch ([`World::usage_programs`]), for the part that runs programs on
+    /// agents' machines.
+    fn usage_programs(
+        &self,
+        world: &World,
+    ) -> std::collections::BTreeMap<ids::AgentId, launch::Program> {
+        let _ = world;
+        std::collections::BTreeMap::new()
+    }
+
+    /// The latest reading of each live agent's session this part has taken
+    /// in, from the programs in [`World::usage_programs`]. The host puts them
+    /// in the world after each batch ([`World::readings`]); none is logged.
+    fn readings(&self) -> std::collections::BTreeMap<ids::AgentId, model::Reading> {
         std::collections::BTreeMap::new()
     }
 }

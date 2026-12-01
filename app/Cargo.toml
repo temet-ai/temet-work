@@ -47,6 +47,11 @@ required-features = ["shots"]
 name = "clicks"
 required-features = ["shots"]
 
+[[test]]
+# AgentRow's columns and the Agents view, drawn the same way.
+name = "agent_rows"
+required-features = ["shots"]
+
 [dev-dependencies]
 # gpui's fake clock and test app (`TestAppContext`), so the tests wait no real second and
 # open no window.

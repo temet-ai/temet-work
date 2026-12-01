@@ -9,6 +9,9 @@ use temet_work_app::assets::FILES;
 use temet_work_app::components::labels::icon::{IconName, IconSize};
 use temet_work_app::components::labels::stage_tag::{Stage, StageTag};
 use temet_work_app::components::labels::status_tag::Status;
+use temet_work_app::components::nav::agent_row::{
+    self, Minute, Room as AgentRoom, dollars, gauge, series_words, tokens,
+};
 
 use temet_work_app::composites::decisions::decision_row::{Decision, UndoCost};
 use temet_work_app::composites::issues::issue_pane::{IssueTab, closes, one_deadline, tabs_shown};
@@ -22,7 +25,7 @@ use temet_work_app::pages::project::{
 };
 use temet_work_app::sample;
 use temet_work_app::theme;
-use temet_work_app::theme::size::IssueColumns;
+use temet_work_app::theme::size::{AgentColumns, IssueColumns};
 use temet_work_core::Command;
 use temet_work_core::ids::IssueId;
 use temet_work_core::model::Check;
@@ -358,6 +361,12 @@ fn grouping_by_stage_runs_from_the_furthest_stage_and_by_group_by_first_appearan
 fn the_view_and_group_by_controls_map_to_what_the_middle_draws() {
     assert_eq!(ViewMode::from_value("board"), Some(ViewMode::Board));
     assert_eq!(ViewMode::from_value("list"), Some(ViewMode::List));
+    assert_eq!(ViewMode::from_value("agents"), Some(ViewMode::Agents));
+    assert_eq!(
+        ViewMode::ALL.map(ViewMode::label),
+        ["Board", "List", "Agents"],
+        "Agents is the third option"
+    );
     assert_eq!(ViewMode::from_value("grid"), None);
     assert_eq!(Grouping::Milestone.table(), None);
     assert_eq!(Grouping::Stage.table(), Some(GroupBy::Stage));
@@ -694,4 +703,102 @@ mod board {
         assert_eq!(on("clacks#207"), Some(7));
         assert_eq!(on("clacks#215"), Some(1));
     }
+}
+
+#[test]
+fn tokens_read_as_k_and_m_and_a_cost_as_dollars() {
+    assert_eq!(tokens(950).as_ref(), "950");
+    assert_eq!(tokens(20_500).as_ref(), "21k");
+    assert_eq!(tokens(84_000).as_ref(), "84k");
+    assert_eq!(tokens(999_400).as_ref(), "999k");
+    assert_eq!(tokens(999_600).as_ref(), "1.0M");
+    assert_eq!(tokens(1_250_000).as_ref(), "1.3M");
+    assert_eq!(tokens(2_900_000).as_ref(), "2.9M");
+    assert_eq!(dollars(1234).as_ref(), "$12.34");
+    assert_eq!(dollars(5).as_ref(), "$0.05");
+}
+
+#[test]
+fn the_gauge_fills_its_ten_cells_to_the_rounded_share_of_the_window() {
+    assert_eq!(gauge(84_000, 200_000), Some((4, 42)));
+    assert_eq!(gauge(176_000, 258_400), Some((7, 68)));
+    assert_eq!(gauge(0, 200_000), Some((0, 0)));
+    assert_eq!(
+        gauge(250_000, 200_000),
+        Some((10, 125)),
+        "no more than ten cells"
+    );
+    assert_eq!(gauge(1, 0), None, "no window to fill");
+}
+
+#[test]
+fn the_series_tooltip_counts_its_minutes_by_state() {
+    let mut series = vec![None; 12];
+    series.push(Some(Minute::Idle));
+    series.extend(vec![Some(Minute::Working); 17]);
+    assert_eq!(
+        series_words(&series).as_ref(),
+        "Last 30 min: 17 working, 1 idle"
+    );
+    assert_eq!(
+        series_words(&[None; 30]).as_ref(),
+        "Last 30 min: not started"
+    );
+}
+
+#[test]
+fn an_agent_row_has_room_for_its_series_then_its_gauge_then_its_usage() {
+    let c = AgentColumns {
+        name: px(232.),
+        model: px(88.),
+        state: px(128.),
+        activity: px(160.),
+        context: px(112.),
+        usage: px(56.),
+        series: px(152.),
+        cell: px(6.),
+        cell_gap: px(2.),
+        minute: px(4.),
+        minute_gap: px(1.),
+        bar: px(12.),
+    };
+    let gap = px(12.);
+    // 232 + 88 + 128 + 160 and three gaps: 644 stay whatever the width.
+    let room = |w: f32| agent_row::room(px(w), &c, gap);
+    let all = AgentRoom {
+        usage: true,
+        context: true,
+        series: true,
+    };
+    assert_eq!(room(1000.), all);
+    assert_eq!(
+        room(999.),
+        AgentRoom {
+            series: false,
+            ..all
+        }
+    );
+    assert_eq!(
+        room(836.),
+        AgentRoom {
+            series: false,
+            ..all
+        }
+    );
+    assert_eq!(
+        room(835.),
+        AgentRoom {
+            usage: true,
+            context: false,
+            series: false
+        }
+    );
+    assert_eq!(
+        room(711.),
+        AgentRoom {
+            usage: false,
+            context: false,
+            series: false
+        }
+    );
 }

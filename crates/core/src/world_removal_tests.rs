@@ -81,6 +81,7 @@ fn author_started(agent: &str, key: &str, folder: &str) -> Event {
         secret_digest: None,
         runtime: None,
         model: None,
+        session_id: None,
     }
 }
 

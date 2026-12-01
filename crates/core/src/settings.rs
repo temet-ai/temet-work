@@ -2070,6 +2070,7 @@ mod unknown_adapter {
             secret_digest: None,
             runtime: None,
             model: None,
+            session_id: None,
         });
         let plan = |key: &str| Command::Plan {
             issue: IssueId::new("radar", "44"),

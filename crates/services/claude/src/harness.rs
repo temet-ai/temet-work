@@ -1,5 +1,8 @@
-//! Claude Code sessions: `claude --permission-mode auto [--model M] TASK` starts
-//! an interactive session with the task as its first prompt.
+//! Claude Code sessions: `claude --permission-mode auto [--model M]
+//! [--session-id ID] TASK` starts an interactive session with the task as its
+//! first prompt. The part gives each agent a fresh session id, which names its
+//! transcript, so [`Claude::usage`] reads the agent's context and usage from it
+//! ([`usage`]).
 //!
 //! The permission mode is the brief's `permission` setting, `auto` unless one is
 //! set. Agents run unattended, so they run in auto mode: Claude Code's own check
@@ -25,7 +28,9 @@
 
 use std::path::Path;
 
-use ::harness::{Brief, Harness, Program};
+use ::harness::{Brief, Harness, Program, Reading, Session};
+
+pub mod usage;
 
 /// The Claude Code service.
 #[derive(Default)]
@@ -50,11 +55,33 @@ impl Harness for Claude {
             argv.push("--model".into());
             argv.push(model.clone());
         }
+        if let Some(id) = &brief.session_id {
+            argv.push("--session-id".into());
+            argv.push(id.clone());
+        }
         argv.push(brief.task.clone());
         Program {
             argv,
             env: ::harness::passed_on_env(),
         }
+    }
+
+    fn takes_session_id(&self) -> bool {
+        true
+    }
+
+    /// The context and usage in the transcript of the session's id, under the
+    /// folder `CLAUDE_CONFIG_DIR` names, else `~/.claude`.
+    fn usage(&self, session: &Session) -> Option<Reading> {
+        let file = usage::transcript(&usage::home()?, session.session_id.as_deref()?)?;
+        usage::read_file(&file)
+    }
+
+    /// `temet-work agent-usage claude ...` for a session with an id; one
+    /// started before agents had ids cannot be found, and is not read.
+    fn usage_program(&self, session: &Session) -> Option<Program> {
+        session.session_id.as_ref()?;
+        Some(::harness::usage_program(self.id(), session))
     }
 
     fn trust(&self, folder: &Path, home: &Path) -> Result<(), String> {
@@ -235,10 +262,66 @@ mod tests {
             model: None,
             permission: "plan".into(),
             folder: None,
+            session_id: None,
         };
         assert_eq!(
             Claude.program(&brief).argv,
             ["claude", "--permission-mode", "plan", "do it"]
+        );
+    }
+
+    #[test]
+    fn the_session_id_the_brief_names_reaches_the_argv() {
+        use ::harness::{IssueId, Role};
+        let brief = Brief {
+            role: Role::Author,
+            issue: Some(IssueId::new("a", "1")),
+            task: "do it".into(),
+            model: Some("opus".into()),
+            permission: "auto".into(),
+            folder: None,
+            session_id: Some("1b4e28ba-2fa1-41d2-883f-0016d3cca427".into()),
+        };
+        assert_eq!(
+            Claude.program(&brief).argv,
+            [
+                "claude",
+                "--permission-mode",
+                "auto",
+                "--model",
+                "opus",
+                "--session-id",
+                "1b4e28ba-2fa1-41d2-883f-0016d3cca427",
+                "do it"
+            ]
+        );
+        assert!(Claude.takes_session_id());
+    }
+
+    #[test]
+    fn a_session_is_read_by_the_command_line_on_its_machine_and_only_with_an_id() {
+        let mut session = Session {
+            folder: Some("/srv/pseudopolis-yard/watch".into()),
+            started_ms: Some(1_795_000_000_000),
+            task_sha256: None,
+            session_id: None,
+        };
+        assert_eq!(Claude.usage_program(&session), None);
+        session.session_id = Some("1b4e28ba-2fa1-41d2-883f-0016d3cca427".into());
+        let program = Claude.usage_program(&session).expect("a program");
+        assert_eq!(
+            program.argv,
+            [
+                "temet-work",
+                "agent-usage",
+                "claude",
+                "--folder",
+                "/srv/pseudopolis-yard/watch",
+                "--started",
+                "1795000000000",
+                "--session-id",
+                "1b4e28ba-2fa1-41d2-883f-0016d3cca427"
+            ]
         );
     }
 }

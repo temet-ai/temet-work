@@ -105,6 +105,48 @@ pub fn trust_folder(runtime: &str, folder: &Path) -> Result<(), String> {
     }
 }
 
+/// An agent's session as `temet-work agent-usage` is told it: what the daemon
+/// knows that finds the session's own file.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct AgentSession {
+    /// The folder the agent runs in.
+    pub folder: Option<std::path::PathBuf>,
+    /// When it started, in milliseconds since 1970.
+    pub started_ms: Option<u64>,
+    /// The SHA-256 of its task, as 64 lower-case hex digits.
+    pub task_sha256: Option<String>,
+    /// The id its runtime was told to give its session.
+    pub session_id: Option<String>,
+}
+
+/// The latest reading of an agent's session for the runtime `runtime`, from
+/// the runtime's own files on this machine, as one line of JSON; `None` when
+/// they say nothing about it. `temet-work agent-usage` runs this; the daemon
+/// runs that on the agent's machine. It reads only the fields that count
+/// tokens, and writes nothing.
+#[cfg_attr(not(feature = "harness"), allow(unused_variables))]
+pub fn agent_usage(runtime: &str, session: &AgentSession) -> Result<Option<String>, String> {
+    #[cfg(feature = "harness")]
+    {
+        let session = harness::Session {
+            folder: session.folder.clone(),
+            started_ms: session.started_ms,
+            task_sha256: session.task_sha256.clone(),
+            session_id: session.session_id.clone(),
+        };
+        harnesses()
+            .usage(runtime, &session)?
+            .map(|r| serde_json::to_string(&r).map_err(|e| e.to_string()))
+            .transpose()
+    }
+    #[cfg(not(feature = "harness"))]
+    {
+        Err(format!(
+            "no runtime \"{runtime}\" in this build: it was built without runtimes"
+        ))
+    }
+}
+
 /// The daemon's host: the event log at `path` replayed onto a world that
 /// already holds what `parts` offer, so an older log's plain model is bound to
 /// the build's default runtime where the log set no global one. Readers run in

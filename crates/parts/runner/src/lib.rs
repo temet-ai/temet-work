@@ -21,7 +21,7 @@ use std::sync::Arc;
 use temet_work_core::brief;
 use temet_work_core::ids::{AgentId, IssueId};
 use temet_work_core::launch::{AGENT_VAR, Launch, SECRET_VAR};
-use temet_work_core::model::{AgentState, Role};
+use temet_work_core::model::{AgentState, Reading, Role};
 use temet_work_core::sender::Digest;
 use temet_work_core::settings::{Choice, Scope};
 use temet_work_core::world::LOCAL;
@@ -70,6 +70,13 @@ pub const FOLLOW_AGAIN_MS: u64 = 5_000;
 
 /// The longest the part waits between tries to open a feed that stays closed.
 pub const FOLLOW_AGAIN_MAX_MS: u64 = 60_000;
+
+/// How long after the runner part asked for a live agent's reading it asks
+/// again: a minute. The read runs the program the world holds for the agent
+/// ([`World::usage_programs`]) on the agent's machine, which starts a process
+/// there, and a reading moves once per turn, so a minute loses nothing a
+/// person would see and is never asked at every batch.
+pub const READ_USAGE_EVERY_MS: u64 = 60_000;
 
 /// How many times `remind_after` an idle agent is held as starting before it
 /// is listed under Problems as never reported working: thirty minutes at the
@@ -207,11 +214,12 @@ pub trait Runner: Send + Sync {
     fn start(&self, start: &Start) -> Result<TerminalId, RunnerError>;
 
     /// Runs `program` to its end on `machine` (this one when `None`), with no
-    /// terminal, its arguments as given and no shell. A program that cannot be
-    /// started, ends with a nonzero exit or runs out of time is an error that
-    /// says why in one line: what happened, with the first line it wrote to
-    /// standard error, or what to do about it.
-    fn exec(&self, machine: Option<&str>, program: &Program) -> Result<(), RunnerError> {
+    /// terminal, its arguments as given and no shell, and returns what it wrote
+    /// to standard output. A program that cannot be started, ends with a
+    /// nonzero exit or runs out of time is an error that says why in one line:
+    /// what happened, with the first line it wrote to standard error, or what to
+    /// do about it.
+    fn exec(&self, machine: Option<&str>, program: &Program) -> Result<String, RunnerError> {
         let _ = (machine, program);
         Err(RunnerError::NotBuilt(
             "running a program to its end without a terminal".into(),
@@ -489,6 +497,12 @@ enum Called {
         seen_ms: u64,
         line: String,
     },
+    /// What the program that reads an agent's session printed, or why it
+    /// could not run.
+    Usage {
+        agent: String,
+        result: Result<String, RunnerError>,
+    },
 }
 
 /// A stop of an agent's terminal that came back.
@@ -621,6 +635,15 @@ pub struct Runners {
     programs: Programs,
     /// Where each new agent's secret comes from.
     secrets: Secrets,
+    /// The latest reading of each live agent's session, from the program the
+    /// world holds for it. A read that fails keeps the last one; one that
+    /// prints nothing drops it. Not logged.
+    readings: BTreeMap<String, Reading>,
+    /// When the read of each agent's session was last asked for. The next is
+    /// asked [`READ_USAGE_EVERY_MS`] later.
+    read_at: BTreeMap<String, u64>,
+    /// The agents whose session a read's work is reading.
+    usage_reads: BTreeSet<String>,
 }
 
 /// The folder of the daemon's own programs, read once when the part is made:
@@ -1355,6 +1378,83 @@ impl Runners {
         work
     }
 
+    /// Starts each read of a live agent's session that is due: once
+    /// [`READ_USAGE_EVERY_MS`] has passed since the last was asked for, with the
+    /// program the world holds for the agent ([`World::usage_programs`]), run to
+    /// its end on the agent's machine by the runner that holds its terminal. An
+    /// agent with no program, one that has ended, one whose read is running and
+    /// one no runner holds a terminal for yet is not read, and the reading of an
+    /// agent no longer read is dropped.
+    fn read_usage(
+        &mut self,
+        world: &World,
+        seen: &BTreeMap<AgentId, AgentState>,
+        now_ms: u64,
+        next: &mut Next,
+    ) -> Vec<Work> {
+        let read = |agent: &String| {
+            let id = AgentId::new(agent.clone());
+            world.usage_programs.contains_key(&id)
+                && seen.get(&id) != Some(&AgentState::Ended)
+                && world
+                    .agents
+                    .get(&id)
+                    .is_some_and(|a| a.state != AgentState::Ended)
+        };
+        self.readings.retain(|agent, _| read(agent));
+        self.read_at.retain(|agent, _| read(agent));
+        let mut work = Vec::new();
+        for (id, program) in &world.usage_programs {
+            let agent = &id.0;
+            if !read(agent) || self.usage_reads.contains(agent) {
+                continue;
+            }
+            let Some((i, _)) = self.terminals.get(agent) else {
+                continue;
+            };
+            if let Some(due) = self
+                .read_at
+                .get(agent)
+                .map(|at| at.saturating_add(READ_USAGE_EVERY_MS))
+                .filter(|due| now_ms < *due)
+            {
+                next.at(due);
+                continue;
+            }
+            self.read_at.insert(agent.clone(), now_ms);
+            next.at(now_ms.saturating_add(READ_USAGE_EVERY_MS));
+            self.usage_reads.insert(agent.clone());
+            let machine = world
+                .agents
+                .get(id)
+                .map(|a| a.machine.0.clone())
+                .filter(|m| m != LOCAL);
+            let mut program = program.clone();
+            // On this machine the daemon's own `temet-work` reads it, as the
+            // program that trusts a folder does; another machine runs its own.
+            if machine.is_none()
+                && let Ok(env) = daemon_env(None, None, self.programs.0.as_deref())
+            {
+                program
+                    .env
+                    .extend(env.into_iter().filter(|(k, _)| k == "PATH"));
+            }
+            let held = Arc::clone(&self.adapters[*i].runner);
+            let (agent, lost) = (agent.clone(), agent.clone());
+            work.push(Work::blocking_or(
+                move || Called::Usage {
+                    agent,
+                    result: held.exec(machine.as_deref(), &program),
+                },
+                move |why| Called::Usage {
+                    agent: lost,
+                    result: Err(panicked(why)),
+                },
+            ));
+        }
+        work
+    }
+
     /// Starts work that opens each runner's feed whose updates are not coming
     /// in, once the wait after the last try has passed ([`FOLLOW_AGAIN_MS`],
     /// doubled by each failed try up to [`FOLLOW_AGAIN_MAX_MS`]), and notes the
@@ -1522,6 +1622,7 @@ impl Runners {
                 secret_digest: Some(secret_digest),
                 runtime: Some(runtime.to_string()),
                 model: brief.model.clone(),
+                session_id: brief.session_id.clone(),
             }],
             work,
         }
@@ -2288,6 +2389,7 @@ impl Part for Runners {
         work.extend(self.remind(world, &seen, now_ms, &mut next));
         work.extend(self.deliver(world, &seen, None, now_ms));
         work.extend(self.follow(now_ms, &mut next));
+        work.extend(self.read_usage(world, &seen, now_ms, &mut next));
         self.start_failed
             .retain(|_, f| now_ms < f.at_ms.saturating_add(START_AGAIN_MS));
         for f in self.start_failed.values() {
@@ -2347,7 +2449,42 @@ impl Part for Runners {
                 seen_ms,
                 line,
             } => self.after_read(agent, read, seen_ms, line, world, now_ms),
+            Called::Usage { agent, result } => {
+                self.usage_reads.remove(&agent);
+                let live = world
+                    .agents
+                    .get(&AgentId::new(agent.clone()))
+                    .is_some_and(|a| a.state != AgentState::Ended);
+                match result {
+                    // A read that failed, as on a machine that cannot be
+                    // reached, keeps the last reading: it is shown, not acted on.
+                    Err(_) => {}
+                    Ok(_) if !live => {
+                        self.readings.remove(&agent);
+                    }
+                    Ok(out) => match out
+                        .lines()
+                        .find(|l| !l.trim().is_empty())
+                        .and_then(|l| serde_json::from_str::<Reading>(l).ok())
+                    {
+                        Some(reading) => {
+                            self.readings.insert(agent, reading);
+                        }
+                        None => {
+                            self.readings.remove(&agent);
+                        }
+                    },
+                }
+                Outcome::done()
+            }
         }
+    }
+
+    fn readings(&self) -> BTreeMap<AgentId, Reading> {
+        self.readings
+            .iter()
+            .map(|(a, r)| (AgentId::new(a.clone()), *r))
+            .collect()
     }
 
     fn carry_out(&mut self, effect: &Effect, world: &World, _now_ms: u64) -> Outcome {
@@ -2745,6 +2882,7 @@ mod tests {
             secret_digest: None,
             runtime: None,
             model: None,
+            session_id: None,
         });
         assert_eq!(due_here(&mut part, &other, 0).events, vec![]);
         let stop = Effect::StopAgent {
@@ -3487,7 +3625,7 @@ mod tests {
         fn stop(&self, terminal: &TerminalId) -> Result<(), RunnerError> {
             self.0.stop(terminal)
         }
-        fn exec(&self, _machine: Option<&str>, program: &Program) -> Result<(), RunnerError> {
+        fn exec(&self, _machine: Option<&str>, program: &Program) -> Result<String, RunnerError> {
             self.0.exec(None, program)
         }
         fn feed(&self) -> Arc<dyn Feed> {
@@ -3625,6 +3763,188 @@ mod tests {
             calls_of(&calls),
             [trust, "start on far", trust, "start on far"]
         );
+    }
+
+    /// What `temet-work agent-usage` prints for Sam Vimes's session.
+    const READING: &str =
+        "{\"context_tokens\":84000,\"context_window\":200000,\"total_tokens\":1250000}\n";
+
+    /// The program that reads `agent`'s session, as the harness part gives it.
+    fn usage_program(agent: &str) -> Program {
+        Program {
+            argv: vec![
+                "temet-work".into(),
+                "agent-usage".into(),
+                "fake".into(),
+                "--session-id".into(),
+                agent.into(),
+            ],
+            env: vec![],
+        }
+    }
+
+    /// How many reads of a session `calls` holds.
+    fn reads(calls: &fake::Calls) -> usize {
+        calls_of(calls)
+            .iter()
+            .filter(|c| c.contains("agent-usage"))
+            .count()
+    }
+
+    #[test]
+    fn the_read_period_is_a_minute() {
+        assert_eq!(READ_USAGE_EVERY_MS, 60_000);
+    }
+
+    #[test]
+    fn a_live_agents_session_is_read_once_a_minute_and_an_ended_agents_not_at_all() {
+        let fake = FakeRunner::default().prints("agent-usage", READING);
+        let calls = fake.calls();
+        let mut part = Runners::default();
+        part.add(Box::new(fake));
+        let mut w = world();
+        let agent = run(&mut part, &mut w, &["cat"]);
+        // Read only for an agent whose runtime has a reader: none yet.
+        due_here(&mut part, &w, 1_000);
+        assert_eq!(reads(&calls), 0);
+        w.usage_programs = [(agent.clone(), usage_program(&agent.0))].into();
+        due_here(&mut part, &w, 1_000);
+        assert_eq!(reads(&calls), 1);
+        assert_eq!(
+            part.readings()[&agent],
+            Reading {
+                context_tokens: 84_000,
+                context_window: Some(200_000),
+                total_tokens: 1_250_000,
+                cost_cents: None,
+            }
+        );
+        // No batch before the minute is up reads it again; the one at the
+        // minute does, and the part asks to be called then.
+        for now in [1_001, 30_000, 60_999] {
+            let Due { next_ms, .. } = part.due(&w, now);
+            assert!(next_ms.is_some_and(|t| t <= 61_000), "{next_ms:?}");
+            due_here(&mut part, &w, now);
+        }
+        assert_eq!(reads(&calls), 1);
+        due_here(&mut part, &w, 61_000);
+        assert_eq!(reads(&calls), 2);
+        // An ended agent is read no more, and its reading goes.
+        w.apply(&Event::AgentChanged {
+            agent: agent.clone(),
+            state: AgentState::Ended,
+            lost: false,
+        });
+        due_here(&mut part, &w, 200_000);
+        assert_eq!(reads(&calls), 2);
+        assert!(part.readings().is_empty());
+    }
+
+    #[test]
+    fn a_read_that_prints_nothing_drops_the_reading_and_one_that_fails_keeps_it() {
+        let fake = FakeRunner::default().prints("agent-usage", READING);
+        let handle = fake.clone();
+        let mut part = Runners::default();
+        part.add(Box::new(fake));
+        let mut w = world();
+        let agent = run(&mut part, &mut w, &["cat"]);
+        w.usage_programs = [(agent.clone(), usage_program(&agent.0))].into();
+        due_here(&mut part, &w, 1_000);
+        assert_eq!(part.readings().len(), 1);
+        let handle = handle.exec_fails(RunnerError::Unreached("no route to lancre".into()));
+        due_here(&mut part, &w, 61_000);
+        assert_eq!(part.readings().len(), 1, "a failed read keeps the last one");
+        let _ = handle.exec_works().prints("agent-usage", "");
+        due_here(&mut part, &w, 121_000);
+        assert!(part.readings().is_empty(), "nothing printed: no reading");
+    }
+
+    #[test]
+    fn an_agent_on_another_machine_is_read_there_and_its_reading_reaches_the_view() {
+        use temet_work_core::host::Memory;
+        use temet_work_core::{Host, View};
+        let fake = FakeRunner::default().prints("agent-usage", READING);
+        let calls = fake.calls();
+        let mut part = Runners::default();
+        part.add(Box::new(fake));
+        let mut w = world();
+        w.daemon_host = Some("omit".into());
+        w.apply(&Event::FolderAdded {
+            folder: FolderId::new("f2"),
+            project: ProjectId::new("ankh"),
+            machine: MachineId::new("lancre"),
+            path: "/srv/lancre/ankh".into(),
+        });
+        let launch = w
+            .launch(
+                &GroupId::new("watch"),
+                Role::Author,
+                &IssueId::new("ankh", "1"),
+                Some(&FolderId::new("f2")),
+            )
+            .expect("launch");
+        let agent = launch.agent.clone();
+        let run = Effect::Run {
+            launch: Box::new(launch),
+            before: None,
+            program: Program {
+                argv: vec!["cat".into()],
+                env: vec![],
+            },
+            runtime: "fake".into(),
+        };
+        let Outcome::Done { events, .. } = carry(&mut part, &run, &w) else {
+            panic!("not started");
+        };
+        for e in &events {
+            w.apply(e);
+        }
+        /// Gives the program that reads each live agent's session, as the
+        /// harness part does.
+        struct Gives;
+        impl Part for Gives {
+            fn id(&self) -> &'static str {
+                "gives"
+            }
+            fn usage_programs(&self, world: &World) -> BTreeMap<AgentId, Program> {
+                world
+                    .agents
+                    .keys()
+                    .map(|a| (a.clone(), usage_program(&a.0)))
+                    .collect()
+            }
+        }
+        let mut host = Host::new(
+            w,
+            vec![Box::new(part), Box::new(Gives)],
+            Box::new(Memory::default()),
+        );
+        host.advance(1_000).expect("advance");
+        host.advance(1_001).expect("advance");
+        assert_eq!(
+            calls_of(&calls)
+                .iter()
+                .filter(|c| c.contains("agent-usage"))
+                .collect::<Vec<_>>(),
+            [&format!(
+                "exec on lancre: temet-work agent-usage fake --session-id {agent}"
+            )]
+        );
+        let view = View::new(host.world(), host.problems());
+        let shown = view
+            .agents
+            .iter()
+            .find(|a| a.id == agent)
+            .expect("the agent");
+        assert_eq!(shown.machine.0, "lancre");
+        assert_eq!(
+            shown.context,
+            Some(temet_work_core::view::Context {
+                tokens: 84_000,
+                window: Some(200_000)
+            })
+        );
+        assert_eq!(shown.usage.map(|u| u.tokens), Some(1_250_000));
     }
 
     #[test]
@@ -3911,7 +4231,7 @@ mod tests {
         fn stop(&self, terminal: &TerminalId) -> Result<(), RunnerError> {
             self.0.stop(terminal)
         }
-        fn exec(&self, machine: Option<&str>, program: &Program) -> Result<(), RunnerError> {
+        fn exec(&self, machine: Option<&str>, program: &Program) -> Result<String, RunnerError> {
             self.0.exec(machine, program)
         }
         fn feed(&self) -> Arc<dyn Feed> {
@@ -6340,7 +6660,7 @@ mod tests {
             self.called();
             self.fake.stop(t)
         }
-        fn exec(&self, machine: Option<&str>, program: &Program) -> Result<(), RunnerError> {
+        fn exec(&self, machine: Option<&str>, program: &Program) -> Result<String, RunnerError> {
             self.called();
             self.fake.exec(machine, program)
         }
