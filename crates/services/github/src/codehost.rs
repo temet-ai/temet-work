@@ -19,50 +19,63 @@
 use crate::rest::{GITHUB, Kind, web_host};
 use crate::{Api, Channels};
 use ::codehost::{
-    Channel, CheckRun, Checks, CodeHost, CodeHostError, Heard, Pull, PullState, RunState, Wake,
+    Call, Channel, CheckRun, Checks, CodeHost, CodeHostError, Heard, Pull, PullState, RunState,
+    Wake,
 };
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, VecDeque};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
 
 /// The most check runs, or statuses, read for one commit.
 const MOST_CHECKS: usize = 1000;
 
 /// GitHub's REST API as the code host calls it, with its answers in the code
 /// host's errors.
-struct Calls(Api);
+struct Calls(Arc<Api>);
 
 impl Calls {
-    fn get(&self, route: &str) -> Result<Value, CodeHostError> {
-        self.0.get(route).map_err(error)
+    async fn get(&self, route: &str) -> Result<Value, CodeHostError> {
+        self.0.get(route).await.map_err(error)
     }
 
-    fn list(&self, route: &str, key: &str) -> Result<Vec<Value>, CodeHostError> {
-        self.0.list(route, Some(key), MOST_CHECKS).map_err(error)
+    async fn list(&self, route: &str, key: &str) -> Result<Vec<Value>, CodeHostError> {
+        self.0
+            .list(route, Some(key), MOST_CHECKS)
+            .await
+            .map_err(error)
     }
 
-    fn put(&self, route: &str, body: &Value) -> Result<Value, CodeHostError> {
-        self.0.put(route, body).map_err(error)
+    async fn put(&self, route: &str, body: &Value) -> Result<Value, CodeHostError> {
+        self.0.put(route, body).await.map_err(error)
     }
 
     /// The whole log of the Actions job `job` of `repo`, as text.
-    fn job_log(&self, repo: &str, job: u64) -> Result<String, CodeHostError> {
+    async fn job_log(&self, repo: &str, job: u64) -> Result<String, CodeHostError> {
         self.0
             .text(&format!("/repos/{repo}/actions/jobs/{job}/logs"))
+            .await
             .map_err(error)
     }
 
     /// Every check run and commit status of commit `sha` of `repo`, page by
     /// page, so a failing one past the first page is seen.
-    fn checks_at(&self, repo: &str, sha: &str) -> Result<(Vec<Value>, Vec<Value>), CodeHostError> {
-        let runs = self.list(
-            &format!("/repos/{repo}/commits/{sha}/check-runs?per_page=100"),
-            "check_runs",
-        )?;
-        let statuses = self.list(
-            &format!("/repos/{repo}/commits/{sha}/status?per_page=100"),
-            "statuses",
-        )?;
+    async fn checks_at(
+        &self,
+        repo: &str,
+        sha: &str,
+    ) -> Result<(Vec<Value>, Vec<Value>), CodeHostError> {
+        let runs = self
+            .list(
+                &format!("/repos/{repo}/commits/{sha}/check-runs?per_page=100"),
+                "check_runs",
+            )
+            .await?;
+        let statuses = self
+            .list(
+                &format!("/repos/{repo}/commits/{sha}/status?per_page=100"),
+                "statuses",
+            )
+            .await?;
         Ok((runs, statuses))
     }
 }
@@ -128,22 +141,18 @@ pub struct GitHub {
     api: Result<Calls, String>,
     /// The host the web and clone addresses name.
     host: String,
-    /// The logs of the failed jobs read so far.
-    logs: Logs,
+    /// The logs of the failed jobs read so far, under a lock of their own,
+    /// held only while one is looked up or kept.
+    logs: Mutex<Logs>,
     /// Where it hears that a pull request changed; none follows no channel.
     deliveries: Option<Arc<Deliveries>>,
 }
 
 impl Default for GitHub {
-    /// GitHub as the daemon's environment names it ([`Api::from_env`]), with
-    /// its channels ([`Channels::from_env`]). In the sandbox it calls nothing.
+    /// GitHub as the daemon's environment names it, with its channels
+    /// ([`crate::GitHub::from_env`]). In the sandbox it calls nothing.
     fn default() -> Self {
-        Self {
-            api: Api::from_env().map(Calls).map_err(|e| e.to_string()),
-            host: web_host(&std::env::var("GH_HOST").unwrap_or_default()),
-            logs: Logs::default(),
-            deliveries: Some(Arc::new(Deliveries(Channels::from_env()))),
-        }
+        crate::GitHub::from_env().codehost()
     }
 }
 
@@ -151,17 +160,23 @@ impl GitHub {
     /// A GitHub code host that calls `api`, whose addresses are on github.com,
     /// and that follows no channel.
     pub fn with(api: Api) -> Self {
+        Self::on(Ok(Arc::new(api)), None)
+    }
+
+    /// A GitHub code host that calls `api`, or says why it cannot, following
+    /// channels on `channels` when given, with addresses on github.com.
+    pub fn on(api: Result<Arc<Api>, String>, channels: Option<Arc<Channels>>) -> Self {
         Self {
-            api: Ok(Calls(api)),
+            api: api.map(Calls),
             host: GITHUB.into(),
-            logs: Logs::default(),
-            deliveries: None,
+            logs: Mutex::default(),
+            deliveries: channels.map(|c| Arc::new(Deliveries(c))),
         }
     }
 
     /// The same code host, following each repository's channel on `channels`.
     #[must_use]
-    pub fn channels(mut self, channels: Channels) -> Self {
+    pub fn channels(mut self, channels: Arc<Channels>) -> Self {
         self.deliveries = Some(Arc::new(Deliveries(channels)));
         self
     }
@@ -285,6 +300,12 @@ fn pull_of(p: &Value, checks: Option<Checks>) -> Result<Pull, CodeHostError> {
             .and_then(Value::as_str)
             .unwrap_or_default()
             .to_string(),
+        head: p
+            .pointer("/head/sha")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_string(),
+        runs: None,
     })
 }
 
@@ -396,7 +417,10 @@ fn failed_steps(job: &Value, log: &str) -> String {
 /// so does a push to the default branch, which can bring a conflict that
 /// GitHub works out after the push, so it is also `base_moved`. Every
 /// other event is the tracker's, or nobody's.
-pub struct Deliveries(Channels);
+pub struct Deliveries(Arc<Channels>);
+
+/// The name the code host follows a channel under.
+const WHO: crate::channel::Who = "codehost";
 
 /// The events about a pull request, a review or CI.
 pub const EVENTS: [&str; 6] = [
@@ -410,11 +434,11 @@ pub const EVENTS: [&str; 6] = [
 
 impl Channel for Deliveries {
     fn follow(&self, repo: &str, url: &str) {
-        self.0.follow(repo, url);
+        self.0.follow(WHO, repo, url);
     }
 
     fn take(&self, repo: &str) -> Heard {
-        let news = self.0.take(repo);
+        let news = self.0.take(WHO, repo);
         let mut heard = Heard {
             connected: news.connected,
             connects: news.connects,
@@ -422,9 +446,14 @@ impl Channel for Deliveries {
             ..Heard::default()
         };
         for d in news.deliveries {
+            if d.to_default_branch || d.default_branch_ci {
+                heard.main_ci = true;
+            }
             if d.to_default_branch {
                 heard.every_pull = true;
                 heard.base_moved = true;
+            } else if d.default_branch_ci && d.pulls.is_empty() {
+                // CI on the default branch itself concerns no pull request.
             } else if EVENTS.contains(&d.event.as_str()) {
                 if d.pulls.is_empty() {
                     heard.every_pull = true;
@@ -436,7 +465,88 @@ impl Channel for Deliveries {
     }
 
     fn wake_with(&self, wake: Wake) {
-        self.0.wake_with(move || wake.wake());
+        self.0.wake_with(WHO, move || wake.wake());
+    }
+
+    fn reports(&self, repo: &str) -> bool {
+        self.0.reports(WHO, repo)
+    }
+}
+
+/// Each check of a commit, from its check runs and statuses as GitHub's REST
+/// API gives them, without logs.
+fn check_runs(runs: &[Value], statuses: &[Value]) -> Vec<CheckRun> {
+    let text = |v: &Value, k: &str| {
+        v.pointer(k)
+            .and_then(Value::as_str)
+            .filter(|t| !t.is_empty())
+            .map(str::to_string)
+    };
+    let mut out = Vec::new();
+    for run in runs {
+        out.push(CheckRun {
+            name: text(run, "/name").unwrap_or_else(|| "a check without a name".into()),
+            state: run_state(run),
+            log: None,
+            summary: text(run, "/output/title").unwrap_or_default(),
+            address: text(run, "/html_url").or_else(|| text(run, "/details_url")),
+        });
+    }
+    // A status an outside app reports has no log, and says what it can instead.
+    for status in statuses {
+        out.push(CheckRun {
+            name: text(status, "/context").unwrap_or_else(|| "a check without a name".into()),
+            state: status_state(status),
+            log: None,
+            summary: text(status, "/description").unwrap_or_default(),
+            address: text(status, "/target_url"),
+        });
+    }
+    out
+}
+
+impl GitHub {
+    fn logs_kept(&self) -> std::sync::MutexGuard<'_, Logs> {
+        self.logs.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// The output of the failed steps of the Actions job `job` of `repo`: kept,
+    /// or read and kept. None when it cannot be read, which leaves the check
+    /// without it, not the read of every check failed.
+    async fn job_failed_steps(&self, api: &Calls, repo: &str, job: u64) -> Option<String> {
+        let kept = self.logs_kept().get(repo, job).cloned();
+        if kept.is_some() {
+            return kept;
+        }
+        let steps = api
+            .get(&format!("/repos/{repo}/actions/jobs/{job}"))
+            .await
+            .ok()?;
+        let log = failed_steps(&steps, &api.job_log(repo, job).await.ok()?);
+        self.logs_kept().keep(repo, job, log.clone());
+        Some(log)
+    }
+
+    /// `runs` with the log of each failing Actions job that has none.
+    async fn with_logs(
+        &self,
+        repo: &str,
+        mut runs: Vec<CheckRun>,
+    ) -> Result<Vec<CheckRun>, CodeHostError> {
+        let api = self.api()?;
+        for run in &mut runs {
+            // Only a failing check that ran as an Actions job has a log to read,
+            // once: it is kept.
+            let job = run
+                .address
+                .as_deref()
+                .and_then(actions_job)
+                .and_then(|j| j.parse::<u64>().ok());
+            if let (RunState::Failed, None, Some(job)) = (run.state, &run.log, job) {
+                run.log = self.job_failed_steps(api, repo, job).await;
+            }
+        }
+        Ok(runs)
     }
 }
 
@@ -449,28 +559,35 @@ impl CodeHost for GitHub {
         self.deliveries.clone().map(|d| d as Arc<dyn Channel>)
     }
 
-    fn pull(&mut self, repo: &str, number: &str, ci: bool) -> Result<Pull, CodeHostError> {
-        let api = self.api()?;
-        let p = api.get(&format!("/repos/{repo}/pulls/{number}"))?;
-        if !ci {
-            return pull_of(&p, None);
-        }
-        let (runs, statuses) = api.checks_at(repo, head_of(&p)?)?;
-        pull_of(&p, Some(checks_of(&rollup(&runs, &statuses))))
+    fn pull<'a>(&'a self, repo: &'a str, number: &'a str, ci: bool) -> Call<'a, Pull> {
+        Box::pin(async move {
+            let api = self.api()?;
+            let p = api.get(&format!("/repos/{repo}/pulls/{number}")).await?;
+            if !ci {
+                return pull_of(&p, None);
+            }
+            let (runs, statuses) = api.checks_at(repo, head_of(&p)?).await?;
+            let mut pull = pull_of(&p, Some(checks_of(&rollup(&runs, &statuses))))?;
+            pull.runs = Some(check_runs(&runs, &statuses));
+            Ok(pull)
+        })
     }
 
-    fn merge(&mut self, repo: &str, number: &str, how: &str) -> Result<(), CodeHostError> {
-        if !["squash", "merge", "rebase"].contains(&how) {
-            return Err(CodeHostError::Other(format!(
-                "no way to merge called {how}; squash, merge or rebase"
-            )));
-        }
-        self.api()?
-            .put(
-                &format!("/repos/{repo}/pulls/{number}/merge"),
-                &json!({ "merge_method": how }),
-            )
-            .map(|_| ())
+    fn merge<'a>(&'a self, repo: &'a str, number: &'a str, how: &'a str) -> Call<'a, ()> {
+        Box::pin(async move {
+            if !["squash", "merge", "rebase"].contains(&how) {
+                return Err(CodeHostError::Other(format!(
+                    "no way to merge called {how}; squash, merge or rebase"
+                )));
+            }
+            self.api()?
+                .put(
+                    &format!("/repos/{repo}/pulls/{number}/merge"),
+                    &json!({ "merge_method": how }),
+                )
+                .await
+                .map(|_| ())
+        })
     }
 
     fn address(&self, repo: &str) -> Option<String> {
@@ -485,84 +602,50 @@ impl CodeHost for GitHub {
         format!("refs/pull/{number}/head")
     }
 
-    fn ci(&mut self, repo: &str, number: &str) -> Result<Vec<CheckRun>, CodeHostError> {
-        let api = self
-            .api
-            .as_ref()
-            .map_err(|why| CodeHostError::Other(why.clone()))?;
-        let logs = &mut self.logs;
-        let p = api.get(&format!("/repos/{repo}/pulls/{number}"))?;
-        let (runs, statuses) = api.checks_at(repo, head_of(&p)?)?;
-        let text = |v: &Value, k: &str| {
-            v.pointer(k)
-                .and_then(Value::as_str)
-                .filter(|t| !t.is_empty())
-                .map(str::to_string)
-        };
-        let mut out = Vec::new();
-        for run in &runs {
-            let state = run_state(run);
-            let link = text(run, "/html_url").or_else(|| text(run, "/details_url"));
-            // Only a failing check that ran as an Actions job has a log to read,
-            // once: it is kept. A log that cannot be read leaves the check without
-            // it, not the read of every check failed.
-            let log = match (state, link.as_deref().and_then(actions_job)) {
-                (RunState::Failed, Some(job)) => job.parse::<u64>().ok().and_then(|job| {
-                    if let Some(kept) = logs.get(repo, job) {
-                        return Some(kept.clone());
-                    }
-                    let steps = api.get(&format!("/repos/{repo}/actions/jobs/{job}")).ok()?;
-                    let log = failed_steps(&steps, &api.job_log(repo, job).ok()?);
-                    logs.keep(repo, job, log.clone());
-                    Some(log)
-                }),
-                _ => None,
-            };
-            out.push(CheckRun {
-                name: text(run, "/name").unwrap_or_else(|| "a check without a name".into()),
-                state,
-                log,
-                summary: text(run, "/output/title").unwrap_or_default(),
-                address: link,
-            });
-        }
-        // A status an outside app reports has no log, and says what it can instead.
-        for status in &statuses {
-            out.push(CheckRun {
-                name: text(status, "/context").unwrap_or_else(|| "a check without a name".into()),
-                state: status_state(status),
-                log: None,
-                summary: text(status, "/description").unwrap_or_default(),
-                address: text(status, "/target_url"),
-            });
-        }
-        Ok(out)
+    fn ci<'a>(&'a self, repo: &'a str, number: &'a str) -> Call<'a, Vec<CheckRun>> {
+        Box::pin(async move {
+            let api = self.api()?;
+            let p = api.get(&format!("/repos/{repo}/pulls/{number}")).await?;
+            let (runs, statuses) = api.checks_at(repo, head_of(&p)?).await?;
+            self.with_logs(repo, check_runs(&runs, &statuses)).await
+        })
     }
 
-    fn main_pipeline(&mut self, repo: &str, number: &str) -> Result<Checks, CodeHostError> {
-        let api = self.api()?;
-        let p = api.get(&format!("/repos/{repo}/pulls/{number}"))?;
-        let merged = p.get("merged").and_then(Value::as_bool) == Some(true);
-        let sha = p
-            .get("merge_commit_sha")
-            .and_then(Value::as_str)
-            .filter(|_| merged)
-            .ok_or_else(|| CodeHostError::Other(format!("pull request {number} has not merged")))?;
-        let listed = api.get(&format!(
-            "/repos/{repo}/actions/runs?head_sha={sha}&per_page=100"
-        ))?;
-        let runs = listed
-            .get("workflow_runs")
-            .and_then(Value::as_array)
-            .cloned()
-            .unwrap_or_default();
-        Ok(main_checks(&runs))
+    fn logs<'a>(&'a self, repo: &'a str, runs: Vec<CheckRun>) -> Call<'a, Vec<CheckRun>> {
+        Box::pin(self.with_logs(repo, runs))
+    }
+
+    fn main_pipeline<'a>(&'a self, repo: &'a str, number: &'a str) -> Call<'a, Checks> {
+        Box::pin(async move {
+            let api = self.api()?;
+            let p = api.get(&format!("/repos/{repo}/pulls/{number}")).await?;
+            let merged = p.get("merged").and_then(Value::as_bool) == Some(true);
+            let sha = p
+                .get("merge_commit_sha")
+                .and_then(Value::as_str)
+                .filter(|_| merged)
+                .ok_or_else(|| {
+                    CodeHostError::Other(format!("pull request {number} has not merged"))
+                })?;
+            let listed = api
+                .get(&format!(
+                    "/repos/{repo}/actions/runs?head_sha={sha}&per_page=100"
+                ))
+                .await?;
+            let runs = listed
+                .get("workflow_runs")
+                .and_then(Value::as_array)
+                .cloned()
+                .unwrap_or_default();
+            Ok(main_checks(&runs))
+        })
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::wait;
     use std::collections::BTreeMap;
     use std::io::{BufRead, BufReader, Read, Write};
     use std::net::{TcpListener, TcpStream};
@@ -791,8 +874,8 @@ mod tests {
     #[test]
     fn passes_the_code_host_contract_on_recorded_answers() {
         let fake = Fake::new();
-        let mut gh = fake.github();
-        assert_eq!(::codehost::contract::check(&mut gh, &ReadOnly), Ok(()));
+        let gh = fake.github();
+        assert_eq!(::codehost::contract::check(&gh, &ReadOnly), Ok(()));
     }
 
     #[test]
@@ -849,20 +932,14 @@ mod tests {
         let none = json!({ "number": 1, "state": "open" });
         assert_eq!(pull_of(&none, None).expect("reads").branch, "");
         let fake = Fake::new();
-        let pull = fake
-            .github()
-            .pull("temet-ai/radar", "46", true)
-            .expect("recorded");
+        let pull = wait(fake.github().pull("temet-ai/radar", "46", true)).expect("recorded");
         assert_eq!(pull.branch, "docs/installation-and-guide-audit");
     }
 
     #[test]
     fn reads_a_merged_pull_request_whose_checks_passed() {
         let fake = Fake::new();
-        let pull = fake
-            .github()
-            .pull("temet-ai/radar", "46", true)
-            .expect("recorded");
+        let pull = wait(fake.github().pull("temet-ai/radar", "46", true)).expect("recorded");
         assert_eq!(pull.state, PullState::Merged);
         assert_eq!(pull.checks, Some(Checks::Passed));
         let closed = json!({ "number": 1, "state": "closed", "merged": false });
@@ -875,9 +952,9 @@ mod tests {
     #[test]
     fn a_second_read_of_an_unchanged_pull_request_is_conditional_and_answered_304() {
         let fake = Fake::new();
-        let mut gh = fake.github();
-        let first = gh.pull("temet-ai/radar", "46", true).expect("first");
-        let again = gh.pull("temet-ai/radar", "46", true).expect("second");
+        let gh = fake.github();
+        let first = wait(gh.pull("temet-ai/radar", "46", true)).expect("first");
+        let again = wait(gh.pull("temet-ai/radar", "46", true)).expect("second");
         assert_eq!(first, again);
         let reads: Vec<(bool, u16)> = fake
             .seen()
@@ -901,15 +978,21 @@ mod tests {
     #[test]
     fn a_read_without_ci_asks_for_the_pull_request_alone() {
         let fake = Fake::new();
-        let mut gh = fake.github();
-        let alone = gh.pull("temet-ai/radar", "46", false).expect("read");
-        assert_eq!(alone.checks, None);
+        let gh = fake.github();
+        let alone = wait(gh.pull("temet-ai/radar", "46", false)).expect("read");
+        assert_eq!((alone.checks.as_ref(), alone.runs.as_ref()), (None, None));
+        let with_ci = wait(gh.pull("temet-ai/radar", "46", true)).expect("read with CI");
+        assert!(
+            with_ci.runs.as_ref().is_some_and(|r| !r.is_empty()),
+            "a read with CI gives each check"
+        );
         assert_eq!(
             Pull {
                 checks: Some(Checks::Passed),
+                runs: with_ci.runs.clone(),
                 ..alone
             },
-            gh.pull("temet-ai/radar", "46", true).expect("read with CI")
+            with_ci
         );
         let paths: Vec<String> = fake.seen().into_iter().map(|s| s.path).collect();
         assert_eq!(
@@ -926,15 +1009,18 @@ mod tests {
     #[test]
     fn reads_the_main_pipeline_of_the_commit_a_pull_request_merged_as() {
         let fake = Fake::new();
-        let mut gh = fake.github();
-        assert_eq!(gh.main_pipeline("temet-ai/radar", "46"), Ok(Checks::Passed));
-        assert!(gh.main_pipeline("temet-ai/radar", "999999999").is_err());
+        let gh = fake.github();
+        assert_eq!(
+            wait(gh.main_pipeline("temet-ai/radar", "46")),
+            Ok(Checks::Passed)
+        );
+        assert!(wait(gh.main_pipeline("temet-ai/radar", "999999999")).is_err());
         fake.reply(
             "/repos/temet-ai/radar/pulls/47",
             Reply::Json(200, json!({ "number": 47, "state": "open", "merged": false, "merge_commit_sha": "abc" })),
         );
         assert!(
-            gh.main_pipeline("temet-ai/radar", "47")
+            wait(gh.main_pipeline("temet-ai/radar", "47"))
                 .is_err_and(|e| e.to_string().contains("has not merged"))
         );
     }
@@ -993,9 +1079,9 @@ mod tests {
     #[test]
     fn the_merge_setting_picks_the_method_github_gets() {
         let fake = Fake::new();
-        let mut gh = fake.github();
+        let gh = fake.github();
         for how in ["squash", "merge", "rebase"] {
-            gh.merge("temet-ai/radar", "46", how).expect("merges");
+            wait(gh.merge("temet-ai/radar", "46", how)).expect("merges");
             let sent = fake
                 .seen()
                 .into_iter()
@@ -1011,7 +1097,7 @@ mod tests {
             );
         }
         assert!(
-            gh.merge("temet-ai/radar", "46", "fast-forward")
+            wait(gh.merge("temet-ai/radar", "46", "fast-forward"))
                 .is_err_and(|e| e.to_string().contains("squash, merge or rebase"))
         );
     }
@@ -1023,7 +1109,7 @@ mod tests {
             "/repos/temet-ai/radar/pulls/46/merge",
             Reply::Json(405, json!({ "message": "Pull Request is not mergeable" })),
         );
-        let refused = fake.github().merge("temet-ai/radar", "46", "squash");
+        let refused = wait(fake.github().merge("temet-ai/radar", "46", "squash"));
         assert!(
             refused
                 .as_ref()
@@ -1033,9 +1119,7 @@ mod tests {
     }
 
     fn ask_kit_runs(fake: &Fake) -> Vec<CheckRun> {
-        fake.github()
-            .ci("temet-ai/ask-kit", "20")
-            .expect("recorded")
+        wait(fake.github().ci("temet-ai/ask-kit", "20")).expect("recorded")
     }
 
     #[test]
@@ -1060,7 +1144,7 @@ mod tests {
             runs[4].address.as_deref(),
             Some("https://github.com/temet-ai/ask-kit/actions/runs/45179774991/job/137710259021")
         );
-        let radar = fake.github().ci("temet-ai/radar", "46").expect("recorded");
+        let radar = wait(fake.github().ci("temet-ai/radar", "46")).expect("recorded");
         assert_eq!(radar.len(), 5);
         assert!(
             radar
@@ -1104,7 +1188,7 @@ mod tests {
     #[test]
     fn a_failed_jobs_log_is_read_once_however_often_ci_is_asked() {
         let fake = Fake::new();
-        let mut gh = fake.github();
+        let gh = fake.github();
         let jobs = || {
             fake.seen()
                 .iter()
@@ -1112,11 +1196,11 @@ mod tests {
                 .map(|s| s.path.clone())
                 .collect::<Vec<_>>()
         };
-        let first = gh.ci("temet-ai/ask-kit", "20").expect("first");
+        let first = wait(gh.ci("temet-ai/ask-kit", "20")).expect("first");
         let read = jobs();
         assert_eq!(read.len(), 4, "{read:?}");
         for _ in 0..3 {
-            assert_eq!(gh.ci("temet-ai/ask-kit", "20").expect("again"), first);
+            assert_eq!(wait(gh.ci("temet-ai/ask-kit", "20")).expect("again"), first);
         }
         let again: Vec<String> = jobs().split_off(read.len());
         assert_eq!(
@@ -1200,7 +1284,7 @@ mod tests {
                 "description": "Preview build broke", "target_url": "https://ci.example.com/builds/12",
             }]})),
         );
-        let runs = fake.github().ci("temet-ai/radar", "12").expect("reads");
+        let runs = wait(fake.github().ci("temet-ai/radar", "12")).expect("reads");
         assert_eq!(
             runs,
             vec![CheckRun {
@@ -1252,9 +1336,9 @@ mod tests {
             "/repos/temet-ai/radar/commits/c0ffee/status?per_page=100",
             Reply::Json(200, json!({ "state": "pending", "statuses": [] })),
         );
-        let mut gh = fake.github();
-        assert_eq!(gh.ci("temet-ai/radar", "12"), Ok(Vec::new()));
-        assert!(gh.ci("temet-ai/radar", "999999999").is_err());
+        let gh = fake.github();
+        assert_eq!(wait(gh.ci("temet-ai/radar", "12")), Ok(Vec::new()));
+        assert!(wait(gh.ci("temet-ai/radar", "999999999")).is_err());
     }
 
     #[test]
@@ -1274,9 +1358,9 @@ mod tests {
     #[test]
     fn calls_nothing_in_the_sandbox() {
         if std::env::var_os("TEMET_WORK_SANDBOX").is_some_and(|v| !v.is_empty()) {
-            let mut gh = GitHub::default();
+            let gh = GitHub::default();
             assert!(
-                gh.pull("temet-ai/radar", "46", false)
+                wait(gh.pull("temet-ai/radar", "46", false))
                     .is_err_and(|e| e.to_string().contains("TEMET_WORK_SANDBOX"))
             );
         }

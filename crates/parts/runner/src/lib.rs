@@ -2361,7 +2361,7 @@ impl Part for Runners {
         }
     }
 
-    fn carry_out(&mut self, effect: &Effect, world: &World) -> Outcome {
+    fn carry_out(&mut self, effect: &Effect, world: &World, _now_ms: u64) -> Outcome {
         match effect {
             Effect::Run {
                 launch,
@@ -6453,7 +6453,7 @@ mod tests {
             issue: IssueId::new("ankh", "1"),
             points: vec!["no test for a stopped clock".into()],
         };
-        let Outcome::Later { work, .. } = part.carry_out(&fix, &w) else {
+        let Outcome::Later { work, .. } = part.carry_out(&fix, &w, 0) else {
             panic!("the fix is sent as work");
         };
         let sending = std::thread::spawn(move || work.wait());
@@ -6472,6 +6472,7 @@ mod tests {
                     agent: stopped.clone(),
                 },
                 &w,
+                0,
             );
             let screen = Part::screen(&mut part, &stopped);
             let _ = answered.send((
@@ -6569,12 +6570,12 @@ mod tests {
         let stop = Effect::StopAgent {
             agent: agent.clone(),
         };
-        let Outcome::Later { events, work } = part.carry_out(&stop, &w) else {
+        let Outcome::Later { events, work } = part.carry_out(&stop, &w, 0) else {
             panic!("the stop is work");
         };
         assert_eq!(events, []);
         assert_eq!(stops(&handle), 0, "nothing stopped before the work runs");
-        assert_eq!(part.carry_out(&stop, &w), Outcome::done(), "asked again");
+        assert_eq!(part.carry_out(&stop, &w, 0), Outcome::done(), "asked again");
         assert!(part.due(&w, 0).work.is_empty(), "nor does due start one");
         assert_eq!(
             settle_all(&mut part, &w, 0, work),
@@ -6595,7 +6596,7 @@ mod tests {
         fn id(&self) -> &'static str {
             "programs"
         }
-        fn carry_out(&mut self, effect: &Effect, world: &World) -> Outcome {
+        fn carry_out(&mut self, effect: &Effect, world: &World, _now_ms: u64) -> Outcome {
             let Effect::StartAgent {
                 group,
                 role,
@@ -6895,7 +6896,7 @@ mod tests {
             },
             runtime: "fake".into(),
         };
-        let Outcome::Later { events, work } = part.carry_out(&run, &w) else {
+        let Outcome::Later { events, work } = part.carry_out(&run, &w, 0) else {
             panic!("the start is work");
         };
         apply(&mut w, &events);
@@ -6903,7 +6904,7 @@ mod tests {
         let stop = Effect::StopAgent {
             agent: agent.clone(),
         };
-        let Outcome::Done { events, .. } = part.carry_out(&stop, &w) else {
+        let Outcome::Done { events, .. } = part.carry_out(&stop, &w, 0) else {
             panic!("ended at once");
         };
         assert!(ended(&events, &agent), "{events:?}");
@@ -6927,7 +6928,7 @@ mod tests {
             issue: IssueId::new("ankh", "1"),
             points: vec!["no test for a stopped clock".into()],
         };
-        let Outcome::Later { work, .. } = part.carry_out(&fix, &w) else {
+        let Outcome::Later { work, .. } = part.carry_out(&fix, &w, 0) else {
             panic!("the fix is sent as work");
         };
         w.apply(&Event::AgentChanged {
@@ -6949,6 +6950,7 @@ mod tests {
                 agent: agent.clone(),
             },
             &w,
+            0,
         ) else {
             panic!("the stop is work");
         };
@@ -7088,7 +7090,7 @@ mod tests {
         let mut w = world();
         at_stage(&mut w, temet_work_core::model::Stage::Working);
         let run = author_run(&w);
-        let Outcome::Later { events, work } = part.carry_out(&run, &w) else {
+        let Outcome::Later { events, work } = part.carry_out(&run, &w, 0) else {
             panic!("the start is work");
         };
         apply(&mut w, &events);

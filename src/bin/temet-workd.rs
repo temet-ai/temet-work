@@ -101,6 +101,15 @@ fn run() -> Result<(), String> {
     if let Some(dir) = log_path.parent() {
         std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
     }
+    // The runtime comes first: the parts' services are made in it, so their
+    // calls and webhook channels run on it, with the network and timers it
+    // drives. `--once` runs its work in place, in it too.
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .thread_name("temet-workd")
+        .build()
+        .map_err(|e| format!("cannot start the runtime: {e}"))?;
+    let entered = runtime.enter();
     let host = temet_work::start(
         &log_path,
         // The code-host part keeps its copies of the repositories next to the log.
@@ -168,11 +177,7 @@ fn run() -> Result<(), String> {
             listener
         }
     };
-    let runtime = tokio::runtime::Builder::new_multi_thread()
-        .enable_time()
-        .thread_name("temet-workd")
-        .build()
-        .map_err(|e| format!("cannot start the runtime: {e}"))?;
+    drop(entered);
     let daemon = Daemon::new(host, now_ms);
     daemon.take_requests(socket::listen_on_with(listener, daemon.views()));
     runtime.block_on(daemon.run())

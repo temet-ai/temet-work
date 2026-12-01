@@ -2,8 +2,11 @@
 //! writes issues and milestones, [`codehost`] reads pull requests and their CI
 //! and merges them. Both call GitHub's REST API through one client, [`rest`],
 //! from the daemon's own process, signed in with `GITHUB_TOKEN` (or
-//! `GH_TOKEN`), and both hear a repository's webhook deliveries through
-//! [`channel`]. Each part GitHub serves is a feature of its name.
+//! `GH_TOKEN`), and both hear a repository's webhook deliveries through one
+//! [`Channels`]. [`GitHub`] holds the two and hands them to each service.
+//! Each part GitHub serves is a feature of its name.
+
+use std::sync::Arc;
 
 pub mod channel;
 pub mod rest;
@@ -15,3 +18,76 @@ pub mod tracker;
 
 pub use channel::Channels;
 pub use rest::Api;
+
+/// GitHub's REST API and webhook channels, made once and shared by its
+/// tracker and code-host services: one HTTP client with one pool of
+/// connections and one store of answers by ETag, on the runtime it is made in.
+pub struct GitHub {
+    /// The API, or why there is none, as in the sandbox.
+    api: Result<Arc<Api>, String>,
+    channels: Option<Arc<Channels>>,
+    /// The host the web addresses name, from `GH_HOST`.
+    host: String,
+}
+
+impl GitHub {
+    /// GitHub as the daemon's environment names it ([`Api::from_env`]), with
+    /// its channels ([`Channels::from_env`]) on the API's client. Made inside
+    /// the daemon's runtime, its calls and channels run there. In the sandbox
+    /// it calls nothing and follows nothing.
+    pub fn from_env() -> Self {
+        let api = Api::from_env().map(Arc::new).map_err(|e| e.to_string());
+        let channels = match &api {
+            Ok(api) => Channels::from_env().sharing(api),
+            Err(_) => Channels::from_env(),
+        };
+        Self {
+            api,
+            channels: Some(Arc::new(channels)),
+            host: std::env::var("GH_HOST").unwrap_or_default(),
+        }
+    }
+
+    /// GitHub at `api`, following channels on `channels` when given.
+    pub fn with(api: Api, channels: Option<Channels>) -> Self {
+        let api = Arc::new(api);
+        Self {
+            channels: channels.map(|c| Arc::new(c.sharing(&api))),
+            api: Ok(api),
+            host: String::new(),
+        }
+    }
+
+    /// The tracker service on this API and these channels.
+    #[cfg(feature = "tracker")]
+    pub fn tracker(&self) -> tracker::GitHub {
+        tracker::GitHub::on(self.api.clone(), self.channels.clone()).host(&self.host)
+    }
+
+    /// The code-host service on this API and these channels.
+    #[cfg(feature = "codehost")]
+    pub fn codehost(&self) -> codehost::GitHub {
+        codehost::GitHub::on(self.api.clone(), self.channels.clone()).host(&self.host)
+    }
+}
+
+/// Polls `future` on this thread until it is ready, parking between polls:
+/// for tests, which call the services' futures in place.
+#[cfg(test)]
+pub(crate) fn wait<F: std::future::Future>(future: F) -> F::Output {
+    struct Unpark(std::thread::Thread);
+    impl std::task::Wake for Unpark {
+        fn wake(self: Arc<Self>) {
+            self.0.unpark();
+        }
+    }
+    let waker = std::task::Waker::from(Arc::new(Unpark(std::thread::current())));
+    let mut cx = std::task::Context::from_waker(&waker);
+    let mut future = std::pin::pin!(future);
+    loop {
+        match future.as_mut().poll(&mut cx) {
+            std::task::Poll::Ready(out) => return out,
+            std::task::Poll::Pending => std::thread::park(),
+        }
+    }
+}

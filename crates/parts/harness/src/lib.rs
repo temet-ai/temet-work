@@ -322,7 +322,7 @@ impl Part for Harnesses {
 
     /// Turns the loop's decision to start an agent into a program to run, with
     /// the harness the `runtime` setting names for that issue and role.
-    fn carry_out(&mut self, effect: &Effect, world: &World) -> Outcome {
+    fn carry_out(&mut self, effect: &Effect, world: &World, _now_ms: u64) -> Outcome {
         let (group, role, issue, folder) = match effect {
             Effect::StartAgent {
                 group,
@@ -416,9 +416,12 @@ mod tests {
             folder: None,
         };
         let mut part = Harnesses::default();
-        assert!(matches!(part.carry_out(&start, &world), Outcome::Failed(_)));
+        assert!(matches!(
+            part.carry_out(&start, &world, 0),
+            Outcome::Failed(_)
+        ));
         part.add(Box::new(FakeHarness));
-        let Outcome::Done { effects, .. } = part.carry_out(&start, &world) else {
+        let Outcome::Done { effects, .. } = part.carry_out(&start, &world, 0) else {
             panic!("not done");
         };
         let [
@@ -518,7 +521,7 @@ mod tests {
     }
 
     fn program_for(part: &mut Harnesses, world: &World, effect: &Effect) -> String {
-        let Outcome::Done { effects, .. } = part.carry_out(effect, world) else {
+        let Outcome::Done { effects, .. } = part.carry_out(effect, world, 0) else {
             panic!("not done");
         };
         let [Effect::Run { program, .. }] = effects.as_slice() else {
@@ -584,7 +587,7 @@ mod tests {
             by: "file".into(),
         });
         assert!(matches!(
-            part.carry_out(&start(Role::Author, "1"), &world),
+            part.carry_out(&start(Role::Author, "1"), &world, 0),
             Outcome::Failed(e) if e.contains("nonesuch") && e.contains("fake, other")
         ));
     }
@@ -608,7 +611,7 @@ mod tests {
         part.add(Box::new(NoDefault));
         assert_eq!(part.choices()[0].default, None);
         assert!(matches!(
-            part.carry_out(&start(Role::Author, "1"), &world),
+            part.carry_out(&start(Role::Author, "1"), &world, 0),
             Outcome::Failed(e) if e.contains("set runtime globally")
         ));
     }
@@ -701,7 +704,7 @@ mod tests {
         let mut part = Harnesses::default().with_home("/h");
         part.add(Box::new(Records(std::sync::Arc::clone(&seen), false)));
         let world = with_folder(temet_work_core::world::LOCAL);
-        let Outcome::Done { effects, .. } = part.carry_out(&start_in(Some("f1")), &world) else {
+        let Outcome::Done { effects, .. } = part.carry_out(&start_in(Some("f1")), &world, 0) else {
             panic!("not done");
         };
         let [
@@ -719,7 +722,7 @@ mod tests {
             "the loop trusts nothing: the runner runs the program"
         );
         // No folder: nothing to trust.
-        let Outcome::Done { effects, .. } = part.carry_out(&start_in(None), &world_with_issue())
+        let Outcome::Done { effects, .. } = part.carry_out(&start_in(None), &world_with_issue(), 0)
         else {
             panic!("not done");
         };
@@ -735,7 +738,7 @@ mod tests {
         let mut part = Harnesses::default().with_home("/h");
         part.add(Box::new(Records(std::sync::Arc::clone(&seen), false)));
         let Outcome::Done { effects, .. } =
-            part.carry_out(&start_in(Some("f1")), &with_folder("far"))
+            part.carry_out(&start_in(Some("f1")), &with_folder("far"), 0)
         else {
             panic!("not done");
         };
@@ -773,7 +776,7 @@ mod tests {
         let mut part = Harnesses::default().with_home("/h");
         part.add(Box::new(Plain));
         let world = with_folder("far");
-        let Outcome::Done { effects, .. } = part.carry_out(&start_in(Some("f1")), &world) else {
+        let Outcome::Done { effects, .. } = part.carry_out(&start_in(Some("f1")), &world, 0) else {
             panic!("not done");
         };
         assert!(
@@ -879,7 +882,7 @@ mod tests {
             group: watch.clone(),
         };
         assert!(
-            matches!(part.carry_out(&investigate, &world), Outcome::Failed(why) if why.contains("runs no investigation")),
+            matches!(part.carry_out(&investigate, &world, 0), Outcome::Failed(why) if why.contains("runs no investigation")),
             "no investigation, no investigator"
         );
         world.apply(&Event::InvestigationStarted {
@@ -888,7 +891,7 @@ mod tests {
             at_ms: 0,
         });
         assert_eq!(program_for(&mut part, &world, &investigate), "other-agent");
-        let Outcome::Done { effects, .. } = part.carry_out(&investigate, &world) else {
+        let Outcome::Done { effects, .. } = part.carry_out(&investigate, &world, 0) else {
             panic!("not done");
         };
         let [Effect::Run { launch, .. }] = effects.as_slice() else {
@@ -967,7 +970,7 @@ mod tests {
         let seen = Default::default();
         let mut part = Harnesses::default().with_home("/h");
         part.add(Box::new(Checks(std::sync::Arc::clone(&seen))));
-        let Outcome::Done { effects, .. } = part.carry_out(&start(Role::Reviewer, "1"), &world)
+        let Outcome::Done { effects, .. } = part.carry_out(&start(Role::Reviewer, "1"), &world, 0)
         else {
             panic!("not done");
         };
@@ -1020,7 +1023,7 @@ mod tests {
         let seen = Default::default();
         let mut part = Harnesses::default().with_home("/h");
         part.add(Box::new(Checks(std::sync::Arc::clone(&seen))));
-        let Outcome::Done { effects, .. } = part.carry_out(&start(Role::Reviewer, "1"), &world)
+        let Outcome::Done { effects, .. } = part.carry_out(&start(Role::Reviewer, "1"), &world, 0)
         else {
             panic!("not done");
         };
@@ -1075,7 +1078,7 @@ mod tests {
             });
             let mut part = Harnesses::default().with_home("/h");
             part.add(Box::new(FakeHarness));
-            let Outcome::Done { effects, .. } = part.carry_out(&start_in(Some("f1")), &world)
+            let Outcome::Done { effects, .. } = part.carry_out(&start_in(Some("f1")), &world, 0)
             else {
                 panic!("not done");
             };

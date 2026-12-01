@@ -108,7 +108,7 @@ fn each_project_reads_its_pull_request_through_the_adapter_its_code_host_names()
     let (gh, gl) = (Seen::default(), Seen::default());
     let mut part = CodeHosts::default();
     let api = github::Api::new(&github(gh.clone()), None).expect("api");
-    part.add(Box::new(github::codehost::GitHub::with(api)));
+    part.add_async(std::sync::Arc::new(github::codehost::GitHub::with(api)));
     part.add(Box::new(gitlab::codehost::GitLab::with(Box::new(Gl(
         gl.clone()
     )))));

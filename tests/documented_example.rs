@@ -54,7 +54,7 @@ fn the_documented_example_gives_each_runtime_only_its_own_model() {
         });
     }
     let mut argv = |effect: Effect| {
-        let Outcome::Done { effects, .. } = runtime.carry_out(&effect, &world) else {
+        let Outcome::Done { effects, .. } = runtime.carry_out(&effect, &world, 0) else {
             panic!("{effect:?} was not carried out");
         };
         let [Effect::Run { program, .. }] = effects.as_slice() else {

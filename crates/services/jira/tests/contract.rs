@@ -27,5 +27,5 @@ impl Harness for ReadOnly {
 #[ignore = "reaches Jira: run with --run-ignored only and TEMET_WORK_SANDBOX unset"]
 fn passes_the_tracker_contract_against_jira() {
     let mut jira = Jira::default();
-    assert_eq!(contract::check(&mut jira, &ReadOnly), Ok(()));
+    assert_eq!(contract::check_blocking(&mut jira, &ReadOnly), Ok(()));
 }

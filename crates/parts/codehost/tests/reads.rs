@@ -229,6 +229,8 @@ fn codehosts(dir: &Path, origins: &[(&str, &Origin)]) -> CodeHosts {
                 conflicting: false,
                 draft: false,
                 branch: "watch-12-night-shift".into(),
+                head: String::new(),
+                runs: None,
             },
         ));
     }
@@ -764,6 +766,8 @@ fn ci_prints_each_check_and_the_output_of_each_failing_one() {
             conflicting: false,
             draft: false,
             branch: "watch-12-night-shift".into(),
+            head: String::new(),
+            runs: None,
         },
     ));
     let run =

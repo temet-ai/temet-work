@@ -12,7 +12,7 @@ use std::io::Read as _;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 /// How long a clone may take before it is stopped.
 const CLONE_WITHIN: Duration = Duration::from_secs(600);
@@ -176,21 +176,31 @@ impl Copies {
         };
         let out = drain(child.stdout.take().map(|p| Box::new(p) as _));
         let err = drain(child.stderr.take().map(|p| Box::new(p) as _));
-        let until = Instant::now() + within;
-        let status = loop {
-            match child.try_wait() {
-                Ok(Some(status)) => break status,
-                Ok(None) if Instant::now() < until => std::thread::sleep(Duration::from_millis(5)),
-                Ok(None) => {
-                    let _ = child.kill();
-                    let _ = child.wait();
-                    return Err(format!(
-                        "git {} took longer than {} s and was stopped",
-                        args.first().copied().unwrap_or_default(),
-                        within.as_secs()
-                    ));
+        // Waited on from a thread of its own, which says when it ended; this one
+        // waits on that, up to `within`, and stops git if it has not ended by then.
+        let pid = child.id();
+        let (ended, end) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let _ = ended.send(child.wait());
+        });
+        let status = match end.recv_timeout(within) {
+            Ok(Ok(status)) => status,
+            Ok(Err(e)) => return Err(format!("git: {e}")),
+            Err(_) => {
+                // The child is not reaped until its waiter sees it end, so the pid
+                // is still git's.
+                if let Some(pid) = i32::try_from(pid)
+                    .ok()
+                    .and_then(rustix::process::Pid::from_raw)
+                {
+                    let _ = rustix::process::kill_process(pid, rustix::process::Signal::KILL);
                 }
-                Err(e) => return Err(format!("git: {e}")),
+                let _ = end.recv();
+                return Err(format!(
+                    "git {} took longer than {} s and was stopped",
+                    args.first().copied().unwrap_or_default(),
+                    within.as_secs()
+                ));
             }
         };
         let out = out.join().unwrap_or_default();

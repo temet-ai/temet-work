@@ -29,7 +29,7 @@ impl Part for Brains {
     fn id(&self) -> &'static str {
         "brains"
     }
-    fn carry_out(&mut self, effect: &Effect, world: &World) -> Outcome {
+    fn carry_out(&mut self, effect: &Effect, world: &World, _now_ms: u64) -> Outcome {
         let launch = match effect {
             Effect::StartAgent {
                 group,
@@ -86,7 +86,7 @@ impl Part for Terms {
     fn problem(&self) -> Option<String> {
         self.problem.clone()
     }
-    fn carry_out(&mut self, effect: &Effect, _world: &World) -> Outcome {
+    fn carry_out(&mut self, effect: &Effect, _world: &World, _now_ms: u64) -> Outcome {
         let Effect::Run { launch, .. } = effect else {
             return Outcome::NotMine;
         };
@@ -394,7 +394,7 @@ fn a_part_that_keeps_asking_for_more_is_stopped() {
         fn id(&self) -> &'static str {
             "echo"
         }
-        fn carry_out(&mut self, effect: &Effect, _world: &World) -> Outcome {
+        fn carry_out(&mut self, effect: &Effect, _world: &World, _now_ms: u64) -> Outcome {
             Outcome::Done {
                 events: vec![],
                 effects: vec![effect.clone()],
@@ -516,7 +516,7 @@ impl Part for Unstoppable {
     fn problem(&self) -> Option<String> {
         self.problem.clone()
     }
-    fn carry_out(&mut self, effect: &Effect, _world: &World) -> Outcome {
+    fn carry_out(&mut self, effect: &Effect, _world: &World, _now_ms: u64) -> Outcome {
         let Effect::StopAgent { agent } = effect else {
             return Outcome::NotMine;
         };
@@ -710,7 +710,7 @@ impl Part for Slow {
     fn id(&self) -> &'static str {
         "slow"
     }
-    fn carry_out(&mut self, effect: &Effect, _world: &World) -> Outcome {
+    fn carry_out(&mut self, effect: &Effect, _world: &World, _now_ms: u64) -> Outcome {
         match effect {
             Effect::Run { launch, .. } => {
                 let agent = launch.agent.0.clone();
@@ -893,7 +893,7 @@ fn work_that_fails_lists_its_effect_as_a_problem_until_it_is_done() {
         issue: IssueId::new("ankh", key),
     };
     // Offered by the loop, not a command: what fails is listed.
-    let (part, outcome) = h.offer(&close("13"));
+    let (part, outcome) = h.offer(&close("13"), 0);
     let mut stack = Vec::new();
     h.take(
         &mut stack,

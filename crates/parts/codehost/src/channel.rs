@@ -11,6 +11,9 @@
 //! not, the timer runs as it does without a channel. After a delivery says
 //! the branch they merge into moved, each one is read at once and again
 //! `ci_every` later, when the code host has worked out whether it conflicts.
+//! While an issue merges, the main pipeline after each merge is read again
+//! when a delivery says the default branch or its CI changed, and not on the
+//! timer while it runs.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Mutex, PoisonError};
@@ -39,6 +42,9 @@ pub struct Heard {
     /// nothing once it has, so each one in review is read again `ci_every`
     /// later.
     pub base_moved: bool,
+    /// Whether a delivery since the last take says the default branch moved
+    /// or its CI changed, so a main pipeline read after a merge is read again.
+    pub main_ci: bool,
     /// Why the last delivery for the repository was refused, such as a
     /// signature that does not match its secret; none once one is taken in.
     pub refused: Option<String>,
@@ -60,6 +66,15 @@ pub trait Channel: Send + Sync {
     /// Takes the wake its own thread calls after each delivery it keeps and
     /// after each connect or drop, so the part takes them in at once.
     fn wake_with(&self, wake: Wake);
+
+    /// Whether this part reports `repo`'s channel state to the loop
+    /// ([`temet_work_core::Event::ChannelChanged`]). A channel another part
+    /// follows too, as GitHub's tracker does a repository's, has one of them
+    /// report it, so each change is logged once.
+    fn reports(&self, repo: &str) -> bool {
+        let _ = repo;
+        true
+    }
 }
 
 /// A channel in memory, for tests: a test connects, drops and delivers.
@@ -121,6 +136,16 @@ impl FakeChannel {
             let h = s.heard.entry(repo.to_string()).or_default();
             h.every_pull = true;
             h.base_moved = true;
+            h.main_ci = true;
+            h.refused = None;
+        });
+    }
+
+    /// A delivery that says CI on `repo`'s default branch changed.
+    pub fn main_ci(&self, repo: &str) {
+        self.with(|s| {
+            let h = s.heard.entry(repo.to_string()).or_default();
+            h.main_ci = true;
             h.refused = None;
         });
     }
@@ -158,6 +183,7 @@ impl Channel for FakeChannel {
         h.pulls.clear();
         h.every_pull = false;
         h.base_moved = false;
+        h.main_ci = false;
         taken
     }
 

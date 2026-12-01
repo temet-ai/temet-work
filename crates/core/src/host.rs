@@ -466,7 +466,7 @@ impl Host {
     /// reply says it. The outer error stops the daemon: an event could not be
     /// logged.
     pub fn perform(&mut self, now_ms: u64, effect: &Effect) -> Result<Performed, String> {
-        let (part, outcome) = self.offer(effect);
+        let (part, outcome) = self.offer(effect, now_ms);
         match outcome {
             Outcome::Done { events, effects } => {
                 self.problems.remove(&effect.describe());
@@ -575,7 +575,7 @@ impl Host {
                     stack.extend(effects.into_iter().rev().map(Step::Effect));
                 }
                 Step::Effect(effect) => {
-                    let (part, outcome) = self.offer(&effect);
+                    let (part, outcome) = self.offer(&effect, now_ms);
                     let origin = Origin {
                         effect: Some(effect.describe()),
                         ticket: None,
@@ -792,9 +792,9 @@ impl Host {
         }
     }
 
-    fn offer(&mut self, effect: &Effect) -> (&'static str, Outcome) {
+    fn offer(&mut self, effect: &Effect, now_ms: u64) -> (&'static str, Outcome) {
         for part in &mut self.parts {
-            match part.carry_out(effect, &self.world) {
+            match part.carry_out(effect, &self.world, now_ms) {
                 Outcome::NotMine => {}
                 outcome => return (part.id(), outcome),
             }
@@ -827,7 +827,7 @@ pub fn due_here(part: &mut dyn Part, world: &World, now_ms: u64) -> Reported {
 /// with no host. A `Later` comes back as `Done`, with the events it logged
 /// first and then those its work led to, or as `Failed`.
 pub fn carry_out_here(part: &mut dyn Part, effect: &Effect, world: &World, now_ms: u64) -> Outcome {
-    let outcome = part.carry_out(effect, world);
+    let outcome = part.carry_out(effect, world, now_ms);
     settle_here(part, world, now_ms, outcome)
 }
 

@@ -121,6 +121,7 @@ dependencies = [
 name = "codehost"
 version = "0.0.1"
 dependencies = [
+ "rustix",
  "temet-work-core",
 ]
 

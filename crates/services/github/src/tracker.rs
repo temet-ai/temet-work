@@ -16,7 +16,7 @@ use std::sync::Arc;
 use crate::rest::{GITHUB, Kind, web_host};
 use crate::{Api, Channels};
 use ::tracker::{
-    Channel, Heard, TrackedIssue, TrackedMilestone, Tracker, TrackerError, Wake, depends_on,
+    Call, Channel, Heard, TrackedIssue, TrackedMilestone, Tracker, TrackerError, Wake, depends_on,
     is_date,
 };
 use serde_json::{Value, json};
@@ -26,10 +26,10 @@ const LIMIT: usize = 1000;
 
 /// GitHub's REST API as the tracker calls it, with its answers in the
 /// tracker's errors.
-struct Calls(Api);
+struct Calls(Arc<Api>);
 
 impl Calls {
-    fn all(
+    async fn all(
         &self,
         route: &str,
         query: &[(&str, &str)],
@@ -37,19 +37,19 @@ impl Calls {
     ) -> Result<Vec<Value>, TrackerError> {
         let query: Vec<String> = query.iter().map(|(k, v)| format!("{k}={v}")).collect();
         let route = format!("{route}?{}", query.join("&"));
-        self.0.list(&route, None, most).map_err(error)
+        self.0.list(&route, None, most).await.map_err(error)
     }
 
-    fn get(&self, route: &str) -> Result<Value, TrackerError> {
-        self.0.get(route).map_err(error)
+    async fn get(&self, route: &str) -> Result<Value, TrackerError> {
+        self.0.get(route).await.map_err(error)
     }
 
-    fn post(&self, route: &str, body: &Value) -> Result<Value, TrackerError> {
-        self.0.post(route, body).map_err(error)
+    async fn post(&self, route: &str, body: &Value) -> Result<Value, TrackerError> {
+        self.0.post(route, body).await.map_err(error)
     }
 
-    fn patch(&self, route: &str, body: &Value) -> Result<Value, TrackerError> {
-        self.0.patch(route, body).map_err(error)
+    async fn patch(&self, route: &str, body: &Value) -> Result<Value, TrackerError> {
+        self.0.patch(route, body).await.map_err(error)
     }
 }
 
@@ -75,14 +75,10 @@ pub struct GitHub {
 }
 
 impl Default for GitHub {
-    /// GitHub as the daemon's environment names it ([`Api::from_env`]), with
-    /// its channels ([`Channels::from_env`]). In the sandbox it calls nothing.
+    /// GitHub as the daemon's environment names it, with its channels
+    /// ([`crate::GitHub::from_env`]). In the sandbox it calls nothing.
     fn default() -> Self {
-        Self {
-            api: Api::from_env().map(Calls).map_err(|e| e.to_string()),
-            host: web_host(&std::env::var("GH_HOST").unwrap_or_default()),
-            deliveries: Some(Arc::new(Deliveries(Channels::from_env()))),
-        }
+        crate::GitHub::from_env().tracker()
     }
 }
 
@@ -90,16 +86,22 @@ impl GitHub {
     /// A GitHub tracker that calls `api`, whose web addresses are on github.com,
     /// and that follows no channel.
     pub fn with(api: Api) -> Self {
+        Self::on(Ok(Arc::new(api)), None)
+    }
+
+    /// A GitHub tracker that calls `api`, or says why it cannot, following
+    /// channels on `channels` when given, with web addresses on github.com.
+    pub fn on(api: Result<Arc<Api>, String>, channels: Option<Arc<Channels>>) -> Self {
         Self {
-            api: Ok(Calls(api)),
+            api: api.map(Calls),
             host: GITHUB.into(),
-            deliveries: None,
+            deliveries: channels.map(|c| Arc::new(Deliveries(c))),
         }
     }
 
     /// The same tracker, following each project's channel on `channels`.
     #[must_use]
-    pub fn channels(mut self, channels: Channels) -> Self {
+    pub fn channels(mut self, channels: Arc<Channels>) -> Self {
         self.deliveries = Some(Arc::new(Deliveries(channels)));
         self
     }
@@ -173,18 +175,21 @@ fn milestone_of(m: &Value) -> TrackedMilestone {
 /// A repository's webhook deliveries, as the tracker part hears them: an
 /// `issues`, `milestone` or `label` delivery says its issues or milestones
 /// changed. Every other event is the code host's, or nobody's.
-pub struct Deliveries(Channels);
+pub struct Deliveries(Arc<Channels>);
+
+/// The name the tracker follows a channel under.
+const WHO: crate::channel::Who = "tracker";
 
 /// The events that change what a sync reads.
 pub const EVENTS: [&str; 3] = ["issues", "milestone", "label"];
 
 impl Channel for Deliveries {
     fn follow(&self, project: &str, url: &str) {
-        self.0.follow(project, url);
+        self.0.follow(WHO, project, url);
     }
 
     fn take(&self, project: &str) -> Heard {
-        let news = self.0.take(project);
+        let news = self.0.take(WHO, project);
         Heard {
             connected: news.connected,
             connects: news.connects,
@@ -197,7 +202,11 @@ impl Channel for Deliveries {
     }
 
     fn wake_with(&self, wake: Wake) {
-        self.0.wake_with(move || wake.wake());
+        self.0.wake_with(WHO, move || wake.wake());
+    }
+
+    fn reports(&self, project: &str) -> bool {
+        self.0.reports(WHO, project)
     }
 }
 
@@ -210,123 +219,158 @@ impl Tracker for GitHub {
         self.deliveries.clone().map(|d| d as Arc<dyn Channel>)
     }
 
-    fn issues(&mut self, project: &str) -> Result<Vec<TrackedIssue>, TrackerError> {
-        let listed = self.api()?.all(
-            &format!("/repos/{project}/issues"),
-            &[("state", "open"), ("per_page", "100")],
-            LIMIT,
-        )?;
-        // A list cut short at the limit would read as issues closed.
-        if listed.len() >= LIMIT {
-            return Err(TrackerError::Other(format!(
-                "{project} has {LIMIT} or more open issues and pull requests; temet-work reads at \
-                 most {LIMIT}"
-            )));
-        }
-        Ok(listed.iter().filter_map(issue_of).collect())
+    fn issues<'a>(&'a self, project: &'a str) -> Call<'a, Vec<TrackedIssue>> {
+        Box::pin(async move {
+            let listed = self
+                .api()?
+                .all(
+                    &format!("/repos/{project}/issues"),
+                    &[("state", "open"), ("per_page", "100")],
+                    LIMIT,
+                )
+                .await?;
+            // A list cut short at the limit would read as issues closed.
+            if listed.len() >= LIMIT {
+                return Err(TrackerError::Other(format!(
+                    "{project} has {LIMIT} or more open issues and pull requests; temet-work \
+                     reads at most {LIMIT}"
+                )));
+            }
+            Ok(listed.iter().filter_map(issue_of).collect())
+        })
     }
 
-    fn milestones(&mut self, project: &str) -> Result<Vec<TrackedMilestone>, TrackerError> {
-        let listed = self.api()?.all(
-            &format!("/repos/{project}/milestones"),
-            &[("state", "open"), ("per_page", "100")],
-            usize::MAX,
-        )?;
-        Ok(listed.iter().map(milestone_of).collect())
+    fn milestones<'a>(&'a self, project: &'a str) -> Call<'a, Vec<TrackedMilestone>> {
+        Box::pin(async move {
+            let listed = self
+                .api()?
+                .all(
+                    &format!("/repos/{project}/milestones"),
+                    &[("state", "open"), ("per_page", "100")],
+                    usize::MAX,
+                )
+                .await?;
+            Ok(listed.iter().map(milestone_of).collect())
+        })
     }
 
     fn address(&self, project: &str) -> Option<String> {
         Some(format!("https://{}/{project}/issues", self.host))
     }
 
-    fn closed(&mut self, project: &str, key: &str) -> Result<bool, TrackerError> {
-        // The issues API answers for a pull request's number too, closed once it
-        // has merged.
-        let issue = self.api()?.get(&format!("/repos/{project}/issues/{key}"))?;
-        match issue.get("state").and_then(Value::as_str) {
-            Some("closed") => Ok(true),
-            Some(_) => Ok(false),
-            None => Err(TrackerError::Other(format!(
-                "GitHub gave no state for issue {key} of {project}"
-            ))),
-        }
+    fn closed<'a>(&'a self, project: &'a str, key: &'a str) -> Call<'a, bool> {
+        Box::pin(async move {
+            // The issues API answers for a pull request's number too, closed once
+            // it has merged.
+            let issue = self
+                .api()?
+                .get(&format!("/repos/{project}/issues/{key}"))
+                .await?;
+            match issue.get("state").and_then(Value::as_str) {
+                Some("closed") => Ok(true),
+                Some(_) => Ok(false),
+                None => Err(TrackerError::Other(format!(
+                    "GitHub gave no state for issue {key} of {project}"
+                ))),
+            }
+        })
     }
 
-    fn comment(&mut self, project: &str, key: &str, text: &str) -> Result<(), TrackerError> {
-        self.api()?
-            .post(
-                &format!("/repos/{project}/issues/{key}/comments"),
-                &json!({ "body": text }),
-            )
-            .map(|_| ())
+    fn comment<'a>(&'a self, project: &'a str, key: &'a str, text: &'a str) -> Call<'a, ()> {
+        Box::pin(async move {
+            self.api()?
+                .post(
+                    &format!("/repos/{project}/issues/{key}/comments"),
+                    &json!({ "body": text }),
+                )
+                .await
+                .map(|_| ())
+        })
     }
 
     /// Closing an issue already closed, as a pull request that said "Closes #N"
     /// closes it on merge, is not an error.
-    fn close(&mut self, project: &str, key: &str) -> Result<(), TrackerError> {
-        self.api()?
-            .patch(
-                &format!("/repos/{project}/issues/{key}"),
-                &json!({ "state": "closed" }),
-            )
-            .map(|_| ())
+    fn close<'a>(&'a self, project: &'a str, key: &'a str) -> Call<'a, ()> {
+        Box::pin(async move {
+            self.api()?
+                .patch(
+                    &format!("/repos/{project}/issues/{key}"),
+                    &json!({ "state": "closed" }),
+                )
+                .await
+                .map(|_| ())
+        })
     }
 
     /// Reopening an issue already open, as one a person reopened first, is not
     /// an error.
-    fn reopen(&mut self, project: &str, key: &str) -> Result<(), TrackerError> {
-        self.api()?
-            .patch(
-                &format!("/repos/{project}/issues/{key}"),
-                &json!({ "state": "open" }),
-            )
-            .map(|_| ())
+    fn reopen<'a>(&'a self, project: &'a str, key: &'a str) -> Call<'a, ()> {
+        Box::pin(async move {
+            self.api()?
+                .patch(
+                    &format!("/repos/{project}/issues/{key}"),
+                    &json!({ "state": "open" }),
+                )
+                .await
+                .map(|_| ())
+        })
     }
 
-    fn retitle(&mut self, project: &str, key: &str, title: &str) -> Result<(), TrackerError> {
-        self.api()?
-            .patch(
-                &format!("/repos/{project}/issues/{key}"),
-                &json!({ "title": title }),
-            )
-            .map(|_| ())
+    fn retitle<'a>(&'a self, project: &'a str, key: &'a str, title: &'a str) -> Call<'a, ()> {
+        Box::pin(async move {
+            self.api()?
+                .patch(
+                    &format!("/repos/{project}/issues/{key}"),
+                    &json!({ "title": title }),
+                )
+                .await
+                .map(|_| ())
+        })
     }
 
-    fn create(
-        &mut self,
-        project: &str,
-        title: &str,
-        body: &str,
-        milestone: Option<&str>,
-    ) -> Result<TrackedIssue, TrackerError> {
-        let api = self.api()?;
-        let mut issue = json!({ "title": title, "body": body });
-        // GitHub files an issue in a milestone by its number.
-        if let Some(m) = milestone {
-            let listed = api.all(
-                &format!("/repos/{project}/milestones"),
-                &[("state", "all"), ("per_page", "100")],
-                usize::MAX,
-            )?;
-            let number = listed
-                .iter()
-                .find(|l| l.get("title").and_then(Value::as_str) == Some(m))
-                .and_then(|l| l.get("number").and_then(Value::as_u64))
-                .ok_or_else(|| TrackerError::NotFound(format!("no milestone {m} in {project}")))?;
-            issue["milestone"] = number.into();
-        }
-        let filed = api.post(&format!("/repos/{project}/issues"), &issue)?;
-        let number = filed.get("number").and_then(Value::as_u64).ok_or_else(|| {
-            TrackerError::Other("GitHub named no number for the new issue".into())
-        })?;
-        Ok(TrackedIssue {
-            key: number.to_string(),
-            title: title.to_string(),
-            body: body.to_string(),
-            milestone: milestone.map(String::from),
-            depends_on: depends_on(body),
-            order: number,
-            closed: false,
+    fn create<'a>(
+        &'a self,
+        project: &'a str,
+        title: &'a str,
+        body: &'a str,
+        milestone: Option<&'a str>,
+    ) -> Call<'a, TrackedIssue> {
+        Box::pin(async move {
+            let api = self.api()?;
+            let mut issue = json!({ "title": title, "body": body });
+            // GitHub files an issue in a milestone by its number.
+            if let Some(m) = milestone {
+                let listed = api
+                    .all(
+                        &format!("/repos/{project}/milestones"),
+                        &[("state", "all"), ("per_page", "100")],
+                        usize::MAX,
+                    )
+                    .await?;
+                let number = listed
+                    .iter()
+                    .find(|l| l.get("title").and_then(Value::as_str) == Some(m))
+                    .and_then(|l| l.get("number").and_then(Value::as_u64))
+                    .ok_or_else(|| {
+                        TrackerError::NotFound(format!("no milestone {m} in {project}"))
+                    })?;
+                issue["milestone"] = number.into();
+            }
+            let filed = api
+                .post(&format!("/repos/{project}/issues"), &issue)
+                .await?;
+            let number = filed.get("number").and_then(Value::as_u64).ok_or_else(|| {
+                TrackerError::Other("GitHub named no number for the new issue".into())
+            })?;
+            Ok(TrackedIssue {
+                key: number.to_string(),
+                title: title.to_string(),
+                body: body.to_string(),
+                milestone: milestone.map(String::from),
+                depends_on: depends_on(body),
+                order: number,
+                closed: false,
+            })
         })
     }
 }
@@ -334,6 +378,7 @@ impl Tracker for GitHub {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::wait;
     use std::collections::BTreeSet;
     use std::io::{BufRead, BufReader, Read, Write};
     use std::net::{TcpListener, TcpStream};
@@ -561,8 +606,8 @@ mod tests {
     #[test]
     fn passes_the_tracker_contract_on_recorded_answers() {
         let fake = Fake::new();
-        let mut gh = fake.github();
-        assert_eq!(::tracker::contract::check(&mut gh, &ReadOnly), Ok(()));
+        let gh = fake.github();
+        assert_eq!(::tracker::contract::check(&gh, &ReadOnly), Ok(()));
     }
 
     #[test]
@@ -623,10 +668,7 @@ mod tests {
     #[test]
     fn reads_number_title_milestone_and_order() {
         let fake = Fake::new();
-        let issues = fake
-            .github()
-            .issues("temet-ai/radar")
-            .expect("recorded issues");
+        let issues = wait(fake.github().issues("temet-ai/radar")).expect("recorded issues");
         let first = issues.iter().find(|i| i.key == "44").expect("issue 44");
         assert_eq!(first.milestone.as_deref(), Some("Slack sign-in rework"));
         assert_eq!(first.order, 44);
@@ -640,7 +682,7 @@ mod tests {
             "number": 46, "title": "Mend the clock", "body": "", "state": "open",
             "milestone": null, "pull_request": {},
         }));
-        let issues = fake.github().issues("temet-ai/radar").expect("issues");
+        let issues = wait(fake.github().issues("temet-ai/radar")).expect("issues");
         assert!(issues.iter().all(|i| i.key != "46"), "{issues:?}");
         assert_eq!(issues.len(), 5);
     }
@@ -648,9 +690,9 @@ mod tests {
     #[test]
     fn a_second_read_of_an_unchanged_list_is_conditional_and_answered_304() {
         let fake = Fake::new();
-        let mut gh = fake.github();
-        let first = gh.issues("temet-ai/radar").expect("first read");
-        let again = gh.issues("temet-ai/radar").expect("second read");
+        let gh = fake.github();
+        let first = wait(gh.issues("temet-ai/radar")).expect("first read");
+        let again = wait(gh.issues("temet-ai/radar")).expect("second read");
         assert_eq!(
             first, again,
             "the same issues, from what the first read kept"
@@ -671,11 +713,11 @@ mod tests {
             "number": 46, "title": "Mend the clock", "body": "", "state": "closed",
             "milestone": null, "pull_request": {},
         }));
-        let mut gh = fake.github();
-        assert_eq!(gh.closed("temet-ai/radar", "46"), Ok(true), "merged");
-        assert_eq!(gh.closed("temet-ai/radar", "44"), Ok(false), "open");
+        let gh = fake.github();
+        assert_eq!(wait(gh.closed("temet-ai/radar", "46")), Ok(true), "merged");
+        assert_eq!(wait(gh.closed("temet-ai/radar", "44")), Ok(false), "open");
         assert!(matches!(
-            gh.closed("temet-ai/radar", "999999999"),
+            wait(gh.closed("temet-ai/radar", "999999999")),
             Err(TrackerError::NotFound(_))
         ));
     }
@@ -697,16 +739,15 @@ mod tests {
     #[test]
     fn creates_an_issue_in_its_milestone_by_number_on_recorded_answers() {
         let fake = Fake::new();
-        let mut gh = fake.github();
-        assert_eq!(::tracker::contract::check(&mut gh, &MayFile), Ok(()));
-        let created = gh
-            .create(
-                "temet-ai/radar",
-                "Mend the clock",
-                "Depends on #44",
-                Some("Slack sign-in rework"),
-            )
-            .expect("created");
+        let gh = fake.github();
+        assert_eq!(::tracker::contract::check(&gh, &MayFile), Ok(()));
+        let created = wait(gh.create(
+            "temet-ai/radar",
+            "Mend the clock",
+            "Depends on #44",
+            Some("Slack sign-in rework"),
+        ))
+        .expect("created");
         assert_eq!(
             (
                 created.key.as_str(),
@@ -727,10 +768,10 @@ mod tests {
             filed.body,
             json!({ "title": "Mend the clock", "body": "Depends on #44", "milestone": milestone })
         );
-        gh.create("temet-ai/radar", "Mend the clock", "", None)
+        wait(gh.create("temet-ai/radar", "Mend the clock", "", None))
             .expect("created with no milestone");
         assert!(matches!(
-            gh.create("temet-ai/radar", "Mend the clock", "", Some("Snuff")),
+            wait(gh.create("temet-ai/radar", "Mend the clock", "", Some("Snuff"))),
             Err(TrackerError::NotFound(_))
         ));
     }
@@ -739,8 +780,8 @@ mod tests {
     fn reopens_by_state_and_an_issue_already_open_counts_as_reopened() {
         let fake = Fake::new();
         fake.state.lock().expect("state").denied.insert(19);
-        let mut gh = fake.github();
-        assert_eq!(gh.reopen("temet-ai/radar", "44"), Ok(()));
+        let gh = fake.github();
+        assert_eq!(wait(gh.reopen("temet-ai/radar", "44")), Ok(()));
         let sent = fake
             .seen()
             .into_iter()
@@ -753,9 +794,13 @@ mod tests {
                 json!({ "state": "open" })
             )
         );
-        assert_eq!(gh.reopen("temet-ai/radar", "12"), Ok(()), "already open");
+        assert_eq!(
+            wait(gh.reopen("temet-ai/radar", "12")),
+            Ok(()),
+            "already open"
+        );
         assert!(matches!(
-            gh.reopen("temet-ai/radar", "19"),
+            wait(gh.reopen("temet-ai/radar", "19")),
             Err(TrackerError::Denied(_))
         ));
     }
@@ -777,8 +822,8 @@ mod tests {
     #[test]
     fn retitles_and_passes_the_contracts_writes_on_recorded_answers() {
         let fake = Fake::new();
-        let mut gh = fake.github();
-        assert_eq!(::tracker::contract::check(&mut gh, &MayWrite), Ok(()));
+        let gh = fake.github();
+        assert_eq!(::tracker::contract::check(&gh, &MayWrite), Ok(()));
         let first = fake
             .seen()
             .into_iter()
@@ -799,7 +844,7 @@ mod tests {
             "a write carries no ETag"
         );
         assert!(matches!(
-            gh.retitle("temet-ai/radar", "999999999", "A lamp"),
+            wait(gh.retitle("temet-ai/radar", "999999999", "A lamp")),
             Err(TrackerError::NotFound(_))
         ));
     }
@@ -807,7 +852,7 @@ mod tests {
     #[test]
     fn a_call_from_one_of_the_daemons_work_threads_is_answered() {
         let fake = Fake::new();
-        let mut gh = fake.github();
+        let gh = fake.github();
         // The daemon's runtime, as temet-workd builds it.
         let runtime = tokio::runtime::Builder::new_multi_thread()
             .enable_time()
@@ -815,7 +860,7 @@ mod tests {
             .expect("runtime");
         let issues = runtime
             .block_on(async {
-                tokio::task::spawn_blocking(move || gh.issues("temet-ai/radar")).await
+                tokio::task::spawn_blocking(move || wait(gh.issues("temet-ai/radar"))).await
             })
             .expect("the work ran");
         assert_eq!(issues.map(|i| i.len()), Ok(5));
@@ -824,9 +869,9 @@ mod tests {
     #[test]
     fn calls_nothing_in_the_sandbox() {
         if std::env::var_os("TEMET_WORK_SANDBOX").is_some_and(|v| !v.is_empty()) {
-            let mut gh = GitHub::default();
+            let gh = GitHub::default();
             assert!(matches!(
-                gh.issues("temet-ai/radar"),
+                wait(gh.issues("temet-ai/radar")),
                 Err(TrackerError::Other(why)) if why.contains("TEMET_WORK_SANDBOX")
             ));
         }

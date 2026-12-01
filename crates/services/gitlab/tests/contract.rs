@@ -37,5 +37,5 @@ impl Harness for ReadOnly {
 #[ignore = "reaches GitLab: run with --run-ignored only and TEMET_WORK_SANDBOX unset"]
 fn passes_the_code_host_contract_against_gitlab() {
     let mut glab = GitLab::default();
-    assert_eq!(contract::check(&mut glab, &ReadOnly), Ok(()));
+    assert_eq!(contract::check_blocking(&mut glab, &ReadOnly), Ok(()));
 }

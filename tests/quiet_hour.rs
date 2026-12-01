@@ -2,21 +2,26 @@
 //! tracker and code-host parts, on GitHub's two services, against a fake of its
 //! REST API that answers an unchanged read 304, on a clock the test moves. With
 //! the project's webhook channel connected (a fake of smee on a local socket),
-//! it costs nothing, and each delivery wakes only the read it names.
+//! it costs nothing, and each delivery wakes only the read it names: an
+//! agent's `ci` ask is answered from the checks the part's own read holds, a
+//! merge that waits on the main pipeline reads it again only when a delivery
+//! says it changed, and a channel that keeps dropping reads at most once each
+//! `ci_every` and `sync_every` for its connects.
 
 #![cfg(all(feature = "tracker-github", feature = "codehost-github"))]
 
+use std::collections::BTreeMap;
 use std::io::{BufRead, BufReader, Write};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
 use std::time::Duration;
 
 use codehost::CodeHosts;
-use temet_work_core::host::due_here;
+use temet_work_core::host::{carry_out_here, due_here};
 use temet_work_core::ids::{IssueId, ProjectId};
 use temet_work_core::model::{Channel, Stage};
 use temet_work_core::settings::{Scope, Value};
-use temet_work_core::{Event, Part, Wake, World};
+use temet_work_core::{Command, Effect, Event, Part, Wake, World};
 use tracker::Trackers;
 
 const REPO: &str = "/repos/ankh-morpork/watch";
@@ -65,9 +70,18 @@ fn answer(path: &str) -> Option<String> {
     Some(body.to_string())
 }
 
+/// What the fake answers at a path in place of [`answer`], by the path under
+/// the repository.
+type Overrides = Arc<Mutex<BTreeMap<String, String>>>;
+
 /// The fake on a local socket: every answer has an ETag made from its body,
 /// and a read that carries the same one gets 304 and no body, as GitHub does.
 fn fake(now: Arc<AtomicU64>, seen: Arc<Mutex<Vec<Seen>>>) -> String {
+    fake_with(now, seen, Overrides::default())
+}
+
+/// [`fake`], answering from `overrides` first.
+fn fake_with(now: Arc<AtomicU64>, seen: Arc<Mutex<Vec<Seen>>>, overrides: Overrides) -> String {
     let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
     let base = format!("http://{}", listener.local_addr().expect("address"));
     std::thread::spawn(move || {
@@ -92,7 +106,10 @@ fn fake(now: Arc<AtomicU64>, seen: Arc<Mutex<Vec<Seen>>>) -> String {
                     etag = Some(value.trim().to_string());
                 }
             }
-            let (mut status, mut body) = match answer(&path) {
+            let overridden = path
+                .strip_prefix(REPO)
+                .and_then(|p| overrides.lock().expect("overrides").get(p).cloned());
+            let (mut status, mut body) = match overridden.or_else(|| answer(&path)) {
                 Some(body) => (200, body),
                 None => (404, r#"{"message":"Not Found"}"#.to_string()),
             };
@@ -143,9 +160,9 @@ fn an_hour_with_nothing_changed_makes_no_full_read_after_the_first() {
     let (now, seen) = (Arc::new(AtomicU64::new(0)), Arc::default());
     let base = fake(Arc::clone(&now), Arc::clone(&seen));
     let mut trackers = Trackers::default();
-    trackers.add(Box::new(github::tracker::GitHub::with(api(&base))));
+    trackers.add_async(Arc::new(github::tracker::GitHub::with(api(&base))));
     let mut code_hosts = CodeHosts::default();
-    code_hosts.add(Box::new(github::codehost::GitHub::with(api(&base))));
+    code_hosts.add_async(Arc::new(github::codehost::GitHub::with(api(&base))));
     let mut w = World::default();
     w.apply(&Event::ProjectAdded {
         project: ProjectId::new("watch"),
@@ -222,19 +239,25 @@ enum Say {
     Drop,
     /// Take connections again.
     Open,
+    /// Close the connection, and close each one after it at once, after its
+    /// `ready` event.
+    Flap,
 }
 
 /// A fake smee channel on a local socket: it streams what the test says as
-/// server-sent events, one connection at a time.
-fn channel() -> (String, mpsc::Sender<Say>) {
+/// server-sent events, one connection at a time; with how many connections
+/// it took.
+fn channel() -> (String, mpsc::Sender<Say>, Arc<AtomicUsize>) {
     let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
     let url = format!(
         "http://{}/a-channel",
         listener.local_addr().expect("address")
     );
     let (tx, rx) = mpsc::channel::<Say>();
+    let taken = Arc::new(AtomicUsize::new(0));
+    let count = Arc::clone(&taken);
     std::thread::spawn(move || {
-        let mut open = true;
+        let (mut open, mut flap) = (true, false);
         for stream in listener.incoming().flatten() {
             let mut reader = BufReader::new(stream.try_clone().expect("clone"));
             loop {
@@ -244,8 +267,14 @@ fn channel() -> (String, mpsc::Sender<Say>) {
                 }
             }
             while let Ok(say) = rx.try_recv() {
-                open = matches!(say, Say::Open) || (open && !matches!(say, Say::Drop));
+                match say {
+                    Say::Drop => open = false,
+                    Say::Open => open = true,
+                    Say::Flap => flap = true,
+                    Say::Data(_) => {}
+                }
             }
+            count.fetch_add(1, Ordering::SeqCst);
             let mut stream = stream;
             if !open {
                 let _ = write!(
@@ -260,23 +289,29 @@ fn channel() -> (String, mpsc::Sender<Say>) {
                  id: 0\nevent: ready\ndata: {{}}\n\n"
             );
             let _ = stream.flush();
-            while let Ok(say) = rx.recv() {
-                match say {
-                    Say::Data(data) => {
-                        let _ = write!(stream, "event: ping\ndata: {{}}\n\ndata: {data}\n\n");
-                        let _ = stream.flush();
+            if !flap {
+                while let Ok(say) = rx.recv() {
+                    match say {
+                        Say::Data(data) => {
+                            let _ = write!(stream, "event: ping\ndata: {{}}\n\ndata: {data}\n\n");
+                            let _ = stream.flush();
+                        }
+                        Say::Drop => {
+                            open = false;
+                            break;
+                        }
+                        Say::Open => open = true,
+                        Say::Flap => {
+                            flap = true;
+                            break;
+                        }
                     }
-                    Say::Drop => {
-                        open = false;
-                        break;
-                    }
-                    Say::Open => open = true,
                 }
             }
             let _ = stream.shutdown(std::net::Shutdown::Both);
         }
     });
-    (url, tx)
+    (url, tx, taken)
 }
 
 const SECRET: &str = "the-patrician-knows";
@@ -300,6 +335,9 @@ fn repository() -> serde_json::Value {
 struct Rig {
     now: Arc<AtomicU64>,
     seen: Arc<Mutex<Vec<Seen>>>,
+    overrides: Overrides,
+    /// How many connections the channel took.
+    taken: Arc<AtomicUsize>,
     trackers: Trackers,
     code_hosts: CodeHosts,
     w: World,
@@ -310,8 +348,9 @@ struct Rig {
 impl Rig {
     fn new() -> Self {
         let (now, seen) = (Arc::new(AtomicU64::new(0)), Arc::default());
-        let base = fake(Arc::clone(&now), Arc::clone(&seen));
-        let (url, say) = channel();
+        let overrides = Overrides::default();
+        let base = fake_with(Arc::clone(&now), Arc::clone(&seen), Arc::clone(&overrides));
+        let (url, say, taken) = channel();
         let secrets = std::path::Path::new(env!("CARGO_TARGET_TMPDIR"))
             .join(format!("quiet-hour-{}", std::process::id()));
         let file = secrets.join("ankh-morpork/watch");
@@ -321,10 +360,14 @@ impl Rig {
             use std::os::unix::fs::PermissionsExt as _;
             std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o600)).expect("0600");
         }
-        let channels = || {
-            github::Channels::new(Some(secrets.clone()))
-                .waits(Duration::from_millis(5), Duration::from_millis(20))
-        };
+        // One API and one set of channels for both services, as the daemon has.
+        let github = github::GitHub::with(
+            api(&base),
+            Some(
+                github::Channels::new(Some(secrets.clone()))
+                    .waits(Duration::from_millis(5), Duration::from_millis(20)),
+            ),
+        );
         let (tx, wakes) = mpsc::channel();
         let wake = move || {
             let tx = Mutex::new(tx.clone());
@@ -334,14 +377,10 @@ impl Rig {
         };
         let mut trackers = Trackers::default();
         trackers.wake_with(wake());
-        trackers.add(Box::new(
-            github::tracker::GitHub::with(api(&base)).channels(channels()),
-        ));
+        trackers.add_async(Arc::new(github.tracker()));
         let mut code_hosts = CodeHosts::default();
         code_hosts.wake_with(wake());
-        code_hosts.add(Box::new(
-            github::codehost::GitHub::with(api(&base)).channels(channels()),
-        ));
+        code_hosts.add_async(Arc::new(github.codehost()));
         let mut w = World::default();
         w.apply(&Event::ProjectAdded {
             project: ProjectId::new("watch"),
@@ -360,6 +399,8 @@ impl Rig {
         let mut rig = Self {
             now,
             seen,
+            overrides,
+            taken,
             trackers,
             code_hosts,
             w,
@@ -549,4 +590,229 @@ fn a_push_to_the_default_branch_reads_the_pull_request_at_once_and_again_ci_ever
         rig.due(second * 1000);
     }
     assert_eq!(rig.since(31_000), [], "quiet again");
+}
+
+#[test]
+fn a_ci_ask_is_answered_from_the_checks_the_review_read_holds() {
+    let mut rig = Rig::new();
+    rig.due(1_000);
+    let twelve = IssueId::new("watch", "12");
+    let ask = |rig: &mut Rig| {
+        let command = Command::Ci {
+            issue: twelve.clone(),
+        };
+        rig.code_hosts
+            .read(&rig.w, &command)
+            .expect("the code host answers ci")
+            .expect("an answer")
+            .wait()
+            .expect("the checks")
+    };
+    let text = ask(&mut rig);
+    assert!(text.contains("rust"), "{text}");
+    assert_eq!(
+        rig.since(0),
+        [],
+        "no request: the review read holds the checks"
+    );
+    // A delivery that names the pull request lets them go: the next ask reads
+    // GitHub, and what it reads is unchanged.
+    let body = serde_json::json!({
+        "action": "rerequested",
+        "check_run": { "pull_requests": [{ "number": 57 }] },
+        "repository": repository(),
+    });
+    rig.send(2_000, delivery("check_run", &body, SECRET), |r| {
+        !r.since(0).is_empty()
+    });
+    assert_eq!(rig.since(0), [("/pulls/57".into(), true, 304)]);
+    assert!(ask(&mut rig).contains("rust"));
+    assert_eq!(
+        rig.since(0),
+        [
+            ("/pulls/57".into(), true, 304),
+            ("/pulls/57".into(), true, 304),
+            ("/commits/c0ffee/check-runs?per_page=100".into(), true, 304),
+            ("/commits/c0ffee/status?per_page=100".into(), true, 304),
+        ]
+    );
+}
+
+#[test]
+fn a_merge_waiting_on_main_with_the_channel_connected_reads_it_again_only_when_a_delivery_says() {
+    let mut rig = Rig::new();
+    let twelve = IssueId::new("watch", "12");
+    {
+        let mut overrides = rig.overrides.lock().expect("overrides");
+        overrides.insert(
+            "/pulls/57".into(),
+            serde_json::json!({
+                "number": 57, "state": "closed", "merged": true, "draft": false,
+                "merge_commit_sha": "m3rg3",
+                "head": { "sha": "c0ffee", "ref": "watch-12-night-rota" },
+            })
+            .to_string(),
+        );
+        overrides.insert(
+            "/actions/runs?head_sha=m3rg3&per_page=100".into(),
+            serde_json::json!({
+                "workflow_runs": [{ "name": "rust", "status": "in_progress", "conclusion": null }],
+            })
+            .to_string(),
+        );
+    }
+    // An issue of the city, which merges into watch and then into clacks; clacks
+    // waits on watch's main pipeline.
+    rig.w.apply(&Event::ProjectAdded {
+        project: ProjectId::new("clacks"),
+        tracker: String::new(),
+        name: "ankh-morpork/clacks".into(),
+        code_host: Some("github".into()),
+        repo: Some("ankh-morpork/clacks".into()),
+    });
+    rig.w.apply(&Event::AreaDefined {
+        area: ProjectId::new("city"),
+        name: "City".into(),
+        projects: vec![ProjectId::new("watch"), ProjectId::new("clacks")],
+        tracker: String::new(),
+        tracker_name: String::new(),
+    });
+    let city = IssueId::new("city", "CITY-1");
+    rig.w.apply(&Event::IssueSynced {
+        issue: city.clone(),
+        title: "The clacks carry the rota".into(),
+        milestone: None,
+        depends_on: vec![],
+        order: 1,
+        closed: false,
+    });
+    // Issue 12 is done with its review, so only the merge reads anything.
+    rig.w.issues.get_mut(&twelve).expect("issue 12").stage = Stage::Done;
+    let i = rig.w.issues.get_mut(&city).expect("the city's issue");
+    i.stage = Stage::Merging;
+    i.plan = Some(temet_work_core::model::Plan {
+        repos: vec![ProjectId::new("watch"), ProjectId::new("clacks")],
+        ..Default::default()
+    });
+    i.pulls = [
+        (ProjectId::new("watch"), "57".to_string()),
+        (ProjectId::new("clacks"), "58".to_string()),
+    ]
+    .into();
+    i.merged.insert(ProjectId::new("watch"));
+    let merge = Effect::Merge { issue: city };
+    // The loop offers the merge after every batch.
+    let offer = |rig: &mut Rig, at: u64| {
+        rig.due(at);
+        let outcome = carry_out_here(&mut rig.code_hosts, &merge, &rig.w, at);
+        assert!(
+            matches!(outcome, temet_work_core::Outcome::Done { .. }),
+            "{outcome:?}"
+        );
+    };
+    for second in 1..=3600 {
+        offer(&mut rig, second * 1000);
+    }
+    assert_eq!(
+        rig.since(0),
+        [
+            ("/pulls/57".into(), true, 200),
+            (
+                "/actions/runs?head_sha=m3rg3&per_page=100".into(),
+                false,
+                200
+            ),
+        ],
+        "read once in the hour: it runs, and the channel is connected"
+    );
+    // CI on the default branch changed: the next offer reads it again.
+    let body = serde_json::json!({
+        "action": "completed",
+        "workflow_run": { "head_branch": "main", "pull_requests": [] },
+        "repository": repository(),
+    });
+    rig.say
+        .send(Say::Data(delivery("workflow_run", &body, SECRET)))
+        .expect("say");
+    // One wake for each service that follows the channel.
+    for _ in 0..2 {
+        rig.wakes
+            .recv_timeout(Duration::from_secs(5))
+            .expect("a wake from the delivery");
+    }
+    for second in 3601..=3700 {
+        offer(&mut rig, second * 1000);
+    }
+    assert_eq!(
+        rig.since(3_600_000),
+        [
+            ("/pulls/57".into(), true, 304),
+            (
+                "/actions/runs?head_sha=m3rg3&per_page=100".into(),
+                true,
+                304
+            ),
+        ]
+    );
+
+    // Main is read again at once on a delivery; then the channel drops and is
+    // back within ci_every of that read, so no timed read falls in the gap. The
+    // delivery saying main's pipeline finished may have come in it, so the
+    // reconnect reads main again, once.
+    rig.say
+        .send(Say::Data(delivery("workflow_run", &body, SECRET)))
+        .expect("say");
+    for _ in 0..2 {
+        rig.wakes
+            .recv_timeout(Duration::from_secs(5))
+            .expect("a wake from the delivery");
+    }
+    offer(&mut rig, 3_701_000);
+    rig.say.send(Say::Drop).expect("say");
+    rig.until(3_702_000, |r| r.connected() == Some(Channel::Lost));
+    rig.say.send(Say::Open).expect("say");
+    rig.until(3_703_000, |r| r.connected() == Some(Channel::Connected));
+    for second in 3704..=3720 {
+        offer(&mut rig, second * 1000);
+    }
+    let main = "/actions/runs?head_sha=m3rg3&per_page=100";
+    assert_eq!(
+        rig.since(3_702_000)
+            .iter()
+            .filter(|(path, ..)| path == main)
+            .count(),
+        1,
+        "main read once after the reconnect: {:?}",
+        rig.since(3_702_000)
+    );
+}
+
+#[test]
+fn a_channel_that_keeps_dropping_reads_at_most_once_each_ci_every_and_sync_every() {
+    let mut rig = Rig::new();
+    rig.say.send(Say::Flap).expect("say");
+    // Two minutes on the test's clock, five seconds a step, with the channel
+    // connecting and dropping again before each.
+    for step in 1..=24 {
+        let before = rig.taken.load(Ordering::SeqCst);
+        while rig.taken.load(Ordering::SeqCst) <= before {
+            rig.wakes
+                .recv_timeout(Duration::from_secs(5))
+                .expect("a wake from the channel");
+        }
+        rig.due(step * 5_000);
+    }
+    let count = |path: &str| rig.since(0).iter().filter(|s| s.0 == path).count();
+    assert!(
+        rig.taken.load(Ordering::SeqCst) > 24,
+        "it connected again before each step"
+    );
+    // On the timer while it is down and once for a connect, each at most once
+    // per `ci_every` (30 s) and `sync_every` (a minute).
+    assert!(count("/pulls/57") <= 9, "{:?}", rig.since(0));
+    assert!(
+        count("/issues?state=open&per_page=100") <= 5,
+        "{:?}",
+        rig.since(0)
+    );
 }
