@@ -563,6 +563,22 @@ fn offered_effort(runtime: Option<&str>) -> String {
     }
 }
 
+/// Commits the project file staged in `dir`, as the person git knows there;
+/// on a machine where git knows no one, as temet-work, which wrote the file,
+/// rather than failing on an empty name.
+fn commit(dir: &Path) -> Result<String, String> {
+    let known = |key: &str| git(dir, &["config", key]).is_ok_and(|v| !v.is_empty());
+    let mut args: Vec<&str> = Vec::new();
+    if !known("user.name") {
+        args.extend(["-c", "user.name=temet-work"]);
+    }
+    if !known("user.email") {
+        args.extend(["-c", "user.email=temet-work@localhost"]);
+    }
+    args.extend(["commit", "--quiet", "-m", "Add temet-work's project file"]);
+    git(dir, &args)
+}
+
 /// Writes `text` to `path` whole: a temporary file, then a rename.
 fn write_whole(path: &Path, text: &str) -> Result<(), String> {
     if let Some(dir) = path.parent() {
@@ -596,10 +612,7 @@ fn propose(host: &dyn Host, repo: &str, path: &Path, text: &str) -> Result<Strin
             .and_then(|()| std::fs::write(&file, text))
             .map_err(|e| format!("{}: {e}", file.display()))?;
         git(&temp, &["add", File::Project.path()])?;
-        git(
-            &temp,
-            &["commit", "--quiet", "-m", "Add temet-work's project file"],
-        )?;
+        commit(&temp)?;
         git(
             &temp,
             &["push", "--quiet", "--force", "-u", "origin", BRANCH],
@@ -754,10 +767,7 @@ pub fn new(
         .map_err(|e| format!("{}: {e}", dir.display()))?;
     git(&dir, &["init", "--quiet", "--initial-branch", "main"])?;
     git(&dir, &["add", File::Project.path()])?;
-    git(
-        &dir,
-        &["commit", "--quiet", "-m", "Add temet-work's project file"],
-    )?;
+    commit(&dir)?;
     git(&dir, &["remote", "add", "origin", &address])?;
     git(&dir, &["push", "--quiet", "-u", "origin", "main"])?;
     out.said.push(format!(
