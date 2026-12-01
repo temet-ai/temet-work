@@ -699,17 +699,26 @@ fn with_rules(mut parts: Vec<Part>, notes: &[(ProjectId, String)], rules: &[Stri
 
 /// Each repository's own text for the role, under the repository's name: what
 /// its `.temet-work/config.toml` names in `[briefs]`, a paragraph of its own
-/// before the command the text ends with. A text is plain text, cut only when
-/// the brief would be over [`fit::LIMIT`] bytes.
+/// before the command the text ends with. It gives way to what the reader acts
+/// on: when the brief would be over [`fit::LIMIT`] bytes, it is cut, with a line
+/// saying so, before any check, point or reply is.
 fn project_notes(notes: &[(ProjectId, String)]) -> Vec<Part> {
     notes
         .iter()
         .filter(|(_, text)| !text.trim().is_empty())
         .map(|(project, text)| {
-            Part::Whole(format!(
-                "\n{project}'s own rules for this role, from its .temet-work/briefs:\n{}\n\n",
-                text.trim()
-            ))
+            // Cut after what the reader acts on has its room, never before.
+            Part::Cut(
+                Rank::Project,
+                format!(
+                    "\n{project}'s own rules for this role, from its .temet-work/briefs:\n{}\n\n",
+                    text.trim()
+                ),
+                format!(
+                    "[The rest of {project}'s rules is left out to hold this to 100 KiB; its \
+                     .temet-work/briefs file has them whole.]\n\n"
+                ),
+            )
         })
         .collect()
 }
@@ -3501,4 +3510,46 @@ pub(crate) mod tests {
             assert!(task.ends_with(&format!("\n\n{STOP}")), "{role:?}");
         }
     }
+
+    #[test]
+    fn a_projects_rules_near_the_limit_are_cut_and_the_plans_checks_stay_whole() {
+        let mut issue = lamp_issue();
+        let checks: Vec<String> = (1..=40)
+            .map(|n| format!("check {n}: the clock at the Mended Drum strikes {n} times"))
+            .collect();
+        issue.plan = Some(crate::model::Plan {
+            checks: checks
+                .iter()
+                .map(|c| crate::model::Check::new(c.as_str(), "the bell test"))
+                .collect(),
+            ..crate::model::Plan::default()
+        });
+        let rules = "Ring the bell before the hour. ".repeat(4_000);
+        assert!(rules.len() > fit::LIMIT, "the project's text alone is over the limit");
+        for role in [Role::Author, Role::Reviewer] {
+            let brief = write(
+                role,
+                &issue,
+                None,
+                &[],
+                Workplace {
+                    notes: vec![(ProjectId::new("ankh"), rules.clone())],
+                    ..Workplace::default()
+                },
+                &[],
+                &[],
+            )
+            .task;
+            assert!(brief.len() <= fit::LIMIT, "{role:?}: {}", brief.len());
+            for c in &checks {
+                assert!(brief.contains(c.as_str()), "{role:?} keeps {c}");
+            }
+            assert!(
+                brief.contains("ankh's own rules for this role")
+                    && brief.contains("[The rest of ankh's rules is left out"),
+                "{role:?}"
+            );
+        }
+    }
+
 }
