@@ -19,6 +19,8 @@ fn pull(number: &str) -> (String, Pull) {
             conflicting: false,
             draft: false,
             branch: String::new(),
+            head: String::new(),
+            runs: None,
         },
     )
 }

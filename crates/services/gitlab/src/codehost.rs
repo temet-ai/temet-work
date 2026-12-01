@@ -5,7 +5,7 @@
 //! While `TEMET_WORK_SANDBOX` is set to anything but empty, as it is in every
 //! test run, the real transport runs nothing.
 
-use ::codehost::{CheckRun, Checks, CodeHost, CodeHostError, Pull, PullState, RunState};
+use ::codehost::{BlockingCodeHost, CheckRun, Checks, CodeHostError, Pull, PullState, RunState};
 use serde_json::Value;
 
 /// Runs `glab` with arguments and returns what it printed.
@@ -204,7 +204,7 @@ fn pipeline_name(pipeline: &Value, id: Option<u64>) -> String {
     }
 }
 
-impl CodeHost for GitLab {
+impl BlockingCodeHost for GitLab {
     fn id(&self) -> &'static str {
         "gitlab"
     }
@@ -256,6 +256,8 @@ impl CodeHost for GitLab {
                 .and_then(Value::as_str)
                 .unwrap_or_default()
                 .to_string(),
+            head: String::new(),
+            runs: None,
         })
     }
 
@@ -503,7 +505,10 @@ mod tests {
     #[test]
     fn passes_the_code_host_contract_on_recorded_output() {
         let mut host = GitLab::with(Box::new(Recorded));
-        assert_eq!(::codehost::contract::check(&mut host, &ReadOnly), Ok(()));
+        assert_eq!(
+            ::codehost::contract::check_blocking(&mut host, &ReadOnly),
+            Ok(())
+        );
     }
 
     #[test]

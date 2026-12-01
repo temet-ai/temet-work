@@ -206,7 +206,7 @@ fn host_with_tracker(
     runtimes: harness::Harnesses,
     config: &str,
     daemon_host: Option<&str>,
-    tracker: Box<dyn tracker::Tracker>,
+    tracker: Box<dyn tracker::BlockingTracker>,
 ) -> (Host, Starts) {
     let mut trackers = tracker::Trackers::default();
     trackers.add(tracker);
@@ -226,6 +226,8 @@ fn host_with_tracker(
                 conflicting: false,
                 draft: false,
                 branch: String::new(),
+                head: String::new(),
+                runs: None,
             },
         )],
         ..FakeCodeHost::default()
@@ -2151,6 +2153,8 @@ areas = ["guild"]
             conflicting: false,
             draft: false,
             branch: String::new(),
+            head: String::new(),
+            runs: None,
         }
     }
 
@@ -3700,6 +3704,8 @@ mod reads {
                     conflicting: false,
                     draft: false,
                     branch: "ankh-1-clock".into(),
+                    head: String::new(),
+                    runs: None,
                 },
             )],
             ..FakeCodeHost::default()
@@ -3742,6 +3748,9 @@ mod reads {
                 Answered::Now(reply) => pending.answer(reply),
                 Answered::Later(work) => {
                     threads.push(std::thread::spawn(move || pending.answer(work())));
+                }
+                future @ Answered::Future(_) => {
+                    threads.push(std::thread::spawn(move || pending.answer(future.wait())));
                 }
                 waiting @ Answered::Waiting { .. } => pending.answer(waiting.wait()),
             }
@@ -4142,7 +4151,7 @@ impl Titled {
     }
 }
 
-impl tracker::Tracker for Titled {
+impl tracker::BlockingTracker for Titled {
     fn id(&self) -> &'static str {
         "fake"
     }

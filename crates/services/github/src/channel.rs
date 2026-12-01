@@ -1,22 +1,29 @@
 //! A repository's webhook deliveries, read from a channel: an address that
 //! streams each delivery GitHub posted to it as a server-sent event, as
 //! smee.io and a smee server of one's own do. It knows nothing of temet-work:
-//! the tracker and code-host services for GitHub each hold [`Channels`] and say
-//! what a delivery means to them.
+//! GitHub's tracker and code-host services share one [`Channels`], each
+//! following under its own name, and say what a delivery means to them.
 //!
 //! - One connection per channel address, made from the daemon's own process
-//!   with its own HTTP client, is shared by every service that follows it. It
-//!   runs on a thread of its own and connects again after a drop, waiting
-//!   longer after each failed try, up to a minute.
+//!   with the HTTP client the REST API uses, is shared by every service that
+//!   follows it. It runs as a task on the daemon's runtime, ends when its last
+//!   follower goes, and connects again after a drop, waiting longer after each
+//!   failed try, up to a minute. The wait starts again at its first only after
+//!   a connection has carried more than its first event or lasted
+//!   [`STEADY`], so a channel that accepts and closes at once is not asked
+//!   again every second.
 //! - A delivery is checked against the repository's secret, when it has one:
 //!   HMAC-SHA256 of the body as the channel carries it, against
 //!   `X-Hub-Signature-256`. smee keeps the body GitHub sent byte for byte
 //!   (compact JSON, its key order, UTF-8 unescaped), so the check holds. One
 //!   that fails is refused and logged.
 //! - Of a delivery, only its event, its repository, the numbers of the pull
-//!   requests it names and the branch it pushed to are kept, and only until the
-//!   service takes them: they say what to read, and the read asks GitHub.
+//!   requests it names and whether it concerns the default branch are kept,
+//!   and only until the service takes them: they say what to read, and the
+//!   read asks GitHub.
 //! - Each delivery kept, each connect and each drop calls the follower's wake.
+//! - A repository both services follow has its state reported by one of
+//!   them ([`Channels::reports`]), so each connect is logged once.
 //!
 //! The channel's protocol is in [`smee`]. Another source of deliveries, such
 //! as GitHub's own event streams, would replace that module and keep the rest.
@@ -26,10 +33,13 @@
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, OnceLock, PoisonError, Weak};
-use std::time::{Duration, Instant};
+use std::sync::{Arc, Mutex, PoisonError, Weak};
+use std::time::Duration;
 
 use serde_json::Value;
+use tokio::sync::Notify;
+
+use crate::rest::Rt;
 
 /// The most one delivery may hold. GitHub sends no payload over 25 MB.
 pub const MAX_DELIVERY_BYTES: usize = 32 * 1024 * 1024;
@@ -38,12 +48,17 @@ pub const MAX_DELIVERY_BYTES: usize = 32 * 1024 * 1024;
 /// before it counts as lost. smee pings about every 30 seconds.
 pub const IDLE: Duration = Duration::from_secs(120);
 
+/// How long a connection has to last, when it carries nothing after its first
+/// event, before a drop waits only the first wait again.
+pub const STEADY: Duration = Duration::from_secs(30);
+
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 const FIRST_WAIT: Duration = Duration::from_secs(1);
 const MOST_WAIT: Duration = Duration::from_secs(60);
-/// How often a connection that brings nothing checks whether anyone still
-/// follows it.
-const LOOK: Duration = Duration::from_millis(200);
+
+/// The name a service follows under (`tracker`, `codehost`), so each takes
+/// its own deliveries from a channel both follow.
+pub type Who = &'static str;
 
 /// What a delivery says, as far as a service needs it.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -54,6 +69,9 @@ pub struct Delivery {
     pub pulls: Vec<u64>,
     /// For a push, whether it was to the repository's default branch.
     pub to_default_branch: bool,
+    /// For CI (`check_suite`, `check_run`, `workflow_run`, `status`), whether
+    /// it ran on the repository's default branch.
+    pub default_branch_ci: bool,
 }
 
 /// What came in for one repository since the last take.
@@ -72,7 +90,15 @@ pub struct News {
 /// A wake a follower calls.
 type WakeFn = Arc<dyn Fn() + Send + Sync>;
 
-/// The channels one service follows, by repository.
+/// The connections open, by channel address.
+type Lines = Arc<Mutex<HashMap<String, Arc<Line>>>>;
+
+fn lock<V>(m: &Mutex<V>) -> std::sync::MutexGuard<'_, V> {
+    m.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// The channels GitHub's services follow, by service and repository, with
+/// one connection per channel address.
 pub struct Channels {
     /// The folder of the repositories' secrets, `OWNER/NAME` under it; none
     /// checks no signature.
@@ -81,21 +107,37 @@ pub struct Channels {
     on: bool,
     /// The wait after the first failed try, and the longest.
     waits: (Duration, Duration),
-    /// What each repository is followed on, by its name in lower case.
-    follows: Mutex<HashMap<String, Arc<Follower>>>,
-    wake: Arc<Mutex<Option<WakeFn>>>,
+    /// Where its connections run.
+    rt: Arc<Rt>,
+    /// The HTTP client they use; none makes one per connection.
+    http: Option<reqwest::Client>,
+    lines: Lines,
+    /// What each service follows each repository on, by service and the
+    /// repository's name in lower case.
+    follows: Mutex<HashMap<(Who, String), Arc<Follower>>>,
+    /// Which service reports each repository's state, by its name in lower
+    /// case.
+    owners: Mutex<HashMap<String, Who>>,
+    wakes: Arc<Mutex<HashMap<Who, WakeFn>>>,
 }
 
 impl Channels {
     /// Channels whose secrets are in `secrets`, one file per repository at
     /// `OWNER/NAME`, readable by its owner only; none checks no signature.
+    /// They run on the runtime they are made in, or on one of their own, and
+    /// make an HTTP client per connection until given the REST API's
+    /// ([`Channels::sharing`]).
     pub fn new(secrets: Option<PathBuf>) -> Self {
         Self {
             secrets,
             on: true,
             waits: (FIRST_WAIT, MOST_WAIT),
+            rt: Arc::new(Rt::here()),
+            http: None,
+            lines: Lines::default(),
             follows: Mutex::default(),
-            wake: Arc::default(),
+            owners: Mutex::default(),
+            wakes: Arc::default(),
         }
     }
 
@@ -112,6 +154,14 @@ impl Channels {
         }
     }
 
+    /// The same channels, on `api`'s HTTP client and runtime.
+    #[must_use]
+    pub fn sharing(mut self, api: &crate::Api) -> Self {
+        self.http = Some(api.http().clone());
+        self.rt = api.rt();
+        self
+    }
+
     /// The same channels, waiting `first` after a failed try and doubling up to
     /// `most`: for a test that drops a connection.
     #[must_use]
@@ -120,45 +170,61 @@ impl Channels {
         self
     }
 
-    /// Takes the wake each connect, drop and kept delivery calls.
-    pub fn wake_with(&self, wake: impl Fn() + Send + Sync + 'static) {
-        *self.wake.lock().unwrap_or_else(PoisonError::into_inner) = Some(Arc::new(wake));
+    /// Takes the wake each connect, drop and kept delivery for `who` calls.
+    pub fn wake_with(&self, who: Who, wake: impl Fn() + Send + Sync + 'static) {
+        lock(&self.wakes).insert(who, Arc::new(wake));
     }
 
-    /// Follows the channel at `url` for `repo` (`OWNER/NAME`). The same address
-    /// again changes nothing; another starts over; an empty one stops.
-    pub fn follow(&self, repo: &str, url: &str) {
+    /// Follows the channel at `url` for `repo` (`OWNER/NAME`) as `who`. The
+    /// same address again changes nothing; another starts over; an empty one
+    /// stops.
+    pub fn follow(&self, who: Who, repo: &str, url: &str) {
         let key = repo.to_lowercase();
-        let mut follows = self.follows.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut follows = lock(&self.follows);
+        let follows_it = |follows: &HashMap<(Who, String), Arc<Follower>>, w: Who| {
+            follows.contains_key(&(w, key.clone()))
+        };
         if url.is_empty() || !self.on {
-            follows.remove(&key);
+            follows.remove(&(who, key.clone()));
+            // Another service that still follows it reports it from now on.
+            let mut owners = lock(&self.owners);
+            if owners.get(&key) == Some(&who)
+                && let Some((other, _)) = follows.keys().find(|(w, k)| *k == key && *w != who)
+            {
+                owners.insert(key, *other);
+            }
             return;
         }
-        if follows.get(&key).is_some_and(|f| f.line.url == url) {
-            return;
+        if follows
+            .get(&(who, key.clone()))
+            .is_none_or(|f| f.line.url != url)
+        {
+            let follower = self.join(url, |line| {
+                Arc::new(Follower {
+                    who,
+                    repo: repo.to_string(),
+                    secret: self.secrets.as_ref().map(|dir| dir.join(repo)),
+                    wakes: Arc::clone(&self.wakes),
+                    inbox: Mutex::default(),
+                    line,
+                })
+            });
+            follows.insert((who, key.clone()), follower);
         }
-        let follower = Line::to(url, self.waits, |line| {
-            Arc::new(Follower {
-                repo: repo.to_string(),
-                secret: self.secrets.as_ref().map(|dir| dir.join(repo)),
-                wake: Arc::clone(&self.wake),
-                inbox: Mutex::default(),
-                line,
-            })
-        });
-        follows.insert(key, follower);
+        let mut owners = lock(&self.owners);
+        let owner = owners.get(&key).copied();
+        if owner.is_none_or(|o| !follows_it(&follows, o)) {
+            owners.insert(key, who);
+        }
     }
 
-    /// What came in for `repo` since the last take, and its state now.
-    pub fn take(&self, repo: &str) -> News {
-        let follows = self.follows.lock().unwrap_or_else(PoisonError::into_inner);
-        let Some(follower) = follows.get(&repo.to_lowercase()) else {
+    /// What came in for `repo` for `who` since the last take, and its state now.
+    pub fn take(&self, who: Who, repo: &str) -> News {
+        let follows = lock(&self.follows);
+        let Some(follower) = follows.get(&(who, repo.to_lowercase())) else {
             return News::default();
         };
-        let mut inbox = follower
-            .inbox
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
+        let mut inbox = lock(&follower.inbox);
         News {
             connected: inbox.connected,
             connects: inbox.connects,
@@ -166,15 +232,65 @@ impl Channels {
             refused: inbox.refused.clone(),
         }
     }
+
+    /// Whether `who` reports `repo`'s state: the service that followed it
+    /// first while it is followed, else the first to ask.
+    pub fn reports(&self, who: Who, repo: &str) -> bool {
+        *lock(&self.owners).entry(repo.to_lowercase()).or_insert(who) == who
+    }
+
+    /// The follower `make` makes on the connection to `url`, joined to it
+    /// before the connection's task can look for followers: the connection is
+    /// started now when there is none. Under the registry's lock, so a
+    /// connection never ends while it is handed to a new follower
+    /// ([`followed`]).
+    fn join(&self, url: &str, make: impl FnOnce(Arc<Line>) -> Arc<Follower>) -> Arc<Follower> {
+        let mut lines = lock(&self.lines);
+        if let Some(line) = lines.get(url) {
+            let follower = make(Arc::clone(line));
+            follower.line.join(&follower);
+            return follower;
+        }
+        let line = Arc::new(Line {
+            url: url.to_string(),
+            followers: Mutex::default(),
+            connected: Mutex::new(false),
+            stop: Notify::new(),
+        });
+        let follower = make(Arc::clone(&line));
+        line.join(&follower);
+        let http = match &self.http {
+            Some(http) => Ok(http.clone()),
+            None => reqwest::Client::builder()
+                .https_only(url.starts_with("https://"))
+                .redirect(reqwest::redirect::Policy::none())
+                .connect_timeout(CONNECT_TIMEOUT)
+                .user_agent(concat!("temet-work/", env!("CARGO_PKG_VERSION")))
+                .build()
+                .map_err(|e| format!("cannot make a client: {e}")),
+        };
+        match (http, self.rt.handle()) {
+            (Ok(http), Ok(handle)) => {
+                lines.insert(url.to_string(), Arc::clone(&line));
+                handle.spawn(run(Arc::clone(&self.lines), line, http, self.waits));
+            }
+            (Err(why), _) | (_, Err(why)) => {
+                eprintln!("webhook channel: cannot follow {}: {why}", host(url));
+            }
+        }
+        follower
+    }
 }
 
 /// One service's following of one repository on one channel.
 struct Follower {
+    /// The service.
+    who: Who,
     /// The repository as the service names it.
     repo: String,
     /// Its secret's file, when secrets are kept.
     secret: Option<PathBuf>,
-    wake: Arc<Mutex<Option<WakeFn>>>,
+    wakes: Arc<Mutex<HashMap<Who, WakeFn>>>,
     inbox: Mutex<Inbox>,
     /// The connection it is on; it ends when no follower holds it.
     line: Arc<Line>,
@@ -188,13 +304,18 @@ struct Inbox {
     refused: Option<String>,
 }
 
+impl Drop for Follower {
+    /// The last follower to go stops its connection.
+    fn drop(&mut self) {
+        if self.line.live().is_empty() {
+            self.line.stop.notify_one();
+        }
+    }
+}
+
 impl Follower {
     fn wake(&self) {
-        let wake = self
-            .wake
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .clone();
+        let wake = lock(&self.wakes).get(self.who).cloned();
         if let Some(wake) = wake {
             wake();
         }
@@ -202,7 +323,7 @@ impl Follower {
 
     fn connected(&self, now: bool) {
         {
-            let mut inbox = self.inbox.lock().unwrap_or_else(PoisonError::into_inner);
+            let mut inbox = lock(&self.inbox);
             if inbox.connected == now {
                 return;
             }
@@ -243,7 +364,7 @@ impl Follower {
             Some(Err(why)) => Some(why),
         };
         {
-            let mut inbox = self.inbox.lock().unwrap_or_else(PoisonError::into_inner);
+            let mut inbox = lock(&self.inbox);
             match &refused {
                 Some(why) => {
                     eprintln!("webhook channel: refused: {why}");
@@ -331,87 +452,32 @@ fn same(a: &str, b: &str) -> bool {
     a.len() == b.len() && a.bytes().zip(b.bytes()).fold(0, |d, (x, y)| d | (x ^ y)) == 0
 }
 
-/// The connections open in this process, by channel address.
-fn lines() -> &'static Mutex<HashMap<String, Weak<Line>>> {
-    static LINES: OnceLock<Mutex<HashMap<String, Weak<Line>>>> = OnceLock::new();
-    LINES.get_or_init(Mutex::default)
-}
-
 /// One connection to one channel, shared by its followers.
 struct Line {
     url: String,
     followers: Mutex<Vec<Weak<Follower>>>,
     connected: Mutex<bool>,
+    /// Told when its last follower goes.
+    stop: Notify,
 }
 
 impl Line {
-    /// The follower `make` makes on the connection to `url`, joined to it
-    /// before the connection's thread can look for followers: the connection
-    /// is started now when there is none. Under the registry's lock, so a
-    /// connection never ends while it is handed to a new follower ([`followed`]).
-    fn to(
-        url: &str,
-        waits: (Duration, Duration),
-        make: impl FnOnce(Arc<Self>) -> Arc<Follower>,
-    ) -> Arc<Follower> {
-        let mut lines = lines().lock().unwrap_or_else(PoisonError::into_inner);
-        lines.retain(|_, l| l.strong_count() > 0);
-        if let Some(line) = lines.get(url).and_then(Weak::upgrade) {
-            let follower = make(line);
-            follower.line.join(&follower);
-            return follower;
-        }
-        let line = Arc::new(Self {
-            url: url.to_string(),
-            followers: Mutex::default(),
-            connected: Mutex::new(false),
-        });
-        lines.insert(url.to_string(), Arc::downgrade(&line));
-        let weak = Arc::downgrade(&line);
-        let follower = make(line);
-        follower.line.join(&follower);
-        let started = std::thread::Builder::new()
-            .name("github-channel".into())
-            .spawn(move || run(&weak, waits));
-        if let Err(e) = started {
-            eprintln!(
-                "webhook channel: cannot start a thread for {}: {e}",
-                host(url)
-            );
-            forget(&mut lines, &Arc::downgrade(&follower.line));
-        }
-        follower
-    }
-
     fn join(&self, follower: &Arc<Follower>) {
-        self.followers
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .push(Arc::downgrade(follower));
-        if *self
-            .connected
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-        {
+        lock(&self.followers).push(Arc::downgrade(follower));
+        if *lock(&self.connected) {
             follower.connected(true);
         }
     }
 
     /// The followers still following.
     fn live(&self) -> Vec<Arc<Follower>> {
-        let mut followers = self
-            .followers
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
+        let mut followers = lock(&self.followers);
         followers.retain(|f| f.strong_count() > 0);
         followers.iter().filter_map(Weak::upgrade).collect()
     }
 
     fn set_connected(&self, now: bool) {
-        *self
-            .connected
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner) = now;
+        *lock(&self.connected) = now;
         for f in self.live() {
             f.connected(now);
         }
@@ -464,12 +530,32 @@ fn read(envelope: &smee::Envelope) -> Option<(String, Delivery)> {
         && default.is_some_and(|d| {
             body.get("ref").and_then(Value::as_str) == Some(&format!("refs/heads/{d}"))
         });
+    // CI names the branch it ran on; a status, each branch whose head it is.
+    let on = |at: &str| body.pointer(at).and_then(Value::as_str);
+    let default_branch_ci = default.is_some_and(|d| {
+        [
+            "/check_suite/head_branch",
+            "/check_run/check_suite/head_branch",
+            "/workflow_run/head_branch",
+        ]
+        .iter()
+        .any(|at| on(at) == Some(d))
+            || (envelope.event == "status"
+                && body
+                    .get("branches")
+                    .and_then(Value::as_array)
+                    .is_some_and(|b| {
+                        b.iter()
+                            .any(|b| b.get("name").and_then(Value::as_str) == Some(d))
+                    }))
+    });
     Some((
         repo,
         Delivery {
             event: envelope.event.clone(),
             pulls,
             to_default_branch,
+            default_branch_ci,
         },
     ))
 }
@@ -481,93 +567,51 @@ fn host(url: &str) -> &str {
     rest.split('/').next().unwrap_or(rest)
 }
 
-/// `line`, while anyone follows it. Once no one does, it is taken out of the
-/// registry, under the registry's lock, so [`Line::to`] cannot hand it to a
-/// new follower after this says it is done.
-fn followed(line: &Weak<Line>) -> Option<Arc<Line>> {
-    let mut lines = lines().lock().unwrap_or_else(PoisonError::into_inner);
-    match line.upgrade() {
-        Some(l) if !l.live().is_empty() => Some(l),
-        _ => {
-            forget(&mut lines, line);
-            None
-        }
+/// Whether anyone follows `line`. Once no one does, it is taken out of the
+/// registry, under the registry's lock, so [`Channels::join`] cannot hand it to
+/// a new follower after this says it is done.
+fn followed(lines: &Lines, line: &Arc<Line>) -> bool {
+    let mut lines = lock(lines);
+    if line.live().is_empty() {
+        lines.retain(|_, l| !Arc::ptr_eq(l, line));
+        false
+    } else {
+        true
     }
 }
 
-/// Takes `line` out of the registry, so the next follower of its address
-/// starts a connection of its own.
-fn forget(lines: &mut HashMap<String, Weak<Line>>, line: &Weak<Line>) {
-    lines.retain(|_, l| !l.ptr_eq(line) && l.strong_count() > 0);
-}
-
-/// Takes `line` out of the registry: its thread ends without connecting.
-fn give_up(line: &Weak<Line>) {
-    forget(
-        &mut lines().lock().unwrap_or_else(PoisonError::into_inner),
-        line,
-    );
-}
-
-/// Runs the connection of `line` until no one follows it.
-fn run(line: &Weak<Line>, (first, most): (Duration, Duration)) {
-    let runtime = match tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-    {
-        Ok(runtime) => runtime,
-        Err(e) => {
-            eprintln!("webhook channel: cannot start a runtime: {e}");
-            give_up(line);
-            return;
-        }
-    };
-    let url = match line.upgrade() {
-        Some(l) => l.url.clone(),
-        None => return,
-    };
-    let client = reqwest::Client::builder()
-        .https_only(url.starts_with("https://"))
-        .redirect(reqwest::redirect::Policy::none())
-        .connect_timeout(CONNECT_TIMEOUT)
-        .user_agent(concat!("temet-work/", env!("CARGO_PKG_VERSION")))
-        .build();
-    let client = match client {
-        Ok(client) => client,
-        Err(e) => {
-            eprintln!("webhook channel: cannot make a client: {e}");
-            give_up(line);
-            return;
-        }
-    };
+/// Runs the connection of `line` until no one follows it: it waits on the
+/// stream, on its stop and on the idle deadline at once, so it does nothing
+/// until one of them comes.
+async fn run(
+    lines: Lines,
+    line: Arc<Line>,
+    http: reqwest::Client,
+    (first, most): (Duration, Duration),
+) {
     let mut wait = first;
     loop {
-        let Some(l) = followed(line) else {
+        if !followed(&lines, &line) {
             return;
-        };
-        let (connected, why) = runtime.block_on(smee::listen(&client, &l));
-        l.set_connected(false);
-        if connected {
+        }
+        let (steady, why) = smee::listen(&http, &line).await;
+        line.set_connected(false);
+        if steady {
             wait = first;
         }
-        // No one followed it when it looked: the loop's first check, under
-        // the registry's lock, says whether someone has since.
+        // Stopped: the loop's first check, under the registry's lock, says
+        // whether someone has followed it since.
         let Some(why) = why else {
             continue;
         };
         eprintln!(
             "webhook channel {}: {why}; connecting again in {} ms",
-            host(&url),
+            host(&line.url),
             wait.as_millis()
         );
-        drop(l);
-        // Waits in short steps, so a channel no one follows any more ends soon.
-        let until = Instant::now() + wait;
-        while Instant::now() < until {
-            if followed(line).is_none() {
-                return;
-            }
-            std::thread::sleep(LOOK.min(until.saturating_duration_since(Instant::now())));
+        tokio::select! {
+            () = tokio::time::sleep(wait) => {}
+            () = line.stop.notified() => continue,
         }
         wait = (wait * 2).min(most);
     }
@@ -579,11 +623,11 @@ fn run(line: &Weak<Line>, (first, most): (Duration, Duration)) {
 /// events keep the connection open; neither has a delivery.
 pub mod smee {
     use std::collections::HashMap;
-    use std::time::Instant;
 
     use serde_json::value::RawValue;
+    use tokio::time::Instant;
 
-    use super::{IDLE, LOOK, Line, MAX_DELIVERY_BYTES};
+    use super::{IDLE, Line, MAX_DELIVERY_BYTES, STEADY};
 
     /// One delivery as the channel carries it.
     pub struct Envelope {
@@ -611,59 +655,85 @@ pub mod smee {
     }
 
     /// Reads the channel of `line` and hands each event's data to it, until the
-    /// connection ends or no one follows it. Says whether it connected, and why
-    /// it ended; no reason when no one follows it any more.
+    /// connection ends or no one follows it. Says whether the connection was
+    /// steady, having carried more than its first event or lasted [`STEADY`],
+    /// and why it ended; no reason when no one follows it any more.
     pub(super) async fn listen(client: &reqwest::Client, line: &Line) -> (bool, Option<String>) {
         let asked = client
             .get(&line.url)
             .header(reqwest::header::ACCEPT, "text/event-stream")
-            .send()
-            .await;
+            .send();
+        let asked = tokio::select! {
+            asked = asked => asked,
+            () = line.stop.notified() => return (false, None),
+        };
         let mut answer = match asked {
             Ok(a) if a.status().is_success() => a,
             Ok(a) => return (false, Some(format!("the channel answered {}", a.status()))),
             Err(e) => return (false, Some(format!("cannot connect: {e}"))),
         };
         line.set_connected(true);
+        let opened = Instant::now();
+        let mut events = 0_u64;
+        let steady = |events: u64| events > 1 || opened.elapsed() >= STEADY;
         let mut buffer: Vec<u8> = Vec::new();
         let mut data = String::new();
-        let mut heard = Instant::now();
+        let mut fields = false;
+        let idle = tokio::time::sleep(IDLE);
+        tokio::pin!(idle);
         loop {
-            let chunk = match tokio::time::timeout(LOOK, answer.chunk()).await {
-                Err(_) => {
+            let chunk = tokio::select! {
+                chunk = answer.chunk() => chunk,
+                () = line.stop.notified() => {
                     if line.live().is_empty() {
-                        return (true, None);
+                        return (steady(events), None);
                     }
-                    if heard.elapsed() > IDLE {
-                        return (true, Some("nothing came for two minutes".into()));
-                    }
+                    // Someone followed it again before it looked.
                     continue;
                 }
-                Ok(Ok(Some(chunk))) => chunk,
-                Ok(Ok(None)) => return (true, Some("the channel closed the connection".into())),
-                Ok(Err(e)) => return (true, Some(format!("the connection broke: {e}"))),
+                () = &mut idle => {
+                    return (steady(events), Some("nothing came for two minutes".into()));
+                }
             };
-            heard = Instant::now();
+            let chunk = match chunk {
+                Ok(Some(chunk)) => chunk,
+                Ok(None) => {
+                    return (
+                        steady(events),
+                        Some("the channel closed the connection".into()),
+                    );
+                }
+                Err(e) => return (steady(events), Some(format!("the connection broke: {e}"))),
+            };
+            idle.as_mut().reset(Instant::now() + IDLE);
             buffer.extend_from_slice(&chunk);
             while let Some(end) = buffer.iter().position(|b| *b == b'\n') {
                 let taken: Vec<u8> = buffer.drain(..=end).collect();
                 let text = String::from_utf8_lossy(&taken);
                 let text = text.trim_end_matches(['\n', '\r']);
                 if text.is_empty() {
+                    // An event ends: `ready`, a `ping` or a delivery.
+                    if fields {
+                        events += 1;
+                        fields = false;
+                    }
                     if !data.is_empty() {
                         line.deliver(&data);
                         data.clear();
                     }
-                } else if let Some(more) = text.strip_prefix("data:") {
-                    if !data.is_empty() {
-                        data.push('\n');
+                } else {
+                    fields = true;
+                    if let Some(more) = text.strip_prefix("data:") {
+                        if !data.is_empty() {
+                            data.push('\n');
+                        }
+                        data.push_str(more.strip_prefix(' ').unwrap_or(more));
                     }
-                    data.push_str(more.strip_prefix(' ').unwrap_or(more));
                 }
             }
             if buffer.len() + data.len() > MAX_DELIVERY_BYTES {
                 return (
-                    true,
+                    steady(events),
                     Some(format!("an event over {MAX_DELIVERY_BYTES} bytes")),
                 );
             }
@@ -674,6 +744,7 @@ pub mod smee {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::time::Instant;
 
     #[test]
     fn hmac_sha256_gives_the_rfc_4231_answers() {
@@ -821,14 +892,16 @@ mod tests {
     fn a_refusal_names_the_repository_only_and_never_what_the_delivery_claims() {
         let dir = secret_dir("channel-refusal");
         let follower = Follower {
+            who: "tracker",
             repo: "ankh-morpork/watch".into(),
             secret: Some(dir.join("ankh-morpork/watch")),
-            wake: Arc::default(),
+            wakes: Arc::default(),
             inbox: Mutex::default(),
             line: Arc::new(Line {
                 url: "https://channel.example.com/watch".into(),
                 followers: Mutex::default(),
                 connected: Mutex::new(false),
+                stop: Notify::new(),
             }),
         };
         let envelope = smee::Envelope {
@@ -904,38 +977,74 @@ mod tests {
     }
 
     #[test]
-    fn a_follower_is_on_its_connection_before_the_connection_looks_and_one_no_one_follows_leaves_the_registry()
-     {
+    fn both_services_share_one_connection_one_reports_it_and_it_ends_with_its_last_follower() {
         let (url, taken) = channel_server();
-        let registered = || {
-            lines()
-                .lock()
-                .expect("lines")
-                .get(&url)
-                .and_then(Weak::upgrade)
-                .map(|l| l.live().len())
-        };
-        let tracker = Channels::new(None);
-        let code_host = Channels::new(None);
-        tracker.follow("ankh-morpork/watch", &url);
-        assert_eq!(registered(), Some(1), "joined before its thread started");
-        code_host.follow("ankh-morpork/watch", &url);
+        let channels = Channels::new(None);
+        let registered = || lock(&channels.lines).get(&url).map(|l| l.live().len());
+        channels.follow("tracker", "ankh-morpork/watch", &url);
+        assert_eq!(registered(), Some(1), "joined before its task started");
+        channels.follow("codehost", "Ankh-Morpork/Watch", &url);
         assert_eq!(registered(), Some(2), "one connection, shared");
         wait_until("connected", || {
-            tracker.take("ankh-morpork/watch").connected
-                && code_host.take("ankh-morpork/watch").connected
+            channels.take("tracker", "ankh-morpork/watch").connected
+                && channels.take("codehost", "ankh-morpork/watch").connected
         });
-        assert_eq!(*taken.lock().expect("count"), 1);
-        tracker.follow("ankh-morpork/watch", "");
-        code_host.follow("ankh-morpork/watch", "");
-        wait_until("taken out of the registry", || {
-            !lines().lock().expect("lines").contains_key(&url)
-        });
-        tracker.follow("ankh-morpork/watch", &url);
+        assert_eq!(*lock(&taken), 1);
+        assert!(
+            channels.reports("tracker", "ankh-morpork/watch"),
+            "it followed first"
+        );
+        assert!(!channels.reports("codehost", "ankh-morpork/watch"));
+        // The tracker stops following: the code host reports it from then on.
+        channels.follow("tracker", "ankh-morpork/watch", "");
+        assert!(channels.reports("codehost", "ankh-morpork/watch"));
+        channels.follow("codehost", "ankh-morpork/watch", "");
+        wait_until("taken out of the registry", || registered().is_none());
+        channels.follow("tracker", "ankh-morpork/watch", &url);
         wait_until("connected again", || {
-            tracker.take("ankh-morpork/watch").connected
+            channels.take("tracker", "ankh-morpork/watch").connected
         });
-        assert_eq!(*taken.lock().expect("count"), 2);
-        tracker.follow("ankh-morpork/watch", "");
+        assert_eq!(*lock(&taken), 2);
+        channels.follow("tracker", "ankh-morpork/watch", "");
+    }
+
+    /// A channel that answers each connection with a `ready` event and closes
+    /// it at once; the times it was connected to.
+    fn closes_at_once() -> (String, Arc<Mutex<Vec<Instant>>>) {
+        use std::io::{BufRead as _, BufReader, Write as _};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
+        let url = format!("http://{}/watch", listener.local_addr().expect("addr"));
+        let at = Arc::new(Mutex::new(Vec::new()));
+        let seen = Arc::clone(&at);
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                let Ok(mut stream) = stream else { continue };
+                let mut reader = BufReader::new(stream.try_clone().expect("clone"));
+                let mut line = String::new();
+                while reader.read_line(&mut line).is_ok_and(|n| n > 0) && line != "\r\n" {
+                    line.clear();
+                }
+                lock(&seen).push(Instant::now());
+                let _ = stream.write_all(
+                    b"HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\nconnection: close\r\n\r\nevent: ready\ndata: {}\n\n",
+                );
+            }
+        });
+        (url, at)
+    }
+
+    #[test]
+    fn a_channel_that_closes_at_once_waits_longer_before_each_connect() {
+        let (url, at) = closes_at_once();
+        let channels =
+            Channels::new(None).waits(Duration::from_millis(5), Duration::from_millis(80));
+        channels.follow("tracker", "ankh-morpork/watch", &url);
+        wait_until("four connects", || lock(&at).len() >= 4);
+        channels.follow("tracker", "ankh-morpork/watch", "");
+        let at = lock(&at).clone();
+        let gaps: Vec<Duration> = at.windows(2).map(|w| w[1] - w[0]).collect();
+        // 5, 10, 20 ms: a connect that carried only its first event leaves the
+        // wait growing, so the gaps grow too.
+        assert!(gaps[2] >= Duration::from_millis(20), "{gaps:?}");
     }
 }

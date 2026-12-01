@@ -26,6 +26,6 @@ impl Harness for ReadOnly {
 #[test]
 #[ignore = "reaches GitHub: run with --run-ignored only and TEMET_WORK_SANDBOX unset"]
 fn passes_the_tracker_contract_against_github() {
-    let mut gh = GitHub::default();
-    assert_eq!(contract::check(&mut gh, &ReadOnly), Ok(()));
+    let gh = GitHub::default();
+    assert_eq!(contract::check(&gh, &ReadOnly), Ok(()));
 }

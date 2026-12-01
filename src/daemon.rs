@@ -40,7 +40,8 @@ const INBOX: usize = 1024;
 /// The most inputs one batch takes, so a flood still ends in a sync.
 const BATCH: usize = 256;
 
-/// How many pieces of blocking work run at once, across every part.
+/// How many pieces of blocking work run at once, across every part and the
+/// reads of code that socket requests ask for.
 const BLOCKING: usize = 32;
 
 /// Where a connection that follows the view subscribes to it: the latest view
@@ -231,7 +232,8 @@ impl Daemon {
     }
 
     /// Files an answer: a reply for after the sync, a read of code to run as a
-    /// task of its own (it changes nothing, so it needs no sync), or a command
+    /// task of its own (it changes nothing, so it needs no sync), one that
+    /// blocks under the same limit as the parts' blocking work, or a command
     /// that waits on a part's work.
     fn answered(
         &mut self,
@@ -242,7 +244,27 @@ impl Daemon {
         match answered {
             Answered::Now(reply) => replies.push((pending, reply)),
             Answered::Later(work) => {
-                tokio::task::spawn_blocking(move || answer(pending, work()));
+                let permits = Arc::clone(&self.blocking);
+                tokio::spawn(async move {
+                    let _permit = permits.acquire_owned().await;
+                    let reply = tokio::task::spawn_blocking(work).await.unwrap_or_else(|e| {
+                        Reply::Refused {
+                            why: format!("the read ended without an answer: {e}"),
+                        }
+                    });
+                    answer(pending, reply);
+                });
+            }
+            Answered::Future(future) => {
+                tokio::spawn(async move {
+                    // A read that panics still answers.
+                    let reply = temet_work_core::work::caught(future)
+                        .await
+                        .unwrap_or_else(|why| Reply::Refused {
+                            why: format!("the read ended without an answer: {why}"),
+                        });
+                    answer(pending, reply);
+                });
             }
             Answered::Waiting { ticket, then } => {
                 self.waiting.insert(ticket, (pending, then));

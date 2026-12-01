@@ -5,7 +5,11 @@
 //! nothing is kept here, so an answer is never older than the ask.
 
 use std::collections::BTreeMap;
-use std::sync::{Arc, Condvar, Mutex, PoisonError};
+use std::future::Future;
+use std::sync::{Arc, Mutex, PoisonError};
+use std::task::{Poll, Waker};
+
+use temet_work_core::work::{block_on, caught};
 
 /// The calls in flight, by what they ask for.
 pub struct Shared<K, T> {
@@ -15,7 +19,8 @@ pub struct Shared<K, T> {
 /// One call in flight, and the asks that wait for its answer.
 struct Flight<T> {
     answer: Mutex<Option<Result<T, String>>>,
-    landed: Condvar,
+    /// The asks waiting for the answer, woken when it lands.
+    waiting: Mutex<Vec<Waker>>,
     /// How many asks wait for it, besides the one making the call.
     joined: Mutex<usize>,
 }
@@ -32,11 +37,51 @@ fn lock<V>(m: &Mutex<V>) -> std::sync::MutexGuard<'_, V> {
     m.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
+/// Lands a flight with `answer`: gone from the map first, so an ask from now
+/// on makes a new call, then the answer for every ask that waits.
+fn land<K: Ord, T>(
+    flying: &Mutex<BTreeMap<K, Arc<Flight<T>>>>,
+    key: &K,
+    flight: &Flight<T>,
+    answer: Result<T, String>,
+) {
+    lock(flying).remove(key);
+    *lock(&flight.answer) = Some(answer);
+    for waker in lock(&flight.waiting).drain(..) {
+        waker.wake();
+    }
+}
+
+/// Lands its flight with an error if the ask making the call is dropped
+/// before the call ends, so no ask waits for ever.
+struct Landing<'a, K: Ord, T> {
+    flying: &'a Mutex<BTreeMap<K, Arc<Flight<T>>>>,
+    key: K,
+    flight: Arc<Flight<T>>,
+    landed: bool,
+}
+
+impl<K: Ord, T> Drop for Landing<'_, K, T> {
+    fn drop(&mut self) {
+        if !self.landed {
+            land(
+                self.flying,
+                &self.key,
+                &self.flight,
+                Err("the code host call was dropped".into()),
+            );
+        }
+    }
+}
+
 impl<K: Ord + Clone, T: Clone> Shared<K, T> {
     /// What `call` answers for `key`: made by this ask, or, while another ask
-    /// for `key` is making it, that ask's answer. A call that panics answers
-    /// every ask with an error.
-    pub fn ask(&self, key: K, call: impl FnOnce() -> Result<T, String>) -> Result<T, String> {
+    /// for `key` is making it, that ask's answer. Waiting holds no thread. A
+    /// call that panics answers every ask with an error.
+    pub async fn ask<F>(&self, key: K, call: impl FnOnce() -> F) -> Result<T, String>
+    where
+        F: Future<Output = Result<T, String>>,
+    {
         let (flight, mine) = {
             let mut flying = lock(&self.flying);
             match flying.get(&key) {
@@ -47,7 +92,7 @@ impl<K: Ord + Clone, T: Clone> Shared<K, T> {
                 None => {
                     let flight = Arc::new(Flight {
                         answer: Mutex::new(None),
-                        landed: Condvar::new(),
+                        waiting: Mutex::new(Vec::new()),
                         joined: Mutex::new(0),
                     });
                     flying.insert(key.clone(), Arc::clone(&flight));
@@ -56,24 +101,41 @@ impl<K: Ord + Clone, T: Clone> Shared<K, T> {
             }
         };
         if !mine {
-            let mut answer = lock(&flight.answer);
-            loop {
-                if let Some(answer) = answer.as_ref() {
-                    return answer.clone();
+            return std::future::poll_fn(|cx| {
+                // Under the answer's lock, so a landing after this look wakes it.
+                let answer = lock(&flight.answer);
+                match answer.as_ref() {
+                    Some(answer) => Poll::Ready(answer.clone()),
+                    None => {
+                        lock(&flight.waiting).push(cx.waker().clone());
+                        Poll::Pending
+                    }
                 }
-                answer = flight
-                    .landed
-                    .wait(answer)
-                    .unwrap_or_else(PoisonError::into_inner);
-            }
+            })
+            .await;
         }
-        let answer = std::panic::catch_unwind(std::panic::AssertUnwindSafe(call))
+        let mut landing = Landing {
+            flying: &self.flying,
+            key,
+            flight,
+            landed: false,
+        };
+        let answer = caught(call())
+            .await
             .unwrap_or_else(|_| Err("the code host call panicked".into()));
-        // Gone from the map first, so an ask from now on makes a new call.
-        lock(&self.flying).remove(&key);
-        *lock(&flight.answer) = Some(answer.clone());
-        flight.landed.notify_all();
+        landing.landed = true;
+        land(
+            landing.flying,
+            &landing.key,
+            &landing.flight,
+            answer.clone(),
+        );
         answer
+    }
+
+    /// [`Shared::ask`] for a call that blocks, waiting on this thread.
+    pub fn ask_here(&self, key: K, call: impl FnOnce() -> Result<T, String>) -> Result<T, String> {
+        block_on(self.ask(key, || async move { call() }))
     }
 
     /// How many asks wait for a call another ask is making, over every key.
@@ -112,7 +174,7 @@ mod tests {
         let first = {
             let (shared, calls) = (Arc::clone(&shared), Arc::clone(&calls));
             std::thread::spawn(move || {
-                shared.ask("57", || {
+                shared.ask_here("57", || {
                     calls.fetch_add(1, Ordering::SeqCst);
                     released.recv().map_err(|e| e.to_string())?;
                     Ok("rust: failed".to_string())
@@ -126,7 +188,7 @@ mod tests {
         let second = {
             let (shared, calls) = (Arc::clone(&shared), Arc::clone(&calls));
             std::thread::spawn(move || {
-                shared.ask("57", || {
+                shared.ask_here("57", || {
                     calls.fetch_add(1, Ordering::SeqCst);
                     Ok("a second call".to_string())
                 })
@@ -151,9 +213,9 @@ mod tests {
             calls.fetch_add(1, Ordering::SeqCst);
             Ok(text.to_string())
         };
-        assert_eq!(shared.ask("57", || call("one")), Ok("one".into()));
-        assert_eq!(shared.ask("57", || call("two")), Ok("two".into()));
-        assert_eq!(shared.ask("58", || call("three")), Ok("three".into()));
+        assert_eq!(shared.ask_here("57", || call("one")), Ok("one".into()));
+        assert_eq!(shared.ask_here("57", || call("two")), Ok("two".into()));
+        assert_eq!(shared.ask_here("58", || call("three")), Ok("three".into()));
         assert_eq!(calls.load(Ordering::SeqCst), 3);
     }
 
@@ -165,7 +227,7 @@ mod tests {
         let first = {
             let shared = Arc::clone(&shared);
             std::thread::spawn(move || {
-                shared.ask("57", || {
+                shared.ask_here("57", || {
                     started.send(()).expect("started");
                     let _ = released.recv();
                     panic!("the clacks tower fell")
@@ -175,13 +237,16 @@ mod tests {
         start.recv().expect("in flight");
         let second = {
             let shared = Arc::clone(&shared);
-            std::thread::spawn(move || shared.ask("57", || Ok("not asked".to_string())))
+            std::thread::spawn(move || shared.ask_here("57", || Ok("not asked".to_string())))
         };
         until_waiting(&shared, 1);
         release.send(()).expect("release");
         let failed = Err("the code host call panicked".to_string());
         assert_eq!(first.join().expect("first"), failed);
         assert_eq!(second.join().expect("second"), failed);
-        assert_eq!(shared.ask("57", || Ok("again".into())), Ok("again".into()));
+        assert_eq!(
+            shared.ask_here("57", || Ok("again".into())),
+            Ok("again".into())
+        );
     }
 }

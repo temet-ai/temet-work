@@ -143,7 +143,8 @@ leads to:
 | `issues`, `milestone`, `label` | one sync of the project's issues and milestones |
 | `pull_request`, `pull_request_review`, `check_run`, `check_suite`, `workflow_run` | each pull request in review that it names, with its CI while its round's CI has not finished |
 | `status`, and CI that names no pull request, as for a fork's | each of the repository's pull requests in review |
-| `push` to the default branch | each of the repository's pull requests in review, which may now conflict: at once, and again `ci_every` later, since GitHub works the conflict out after the push and sends no delivery when it has |
+| `push` to the default branch | each of the repository's pull requests in review, which may now conflict: at once, and again `ci_every` later, since GitHub works the conflict out after the push and sends no delivery when it has; and the main pipeline an issue that merges waits on |
+| `check_suite`, `check_run`, `workflow_run` or `status` on the default branch | the main pipeline an issue that merges waits on, which is not read on the timer while it runs and the channel is connected |
 
 A delivery only says what to read. The read goes to GitHub's REST API as it does on the timer,
 so nothing in a delivery's payload is stored or acted on. A delivery whose

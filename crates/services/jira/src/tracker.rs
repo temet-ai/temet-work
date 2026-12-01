@@ -7,7 +7,9 @@
 //! While `TEMET_WORK_SANDBOX` is set to anything but empty, as it is in every
 //! test run, the real transport runs nothing.
 
-use ::tracker::{TrackedIssue, TrackedMilestone, Tracker, TrackerError, depends_on, is_date};
+use ::tracker::{
+    BlockingTracker, TrackedIssue, TrackedMilestone, TrackerError, depends_on, is_date,
+};
 use serde_json::{Value, json};
 
 /// One call to the Jira REST API.
@@ -476,7 +478,7 @@ fn parse_issue(issue: &Value) -> Option<TrackedIssue> {
     })
 }
 
-impl Tracker for Jira {
+impl BlockingTracker for Jira {
     fn id(&self) -> &'static str {
         "jira"
     }
@@ -811,7 +813,10 @@ mod tests {
         let writing = Writing::default();
         let sent = writing.recorded.sent.clone();
         let mut jira = Jira::with(Box::new(writing)).site("https://demo.invalid");
-        assert_eq!(::tracker::contract::check(&mut jira, &MayWrite), Ok(()));
+        assert_eq!(
+            ::tracker::contract::check_blocking(&mut jira, &MayWrite),
+            Ok(())
+        );
         let put = sent
             .lock()
             .expect("lock")
@@ -852,7 +857,10 @@ mod tests {
     #[test]
     fn passes_the_tracker_contract_on_recorded_output() {
         let (mut jira, _) = jira();
-        assert_eq!(::tracker::contract::check(&mut jira, &ReadOnly), Ok(()));
+        assert_eq!(
+            ::tracker::contract::check_blocking(&mut jira, &ReadOnly),
+            Ok(())
+        );
     }
 
     struct MayFile;
@@ -872,7 +880,10 @@ mod tests {
     #[test]
     fn creates_a_task_with_its_fix_version_on_recorded_output() {
         let (mut checked, _) = jira();
-        assert_eq!(::tracker::contract::check(&mut checked, &MayFile), Ok(()));
+        assert_eq!(
+            ::tracker::contract::check_blocking(&mut checked, &MayFile),
+            Ok(())
+        );
         let (mut filing, sent) = jira();
         let created = filing
             .create(

@@ -2,6 +2,7 @@
 //! what the fake answers for each path, and reads back what it was asked.
 
 use super::*;
+use crate::wait;
 use serde_json::json;
 use std::collections::BTreeMap;
 use std::io::{BufRead, BufReader, Read, Write};
@@ -167,11 +168,11 @@ fn a_read_is_asked_again_with_its_etag_and_a_304_gives_what_was_kept() {
     fake.json("/repos/ankh-morpork/watch", json!({"name": "watch"}));
     let api = fake.api();
     assert_eq!(
-        api.get("/repos/ankh-morpork/watch"),
+        wait(api.get("/repos/ankh-morpork/watch")),
         Ok(json!({"name": "watch"}))
     );
     assert_eq!(
-        api.get("/repos/ankh-morpork/watch"),
+        wait(api.get("/repos/ankh-morpork/watch")),
         Ok(json!({"name": "watch"}))
     );
     let seen = fake.seen();
@@ -182,7 +183,7 @@ fn a_read_is_asked_again_with_its_etag_and_a_304_gives_what_was_kept() {
     assert!(seen.iter().all(|s| s.authorized), "signed in");
     fake.json("/repos/ankh-morpork/watch", json!({"name": "night watch"}));
     assert_eq!(
-        api.get("/repos/ankh-morpork/watch"),
+        wait(api.get("/repos/ankh-morpork/watch")),
         Ok(json!({"name": "night watch"})),
         "a changed answer is taken"
     );
@@ -200,12 +201,11 @@ fn an_answer_cut_off_is_not_kept() {
     );
     let api = fake.api();
     assert!(
-        api.get("/repos/ankh-morpork/watch")
-            .is_err_and(|e| e.kind == Kind::Network),
+        wait(api.get("/repos/ankh-morpork/watch")).is_err_and(|e| e.kind == Kind::Network),
         "a cut-off answer fails"
     );
     assert_eq!(
-        api.get("/repos/ankh-morpork/watch"),
+        wait(api.get("/repos/ankh-morpork/watch")),
         Ok(json!({"whole": true}))
     );
     assert!(
@@ -223,20 +223,20 @@ fn a_write_is_sent_once_with_no_etag_even_when_github_fails() {
         Reply::Json(502, json!({"message": "Server Error"}), Vec::new()),
     );
     let api = fake.api();
-    api.get("/repos/ankh-morpork/watch/issues/1").expect("read");
-    let filed = api.post(
+    wait(api.get("/repos/ankh-morpork/watch/issues/1")).expect("read");
+    let filed = wait(api.post(
         "/repos/ankh-morpork/watch/issues",
         &json!({"title": "Mend the clock"}),
-    );
+    ));
     assert!(filed.is_err_and(|e| e.kind == Kind::Unavailable && e.status == Some(502)));
     fake.reply(
         "/repos/ankh-morpork/watch/issues/1",
         Reply::Json(200, json!({"number": 1, "state": "closed"}), Vec::new()),
     );
-    api.patch(
+    wait(api.patch(
         "/repos/ankh-morpork/watch/issues/1",
         &json!({"state": "closed"}),
-    )
+    ))
     .expect("closed");
     let writes: Vec<Seen> = fake
         .seen()
@@ -264,7 +264,7 @@ fn each_failure_has_its_kind() {
                     .collect(),
             ),
         );
-        fake.api().get(&path).expect_err("fails")
+        wait(fake.api().get(&path)).expect_err("fails")
     };
     assert_eq!(at(404, vec![], "Not Found").kind, Kind::NotFound);
     assert_eq!(at(410, vec![], "Gone").kind, Kind::NotFound);
@@ -294,7 +294,9 @@ fn each_failure_has_its_kind() {
     fake.json("/not-json", json!(null));
     fake.reply("/not-json", Reply::Text("<html>".into()));
     assert_eq!(
-        fake.api().get("/not-json").expect_err("not JSON").kind,
+        wait(fake.api().get("/not-json"))
+            .expect_err("not JSON")
+            .kind,
         Kind::Invalid
     );
 }
@@ -325,12 +327,12 @@ fn a_list_follows_its_next_pages_and_stops_at_the_most_asked_for() {
     );
     fake.reply(&page(3), Reply::Json(200, json!([{"n": 5}]), Vec::new()));
     let api = fake.api();
-    let all = api.list(&page(1), None, 100).expect("all pages");
+    let all = wait(api.list(&page(1), None, 100)).expect("all pages");
     assert_eq!(all.len(), 5);
     let reads = fake.seen().len();
     assert_eq!(reads, 4, "three pages, then the first again, unchanged");
     assert_eq!(
-        api.list(&page(1), None, 3).expect("some").len(),
+        wait(api.list(&page(1), None, 3)).expect("some").len(),
         4,
         "stops after the page that reached it"
     );
@@ -355,10 +357,7 @@ fn a_list_that_changes_while_it_is_read_is_read_again_then_refused() {
         .collect();
     fake.reply(&page(1), Reply::Turns(turns));
     fake.json(&page(2), json!([{"n": 3}]));
-    let refused = fake
-        .api()
-        .list(&page(1), None, 100)
-        .expect_err("never still");
+    let refused = wait(fake.api().list(&page(1), None, 100)).expect_err("never still");
     assert_eq!(refused.kind, Kind::Changed);
     // Steady after one change: the second read stands.
     let still = Fake::new();
@@ -375,9 +374,7 @@ fn a_list_that_changes_while_it_is_read_is_read_again_then_refused() {
     );
     still.json(&page(2), json!([{"n": 3}]));
     assert_eq!(
-        still
-            .api()
-            .list(&page(1), None, 100)
+        wait(still.api().list(&page(1), None, 100))
             .expect("read again")
             .len(),
         3
@@ -391,14 +388,12 @@ fn a_list_under_a_key_reads_that_array() {
         "/repos/a/b/commits/c0ffee/check-runs?per_page=100",
         json!({"total_count": 1, "check_runs": [{"name": "rust"}]}),
     );
-    let runs = fake
-        .api()
-        .list(
-            "/repos/a/b/commits/c0ffee/check-runs?per_page=100",
-            Some("check_runs"),
-            1000,
-        )
-        .expect("runs");
+    let runs = wait(fake.api().list(
+        "/repos/a/b/commits/c0ffee/check-runs?per_page=100",
+        Some("check_runs"),
+        1000,
+    ))
+    .expect("runs");
     assert_eq!(runs, [json!({"name": "rust"})]);
 }
 
@@ -417,8 +412,7 @@ fn a_next_page_on_another_host_is_not_followed() {
         ),
     );
     assert_eq!(
-        fake.api()
-            .list("/repos/a/b/issues", None, 100)
+        wait(fake.api().list("/repos/a/b/issues", None, 100))
             .expect("one page")
             .len(),
         1
@@ -441,19 +435,18 @@ fn a_log_follows_one_redirect_and_a_missing_log_is_not_found() {
     );
     let api = fake.api();
     assert_eq!(
-        api.text("/repos/a/b/actions/jobs/12/logs").as_deref(),
+        wait(api.text("/repos/a/b/actions/jobs/12/logs")).as_deref(),
         Ok("2026-11-23T13:01:19Z one\n")
     );
     assert!(
-        api.text("/repos/a/b/actions/jobs/13/logs")
-            .is_err_and(|e| e.kind == Kind::NotFound)
+        wait(api.text("/repos/a/b/actions/jobs/13/logs")).is_err_and(|e| e.kind == Kind::NotFound)
     );
     fake.reply(
         "/repos/a/b/actions/jobs/15/logs",
         Reply::Redirect("/blobs/12.txt".into()),
     );
     assert_eq!(
-        api.text("/repos/a/b/actions/jobs/15/logs").as_deref(),
+        wait(api.text("/repos/a/b/actions/jobs/15/logs")).as_deref(),
         Ok("2026-11-23T13:01:19Z one\n"),
         "a relative address is on the same host"
     );
@@ -462,8 +455,7 @@ fn a_log_follows_one_redirect_and_a_missing_log_is_not_found() {
         Reply::Redirect("http://elsewhere.invalid/14.txt".into()),
     );
     assert!(
-        api.text("/repos/a/b/actions/jobs/14/logs")
-            .is_err_and(|e| e.kind == Kind::Invalid),
+        wait(api.text("/repos/a/b/actions/jobs/14/logs")).is_err_and(|e| e.kind == Kind::Invalid),
         "never to a plain address on another host"
     );
 }
@@ -476,7 +468,9 @@ fn a_read_that_redirects_is_not_followed() {
         Reply::Redirect(format!("{}/repos/a/c", fake.base)),
     );
     assert_eq!(
-        fake.api().get("/repos/a/b").expect_err("no redirect").kind,
+        wait(fake.api().get("/repos/a/b"))
+            .expect_err("no redirect")
+            .kind,
         Kind::Invalid
     );
     assert_eq!(fake.seen().len(), 1);
@@ -509,7 +503,7 @@ fn a_304_with_nothing_kept_is_asked_again_in_full() {
             Reply::Json(200, json!({"n": 1}), Vec::new()),
         ]),
     );
-    assert_eq!(fake.api().get("/repos/a/b"), Ok(json!({"n": 1})));
+    assert_eq!(wait(fake.api().get("/repos/a/b")), Ok(json!({"n": 1})));
     assert_eq!(fake.seen().len(), 2);
 }
 
@@ -533,7 +527,7 @@ fn a_call_from_one_of_the_daemons_work_threads_is_answered() {
         .build()
         .expect("runtime");
     let got = runtime
-        .block_on(async { tokio::task::spawn_blocking(move || api.get("/repos/a/b")).await })
+        .block_on(async { tokio::task::spawn_blocking(move || wait(api.get("/repos/a/b"))).await })
         .expect("the work ran");
     assert_eq!(got, Ok(json!({"n": 1})));
 }
@@ -583,10 +577,14 @@ fn closes_idle_connections() -> (String, Arc<Mutex<usize>>) {
 fn a_kept_alive_connection_closed_while_idle_is_not_used_again() {
     let (base, taken) = closes_idle_connections();
     let api = Api::new(&base, None).expect("api");
-    assert_eq!(api.get("/a"), Ok(json!({"n": 1})));
+    assert_eq!(wait(api.get("/a")), Ok(json!({"n": 1})));
     // Idle, as between two syncs, while the far end closes the connection.
     std::thread::sleep(std::time::Duration::from_millis(300));
-    assert_eq!(api.get("/b"), Ok(json!({"n": 1})), "the next read works");
+    assert_eq!(
+        wait(api.get("/b")),
+        Ok(json!({"n": 1})),
+        "the next read works"
+    );
     assert_eq!(*taken.lock().expect("count"), 2, "on a new connection");
 }
 

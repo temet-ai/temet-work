@@ -32,12 +32,16 @@ pub const BUILD: &str = env!("TEMET_WORK_BUILD");
 pub fn parts_with(daemon_host: Option<String>, log: Option<&Path>) -> Vec<Box<dyn Part>> {
     #[allow(unused_mut)]
     let mut parts: Vec<Box<dyn Part>> = Vec::new();
+    // One GitHub for its tracker and code host: one client, one store of
+    // answers, one set of webhook channels.
+    #[cfg(any(feature = "tracker-github", feature = "codehost-github"))]
+    let github = github::GitHub::from_env();
     #[cfg(feature = "tracker")]
     {
         #[allow(unused_mut)]
         let mut part = tracker::Trackers::default();
         #[cfg(feature = "tracker-github")]
-        part.add(Box::new(github::tracker::GitHub::default()));
+        part.add_async(std::sync::Arc::new(github.tracker()));
         #[cfg(feature = "tracker-jira")]
         part.add(Box::new(jira::tracker::Jira::default()));
         parts.push(Box::new(part));
@@ -60,7 +64,7 @@ pub fn parts_with(daemon_host: Option<String>, log: Option<&Path>) -> Vec<Box<dy
             part = part.copies(log.with_file_name("copies"));
         }
         #[cfg(feature = "codehost-github")]
-        part.add(Box::new(github::codehost::GitHub::default()));
+        part.add_async(std::sync::Arc::new(github.codehost()));
         #[cfg(feature = "codehost-gitlab")]
         part.add(Box::new(gitlab::codehost::GitLab::default()));
         parts.push(Box::new(part));

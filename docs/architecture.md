@@ -96,8 +96,8 @@ What exists today:
 | `tracker` | the contract (issues, milestones with due dates, the address of a project's issues, comment, close, reopen, create, and retitle, which sets an issue's title for a person's refine), a fake, contract tests, and reading "Depends on" lines. The part syncs each project once a minute, or, while the project's webhook channel is connected, when a delivery says its issues changed and once after each connect ("The event loop", below), reports only changes to issues and to the open milestones and their due dates, keeps each open issue's text from the last sync in memory for `temet-work issue`, and closes each issue once its last pull request has merged. A close in the tracker is not passed to the loop while the issue merges, since its pull request may have closed it; an issue being merged keeps the text of the last sync that listed it. Any other close is a person's and finishes the issue. A title a person's refine wrote is kept against a sync that still lists the old one, as Jira's search does for a while, until a sync lists it or ten minutes have passed |
 | `github::tracker` | issues and milestones through GitHub's REST API with `github::rest`, in the daemon's process; a project's webhook channel through `github::channel`, where an `issues`, `milestone` or `label` delivery says to sync; issues filed, closed, reopened and retitled; signed in with `GITHUB_TOKEN` or `GH_TOKEN`; passes the tracker contract against a fake of the API that answers with responses recorded from GitHub and, read only, against GitHub (`--features live`) |
 | `jira::tracker` | issues, fix versions as milestones, comments, new issues, summaries set with a PUT of `fields.summary`, and transitions to Done and out of it through the Jira Cloud REST API with `curl`, signed in from `JIRA_URL`, `JIRA_USER` and `JIRA_TOKEN`; same contract, live test reads one project (`--features live`) |
-| `codehost` | the contract, a fake and contract tests. The part reads each pull request in review every 30 seconds, or, while its repository's webhook channel is connected, when a delivery names it or the whole repository, once after each connect, and once when it enters review or a new round; with its CI until CI has finished for the round and then without it, reports a conflict and each one a person closed, and otherwise reports CI finished once it has on all of an issue's pull requests, with the names of failing checks; a pull request in review that still shows no run at a later read, while its repository's `ci` is true, is listed as a problem until it has one; it merges them when the loop asks, in the plan's order, each after the previous repository's main pipeline passed, and sends a draft back to its author in place of merging it. A pull request a person closed without merging, found at a read in review or at the merge, is dropped from the issue and its CI no longer counts; the issue goes back to its author, or, already there, gets one more fix, and its running reviewer and arbiter are stopped, so the author reopens it if its branch still exists or opens another, and names that with `ready`. Each pull request's branch is reported the first time a read finds it and again when it changes, and an author's brief names it with how to check it out. It answers `change`, `show` and `search` from one bare copy of each repository (no working tree, no build folder), kept under `copies/` beside the event log and shared by every reader: the first read clones it from the address the service gives, a read at the default branch's head or a pull request's head (the ref the service names) fetches that head first, and a read at a commit the copy holds fetches nothing. Those reads run as work the daemon puts on a thread of its own, so the loop does not wait on a fetch. It answers `ci` from the service: each check's state and each failing one's log, and asks for one pull request at the same moment share one call (`docs/commands.md`, "Reading code and CI") |
-| `github::codehost` | pull requests through GitHub's REST API with `github::rest`, in the daemon's process, and a repository's webhook channel through `github::channel`, where a delivery about a pull request, a review or CI names the pull requests to read, and a push to the default branch or CI that names none says to read each; with whether each is a draft, its branch, and every check run and status of its head commit, merged with `squash` unless the `merge` setting says otherwise; for `ci`, each failing Actions job's log cut to the lines its failed steps wrote, by the steps' times, read once and kept in memory, the newest 64 up to 16 MB together; clones from `https://HOST/REPO.git` and reads a pull request's head at `refs/pull/N/head`; passes the contract against a fake of the API that answers with responses recorded from GitHub and, read only, against GitHub (`--features live`) |
+| `codehost` | the contract, a fake and contract tests. The part reads each pull request in review every 30 seconds, or, while its repository's webhook channel is connected, when a delivery names it or the whole repository, once after each connect, and once when it enters review or a new round; with its CI until CI has finished for the round and then without it, reports a conflict and each one a person closed, and otherwise reports CI finished once it has on all of an issue's pull requests, with the names of failing checks; a pull request in review that still shows no run at a later read, while its repository's `ci` is true, is listed as a problem until it has one; it merges them when the loop asks, in the plan's order, each after the previous repository's main pipeline passed, and sends a draft back to its author in place of merging it. A pull request a person closed without merging, found at a read in review or at the merge, is dropped from the issue and its CI no longer counts; the issue goes back to its author, or, already there, gets one more fix, and its running reviewer and arbiter are stopped, so the author reopens it if its branch still exists or opens another, and names that with `ready`. Each pull request's branch is reported the first time a read finds it and again when it changes, and an author's brief names it with how to check it out. It answers `change`, `show` and `search` from one bare copy of each repository (no working tree, no build folder), kept under `copies/` beside the event log and shared by every reader: the first read clones it from the address the service gives, a read at the default branch's head or a pull request's head (the ref the service names) fetches that head first, and a read at a commit the copy holds fetches nothing. Those reads run as work the daemon puts on a thread of its pool, so the loop does not wait on a fetch. It answers `ci` from the checks its own read in review holds while they hold, and otherwise from the service: each check's state and each failing one's log, and asks for one pull request at the same moment share one call (`docs/commands.md`, "Reading code and CI"). While an issue merges, the main pipeline it waits on is read every 30 seconds, or, while the repository's channel is connected and it runs, when a delivery says the default branch or its CI changed |
+| `github::codehost` | pull requests through GitHub's REST API with `github::rest`, in the daemon's process, and a repository's webhook channel through `github::channel`, where a delivery about a pull request, a review or CI names the pull requests to read, and a push to the default branch or CI that names none says to read each; with whether each is a draft, its branch and head commit, and every check run and status of its head commit, which a read with CI gives the part, merged with `squash` unless the `merge` setting says otherwise; for `ci`, each failing Actions job's log cut to the lines its failed steps wrote, by the steps' times, read once and kept in memory, the newest 64 up to 16 MB together; clones from `https://HOST/REPO.git` and reads a pull request's head at `refs/pull/N/head`; passes the contract against a fake of the API that answers with responses recorded from GitHub and, read only, against GitHub (`--features live`) |
 | `gitlab::codehost` | merge requests through `glab` and its sign-in, with each one's source branch, merged with `--squash`, `--rebase` or neither; a pipeline reads as failed once a job that may not fail has failed; each job of a merge request's pipeline, with each failed job's log; clones from `https://HOST/REPO.git` and reads a merge request's head at `refs/merge-requests/N/head`; passes the contract on recorded output and, read only, against GitLab (`--features live`) |
 | `store` | the event log: one JSON line per event, numbered from 1, synced before it counts; a half-written last line is dropped on reading, a damaged earlier line is an error; replaying the log gives the same state as applying the events |
 | mike | a skeleton |
@@ -291,8 +291,9 @@ time `Host::advance` takes, and the loop is called when the next one may start (
 
 ## The event loop
 
-`temet-workd` runs on tokio (`src/daemon.rs`). One task owns the world and the event log, and
-does no I/O. Everything reaches it through one bounded inbox:
+`temet-workd` runs on tokio (`src/daemon.rs`). One task owns the world and the event log. Its
+only I/O is the log's writes, with one sync per batch, and lines to standard error; the
+parts' I/O runs elsewhere. Everything reaches it through one bounded inbox:
 
 - a request from the socket, from a thread per connection;
 - the work a part asked for, coming back;
@@ -308,9 +309,11 @@ something comes in. Nothing runs on a fixed clock.
 
 A part decides on the loop, and `carry_out` returns its I/O as work
 (`Outcome::Later { events, work }`, `crates/core/src/work.rs`). The events are logged at once,
-so an agent being started is numbered before the next one; the work runs on the
-daemon's pool of blocking threads (at most 32 at once) or as a future on the runtime, and what
-it brings back goes to the same part's `settled`, which says what it leads to against the world
+so an agent being started is numbered before the next one; the work runs as a future
+on the runtime, or, when it blocks, on the daemon's pool of blocking threads, at most 32 pieces
+at once, which a read of code a socket request asks for (`change`, `show`, `search`, `screen`,
+and `ci` on a code host whose calls block) shares; a `ci` on GitHub is a future. What it
+brings back goes to the same part's `settled`, which says what it leads to against the world
 as it is then. A command that waits on a part, such as filing an issue or a person's refine,
 gets a ticket that `Host::settle` answers when the work comes back; the loop answers other
 requests meanwhile. Tests and `temet-workd --once` use a host made with `Host::new`, which runs
@@ -324,7 +327,12 @@ latest. The desktop app follows it this way.
 A fact is read once, in one place, each time it can have changed, and shared as an event:
 other parts, front ends and agents' MCP tools read the world or follow the view, and do not
 call the service. GitHub's two modules call its REST API from the daemon's process with
-temet-work's own client, `github::rest` (`crates/services/github/src/rest.rs`), built as radar's GitHub client is: every read
+temet-work's own client, `github::rest` (`crates/services/github/src/rest.rs`), one for both
+(`github::GitHub`): one pool of connections and one store of answers. Its calls are futures on
+the daemon's runtime, and a code host's or tracker's calls take `&self`, so reads, merges and
+`ci` asks on one service run side by side; a service whose calls block, as GitLab's and Jira's
+do, is held behind one lock (`codehost::Blocked`, `tracker::Blocked`) and called on the pool.
+The client is built as radar's GitHub client is: every read
 goes with the ETag of the last whole answer to it, so an unchanged one comes back 304, costs no
 rate limit and is answered from what the client kept; a write is sent once and never tried
 again by the client; each request has a connect timeout and a timeout, and a body has a cap; a
@@ -333,21 +341,28 @@ services still start `glab` and `curl` for each call.
 
 A pull request in review is read every `ci_every` with its CI only until CI has finished for the
 round (`ChecksFinished`); after that only a conflict, a close or a new branch can change what the
-loop does, so the pull request is read alone, as it is before a merge. An agent's `ci` asks the
-code host with the same client, so checks the daemon has read come back 304 from what it kept;
-asks for one pull request at the same moment share one call (`codehost::share`), and GitHub's
-module reads a failed job's log once and keeps it, since a finished job never changes. With
-nothing changing, an hour costs only conditional reads (`tests/quiet_hour.rs`).
+loop does, so the pull request is read alone, as it is before a merge. A read with CI gives each
+check of the head commit, which the part keeps, and an agent's `ci` is answered from them while
+they hold: until a delivery names the pull request, a read finds another head, or the issue
+leaves review while no channel says when the pull request changes. Otherwise `ci` asks the code
+host with the same client, so checks the daemon has read come back 304 from what it kept; asks
+for one pull request at the same moment share one call (`codehost::share`), and GitHub's module
+reads a failed job's log once and keeps it, since a finished job never changes. With nothing
+changing, an hour costs only conditional reads (`tests/quiet_hour.rs`).
 
 A GitHub project can name a webhook channel (`webhook_channel`, `docs/configuration.md`): an
 address that streams the repository's webhook deliveries as server-sent events, in smee's
-protocol. `github::channel` holds one connection per channel, on a thread of its own, through
-the daemon's own HTTP client, shared by the tracker and code-host services, and connects again
-after a drop, waiting from 1 s up to a minute. It checks each delivery's `X-Hub-Signature-256`
+protocol. `github::channel` holds one connection per channel, shared by the tracker and
+code-host services, as a task on the daemon's runtime, through the daemon's own HTTP client, the
+REST API's. The task waits on the stream, on a stop its last follower sends as it goes, and on
+the idle deadline at once, so it does nothing until one of them comes. It connects again after
+a drop, waiting from 1 s up to a minute, and starts again from 1 s only after a connection
+carried more than its first event or lasted 30 s, so a channel that accepts and closes at once
+is not asked every second. It checks each delivery's `X-Hub-Signature-256`
 against the repository's secret, from a file only its owner may read, over the body as the
 channel carries it, which smee keeps byte for byte. A delivery only wakes a read: of its payload
-only the event, the repository, the pull request numbers it names and whether it pushed to the
-default branch are used, to choose what to read, and the read asks the REST API as the timer
+only the event, the repository, the pull request numbers it names and whether it pushed to or
+ran CI on the default branch are used, to choose what to read, and the read asks the REST API as the timer
 does. Each service turns deliveries into what its part needs (`tracker::Channel`,
 `codehost::Channel`) and calls the part's wake.
 
@@ -356,17 +371,22 @@ does. Each service turns deliveries into what its part needs (`tracker::Channel`
 | `issues`, `milestone`, `label` | the tracker part's sync of that project |
 | `pull_request`, `pull_request_review`, `check_suite`, `check_run`, `workflow_run` | the code-host part's read of each pull request in review it names, with CI while the round's CI has not finished |
 | `status`, CI that names no pull request | the code-host part's read of each of the repository's pull requests in review |
-| a `push` to the default branch | the code-host part's read of each of the repository's pull requests in review, at once and again `ci_every` later: GitHub works out whether each one now conflicts after the push, and sends nothing once it has |
+| a `push` to the default branch | the code-host part's read of each of the repository's pull requests in review, at once and again `ci_every` later: GitHub works out whether each one now conflicts after the push, and sends nothing once it has; and the read of the main pipeline a merge waits on |
+| CI on the default branch | the code-host part's read of the main pipeline a merge waits on, at the next ask to merge |
 
 Neither part reads a project every `sync_every` or `ci_every` while its channel is connected;
 a read that failed is tried again after that time, and so is a read of a pull request that found
 no CI run, once: no delivery may come for it, since CI that skips the change, or a pull request
-that conflicts, starts no run, and the second read lists the problem or reports the conflict. Each connect gives one sync and one
-read of each pull request in review, for what came while it was down, and a pull request that
+that conflicts, starts no run, and the second read lists the problem or reports the conflict.
+Nor is the main pipeline a merge waits on read every `ci_every` while it runs; one with no run
+yet, or whose read failed, is. Each connect gives one sync and one read of each pull request in
+review, for what came while it was down, at most once each `sync_every` and `ci_every`, so a
+channel that keeps dropping is not read again at each connect; and a pull request that
 enters review or a new round while it is connected is read once, since its delivery may have
-come before. When the channel drops, the timers run again. Each part reports the channel's state
-when its service's differs from the world's (`Event::ChannelChanged`: connected, lost or off),
-and the view carries it. The deliveries themselves are not events: they change nothing the loop
+come before. When the channel drops, the timers run again. The part whose service says it reports
+a channel's state (`Channel::reports`: of GitHub's two, the first to follow the repository)
+reports it when its service's differs from the world's (`Event::ChannelChanged`: connected, lost
+or off), so each change is logged once, and the view carries it. The deliveries themselves are not events: they change nothing the loop
 holds until the read they wake reports. With the channel connected and nothing changing, an
 hour makes no request (`tests/quiet_hour.rs`).
 

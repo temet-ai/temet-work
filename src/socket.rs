@@ -656,9 +656,11 @@ pub type Then = Box<
 pub enum Answered {
     /// The reply, made now.
     Now(Reply),
-    /// A read of code that may fetch from a code host: run it on a thread of
-    /// its own and send what it gives.
+    /// A read of code that may fetch from a code host and blocks: run it on a
+    /// thread of the daemon's pool and send what it gives.
     Later(Box<dyn FnOnce() -> Reply + Send>),
+    /// The same as a future: run it on the daemon's runtime.
+    Future(std::pin::Pin<Box<dyn std::future::Future<Output = Reply> + Send>>),
     /// A command waiting on a part's work, such as filing an issue: once the
     /// host answers `ticket`, `then` makes the reply, or waits again.
     Waiting {
@@ -674,6 +676,7 @@ impl std::fmt::Debug for Answered {
         match self {
             Self::Now(reply) => f.debug_tuple("Now").field(reply).finish(),
             Self::Later(_) => f.write_str("Later(..)"),
+            Self::Future(_) => f.write_str("Future(..)"),
             Self::Waiting { ticket, .. } => f
                 .debug_struct("Waiting")
                 .field("ticket", ticket)
@@ -690,6 +693,7 @@ impl Answered {
         match self {
             Self::Now(reply) => reply,
             Self::Later(work) => work(),
+            Self::Future(future) => temet_work_core::work::block_on(future),
             Self::Waiting { .. } => Reply::Refused {
                 why: "the command waits on work the daemon runs apart".into(),
             },
@@ -792,6 +796,12 @@ pub fn answer_or_defer(
                 Err(why) => Reply::Refused { why },
             }))
         }
+        Ok(temet_work_core::Answer::Future(future)) => Answered::Future(Box::pin(async move {
+            match future.await {
+                Ok(text) => Reply::Done { text },
+                Err(why) => Reply::Refused { why },
+            }
+        })),
         Err(why) => Answered::Now(Reply::Refused { why }),
     })
 }

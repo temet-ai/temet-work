@@ -55,16 +55,20 @@ pub enum Answer {
     /// Work that makes the text, or the reason it could not, run away from the
     /// daemon's loop: it may fetch from a code host, and the loop answers other
     /// requests and polls its parts meanwhile. It holds no part, only what the
-    /// read needs.
+    /// read needs. It blocks, so the daemon runs it on a thread of its pool.
     Later(Box<dyn FnOnce() -> Result<String, String> + Send>),
+    /// The same as a future, which the daemon runs on its runtime, where
+    /// waiting on the network holds no thread.
+    Future(std::pin::Pin<Box<dyn std::future::Future<Output = Result<String, String>> + Send>>),
 }
 
 impl Answer {
-    /// The text, making it now for [`Answer::Later`].
+    /// The text, making it now for [`Answer::Later`] and [`Answer::Future`].
     pub fn wait(self) -> Result<String, String> {
         match self {
             Self::Now(text) => Ok(text),
             Self::Later(work) => work(),
+            Self::Future(future) => work::block_on(future),
         }
     }
 }
@@ -74,6 +78,7 @@ impl std::fmt::Debug for Answer {
         match self {
             Self::Now(text) => f.debug_tuple("Now").field(text).finish(),
             Self::Later(_) => f.write_str("Later(..)"),
+            Self::Future(_) => f.write_str("Future(..)"),
         }
     }
 }
@@ -124,9 +129,10 @@ pub trait Part: Send {
         Vec::new()
     }
 
-    /// Carries out `effect` if it is this part's to do.
-    fn carry_out(&mut self, effect: &Effect, world: &World) -> Outcome {
-        let _ = (effect, world);
+    /// Carries out `effect` if it is this part's to do. `now_ms` is the
+    /// daemon's clock, as in [`Part::due`].
+    fn carry_out(&mut self, effect: &Effect, world: &World, now_ms: u64) -> Outcome {
+        let _ = (effect, world, now_ms);
         Outcome::NotMine
     }
 

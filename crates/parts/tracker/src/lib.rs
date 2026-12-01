@@ -9,6 +9,8 @@ pub mod channel;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
+use std::future::Future;
+use std::pin::Pin;
 use std::sync::{Arc, Mutex, PoisonError};
 
 use temet_work_core::ids::{IssueId, MilestoneId, ProjectId};
@@ -85,9 +87,76 @@ impl fmt::Display for TrackerError {
 
 impl std::error::Error for TrackerError {}
 
+/// What a call to a tracker comes back as: a future of its answer. The part
+/// runs it on the daemon's runtime, or, for a service whose calls block
+/// ([`Tracker::blocks`]), on a thread of the daemon's pool.
+pub type Call<'a, T> = Pin<Box<dyn Future<Output = Result<T, TrackerError>> + Send + 'a>>;
+
 /// One tracker, added by a service. `project` is the tracker's own name
-/// for the project (`owner/repo`, a Jira key).
-pub trait Tracker: Send {
+/// for the project (`owner/repo`, a Jira key). Its calls take `&self`, so the
+/// part makes as many at once as it has work for.
+pub trait Tracker: Send + Sync {
+    /// A short, stable id: the name of the service that adds it (`github`).
+    fn id(&self) -> &'static str;
+
+    /// The project's open issues.
+    fn issues<'a>(&'a self, project: &'a str) -> Call<'a, Vec<TrackedIssue>>;
+
+    /// The project's open milestones, each with its due date when it has one.
+    fn milestones<'a>(&'a self, project: &'a str) -> Call<'a, Vec<TrackedMilestone>>;
+
+    /// The web address of the project's issues, made from its name and the
+    /// service's own settings, such as the host it reaches; none when the
+    /// service cannot say. It asks the tracker nothing.
+    fn address(&self, project: &str) -> Option<String>;
+
+    /// Whether the issue is closed. An error, `NotFound` among them, when the
+    /// tracker cannot say.
+    fn closed<'a>(&'a self, project: &'a str, key: &'a str) -> Call<'a, bool>;
+
+    /// Adds a comment to an issue.
+    fn comment<'a>(&'a self, project: &'a str, key: &'a str, text: &'a str) -> Call<'a, ()>;
+
+    /// Closes an issue. One already closed counts as closed.
+    fn close<'a>(&'a self, project: &'a str, key: &'a str) -> Call<'a, ()>;
+
+    /// Reopens a closed issue, so the tracker lists it as open again. One
+    /// already open counts as reopened.
+    fn reopen<'a>(&'a self, project: &'a str, key: &'a str) -> Call<'a, ()>;
+
+    /// Gives an issue a new title, for a person's refine. An error, `NotFound`
+    /// among them, when the tracker has no such issue or refuses the title.
+    fn retitle<'a>(&'a self, project: &'a str, key: &'a str, title: &'a str) -> Call<'a, ()>;
+
+    /// Files a new open issue in the project, in `milestone` when one is named,
+    /// and returns it as the tracker will list it.
+    fn create<'a>(
+        &'a self,
+        project: &'a str,
+        title: &'a str,
+        body: &'a str,
+        milestone: Option<&'a str>,
+    ) -> Call<'a, TrackedIssue>;
+
+    /// Where the service hears, without asking, that a project's issues or
+    /// milestones changed ([`channel`]); none for a service that has no such
+    /// channel. The part asks for it once, when the service is added.
+    fn channel(&self) -> Option<Arc<dyn Channel>> {
+        None
+    }
+
+    /// Whether its calls block the thread that polls them, as a service that
+    /// runs a program per call does ([`Blocked`]): the part then runs them on a
+    /// thread of the daemon's pool, not on its runtime.
+    fn blocks(&self) -> bool {
+        false
+    }
+}
+
+/// A tracker whose calls block, as one that runs a program for each and
+/// waits on it. The part holds it in a [`Blocked`], which makes one call at a
+/// time, on a thread of the daemon's pool. Each call is [`Tracker`]'s.
+pub trait BlockingTracker: Send {
     /// A short, stable id: the name of the service that adds it (`github`).
     fn id(&self) -> &'static str;
 
@@ -135,6 +204,172 @@ pub trait Tracker: Send {
     /// channel. The part asks for it once, when the service is added.
     fn channel(&self) -> Option<Arc<dyn Channel>> {
         None
+    }
+}
+
+impl<T: BlockingTracker + ?Sized> BlockingTracker for Box<T> {
+    fn id(&self) -> &'static str {
+        (**self).id()
+    }
+    fn issues(&mut self, project: &str) -> Result<Vec<TrackedIssue>, TrackerError> {
+        (**self).issues(project)
+    }
+    fn milestones(&mut self, project: &str) -> Result<Vec<TrackedMilestone>, TrackerError> {
+        (**self).milestones(project)
+    }
+    fn closed(&mut self, project: &str, key: &str) -> Result<bool, TrackerError> {
+        (**self).closed(project, key)
+    }
+    fn comment(&mut self, project: &str, key: &str, text: &str) -> Result<(), TrackerError> {
+        (**self).comment(project, key, text)
+    }
+    fn close(&mut self, project: &str, key: &str) -> Result<(), TrackerError> {
+        (**self).close(project, key)
+    }
+    fn reopen(&mut self, project: &str, key: &str) -> Result<(), TrackerError> {
+        (**self).reopen(project, key)
+    }
+    fn retitle(&mut self, project: &str, key: &str, title: &str) -> Result<(), TrackerError> {
+        (**self).retitle(project, key, title)
+    }
+    fn create(
+        &mut self,
+        project: &str,
+        title: &str,
+        body: &str,
+        milestone: Option<&str>,
+    ) -> Result<TrackedIssue, TrackerError> {
+        (**self).create(project, title, body, milestone)
+    }
+    fn address(&self, project: &str) -> Option<String> {
+        (**self).address(project)
+    }
+    fn channel(&self) -> Option<Arc<dyn Channel>> {
+        (**self).channel()
+    }
+}
+
+impl<T: BlockingTracker + ?Sized> BlockingTracker for &mut T {
+    fn id(&self) -> &'static str {
+        (**self).id()
+    }
+    fn issues(&mut self, project: &str) -> Result<Vec<TrackedIssue>, TrackerError> {
+        (**self).issues(project)
+    }
+    fn milestones(&mut self, project: &str) -> Result<Vec<TrackedMilestone>, TrackerError> {
+        (**self).milestones(project)
+    }
+    fn closed(&mut self, project: &str, key: &str) -> Result<bool, TrackerError> {
+        (**self).closed(project, key)
+    }
+    fn comment(&mut self, project: &str, key: &str, text: &str) -> Result<(), TrackerError> {
+        (**self).comment(project, key, text)
+    }
+    fn close(&mut self, project: &str, key: &str) -> Result<(), TrackerError> {
+        (**self).close(project, key)
+    }
+    fn reopen(&mut self, project: &str, key: &str) -> Result<(), TrackerError> {
+        (**self).reopen(project, key)
+    }
+    fn retitle(&mut self, project: &str, key: &str, title: &str) -> Result<(), TrackerError> {
+        (**self).retitle(project, key, title)
+    }
+    fn create(
+        &mut self,
+        project: &str,
+        title: &str,
+        body: &str,
+        milestone: Option<&str>,
+    ) -> Result<TrackedIssue, TrackerError> {
+        (**self).create(project, title, body, milestone)
+    }
+    fn address(&self, project: &str) -> Option<String> {
+        (**self).address(project)
+    }
+    fn channel(&self) -> Option<Arc<dyn Channel>> {
+        (**self).channel()
+    }
+}
+
+/// A [`BlockingTracker`] as a [`Tracker`]: one call at a time, each made when
+/// its future is first polled, which the part does on a thread of the daemon's
+/// pool ([`Tracker::blocks`]).
+pub struct Blocked<T> {
+    tracker: Mutex<T>,
+    id: &'static str,
+    channel: Option<Arc<dyn Channel>>,
+}
+
+impl<T: BlockingTracker> Blocked<T> {
+    /// `tracker`, made one call at a time.
+    pub fn new(tracker: T) -> Self {
+        Self {
+            id: tracker.id(),
+            channel: tracker.channel(),
+            tracker: Mutex::new(tracker),
+        }
+    }
+
+    fn now<R>(&self, f: impl FnOnce(&mut T) -> Result<R, TrackerError>) -> Result<R, TrackerError> {
+        f(&mut self.tracker.lock().unwrap_or_else(PoisonError::into_inner))
+    }
+}
+
+impl<T: BlockingTracker> Tracker for Blocked<T> {
+    fn id(&self) -> &'static str {
+        self.id
+    }
+
+    fn issues<'a>(&'a self, project: &'a str) -> Call<'a, Vec<TrackedIssue>> {
+        Box::pin(async move { self.now(|t| t.issues(project)) })
+    }
+
+    fn milestones<'a>(&'a self, project: &'a str) -> Call<'a, Vec<TrackedMilestone>> {
+        Box::pin(async move { self.now(|t| t.milestones(project)) })
+    }
+
+    /// None while a call holds the tracker, so the daemon's loop never waits
+    /// on one: the part asks again later.
+    fn address(&self, project: &str) -> Option<String> {
+        self.tracker.try_lock().ok()?.address(project)
+    }
+
+    fn closed<'a>(&'a self, project: &'a str, key: &'a str) -> Call<'a, bool> {
+        Box::pin(async move { self.now(|t| t.closed(project, key)) })
+    }
+
+    fn comment<'a>(&'a self, project: &'a str, key: &'a str, text: &'a str) -> Call<'a, ()> {
+        Box::pin(async move { self.now(|t| t.comment(project, key, text)) })
+    }
+
+    fn close<'a>(&'a self, project: &'a str, key: &'a str) -> Call<'a, ()> {
+        Box::pin(async move { self.now(|t| t.close(project, key)) })
+    }
+
+    fn reopen<'a>(&'a self, project: &'a str, key: &'a str) -> Call<'a, ()> {
+        Box::pin(async move { self.now(|t| t.reopen(project, key)) })
+    }
+
+    fn retitle<'a>(&'a self, project: &'a str, key: &'a str, title: &'a str) -> Call<'a, ()> {
+        Box::pin(async move { self.now(|t| t.retitle(project, key, title)) })
+    }
+
+    fn create<'a>(
+        &'a self,
+        project: &'a str,
+        title: &'a str,
+        body: &'a str,
+        milestone: Option<&'a str>,
+    ) -> Call<'a, TrackedIssue> {
+        Box::pin(async move { self.now(|t| t.create(project, title, body, milestone)) })
+    }
+
+    fn channel(&self) -> Option<Arc<dyn Channel>> {
+        self.channel.clone()
+    }
+
+    fn blocks(&self) -> bool {
+        true
     }
 }
 
@@ -230,7 +465,7 @@ impl FakeTracker {
     }
 }
 
-impl Tracker for FakeTracker {
+impl BlockingTracker for FakeTracker {
     fn id(&self) -> &'static str {
         self.id
     }
@@ -374,7 +609,8 @@ impl Tracker for FakeTracker {
 
 /// The contract every tracker service runs.
 pub mod contract {
-    use super::Tracker;
+    use super::{Blocked, BlockingTracker, Tracker};
+    use temet_work_core::work::block_on;
 
     /// What a tracker's tests supply.
     pub trait Harness {
@@ -397,12 +633,20 @@ pub mod contract {
         if ok { Ok(()) } else { Err(what.to_string()) }
     }
 
-    /// Runs the contract. Returns the first step that failed, in words.
-    pub fn check(tracker: &mut dyn Tracker, harness: &dyn Harness) -> Result<(), String> {
+    /// Runs the contract against a tracker whose calls block, one call at a
+    /// time. Returns the first step that failed, in words.
+    pub fn check_blocking(
+        tracker: &mut dyn BlockingTracker,
+        harness: &dyn Harness,
+    ) -> Result<(), String> {
+        check(&Blocked::new(tracker), harness)
+    }
+
+    /// Runs the contract, each call to its end on this thread. Returns the
+    /// first step that failed, in words.
+    pub fn check(tracker: &dyn Tracker, harness: &dyn Harness) -> Result<(), String> {
         let project = harness.project();
-        let issues = tracker
-            .issues(&project)
-            .map_err(|e| format!("issues: {e}"))?;
+        let issues = block_on(tracker.issues(&project)).map_err(|e| format!("issues: {e}"))?;
         ensure(!issues.is_empty(), "a project with open issues lists them")?;
         let mut keys: Vec<&str> = issues.iter().map(|i| i.key.as_str()).collect();
         keys.sort_unstable();
@@ -412,9 +656,8 @@ pub mod contract {
             issues.iter().all(|i| !i.title.is_empty() && !i.closed),
             "every listed issue has a title and is open",
         )?;
-        let milestones = tracker
-            .milestones(&project)
-            .map_err(|e| format!("milestones: {e}"))?;
+        let milestones =
+            block_on(tracker.milestones(&project)).map_err(|e| format!("milestones: {e}"))?;
         ensure(
             milestones
                 .iter()
@@ -433,11 +676,11 @@ pub mod contract {
         )?;
         let first = &issues[0].key;
         ensure(
-            tracker.closed(&project, first) == Ok(false),
+            block_on(tracker.closed(&project, first)) == Ok(false),
             "a listed open issue is not closed",
         )?;
         ensure(
-            tracker.closed(&project, "999999999").is_err(),
+            block_on(tracker.closed(&project, "999999999")).is_err(),
             "an issue the tracker does not have is an error, not open or closed",
         )?;
         ensure(
@@ -450,9 +693,9 @@ pub mod contract {
         if harness.may_create() {
             let milestone = &milestones[0].title;
             let body = format!("Filed by the contract check.\nDepends on #{first}");
-            let created = tracker
-                .create(&project, "Contract check", &body, Some(milestone))
-                .map_err(|e| format!("create: {e}"))?;
+            let created =
+                block_on(tracker.create(&project, "Contract check", &body, Some(milestone)))
+                    .map_err(|e| format!("create: {e}"))?;
             ensure(
                 created.title == "Contract check"
                     && created.milestone.as_deref() == Some(milestone.as_str())
@@ -463,8 +706,7 @@ pub mod contract {
                 !issues.iter().any(|i| i.key == created.key),
                 "a created issue has a key of its own",
             )?;
-            let listed = tracker
-                .issues(&project)
+            let listed = block_on(tracker.issues(&project))
                 .map_err(|e| format!("issues after create: {e}"))?;
             ensure(
                 listed.iter().any(|i| {
@@ -479,50 +721,41 @@ pub mod contract {
         }
         if let Some(key) = harness.writable_issue() {
             let title = "Contract check: a new title";
-            tracker
-                .retitle(&project, &key, title)
+            block_on(tracker.retitle(&project, &key, title))
                 .map_err(|e| format!("retitle: {e}"))?;
-            let retitled = tracker
-                .issues(&project)
+            let retitled = block_on(tracker.issues(&project))
                 .map_err(|e| format!("issues after retitle: {e}"))?;
             ensure(
                 retitled.iter().any(|i| i.key == key && i.title == title),
                 "a retitled issue is then listed with its new title",
             )?;
             ensure(
-                tracker.retitle(&project, "999999999", title).is_err(),
+                block_on(tracker.retitle(&project, "999999999", title)).is_err(),
                 "retitling an issue the tracker does not have is an error",
             )?;
-            tracker
-                .comment(&project, &key, "contract check")
+            block_on(tracker.comment(&project, &key, "contract check"))
                 .map_err(|e| format!("comment: {e}"))?;
-            tracker
-                .close(&project, &key)
-                .map_err(|e| format!("close: {e}"))?;
-            let after = tracker
-                .issues(&project)
+            block_on(tracker.close(&project, &key)).map_err(|e| format!("close: {e}"))?;
+            let after = block_on(tracker.issues(&project))
                 .map_err(|e| format!("issues after close: {e}"))?;
             ensure(
                 !after.iter().any(|i| i.key == key),
                 "a closed issue is no longer listed as open",
             )?;
-            tracker
-                .reopen(&project, &key)
-                .map_err(|e| format!("reopen: {e}"))?;
-            let reopened = tracker
-                .issues(&project)
+            block_on(tracker.reopen(&project, &key)).map_err(|e| format!("reopen: {e}"))?;
+            let reopened = block_on(tracker.issues(&project))
                 .map_err(|e| format!("issues after reopen: {e}"))?;
             ensure(
                 reopened.iter().any(|i| i.key == key && !i.closed),
                 "a reopened issue is listed as open again",
             )?;
             ensure(
-                tracker.reopen(&project, &key).is_ok(),
+                block_on(tracker.reopen(&project, &key)).is_ok(),
                 "reopening an open issue counts as reopened",
             )?;
         }
         ensure(
-            tracker.issues("no-such/project").is_err(),
+            block_on(tracker.issues("no-such/project")).is_err(),
             "an unknown project is an error, not an empty list",
         )?;
         Ok(())
@@ -563,6 +796,12 @@ pub struct Trackers {
     connected: BTreeSet<ProjectId>,
     /// The connects of each followed channel the part has taken in.
     connects: BTreeMap<ProjectId, u64>,
+    /// The projects whose channel connected again and that are owed one sync
+    /// for what came while it was down, with when it was owed: at most one
+    /// each `sync_every`.
+    owed: BTreeMap<ProjectId, u64>,
+    /// When each project's last sync for a connect started.
+    caught_up: BTreeMap<ProjectId, u64>,
     /// The projects a delivery or a connect says to sync, until the sync starts.
     pending: BTreeSet<ProjectId>,
     /// Why the last delivery on a project's channel was refused, until one is
@@ -576,54 +815,59 @@ pub struct Trackers {
 /// tracker's name for the project, and the channel's address.
 type Followed = (String, String, String);
 
-/// A tracker service, shared with the work that calls it, which holds it for
-/// one call at a time.
-type Held = Arc<Mutex<Box<dyn Tracker>>>;
+/// A tracker service, shared with the work that calls it. Its calls take
+/// `&self`, so any number run at once.
+type Held = Arc<dyn Tracker>;
 
 /// A tracker service in the part, with the addresses it gave.
 struct Adapter {
     id: &'static str,
     tracker: Held,
     /// The address of each name's issues, as the service gave it.
-    addresses: Mutex<BTreeMap<String, Option<String>>>,
+    addresses: Mutex<BTreeMap<String, String>>,
     /// Where the service hears that a project changed, if it can.
     channel: Option<Arc<dyn Channel>>,
 }
 
 impl Adapter {
-    fn new(tracker: Box<dyn Tracker>) -> Self {
+    fn new(tracker: Held) -> Self {
         Self {
             id: tracker.id(),
             channel: tracker.channel(),
-            tracker: Arc::new(Mutex::new(tracker)),
+            tracker,
             addresses: Mutex::default(),
         }
     }
 
-    /// The address of `name`'s issues. It is asked of the service once, when no
-    /// work holds it, and kept: it changes only with the configuration.
+    /// The address of `name`'s issues. It is asked of the service until it
+    /// gives one, and kept: it changes only with the configuration.
     fn address(&self, name: &str) -> Option<String> {
         let mut kept = self
             .addresses
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
         if let Some(a) = kept.get(name) {
-            return a.clone();
+            return Some(a.clone());
         }
-        let given = self.tracker.try_lock().ok()?.address(name);
+        let given = self.tracker.address(name)?;
         kept.insert(name.to_string(), given.clone());
-        given
+        Some(given)
     }
 }
 
-/// Calls the tracker `held`, from work: a call that panics fails as an error.
-fn call<T>(
-    held: &Held,
-    f: impl FnOnce(&mut dyn Tracker) -> Result<T, TrackerError>,
-) -> Result<T, TrackerError> {
-    let mut tracker = held.lock().unwrap_or_else(PoisonError::into_inner);
-    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| f(tracker.as_mut())))
-        .unwrap_or_else(|_| Err(TrackerError::Other("the tracker call panicked".into())))
+/// Work that runs `f`, bringing back `lost` with the reason when it panics:
+/// on the daemon's runtime, or, when `blocks`, on a thread of its pool, as a
+/// call to a [`Blocked`] tracker needs.
+fn work<T: std::any::Any + Send>(
+    blocks: bool,
+    f: impl Future<Output = T> + Send + 'static,
+    lost: impl FnOnce(String) -> T + Send + 'static,
+) -> Work {
+    if blocks {
+        Work::blocking_or(move || temet_work_core::work::block_on(f), lost)
+    } else {
+        Work::future_or(f, lost)
+    }
 }
 
 /// What a sync read from a source's tracker.
@@ -933,9 +1177,18 @@ impl Trackers {
         open
     }
 
-    /// Adds a tracker. The root package calls this once per compiled-in service.
-    pub fn add(&mut self, adapter: Box<dyn Tracker>) {
-        let adapter = Adapter::new(adapter);
+    /// Adds a tracker whose calls block, as one that runs a program per call:
+    /// the part makes one call to it at a time, on a thread of the daemon's
+    /// pool ([`Blocked`]). The root package calls this or
+    /// [`Trackers::add_async`] once per compiled-in service.
+    pub fn add(&mut self, tracker: Box<dyn BlockingTracker>) {
+        self.add_async(Arc::new(Blocked::new(tracker)));
+    }
+
+    /// Adds a tracker whose calls are futures, run on the daemon's runtime, as
+    /// many at once as there is work for.
+    pub fn add_async(&mut self, tracker: Arc<dyn Tracker>) {
+        let adapter = Adapter::new(tracker);
         if let Some(channel) = &adapter.channel {
             channel.wake_with(self.wake.clone());
         }
@@ -943,10 +1196,12 @@ impl Trackers {
     }
 
     /// Follows the channel each project's `webhook_channel` setting names, on
-    /// its tracker's service, and takes in what each brought: a delivery or a
-    /// connect marks the project to sync. Returns the channels' states the
-    /// world does not hold yet.
-    fn hear(&mut self, world: &World) -> Vec<Event> {
+    /// its tracker's service, and takes in what each brought: a delivery marks
+    /// the project to sync, and so does a connect, at most once each
+    /// `sync_every`, so a channel that keeps dropping does not sync each time.
+    /// Returns the channels' states the world does not hold yet, for the
+    /// channels this part reports.
+    fn hear(&mut self, world: &World, now_ms: u64) -> Vec<Event> {
         let channel_url = |id: &ProjectId| {
             world
                 .text_at(&Scope::Project(id.clone()), None, "webhook_channel")
@@ -971,6 +1226,7 @@ impl Trackers {
                 self.connects.remove(id);
                 self.connected.remove(id);
                 self.refused.remove(id);
+                self.owed.remove(id);
             }
         }
         for (id, (tracker, name, url)) in &now {
@@ -980,14 +1236,31 @@ impl Trackers {
             channel.follow(name, url);
             let heard = channel.take(name);
             let seen = self.connects.entry(id.clone()).or_default();
-            if heard.changed || heard.connects > *seen {
+            let reconnected = heard.connects > *seen;
+            *seen = heard.connects;
+            if heard.changed {
                 self.pending.insert(id.clone());
             }
-            *seen = heard.connects;
             if heard.connected {
                 self.connected.insert(id.clone());
+                if reconnected {
+                    self.owed.entry(id.clone()).or_insert(now_ms);
+                }
             } else {
+                // The timer syncs it while it is down.
                 self.connected.remove(id);
+                self.owed.remove(id);
+            }
+            if let Some(at) = self.owed.get(id) {
+                let every = self
+                    .every_ms
+                    .unwrap_or_else(|| world.source_number(id, "sync_every") * 1000);
+                let may = self.caught_up.get(id).map_or(0, |last| last + every);
+                if now_ms >= (*at).max(may) {
+                    self.owed.remove(id);
+                    self.caught_up.insert(id.clone(), now_ms);
+                    self.pending.insert(id.clone());
+                }
             }
             match heard.refused {
                 Some(why) => self.refused.insert(id.clone(), why),
@@ -997,7 +1270,17 @@ impl Trackers {
         self.followed = now;
         self.pending.retain(|id| world.projects.contains_key(id));
         let mut events = Vec::new();
-        for id in world.projects.keys() {
+        for p in world.projects.values() {
+            let id = &p.id;
+            // Reported by this part only where its service says so: a channel
+            // GitHub's code host follows too is reported once.
+            let reports = self
+                .adapter(&p.tracker)
+                .and_then(|a| a.channel.as_ref())
+                .is_some_and(|c| c.reports(&p.name));
+            if !reports {
+                continue;
+            }
             let state = if self.followed.contains_key(id) {
                 if self.connected.contains(id) {
                     ChannelState::Connected
@@ -1090,7 +1373,7 @@ impl Part for Trackers {
             w.at_ms
                 .is_none_or(|at| now_ms.saturating_sub(at) < KEEP_WRITTEN_MS)
         });
-        let events = self.hear(world);
+        let events = self.hear(world, now_ms);
         let mut work = Vec::new();
         let mut next_ms: Option<u64> = None;
         for (source, tracker_id, name) in sources(world) {
@@ -1127,12 +1410,14 @@ impl Part for Trackers {
             };
             self.syncing.insert(source.clone());
             let lost = (source.clone(), name.clone());
-            work.push(Work::blocking_or(
-                move || {
-                    let open = call(&tracker, |t| t.issues(&name));
+            let blocks = tracker.blocks();
+            work.push(self::work(
+                blocks,
+                async move {
+                    let open = tracker.issues(&name).await;
                     // The milestones are read only when the issues were.
                     let milestones = match &open {
-                        Ok(_) => call(&tracker, |t| t.milestones(&name)),
+                        Ok(_) => tracker.milestones(&name).await,
                         Err(_) => Ok(Vec::new()),
                     };
                     Read {
@@ -1149,6 +1434,15 @@ impl Part for Trackers {
                     milestones: Ok(Vec::new()),
                 },
             ));
+        }
+        // A connect's sync put off until `sync_every` after the last one.
+        for (id, at) in &self.owed {
+            let every = self
+                .every_ms
+                .unwrap_or_else(|| world.source_number(id, "sync_every") * 1000);
+            let may = self.caught_up.get(id).map_or(0, |last| last + every);
+            let at = (*at).max(may).max(now_ms + 1);
+            next_ms = Some(next_ms.map_or(at, |n| n.min(at)));
         }
         Due {
             events,
@@ -1222,7 +1516,7 @@ impl Part for Trackers {
             .collect()
     }
 
-    fn carry_out(&mut self, effect: &Effect, world: &World) -> Outcome {
+    fn carry_out(&mut self, effect: &Effect, world: &World, _now_ms: u64) -> Outcome {
         let source = match effect {
             Effect::Close { issue } | Effect::Retitle { issue, .. } => &issue.project,
             Effect::File { source, .. } => source,
@@ -1237,6 +1531,7 @@ impl Part for Trackers {
             return Outcome::Failed(format!("no tracker \"{tracker_id}\" in this build"));
         };
         let (tracker, tracker_id) = (Arc::clone(&adapter.tracker), adapter.id);
+        let blocks = tracker.blocks();
         let filing = match effect {
             Effect::File {
                 source,
@@ -1260,16 +1555,17 @@ impl Part for Trackers {
                 body,
                 milestone,
                 ..
-            } => Work::blocking_or(
-                move || {
-                    let created = call(&tracker, |t| {
-                        t.create(
+            } => work(
+                blocks,
+                async move {
+                    let created = tracker
+                        .create(
                             &name,
                             &title,
                             &body,
                             milestone.as_ref().map(|m| m.0.as_str()),
                         )
-                    });
+                        .await;
                     Called::Filed {
                         source,
                         name,
@@ -1289,16 +1585,18 @@ impl Part for Trackers {
                     }
                 },
             ),
-            Effect::Close { issue } => Work::blocking_or(
-                move || Called::Closed(call(&tracker, |t| t.close(&name, &issue.key))),
+            Effect::Close { issue } => work(
+                blocks,
+                async move { Called::Closed(tracker.close(&name, &issue.key).await) },
                 |why| Called::Closed(Err(TrackerError::Other(why))),
             ),
             Effect::Retitle { issue, title } => {
                 // A retitle whose work panicked was not written: the refine says so.
                 let lost = (issue.clone(), title.clone(), name.clone());
-                Work::blocking_or(
-                    move || {
-                        let result = call(&tracker, |t| t.retitle(&name, &issue.key, &title));
+                work(
+                    blocks,
+                    async move {
+                        let result = tracker.retitle(&name, &issue.key, &title).await;
                         Called::Retitled {
                             issue,
                             title,
@@ -1391,31 +1689,39 @@ impl Trackers {
             source: source.clone(),
             name: name.clone(),
         };
-        Outcome::later(Work::blocking_or(
-            move || {
-                let closes = closes
-                    .into_iter()
-                    .map(|(id, key)| (id, call(&tracker, |t| t.close(&name, &key))))
-                    .collect();
-                let dependencies = dependencies
-                    .into_iter()
-                    .map(|(issue, written, route)| {
-                        let closed =
-                            route.and_then(|(held, tracker_id, name)| {
-                                call(&held, |t| t.closed(&name, &issue.key)).map_err(|e| {
-                            format!(", which the {tracker_id} tracker cannot confirm closed: {e}")
-                        })
-                            });
-                        (issue, written, closed)
-                    })
-                    .collect();
+        let blocks = tracker.blocks()
+            || dependencies
+                .iter()
+                .any(|(_, _, r)| r.as_ref().is_ok_and(|(t, ..)| t.blocks()));
+        Outcome::later(work(
+            blocks,
+            async move {
+                let mut done = Vec::new();
+                for (id, key) in closes {
+                    let closed = tracker.close(&name, &key).await;
+                    done.push((id, closed));
+                }
+                let mut checked = Vec::new();
+                for (issue, written, route) in dependencies {
+                    let closed = match route {
+                        Ok((held, tracker_id, name)) => {
+                            held.closed(&name, &issue.key).await.map_err(|e| {
+                                format!(
+                                    ", which the {tracker_id} tracker cannot confirm closed: {e}"
+                                )
+                            })
+                        }
+                        Err(why) => Err(why),
+                    };
+                    checked.push((issue, written, closed));
+                }
                 Ok::<Checked, (SyncLost, String)>(Checked {
                     source,
                     name,
                     open,
                     milestones,
-                    closes,
-                    dependencies,
+                    closes: done,
+                    dependencies: checked,
                 })
             },
             move |why| Err((lost, why)),
@@ -1871,7 +2177,7 @@ mod tests {
         }
     }
 
-    impl Tracker for Shared {
+    impl BlockingTracker for Shared {
         fn id(&self) -> &'static str {
             "fake"
         }
@@ -2401,7 +2707,7 @@ mod tests {
         // Closed in the tracker, so the next sync leaves it out.
         let mut gone = fake();
         gone.issues.retain(|(_, i)| i.key != "1");
-        part.adapters = vec![Adapter::new(Box::new(gone))];
+        part.adapters = vec![Adapter::new(Arc::new(Blocked::new(gone)))];
         due_here(&mut part, &w, 60_000);
         assert!(text_of(&part, &w, "1").is_err_and(|why| why.contains("did not list issue 1")));
     }
@@ -2411,7 +2717,7 @@ mod tests {
         let w = configured();
         let mut part = reading("Wind it.");
         due_here(&mut part, &w, 0);
-        part.adapters = vec![Adapter::new(Box::new(FakeTracker::default()))];
+        part.adapters = vec![Adapter::new(Arc::new(Blocked::new(FakeTracker::default())))];
         assert!(
             due_here(&mut part, &w, 60_000).problem.is_some(),
             "the sync failed"
@@ -2518,7 +2824,7 @@ mod tests {
     fn closed_in(part: &mut Trackers, name: &str) -> Vec<bool> {
         part.adapters
             .iter()
-            .map(|a| call(&a.tracker, |t| t.closed(name, "1")).expect("there"))
+            .map(|a| temet_work_core::work::block_on(a.tracker.closed(name, "1")).expect("there"))
             .collect()
     }
 
@@ -2583,7 +2889,7 @@ mod tests {
 
     #[test]
     fn the_fake_passes_the_contract() {
-        assert_eq!(contract::check(&mut fake(), &Writable), Ok(()));
+        assert_eq!(contract::check_blocking(&mut fake(), &Writable), Ok(()));
     }
 
     #[test]
@@ -2750,7 +3056,7 @@ mod tests {
     #[test]
     fn passes_the_tracker_contract_with_a_retitle() {
         let mut tracker = fake();
-        contract::check(&mut tracker, &Writable).expect("the contract");
+        contract::check_blocking(&mut tracker, &Writable).expect("the contract");
         assert!(
             tracker
                 .issues

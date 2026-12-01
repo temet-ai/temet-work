@@ -8,6 +8,8 @@ publish.workspace = true
 
 [dependencies]
 temet-work-core.workspace = true
+# Stops a git that runs too long while another thread waits on it.
+rustix = { workspace = true, features = ["process"] }
 
 [lints]
 workspace = true

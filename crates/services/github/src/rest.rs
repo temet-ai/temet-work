@@ -22,15 +22,19 @@
 //!   meanwhile, so that a page may have shifted, the list is read once more,
 //!   and then refused, so a list cut short is never taken as whole.
 //!
-//! A call blocks the thread it is made on (in the daemon, one of its work
-//! threads) on a small runtime of the [`Api`]'s own.
+//! A call is a future. It runs on the runtime the [`Api`] was made in, the
+//! daemon's, where waiting on GitHub holds no thread; polled anywhere else, as
+//! a test or `temet-workd --once` runs work in place, it still uses that
+//! runtime's network and timers. An [`Api`] made outside any runtime starts a
+//! small one of its own the first time it is called.
 //!
 //! While `TEMET_WORK_SANDBOX` is set to anything but empty, as it is in every
 //! test run, [`Api::from_env`] refuses, so nothing reaches GitHub.
 
 use std::collections::{HashMap, VecDeque};
 use std::fmt;
-use std::sync::{Mutex, PoisonError};
+use std::future::Future;
+use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use std::time::Duration;
 
 use reqwest::header::{
@@ -156,6 +160,71 @@ impl Kept {
     }
 }
 
+/// Where the GitHub service's futures run: the runtime it was made in, as the
+/// daemon's, or, made outside any, a small one of its own, started when first
+/// needed.
+pub struct Rt {
+    given: Option<tokio::runtime::Handle>,
+    own: OnceLock<Result<tokio::runtime::Runtime, String>>,
+}
+
+impl Rt {
+    /// The runtime this is called in, if any.
+    pub fn here() -> Self {
+        Self {
+            given: tokio::runtime::Handle::try_current().ok(),
+            own: OnceLock::new(),
+        }
+    }
+
+    /// The runtime's handle, starting one of its own when it was made outside
+    /// any.
+    pub fn handle(&self) -> Result<tokio::runtime::Handle, String> {
+        if let Some(given) = &self.given {
+            return Ok(given.clone());
+        }
+        self.own
+            .get_or_init(|| {
+                // One worker drives the network and the timers between calls,
+                // so a pooled connection the far end closes while it is idle
+                // is noticed and dropped, not used again.
+                tokio::runtime::Builder::new_multi_thread()
+                    .worker_threads(1)
+                    .thread_name("github")
+                    .enable_all()
+                    .build()
+                    .map_err(|e| format!("cannot start a runtime: {e}"))
+            })
+            .as_ref()
+            .map(|r| r.handle().clone())
+            .map_err(Clone::clone)
+    }
+
+    /// `f`, polled with the runtime entered, so its network and timers are
+    /// that runtime's wherever it is polled.
+    pub async fn within<T>(&self, f: impl Future<Output = Result<T, Error>>) -> Result<T, Error> {
+        let handle = self
+            .handle()
+            .map_err(|e| Error::new(Kind::Unconfigured, e))?;
+        let mut f = std::pin::pin!(f);
+        std::future::poll_fn(|cx| {
+            let _entered = handle.enter();
+            f.as_mut().poll(cx)
+        })
+        .await
+    }
+}
+
+impl Drop for Rt {
+    /// Lets a runtime of its own go without waiting on it, so it can be
+    /// dropped anywhere, as inside another runtime.
+    fn drop(&mut self) {
+        if let Some(Ok(runtime)) = self.own.take() {
+            runtime.shutdown_background();
+        }
+    }
+}
+
 /// GitHub's REST API at one address, signed in with one token.
 pub struct Api {
     http: reqwest::Client,
@@ -163,8 +232,7 @@ pub struct Api {
     base: String,
     token: Option<String>,
     kept: Mutex<Kept>,
-    /// `None` only while it is dropped ([`Drop`]).
-    runtime: Option<tokio::runtime::Runtime>,
+    rt: Arc<Rt>,
 }
 
 impl Api {
@@ -184,28 +252,31 @@ impl Api {
             .https_only(https)
             .redirect(reqwest::redirect::Policy::none())
             .connect_timeout(CONNECT_TIMEOUT)
-            .timeout(TIMEOUT)
+            // Each request sets its own timeout ([`Api::send`]); the webhook
+            // channel's stream, on the same client, has none.
             // A connection idle longer than this is not used again: a proxy or
             // GitHub may have closed it.
             .pool_idle_timeout(IDLE)
             .user_agent(concat!("temet-work/", env!("CARGO_PKG_VERSION")))
             .build()
             .map_err(|e| Error::new(Kind::Unconfigured, format!("cannot make a client: {e}")))?;
-        // One worker drives the client between calls, so a pooled connection the
-        // far end closes while it is idle is noticed and dropped, not used again.
-        let runtime = tokio::runtime::Builder::new_multi_thread()
-            .worker_threads(1)
-            .thread_name("github-rest")
-            .enable_all()
-            .build()
-            .map_err(|e| Error::new(Kind::Unconfigured, format!("cannot start a runtime: {e}")))?;
         Ok(Self {
             http,
             base,
             token: token.filter(|t| !t.is_empty()).map(String::from),
             kept: Mutex::default(),
-            runtime: Some(runtime),
+            rt: Arc::new(Rt::here()),
         })
+    }
+
+    /// The HTTP client, which the webhook channel shares.
+    pub fn http(&self) -> &reqwest::Client {
+        &self.http
+    }
+
+    /// Where its futures run, which the webhook channel shares.
+    pub fn rt(&self) -> Arc<Rt> {
+        Arc::clone(&self.rt)
     }
 
     /// The API the daemon's environment names: the host `GH_HOST` names, or
@@ -231,10 +302,11 @@ impl Api {
 
     /// The JSON at `route` (`/repos/OWNER/NAME/...`, with its query), asked with
     /// the ETag of the last answer kept for it.
-    pub fn get(&self, route: &str) -> Result<Value, Error> {
+    pub async fn get(&self, route: &str) -> Result<Value, Error> {
         let url = format!("{}{route}", self.base);
-        self.runtime()
-            .block_on(self.read(&url))
+        self.rt
+            .within(self.read(&url))
+            .await
             .map(|(value, _)| value)
     }
 
@@ -242,25 +314,32 @@ impl Api {
     /// answer's array, or the array under `key` when the answer is an object
     /// (`check_runs`, `statuses`). See the crate's notes on lists that change
     /// while they are read.
-    pub fn list(&self, route: &str, key: Option<&str>, most: usize) -> Result<Vec<Value>, Error> {
+    pub async fn list(
+        &self,
+        route: &str,
+        key: Option<&str>,
+        most: usize,
+    ) -> Result<Vec<Value>, Error> {
         let first = format!("{}{route}", self.base);
-        self.runtime().block_on(async {
-            for _ in 0..2 {
-                let (items, pages, etag) = self.pages(&first, key, most).await?;
-                if pages < 2 {
-                    return Ok(items);
+        self.rt
+            .within(async {
+                for _ in 0..2 {
+                    let (items, pages, etag) = self.pages(&first, key, most).await?;
+                    if pages < 2 {
+                        return Ok(items);
+                    }
+                    // The first page again: unchanged means no page shifted under the read.
+                    let (_, again) = self.read(&first).await?;
+                    if again == etag {
+                        return Ok(items);
+                    }
                 }
-                // The first page again: unchanged means no page shifted under the read.
-                let (_, again) = self.read(&first).await?;
-                if again == etag {
-                    return Ok(items);
-                }
-            }
-            Err(Error::new(
-                Kind::Changed,
-                format!("{route} changed twice while it was read page by page"),
-            ))
-        })
+                Err(Error::new(
+                    Kind::Changed,
+                    format!("{route} changed twice while it was read page by page"),
+                ))
+            })
+            .await
     }
 
     /// Reads the pages of the list starting at `first`: the items, how many
@@ -383,107 +462,105 @@ impl Api {
         Ok((value, etag))
     }
 
-    fn runtime(&self) -> &tokio::runtime::Runtime {
-        self.runtime
-            .as_ref()
-            .unwrap_or_else(|| unreachable!("the runtime goes only when the API is dropped"))
-    }
-
     /// POSTs `body` to `route`, once, and gives GitHub's answer.
-    pub fn post(&self, route: &str, body: &Value) -> Result<Value, Error> {
-        self.write(Method::POST, route, body)
+    pub async fn post(&self, route: &str, body: &Value) -> Result<Value, Error> {
+        self.write(Method::POST, route, body).await
     }
 
     /// PATCHes `body` to `route`, once, and gives GitHub's answer.
-    pub fn patch(&self, route: &str, body: &Value) -> Result<Value, Error> {
-        self.write(Method::PATCH, route, body)
+    pub async fn patch(&self, route: &str, body: &Value) -> Result<Value, Error> {
+        self.write(Method::PATCH, route, body).await
     }
 
     /// PUTs `body` to `route`, once, and gives GitHub's answer.
-    pub fn put(&self, route: &str, body: &Value) -> Result<Value, Error> {
-        self.write(Method::PUT, route, body)
+    pub async fn put(&self, route: &str, body: &Value) -> Result<Value, Error> {
+        self.write(Method::PUT, route, body).await
     }
 
-    fn write(&self, method: Method, route: &str, body: &Value) -> Result<Value, Error> {
+    async fn write(&self, method: Method, route: &str, body: &Value) -> Result<Value, Error> {
         let url = format!("{}{route}", self.base);
         let text = serde_json::to_vec(body)
             .map_err(|e| Error::new(Kind::Invalid, format!("cannot write the request: {e}")))?;
-        self.runtime().block_on(async {
-            let answer = self
-                .send(
-                    method,
-                    &url,
-                    HeaderMap::new(),
-                    Some(text),
-                    MAX_BODY_BYTES,
-                    TIMEOUT,
-                )
-                .await?;
-            if !answer.status.is_success() {
-                return Err(failed(&answer));
-            }
-            if answer.body.is_empty() {
-                return Ok(Value::Null);
-            }
-            serde_json::from_slice(&answer.body)
-                .map_err(|e| Error::new(Kind::Invalid, format!("{url} answered no JSON: {e}")))
-        })
+        self.rt
+            .within(async {
+                let answer = self
+                    .send(
+                        method,
+                        &url,
+                        HeaderMap::new(),
+                        Some(text),
+                        MAX_BODY_BYTES,
+                        TIMEOUT,
+                    )
+                    .await?;
+                if !answer.status.is_success() {
+                    return Err(failed(&answer));
+                }
+                if answer.body.is_empty() {
+                    return Ok(Value::Null);
+                }
+                serde_json::from_slice(&answer.body)
+                    .map_err(|e| Error::new(Kind::Invalid, format!("{url} answered no JSON: {e}")))
+            })
+            .await
     }
 
     /// The text at `route`, following one redirect to where GitHub keeps it, as
     /// a job's log is sent; the token goes only to the API's own host. Nothing
     /// is kept.
-    pub fn text(&self, route: &str) -> Result<String, Error> {
+    pub async fn text(&self, route: &str) -> Result<String, Error> {
         let url = format!("{}{route}", self.base);
-        self.runtime().block_on(async {
-            let mut answer = self
-                .send(
-                    Method::GET,
-                    &url,
-                    HeaderMap::new(),
-                    None,
-                    MAX_LOG_BYTES,
-                    LOG_TIMEOUT,
-                )
-                .await?;
-            if answer.status.is_redirection() {
-                let to = answer
-                    .headers
-                    .get(LOCATION)
-                    .and_then(|v| v.to_str().ok())
-                    .map(String::from)
-                    .ok_or_else(|| {
-                        Error::new(Kind::Invalid, format!("{url} redirected nowhere"))
-                    })?;
-                // A relative address is on the same host.
-                let to = if to.starts_with('/') {
-                    format!("{}{to}", origin(&url).trim_end_matches('/'))
-                } else {
-                    to
-                };
-                if !(to.starts_with("https://") || to.starts_with(&origin(&self.base))) {
-                    return Err(Error::new(
-                        Kind::Invalid,
-                        format!("{url} redirected to a plain address"),
-                    ));
-                }
-                answer = self
+        self.rt
+            .within(async {
+                let mut answer = self
                     .send(
                         Method::GET,
-                        &to,
+                        &url,
                         HeaderMap::new(),
                         None,
                         MAX_LOG_BYTES,
                         LOG_TIMEOUT,
                     )
                     .await?;
-            }
-            if !answer.status.is_success() {
-                return Err(failed(&answer));
-            }
-            let text = String::from_utf8_lossy(&answer.body);
-            Ok(text.trim_start_matches('\u{feff}').to_string())
-        })
+                if answer.status.is_redirection() {
+                    let to = answer
+                        .headers
+                        .get(LOCATION)
+                        .and_then(|v| v.to_str().ok())
+                        .map(String::from)
+                        .ok_or_else(|| {
+                            Error::new(Kind::Invalid, format!("{url} redirected nowhere"))
+                        })?;
+                    // A relative address is on the same host.
+                    let to = if to.starts_with('/') {
+                        format!("{}{to}", origin(&url).trim_end_matches('/'))
+                    } else {
+                        to
+                    };
+                    if !(to.starts_with("https://") || to.starts_with(&origin(&self.base))) {
+                        return Err(Error::new(
+                            Kind::Invalid,
+                            format!("{url} redirected to a plain address"),
+                        ));
+                    }
+                    answer = self
+                        .send(
+                            Method::GET,
+                            &to,
+                            HeaderMap::new(),
+                            None,
+                            MAX_LOG_BYTES,
+                            LOG_TIMEOUT,
+                        )
+                        .await?;
+                }
+                if !answer.status.is_success() {
+                    return Err(failed(&answer));
+                }
+                let text = String::from_utf8_lossy(&answer.body);
+                Ok(text.trim_start_matches('\u{feff}').to_string())
+            })
+            .await
     }
 
     /// Sends one request and reads its answer, up to `cap` bytes, within
@@ -583,16 +660,6 @@ impl Api {
             headers,
             body,
         })
-    }
-}
-
-impl Drop for Api {
-    /// Lets the runtime go without waiting on it, so the API can be dropped
-    /// anywhere, as inside the daemon's own runtime when its loop ends.
-    fn drop(&mut self) {
-        if let Some(runtime) = self.runtime.take() {
-            runtime.shutdown_background();
-        }
     }
 }
 

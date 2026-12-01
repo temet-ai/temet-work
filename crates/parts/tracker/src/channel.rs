@@ -47,6 +47,15 @@ pub trait Channel: Send + Sync {
     /// Takes the wake its own thread calls after each delivery it keeps and
     /// after each connect or drop, so the part takes them in at once.
     fn wake_with(&self, wake: Wake);
+
+    /// Whether this part reports `project`'s channel state to the loop
+    /// ([`temet_work_core::Event::ChannelChanged`]). A channel another part
+    /// follows too, as GitHub's code host does a repository's, has one of them
+    /// report it, so each change is logged once.
+    fn reports(&self, project: &str) -> bool {
+        let _ = project;
+        true
+    }
 }
 
 /// A channel in memory, for tests: a test connects, drops and delivers.

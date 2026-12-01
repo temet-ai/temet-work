@@ -317,11 +317,15 @@ the command line exits 1 on it.
 kept beside the event log (`docs/privacy.md`), so readers of one repository share it and
 none makes a checkout. A read at a head fetches that head first, so it shows a commit
 pushed just before it. A read at a commit the copy already holds fetches nothing. These
-reads run on a thread of their own, so the daemon answers other requests while one
-fetches. `ci` asks the code host each time, with the ETags of the answers the daemon
+reads run on a thread of the daemon's pool, so the daemon answers other requests while
+one fetches. `ci` answers from the checks the daemon's own read of a pull request in
+review found, while they still hold: until a webhook delivery names the pull request, a
+read finds another head commit, or the issue leaves review on a project whose channel is
+not connected. Otherwise it asks the code host, with the ETags of the answers the daemon
 already holds, so checks unchanged since its own last read cost GitHub's rate limit
 nothing. Asks for one pull request at the same moment share one call, and on GitHub the
-output of a failed job's steps is read once and kept while the daemon runs.
+output of a failed job's steps is read once and kept while the daemon runs, so a `ci`
+answered from held checks whose logs are kept asks GitHub nothing.
 
 ## Holding the daemon
 
