@@ -894,19 +894,46 @@ fn briefs(pairs: &[(&str, &str)]) -> BTreeMap<String, String> {
 }
 
 #[test]
-fn the_project_file_is_read_at_each_head_of_the_default_branch_and_never_from_a_pull_request() {
+fn the_project_file_is_read_at_each_head_of_the_default_branch_never_from_a_pull_request_and_at_once_on_a_push()
+ {
     let dir = scratch("file-heads");
     let origin = Origin::new(&dir, "watch");
+    // A default branch without the file reads as no file: every key's default.
+    let none = origin.commit(
+        None,
+        &[("README.md", "The Night Watch\n")],
+        "The watch house",
+        "refs/heads/main",
+    );
+    let mut w = project_only();
+    // A code host with a webhook channel, which the project names only at the
+    // end: until then the file is read on the timer.
+    let channel = Arc::new(FakeChannel::default());
+    let mut host = FakeCodeHost {
+        channel: Some(Arc::clone(&channel)),
+        ..FakeCodeHost::default()
+    };
+    host.clones.insert(
+        "ankh-morpork/watch".into(),
+        origin.bare.to_string_lossy().into_owned(),
+    );
+    let mut part = CodeHosts::default().copies(dir.join("copies"));
+    part.add(Box::new(host));
+    assert_eq!(
+        file_reads(&due_at(&mut part, &mut w, 0)),
+        [(none.clone(), None, BTreeMap::new())],
+        "no file at start"
+    );
+    assert!(w.project_file_problems().is_empty());
     let first_text =
         "[review]\nrounds = 2\n\n[briefs]\nreviewer = \".temet-work/briefs/reviewer.md\"\n";
     let first = origin.commit(
-        None,
+        Some(&none),
         &[
-            ("README.md", "The Night Watch\n"),
             (CONFIG, first_text),
             (REVIEWER, "Check that the bells ring on the hour.\n"),
         ],
-        "The watch house",
+        "Two rounds and a reviewer's rules",
         "refs/heads/main",
     );
     // A pull request that changes the file has no effect until it merges.
@@ -916,25 +943,23 @@ fn the_project_file_is_read_at_each_head_of_the_default_branch_and_never_from_a_
         "Nine rounds",
         "refs/pull/57/head",
     );
-    let mut w = project_only();
-    let mut part = codehosts(&dir, &[("ankh-morpork/watch", &origin)]);
     assert_eq!(
-        file_reads(&due_at(&mut part, &mut w, 0)),
+        file_reads(&due_at(&mut part, &mut w, 60_000)),
         [(
             first.clone(),
             Some(first_text.to_string()),
             briefs(&[(REVIEWER, "Check that the bells ring on the hour.\n")])
         )],
-        "read at start"
+        "the file once it is on the default branch"
     );
     assert_eq!(w.project_files[&watch_project()].commit, first);
     let (fetches, files) = (count(&part, "fetch"), count(&part, "cat-file"));
-    assert!(due_at(&mut part, &mut w, 59_999).is_empty());
+    assert!(due_at(&mut part, &mut w, 119_999).is_empty());
     assert_eq!(count(&part, "fetch"), fetches, "nothing before sync_every");
     // The same head at the next read: one fetch, nothing read past it, nothing
     // reported.
     assert!(
-        due_at(&mut part, &mut w, 60_000).is_empty(),
+        due_at(&mut part, &mut w, 120_000).is_empty(),
         "the same head"
     );
     assert_eq!(count(&part, "fetch"), fetches + 1, "one fetch of the head");
@@ -950,7 +975,7 @@ fn the_project_file_is_read_at_each_head_of_the_default_branch_and_never_from_a_
         "Seven rounds",
         "refs/pull/57/head",
     );
-    assert!(due_at(&mut part, &mut w, 120_000).is_empty(), "a branch");
+    assert!(due_at(&mut part, &mut w, 180_000).is_empty(), "a branch");
     // The default branch moves: its new head is read, and reported once.
     let second_text = "[review]\nrounds = 3\n";
     let second = origin.commit(
@@ -960,7 +985,7 @@ fn the_project_file_is_read_at_each_head_of_the_default_branch_and_never_from_a_
         "refs/heads/main",
     );
     assert_eq!(
-        file_reads(&due_at(&mut part, &mut w, 180_000)),
+        file_reads(&due_at(&mut part, &mut w, 240_000)),
         [(
             second.clone(),
             Some(second_text.to_string()),
@@ -968,81 +993,42 @@ fn the_project_file_is_read_at_each_head_of_the_default_branch_and_never_from_a_
         )],
         "the new head"
     );
-    assert!(due_at(&mut part, &mut w, 240_000).is_empty(), "once");
+    assert!(due_at(&mut part, &mut w, 300_000).is_empty(), "once");
     assert_eq!(w.project_files[&watch_project()].commit, second);
     assert!(w.project_file_problems().is_empty());
     assert_eq!(part.problem(), None);
-}
-
-#[test]
-fn a_default_branch_without_the_file_reads_as_no_file() {
-    let dir = scratch("file-none");
-    let repo = watch(&dir);
-    let mut w = project_only();
-    let mut part = codehosts(&dir, &[("ankh-morpork/watch", &repo.origin)]);
-    assert_eq!(
-        file_reads(&due_at(&mut part, &mut w, 0)),
-        [(repo.moved.clone(), None, BTreeMap::new())]
-    );
-    assert!(w.project_file_problems().is_empty());
-}
-
-#[test]
-fn a_file_that_does_not_parse_is_a_problem_naming_the_project_the_commit_and_the_error() {
-    let dir = scratch("file-broken");
-    let origin = Origin::new(&dir, "watch");
-    let first = origin.commit(
-        None,
-        &[(CONFIG, "[review]\nrounds = 2\n")],
-        "Two rounds",
-        "refs/heads/main",
-    );
-    let mut w = project_only();
-    let mut part = codehosts(&dir, &[("ankh-morpork/watch", &origin)]);
-    due_at(&mut part, &mut w, 0);
-    let broken = "[review\nrounds = 3\n";
-    let second = origin.commit(
-        Some(&first),
+    // A file that does not parse is a problem naming the project, the commit
+    // and the error, and the values of the last good one stay.
+    let broken = "[review\nrounds = 4\n";
+    let third = origin.commit(
+        Some(&second),
         &[(CONFIG, broken)],
         "A bracket short",
         "refs/heads/main",
     );
     assert_eq!(
-        file_reads(&due_at(&mut part, &mut w, 60_000)),
-        [(second.clone(), Some(broken.to_string()), BTreeMap::new())]
+        file_reads(&due_at(&mut part, &mut w, 360_000)),
+        [(third.clone(), Some(broken.to_string()), BTreeMap::new())]
     );
     let why = parse_project(broken).expect_err("does not parse");
     assert_eq!(
         w.project_file_problems(),
         [(
-            format!("watch's .temet-work/config.toml at {}", &second[..12]),
-            format!("{why}; the values of {} stay", &first[..12])
+            format!("watch's .temet-work/config.toml at {}", &third[..12]),
+            format!("{why}; the values of {} stay", &second[..12])
         )]
     );
-}
-
-#[test]
-fn a_push_on_the_channel_reads_the_file_at_once_and_a_connected_channel_stops_the_timer() {
-    let dir = scratch("file-channel");
-    let origin = Origin::new(&dir, "watch");
-    let first = origin.commit(
-        None,
-        &[(CONFIG, "[review]\nrounds = 2\n")],
-        "Two rounds",
-        "refs/heads/main",
+    assert_eq!(
+        w.settings[&(
+            Scope::Project(watch_project()),
+            None,
+            "review_rounds".to_string()
+        )]
+            .value,
+        Value::Number(3)
     );
-    let channel = Arc::new(FakeChannel::default());
-    let mut host = FakeCodeHost {
-        channel: Some(Arc::clone(&channel)),
-        ..FakeCodeHost::default()
-    };
-    host.clones.insert(
-        "ankh-morpork/watch".into(),
-        origin.bare.to_string_lossy().into_owned(),
-    );
-    let mut part = CodeHosts::default().copies(dir.join("copies"));
-    part.add(Box::new(host));
-    let mut w = project_only();
+    // With the project's webhook channel connected, no read runs on the timer,
+    // and a push to the default branch reads the file at once.
     w.apply(&Event::SettingSet {
         scope: Scope::Project(watch_project()),
         role: None,
@@ -1051,25 +1037,26 @@ fn a_push_on_the_channel_reads_the_file_at_once_and_a_connected_channel_stops_th
         by: "person".into(),
     });
     channel.connect("ankh-morpork/watch");
-    assert_eq!(file_reads(&due_at(&mut part, &mut w, 0)).len(), 1);
+    due_at(&mut part, &mut w, 420_000);
     let fetches = count(&part, "fetch");
-    assert!(due_at(&mut part, &mut w, 600_000).is_empty());
+    assert!(due_at(&mut part, &mut w, 1_020_000).is_empty());
     assert_eq!(count(&part, "fetch"), fetches, "no timer while connected");
-    let second = origin.commit(
-        Some(&first),
-        &[(CONFIG, "[review]\nrounds = 3\n")],
-        "Three rounds",
+    let mended = "[review]\nrounds = 5\n";
+    let fourth = origin.commit(
+        Some(&third),
+        &[(CONFIG, mended)],
+        "Five rounds",
         "refs/heads/main",
     );
     channel.base_moved("ankh-morpork/watch");
     assert_eq!(
-        file_reads(&due_at(&mut part, &mut w, 600_001)),
-        [(
-            second,
-            Some("[review]\nrounds = 3\n".to_string()),
-            BTreeMap::new()
-        )],
+        file_reads(&due_at(&mut part, &mut w, 1_020_001)),
+        [(fourth, Some(mended.to_string()), BTreeMap::new())],
         "at once"
+    );
+    assert!(
+        w.project_file_problems().is_empty(),
+        "the mended file reads"
     );
 }
 
