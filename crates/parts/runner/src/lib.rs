@@ -15,7 +15,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use temet_work_core::brief;
@@ -63,8 +63,13 @@ pub const START_AGAIN_MS: u64 = 60_000;
 pub const SEND_AGAIN_MS: u64 = 30_000;
 
 /// How long after a try to open a runner's feed ([`Runner::follow`]) the next
-/// try waits, while the feed says its updates are not coming in.
+/// try waits, while the feed says its updates are not coming in. Each try that
+/// fails doubles the wait, up to [`FOLLOW_AGAIN_MAX_MS`]; one that opens the
+/// feed, or a feed found open, brings it back to this.
 pub const FOLLOW_AGAIN_MS: u64 = 5_000;
+
+/// The longest the part waits between tries to open a feed that stays closed.
+pub const FOLLOW_AGAIN_MAX_MS: u64 = 60_000;
 
 /// How many times `remind_after` an idle agent is held as starting before it
 /// is listed under Problems as never reported working: thirty minutes at the
@@ -232,7 +237,8 @@ pub trait Runner: Send + Sync {
     /// Opens what brings this runner's updates into its feed when it is not
     /// open, such as an event subscription. The part calls it from work when
     /// the feed says its updates are not coming in ([`Feed::following`]), and
-    /// again [`FOLLOW_AGAIN_MS`] after each try while it still says so. A
+    /// again after each try while it still says so, after [`FOLLOW_AGAIN_MS`] and
+    /// then twice as long each time, up to [`FOLLOW_AGAIN_MAX_MS`]. A
     /// runner whose updates need nothing opened does nothing.
     fn follow(&self) -> Result<(), RunnerError> {
         Ok(())
@@ -327,6 +333,8 @@ struct Adapter {
     following: bool,
     /// When its feed may next be opened.
     follow_again_ms: u64,
+    /// How long the next failed try will make it wait.
+    follow_delay_ms: u64,
 }
 
 /// Text waiting for an agent to finish its turn.
@@ -609,9 +617,85 @@ pub struct Runners {
     /// The daemon's address as another machine reaches it over SSH
     /// (`daemon_host` in the configuration).
     daemon_host: Option<String>,
+    /// The time zone an error's reset time ("resets 5pm") is read in.
+    zone: Zone,
+    /// The folder of the daemon's own programs, put first on a local agent's
+    /// `PATH`.
+    programs: Programs,
+    /// Where each new agent's secret comes from.
+    secrets: Secrets,
+}
+
+/// The folder of the daemon's own programs, read once when the part is made:
+/// finding it reads `/proc/self/exe`, which is file work, and the part decides
+/// on the loop.
+struct Programs(Option<PathBuf>);
+
+impl Default for Programs {
+    fn default() -> Self {
+        Self(
+            std::env::current_exe()
+                .ok()
+                .and_then(|exe| exe.parent().map(PathBuf::from)),
+        )
+    }
+}
+
+/// New agents' secrets. 256 bits are read from the system's random source once,
+/// when the part is made; each secret is then the SHA-256 of those bits and a
+/// count, so making one on the loop reads no file. The bits stay in this
+/// process only, so a secret cannot be worked out from the ones before it or
+/// from the digests the log keeps.
+struct Secrets {
+    seed: Result<[u8; 32], String>,
+    made: u64,
+}
+
+impl Default for Secrets {
+    fn default() -> Self {
+        use std::io::Read;
+        let mut seed = [0u8; 32];
+        let seed = std::fs::File::open("/dev/urandom")
+            .and_then(|mut f| f.read_exact(&mut seed))
+            .map(|()| seed)
+            .map_err(|e| format!("/dev/urandom: {e}"));
+        Self { seed, made: 0 }
+    }
+}
+
+impl Secrets {
+    /// The next secret: 256 bits as 64 hex digits.
+    fn next(&mut self) -> Result<String, String> {
+        use sha2::Digest as _;
+        let seed = self.seed.as_ref().map_err(Clone::clone)?;
+        self.made += 1;
+        let mut hash = sha2::Sha256::new();
+        hash.update(seed);
+        hash.update(self.made.to_le_bytes());
+        Ok(Digest::from_bytes(&hash.finalize()).0)
+    }
+}
+
+/// The machine's time zone, read once when the part is made: reading it takes
+/// the `TZ` variable and `/etc/localtime`, which is file work, and the part
+/// decides on the loop.
+struct Zone(jiff::tz::TimeZone);
+
+impl Default for Zone {
+    fn default() -> Self {
+        Self(jiff::tz::TimeZone::system())
+    }
 }
 
 impl Runners {
+    /// Reads error times in `zone`, instead of the machine's, which is read
+    /// when the part is made.
+    #[must_use]
+    pub fn zone(mut self, zone: jiff::tz::TimeZone) -> Self {
+        self.zone = Zone(zone);
+        self
+    }
+
     /// Sets the daemon's address as other machines reach it, `daemon_host` in the
     /// configuration. Without it no agent starts on another machine.
     #[must_use]
@@ -631,6 +715,7 @@ impl Runners {
             feed,
             following: false,
             follow_again_ms: 0,
+            follow_delay_ms: FOLLOW_AGAIN_MS,
         });
     }
 
@@ -1282,12 +1367,17 @@ impl Runners {
     }
 
     /// Starts work that opens each runner's feed whose updates are not coming
-    /// in, [`FOLLOW_AGAIN_MS`] after the last try, and notes the next try in
-    /// `next`.
+    /// in, once the wait after the last try has passed ([`FOLLOW_AGAIN_MS`],
+    /// doubled by each failed try up to [`FOLLOW_AGAIN_MAX_MS`]), and notes the
+    /// next try in `next`.
     fn follow(&mut self, now_ms: u64, next: &mut Next) -> Vec<Work> {
         let mut work = Vec::new();
         for (i, a) in self.adapters.iter_mut().enumerate() {
-            if a.following || a.feed.following() {
+            if a.following {
+                continue;
+            }
+            if a.feed.following() {
+                a.follow_delay_ms = FOLLOW_AGAIN_MS;
                 continue;
             }
             if now_ms < a.follow_again_ms {
@@ -1362,10 +1452,11 @@ impl Runners {
             labels.insert("log".to_string(), log.clone());
         }
         let mut program = program.clone();
+        let mut before = before.cloned();
         // Commands the agent runs are recorded as its own, carry a secret
         // only it was given, and reach this daemon with this daemon's own
         // command line.
-        let secret = match secret() {
+        let secret = match self.secrets.next() {
             Ok(s) => s,
             Err(e) => {
                 return Outcome::Failed(format!("cannot make a secret for {}: {e}", launch.agent));
@@ -1377,8 +1468,22 @@ impl Runners {
             .push((AGENT_VAR.to_string(), launch.agent.0.clone()));
         program.env.push((SECRET_VAR.to_string(), secret));
         let socket = std::env::var("TEMET_WORK_SOCKET").ok();
-        match daemon_env(remote.as_deref(), socket.as_deref()) {
-            Ok(env) => program.env.extend(env),
+        match daemon_env(
+            remote.as_deref(),
+            socket.as_deref(),
+            self.programs.0.as_deref(),
+        ) {
+            Ok(env) => {
+                // The program run first on this machine, which makes and trusts
+                // the folder with `temet-work`, finds the daemon's own command
+                // line as the agent does.
+                if let Some(before) = before.as_mut() {
+                    before
+                        .env
+                        .extend(env.iter().filter(|(k, _)| k == "PATH").cloned());
+                }
+                program.env.extend(env);
+            }
             Err(why) => return Outcome::Failed(why),
         }
         let start = Start {
@@ -1395,7 +1500,6 @@ impl Runners {
         self.starting.insert(agent.clone(), chosen);
         self.started_here.insert(agent.clone());
         let held = Arc::clone(&self.adapters[chosen].runner);
-        let before = before.cloned();
         let lost = (agent.clone(), machine.clone());
         let work = Work::blocking_or(
             move || {
@@ -1769,7 +1873,7 @@ impl Runners {
         if recorded.is_none_or(|s| matches!(s, AgentState::Ended | AgentState::Errored { .. })) {
             return Outcome::done();
         }
-        let resets_ms = reset::reset_time(&line, seen_ms, &jiff::tz::TimeZone::system());
+        let resets_ms = reset::reset_time(&line, seen_ms, &self.zone.0);
         let state = AgentState::Errored { line, resets_ms };
         let events = vec![Event::AgentChanged {
             agent: id.clone(),
@@ -1876,6 +1980,7 @@ fn limit_reset(
 fn daemon_env(
     remote_daemon_host: Option<&str>,
     socket: Option<&str>,
+    programs: Option<&Path>,
 ) -> Result<Vec<(String, String)>, String> {
     if let Some(host) = remote_daemon_host {
         // The daemon's own socket rides in the address, so a second daemon on the
@@ -1893,10 +1998,7 @@ fn daemon_env(
         )]);
     }
     let mut env = Vec::new();
-    if let Some(dir) = std::env::current_exe()
-        .ok()
-        .and_then(|exe| exe.parent().map(PathBuf::from))
-    {
+    if let Some(dir) = programs {
         let path = std::env::var("PATH").unwrap_or_default();
         env.push(("PATH".to_string(), format!("{}:{path}", dir.display())));
     }
@@ -1911,18 +2013,6 @@ fn daemon_env(
 
 /// The variable that tells `temet-work` how to reach the daemon.
 const DAEMON_VAR: &str = "TEMET_WORK_DAEMON";
-
-/// A new agent's secret: 256 random bits as 64 hex digits, read from the
-/// system's random source. It goes into the agent's environment only; the log
-/// keeps its [`digest`].
-fn secret() -> Result<String, String> {
-    use std::io::Read;
-    let mut bytes = [0u8; 32];
-    std::fs::File::open("/dev/urandom")
-        .and_then(|mut f| f.read_exact(&mut bytes))
-        .map_err(|e| format!("/dev/urandom: {e}"))?;
-    Ok(Digest::from_bytes(&bytes).0)
-}
 
 /// The SHA-256 digest of a secret, the form the log and the core keep.
 pub fn digest(secret: &str) -> Digest {
@@ -2100,11 +2190,7 @@ impl Part for Runners {
                         match message.as_deref().map(str::trim).filter(|m| !m.is_empty()) {
                             Some(line) => AgentState::Errored {
                                 line: line.to_string(),
-                                resets_ms: reset::reset_time(
-                                    line,
-                                    now_ms,
-                                    &jiff::tz::TimeZone::system(),
-                                ),
+                                resets_ms: reset::reset_time(line, now_ms, &self.zone.0),
                             },
                             // The runner says nothing of the error: the line
                             // naming it is read from the screen, in work.
@@ -2249,7 +2335,12 @@ impl Part for Runners {
             Called::Followed { runner } => {
                 if let Some(a) = self.adapters.get_mut(runner) {
                     a.following = false;
-                    a.follow_again_ms = now_ms.saturating_add(FOLLOW_AGAIN_MS);
+                    a.follow_again_ms = now_ms.saturating_add(a.follow_delay_ms);
+                    a.follow_delay_ms = if a.feed.following() {
+                        FOLLOW_AGAIN_MS
+                    } else {
+                        a.follow_delay_ms.saturating_mul(2).min(FOLLOW_AGAIN_MAX_MS)
+                    };
                 }
                 Outcome::done()
             }
@@ -2750,7 +2841,8 @@ mod tests {
 
     fn shared() -> (Runners, Shared) {
         let handle = Shared::default();
-        let mut part = Runners::default();
+        // Reset times in these tests are read in UTC, whatever the machine's zone.
+        let mut part = Runners::default().zone(jiff::tz::TimeZone::UTC);
         part.add(Box::new(handle.clone()));
         (part, handle)
     }
@@ -3555,6 +3647,37 @@ mod tests {
     }
 
     #[test]
+    fn a_folder_on_this_machine_is_trusted_by_the_same_program_with_the_daemons_path() {
+        let fake = FakeRunner::default();
+        let calls = fake.calls();
+        let mut part = Runners::default();
+        part.add(Box::new(fake));
+        let outcome = run_on(&mut part, LOCAL, Some(trust_far()));
+        assert!(matches!(outcome, Outcome::Done { .. }), "{outcome:?}");
+        assert_eq!(
+            calls_of(&calls),
+            [
+                "exec on here: temet-work trust-folder fake /work",
+                "start on here"
+            ]
+        );
+        let calls = calls.lock().expect("calls");
+        let fake::Call::Exec { program, .. } = &calls[0] else {
+            panic!("{calls:?}");
+        };
+        let bin = std::env::current_exe().expect("exe");
+        let bin = bin.parent().expect("folder").display().to_string();
+        assert!(
+            program
+                .env
+                .iter()
+                .any(|(k, v)| k == "PATH" && v.starts_with(&format!("{bin}:"))),
+            "the folder of the daemon's programs comes first: {:?}",
+            program.env
+        );
+    }
+
+    #[test]
     fn a_trust_that_fails_on_the_other_machine_fails_the_start_and_opens_no_terminal() {
         let fake = FakeRunner::default().exec_fails(RunnerError::Other(
             "temet-work exited 1: /Users/vimes/.claude.json is not a JSON object".into(),
@@ -3604,9 +3727,39 @@ mod tests {
     }
 
     #[test]
+    fn each_secret_is_new_and_made_without_reading_a_file() {
+        let mut secrets = Secrets {
+            seed: Ok([7; 32]),
+            made: 0,
+        };
+        let a = secrets.next().expect("secret");
+        let b = secrets.next().expect("secret");
+        assert_ne!(a, b);
+        assert_eq!(a.len(), 64, "{a}");
+        let mut other = Secrets {
+            seed: Ok([8; 32]),
+            made: 0,
+        };
+        assert_ne!(
+            other.next().expect("secret"),
+            a,
+            "another seed, other secrets"
+        );
+        let mut broken = Secrets {
+            seed: Err("/dev/urandom: gone".to_string()),
+            made: 0,
+        };
+        assert_eq!(broken.next(), Err("/dev/urandom: gone".to_string()));
+    }
+
+    #[test]
     fn the_daemons_own_socket_rides_in_the_address() {
         assert_eq!(
-            daemon_env(Some("omit"), Some("/run/user/1000/temet-work/daemon.sock")),
+            daemon_env(
+                Some("omit"),
+                Some("/run/user/1000/temet-work/daemon.sock"),
+                None
+            ),
             Ok(vec![(
                 "TEMET_WORK_DAEMON".to_string(),
                 "ssh://omit/run/user/1000/temet-work/daemon.sock".to_string()
@@ -3616,13 +3769,13 @@ mod tests {
 
     #[test]
     fn a_relative_daemon_socket_is_a_problem_for_a_remote_agent_not_a_silent_default() {
-        let why = daemon_env(Some("omit"), Some("daemon.sock")).expect_err("refused");
+        let why = daemon_env(Some("omit"), Some("daemon.sock"), None).expect_err("refused");
         assert!(
             why.contains("TEMET_WORK_SOCKET") && why.contains("absolute"),
             "{why}"
         );
         assert!(
-            daemon_env(None, Some("daemon.sock")).is_ok(),
+            daemon_env(None, Some("daemon.sock"), None).is_ok(),
             "a local agent is unaffected"
         );
     }
@@ -6370,6 +6523,42 @@ mod tests {
         assert!(due.work.is_empty());
         assert_eq!(due.next_ms, Some(10 + FOLLOW_AGAIN_MS));
         assert_eq!(part.due(&w, 10 + FOLLOW_AGAIN_MS).work.len(), 1);
+    }
+
+    #[test]
+    fn a_feed_that_stays_closed_is_tried_less_often_and_one_that_opens_starts_over() {
+        use std::sync::atomic::Ordering::SeqCst;
+        let watched = Watched::default();
+        watched.stopped_following.store(true, SeqCst);
+        let mut part = Runners::default();
+        part.add(Box::new(watched.clone()));
+        let w = world();
+        let mut now = 0;
+        let mut waits = Vec::new();
+        for _ in 0..7 {
+            let due = part.due(&w, now);
+            assert_eq!(due.work.len(), 1, "tried at {now}");
+            for work in due.work {
+                assert_eq!(settle_all(&mut part, &w, now, work), []);
+            }
+            let next = part.due(&w, now).next_ms.expect("the next try");
+            waits.push(next - now);
+            now = next;
+        }
+        assert_eq!(
+            waits,
+            [5_000, 10_000, 20_000, 40_000, 60_000, 60_000, 60_000]
+        );
+        // The feed opens: the wait after the next failure is the first again.
+        watched.stopped_following.store(false, SeqCst);
+        assert!(part.due(&w, now).work.is_empty());
+        watched.stopped_following.store(true, SeqCst);
+        let due = part.due(&w, now);
+        assert_eq!(due.work.len(), 1);
+        for work in due.work {
+            assert_eq!(settle_all(&mut part, &w, now, work), []);
+        }
+        assert_eq!(part.due(&w, now).next_ms, Some(now + FOLLOW_AGAIN_MS));
     }
 
     #[test]

@@ -7,7 +7,6 @@
 use std::path::{Path, PathBuf};
 
 use temet_work_core::settings::{Choice, Scope};
-use temet_work_core::world::LOCAL;
 use temet_work_core::{Effect, Outcome, Part, World};
 
 /// The core types this contract uses, re-exported so services need no other crate.
@@ -31,7 +30,7 @@ pub trait Harness: Send {
     fn program(&self, brief: &Brief) -> Program;
 
     /// Marks `folder` as one the person lets agents work in, before an agent
-    /// starts there, in the harness's own user files under `home` (the person's
+    /// starts there (the program [`Harness::trust_program`] gives runs this), in the harness's own user files under `home` (the person's
     /// home folder, or the folder their settings are kept in when they name
     /// one). It changes nothing the harness has already been told, and
     /// changes nothing else. The default does nothing.
@@ -40,9 +39,9 @@ pub trait Harness: Send {
     }
 
     /// The program that does what [`Harness::trust`] does, run on the machine
-    /// `folder` is on, for a folder on another machine: the daemon cannot reach
-    /// the harness's user files there. `None`, the default, when the harness
-    /// needs no folder trusted.
+    /// `folder` is on, this one or another, before the agent starts: the loop
+    /// does no file work, so the runner runs it as work. `None`, the default,
+    /// when the harness needs no folder trusted.
     fn trust_program(&self, _folder: &Path) -> Option<Program> {
         None
     }
@@ -217,9 +216,9 @@ impl Harnesses {
     }
 
     /// Marks `folder` trusted for the harness `id`, in its user files under the
-    /// home this part was given ([`user_home`] by default), as a start in a
-    /// folder on this machine does. `temet-work trust-folder` runs this on the
-    /// machine a folder is on.
+    /// home this part was given ([`user_home`] by default). `temet-work
+    /// trust-folder` runs this on the machine a folder is on, as the program
+    /// each start runs first.
     pub fn trust(&self, id: &str, folder: &Path) -> Result<(), String> {
         let runtime = self.adapters.iter().find(|a| a.id() == id).ok_or_else(|| {
             format!(
@@ -363,24 +362,13 @@ impl Part for Harnesses {
         };
         // An agent that holds no work folder, a reader, runs in its readers'
         // folder, which is made before it starts. An author's work folder is a
-        // checkout that is already there, and is never made.
+        // checkout that is already there, and is never made. Making and trusting
+        // a folder is file work, so none of it happens here on the loop: the
+        // runner runs a program first, on the folder's machine, this one or
+        // another, and starts the agent when that has finished.
         let readers = launch.folder.is_none();
-        // A folder on this machine is made and trusted here before the agent
-        // starts in it. One on another machine is made and trusted there, by the
-        // program the runner runs on that machine before the agent's.
-        let local = launch.machine.0 == LOCAL;
-        if let (Some(dir), true, true) = (&launch.brief.folder, readers, local)
-            && let Err(e) = std::fs::create_dir_all(dir)
-        {
-            return Outcome::Failed(format!("cannot make {}: {e}", dir.display()));
-        }
-        if let (Some(dir), Some(home), true) = (&launch.brief.folder, &self.home, local)
-            && let Err(e) = runtime.trust(dir, home)
-        {
-            return Outcome::Failed(format!("cannot trust {}: {e}", dir.display()));
-        }
         let before = match &launch.brief.folder {
-            Some(dir) if !local => {
+            Some(dir) => {
                 let trust = runtime.trust_program(dir);
                 if readers {
                     Some(made_then(dir, trust))
@@ -388,7 +376,7 @@ impl Part for Harnesses {
                     trust
                 }
             }
-            _ => None,
+            None => None,
         };
         let program = runtime.program(&launch.brief);
         Outcome::Done {
@@ -708,30 +696,41 @@ mod tests {
     }
 
     #[test]
-    fn trusts_a_local_folder_before_the_agent_starts_and_only_then() {
+    fn a_local_folder_is_trusted_by_the_runtimes_program_and_nothing_is_called_here() {
         let seen = Default::default();
         let mut part = Harnesses::default().with_home("/h");
         part.add(Box::new(Records(std::sync::Arc::clone(&seen), false)));
-        let world = with_folder(LOCAL);
+        let world = with_folder(temet_work_core::world::LOCAL);
         let Outcome::Done { effects, .. } = part.carry_out(&start_in(Some("f1")), &world) else {
             panic!("not done");
         };
+        let [
+            Effect::Run {
+                before: Some(before),
+                ..
+            },
+        ] = effects.as_slice()
+        else {
+            panic!("{effects:?}");
+        };
+        assert_eq!(before.argv, ["rec-trust", "/work/a"]);
         assert!(
-            matches!(effects.as_slice(), [Effect::Run { before: None, .. }]),
-            "a local folder needs nothing run before the agent: {effects:?}"
+            seen.lock().expect("lock").is_empty(),
+            "the loop trusts nothing: the runner runs the program"
         );
-        assert_eq!(
-            *seen.lock().expect("lock"),
-            [(PathBuf::from("/work/a"), PathBuf::from("/h"))]
-        );
-        // No folder, or a folder on another machine: nothing is trusted from here.
-        let _ = part.carry_out(&start_in(None), &world_with_issue());
-        let _ = part.carry_out(&start_in(Some("f1")), &with_folder("far"));
-        assert_eq!(seen.lock().expect("lock").len(), 1);
+        // No folder: nothing to trust.
+        let Outcome::Done { effects, .. } = part.carry_out(&start_in(None), &world_with_issue())
+        else {
+            panic!("not done");
+        };
+        assert!(matches!(
+            effects.as_slice(),
+            [Effect::Run { before: None, .. }]
+        ));
     }
 
     #[test]
-    fn a_folder_on_another_machine_is_trusted_there_by_the_runtimes_program_before_the_agent() {
+    fn a_folder_on_another_machine_is_trusted_there_by_the_same_program() {
         let seen = Default::default();
         let mut part = Harnesses::default().with_home("/h");
         part.add(Box::new(Records(std::sync::Arc::clone(&seen), false)));
@@ -835,17 +834,6 @@ mod tests {
             contract::check(&Drops),
             Err("the program that trusts a folder on another machine names it".into())
         );
-    }
-
-    #[test]
-    fn a_folder_that_cannot_be_trusted_fails_the_start_naming_it() {
-        let mut part = Harnesses::default().with_home("/h");
-        part.add(Box::new(Records(Default::default(), true)));
-        let Outcome::Failed(why) = part.carry_out(&start_in(Some("f1")), &with_folder(LOCAL))
-        else {
-            panic!("started");
-        };
-        assert!(why.contains("/work/a") && why.contains("no way"), "{why}");
     }
 
     #[test]
@@ -973,7 +961,7 @@ mod tests {
     }
 
     #[test]
-    fn a_reviewers_readers_folder_is_made_and_empty_before_it_starts() {
+    fn a_reader_on_this_machine_has_its_folder_made_and_trusted_by_the_program_run_first() {
         let readers = temporary("made");
         let world = with_readers(&readers);
         let seen = Default::default();
@@ -986,7 +974,7 @@ mod tests {
         let [
             Effect::Run {
                 launch,
-                before: None,
+                before: Some(before),
                 ..
             },
         ] = effects.as_slice()
@@ -994,37 +982,26 @@ mod tests {
             panic!("{effects:?}");
         };
         let dir = readers.join("ankh");
+        let path = dir.display().to_string();
         assert_eq!(launch.brief.folder.as_deref(), Some(dir.as_path()));
-        let made = std::fs::read_dir(&dir).map(Iterator::count);
-        assert_eq!(made.ok(), Some(0), "made, and empty");
         assert_eq!(
-            *seen.lock().expect("lock"),
-            [(dir.clone(), true)],
-            "made before it is trusted"
+            before.argv,
+            ["sh", "-c", MAKE_THEN, "sh", &path, "test", "-d", &path]
         );
-        // The project's next reader shares it: it is not emptied.
+        // Deciding makes and trusts nothing: no folder, no call to the harness.
+        assert!(!readers.exists(), "no folder is made on the loop");
+        assert!(
+            seen.lock().expect("lock").is_empty(),
+            "nothing is trusted on the loop"
+        );
+        // Run as the runner runs it: the folder is made, empty, and then trusted.
+        assert!(runs(before));
+        assert_eq!(std::fs::read_dir(&dir).map(Iterator::count).ok(), Some(0));
+        // The project's next reader shares it: running it again does not empty it.
         std::fs::write(dir.join("notes"), "Vimes was here").expect("write");
-        let again = part.carry_out(&start(Role::Refiner, "2"), &world);
-        assert!(matches!(again, Outcome::Done { .. }), "{again:?}");
+        assert!(runs(before));
         assert!(dir.join("notes").exists());
         let _ = std::fs::remove_dir_all(&readers);
-    }
-
-    #[test]
-    fn a_readers_folder_that_cannot_be_made_fails_the_start_naming_it() {
-        let readers = temporary("blocked");
-        std::fs::write(&readers, "a file, not a folder").expect("write");
-        let mut part = Harnesses::default().with_home("/h");
-        part.add(Box::new(FakeHarness));
-        let outcome = part.carry_out(&start(Role::Reviewer, "1"), &with_readers(&readers));
-        let _ = std::fs::remove_file(&readers);
-        let Outcome::Failed(why) = outcome else {
-            panic!("started: {outcome:?}");
-        };
-        assert!(
-            why.starts_with("cannot make ") && why.contains(&readers.display().to_string()),
-            "{why}"
-        );
     }
 
     #[test]
@@ -1088,7 +1065,7 @@ mod tests {
         use temet_work_core::Event;
         use temet_work_core::ids::{FolderId, MachineId, ProjectId};
         let gone = temporary("author");
-        for machine in [LOCAL, "far"] {
+        for machine in [temet_work_core::world::LOCAL, "far"] {
             let mut world = with_readers(&gone.join("readers"));
             world.apply(&Event::FolderAdded {
                 folder: FolderId::new("f1"),
@@ -1106,14 +1083,12 @@ mod tests {
                 panic!("{effects:?}");
             };
             assert!(!gone.exists(), "nothing is made for an author on {machine}");
-            // On another machine it is only trusted there.
-            let trust = (machine != LOCAL).then(|| {
-                vec![
-                    "fake-trust".to_string(),
-                    gone.join("w1").display().to_string(),
-                ]
-            });
-            assert_eq!(before.as_ref().map(|b| b.argv.clone()), trust);
+            // It is only trusted, on its machine, by the program run first.
+            let trust = vec![
+                "fake-trust".to_string(),
+                gone.join("w1").display().to_string(),
+            ];
+            assert_eq!(before.as_ref().map(|b| b.argv.clone()), Some(trust));
         }
     }
 }
