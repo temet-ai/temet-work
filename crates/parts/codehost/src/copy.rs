@@ -176,33 +176,19 @@ impl Copies {
         };
         let out = drain(child.stdout.take().map(|p| Box::new(p) as _));
         let err = drain(child.stderr.take().map(|p| Box::new(p) as _));
-        // Waited on from a thread of its own, which says when it ended; this one
-        // waits on that, up to `within`, and stops git if it has not ended by then.
-        let pid = child.id();
-        let (ended, end) = std::sync::mpsc::channel();
-        std::thread::spawn(move || {
-            let _ = ended.send(child.wait());
-        });
-        let status = match end.recv_timeout(within) {
-            Ok(Ok(status)) => status,
-            Ok(Err(e)) => return Err(format!("git: {e}")),
-            Err(_) => {
-                // The child is not reaped until its waiter sees it end, so the pid
-                // is still git's.
-                if let Some(pid) = i32::try_from(pid)
-                    .ok()
-                    .and_then(rustix::process::Pid::from_raw)
-                {
-                    let _ = rustix::process::kill_process(pid, rustix::process::Signal::KILL);
-                }
-                let _ = end.recv();
-                return Err(format!(
-                    "git {} took longer than {} s and was stopped",
-                    args.first().copied().unwrap_or_default(),
-                    within.as_secs()
-                ));
-            }
-        };
+        // A thread waits for git to end without reaping it (`waitid` with
+        // `WNOWAIT`), so its pid stays git's until this one reaps it: a kill at
+        // the deadline reaches git and no process that took over its pid.
+        if !exited_within(&child, within) {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(format!(
+                "git {} took longer than {} s and was stopped",
+                args.first().copied().unwrap_or_default(),
+                within.as_secs()
+            ));
+        }
+        let status = child.wait().map_err(|e| format!("git: {e}"))?;
         let out = out.join().unwrap_or_default();
         let err = String::from_utf8_lossy(&err.join().unwrap_or_default())
             .trim()
@@ -355,4 +341,21 @@ impl Copy<'_> {
             err: ran.err,
         })
     }
+}
+
+/// Whether `child` exited within `limit`, waited for on a thread with `waitid`
+/// and `WNOWAIT`, which leaves it for the caller to reap.
+fn exited_within(child: &std::process::Child, limit: std::time::Duration) -> bool {
+    use rustix::process::{Pid, WaitId, WaitIdOptions, waitid};
+    let Some(pid) = i32::try_from(child.id()).ok().and_then(Pid::from_raw) else {
+        return false;
+    };
+    let (ended, end) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let _ = ended.send(waitid(
+            WaitId::Pid(pid),
+            WaitIdOptions::EXITED | WaitIdOptions::NOWAIT,
+        ));
+    });
+    matches!(end.recv_timeout(limit), Ok(Ok(_)))
 }

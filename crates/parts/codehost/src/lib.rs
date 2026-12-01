@@ -1513,10 +1513,18 @@ impl CodeHosts {
                     let (mut parts, mut failed) = (Vec::new(), Vec::new());
                     for ((host, id, name), project, number, merged, held) in asked {
                         let what = format!("{project} ({name})");
+                        // Asks for one pull request at the same moment share one
+                        // call, whether it gives held checks their logs or reads
+                        // them, so a failed job's log not kept yet is fetched once.
+                        let key = (id, name.clone(), number.clone());
                         let runs = match held {
-                            Some(runs) => host.logs(&name, runs).await.map_err(|e| e.to_string()),
+                            Some(runs) => {
+                                asks.ask(key, || async {
+                                    host.logs(&name, runs).await.map_err(|e| e.to_string())
+                                })
+                                .await
+                            }
                             None => {
-                                let key = (id, name.clone(), number.clone());
                                 asks.ask(key, || async {
                                     host.ci(&name, &number).await.map_err(|e| e.to_string())
                                 })
