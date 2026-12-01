@@ -464,6 +464,10 @@ struct Shared {
     quiet: bool,
     /// What the reader calls once it has taken something in.
     wake: Wake,
+    /// Signalled, with this lock held, each time the reader has taken in an
+    /// event or a list, and when the subscription ends: what [`Herdr::stop`]
+    /// waits on for the end of the terminal it killed.
+    changed: Arc<std::sync::Condvar>,
 }
 
 /// The client's feed: what the event reader has taken in.
@@ -710,12 +714,14 @@ fn read_events(mut conn: Conn, shared: Arc<Mutex<Shared>>) {
                 // A heartbeat, or an answer: nothing to take in.
                 _ => continue,
             }
+            s.changed.notify_all();
             s.wake.clone()
         };
         wake.wake();
     }
     let wake = shared.lock().ok().map(|mut s| {
         s.alive = false;
+        s.changed.notify_all();
         s.wake.clone()
     });
     if let Some(wake) = wake {
@@ -740,6 +746,15 @@ pub struct Herdr {
     socket: Option<PathBuf>,
 }
 
+/// How long a stop waits for the subscription to report the end of the
+/// terminal it killed, when the core still lists it live.
+const END_WAIT: Duration = Duration::from_secs(2);
+
+/// Locks `m`, whatever a thread that panicked left in it.
+fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
 /// How long a request waits for its answer.
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
 
@@ -756,6 +771,19 @@ const EXEC_TIMEOUT: Duration = Duration::from_secs(8);
 const EVENTS_TIMEOUT: Duration = Duration::from_secs(45);
 
 impl Herdr {
+    /// Blocks until the subscription has reported `terminal` ended, removed or
+    /// not known, until it ends itself, or until `limit` has passed.
+    fn wait_for_end(&self, terminal: &str, limit: Duration) {
+        let changed = Arc::clone(&lock(&self.shared).changed);
+        let guard = lock(&self.shared);
+        let _ = changed.wait_timeout_while(guard, limit, |s| {
+            s.alive
+                && s.last
+                    .get(terminal)
+                    .is_some_and(|l| !matches!(l.status, Status::Gone | Status::Lost))
+        });
+    }
+
     /// Names `build` as the daemon's, in the error for a program on a machine
     /// that is older than it.
     #[must_use]
@@ -930,11 +958,27 @@ impl Runner for Herdr {
     ) -> Result<(), RunnerError> {
         if only_if_idle {
             // herdr-core's `if` matches one word, and a turn that ended reads `done`,
-            // not `idle`: check the status first, then send without `if`.
-            let facts = self
-                .request("terminal.get", json!({"terminal": terminal.0}))
-                .map_err(|e| mapped(terminal, e))?;
-            if facts.pointer("/status/state").and_then(Value::as_str) == Some("working") {
+            // not `idle`. The status the subscription last pushed for the terminal
+            // is held, so it is not asked for again; with no subscription, or a
+            // terminal it has not reported, it is read from the core.
+            let _ = self.subscribe();
+            let held = {
+                let s = lock(&self.shared);
+                s.alive
+                    .then(|| s.last.get(&terminal.0).map(|l| l.status.clone()))
+                    .flatten()
+                    .filter(|status| *status != Status::Unknown)
+            };
+            let working = match held {
+                Some(status) => status == Status::Working,
+                None => {
+                    let facts = self
+                        .request("terminal.get", json!({"terminal": terminal.0}))
+                        .map_err(|e| mapped(terminal, e))?;
+                    facts.pointer("/status/state").and_then(Value::as_str) == Some("working")
+                }
+            };
+            if working {
                 return Err(RunnerError::Busy);
             }
         }
@@ -969,19 +1013,27 @@ impl Runner for Herdr {
             Err(e) if e.kind == "finished" => {}
             Err(e) => return Err(mapped(terminal, e)),
         }
-        // `rm` refuses a terminal that is still live; kill reports once it has ended,
-        // but give the core a moment if it has not caught up.
-        for _ in 0..20 {
+        // `rm` refuses a terminal that is still live. Kill reports once it has
+        // ended, but the core may not have caught up: then the end comes as an
+        // event on the subscription, which is waited for, not asked for again
+        // on a timer.
+        let mut waited = false;
+        loop {
             match self.request("terminal.rm", json!({"terminal": terminal.0})) {
                 Ok(_) => return Ok(()),
-                Err(e) if e.kind == "live" => std::thread::sleep(Duration::from_millis(100)),
+                Err(e) if e.kind == "live" && !waited => {
+                    waited = true;
+                    self.wait_for_end(&terminal.0, END_WAIT);
+                }
+                Err(e) if e.kind == "live" => {
+                    return Err(RunnerError::Other(format!(
+                        "{terminal} is still live after kill"
+                    )));
+                }
                 Err(e) if e.kind == "not_found" => return Ok(()),
                 Err(e) => return Err(after_kill(mapped(terminal, e))),
             }
         }
-        Err(RunnerError::Other(format!(
-            "{terminal} is still live after kill"
-        )))
     }
 
     /// Opens the event subscription, so states keep coming when nothing is
