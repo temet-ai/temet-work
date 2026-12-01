@@ -221,7 +221,15 @@ pub struct FakeCodeHost {
     pub ci_gate: Option<Gate>,
     /// The channel it hears changes on, when a test gives it one.
     pub channel: Option<Arc<FakeChannel>>,
+    /// What a pull request reads as from now on, by (repo, number), in place
+    /// of its entry in `pulls`. Shared, so a test can change it while the part
+    /// holds the fake.
+    pub answers: Answers,
 }
+
+/// What a [`FakeCodeHost`]'s pull requests read as from now on, by (repo,
+/// number).
+pub type Answers = Arc<Mutex<BTreeMap<(String, String), Pull>>>;
 
 /// The reads of pull requests a [`FakeCodeHost`] was asked for, as (repo,
 /// number, whether its CI was asked for).
@@ -270,6 +278,7 @@ impl FakeCodeHost {
             ci_asked: Arc::default(),
             ci_gate: None,
             channel: None,
+            answers: Arc::default(),
         }
     }
 }
@@ -288,11 +297,19 @@ impl CodeHost for FakeCodeHost {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .push((repo.to_string(), number.to_string(), ci));
-        let mut pull = self
-            .pulls
-            .iter()
-            .find(|(r, p)| r == repo && p.number == number)
-            .map(|(_, p)| p.clone())
+        let answer = self
+            .answers
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(&(repo.to_string(), number.to_string()))
+            .cloned();
+        let mut pull = answer
+            .or_else(|| {
+                self.pulls
+                    .iter()
+                    .find(|(r, p)| r == repo && p.number == number)
+                    .map(|(_, p)| p.clone())
+            })
             .ok_or_else(|| CodeHostError::NotFound(format!("{repo} pull request {number}")))?;
         if !ci {
             pull.checks = None;
@@ -1460,11 +1477,18 @@ impl Part for CodeHosts {
             }
             // An issue whose every open pull request is on a connected channel
             // is read when a delivery says so; one whose last read failed is
-            // read again on the timer.
+            // read again on the timer. So is one whose read found no CI run
+            // only once: no delivery may ever come for it, as when CI skips
+            // the change or the pull request conflicts, and only a second read
+            // says so.
             let recheck = self.recheck.get(&issue).copied();
             let rechecked = recheck.is_some_and(|at| now_ms >= at);
             let woken = self.pending.contains(&issue) || rechecked;
             let quiet = !self.errors.contains_key(&issue)
+                && !self
+                    .no_run
+                    .iter()
+                    .any(|((id, ..), again)| *id == issue && !*again)
                 && i.pulls
                     .keys()
                     .filter(|repo| !i.merged.contains(*repo))

@@ -280,3 +280,77 @@ fn a_push_to_the_base_branch_reads_each_pull_request_at_once_and_again_ci_every_
     assert_eq!(read_at(&mut part, &reads, &mut w, 3_700_000), ["58"]);
     assert!(read_at(&mut part, &reads, &mut w, 3_730_000).is_empty());
 }
+
+/// A part on a connected channel whose first read of ankh#1's pull request 57
+/// finds no CI run, with the fake's answers for a later read.
+fn no_run_on_57() -> (CodeHosts, Reads, Answers, World) {
+    let channel = Arc::new(FakeChannel::default());
+    let host = FakeCodeHost {
+        pulls: ["57", "58", "59"].iter().map(|n| pull(n)).collect(),
+        channel: Some(Arc::clone(&channel)),
+        ..FakeCodeHost::default()
+    };
+    let (reads, answers) = (Arc::clone(&host.reads), Arc::clone(&host.answers));
+    let none = Pull {
+        checks: Some(Checks::None),
+        ..pull("57").1
+    };
+    answers
+        .lock()
+        .expect("answers")
+        .insert((REPO.into(), "57".into()), none);
+    let mut part = CodeHosts::default().every(30_000);
+    part.add(Box::new(host));
+    channel.connect(REPO);
+    let mut w = world();
+    assert_eq!(read_at(&mut part, &reads, &mut w, 0), ["57", "58", "59"]);
+    assert_eq!(
+        part.problem(),
+        None,
+        "one read with no run says nothing yet"
+    );
+    (part, reads, answers, w)
+}
+
+#[test]
+fn a_pull_request_whose_read_found_no_ci_run_is_read_again_ci_every_later() {
+    // No delivery may come for it: CI that skips the change, or a conflict,
+    // starts no run.
+    let (mut part, reads, _, mut w) = no_run_on_57();
+    assert_eq!(part.due(&w, 1).next_ms, Some(30_000));
+    assert!(read_at(&mut part, &reads, &mut w, 29_999).is_empty());
+    assert_eq!(read_at(&mut part, &reads, &mut w, 30_000), ["57"]);
+    assert!(
+        part.problem()
+            .is_some_and(|p| p.contains("still no CI run on pull request 57 in ankh")),
+        "the second read lists it"
+    );
+    assert_eq!(part.due(&w, 30_001).next_ms, None);
+    for t in (2..=120).map(|n| n * 30_000) {
+        assert!(read_at(&mut part, &reads, &mut w, t).is_empty(), "at {t}");
+    }
+}
+
+#[test]
+fn a_conflict_worked_out_after_a_read_with_no_ci_run_is_reported_on_the_second_read() {
+    let (mut part, reads, answers, w) = no_run_on_57();
+    // GitHub had not worked out the conflict at the first read.
+    answers.lock().expect("answers").insert(
+        (REPO.into(), "57".into()),
+        Pull {
+            checks: Some(Checks::None),
+            conflicting: true,
+            ..pull("57").1
+        },
+    );
+    let reported = due_here(&mut part, &w, 30_000);
+    assert_eq!(reads.lock().expect("reads").len(), 4);
+    assert!(
+        reported.events.contains(&Event::PullConflicts {
+            issue: IssueId::new("ankh", "1"),
+            repo: Some(ProjectId::new("ankh")),
+        }),
+        "{:?}",
+        reported.events
+    );
+}

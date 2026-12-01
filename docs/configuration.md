@@ -159,7 +159,9 @@ read once, for whatever came while it was down. A pull request that enters revie
 new round, while the channel is connected is read once at once, since its delivery may have
 come before. `temet-work status --json` gives each project's channel as `connected` or `lost`.
 A project without a channel is read every `sync_every` and `ci_every`, as before. So is a read
-that failed while the channel is connected, until it works.
+that failed while the channel is connected, until it works. A pull request whose read found no
+CI run is read once more `ci_every` later, since no delivery may come for it: CI that skips the
+change, as for one that touches only docs, or a pull request that conflicts, starts no run.
 
 ## Example
 

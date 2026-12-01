@@ -359,7 +359,9 @@ does. Each service turns deliveries into what its part needs (`tracker::Channel`
 | a `push` to the default branch | the code-host part's read of each of the repository's pull requests in review, at once and again `ci_every` later: GitHub works out whether each one now conflicts after the push, and sends nothing once it has |
 
 Neither part reads a project every `sync_every` or `ci_every` while its channel is connected;
-a read that failed is tried again after that time. Each connect gives one sync and one
+a read that failed is tried again after that time, and so is a read of a pull request that found
+no CI run, once: no delivery may come for it, since CI that skips the change, or a pull request
+that conflicts, starts no run, and the second read lists the problem or reports the conflict. Each connect gives one sync and one
 read of each pull request in review, for what came while it was down, and a pull request that
 enters review or a new round while it is connected is read once, since its delivery may have
 come before. When the channel drops, the timers run again. Each part reports the channel's state
