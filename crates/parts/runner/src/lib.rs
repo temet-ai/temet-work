@@ -538,6 +538,7 @@ enum Called {
     },
     /// A worktree's removal: what its program printed, or why it could not run.
     Removed {
+        folder: FolderId,
         machine: MachineId,
         path: String,
         result: Result<String, RunnerError>,
@@ -714,6 +715,14 @@ pub struct Runners {
     /// folder is next found clean on its default branch, by a switch back or
     /// a preparation.
     not_switched: BTreeMap<(MachineId, String), String>,
+    /// The work folders whose worktree's removal is running. A worktree is
+    /// removed once at a time: the loop asks again after every batch until
+    /// its removal is reported done.
+    removing: BTreeSet<FolderId>,
+    /// The last removal of each folder's worktree that failed. It is tried
+    /// again once [`PREPARE_AGAIN_MS`] has passed; an ask before then, or
+    /// while the next try runs, is answered with its reason.
+    unremoved: BTreeMap<FolderId, Failure>,
 }
 
 /// The folder of the daemon's own programs, read once when the part is made:
@@ -2306,34 +2315,51 @@ impl Runners {
         Outcome::done()
     }
 
-    /// Removes the worktree at `path` of the checkout at `checkout` on
-    /// `machine` ([`Effect::RemoveWorktree`]), in work, whatever it holds,
-    /// and prunes the checkout's list of worktrees.
+    /// Removes the worktree of `folder` at `path` of the checkout at
+    /// `checkout` on `machine` ([`Effect::RemoveWorktree`]), in work,
+    /// whatever it holds, and prunes the checkout's list of worktrees. While
+    /// its removal runs, or within [`PREPARE_AGAIN_MS`] of one that failed,
+    /// it is answered with that one's reason and nothing runs.
+    #[allow(clippy::too_many_arguments)]
     fn remove_worktree(
         &mut self,
         world: &World,
+        folder: &FolderId,
         project: &ProjectId,
         machine: &MachineId,
         checkout: &str,
         path: &str,
+        now_ms: u64,
     ) -> Outcome {
+        let last = self.unremoved.get(folder);
+        if self.removing.contains(folder) {
+            return last.map_or_else(Outcome::done, |f| Outcome::Failed(f.why.clone()));
+        }
+        if let Some(f) = last
+            && now_ms < f.at_ms.saturating_add(PREPARE_AGAIN_MS)
+        {
+            return Outcome::Failed(f.why.clone());
+        }
         let runner = match self.pick(world, &Scope::Project(project.clone()), Role::Author) {
             Ok(i) => i,
             Err(e) => return Outcome::Failed(e),
         };
+        self.removing.insert(folder.clone());
         let program = prepare::remove_worktree(checkout, path);
-        let (m, p) = (machine.clone(), path.to_string());
-        let (lost_m, lost_p) = (machine.clone(), path.to_string());
+        let (f, m, p) = (folder.clone(), machine.clone(), path.to_string());
+        let (lost_f, lost_m, lost_p) = (folder.clone(), machine.clone(), path.to_string());
         Outcome::later(self.git_work(
             runner,
             machine,
             Some(checkout),
             move |held, on| Called::Removed {
+                folder: f,
                 machine: m,
                 path: p,
                 result: held.exec_within(on, &program, prepare::WITHIN),
             },
             move |e| Called::Removed {
+                folder: lost_f,
                 machine: lost_m,
                 path: lost_p,
                 result: Err(e),
@@ -2341,18 +2367,28 @@ impl Runners {
         ))
     }
 
-    /// Takes in a removal that came back; one that failed is listed under
+    /// Takes in a removal that came back: the worktree is reported removed
+    /// ([`Event::WorktreeRemoved`]), or the reason it is not is kept for
+    /// [`PREPARE_AGAIN_MS`] and the effect fails with it, listed under
     /// Problems.
     fn after_remove(
+        &mut self,
+        folder: FolderId,
         machine: &MachineId,
         path: &str,
         result: Result<String, RunnerError>,
+        now_ms: u64,
     ) -> Outcome {
+        self.removing.remove(&folder);
         let place = place(machine);
         let why = match result.map(|out| prepare::said(&out)) {
             Ok(Some(prepare::Said::Done)) => {
                 eprintln!("removed: the worktree {path}{place}");
-                return Outcome::done();
+                self.unremoved.remove(&folder);
+                return Outcome::Done {
+                    events: vec![Event::WorktreeRemoved { folder }],
+                    effects: Vec::new(),
+                };
             }
             Ok(Some(prepare::Said::Failed { what, last })) => {
                 prepare::failed_why(&what, &place, &last)
@@ -2361,6 +2397,13 @@ impl Runners {
             Err(e) => format!("cannot remove {path}{place}: {e}"),
         };
         eprintln!("not removed: {why}");
+        self.unremoved.insert(
+            folder,
+            Failure {
+                at_ms: now_ms,
+                why: why.clone(),
+            },
+        );
         Outcome::Failed(why)
     }
 
@@ -2797,6 +2840,15 @@ impl Part for Runners {
         for fail in self.unprepared.values() {
             next.at(fail.at_ms.saturating_add(PREPARE_AGAIN_MS));
         }
+        // A worktree's next removal after one that failed, the same way: its
+        // reason is kept while the loop still asks for the removal.
+        self.unremoved.retain(|f, fail| {
+            now_ms < fail.at_ms.saturating_add(PREPARE_AGAIN_MS)
+                || world.folders.get(f).is_some_and(|f| f.removing.is_some())
+        });
+        for fail in self.unremoved.values() {
+            next.at(fail.at_ms.saturating_add(PREPARE_AGAIN_MS));
+        }
         let live = |agent: &String| {
             let id = AgentId::new(agent.clone());
             seen.get(&id) != Some(&AgentState::Ended)
@@ -2883,10 +2935,11 @@ impl Part for Runners {
                 result,
             } => self.after_switch_back(machine, path, result),
             Called::Removed {
+                folder,
                 machine,
                 path,
                 result,
-            } => Self::after_remove(&machine, &path, result),
+            } => self.after_remove(folder, &machine, &path, result, now_ms),
         }
     }
 
@@ -2902,11 +2955,12 @@ impl Part for Runners {
             Effect::Prepare { issue, folder } => self.prepare(world, issue, folder, now_ms),
             Effect::SwitchBack { machine, path } => self.switch_back(world, machine, path),
             Effect::RemoveWorktree {
+                folder,
                 project,
                 machine,
                 checkout,
                 path,
-            } => self.remove_worktree(world, project, machine, checkout, path),
+            } => self.remove_worktree(world, folder, project, machine, checkout, path, now_ms),
             Effect::Run {
                 launch,
                 runtime,

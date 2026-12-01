@@ -653,3 +653,154 @@ fn a_send_is_refused_once_a_merge_has_begun_or_the_issue_is_done_and_a_save_stil
     let why = refused(&fixing, &refine(None, None, true));
     assert!(why.contains("has its pull request in ankh merged"), "{why}");
 }
+
+/// Group `id` over ankh's milestone m1, doing only `does`, refining one issue
+/// at a time.
+fn doing(id: &str, does: &[Step]) -> Event {
+    Event::GroupCreated {
+        group: GroupId::new(id),
+        name: format!("The {id}"),
+        projects: vec![ProjectId::new("ankh")],
+        areas: Vec::new(),
+        milestones: vec![MilestoneId::new("m1")],
+        refining_at_once: 1,
+        model: None,
+        queue_low: None,
+        investigate_every: None,
+        does: Some(does.to_vec()),
+        agents: Default::default(),
+    }
+}
+
+/// A group that authors, reviews and arbitrates, and refines nothing.
+const BUILD: &[Step] = &[Step::Author, Step::Review, Step::Arbitrate];
+
+/// Issue 1, planned by the group `planning`, then held by the build group
+/// `watch`: author-1 works in f1, pull request 57 is ready and reviewer-1 is
+/// started.
+fn held_by_a_build_group() -> World {
+    let (mut w, _) = World::replay(&[
+        doing("planning", &[Step::Refine]),
+        doing("watch", BUILD),
+        folder("f1"),
+        sync("1", "m1", 1, &[]),
+    ]);
+    assert_eq!(w.issues[&issue("1")].group, Some(GroupId::new("planning")));
+    assert_eq!(w.apply(&plan_with("the gate shuts")), [author("1", "f1")]);
+    w.apply(&started("author-1", Role::Author, "1"));
+    let ready = Command::Ready {
+        issue: issue("1"),
+        pull: Some("57".into()),
+        pulls: Default::default(),
+        replies: Vec::new(),
+    };
+    let events = w
+        .events(Some(&AgentId::new("author-1")), &ready)
+        .expect("ready");
+    apply_all(&mut w, &events);
+    w.apply(&started("reviewer-1", Role::Reviewer, "1"));
+    let i = &w.issues[&issue("1")];
+    assert_eq!(
+        (i.stage, i.group.clone()),
+        (Stage::InReview { round: 1 }, Some(GroupId::new("watch")))
+    );
+    w
+}
+
+#[test]
+fn a_send_on_an_issue_a_build_group_holds_goes_to_the_group_that_refines_it() {
+    let mut w = held_by_a_build_group();
+    let effects = run(&mut w, &refine(None, None, true));
+    assert!(
+        effects.contains(&Effect::StartAgent {
+            group: GroupId::new("planning"),
+            role: Role::Refiner,
+            issue: issue("1"),
+            folder: None,
+        }),
+        "{effects:?}"
+    );
+    let i = &w.issues[&issue("1")];
+    assert_eq!(
+        (i.stage, i.group.clone()),
+        (Stage::Refining, Some(GroupId::new("planning")))
+    );
+    // Its new plan in, the build group takes it again for a fresh author.
+    apply_all(&mut w, &[ended("author-1"), ended("reviewer-1")]);
+    assert_eq!(w.apply(&plan_with("the lamp is lit")), [author("1", "f1")]);
+    assert_eq!(w.issues[&issue("1")].group, Some(GroupId::new("watch")));
+}
+
+#[test]
+fn a_send_no_group_refines_is_refused_with_its_waiting_line_before_anything_is_taken_back() {
+    let mut w = held_by_a_build_group();
+    w.apply(&Event::GroupRemoved {
+        group: GroupId::new("planning"),
+    });
+    assert!(!w.groups.contains_key(&GroupId::new("planning")));
+    let why = refused(&w, &refine(Some("A gate"), None, true));
+    assert_eq!(
+        why,
+        "ankh#1 is not sent to a refiner: no group refines ankh's m1 issues, so none would plan it"
+    );
+    // The same words as the line it would wait with once refining.
+    let mut refining = w.issues[&issue("1")].clone();
+    refining.stage = Stage::Refining;
+    assert!(
+        why.contains(&w.waits(&refining).expect("it would wait")),
+        "{why}"
+    );
+    // A send already in the log, as an older build accepted it, takes nothing
+    // back either: its agents, pull request and review stay.
+    let before = w.clone();
+    let effects = w.apply(&Event::Refined {
+        issue: issue("1"),
+        title: None,
+        checks: None,
+        send: true,
+    });
+    assert_eq!(effects, []);
+    assert_eq!(w.issues, before.issues);
+    // Saved without send, the title is kept.
+    run(&mut w, &refine(Some("A gate"), None, false));
+    assert_eq!(w.issues[&issue("1")].title, "A gate");
+}
+
+#[test]
+fn a_send_on_a_new_issue_goes_to_the_group_that_refines_it_not_the_first_that_covers_it() {
+    // `assay` only researches and sorts first; `watch` refines, and refines
+    // issue 2 already, so issue 1 stays new until it is sent.
+    let mut w = World::replay(&[
+        doing("assay", &[Step::Investigate]),
+        doing("watch", &[Step::Refine]),
+        sync("2", "m1", 1, &[]),
+        sync("1", "m1", 2, &[]),
+    ])
+    .0;
+    assert_eq!(stage(&w, "1"), Stage::New);
+    assert_eq!(run(&mut w, &refine(None, None, true)), [refiner("1")]);
+    assert_eq!(w.issues[&issue("1")].group, Some(GroupId::new("watch")));
+
+    // Covered by groups that do not refine: refused in the waiting line's words.
+    let mut w = World::replay(&[
+        doing("assay", &[Step::Investigate]),
+        doing("watch", BUILD),
+        sync("1", "m1", 1, &[]),
+    ])
+    .0;
+    assert_eq!(
+        refused(&w, &refine(None, None, true)),
+        "ankh#1 is not sent to a refiner: no group refines ankh's m1 issues, so none would plan it"
+    );
+    assert_eq!(
+        w.apply(&Event::Refined {
+            issue: issue("1"),
+            title: None,
+            checks: None,
+            send: true,
+        }),
+        []
+    );
+    let i = &w.issues[&issue("1")];
+    assert_eq!((i.stage, i.group.clone()), (Stage::New, None));
+}

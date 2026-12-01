@@ -626,16 +626,21 @@ when it changed, the person's checks when given, and whether it was sent.
   arbiter each find them in their brief (see "What a brief holds").
 - A refine that changes nothing and sends nothing logs nothing, and the reply says so.
 
-`--send` hands the issue to a refiner at once, whatever the group's `refining_at_once`:
+`--send` hands the issue to a refiner at once, whatever the group's `refining_at_once`. The
+refiner comes from the group that holds the issue when that group refines, and otherwise
+from the group that refines the issue's project and milestone, which then holds it while it
+is refined:
 
-- A new issue is taken for refining by the first group whose scope covers it.
+- A new issue is taken for refining by the group that refines it, not by a group whose
+  scope covers it but whose `does` leaves out `refine`.
 - A ready issue goes back to refining. Its plan stays until the new plan replaces it, and
   the refiner's brief lists that plan's checks as the plan it replaces.
 - On an issue whose refiner is still writing the plan, that refiner is stopped and a fresh
   one starts with the new brief. A plan the stopped refiner sends is refused.
 - An issue that is working, being fixed, in review or with the arbiter goes back to
   refining. Its author, reviewer and arbiter are stopped at once. Once the new plan is in,
-  the issue is ready and gets a new author as any ready issue does.
+  the issue is ready and gets a new author as any ready issue does, from the group that
+  authors it.
 
 At any stage a send takes the issue back as a move does (see "Moving an issue"): every
 agent on it is stopped and its step is over for good, its work folders are released and
@@ -643,16 +648,19 @@ given to no author, this issue's next one included, until its author has ended, 
 pull requests are dropped from the record and left open on the code host, with its points
 to fix, approval, check results, waived review and review rounds, so the next change
 starts at round 1. The reply names each pull request left open, to close there if no
-longer wanted. Unlike a move to new, the issue keeps its group and its plan, each check
-waiting, until the new plan replaces it. The send is logged as a move to refining, so
+longer wanted. Unlike a move to new, the issue keeps its plan, each check waiting, until
+the new plan replaces it, and its group when that group refines. The send is logged as a move to refining, so
 neither the end of an agent from before it nor that of an earlier agent counts toward
 `starts`. A send is refused, with the
 reason, while the daemon is held (resume it, or save without send); on an issue that is
 merging or done, or that has a pull request merged, since a merge
 is not undone and a done issue is worked again by reopening it in its tracker; on a new
-issue no group's scope covers, or one that has left its group's scope; and when its refiner
-has no folder on the machine its `machine` setting names. A refine without `--send` on such
-an issue still saves its title and checks.
+issue no group's scope covers, or one that has left the scope of its group when that group
+refines; on an issue no group refines, before anything is taken back, in the words of the
+line it would wait with (`ankh#1 is not sent to a refiner: no group refines ankh's Next
+issues, so none would plan it`); and when its refiner has no folder on the machine its
+`machine` setting names. A refine without `--send` on such an issue still saves its title
+and checks.
 
 ## Assigning an agent
 

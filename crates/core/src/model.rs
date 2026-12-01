@@ -751,6 +751,13 @@ pub struct Folder {
     /// only once it is prepared for the author's issue.
     #[serde(default)]
     pub prepared: Option<IssueId>,
+    /// The worktree removal asked for once it left the configuration and
+    /// nothing held it, until its part reports it done
+    /// ([`crate::event::Event::WorktreeRemoved`]). Meanwhile no author is
+    /// given it, nor its path under another name, even when the
+    /// configuration lists it again.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub removing: Option<Removal>,
 }
 
 impl Folder {
@@ -759,6 +766,19 @@ impl Folder {
     pub fn ready_for(&self, issue: &IssueId) -> bool {
         self.kind == FolderKind::Clone || self.prepared.as_ref() == Some(issue)
     }
+}
+
+/// A worktree being removed, as it was when its removal was asked for: a
+/// configuration that lists its folder again elsewhere changes the folder, not
+/// what is removed.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct Removal {
+    /// The machine it is on.
+    pub machine: MachineId,
+    /// The person's checkout it is a worktree of.
+    pub checkout: String,
+    /// Where it is.
+    pub path: String,
 }
 
 /// What kind of checkout a work folder is.

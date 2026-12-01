@@ -108,8 +108,9 @@ pub enum Effect {
         folder: FolderId,
     },
     /// Switch a main folder back to its default branch, after its issue's pull
-    /// request merged, when nothing there is uncommitted, so the next author
-    /// can start. Nothing else in the folder changes.
+    /// request merged or its tracker closed it, when nothing there is
+    /// uncommitted, so the next author can start. Nothing else in the folder
+    /// changes.
     SwitchBack {
         /// The machine it is on.
         machine: MachineId,
@@ -117,8 +118,11 @@ pub enum Effect {
         path: String,
     },
     /// Remove a worktree the configuration no longer lists, now that no issue
-    /// holds it.
+    /// holds it. The part that does it reports [`crate::Event::WorktreeRemoved`];
+    /// until then the loop asks again after each batch.
     RemoveWorktree {
+        /// The work folder it is.
+        folder: FolderId,
         /// The project it is a worktree of.
         project: ProjectId,
         /// The machine it is on.

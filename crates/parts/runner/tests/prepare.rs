@@ -412,17 +412,26 @@ fn a_worktree_is_removed_from_disk_and_from_its_checkouts_list() {
     let wt = r.worktree(1);
     std::fs::write(wt.join("notes.txt"), "the dragon\n").expect("write");
     let remove = Effect::RemoveWorktree {
+        folder: folder(),
         project: ProjectId::new("watch"),
         machine: MachineId::new(LOCAL),
         checkout: r.watch.display().to_string(),
         path: wt.display().to_string(),
     };
-    assert_eq!(carry_out_here(&mut part, &remove, &w, 1), Outcome::done());
+    assert_eq!(carry_out_here(&mut part, &remove, &w, 1), removed());
     assert!(!wt.exists());
     let listed = git(&r.watch, &["worktree", "list", "--porcelain"]);
     assert!(!listed.contains(&wt.display().to_string()), "{listed}");
     // Removing one that is gone already only prunes.
-    assert_eq!(carry_out_here(&mut part, &remove, &w, 2), Outcome::done());
+    assert_eq!(carry_out_here(&mut part, &remove, &w, 2), removed());
+}
+
+/// What a removal of `watch-1`'s worktree that worked comes back as.
+fn removed() -> Outcome {
+    Outcome::Done {
+        events: vec![Event::WorktreeRemoved { folder: folder() }],
+        effects: Vec::new(),
+    }
 }
 
 #[test]
@@ -709,13 +718,10 @@ fn a_switch_back_and_a_removal_on_another_machine_run_there() {
         path: CHECKOUT.into(),
     };
     assert_eq!(carry_out_here(&mut part, &back, &w, 0), Outcome::done());
-    let remove = Effect::RemoveWorktree {
-        project: ProjectId::new("watch"),
-        machine: MachineId::new("mac"),
-        checkout: CHECKOUT.into(),
-        path: WORKTREE.into(),
-    };
-    assert_eq!(carry_out_here(&mut part, &remove, &w, 0), Outcome::done());
+    assert_eq!(
+        carry_out_here(&mut part, &remove_on_mac(), &w, 0),
+        removed()
+    );
     let sent = execs(&fake);
     let [(m1, switch, args1), (m2, removal, args2)] = sent.as_slice() else {
         panic!("{sent:?}");
@@ -734,6 +740,64 @@ fn a_switch_back_and_a_removal_on_another_machine_run_there() {
     ] {
         assert!(removal.contains(command), "{command} in {removal}");
     }
+}
+
+/// The removal of `watch-1`'s worktree on the machine `mac`.
+fn remove_on_mac() -> Effect {
+    Effect::RemoveWorktree {
+        folder: folder(),
+        project: ProjectId::new("watch"),
+        machine: MachineId::new("mac"),
+        checkout: CHECKOUT.into(),
+        path: WORKTREE.into(),
+    }
+}
+
+#[test]
+fn a_removal_that_fails_reports_nothing_and_runs_again_a_minute_later_until_it_works() {
+    let fake = FakeRunner::default()
+        .prints("-c", "done\n")
+        .exec_fails(RunnerError::Other("mac cannot be reached".into()));
+    let mut part = part(fake.clone());
+    let kind = FolderKind::Worktree {
+        checkout: CHECKOUT.into(),
+    };
+    let w = on_mac(kind, WORKTREE, None);
+    let why = format!("cannot remove {WORKTREE} on mac: mac cannot be reached");
+    assert_eq!(
+        carry_out_here(&mut part, &remove_on_mac(), &w, 0),
+        Outcome::Failed(why.clone()),
+        "no WorktreeRemoved"
+    );
+    assert_eq!(execs(&fake).len(), 1);
+    // Asked again within the minute: the reason stands, and nothing runs.
+    let fake = fake.exec_works();
+    assert_eq!(
+        carry_out_here(&mut part, &remove_on_mac(), &w, PREPARE_AGAIN_MS - 1),
+        Outcome::Failed(why)
+    );
+    assert_eq!(execs(&fake).len(), 1);
+    // A minute on it runs again, works, and is reported.
+    assert_eq!(
+        carry_out_here(&mut part, &remove_on_mac(), &w, PREPARE_AGAIN_MS),
+        removed()
+    );
+    assert_eq!(execs(&fake).len(), 2);
+}
+
+#[test]
+fn a_worktree_being_removed_is_not_removed_twice_at_once() {
+    let (fake, mut part) = done_on_mac();
+    let kind = FolderKind::Worktree {
+        checkout: CHECKOUT.into(),
+    };
+    let w = on_mac(kind, WORKTREE, None);
+    let Outcome::Later { work, .. } = part.carry_out(&remove_on_mac(), &w, 0) else {
+        panic!("no work");
+    };
+    assert_eq!(part.carry_out(&remove_on_mac(), &w, 0), Outcome::done());
+    assert_eq!(part.settled(work.wait(), &w, 1), removed());
+    assert_eq!(execs(&fake).len(), 1);
 }
 
 #[test]

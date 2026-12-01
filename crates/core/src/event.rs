@@ -67,9 +67,20 @@ pub enum Event {
     },
     /// The configuration no longer lists a work folder. No new author starts in
     /// it; an issue that holds it keeps it until it lets it go, and then it goes.
-    /// The checkout on disk is left alone. A [`Event::FolderAdded`] for it puts it
-    /// back.
+    /// A clone or main folder on disk is left alone; a worktree is removed, and
+    /// the folder goes once that is reported ([`Event::WorktreeRemoved`]). A
+    /// [`Event::FolderAdded`] for it puts it back.
     FolderRemoved {
+        /// The folder.
+        folder: FolderId,
+    },
+    /// The worktree of a work folder the configuration no longer listed was
+    /// removed from its checkout ([`crate::Effect::RemoveWorktree`]). Until
+    /// this is in, the loop asks for the removal after each batch and places no
+    /// author in the folder, even when the configuration lists it again; then
+    /// the folder goes, or, listed again, is free and is made anew for its next
+    /// author.
+    WorktreeRemoved {
         /// The folder.
         folder: FolderId,
     },

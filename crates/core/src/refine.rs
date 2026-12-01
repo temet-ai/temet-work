@@ -6,7 +6,7 @@ use crate::command::Command;
 use crate::effect::Effect;
 use crate::event::Event;
 use crate::ids::{AgentId, GroupId, IssueId};
-use crate::model::{Check, CheckState, Issue, Role, Stage};
+use crate::model::{Check, CheckState, Issue, Role, Stage, Step};
 use crate::placement::Unlisted;
 use crate::text::{clean, stage};
 use crate::world::World;
@@ -97,23 +97,28 @@ impl World {
         }))
     }
 
-    /// The group a person's send hands `issue` to: the group that took it, or for
-    /// a new issue the first group whose scope covers it. None when no group may
-    /// refine it now.
+    /// The group a person's send hands `issue` to: the group that took it, when
+    /// that group refines (or the world no longer holds it, as for an older
+    /// log), else the group that refines the issue's project and milestone
+    /// ([`World::group_for`]), as for a new issue. None when no group refines
+    /// it, so nothing would ever plan it.
     pub(crate) fn sending_group(&self, issue: &Issue) -> Option<GroupId> {
         match &issue.group {
-            Some(g) if issue.stage != Stage::New => Some(g.clone()),
-            _ => self
-                .groups
-                .values()
-                .find(|g| self.takes(g, issue))
-                .map(|g| g.id.clone()),
+            Some(g)
+                if issue.stage != Stage::New
+                    && self.groups.get(g).is_none_or(|g| g.does(Step::Refine)) =>
+            {
+                Some(g.clone())
+            }
+            _ => self.group_for(issue, Step::Refine).map(|g| g.id.clone()),
         }
     }
 
     /// What a person's send (`temet-work refine --send`) does to `issue`: it goes
-    /// to a refiner at once, by the group that took it or, for a new issue, the
-    /// first group whose scope covers it, past that group's `refining_at_once`.
+    /// to a refiner at once, by the group that took it when that group refines,
+    /// else the group that refines its project and milestone
+    /// ([`World::sending_group`]), past that group's `refining_at_once`. With no
+    /// such group nothing changes: the command refused it ([`World::may_send`]).
     /// It is taken back as a person's move is ([`World::take_back`]): its agents
     /// are stopped and from before the send, its folders released, and its pull
     /// requests (left open on the code host), review rounds, fixes, approvals
@@ -149,9 +154,10 @@ impl World {
     /// Why `issue` cannot go to a refiner now. A send is refused while the
     /// daemon is held, since it stops the agents at work that a hold lets finish
     /// their turn; on an issue that is merging or done, or that has a pull request merged, since a merge is not undone; on
-    /// a new issue no group's scope covers, and on one that has left its group's
-    /// scope; and when its refiner has no folder on the machine its `machine`
-    /// setting names.
+    /// a new issue no group's scope covers, and on one that has left the scope
+    /// of its group, when that group refines; on one no group refines, in the
+    /// words of the line it would wait with ([`World::waits`]); and when its
+    /// refiner has no folder on the machine its `machine` setting names.
     pub(crate) fn may_send(&self, i: &Issue) -> Result<(), String> {
         let id = &i.id;
         if self.held {
@@ -185,13 +191,14 @@ impl World {
             ));
         }
         if i.stage == Stage::New {
-            if self.sending_group(i).is_none() {
+            if !self.groups.values().any(|g| self.takes(g, i)) {
                 return Err(format!(
                     "no group's scope covers {id}, so no group takes it for refining: a group \
                      takes issues of its projects and areas, in its milestones when it names any"
                 ));
             }
         } else if let Some(group) = i.group.as_ref().and_then(|g| self.groups.get(g))
+            && group.does(Step::Refine)
             && let Some(unlisted) = self.unlisted(group, i)
         {
             let why = match unlisted {
@@ -205,6 +212,14 @@ impl World {
             return Err(format!(
                 "{id} has left the scope of {}, so no refiner is started on it: {why}",
                 group.id
+            ));
+        }
+        // Before anything is taken back: a send no group would refine would
+        // stop its agents and drop its review, and leave it refining for good.
+        if self.sending_group(i).is_none() {
+            return Err(format!(
+                "{id} is not sent to a refiner: {}, so none would plan it",
+                Self::none_does(i, Step::Refine)
             ));
         }
         Ok(())

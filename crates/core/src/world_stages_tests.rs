@@ -634,5 +634,62 @@ fn from_merge_to_done_the_only_effects_are_the_close_the_release_and_a_main_fold
         // The folder is free, and prepared for no issue.
         let f = &run.w.folders[&FolderId::new("f1")];
         assert_eq!((f.holder.clone(), f.prepared.clone()), (None, None));
+        // The tracker's close that follows the loop's own merge changes nothing.
+        assert_eq!(run.apply(closed("12")), [], "{kind:?}");
+    }
+}
+
+/// The tracker's report that rota#`key` is closed.
+fn closed(key: &str) -> Event {
+    Event::IssueSynced {
+        issue: rota(key),
+        title: format!("Light lamp {key}"),
+        milestone: Some(MilestoneId::new("Next")),
+        depends_on: vec![],
+        order: key.parse().unwrap_or_default(),
+        closed: true,
+    }
+}
+
+#[test]
+fn a_close_in_the_tracker_switches_a_main_folder_back_as_the_loops_own_merge_does() {
+    for kind in [FolderKind::Clone, worktree(), FolderKind::Main] {
+        let mut run = Run::new(&[project(), group("core", FOUR), folder("f1", kind.clone())]);
+        run.apply(sync("12"));
+        run.apply(planned("12"));
+        run.apply(Event::PullRequestReady {
+            issue: rota("12"),
+            pull: Some("7".into()),
+            pulls: Default::default(),
+            replies: Vec::new(),
+        });
+        assert_eq!(
+            run.w.issues[&rota("12")].stage,
+            Stage::InReview { round: 1 },
+            "{kind:?}"
+        );
+        // A person merges pull request 7 on the code host, and its tracker
+        // closes the issue: the loop never merged it.
+        let effects = run.apply(closed("12"));
+        assert_eq!(run.w.issues[&rota("12")].stage, Stage::Done, "{kind:?}");
+        let rest: Vec<&Effect> = effects
+            .iter()
+            .filter(|e| !matches!(e, Effect::StopAgent { .. }))
+            .collect();
+        let back = Effect::SwitchBack {
+            machine: MachineId::new("morpork"),
+            path: "/srv/rota/f1".into(),
+        };
+        let release = Effect::ReleaseFolder {
+            folder: FolderId::new("f1"),
+        };
+        let want = if kind == FolderKind::Main {
+            vec![&back, &release]
+        } else {
+            vec![&release]
+        };
+        assert_eq!(rest, want, "{kind:?}");
+        let f = &run.w.folders[&FolderId::new("f1")];
+        assert_eq!((f.holder.clone(), f.prepared.clone()), (None, None));
     }
 }

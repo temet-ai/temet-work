@@ -541,3 +541,184 @@ fn a_removed_projects_settings_from_the_file_last_until_it_goes() {
         "the file's settings for it and its milestones go; a person's and the global stay"
     );
 }
+
+/// Worktree `n` of ankh's checkout at `/srv/ankh`, as `authors = N` gives one
+/// for each n up to N.
+fn worktree(n: u32) -> Event {
+    Event::FolderAdded {
+        folder: FolderId::new(format!("ankh/{n}")),
+        project: ankh(),
+        machine: MachineId::new("morpork"),
+        path: format!("/state/worktrees/ankh/{n}"),
+        kind: crate::model::FolderKind::Worktree {
+            checkout: "/srv/ankh".into(),
+        },
+    }
+}
+
+/// What lowering `authors` below `n` logs for worktree `n`.
+fn lowered(n: u32) -> Event {
+    Event::FolderRemoved {
+        folder: FolderId::new(format!("ankh/{n}")),
+    }
+}
+
+/// The runner part's report that worktree `n` is gone from disk.
+fn removed(n: u32) -> Event {
+    Event::WorktreeRemoved {
+        folder: FolderId::new(format!("ankh/{n}")),
+    }
+}
+
+fn remove_worktree(n: u32) -> Effect {
+    Effect::RemoveWorktree {
+        folder: FolderId::new(format!("ankh/{n}")),
+        project: ankh(),
+        machine: MachineId::new("morpork"),
+        checkout: "/srv/ankh".into(),
+        path: format!("/state/worktrees/ankh/{n}"),
+    }
+}
+
+/// The worktree removals among `effects`.
+fn worktree_removals(effects: &[Effect]) -> Vec<&Effect> {
+    effects
+        .iter()
+        .filter(|e| matches!(e, Effect::RemoveWorktree { .. }))
+        .collect()
+}
+
+#[test]
+fn lowering_authors_removes_a_free_worktree_at_once_and_keeps_it_until_the_removal_is_reported() {
+    let mut log = vec![project(), group(&["ankh"]), worktree(1), worktree(2)];
+    let (mut w, _) = World::replay(&log);
+    log.push(lowered(2));
+    assert_eq!(w.apply(&lowered(2)), [remove_worktree(2)]);
+    let f = &w.folders[&FolderId::new("ankh/2")];
+    assert!(f.leaving && f.removing.is_some(), "{f:?}");
+    assert!(
+        status(&w)
+            .contains("Leaving\n  folder ankh/2 (ankh): leaving, its worktree being removed\n"),
+        "{}",
+        status(&w)
+    );
+
+    // The next event does not ask again; each batch does, until it is reported,
+    // as one that failed or was lost to a restart needs.
+    log.push(sync("3", "Clocks", 1));
+    assert!(worktree_removals(&w.apply(&sync("3", "Clocks", 1))).is_empty());
+    assert_eq!(worktree_removals(&w.missing().start), [&remove_worktree(2)]);
+    assert_eq!(worktree_removals(&w.missing().start), [&remove_worktree(2)]);
+    // A replay keeps it pending, and so asks for it again.
+    let (replayed, _) = World::replay(&log);
+    assert_eq!(replayed, w);
+    assert_eq!(
+        worktree_removals(&replayed.missing().start),
+        [&remove_worktree(2)]
+    );
+
+    // Reported: it goes, and nothing asks for it any more.
+    assert_eq!(w.apply(&removed(2)), []);
+    assert!(!w.folders.contains_key(&FolderId::new("ankh/2")));
+    assert!(worktree_removals(&w.missing().start).is_empty());
+    assert!(!status(&w).contains("Leaving"), "{}", status(&w));
+    // A late report, or one for a folder that is not being removed, changes nothing.
+    let before = w.clone();
+    assert_eq!(apply_all(&mut w, &[removed(2), removed(1)]), []);
+    assert_eq!(
+        World {
+            applied: before.applied + 2,
+            ..before
+        },
+        w
+    );
+}
+
+#[test]
+fn a_held_worktree_is_removed_only_once_its_issue_is_done_and_its_author_has_ended() {
+    let ankh_1 = FolderId::new("ankh/1");
+    let (mut w, _) = World::replay(&[
+        project(),
+        group(&["ankh"]),
+        worktree(1),
+        sync("3", "Clocks", 1),
+        planned("3"),
+        Event::FolderPrepared {
+            folder: ankh_1.clone(),
+            issue: issue("3"),
+        },
+        author_started("author-1", "3", "ankh/1"),
+    ]);
+    assert_eq!(w.folders[&ankh_1].holder, Some(issue("3")));
+    assert_eq!(w.apply(&lowered(1)), []);
+    assert!(worktree_removals(&w.missing().start).is_empty());
+
+    w.apply(&ready("3"));
+    apply_all(&mut w, &approved("3"));
+    let effects = w.apply(&merged("3"));
+    assert_eq!(w.issues[&issue("3")].stage, Stage::Done);
+    // Its author has not ended, so its session may still change the worktree.
+    assert!(worktree_removals(&effects).is_empty(), "{effects:?}");
+    assert!(worktree_removals(&w.missing().start).is_empty());
+    assert!(
+        status(&w).contains("  folder ankh/1 (ankh): leaving, in use by author-1\n"),
+        "{}",
+        status(&w)
+    );
+
+    let effects = w.apply(&ended("author-1"));
+    assert_eq!(worktree_removals(&effects), [&remove_worktree(1)]);
+    assert!(w.folders[&ankh_1].removing.is_some());
+    w.apply(&removed(1));
+    assert!(w.folders.is_empty());
+}
+
+#[test]
+fn lowering_then_raising_authors_before_the_removal_is_in_places_no_author_there_until_it_is() {
+    let ankh_1 = FolderId::new("ankh/1");
+    let (mut w, _) = World::replay(&[project(), group(&["ankh"]), worktree(1)]);
+    assert_eq!(w.apply(&lowered(1)), [remove_worktree(1)]);
+    // Raised again before the removal is reported: listed, but not free, so no
+    // preparation races the removal on the checkout's lock.
+    assert_eq!(w.apply(&worktree(1)), []);
+    let f = &w.folders[&ankh_1];
+    assert!(!f.leaving && f.removing.is_some(), "{f:?}");
+    // Its path under another name is not free either.
+    w.apply(&Event::FolderAdded {
+        folder: FolderId::new("ankh/9"),
+        project: ankh(),
+        machine: MachineId::new("morpork"),
+        path: "/state/worktrees/ankh/1/".into(),
+        kind: crate::model::FolderKind::Worktree {
+            checkout: "/srv/ankh".into(),
+        },
+    });
+    let effects = apply_all(&mut w, &[sync("3", "Clocks", 1), planned("3")]);
+    assert!(
+        !starts_author(&effects) && !effects.iter().any(|e| matches!(e, Effect::Prepare { .. })),
+        "{effects:?}"
+    );
+    assert_eq!(w.issues[&issue("3")].stage, Stage::Ready);
+    assert_eq!(w.missing().start, [remove_worktree(1)]);
+    assert!(
+        status(&w)
+            .contains("  folder ankh/1 (ankh): listed again, free once its worktree is removed\n"),
+        "{}",
+        status(&w)
+    );
+
+    // Once the removal is in, it is free, and is made anew for its author.
+    assert_eq!(
+        w.apply(&removed(1)),
+        [Effect::Prepare {
+            issue: issue("3"),
+            folder: ankh_1.clone(),
+        }]
+    );
+    let f = &w.folders[&ankh_1];
+    assert_eq!(
+        (f.holder.clone(), f.prepared.clone(), f.removing.clone()),
+        (Some(issue("3")), None, None)
+    );
+    assert_eq!(w.folders[&FolderId::new("ankh/9")].holder, None);
+}

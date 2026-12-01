@@ -357,6 +357,7 @@ impl World {
                         leaving: false,
                         kind: kind.clone(),
                         prepared: None,
+                        removing: None,
                     });
                 // A folder that moved keeps the issue that holds it; one that
                 // moved or changed kind is prepared again for that issue.
@@ -367,7 +368,21 @@ impl World {
                 f.machine = machine.clone();
                 f.path = path.clone();
                 f.kind = kind.clone();
+                // Listed again. A worktree being removed stays out of use until
+                // its removal is in, so no preparation races the removal.
                 f.leaving = false;
+            }
+            Event::WorktreeRemoved { folder } => {
+                if let Some(f) = self.folders.get_mut(folder)
+                    && f.removing.take().is_some()
+                {
+                    // Gone from disk: it goes too, unless the configuration
+                    // lists it again, and then it is free and made anew.
+                    f.prepared = None;
+                    if f.leaving {
+                        self.folders.remove(folder);
+                    }
+                }
             }
             Event::FolderPrepared { folder, issue } => {
                 // Only for the issue that holds it now: a late report for one
@@ -638,6 +653,9 @@ impl World {
                                 agent: a.id.clone(),
                             }),
                     );
+                    // As after the loop's own merge: a person may have merged
+                    // the pull request on the code host, which closed the issue.
+                    out.extend(self.switch_backs(&folders));
                     self.release(folders, &mut out);
                 }
             }
@@ -1045,19 +1063,7 @@ impl World {
                         out.push(Effect::Close {
                             issue: issue.clone(),
                         });
-                        // A main folder goes back to its default branch, so the
-                        // next author can start there: the one step temet-work
-                        // takes in a person's own checkout.
-                        out.extend(
-                            folders
-                                .iter()
-                                .filter_map(|f| self.folders.get(f))
-                                .filter(|f| f.kind == FolderKind::Main)
-                                .map(|f| Effect::SwitchBack {
-                                    machine: f.machine.clone(),
-                                    path: f.path.clone(),
-                                }),
-                        );
+                        out.extend(self.switch_backs(&folders));
                         out.extend(
                             self.stop(issue, &[Role::Author, Role::Reviewer, Role::Arbiter]),
                         );
@@ -1353,7 +1359,9 @@ impl World {
 
     /// Takes out what the configuration no longer lists once nothing holds it:
     /// a leaving folder once no issue holds it and no agent that held it runs
-    /// ([`World::in_use`]); a leaving group once none of its issues is in the
+    /// ([`World::in_use`]), except a worktree, whose removal it asks for then
+    /// and which stays, leaving, until that is reported done
+    /// ([`Event::WorktreeRemoved`]); a leaving group once none of its issues is in the
     /// loop, none of its agents runs and its investigation has ended; a leaving
     /// project once none of its issues is refining or past ready, with its new
     /// and ready issues, which nothing would take, its milestones and the
@@ -1368,24 +1376,31 @@ impl World {
             return Vec::new();
         }
         let in_use: BTreeSet<FolderId> = self.in_use().into_iter().cloned().collect();
-        // A worktree that goes is removed from its checkout; a hand-made clone
-        // and a main folder are the person's, and stay on disk.
-        let mut out: Vec<Effect> = self
-            .folders
-            .values()
-            .filter(|f| f.leaving && f.holder.is_none() && !in_use.contains(&f.id))
-            .filter_map(|f| match &f.kind {
-                FolderKind::Worktree { checkout } => Some(Effect::RemoveWorktree {
-                    project: f.project.clone(),
-                    machine: f.machine.clone(),
-                    checkout: checkout.clone(),
-                    path: f.path.clone(),
-                }),
-                _ => None,
-            })
-            .collect();
-        self.folders
-            .retain(|id, f| !f.leaving || f.holder.is_some() || in_use.contains(id));
+        // A worktree that goes is removed from its checkout, and stays until
+        // that is done, so a removal that fails or is lost to a restart is asked
+        // for again ([`World::missing`]); a hand-made clone and a main folder
+        // are the person's, stay on disk, and go at once.
+        let mut out = Vec::new();
+        let mut gone = Vec::new();
+        for f in self.folders.values_mut().filter(|f| {
+            f.leaving && f.holder.is_none() && f.removing.is_none() && !in_use.contains(&f.id)
+        }) {
+            match &f.kind {
+                FolderKind::Worktree { checkout } => {
+                    let removal = crate::model::Removal {
+                        machine: f.machine.clone(),
+                        checkout: checkout.clone(),
+                        path: f.path.clone(),
+                    };
+                    out.push(Self::removal(f, &removal));
+                    f.removing = Some(removal);
+                }
+                _ => gone.push(f.id.clone()),
+            }
+        }
+        for id in gone {
+            self.folders.remove(&id);
+        }
         let gone: Vec<GroupId> = self
             .groups
             .values()
@@ -1444,6 +1459,28 @@ impl World {
         }
         out.retain(|_| true);
         out
+    }
+
+    /// The effect that removes `folder`'s worktree as `removal` recorded it.
+    fn removal(folder: &Folder, removal: &crate::model::Removal) -> Effect {
+        Effect::RemoveWorktree {
+            folder: folder.id.clone(),
+            project: folder.project.clone(),
+            machine: removal.machine.clone(),
+            checkout: removal.checkout.clone(),
+            path: removal.path.clone(),
+        }
+    }
+
+    /// The removal of each worktree whose removal is not yet reported done, in
+    /// folder order: the one asked for may have failed, as on a machine that
+    /// cannot be reached, or been lost to a restart, since a replay drops
+    /// effects. It is asked for while the daemon is held too: it starts no work.
+    fn removals_again(&self) -> Vec<Effect> {
+        self.folders
+            .values()
+            .filter_map(|f| f.removing.as_ref().map(|r| Self::removal(f, r)))
+            .collect()
     }
 
     /// Whether the configuration no longer lists the project `issue` is of.
@@ -1639,7 +1676,8 @@ impl World {
     /// told again, and an arbiter that ruled in an earlier arbitration and still
     /// runs is asked again to stop. So is every agent that runs although its step
     /// is over for good ([`Self::over_for_good`]), first, since its stop may have
-    /// failed or been lost to a restart. After the `starts` setting's number of agents of one role have
+    /// failed or been lost to a restart; then each worktree removal not yet
+    /// reported done ([`Self::removals_again`]). After the `starts` setting's number of agents of one role have
     /// ended while one issue waited on them it gives up, and says so. Agents whose programs were
     /// lost do not count toward `starts`; after [`LOST_PER_START`] times `starts` of them it gives
     /// up too, with a line of its own. A paused
@@ -1655,6 +1693,7 @@ impl World {
             start: self.stops_again(),
             ..Missing::default()
         };
+        out.start.extend(self.removals_again());
         out.start.extend(self.briefs_again());
         out.start.extend(self.missing_investigators());
         for i in self.issues.values().filter(|i| !self.paused(i)) {
@@ -2141,6 +2180,23 @@ impl World {
         }
     }
 
+    /// A switch back to its default branch for each main folder among
+    /// `folders`, which a finished issue let go, so the next author can start
+    /// there: the one step temet-work takes in a person's own checkout. The
+    /// part that does it leaves a folder with anything uncommitted alone and
+    /// says why.
+    fn switch_backs(&self, folders: &[FolderId]) -> Vec<Effect> {
+        folders
+            .iter()
+            .filter_map(|f| self.folders.get(f))
+            .filter(|f| f.kind == FolderKind::Main)
+            .map(|f| Effect::SwitchBack {
+                machine: f.machine.clone(),
+                path: f.path.clone(),
+            })
+            .collect()
+    }
+
     /// Frees work folders for the next issue.
     pub(crate) fn release(&mut self, folders: Vec<FolderId>, out: &mut Vec<Effect>) {
         for id in folders {
@@ -2285,8 +2341,9 @@ impl World {
     /// on one machine, since one author has to reach every one: the machine of the
     /// first repository's folder. `None` when no such machine has them all, so two
     /// issues cannot each hold half of what the other needs. A folder no issue
-    /// holds is not free while an agent that held it runs ([`Self::in_use`]), and
-    /// one the configuration no longer lists is never free.
+    /// holds is not free while an agent that held it runs ([`Self::in_use`]), nor
+    /// while its worktree is being removed ([`Folder::removing`]), and one the
+    /// configuration no longer lists is never free.
     pub(crate) fn free_folders(
         &self,
         repos: &[ProjectId],
@@ -2294,21 +2351,28 @@ impl World {
     ) -> Option<Vec<FolderId>> {
         let (first, others) = repos.split_first()?;
         let in_use = self.in_use();
-        // A place an issue holds, or that an agent which held it still uses, is
-        // free under no folder's name: two entries for one path on one machine,
-        // as a configuration that moved a worktree may leave, never give it to
-        // two authors.
+        // A place an issue holds, that an agent which held it still uses, or
+        // whose worktree is being removed, is free under no folder's name: two
+        // entries for one path on one machine, as a configuration that moved a
+        // worktree may leave, never give it to two authors, nor to one while
+        // the removal may still delete it.
         let place = |f: &Folder| (f.machine.clone(), f.path.trim_end_matches('/').to_string());
         let taken: BTreeSet<(MachineId, String)> = self
             .folders
             .values()
             .filter(|f| f.holder.is_some() || in_use.contains(&f.id))
             .map(place)
+            .chain(self.folders.values().filter_map(|f| {
+                f.removing
+                    .as_ref()
+                    .map(|r| (r.machine.clone(), r.path.trim_end_matches('/').to_string()))
+            }))
             .collect();
         let free = || {
             self.folders.values().filter(|f| {
                 f.holder.is_none()
                     && !f.leaving
+                    && f.removing.is_none()
                     && !in_use.contains(&f.id)
                     && !taken.contains(&place(f))
                     && may(f)

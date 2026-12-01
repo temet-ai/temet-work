@@ -194,7 +194,8 @@ on its default branch. Otherwise the issue waits, and `temet-work status` says w
 folder yourself: while you have changes there, no author starts.
 
 temet-work never resets, cleans, stashes or switches the folder, with one exception: after
-the issue's pull request merges, it switches the folder back to the default branch when
+the issue's pull request merges, or its tracker closes the issue (as when you merge the pull
+request on the code host yourself), it switches the folder back to the default branch when
 nothing there is uncommitted, so the next author can start. The project's `setup`, when it
 has one, runs there before each author, as in a worktree.
 
@@ -577,7 +578,7 @@ it makes worktrees of it.
 With `authors = "main"`, the one author works in `path` itself, under the rules in "A project
 worked in its main folder", above: it starts only while the checkout is clean and on its
 default branch, and temet-work's only change there is switching it back to the default
-branch after a merge.
+branch after a merge or a close in the tracker.
 
 ### No two authors share a path
 
@@ -920,8 +921,13 @@ and main folders the projects' `authors` give, with ids such as `rota/1`, `rota/
 `ProjectRemoved`, `GroupRemoved`), and what is in the loop finishes first:
 
 - A removed folder that an issue holds stays until that issue lets it go and no agent
-  that held it still runs; then it goes, and temet-work removes the worktree. No new author
-  starts in it. A free one goes at once.
+  that held it still runs. No new author starts in it. Then a main folder goes, and
+  temet-work removes a worktree, which goes once its removal is reported done (`WorktreeRemoved`
+  in the log). A free one is removed at once. A removal that fails, as on a machine that
+  cannot be reached, is listed under Problems and tried again a minute later, and one lost to
+  a restart is asked for again. Until the removal is done no author is given the worktree or
+  its path, even when the file lists it again, as after lowering `authors` and raising it
+  back; then it is free, and the next author's preparation makes it anew.
 - A removed group takes no new issue and starts no investigation. Its issues in the loop
   (refining, ready, or further on) finish, and then it goes. Its new issues stay new.
 - A removed project's issues are no longer synced or taken for refining. Those an agent
@@ -933,7 +939,8 @@ and main folders the projects' `authors` give, with ids such as `rota/1`, `rota/
   when the project is listed again.
 - `temet-work status` marks what is still finishing: `; leaving` at the end of a project's
   or group's line, and a `Leaving` section listing each folder with the issue or agent that
-  holds it. `status --json` gives a group `"leaving": true`.
+  holds it, or that its worktree is being removed. `status --json` gives a group
+  `"leaving": true`.
 - Your own checkout at `path` is left alone: the daemon only stops using it.
 - Listing the item in the file again adds it back, while it is still finishing or after
   it has gone.

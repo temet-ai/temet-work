@@ -385,7 +385,8 @@ pub fn closed(world: &World, group: &GroupId) -> Option<String> {
 }
 
 /// The work folders the configuration no longer lists that an issue or an
-/// agent still holds, each with what holds it; nothing when there are none.
+/// agent still holds, each with what holds it, and those whose worktree is
+/// being removed, listed again or not; nothing when there are none.
 fn leaving(out: &mut String, world: &World) {
     let in_use: BTreeMap<_, _> = world
         .agents
@@ -396,14 +397,18 @@ fn leaving(out: &mut String, world: &World) {
     let lines: Vec<String> = world
         .folders
         .values()
-        .filter(|f| f.leaving)
+        .filter(|f| f.leaving || f.removing.is_some())
         .map(|f| {
             let by = match (&f.holder, in_use.get(&f.id)) {
-                (Some(issue), _) => format!("held by {issue}"),
-                (None, Some(agent)) => format!("in use by {agent}"),
-                (None, None) => "free".to_string(),
+                _ if f.removing.is_some() && !f.leaving => {
+                    "listed again, free once its worktree is removed".to_string()
+                }
+                _ if f.removing.is_some() => "leaving, its worktree being removed".to_string(),
+                (Some(issue), _) => format!("leaving, held by {issue}"),
+                (None, Some(agent)) => format!("leaving, in use by {agent}"),
+                (None, None) => "leaving, free".to_string(),
             };
-            format!("  folder {} ({}): leaving, {by}", f.id, f.project)
+            format!("  folder {} ({}): {by}", f.id, f.project)
         })
         .collect();
     if lines.is_empty() {
