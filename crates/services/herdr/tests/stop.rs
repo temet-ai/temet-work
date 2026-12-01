@@ -144,7 +144,11 @@ fn answer_then_restart(stream: UnixStream, controls: &AtomicUsize, closed: &Send
             return;
         }
         if first_control == Some(true) {
-            drop(writer);
+            // Shut the socket down before telling the test, so the connection is
+            // closed when it hears so. Dropping this half alone left the other
+            // open until the thread returned, and a stop sent in between went
+            // out on a live connection that then closed.
+            let _ = writer.shutdown(std::net::Shutdown::Both);
             let _ = closed.send(());
             return;
         }
