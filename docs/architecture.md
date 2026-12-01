@@ -355,7 +355,8 @@ does. Each service turns deliveries into what its part needs (`tracker::Channel`
 |---|---|
 | `issues`, `milestone`, `label` | the tracker part's sync of that project |
 | `pull_request`, `pull_request_review`, `check_suite`, `check_run`, `workflow_run` | the code-host part's read of each pull request in review it names, with CI while the round's CI has not finished |
-| `status`, CI that names no pull request, a `push` to the default branch | the code-host part's read of each of the repository's pull requests in review |
+| `status`, CI that names no pull request | the code-host part's read of each of the repository's pull requests in review |
+| a `push` to the default branch | the code-host part's read of each of the repository's pull requests in review, at once and again `ci_every` later: GitHub works out whether each one now conflicts after the push, and sends nothing once it has |
 
 Neither part reads a project every `sync_every` or `ci_every` while its channel is connected;
 a read that failed is tried again after that time. Each connect gives one sync and one

@@ -244,3 +244,39 @@ fn an_issue_that_enters_review_or_a_new_round_while_connected_is_read_at_once() 
         "a new round"
     );
 }
+
+#[test]
+fn a_push_to_the_base_branch_reads_each_pull_request_at_once_and_again_ci_every_later() {
+    let channel = Arc::new(FakeChannel::default());
+    let (mut part, reads) = part(&channel, &["57", "58", "59"]);
+    let mut w = world();
+    channel.connect(REPO);
+    read_at(&mut part, &reads, &mut w, 0);
+    // The code host works out whether each one conflicts after the push, and
+    // no delivery says when it has: the read at once may not see it.
+    channel.base_moved(REPO);
+    assert_eq!(
+        read_at(&mut part, &reads, &mut w, 1_000),
+        ["57", "58", "59"],
+        "at once"
+    );
+    assert_eq!(
+        part.due(&w, 2_000).next_ms,
+        Some(31_000),
+        "the part asks to be called for the second read"
+    );
+    assert!(read_at(&mut part, &reads, &mut w, 30_999).is_empty());
+    assert_eq!(
+        read_at(&mut part, &reads, &mut w, 31_000),
+        ["57", "58", "59"],
+        "ci_every later"
+    );
+    assert_eq!(part.due(&w, 31_001).next_ms, None);
+    for t in (2..=120).map(|n| n * 30_000) {
+        assert!(read_at(&mut part, &reads, &mut w, t).is_empty(), "at {t}");
+    }
+    // A delivery that names one pull request reads it once, with no second read.
+    channel.changed(REPO, Some("58"));
+    assert_eq!(read_at(&mut part, &reads, &mut w, 3_700_000), ["58"]);
+    assert!(read_at(&mut part, &reads, &mut w, 3_730_000).is_empty());
+}

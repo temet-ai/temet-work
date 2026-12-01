@@ -8,7 +8,9 @@
 //! `webhook_channel` setting names one. While the channel is connected, a pull
 //! request in review is read when a delivery names it or the whole repository,
 //! and once after each connect, and not on its `ci_every` timer; while it is
-//! not, the timer runs as it does without a channel.
+//! not, the timer runs as it does without a channel. After a delivery says
+//! the branch they merge into moved, each one is read at once and again
+//! `ci_every` later, when the code host has worked out whether it conflicts.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Mutex, PoisonError};
@@ -31,6 +33,12 @@ pub struct Heard {
     /// repository's pull requests, such as a push to a branch or CI that names
     /// none, so each one in review is read.
     pub every_pull: bool,
+    /// Whether a delivery since the last take says the branch pull requests
+    /// merge into moved, as a push to the default branch does. The code host
+    /// may not have worked out yet whether each one now conflicts, and it sends
+    /// nothing once it has, so each one in review is read again `ci_every`
+    /// later.
+    pub base_moved: bool,
     /// Why the last delivery for the repository was refused, such as a
     /// signature that does not match its secret; none once one is taken in.
     pub refused: Option<String>,
@@ -107,6 +115,16 @@ impl FakeChannel {
         });
     }
 
+    /// A delivery that says the branch `repo`'s pull requests merge into moved.
+    pub fn base_moved(&self, repo: &str) {
+        self.with(|s| {
+            let h = s.heard.entry(repo.to_string()).or_default();
+            h.every_pull = true;
+            h.base_moved = true;
+            h.refused = None;
+        });
+    }
+
     /// A delivery for `repo` refused, for `why`.
     pub fn refuse(&self, repo: &str, why: &str) {
         self.with(|s| s.heard.entry(repo.to_string()).or_default().refused = Some(why.into()));
@@ -139,6 +157,7 @@ impl Channel for FakeChannel {
         let taken = h.clone();
         h.pulls.clear();
         h.every_pull = false;
+        h.base_moved = false;
         taken
     }
 

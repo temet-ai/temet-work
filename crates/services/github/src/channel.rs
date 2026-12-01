@@ -137,14 +137,15 @@ impl Channels {
         if follows.get(&key).is_some_and(|f| f.line.url == url) {
             return;
         }
-        let follower = Arc::new(Follower {
-            repo: repo.to_string(),
-            secret: self.secrets.as_ref().map(|dir| dir.join(repo)),
-            wake: Arc::clone(&self.wake),
-            inbox: Mutex::default(),
-            line: Line::to(url, self.waits),
+        let follower = Line::to(url, self.waits, |line| {
+            Arc::new(Follower {
+                repo: repo.to_string(),
+                secret: self.secrets.as_ref().map(|dir| dir.join(repo)),
+                wake: Arc::clone(&self.wake),
+                inbox: Mutex::default(),
+                line,
+            })
         });
-        follower.line.join(&follower);
         follows.insert(key, follower);
     }
 
@@ -225,9 +226,17 @@ impl Follower {
                     .and_then(|s| s.strip_prefix("sha256="))
                     .is_some_and(|s| same(s, &hex(&hmac_sha256(&key, envelope.body.as_bytes()))));
                 (!signed).then(|| {
+                    // The event and the delivery id come from a delivery no one
+                    // vouched for: they go to stderr only, and only in GitHub's form.
+                    eprintln!(
+                        "webhook channel: refused {} delivery {} for {}",
+                        checked(&envelope.event, 40, |c| c.is_ascii_lowercase() || c == '_'),
+                        checked(&envelope.id, 64, |c| c.is_ascii_hexdigit() || c == '-'),
+                        self.repo
+                    );
                     format!(
-                        "the signature of {} delivery {} does not match the secret of {}",
-                        envelope.event, envelope.id, self.repo
+                        "a delivery's signature does not match the secret of {}",
+                        self.repo
                     )
                 })
             }
@@ -247,6 +256,16 @@ impl Follower {
             }
         }
         self.wake();
+    }
+}
+
+/// `text` when it is at most `most` characters, each one `ok`; else a stand-in
+/// that says it was not.
+fn checked(text: &str, most: usize, ok: impl Fn(char) -> bool) -> &str {
+    if !text.is_empty() && text.len() <= most && text.chars().all(ok) {
+        text
+    } else {
+        "(malformed)"
     }
 }
 
@@ -326,12 +345,21 @@ struct Line {
 }
 
 impl Line {
-    /// The connection to `url`, started now when there is none.
-    fn to(url: &str, waits: (Duration, Duration)) -> Arc<Self> {
+    /// The follower `make` makes on the connection to `url`, joined to it
+    /// before the connection's thread can look for followers: the connection
+    /// is started now when there is none. Under the registry's lock, so a
+    /// connection never ends while it is handed to a new follower ([`followed`]).
+    fn to(
+        url: &str,
+        waits: (Duration, Duration),
+        make: impl FnOnce(Arc<Self>) -> Arc<Follower>,
+    ) -> Arc<Follower> {
         let mut lines = lines().lock().unwrap_or_else(PoisonError::into_inner);
         lines.retain(|_, l| l.strong_count() > 0);
         if let Some(line) = lines.get(url).and_then(Weak::upgrade) {
-            return line;
+            let follower = make(line);
+            follower.line.join(&follower);
+            return follower;
         }
         let line = Arc::new(Self {
             url: url.to_string(),
@@ -340,6 +368,8 @@ impl Line {
         });
         lines.insert(url.to_string(), Arc::downgrade(&line));
         let weak = Arc::downgrade(&line);
+        let follower = make(line);
+        follower.line.join(&follower);
         let started = std::thread::Builder::new()
             .name("github-channel".into())
             .spawn(move || run(&weak, waits));
@@ -348,8 +378,9 @@ impl Line {
                 "webhook channel: cannot start a thread for {}: {e}",
                 host(url)
             );
+            forget(&mut lines, &Arc::downgrade(&follower.line));
         }
-        line
+        follower
     }
 
     fn join(&self, follower: &Arc<Follower>) {
@@ -450,6 +481,34 @@ fn host(url: &str) -> &str {
     rest.split('/').next().unwrap_or(rest)
 }
 
+/// `line`, while anyone follows it. Once no one does, it is taken out of the
+/// registry, under the registry's lock, so [`Line::to`] cannot hand it to a
+/// new follower after this says it is done.
+fn followed(line: &Weak<Line>) -> Option<Arc<Line>> {
+    let mut lines = lines().lock().unwrap_or_else(PoisonError::into_inner);
+    match line.upgrade() {
+        Some(l) if !l.live().is_empty() => Some(l),
+        _ => {
+            forget(&mut lines, line);
+            None
+        }
+    }
+}
+
+/// Takes `line` out of the registry, so the next follower of its address
+/// starts a connection of its own.
+fn forget(lines: &mut HashMap<String, Weak<Line>>, line: &Weak<Line>) {
+    lines.retain(|_, l| !l.ptr_eq(line) && l.strong_count() > 0);
+}
+
+/// Takes `line` out of the registry: its thread ends without connecting.
+fn give_up(line: &Weak<Line>) {
+    forget(
+        &mut lines().lock().unwrap_or_else(PoisonError::into_inner),
+        line,
+    );
+}
+
 /// Runs the connection of `line` until no one follows it.
 fn run(line: &Weak<Line>, (first, most): (Duration, Duration)) {
     let runtime = match tokio::runtime::Builder::new_current_thread()
@@ -459,6 +518,7 @@ fn run(line: &Weak<Line>, (first, most): (Duration, Duration)) {
         Ok(runtime) => runtime,
         Err(e) => {
             eprintln!("webhook channel: cannot start a runtime: {e}");
+            give_up(line);
             return;
         }
     };
@@ -476,12 +536,13 @@ fn run(line: &Weak<Line>, (first, most): (Duration, Duration)) {
         Ok(client) => client,
         Err(e) => {
             eprintln!("webhook channel: cannot make a client: {e}");
+            give_up(line);
             return;
         }
     };
     let mut wait = first;
     loop {
-        let Some(l) = line.upgrade().filter(|l| !l.live().is_empty()) else {
+        let Some(l) = followed(line) else {
             return;
         };
         let (connected, why) = runtime.block_on(smee::listen(&client, &l));
@@ -489,8 +550,10 @@ fn run(line: &Weak<Line>, (first, most): (Duration, Duration)) {
         if connected {
             wait = first;
         }
+        // No one followed it when it looked: the loop's first check, under
+        // the registry's lock, says whether someone has since.
         let Some(why) = why else {
-            return;
+            continue;
         };
         eprintln!(
             "webhook channel {}: {why}; connecting again in {} ms",
@@ -501,7 +564,7 @@ fn run(line: &Weak<Line>, (first, most): (Duration, Duration)) {
         // Waits in short steps, so a channel no one follows any more ends soon.
         let until = Instant::now() + wait;
         while Instant::now() < until {
-            if line.upgrade().is_none_or(|l| l.live().is_empty()) {
+            if followed(line).is_none() {
                 return;
             }
             std::thread::sleep(LOOK.min(until.saturating_duration_since(Instant::now())));
@@ -737,5 +800,142 @@ mod tests {
         assert_eq!(secret(&path), Ok(Some(b"the-secret".to_vec())));
         assert_eq!(secret(&dir.join("none")), Ok(None));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A secret file for `repo` under a folder of the test's own, readable by
+    /// its owner only, with the folder.
+    fn secret_dir(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("{name}-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("ankh-morpork")).expect("dir");
+        let path = dir.join("ankh-morpork").join("watch");
+        std::fs::write(&path, "the-patrician-knows").expect("write");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).expect("mode");
+        }
+        dir
+    }
+
+    #[test]
+    fn a_refusal_names_the_repository_only_and_never_what_the_delivery_claims() {
+        let dir = secret_dir("channel-refusal");
+        let follower = Follower {
+            repo: "ankh-morpork/watch".into(),
+            secret: Some(dir.join("ankh-morpork/watch")),
+            wake: Arc::default(),
+            inbox: Mutex::default(),
+            line: Arc::new(Line {
+                url: "https://channel.example.com/watch".into(),
+                followers: Mutex::default(),
+                connected: Mutex::new(false),
+            }),
+        };
+        let envelope = smee::Envelope {
+            event: format!("issues<script>{}", "x".repeat(4096)),
+            id: "not-a-delivery-id\n".into(),
+            signature: Some("sha256=00".into()),
+            body: r#"{"repository":{"full_name":"ankh-morpork/watch"}}"#.into(),
+        };
+        let (_, delivery) = read(&envelope).expect("delivery");
+        follower.take_in(&envelope, &delivery);
+        let inbox = follower.inbox.lock().expect("inbox");
+        assert_eq!(
+            inbox.refused.as_deref(),
+            Some("a delivery's signature does not match the secret of ankh-morpork/watch")
+        );
+        assert!(inbox.deliveries.is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn only_an_event_and_a_delivery_id_in_githubs_form_are_logged() {
+        fn event(t: &str) -> &str {
+            checked(t, 40, |c| c.is_ascii_lowercase() || c == '_')
+        }
+        fn id(t: &str) -> &str {
+            checked(t, 64, |c| c.is_ascii_hexdigit() || c == '-')
+        }
+        let long = "a".repeat(41);
+        assert_eq!(event("pull_request_review"), "pull_request_review");
+        assert_eq!(event("Issues"), "(malformed)");
+        assert_eq!(event(&long), "(malformed)");
+        assert_eq!(event(""), "(malformed)");
+        assert_eq!(
+            id("72d3162e-cc78-11e3-81ab-4c9367dc0958"),
+            "72d3162e-cc78-11e3-81ab-4c9367dc0958"
+        );
+        assert_eq!(id("72d3162e\nforged line"), "(malformed)");
+    }
+
+    /// A channel on a local socket that answers each connection with a `ready`
+    /// event and holds it open; how many connections it took.
+    fn channel_server() -> (String, Arc<Mutex<usize>>) {
+        use std::io::{BufRead as _, BufReader, Write as _};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
+        let url = format!("http://{}/watch", listener.local_addr().expect("addr"));
+        let taken = Arc::new(Mutex::new(0));
+        let count = Arc::clone(&taken);
+        std::thread::spawn(move || {
+            let mut open = Vec::new();
+            for stream in listener.incoming() {
+                let Ok(mut stream) = stream else { continue };
+                let mut reader = BufReader::new(stream.try_clone().expect("clone"));
+                let mut line = String::new();
+                while reader.read_line(&mut line).is_ok_and(|n| n > 0) && line != "\r\n" {
+                    line.clear();
+                }
+                let _ = stream.write_all(
+                    b"HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\n\r\nevent: ready\ndata: {}\n\n",
+                );
+                *count.lock().expect("count") += 1;
+                open.push(stream);
+            }
+        });
+        (url, taken)
+    }
+
+    fn wait_until(what: &str, mut done: impl FnMut() -> bool) {
+        let until = Instant::now() + Duration::from_secs(5);
+        while !done() {
+            assert!(Instant::now() < until, "{what}");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    #[test]
+    fn a_follower_is_on_its_connection_before_the_connection_looks_and_one_no_one_follows_leaves_the_registry()
+     {
+        let (url, taken) = channel_server();
+        let registered = || {
+            lines()
+                .lock()
+                .expect("lines")
+                .get(&url)
+                .and_then(Weak::upgrade)
+                .map(|l| l.live().len())
+        };
+        let tracker = Channels::new(None);
+        let code_host = Channels::new(None);
+        tracker.follow("ankh-morpork/watch", &url);
+        assert_eq!(registered(), Some(1), "joined before its thread started");
+        code_host.follow("ankh-morpork/watch", &url);
+        assert_eq!(registered(), Some(2), "one connection, shared");
+        wait_until("connected", || {
+            tracker.take("ankh-morpork/watch").connected
+                && code_host.take("ankh-morpork/watch").connected
+        });
+        assert_eq!(*taken.lock().expect("count"), 1);
+        tracker.follow("ankh-morpork/watch", "");
+        code_host.follow("ankh-morpork/watch", "");
+        wait_until("taken out of the registry", || {
+            !lines().lock().expect("lines").contains_key(&url)
+        });
+        tracker.follow("ankh-morpork/watch", &url);
+        wait_until("connected again", || {
+            tracker.take("ankh-morpork/watch").connected
+        });
+        assert_eq!(*taken.lock().expect("count"), 2);
+        tracker.follow("ankh-morpork/watch", "");
     }
 }

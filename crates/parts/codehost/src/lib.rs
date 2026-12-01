@@ -570,6 +570,13 @@ pub struct CodeHosts {
     /// change here is read at once, since no delivery may come for it: CI can
     /// finish before the issue is in review.
     reviewed: BTreeMap<IssueId, Reviewed>,
+    /// The issues a delivery said the base branch of moved under, until the
+    /// read it woke starts.
+    base_moved: BTreeSet<IssueId>,
+    /// When each issue is read again after its base branch moved: by then the
+    /// code host has worked out whether its pull requests conflict, which the
+    /// read at once may not have seen, and no delivery says so.
+    recheck: BTreeMap<IssueId, u64>,
     /// Why the last delivery on a repository's channel was refused, until one
     /// is taken in.
     refused: BTreeMap<ProjectId, String>,
@@ -823,14 +830,22 @@ impl CodeHosts {
         // A delivery for a pull request no longer in review, as one merged or
         // closed, names no issue here and reads nothing.
         for i in waiting {
+            let open = |repo: &ProjectId| !i.merged.contains(repo);
             let named = i.pulls.iter().any(|(repo, number)| {
-                !i.merged.contains(repo)
+                open(repo)
                     && heard.get(repo).is_some_and(|(h, reconnected)| {
                         *reconnected || h.every_pull || h.pulls.contains(number)
                     })
             });
             if named {
                 self.pending.insert(i.id.clone());
+            }
+            let moved = i
+                .pulls
+                .keys()
+                .any(|repo| open(repo) && heard.get(repo).is_some_and(|(h, _)| h.base_moved));
+            if moved {
+                self.base_moved.insert(i.id.clone());
             }
         }
         let mut events = Vec::new();
@@ -1434,6 +1449,8 @@ impl Part for CodeHosts {
         let events = self.hear(world, &waiting);
         self.pending.retain(|id| still_waiting(id));
         self.reviewed.retain(|id, _| still_waiting(id));
+        self.base_moved.retain(|id| still_waiting(id));
+        self.recheck.retain(|id, _| still_waiting(id));
         let mut work = Vec::new();
         let mut next_ms: Option<u64> = None;
         for i in waiting {
@@ -1444,7 +1461,9 @@ impl Part for CodeHosts {
             // An issue whose every open pull request is on a connected channel
             // is read when a delivery says so; one whose last read failed is
             // read again on the timer.
-            let woken = self.pending.contains(&issue);
+            let recheck = self.recheck.get(&issue).copied();
+            let rechecked = recheck.is_some_and(|at| now_ms >= at);
+            let woken = self.pending.contains(&issue) || rechecked;
             let quiet = !self.errors.contains_key(&issue)
                 && i.pulls
                     .keys()
@@ -1466,6 +1485,9 @@ impl Part for CodeHosts {
                 .unwrap_or_else(|| world.setting_number(&issue, None, "ci_every") * 1000);
             if !woken {
                 if quiet && !changed {
+                    if let Some(at) = recheck {
+                        next_ms = Some(next_ms.map_or(at, |n| n.min(at)));
+                    }
                     continue;
                 }
                 if !quiet
@@ -1481,6 +1503,11 @@ impl Part for CodeHosts {
             self.pending.remove(&issue);
             self.read_at.insert(issue.clone(), now_ms);
             let next = (now_ms + every).max(now_ms + 1);
+            if self.base_moved.remove(&issue) {
+                self.recheck.insert(issue.clone(), next);
+            } else if rechecked {
+                self.recheck.remove(&issue);
+            }
             // CI is read only until it has been reported for this round: after
             // that only a conflict, a close or a new branch can change anything.
             let ci = i.checks_ok.is_none();

@@ -528,3 +528,25 @@ fn a_drop_brings_the_timed_checks_back_and_a_reconnect_makes_one_sync() {
     }
     assert_eq!(paths(&rig, 61_000), Vec::<String>::new(), "quiet again");
 }
+
+#[test]
+fn a_push_to_the_default_branch_reads_the_pull_request_at_once_and_again_ci_every_later() {
+    let mut rig = Rig::new();
+    let body = serde_json::json!({ "ref": "refs/heads/main", "repository": repository() });
+    rig.send(1_000, delivery("push", &body, SECRET), |r| {
+        !r.since(0).is_empty()
+    });
+    assert_eq!(rig.since(0), [("/pulls/57".into(), true, 304)], "at once");
+    for second in 2..=30 {
+        rig.due(second * 1000);
+    }
+    assert_eq!(rig.since(1_000), [], "nothing until ci_every later");
+    // GitHub works out whether it conflicts after the push, and sends nothing
+    // when it has: the second read is what finds it.
+    rig.due(31_000);
+    assert_eq!(rig.since(1_000), [("/pulls/57".into(), true, 304)]);
+    for second in 32..=600 {
+        rig.due(second * 1000);
+    }
+    assert_eq!(rig.since(31_000), [], "quiet again");
+}

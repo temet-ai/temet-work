@@ -11,7 +11,7 @@
 //! A project's `webhook_channel` is followed through [`crate::channel`]: a
 //! delivery about a pull request, a review or CI says which pull requests to
 //! read, and a push to the default branch says to read each one, for a
-//! conflict ([`Deliveries`]).
+//! conflict, at once and again once GitHub has worked it out ([`Deliveries`]).
 //!
 //! While `TEMET_WORK_SANDBOX` is set to anything but empty, as it is in every
 //! test run, the service that [`GitHub::default`] makes calls nothing.
@@ -393,7 +393,8 @@ fn failed_steps(job: &Value, log: &str) -> String {
 /// A repository's webhook deliveries, as the code-host part hears them: one
 /// about a pull request, a review or CI names the pull requests to read, or,
 /// when it names none (a status, or CI run from a fork), says to read each;
-/// so does a push to the default branch, which can bring a conflict. Every
+/// so does a push to the default branch, which can bring a conflict that
+/// GitHub works out after the push, so it is also `base_moved`. Every
 /// other event is the tracker's, or nobody's.
 pub struct Deliveries(Channels);
 
@@ -423,6 +424,7 @@ impl Channel for Deliveries {
         for d in news.deliveries {
             if d.to_default_branch {
                 heard.every_pull = true;
+                heard.base_moved = true;
             } else if EVENTS.contains(&d.event.as_str()) {
                 if d.pulls.is_empty() {
                     heard.every_pull = true;
