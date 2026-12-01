@@ -602,6 +602,6 @@ cannot start gives an error, not a command that never returns.
 ## The desktop app
 
 `scripts/install-app` builds the desktop app in release and installs `temet-work-app` beside
-the daemon, with its launcher entry, `temet-work.desktop`. A window already open reads the
-installed build once a minute and, when it is not its own, says a restart picks it up.
+the daemon, with its launcher entry, `temet-work.desktop`. A window already open watches the
+installed file and, when it changes and the build is not its own, says a restart picks it up.
 `temet-work-app --version` and `--build` print its version and build.

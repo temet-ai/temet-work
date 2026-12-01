@@ -21,7 +21,9 @@ use std::time::{Duration, Instant};
 
 use gpui::{AppContext, Entity, TestAppContext};
 use temet_work_app::daemon::{Daemon, Problem};
-use temet_work_core::command::{COMMAND_DEADLINE, VIEW_DEADLINE, VIEW_PERIOD};
+use temet_work_core::command::{
+    COMMAND_DEADLINE, FIRST_VIEW_DEADLINE, RECONNECT_FROM, RECONNECT_UP_TO,
+};
 use temet_work_core::event::Event;
 use temet_work_core::ids::ProjectId;
 use temet_work_core::{Command, Reply, Request, View, World};
@@ -77,10 +79,6 @@ fn follow(views: &[&View]) -> Answer {
 
 fn line(reply: &Reply) -> Answer {
     Answer::Line(serde_json::to_string(reply).expect("json"))
-}
-
-fn view_reply(view: &View) -> Answer {
-    line(&Reply::View { view: view.clone() })
 }
 
 /// A view of one project with one problem line, so two problems make two different views.
@@ -270,13 +268,22 @@ fn until(cx: &mut TestAppContext, done: impl Fn(&mut TestAppContext) -> bool) {
         }
         let left = end.saturating_duration_since(Instant::now());
         assert!(!left.is_zero(), "not done within {WAIT:?}");
-        std::thread::park_timeout(left);
+        // Woken by the app's reading thread; a socket thread that ends a connection wakes
+        // nothing, so look again every few milliseconds.
+        std::thread::park_timeout(left.min(Duration::from_millis(5)));
     }
 }
 
 /// Moves the fake clock on and runs what that wakes.
 fn wait(cx: &mut TestAppContext, time: Duration) {
     cx.executor().advance_clock(time);
+    cx.run_until_parked();
+}
+
+/// Lets the app's reading thread report a closed connection and the entity set its wait, which a
+/// test that moves the clock next must not beat. Real time, a few milliseconds.
+fn settle(cx: &mut TestAppContext) {
+    std::thread::sleep(Duration::from_millis(30));
     cx.run_until_parked();
 }
 
@@ -389,7 +396,7 @@ fn an_unreadable_reply_says_why(cx: &mut TestAppContext) {
         (None, Some(Problem::Unreadable { why: parser }), false)
     );
 
-    wait(cx, VIEW_PERIOD);
+    wait(cx, RECONNECT_FROM);
     answered(cx, &socket);
     let (view, problem, _) = state(cx, &daemon);
     assert_eq!(view, None);
@@ -398,8 +405,15 @@ fn an_unreadable_reply_says_why(cx: &mut TestAppContext) {
     };
     assert!(why.contains("watch#1 is ready"), "{why}");
 
-    wait(cx, VIEW_PERIOD);
-    answered(cx, &socket);
+    // No view came, so the wait doubled.
+    wait(cx, RECONNECT_FROM * 2);
+    socket.next_seen();
+    until(cx, |cx| {
+        state(cx, &daemon).1
+            == Some(Problem::Unreadable {
+                why: "the socket closed without a reply".into(),
+            })
+    });
     assert_eq!(
         state(cx, &daemon),
         (
@@ -428,7 +442,7 @@ fn takes_each_view_on_one_connection_and_asks_nothing_while_nothing_changes(
     until(cx, |cx| state(cx, &daemon).0.is_some());
     assert_eq!(socket.asks(), 1, "one connection as soon as it is made");
 
-    wait(cx, VIEW_PERIOD * 5);
+    wait(cx, RECONNECT_FROM * 5);
     assert_eq!(socket.asks(), 1, "no ask while nothing changes");
     assert_eq!(state(cx, &daemon), (Some(first), None, false));
 
@@ -449,7 +463,7 @@ fn dropping_the_entity_closes_its_connection(cx: &mut TestAppContext) {
     assert!(weak.upgrade().is_none(), "the entity is released");
     // The dropped task's future, which holds the connection, goes when the executor runs.
     until(cx, |_| socket.ended() == 1);
-    wait(cx, VIEW_PERIOD * 5);
+    wait(cx, RECONNECT_FROM * 5);
     assert_eq!(socket.asks(), 1, "after the entity is released");
 }
 
@@ -498,7 +512,7 @@ fn a_closed_connection_marks_it_stale_and_the_next_view_clears_the_mark(cx: &mut
     );
     assert_eq!(socket.asks(), 1, "not before the period has passed");
 
-    wait(cx, VIEW_PERIOD);
+    wait(cx, RECONNECT_FROM);
     until(cx, |cx| state(cx, &daemon).0.as_ref() == Some(&second));
     assert_eq!(state(cx, &daemon), (Some(second), None, false));
     assert_eq!(socket.asks(), 2);
@@ -517,9 +531,9 @@ fn no_first_view_in_time_marks_it_stale(cx: &mut TestAppContext) {
     // The second connection: the socket reads its request and never answers. Its deadline
     // passes on the fake clock alone; the read's own timeout, in real time, does not run out
     // during the test.
-    wait(cx, VIEW_PERIOD);
+    wait(cx, RECONNECT_FROM);
     socket.heard(2);
-    wait(cx, VIEW_DEADLINE - TICK);
+    wait(cx, FIRST_VIEW_DEADLINE - TICK);
     assert_eq!(
         state(cx, &daemon).1,
         Some(Problem::Unreadable {
@@ -533,56 +547,140 @@ fn no_first_view_in_time_marks_it_stale(cx: &mut TestAppContext) {
         (
             Some(first),
             Some(Problem::NoAnswer {
-                within: VIEW_DEADLINE
+                within: FIRST_VIEW_DEADLINE
             }),
             true
         )
     );
     assert_eq!(
         Problem::NoAnswer {
-            within: VIEW_DEADLINE
+            within: FIRST_VIEW_DEADLINE
         }
         .to_string(),
-        "no answer within 5 s"
+        "no answer within 60 s"
     );
 
-    wait(cx, VIEW_PERIOD);
+    // The first view reset the waits, the closed connection took the first of them, so the
+    // wait after this failure is the second: two seconds.
+    wait(cx, RECONNECT_FROM * 2);
     until(cx, |cx| state(cx, &daemon).0.as_ref() == Some(&second));
     assert_eq!(state(cx, &daemon), (Some(second), None, false));
 }
 
 #[gpui::test]
-fn a_daemon_from_before_watch_is_asked_for_the_view_once_a_second(cx: &mut TestAppContext) {
+fn a_daemon_from_before_watch_is_told_it_is_too_old_and_asked_nothing_more(
+    cx: &mut TestAppContext,
+) {
     // What a daemon that does not know `watch` answers it with: its parser's refusal.
     let refusal = serde_json::from_str::<Request>(r#"{"by":null,"command":{"command":"nope"}}"#)
         .expect_err("not a request")
         .to_string()
         .replace("nope", "watch");
-    let sent = view("the clacks are down");
+    let socket = Socket::serve(vec![line(&Reply::Refused {
+        why: format!("not a request: {refusal}"),
+    })]);
+    let daemon = start(cx, socket.path.clone());
+    let seen = socket.next_seen();
+    until(cx, |cx| state(cx, &daemon).1.is_some());
+    let request: Request = serde_json::from_str(&seen.request).expect("a request");
+    assert_eq!(request, Request::new(None, Command::Watch));
+    assert_eq!(
+        state(cx, &daemon),
+        (None, Some(Problem::DaemonTooOld), false)
+    );
+    assert_eq!(
+        Problem::DaemonTooOld.to_string(),
+        "the daemon is too old for this app: it does not know `watch`. Update the daemon"
+    );
+
+    // A day of fake time: no second connection, so no `view` request either.
+    wait(cx, Duration::from_secs(24 * 3600));
+    assert_eq!(socket.asks(), 1, "the app stopped after the refusal");
+    assert_eq!(
+        state(cx, &daemon),
+        (None, Some(Problem::DaemonTooOld), false)
+    );
+}
+
+#[gpui::test]
+fn reconnects_back_off_from_one_second_to_thirty_and_a_view_starts_them_over(
+    cx: &mut TestAppContext,
+) {
+    // Three connections that close with no reply, then one view, then closed, then a view.
+    let first = view("the clacks are down");
+    let second = view("the clacks are slow");
     let socket = Socket::serve(vec![
-        line(&Reply::Refused {
-            why: format!("not a request: {refusal}"),
-        }),
-        view_reply(&sent),
+        Answer::Close,
+        Answer::Close,
+        Answer::Close,
+        follow(&[&first]),
+        follow(&[&second]),
     ]);
     let daemon = start(cx, socket.path.clone());
-    socket.next_seen();
-    // Refused, it asks for the view at once.
-    until(cx, |_| socket.asks() == 2);
-    let asked = answered(cx, &socket);
-    let request: Request = serde_json::from_str(&asked.request).expect("a request");
-    assert_eq!(
-        request,
-        Request::new(None, Command::View),
-        "it asks, as before watch"
-    );
-    assert_eq!(state(cx, &daemon), (Some(sent), None, false));
+    until(cx, |_| socket.asks() == 1);
+    settle(cx);
 
-    wait(cx, VIEW_PERIOD - TICK);
-    assert_eq!(socket.asks(), 2, "before a second has passed");
+    // The waits are 1 s, 2 s and 4 s: a connection is not made a tick early, and is made on it.
+    for (asks, secs) in (2..).zip([1u64, 2, 4]) {
+        wait(cx, Duration::from_secs(secs) - TICK);
+        assert_eq!(socket.asks(), asks - 1, "not before {secs} s have passed");
+        wait(cx, TICK);
+        until(cx, |_| socket.asks() == asks);
+        settle(cx);
+    }
+    // The fourth connection brings a view, which starts the waits over.
+    until(cx, |cx| state(cx, &daemon).0.as_ref() == Some(&first));
+    socket.close_followers();
+    until(cx, |cx| state(cx, &daemon).2);
+    wait(cx, RECONNECT_FROM - TICK);
+    assert_eq!(
+        socket.asks(),
+        4,
+        "the wait after a view is one second again"
+    );
     wait(cx, TICK);
-    answered(cx, &socket);
-    assert_eq!(socket.asks(), 3, "once a second has passed");
+    until(cx, |cx| state(cx, &daemon).0.as_ref() == Some(&second));
+}
+
+#[test]
+fn the_backoff_doubles_to_the_limit_and_resets() {
+    let mut backoff = temet_work_app::daemon::Backoff::new();
+    let secs: Vec<u64> = (0..8).map(|_| backoff.wait().as_secs()).collect();
+    assert_eq!(secs, [1, 2, 4, 8, 16, 30, 30, 30]);
+    assert_eq!(RECONNECT_UP_TO.as_secs(), 30);
+    backoff.reset();
+    assert_eq!(backoff.wait(), RECONNECT_FROM);
+}
+
+#[gpui::test]
+fn the_first_view_is_awaited_as_long_as_the_command_line_waits(cx: &mut TestAppContext) {
+    // A socket unit takes the connection while the daemon starts; the view comes late.
+    let socket = Socket::serve(vec![Answer::Silent]);
+    let daemon = start(cx, socket.path.clone());
+    socket.heard(1);
+    assert_eq!(FIRST_VIEW_DEADLINE, Duration::from_secs(60));
+
+    wait(cx, FIRST_VIEW_DEADLINE - TICK);
+    assert_eq!(state(cx, &daemon), (None, None, false), "still waiting");
+    assert_eq!(socket.asks(), 1, "on the one connection");
+    wait(cx, TICK);
+    assert_eq!(
+        state(cx, &daemon),
+        (
+            None,
+            Some(Problem::NoAnswer {
+                within: FIRST_VIEW_DEADLINE
+            }),
+            false
+        )
+    );
+    assert_eq!(
+        Problem::NoAnswer {
+            within: FIRST_VIEW_DEADLINE
+        }
+        .to_string(),
+        "no answer within 60 s"
+    );
 }
 
 /// Sends `command` the way the window sends a person's command and waits for its answer.
@@ -687,7 +785,7 @@ fn a_refused_command_gives_the_reason_word_for_word(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-fn a_command_waits_the_command_deadline_not_the_views(cx: &mut TestAppContext) {
+fn a_command_waits_the_command_deadline(cx: &mut TestAppContext) {
     let socket = Socket::serve(vec![Answer::Silent]);
     cx.executor().allow_parking();
     let answer: Rc<std::cell::RefCell<Option<Result<String, Problem>>>> = Rc::default();
@@ -702,12 +800,12 @@ fn a_command_waits_the_command_deadline_not_the_views(cx: &mut TestAppContext) {
         .detach();
     cx.run_until_parked();
     socket.heard(1);
-    wait(cx, VIEW_DEADLINE);
+    wait(cx, Duration::from_secs(5));
     assert!(
         answer.borrow().is_none(),
-        "a command outwaits the view's deadline"
+        "a command outwaits the old five seconds for a view"
     );
-    wait(cx, COMMAND_DEADLINE - VIEW_DEADLINE - TICK);
+    wait(cx, COMMAND_DEADLINE - Duration::from_secs(5) - TICK);
     assert!(answer.borrow().is_none(), "before the command's deadline");
     wait(cx, TICK);
     assert_eq!(

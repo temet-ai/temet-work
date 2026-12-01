@@ -239,7 +239,7 @@ like any other.
 A front end follows the view instead of asking for it again and again: `watch`
 (`{"command":"watch"}` on the socket) is answered as `view` is, and the connection then
 carries a new `view` reply each time the daemon's state or its problems change, and nothing
-while they do not. The daemon builds that view once for every follower. A follower that reads
+while they do not. Each follower's first view is built for its own request; the views after it are built once and sent to every follower. A follower that reads
 slowly gets the latest view, not each one in between. The desktop app follows the view this
 way; the command line has no `watch`.
 

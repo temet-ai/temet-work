@@ -6521,6 +6521,7 @@ dependencies = [
  "gpui-pre",
  "gpui-pre-platform",
  "gpui-pre-wgpu",
+ "notify",
  "serde_json",
  "temet-work-core",
  "tempfile",
