@@ -1235,8 +1235,15 @@ impl CodeHosts {
             }
             if reconnected && h.connected {
                 self.owed.entry(id.clone()).or_insert(now_ms);
-                // What came while it was down is not known: no checks held stand.
+                // What came while it was down is not known: no checks held stand,
+                // and a merge waiting on the main pipeline reads it again, since
+                // the delivery saying it finished may have come in the gap.
                 self.held.retain(|(repo, _), _| repo != id);
+                for ((_, repo, _), main) in &mut self.main_read {
+                    if repo == id {
+                        main.woken = true;
+                    }
+                }
             }
             let every = self.every_of(world, id);
             let catch_up = match self.owed.get(id) {
@@ -1484,11 +1491,15 @@ impl CodeHosts {
                 let mut asked = Vec::new();
                 for (project, number, merged) in pulls {
                     let route = self.host_for(world, &project)?;
-                    // The checks the part's own read holds, while they stand.
+                    // The checks the part's own read holds, while they stand: only
+                    // while the project's channel is connected, since then any
+                    // change to them arrives as a delivery that drops them. With
+                    // no channel they may be a timer period old, so the code host
+                    // is asked.
                     let held = self
                         .held
                         .get(&(project.clone(), number.clone()))
-                        .filter(|_| !merged)
+                        .filter(|_| !merged && self.connected.contains(&project))
                         .map(|h| h.runs.clone());
                     asked.push((route, project, number, merged, held));
                 }
@@ -2496,6 +2507,9 @@ mod tests {
         let mut part = CodeHosts::default();
         part.add(Box::new(host));
         due_here(&mut part, &w, 0);
+        // Held checks stand only while the project's channel is connected:
+        // then any change to them comes as a delivery that drops them.
+        part.connected.insert(ProjectId::new("ankh"));
         let ci = Command::Ci {
             issue: IssueId::new("ankh", "3"),
         };
@@ -2513,6 +2527,15 @@ mod tests {
             "no ci asked of the host"
         );
         assert_eq!(*logs.lock().expect("logs"), [("city/ankh".to_string(), 1)]);
+
+        // With no channel the held checks may be a timer period old, so the
+        // host is asked.
+        part.connected.remove(&ProjectId::new("ankh"));
+        part.read(&w, &ci)
+            .expect("ci")
+            .and_then(Answer::wait)
+            .expect("an answer");
+        assert_eq!(asked.lock().expect("asked").len(), 1, "asked of the host");
     }
 
     #[test]

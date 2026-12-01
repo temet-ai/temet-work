@@ -235,6 +235,14 @@ pub struct Api {
     rt: Arc<Rt>,
 }
 
+/// One read's answer: its JSON, its ETag and the address of its next page,
+/// all from the same answer.
+struct Got {
+    value: Value,
+    etag: Option<String>,
+    next: Option<String>,
+}
+
 impl Api {
     /// The API at `base` (`https://api.github.com`, `https://HOST/api/v3` on a
     /// GitHub Enterprise server, or a local test server's `http://` address),
@@ -304,10 +312,7 @@ impl Api {
     /// the ETag of the last answer kept for it.
     pub async fn get(&self, route: &str) -> Result<Value, Error> {
         let url = format!("{}{route}", self.base);
-        self.rt
-            .within(self.read(&url))
-            .await
-            .map(|(value, _)| value)
+        self.rt.within(self.read(&url)).await.map(|got| got.value)
     }
 
     /// Every item of the list at `route`, page by page, up to `most`: the
@@ -329,7 +334,7 @@ impl Api {
                         return Ok(items);
                     }
                     // The first page again: unchanged means no page shifted under the read.
-                    let (_, again) = self.read(&first).await?;
+                    let again = self.read(&first).await?.etag;
                     if again == etag {
                         return Ok(items);
                     }
@@ -361,9 +366,11 @@ impl Api {
                     format!("{first} has more than {MAX_PAGES} pages"),
                 ));
             }
-            let (value, next) = self.read_page(&at).await?;
+            // This read's own ETag and next page, not the kept ones: another
+            // read of the same address may run at the same time and replace those.
+            let Got { value, etag, next } = self.read(&at).await?;
             if pages == 0 {
-                first_etag = self.kept_etag(&at);
+                first_etag = etag;
             }
             pages += 1;
             let page = match key {
@@ -384,26 +391,10 @@ impl Api {
         Ok((items, pages, first_etag))
     }
 
-    fn kept_etag(&self, url: &str) -> Option<String> {
-        let kept = self.kept.lock().unwrap_or_else(PoisonError::into_inner);
-        kept.get(url).map(|(etag, ..)| etag.clone())
-    }
-
-    /// One page: its JSON and the address of the next page.
-    async fn read_page(&self, url: &str) -> Result<(Value, Option<String>), Error> {
-        self.read(url).await.map(|(value, _)| value).map(|v| {
-            let next = {
-                let kept = self.kept.lock().unwrap_or_else(PoisonError::into_inner);
-                kept.get(url).and_then(|(_, _, next)| next.clone())
-            };
-            (v, next)
-        })
-    }
-
     /// The JSON at `url` with its ETag, asked with the ETag of the answer kept
     /// for it; a 304 gives that answer. A 304 with nothing kept, as when it was
     /// let go meanwhile, is asked again without the ETag.
-    async fn read(&self, url: &str) -> Result<(Value, Option<String>), Error> {
+    async fn read(&self, url: &str) -> Result<Got, Error> {
         let held = {
             let kept = self.kept.lock().unwrap_or_else(PoisonError::into_inner);
             kept.get(url).map(|(etag, ..)| etag.clone())
@@ -420,8 +411,11 @@ impl Api {
         if answer.status == StatusCode::NOT_MODIFIED {
             let held = {
                 let kept = self.kept.lock().unwrap_or_else(PoisonError::into_inner);
-                kept.get(url)
-                    .map(|(etag, value, _)| (value.clone(), Some(etag.clone())))
+                kept.get(url).map(|(etag, value, next)| Got {
+                    value: value.clone(),
+                    etag: Some(etag.clone()),
+                    next: next.clone(),
+                })
             };
             if let Some(answer) = held {
                 return Ok(answer);
@@ -443,7 +437,7 @@ impl Api {
 
     /// The JSON of a read's answer, kept with its ETag and next page when it
     /// came whole and parsed; a failure is an error.
-    fn take(&self, url: &str, answer: Answer) -> Result<(Value, Option<String>), Error> {
+    fn take(&self, url: &str, answer: Answer) -> Result<Got, Error> {
         if !answer.status.is_success() {
             return Err(failed(&answer));
         }
@@ -454,12 +448,12 @@ impl Api {
             .get(ETAG)
             .and_then(|v| v.to_str().ok())
             .map(String::from);
+        let next = next_page(&answer.headers);
         if let Some(etag) = &etag {
-            let next = next_page(&answer.headers);
             let mut kept = self.kept.lock().unwrap_or_else(PoisonError::into_inner);
-            kept.keep(url, etag.clone(), value.clone(), next);
+            kept.keep(url, etag.clone(), value.clone(), next.clone());
         }
-        Ok((value, etag))
+        Ok(Got { value, etag, next })
     }
 
     /// POSTs `body` to `route`, once, and gives GitHub's answer.

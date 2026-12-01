@@ -754,6 +754,37 @@ fn a_merge_waiting_on_main_with_the_channel_connected_reads_it_again_only_when_a
             ),
         ]
     );
+
+    // Main is read again at once on a delivery; then the channel drops and is
+    // back within ci_every of that read, so no timed read falls in the gap. The
+    // delivery saying main's pipeline finished may have come in it, so the
+    // reconnect reads main again, once.
+    rig.say
+        .send(Say::Data(delivery("workflow_run", &body, SECRET)))
+        .expect("say");
+    for _ in 0..2 {
+        rig.wakes
+            .recv_timeout(Duration::from_secs(5))
+            .expect("a wake from the delivery");
+    }
+    offer(&mut rig, 3_701_000);
+    rig.say.send(Say::Drop).expect("say");
+    rig.until(3_702_000, |r| r.connected() == Some(Channel::Lost));
+    rig.say.send(Say::Open).expect("say");
+    rig.until(3_703_000, |r| r.connected() == Some(Channel::Connected));
+    for second in 3704..=3720 {
+        offer(&mut rig, second * 1000);
+    }
+    let main = "/actions/runs?head_sha=m3rg3&per_page=100";
+    assert_eq!(
+        rig.since(3_702_000)
+            .iter()
+            .filter(|(path, ..)| path == main)
+            .count(),
+        1,
+        "main read once after the reconnect: {:?}",
+        rig.since(3_702_000)
+    );
 }
 
 #[test]

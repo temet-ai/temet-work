@@ -335,10 +335,27 @@ impl Follower {
         self.wake();
     }
 
+    /// The repository's secret, read from its file away from the runtime's
+    /// workers: none when no secret is kept.
+    async fn key(&self) -> Option<Result<Option<Vec<u8>>, String>> {
+        let path = self.secret.clone()?;
+        Some(
+            tokio::task::spawn_blocking(move || secret(&path))
+                .await
+                .unwrap_or_else(|e| Err(format!("reading the secret failed: {e}"))),
+        )
+    }
+
     /// Takes in `envelope` for this follower's repository: kept when its
-    /// signature holds or no secret is set, else refused.
-    fn take_in(&self, envelope: &smee::Envelope, delivery: &Delivery) {
-        let refused = match self.secret.as_deref().map(secret) {
+    /// signature holds under `key`, the secret [`Follower::key`] read, or no
+    /// secret is set, else refused.
+    fn take_in(
+        &self,
+        envelope: &smee::Envelope,
+        delivery: &Delivery,
+        key: Option<Result<Option<Vec<u8>>, String>>,
+    ) {
+        let refused = match key {
             None | Some(Ok(None)) => None,
             Some(Ok(Some(key))) => {
                 let signed = envelope
@@ -484,7 +501,7 @@ impl Line {
     }
 
     /// Hands one event's data to the followers of the repository it is for.
-    fn deliver(&self, data: &str) {
+    async fn deliver(&self, data: &str) {
         let Some(envelope) = smee::envelope(data) else {
             return;
         };
@@ -493,7 +510,8 @@ impl Line {
         };
         for f in self.live() {
             if f.repo.to_lowercase() == repo {
-                f.take_in(&envelope, &delivery);
+                let key = f.key().await;
+                f.take_in(&envelope, &delivery, key);
             }
         }
     }
@@ -718,7 +736,7 @@ pub mod smee {
                         fields = false;
                     }
                     if !data.is_empty() {
-                        line.deliver(&data);
+                        line.deliver(&data).await;
                         data.clear();
                     }
                 } else {
@@ -911,7 +929,8 @@ mod tests {
             body: r#"{"repository":{"full_name":"ankh-morpork/watch"}}"#.into(),
         };
         let (_, delivery) = read(&envelope).expect("delivery");
-        follower.take_in(&envelope, &delivery);
+        let key = follower.secret.as_deref().map(secret);
+        follower.take_in(&envelope, &delivery, key);
         let inbox = follower.inbox.lock().expect("inbox");
         assert_eq!(
             inbox.refused.as_deref(),

@@ -319,9 +319,9 @@ none makes a checkout. A read at a head fetches that head first, so it shows a c
 pushed just before it. A read at a commit the copy already holds fetches nothing. These
 reads run on a thread of the daemon's pool, so the daemon answers other requests while
 one fetches. `ci` answers from the checks the daemon's own read of a pull request in
-review found, while they still hold: until a webhook delivery names the pull request, a
-read finds another head commit, or the issue leaves review on a project whose channel is
-not connected. Otherwise it asks the code host, with the ETags of the answers the daemon
+review found, while the project's webhook channel is connected and they still hold: until a
+delivery names the pull request, a read finds another head commit, or the channel drops.
+With no channel connected, the checks held may be a `ci_every` old, so it asks the code host, with the ETags of the answers the daemon
 already holds, so checks unchanged since its own last read cost GitHub's rate limit
 nothing. Asks for one pull request at the same moment share one call, and on GitHub the
 output of a failed job's steps is read once and kept while the daemon runs, so a `ci`
