@@ -308,8 +308,9 @@ fn a_project_with_neither_gets_no_ci_and_no_setup() {
     let clocks = fixture(&dir, "clocks", &[("notes.txt", "tick\n")]);
     let says = onboard::read_folder(&clocks).expect("reads");
     assert!(!says.ci && says.setup.is_none() && !says.has_file);
-    // Added against the fake code host, its project file says no CI and names
-    // no setup.
+    // add against the fake code host gives it a project file that says no CI
+    // and names no setup. It prints what it would write, as add --print does:
+    // the rust project's test shows the pull request that adds it.
     let host = Fake {
         dir: dir.clone(),
         ..Fake::default()
@@ -318,7 +319,7 @@ fn a_project_with_neither_gets_no_ci_and_no_setup() {
         &dir,
         answers(&clocks, &["--authors", "1", "--group", "night"]),
         &host,
-        false,
+        true,
     )
     .expect("added");
     let file = added.project_file.expect("proposed");
@@ -326,7 +327,6 @@ fn a_project_with_neither_gets_no_ci_and_no_setup() {
     assert!(file.contains("# setup = "), "setup is left out: {file}");
     let read = files::parse_project(&file).expect("reads");
     assert!(read.settings.iter().all(|(_, k, _)| k != "setup"), "{file}");
-    assert_eq!(host.opened.borrow().len(), 1, "a pull request adds it");
     // Every lock file the issue names gives its setup.
     for (lock, setup) in [
         ("poetry.lock", Some("poetry install")),

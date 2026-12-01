@@ -72,6 +72,7 @@ fn start(at: &Path, config: &Path, text: &str) {
     daemon.take_requests(socket::listen_on_with(listener, daemon.views()));
     std::thread::spawn(move || {
         let runtime = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(2)
             .enable_time()
             .build()
             .expect("runtime");
