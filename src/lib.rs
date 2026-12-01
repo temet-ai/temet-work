@@ -8,6 +8,7 @@ pub mod daemon;
 pub mod mcp;
 pub mod peer;
 pub mod socket;
+pub mod watch;
 
 use std::path::Path;
 
@@ -17,19 +18,17 @@ use temet_work_core::{Journal, Part, World};
 /// The parts compiled into this build, in a fixed order: the parts services
 /// plug into first, then the rest.
 pub fn parts() -> Vec<Box<dyn Part>> {
-    parts_with(None, None)
+    parts_with(None)
 }
 
 /// The id of this build: the commit it was built from, `-dirty` when the
 /// checkout had changes, or `unknown` outside a git checkout.
 pub const BUILD: &str = env!("TEMET_WORK_BUILD");
 
-/// The parts, with `daemon_host`: this machine as other machines reach it over
-/// SSH; and `log`, the daemon's event log, beside which the code-host part
-/// keeps its one copy of each repository (`copies`).
-#[cfg_attr(not(feature = "runner"), allow(unused_variables))]
+/// The parts, with `log`, the daemon's event log, beside which the code-host
+/// part keeps its one copy of each repository (`copies`).
 #[cfg_attr(not(feature = "codehost"), allow(unused_variables))]
-pub fn parts_with(daemon_host: Option<String>, log: Option<&Path>) -> Vec<Box<dyn Part>> {
+pub fn parts_with(log: Option<&Path>) -> Vec<Box<dyn Part>> {
     #[allow(unused_mut)]
     let mut parts: Vec<Box<dyn Part>> = Vec::new();
     // One GitHub for its tracker and code host: one client, one store of
@@ -49,7 +48,7 @@ pub fn parts_with(daemon_host: Option<String>, log: Option<&Path>) -> Vec<Box<dy
     #[cfg(feature = "runner")]
     {
         #[allow(unused_mut)]
-        let mut part = runner::Runners::default().daemon_host(daemon_host);
+        let mut part = runner::Runners::default();
         #[cfg(feature = "runner-herdr")]
         part.add(Box::new(herdr::runner::Herdr::default().build(BUILD)));
         parts.push(Box::new(part));

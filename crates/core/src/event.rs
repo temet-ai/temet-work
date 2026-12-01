@@ -34,6 +34,29 @@ pub enum Event {
         /// Where it is on that machine.
         path: String,
     },
+    /// The configuration no longer lists a work folder. No new author starts in
+    /// it; an issue that holds it keeps it until it lets it go, and then it goes.
+    /// The checkout on disk is left alone. A [`Event::FolderAdded`] for it puts it
+    /// back.
+    FolderRemoved {
+        /// The folder.
+        folder: FolderId,
+    },
+    /// The configuration no longer lists a project. Its issues are no longer
+    /// synced or taken for refining; those an agent works on finish, and then it
+    /// goes with its new and ready issues. A [`Event::ProjectAdded`] for it puts it
+    /// back.
+    ProjectRemoved {
+        /// The project.
+        project: ProjectId,
+    },
+    /// The configuration no longer lists a group. It takes no new issue and
+    /// starts no investigation; its issues in the loop finish, and then it goes.
+    /// A [`Event::GroupCreated`] for it puts it back.
+    GroupRemoved {
+        /// The group.
+        group: GroupId,
+    },
     /// A new log was started. Its id labels the terminals its agents run in, so
     /// two daemons, or a daemon and an older log, never take each other's agents.
     LogStarted {

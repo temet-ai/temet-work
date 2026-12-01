@@ -106,7 +106,7 @@ impl World {
             _ => self
                 .groups
                 .values()
-                .find(|g| self.in_scope(g, issue))
+                .find(|g| self.takes(g, issue))
                 .map(|g| g.id.clone()),
         }
     }

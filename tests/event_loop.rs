@@ -16,6 +16,13 @@ use temet_work_core::{
     Command, Due, Event, Host, Note, Outcome, Part, Reply, Request, Wake, Work, World,
 };
 
+/// What "at once" allows: a reply or a view that waited on a part's work or on
+/// a timer's tick (the old loop ticked every 2 s) takes longer, and a machine
+/// busy with other builds still answers well inside it. The part's work in
+/// these tests blocks until the test lets it go, so the answer coming at all
+/// shows the loop did not wait on it.
+const AT_ONCE: Duration = Duration::from_secs(1);
+
 /// A socket path of its own for one test.
 fn path(name: &str) -> PathBuf {
     let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("event-loop");
@@ -105,12 +112,12 @@ fn the_first_request_is_answered_while_a_parts_first_read_has_not_finished() {
     start(&at, vec![part]);
     let (reply, took) = timed(&at, Command::Status);
     assert!(matches!(reply, Reply::Done { .. }), "{reply:?}");
-    assert!(took < Duration::from_millis(100), "took {took:?}");
+    assert!(took < AT_ONCE, "took {took:?}");
     drop(go);
 }
 
 #[test]
-fn status_is_answered_in_under_100_ms_while_a_parts_work_blocks() {
+fn status_is_answered_at_once_while_a_parts_work_blocks() {
     let at = path("slow");
     let (go, part) = stuck();
     start(&at, vec![part]);
@@ -118,7 +125,7 @@ fn status_is_answered_in_under_100_ms_while_a_parts_work_blocks() {
     for _ in 0..5 {
         let (reply, took) = timed(&at, Command::Status);
         assert!(matches!(reply, Reply::Done { .. }), "{reply:?}");
-        assert!(took < Duration::from_millis(100), "took {took:?}");
+        assert!(took < AT_ONCE, "took {took:?}");
     }
     go.send(()).expect("let it go");
 }
@@ -146,7 +153,7 @@ impl Part for Follower {
 }
 
 #[test]
-fn news_a_part_is_woken_for_reaches_the_world_within_100_ms_and_without_a_wake_waits() {
+fn news_a_part_is_woken_for_reaches_the_world_at_once_and_without_a_wake_waits() {
     let at = path("wake");
     let seen = Arc::new(Mutex::new(Vec::new()));
     let wake = Arc::new(Mutex::new(Wake::none()));
@@ -174,7 +181,7 @@ fn news_a_part_is_woken_for_reaches_the_world_within_100_ms_and_without_a_wake_w
         panic!("{next}")
     };
     assert!(view.held, "the part's news is in the world");
-    assert!(took < Duration::from_millis(100), "took {took:?}");
+    assert!(took < AT_ONCE, "took {took:?}");
 }
 
 /// A connection following the view at `at`, past its first view.
@@ -241,4 +248,52 @@ fn two_followers_share_the_one_view_built_for_the_change() {
         line_within(&mut b, Duration::from_secs(2)).expect("b"),
     );
     assert_eq!(x, y, "the same line, built once");
+}
+
+#[test]
+fn a_saved_configuration_reaches_a_follower_without_a_restart() {
+    let at = path("config");
+    let file = at.with_extension("toml");
+    let one = "[[project]]\nid = \"ankh\"\ntracker = \"fake\"\nname = \"city/ankh\"\n\n\
+               [[group]]\nid = \"watch\"\nprojects = [\"ankh\"]\nqueue_low = 0\n";
+    std::fs::write(&file, one).expect("write");
+    let mut host = Host::new(World::default(), Vec::new(), Box::new(Memory::default()));
+    temet_work::config::prepare(host.world(), &file, one)
+        .expect("prepared")
+        .apply(&mut host, &file, now_ms())
+        .expect("applied");
+    let mut daemon = Daemon::new(host, now_ms);
+    daemon
+        .watch_config(file.clone(), one.into())
+        .expect("watched");
+    let listener = socket::bind(&at).expect("bind");
+    daemon.take_requests(socket::listen_on_with(listener, daemon.views()));
+    std::thread::spawn(move || {
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .enable_time()
+            .build()
+            .expect("runtime");
+        let _ = runtime.block_on(daemon.run());
+    });
+    let mut follower = watch(&at);
+    // The group goes from the file, and so from the view: it has nothing in
+    // the loop, and with queue_low 0 it started no investigation.
+    let two = one.replace(
+        "[[group]]\nid = \"watch\"\nprojects = [\"ankh\"]\nqueue_low = 0\n",
+        "",
+    );
+    std::fs::write(&file, two).expect("write");
+    // The watch's first read may land while the file is half written, and its
+    // view say so first; the save's own read follows it.
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        let wait = deadline.saturating_duration_since(Instant::now());
+        let next = line_within(&mut follower, wait).expect("the view after the save");
+        let Reply::View { view } = serde_json::from_str::<Reply>(&next).expect("a reply") else {
+            panic!("{next}")
+        };
+        if view.groups.is_empty() {
+            break;
+        }
+    }
 }

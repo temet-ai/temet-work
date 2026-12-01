@@ -160,7 +160,8 @@ pub fn text(world: &World, problems: &BTreeMap<String, String>) -> String {
         } else {
             format!("{} in {}", p.name, p.tracker)
         };
-        let _ = writeln!(out, "{indent}{}: {from}", p.id);
+        let leaving = if p.leaving { "; leaving" } else { "" };
+        let _ = writeln!(out, "{indent}{}: {from}{leaving}", p.id);
     };
     for a in world.areas.values() {
         let from = if a.tracker.is_empty() {
@@ -202,9 +203,10 @@ pub fn text(world: &World, problems: &BTreeMap<String, String>) -> String {
             }
             None => String::new(),
         };
+        let leaving = if g.leaving { "; leaving" } else { "" };
         let _ = writeln!(
             out,
-            "  {} ({}): {}; {scope}; refines {} at a time; {} in its queue, investigates below {}{investigation}",
+            "  {} ({}): {}; {scope}; refines {} at a time; {} in its queue, investigates below {}{investigation}{leaving}",
             g.id,
             g.name,
             projects.join(", "),
@@ -213,6 +215,7 @@ pub fn text(world: &World, problems: &BTreeMap<String, String>) -> String {
             world.queue_low(g),
         );
     }
+    leaving(&mut out, world);
     let _ = writeln!(out, "Issues");
     let mut done = 0;
     for i in world.issues.values() {
@@ -365,6 +368,37 @@ pub fn closed(world: &World, group: &GroupId) -> Option<String> {
             .map(|i| indented(&crate::brief::closed_issue(i), 4) + "\n")
             .collect(),
     )
+}
+
+/// The work folders the configuration no longer lists that an issue or an
+/// agent still holds, each with what holds it; nothing when there are none.
+fn leaving(out: &mut String, world: &World) {
+    let in_use: BTreeMap<_, _> = world
+        .agents
+        .values()
+        .filter(|a| a.state != AgentState::Ended)
+        .flat_map(|a| a.held.iter().map(move |f| (f, &a.id)))
+        .collect();
+    let lines: Vec<String> = world
+        .folders
+        .values()
+        .filter(|f| f.leaving)
+        .map(|f| {
+            let by = match (&f.holder, in_use.get(&f.id)) {
+                (Some(issue), _) => format!("held by {issue}"),
+                (None, Some(agent)) => format!("in use by {agent}"),
+                (None, None) => "free".to_string(),
+            };
+            format!("  folder {} ({}): leaving, {by}", f.id, f.project)
+        })
+        .collect();
+    if lines.is_empty() {
+        return;
+    }
+    let _ = writeln!(out, "Leaving");
+    for line in lines {
+        let _ = writeln!(out, "{line}");
+    }
 }
 
 /// The ready issues whose authors wait for a work folder on the machine a setting

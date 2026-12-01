@@ -1087,7 +1087,9 @@ fn resolve(world: &World, name: &str) -> Option<ProjectId> {
 }
 
 /// Where issues come from: each project and area with a tracker of its own, as
-/// (id, tracker service, tracker's name for it).
+/// (id, tracker service, tracker's name for it). A project the configuration no
+/// longer lists is still one, so its issues that finish are closed; it is not
+/// synced ([`to_sync`]).
 fn sources(world: &World) -> Vec<(ProjectId, String, String)> {
     let projects = world
         .projects
@@ -1100,6 +1102,15 @@ fn sources(world: &World) -> Vec<(ProjectId, String, String)> {
         .filter(|a| !a.tracker.is_empty())
         .map(|a| (a.id.clone(), a.tracker.clone(), a.tracker_name.clone()));
     projects.chain(areas).collect()
+}
+
+/// The sources that are synced: each of [`sources`] but a project the
+/// configuration no longer lists ([`Event::ProjectRemoved`]).
+fn to_sync(world: &World) -> Vec<(ProjectId, String, String)> {
+    sources(world)
+        .into_iter()
+        .filter(|(id, _, _)| !world.projects.get(id).is_some_and(|p| p.leaving))
+        .collect()
 }
 
 /// The issues that `open`, the open issues of `project`, depend on and that are
@@ -1208,7 +1219,11 @@ impl Trackers {
                 .unwrap_or_default()
         };
         let mut now: BTreeMap<ProjectId, Followed> = BTreeMap::new();
-        for p in world.projects.values().filter(|p| !p.tracker.is_empty()) {
+        for p in world
+            .projects
+            .values()
+            .filter(|p| !p.tracker.is_empty() && !p.leaving)
+        {
             let url = channel_url(&p.id);
             let has_channel = self
                 .adapter(&p.tracker)
@@ -1376,7 +1391,7 @@ impl Part for Trackers {
         let events = self.hear(world, now_ms);
         let mut work = Vec::new();
         let mut next_ms: Option<u64> = None;
-        for (source, tracker_id, name) in sources(world) {
+        for (source, tracker_id, name) in to_sync(world) {
             if self.syncing.contains(&source) {
                 continue;
             }
@@ -1522,8 +1537,20 @@ impl Part for Trackers {
             Effect::File { source, .. } => source,
             _ => return Outcome::NotMine,
         };
-        let Some((_, tracker_id, name)) =
-            sources(world).into_iter().find(|(id, _, _)| id == source)
+        // A project that has gone still closes its last issues: their close is
+        // asked for in the event that takes the project out (`World::gone`).
+        let gone = match effect {
+            Effect::File { .. } => None,
+            _ => world
+                .gone
+                .get(source)
+                .filter(|p| !p.tracker.is_empty())
+                .map(|p| (p.id.clone(), p.tracker.clone(), p.name.clone())),
+        };
+        let Some((_, tracker_id, name)) = sources(world)
+            .into_iter()
+            .find(|(id, _, _)| id == source)
+            .or(gone)
         else {
             return Outcome::Failed(format!("{source} has no tracker configured"));
         };
@@ -2836,6 +2863,110 @@ mod tests {
             synced(&polled.events),
             [("ankh#1".into(), "fake"), ("guild#1".into(), "other")]
         );
+    }
+
+    #[test]
+    fn a_project_the_configuration_no_longer_lists_is_not_synced_but_its_issues_still_close() {
+        let mut w = two_sources();
+        // Leaving while an issue of it is in the loop (`Event::ProjectRemoved`).
+        if let Some(p) = w.projects.get_mut(&ProjectId::new("ankh")) {
+            p.leaving = true;
+        }
+        let polled = due_here(&mut two(), &w, 0);
+        assert_eq!(synced(&polled.events), [("guild#1".into(), "other")]);
+        let mut part = two();
+        let close = Effect::Close {
+            issue: IssueId::new("ankh", "1"),
+        };
+        assert_eq!(carry_out_here(&mut part, &close, &w, 0), Outcome::done());
+        assert_eq!(closed_in(&mut part, "ankh/morpork"), [true, false]);
+    }
+
+    #[test]
+    fn the_last_issue_of_a_removed_project_closes_in_the_event_that_takes_the_project_out() {
+        use temet_work_core::event::Verdict;
+        use temet_work_core::ids::{FolderId, MachineId, MilestoneId};
+        use temet_work_core::model::{Plan, Role};
+        let ankh_1 = IssueId::new("ankh", "1");
+        let mut w = configured();
+        apply(
+            &mut w,
+            &[
+                Event::GroupCreated {
+                    group: GroupId::new("watch"),
+                    name: "Night watch".into(),
+                    projects: vec![ProjectId::new("ankh")],
+                    areas: Vec::new(),
+                    milestones: Vec::new(),
+                    refining_at_once: 1,
+                    model: None,
+                    queue_low: None,
+                    investigate_every: None,
+                },
+                Event::FolderAdded {
+                    folder: FolderId::new("ankh-1"),
+                    project: ProjectId::new("ankh"),
+                    machine: MachineId::new("morpork"),
+                    path: "/srv/ankh-1".into(),
+                },
+                Event::IssueSynced {
+                    issue: ankh_1.clone(),
+                    title: "Mend the clock".into(),
+                    milestone: None::<MilestoneId>,
+                    depends_on: Vec::new(),
+                    order: 1,
+                    closed: false,
+                },
+                Event::PlanWritten {
+                    issue: ankh_1.clone(),
+                    plan: Plan::default(),
+                },
+                Event::AgentStarted {
+                    agent: AgentId::new("author-1"),
+                    group: GroupId::new("watch"),
+                    role: Role::Author,
+                    issue: Some(ankh_1.clone()),
+                    machine: MachineId::new("morpork"),
+                    folder: Some(FolderId::new("ankh-1")),
+                    secret_digest: None,
+                    runtime: None,
+                    model: None,
+                },
+                Event::ProjectRemoved {
+                    project: ProjectId::new("ankh"),
+                },
+                Event::PullRequestReady {
+                    issue: ankh_1.clone(),
+                    pull: None,
+                    pulls: Default::default(),
+                    replies: Vec::new(),
+                },
+                Event::ReviewFinished {
+                    issue: ankh_1.clone(),
+                    round: 1,
+                    verdict: Verdict::Approve,
+                    failed: None,
+                    open: None,
+                },
+                Event::ChecksFinished {
+                    issue: ankh_1.clone(),
+                    passed: true,
+                    failing: vec![],
+                },
+            ],
+        );
+        let effects = w.apply(&Event::Merged {
+            issue: ankh_1.clone(),
+            repo: None,
+        });
+        let close = Effect::Close { issue: ankh_1 };
+        assert!(effects.contains(&close), "{effects:?}");
+        assert!(w.projects.is_empty(), "the merge took the project out");
+        let mut part = two();
+        assert_eq!(carry_out_here(&mut part, &close, &w, 0), Outcome::done());
+        assert_eq!(closed_in(&mut part, "ankh/morpork"), [true, false]);
+        // Nor is a gone project synced.
+        assert_eq!(due_here(&mut two(), &w, 0).events, vec![]);
     }
 
     #[test]

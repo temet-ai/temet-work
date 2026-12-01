@@ -144,6 +144,10 @@ pub struct Group {
     pub milestones: Vec<MilestoneId>,
     /// How many issues it refines at once.
     pub refining_at_once: usize,
+    /// Whether the configuration no longer lists it and its issues in the loop
+    /// are finishing; left out while it is listed.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub leaving: bool,
 }
 
 /// An issue that is not done.
@@ -681,6 +685,7 @@ fn group(g: &model::Group) -> Group {
         projects: g.projects.clone(),
         milestones: g.milestones.clone(),
         refining_at_once: g.refining_at_once,
+        leaving: g.leaving,
     }
 }
 

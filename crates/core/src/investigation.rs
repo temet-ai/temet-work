@@ -29,16 +29,19 @@ impl World {
     /// would start investigations that file them again. One out of scope is no
     /// work for the group until it comes back. A ready one counts only while it
     /// would start once a work folder is free ([`World::start_waits`]), so the
-    /// count never holds off an investigator with issues no author starts on.
+    /// count never holds off an investigator with issues no author starts on,
+    /// nor counts one of a project the configuration no longer lists.
     pub fn queue(&self, group: &Group) -> usize {
         self.issues
             .values()
             .filter(|i| match i.stage {
                 Stage::Refining => i.group.as_ref() == Some(&group.id) && self.in_scope(group, i),
                 Stage::Ready => {
-                    i.group.as_ref() == Some(&group.id) && self.start_waits(group, i).is_empty()
+                    i.group.as_ref() == Some(&group.id)
+                        && !self.project_leaving(i)
+                        && self.start_waits(group, i).is_empty()
                 }
-                Stage::New => i.group.is_none() && self.in_scope(group, i),
+                Stage::New => i.group.is_none() && self.takes(group, i),
                 _ => false,
             })
             .count()
@@ -125,9 +128,10 @@ impl World {
     /// What the clock makes due at `now_ms`, as events: the end of each running
     /// investigation whose investigator said it is done or whose session ended,
     /// and, when `start` and the daemon is not held, the start of one for each
-    /// group whose queue is below its `queue_low`, that runs none, and whose last
-    /// investigation ended at least `investigate_every` minutes ago. A group
-    /// never investigated may start at once.
+    /// group the configuration still lists whose queue is below its `queue_low`,
+    /// that runs none, and whose last investigation ended at least
+    /// `investigate_every` minutes ago. A group never investigated may start at
+    /// once.
     pub fn investigation_events(&self, now_ms: u64, start: bool) -> Vec<Event> {
         let mut out = Vec::new();
         for i in self.investigations.values().filter(|i| i.running()) {
@@ -148,7 +152,7 @@ impl World {
         }
         let mut names: Vec<String> = Vec::new();
         for g in self.groups.values() {
-            if g.projects.is_empty() && g.areas.is_empty() {
+            if g.leaving || (g.projects.is_empty() && g.areas.is_empty()) {
                 continue;
             }
             let last = self.investigations.get(&g.id);
@@ -207,7 +211,7 @@ impl World {
         }
         self.groups
             .values()
-            .filter(|g| !(g.projects.is_empty() && g.areas.is_empty()))
+            .filter(|g| !g.leaving && !(g.projects.is_empty() && g.areas.is_empty()))
             .filter_map(|g| {
                 let last = self.investigations.get(&g.id)?;
                 if last.running() {

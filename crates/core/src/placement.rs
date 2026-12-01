@@ -291,7 +291,7 @@ impl World {
             .milestone
             .as_ref()
             .filter(|m| !group.milestones.is_empty() && !group.milestones.contains(m));
-        if left_out.is_none() && self.groups.values().any(|g| self.in_scope(g, on)) {
+        if left_out.is_none() && self.groups.values().any(|g| self.takes(g, on)) {
             Step::Open(on)
         } else {
             Step::Holds(Hold::OutOfScope(left_out.cloned()))

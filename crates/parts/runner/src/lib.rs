@@ -614,9 +614,6 @@ pub struct Runners {
     due_ms: u64,
     /// The wake each runner's feed is given.
     wake: Wake,
-    /// The daemon's address as another machine reaches it over SSH
-    /// (`daemon_host` in the configuration).
-    daemon_host: Option<String>,
     /// The time zone an error's reset time ("resets 5pm") is read in.
     zone: Zone,
     /// The folder of the daemon's own programs, put first on a local agent's
@@ -693,14 +690,6 @@ impl Runners {
     #[must_use]
     pub fn zone(mut self, zone: jiff::tz::TimeZone) -> Self {
         self.zone = Zone(zone);
-        self
-    }
-
-    /// Sets the daemon's address as other machines reach it, `daemon_host` in the
-    /// configuration. Without it no agent starts on another machine.
-    #[must_use]
-    pub fn daemon_host(mut self, host: Option<String>) -> Self {
-        self.daemon_host = host.filter(|h| !h.is_empty());
         self
     }
 
@@ -1427,7 +1416,7 @@ impl Runners {
                 f.why, self.adapters[chosen].id
             ));
         }
-        let remote = match (&machine, &self.daemon_host) {
+        let remote = match (&machine, &world.daemon_host) {
             (None, _) => None,
             (Some(_), Some(host)) => Some(host.clone()),
             (Some(m), None) => {
@@ -3517,6 +3506,7 @@ mod tests {
     /// Starts the `run` helper's author on a work folder on `machine`.
     fn start_on(machine: &str, daemon_host: Option<&str>) -> (Vec<Start>, Option<String>) {
         let mut w = world();
+        w.daemon_host = daemon_host.map(String::from);
         w.apply(&Event::FolderAdded {
             folder: FolderId::new("f2"),
             project: ProjectId::new("ankh"),
@@ -3525,7 +3515,7 @@ mod tests {
         });
         let fake = FakeRunner::default();
         let starts = fake.starts();
-        let mut part = Runners::default().daemon_host(daemon_host.map(String::from));
+        let mut part = Runners::default();
         part.add(Box::new(fake));
         let launch = w
             .launch(
@@ -3566,6 +3556,8 @@ mod tests {
     /// `machine`, with `before` run first.
     fn run_on(part: &mut Runners, machine: &str, before: Option<Program>) -> Outcome {
         let mut w = world();
+        // The daemon's name as other machines reach it; a local agent ignores it.
+        w.daemon_host = Some("omit".into());
         w.apply(&Event::FolderAdded {
             folder: FolderId::new("f2"),
             project: ProjectId::new("ankh"),
@@ -3616,7 +3608,7 @@ mod tests {
     fn a_folder_on_another_machine_is_trusted_there_before_its_agent_starts_on_every_start() {
         let fake = FakeRunner::default();
         let calls = fake.calls();
-        let mut part = Runners::default().daemon_host(Some("omit".into()));
+        let mut part = Runners::default();
         part.add(Box::new(fake));
         // Twice: a folder trusted by an earlier start is trusted again, and the
         // agent still starts.
@@ -3639,7 +3631,7 @@ mod tests {
     fn a_start_with_nothing_to_run_first_runs_nothing_first() {
         let fake = FakeRunner::default();
         let calls = fake.calls();
-        let mut part = Runners::default().daemon_host(Some("omit".into()));
+        let mut part = Runners::default();
         part.add(Box::new(fake));
         run_on(&mut part, "far", None);
         run_on(&mut part, LOCAL, None);
@@ -3683,7 +3675,7 @@ mod tests {
             "temet-work exited 1: /Users/vimes/.claude.json is not a JSON object".into(),
         ));
         let calls = fake.calls();
-        let mut part = Runners::default().daemon_host(Some("omit".into()));
+        let mut part = Runners::default();
         part.add(Box::new(fake));
         let why = "cannot trust /work on far: temet-work exited 1: /Users/vimes/.claude.json is \
                    not a JSON object";
@@ -3793,10 +3785,11 @@ mod tests {
 
     #[test]
     fn every_agent_gets_a_secret_of_its_own_and_only_its_digest_is_recorded() {
-        let w = world();
+        let mut w = world();
+        w.daemon_host = Some("omit".into());
         let fake = FakeRunner::default();
         let starts = fake.starts();
-        let mut part = Runners::default().daemon_host(Some("omit".into()));
+        let mut part = Runners::default();
         part.add(Box::new(fake));
         let first = w
             .launch(

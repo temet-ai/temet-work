@@ -10,8 +10,8 @@ session_id:
 
 # Configuring temet-workd
 
-`temet-workd` reads one TOML file at start. It lists the projects whose issues it works
-on, the work folders agents use, and the groups of agents.
+`temet-workd` reads one TOML file at start, and again each time it is saved. It lists the
+projects whose issues it works on, the work folders agents use, and the groups of agents.
 
 | What | Where |
 |---|---|
@@ -337,8 +337,8 @@ The daemon reaches herdr-core at `HC_TERMINAL_SOCKET`, else at
 Settings at every level, from global down to one task, are in `docs/settings.md`. The
 tables `[settings]` (with `[settings.<role>]` inside it), `[project.settings]`,
 `[area.settings]` and `[[milestone]]` become `SettingSet` events recorded as set by
-`file`. The daemon reads the file when it starts, so a change to it takes effect at the
-next start. A `model` table in any of them, or in a role's table, gives a model per
+`file`. The daemon reads the file when it starts and again each time it is saved, and
+applies what changed ("Changing the file while the daemon runs", below). A `model` table in any of them, or in a role's table, gives a model per
 runtime: `[settings.model]` with `claude = "sonnet"` is the setting `model.claude`. A
 plain `model = "..."` is recorded as `model.<runtime>` of the file's global runtime (its
 `[settings]` `runtime`, else the build's default), and stops the daemon at start, naming
@@ -348,7 +348,7 @@ global runtime a person moved. A group's `model` and a project's `ci` are still 
 and are read as settings at their level, so an existing file behaves as before.
 temet-work does not deploy: `deploy`, `verify` and `run_in`, on a project or in a settings
 table, are still accepted and not read, and the daemon names them in one line on standard
-error when it starts. A group's `model` is bound to the file's global runtime and never
+error each time it reads the file. A group's `model` is bound to the file's global runtime and never
 stops the start; under a project on another runtime, that project's agents run their
 runtime's default. A key the
 daemon does not know is an error naming the key, and so is a key in a role's table that
@@ -373,9 +373,56 @@ folder and the prompt, and the line goes when the agent goes on or ends. An agen
 turn ended in an error, such as a usage limit, is listed the same way with the line its
 turn ended on (`docs/architecture.md`, "Who coordinates").
 
-Each project, folder and group in the file becomes an event in the log at the first start
-that reads it, and again at a start that finds it changed. Removing one from the file does
-not remove it from the daemon yet.
+Each project, folder and group in the file becomes an event in the log the first time the
+daemon reads it, and again when the daemon finds it changed. One the file no longer lists
+is removed by an event too (`FolderRemoved`, `ProjectRemoved`, `GroupRemoved`), and what is
+in the loop finishes first:
+
+- A removed folder that an issue holds stays until that issue lets it go and no agent
+  that held it still runs; then it goes. No new author starts in it. A free one goes at
+  once.
+- A removed group takes no new issue and starts no investigation. Its issues in the loop
+  (refining, ready, or further on) finish, and then it goes. Its new issues stay new.
+- A removed project's issues are no longer synced or taken for refining. Those an agent
+  works on finish, their pull requests merge and their issues close in the tracker as
+  before, even though no group lists the project any more. They keep the settings the file
+  gave the project and its milestones (`ci`, `merge`, `[project.settings]`,
+  `[[milestone]]`), so they merge as they would have. Then it goes, with its new and ready
+  issues, which no work folder is left for, its milestones and those settings. A setting a
+  person gave it with `temet-work set` stays, for when the project is listed again.
+- `temet-work status` marks what is still finishing: `; leaving` at the end of a project's
+  or group's line, and a `Leaving` section listing each folder with the issue or agent that
+  holds it. `status --json` gives a group `"leaving": true`.
+- The checkout on disk is left alone: the daemon only stops using it.
+- Listing the item in the file again adds it back, while it is still finishing or after
+  it has gone.
+
+## Changing the file while the daemon runs
+
+The daemon watches the file's folder (inotify, on Linux), so a save is applied at once,
+however the editor saves: by writing the file, or by renaming a new file over it. A file
+that is a link is followed, and a save to the file it points at counts too. The daemon
+reads the text and applies only what differs from the file it last applied, so a save
+that changes nothing logs nothing. When the kernel drops events it could not queue, the
+daemon reads the file again in case one of them was a save. `temet-workd --once` does not
+watch.
+
+A saved file the daemon refuses changes nothing: one it cannot read, one that does not
+parse or holds a key it does not know, one whose settings name a runtime or runner the
+build does not have, and one that would leave the build unable to start. What stops the
+daemon at start is refused whole on a save, so no part of such a file is applied. The
+daemon keeps the file it last applied and lists the reason under Problems, in `status` and
+in the desktop app, as `config: PATH: REASON; the daemon keeps the file it last read`. The
+next good save applies and clears it.
+
+A save that changes `daemon_host` applies it too: the next agent started on another
+machine reaches the daemon by the new name. An agent already running there keeps the
+name it was started with.
+
+The watch reads the file once as soon as it is in place, so a save made while the daemon
+was starting is applied too. When the watch stops, as when the file's folder is removed,
+`config` under Problems says so, and a later save is not applied until the daemon starts
+again.
 
 ## A work folder on another machine
 

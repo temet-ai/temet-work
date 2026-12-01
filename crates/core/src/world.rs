@@ -90,6 +90,12 @@ pub struct World {
     /// author is given. Put in by the daemon at start; it is not built from
     /// events. None runs readers in no folder.
     pub readers: Option<std::path::PathBuf>,
+    /// This machine as another machine reaches it over SSH (`daemon_host` in the
+    /// configuration): an agent started on another machine reports back to it.
+    /// Put in by the daemon at start and each time it reads the configuration
+    /// again ([`crate::Host::set_daemon_host`]); it is not built from events.
+    /// None starts no agent on another machine.
+    pub daemon_host: Option<String>,
     /// When each issue last changed, from the times events were applied at.
     pub updated: Updated,
     /// Whether a person has held the daemon (`temet-work hold`, or
@@ -121,6 +127,12 @@ pub struct World {
     /// ([`Event::ChannelChanged`]): connected or lost. A project whose channel is
     /// off is not listed.
     pub channels: BTreeMap<ProjectId, crate::model::Channel>,
+    /// Each project that left the configuration and has gone
+    /// ([`World::drop_left`]), as it was when it went, until the file lists it
+    /// again. Its last issues' close is asked for in the event that takes it
+    /// out, so the tracker still finds where to close them. Status, scope and
+    /// sync never read it. Built from the log as it replays.
+    pub gone: BTreeMap<ProjectId, Project>,
     /// How many events have been applied.
     pub applied: u64,
 }
@@ -280,11 +292,28 @@ impl World {
                         machine: machine.clone(),
                         path: path.clone(),
                         holder: None,
+                        leaving: false,
                     });
                 // A folder that moved keeps the issue that holds it.
                 f.project = project.clone();
                 f.machine = machine.clone();
                 f.path = path.clone();
+                f.leaving = false;
+            }
+            Event::FolderRemoved { folder } => {
+                if let Some(f) = self.folders.get_mut(folder) {
+                    f.leaving = true;
+                }
+            }
+            Event::ProjectRemoved { project } => {
+                if let Some(p) = self.projects.get_mut(project) {
+                    p.leaving = true;
+                }
+            }
+            Event::GroupRemoved { group } => {
+                if let Some(g) = self.groups.get_mut(group) {
+                    g.leaving = true;
+                }
             }
             Event::LogStarted { id } => {
                 self.log.get_or_insert_with(|| id.clone());
@@ -305,11 +334,14 @@ impl World {
                         name: String::new(),
                         code_host: String::new(),
                         repo: String::new(),
+                        leaving: false,
                     });
                 p.tracker = tracker.clone();
                 p.name = name.clone();
                 p.code_host = code_host.clone().unwrap_or_else(|| tracker.clone());
                 p.repo = repo.clone().unwrap_or_else(|| name.clone());
+                p.leaving = false;
+                self.gone.remove(project);
             }
             Event::AreaDefined {
                 area,
@@ -424,6 +456,7 @@ impl World {
                         refining_at_once: (*refining_at_once).max(1),
                         queue_low: *queue_low,
                         investigate_every: investigate_every.unwrap_or(INVESTIGATE_EVERY),
+                        leaving: false,
                     },
                 );
             }
@@ -1173,8 +1206,92 @@ impl World {
             !self.waits_for_scope(e) && !self.waits_for_person(e) && !self.waits_for_unassigned(e)
         });
         self.follow_scope();
+        self.drop_left();
         out.extend(self.place());
         out
+    }
+
+    /// Takes out what the configuration no longer lists once nothing holds it:
+    /// a leaving folder once no issue holds it and no agent that held it runs
+    /// ([`World::in_use`]); a leaving group once none of its issues is in the
+    /// loop, none of its agents runs and its investigation has ended; a leaving
+    /// project once none of its issues is refining or past ready, with its new
+    /// and ready issues, which nothing would take, its milestones and the
+    /// settings the file gave it and its milestones; it is kept in
+    /// [`World::gone`]. It depends on the events alone, so a replay takes out
+    /// the same.
+    fn drop_left(&mut self) {
+        let leaving = self.folders.values().any(|f| f.leaving)
+            || self.groups.values().any(|g| g.leaving)
+            || self.projects.values().any(|p| p.leaving);
+        if !leaving {
+            return;
+        }
+        let in_use: BTreeSet<FolderId> = self.in_use().into_iter().cloned().collect();
+        self.folders
+            .retain(|id, f| !f.leaving || f.holder.is_some() || in_use.contains(id));
+        let gone: Vec<GroupId> = self
+            .groups
+            .values()
+            .filter(|g| g.leaving)
+            .filter(|g| {
+                !self.issues.values().any(|i| {
+                    i.group.as_ref() == Some(&g.id) && !matches!(i.stage, Stage::New | Stage::Done)
+                })
+            })
+            .filter(|g| {
+                !self
+                    .agents
+                    .values()
+                    .any(|a| a.group == g.id && a.state != AgentState::Ended)
+            })
+            .filter(|g| {
+                !self
+                    .investigations
+                    .get(&g.id)
+                    .is_some_and(Investigation::running)
+            })
+            .map(|g| g.id.clone())
+            .collect();
+        for g in gone {
+            self.groups.remove(&g);
+        }
+        let gone: Vec<ProjectId> = self
+            .projects
+            .values()
+            .filter(|p| p.leaving)
+            .filter(|p| {
+                !self.issues.values().any(|i| {
+                    i.id.project == p.id
+                        && !matches!(i.stage, Stage::New | Stage::Ready | Stage::Done)
+                })
+            })
+            .map(|p| p.id.clone())
+            .collect();
+        for p in gone {
+            if let Some(left) = self.projects.remove(&p) {
+                self.gone.insert(p.clone(), left);
+            }
+            // The file's settings for it were kept while its work finished
+            // (`Config::events`); a person's stay for when it is listed again.
+            self.settings.retain(|(scope, _, _), e| {
+                e.by != FILE
+                    || !matches!(scope, Scope::Project(id) | Scope::Milestone { of: id, .. } if *id == p)
+            });
+            self.milestones.remove(&p);
+            self.channels.remove(&p);
+            self.issues
+                .retain(|id, i| id.project != p || i.stage == Stage::Done);
+            self.stopped_issues
+                .retain(|id, _| id.project != p || self.issues.contains_key(id));
+        }
+    }
+
+    /// Whether the configuration no longer lists the project `issue` is of.
+    pub(crate) fn project_leaving(&self, issue: &Issue) -> bool {
+        self.projects
+            .get(&issue.id.project)
+            .is_some_and(|p| p.leaving)
     }
 
     /// The repositories an issue changes, in the order they merge: its own
@@ -1877,8 +1994,11 @@ impl World {
     /// longer lists its milestone, its project or its area. It is worked out each
     /// time from the issue and the group, so nothing about it is stored. A done
     /// issue has not left.
+    /// An issue of a project the configuration no longer lists has not left:
+    /// it finishes in the group that took it.
     pub fn out_of_scope(&self, issue: &Issue) -> bool {
         issue.stage != Stage::Done
+            && !self.project_leaving(issue)
             && issue
                 .group
                 .as_ref()
@@ -1926,7 +2046,7 @@ impl World {
                     back.push(i.id.clone());
                 }
                 Stage::Ready => {
-                    if let Some(g) = self.groups.values().find(|g| self.in_scope(g, i)) {
+                    if let Some(g) = self.groups.values().find(|g| self.takes(g, i)) {
                         moved.push((i.id.clone(), g.id.clone()));
                     }
                 }
@@ -1948,8 +2068,17 @@ impl World {
 
     /// Whether a group works on an issue: one of its projects, and one of its
     /// milestones when it names any.
+    /// An issue of a project the configuration no longer lists is in no
+    /// group's scope ([`Event::ProjectRemoved`]).
     pub(crate) fn in_scope(&self, group: &Group, issue: &Issue) -> bool {
-        self.unlisted(group, issue).is_none()
+        self.unlisted(group, issue).is_none() && !self.project_leaving(issue)
+    }
+
+    /// Whether `group` may take `issue` on: it is in its scope, and the
+    /// configuration still lists the group ([`Event::GroupRemoved`]). A leaving
+    /// group's issues in the loop stay in its scope and finish.
+    pub(crate) fn takes(&self, group: &Group, issue: &Issue) -> bool {
+        !group.leaving && self.in_scope(group, issue)
     }
 
     /// What `group` does not list that it would need to for `issue` to be in its
@@ -1983,7 +2112,8 @@ impl World {
     /// on one machine, since one author has to reach every one: the machine of the
     /// first repository's folder. `None` when no such machine has them all, so two
     /// issues cannot each hold half of what the other needs. A folder no issue
-    /// holds is not free while an agent that held it runs ([`Self::in_use`]).
+    /// holds is not free while an agent that held it runs ([`Self::in_use`]), and
+    /// one the configuration no longer lists is never free.
     pub(crate) fn free_folders(
         &self,
         repos: &[ProjectId],
@@ -1994,7 +2124,7 @@ impl World {
         let free = || {
             self.folders
                 .values()
-                .filter(|f| f.holder.is_none() && !in_use.contains(&f.id) && may(f))
+                .filter(|f| f.holder.is_none() && !f.leaving && !in_use.contains(&f.id) && may(f))
         };
         free().filter(|f| &f.project == first).find_map(|start| {
             std::iter::once(Some(start.id.clone()))
@@ -2036,7 +2166,7 @@ impl World {
             let mut new: Vec<&Issue> = self
                 .issues
                 .values()
-                .filter(|i| i.stage == Stage::New && i.group.is_none() && self.in_scope(group, i))
+                .filter(|i| i.stage == Stage::New && i.group.is_none() && self.takes(group, i))
                 .filter(|i| !self.stopped_issues.contains_key(&i.id))
                 .collect();
             new.sort_by_key(|i| Self::rank(group, i));
@@ -2121,3 +2251,7 @@ mod moves;
 #[cfg(test)]
 #[path = "world_channel_tests.rs"]
 mod channel;
+
+#[cfg(test)]
+#[path = "world_removal_tests.rs"]
+mod removal;

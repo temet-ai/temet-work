@@ -104,9 +104,10 @@ herdr = { workspace = true, optional = true }
 claude = { workspace = true, optional = true }
 codex = { workspace = true, optional = true }
 
-# SO_PEERCRED, to read who sent a request on the daemon's socket.
+# SO_PEERCRED, to read who sent a request on the daemon's socket; inotify, to
+# read the configuration again when it is saved.
 [target.'cfg(target_os = "linux")'.dependencies]
-rustix = { workspace = true, features = ["process"] }
+rustix = { workspace = true, features = ["process", "fs"] }
 
 [dev-dependencies]
 serde_json.workspace = true
