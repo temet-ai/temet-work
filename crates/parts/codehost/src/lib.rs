@@ -170,8 +170,16 @@ pub trait CodeHost: Send + Sync {
     fn pull<'a>(&'a self, repo: &'a str, number: &'a str, ci: bool) -> Call<'a, Pull>;
 
     /// Merges the pull request `number` the way `how` says: `squash`, `merge` or
-    /// `rebase`.
-    fn merge<'a>(&'a self, repo: &'a str, number: &'a str, how: &'a str) -> Call<'a, ()>;
+    /// `rebase`. With `head`, only while the pull request's head is still that
+    /// commit, the one whose change the part read: a push that reached the
+    /// branch after that read merges nothing, and the call fails.
+    fn merge<'a>(
+        &'a self,
+        repo: &'a str,
+        number: &'a str,
+        how: &'a str,
+        head: Option<&'a str>,
+    ) -> Call<'a, ()>;
 
     /// The CI of the repository's default branch at the commit the merged pull
     /// request `number` made; `None` when there is no run for it. An error when
@@ -234,7 +242,13 @@ pub trait BlockingCodeHost: Send {
     fn pull(&mut self, repo: &str, number: &str, ci: bool) -> Result<Pull, CodeHostError>;
 
     /// See [`CodeHost::merge`].
-    fn merge(&mut self, repo: &str, number: &str, how: &str) -> Result<(), CodeHostError>;
+    fn merge(
+        &mut self,
+        repo: &str,
+        number: &str,
+        how: &str,
+        head: Option<&str>,
+    ) -> Result<(), CodeHostError>;
 
     /// See [`CodeHost::main_pipeline`].
     fn main_pipeline(&mut self, repo: &str, number: &str) -> Result<Checks, CodeHostError>;
@@ -270,8 +284,14 @@ impl<T: BlockingCodeHost + ?Sized> BlockingCodeHost for Box<T> {
     fn pull(&mut self, repo: &str, number: &str, ci: bool) -> Result<Pull, CodeHostError> {
         (**self).pull(repo, number, ci)
     }
-    fn merge(&mut self, repo: &str, number: &str, how: &str) -> Result<(), CodeHostError> {
-        (**self).merge(repo, number, how)
+    fn merge(
+        &mut self,
+        repo: &str,
+        number: &str,
+        how: &str,
+        head: Option<&str>,
+    ) -> Result<(), CodeHostError> {
+        (**self).merge(repo, number, how, head)
     }
     fn main_pipeline(&mut self, repo: &str, number: &str) -> Result<Checks, CodeHostError> {
         (**self).main_pipeline(repo, number)
@@ -303,8 +323,14 @@ impl<T: BlockingCodeHost + ?Sized> BlockingCodeHost for &mut T {
     fn pull(&mut self, repo: &str, number: &str, ci: bool) -> Result<Pull, CodeHostError> {
         (**self).pull(repo, number, ci)
     }
-    fn merge(&mut self, repo: &str, number: &str, how: &str) -> Result<(), CodeHostError> {
-        (**self).merge(repo, number, how)
+    fn merge(
+        &mut self,
+        repo: &str,
+        number: &str,
+        how: &str,
+        head: Option<&str>,
+    ) -> Result<(), CodeHostError> {
+        (**self).merge(repo, number, how, head)
     }
     fn main_pipeline(&mut self, repo: &str, number: &str) -> Result<Checks, CodeHostError> {
         (**self).main_pipeline(repo, number)
@@ -365,8 +391,14 @@ impl<T: BlockingCodeHost> CodeHost for Blocked<T> {
         Box::pin(async move { self.now(|h| h.pull(repo, number, ci)) })
     }
 
-    fn merge<'a>(&'a self, repo: &'a str, number: &'a str, how: &'a str) -> Call<'a, ()> {
-        Box::pin(async move { self.now(|h| h.merge(repo, number, how)) })
+    fn merge<'a>(
+        &'a self,
+        repo: &'a str,
+        number: &'a str,
+        how: &'a str,
+        head: Option<&'a str>,
+    ) -> Call<'a, ()> {
+        Box::pin(async move { self.now(|h| h.merge(repo, number, how, head)) })
     }
 
     fn main_pipeline<'a>(&'a self, repo: &'a str, number: &'a str) -> Call<'a, Checks> {
@@ -425,6 +457,9 @@ pub struct FakeCodeHost {
     pub merged_repos: std::sync::Arc<std::sync::Mutex<Vec<String>>>,
     /// The pull request number of each merge, in order.
     pub merged_numbers: std::sync::Arc<std::sync::Mutex<Vec<String>>>,
+    /// The head each merge was asked to hold to, in order: `None` when it
+    /// named none.
+    pub merged_at: std::sync::Arc<std::sync::Mutex<Vec<Option<String>>>>,
     /// Where git clones each repository from, by repository; one not named
     /// here has no clone address.
     pub clones: BTreeMap<String, String>,
@@ -496,6 +531,7 @@ impl FakeCodeHost {
             mains: Default::default(),
             merged_repos: Default::default(),
             merged_numbers: Default::default(),
+            merged_at: Default::default(),
             clones: BTreeMap::new(),
             runs: Vec::new(),
             reads: Arc::default(),
@@ -557,7 +593,13 @@ impl BlockingCodeHost for FakeCodeHost {
         Ok(pull)
     }
 
-    fn merge(&mut self, repo: &str, number: &str, how: &str) -> Result<(), CodeHostError> {
+    fn merge(
+        &mut self,
+        repo: &str,
+        number: &str,
+        how: &str,
+        head: Option<&str>,
+    ) -> Result<(), CodeHostError> {
         let (_, pull) = self
             .pulls
             .iter_mut()
@@ -566,6 +608,16 @@ impl BlockingCodeHost for FakeCodeHost {
         if pull.state != PullState::Open {
             return Err(CodeHostError::Other(format!(
                 "pull request {number} is not open"
+            )));
+        }
+        // As GitHub's merge with a `sha`: a head that moved merges nothing.
+        if let Some(head) = head
+            && !pull.head.is_empty()
+            && pull.head != head
+        {
+            return Err(CodeHostError::Other(format!(
+                "Head branch was modified: {} is not {head}",
+                pull.head
             )));
         }
         pull.state = PullState::Merged;
@@ -577,6 +629,9 @@ impl BlockingCodeHost for FakeCodeHost {
         }
         if let Ok(mut numbers) = self.merged_numbers.lock() {
             numbers.push(number.to_string());
+        }
+        if let Ok(mut at) = self.merged_at.lock() {
+            at.push(head.map(str::to_string));
         }
         Ok(())
     }
@@ -782,7 +837,7 @@ pub mod contract {
             )?;
         }
         if let Some(n) = harness.mergeable() {
-            block_on(host.merge(&repo, &n, "squash")).map_err(|e| format!("merge: {e}"))?;
+            block_on(host.merge(&repo, &n, "squash", None)).map_err(|e| format!("merge: {e}"))?;
             let after = block_on(host.pull(&repo, &n, false))
                 .map_err(|e| format!("pull after merge: {e}"))?;
             ensure(
@@ -792,7 +847,7 @@ pub mod contract {
             block_on(host.main_pipeline(&repo, &n))
                 .map_err(|e| format!("main pipeline after merge: {e}"))?;
             ensure(
-                block_on(host.merge(&repo, &n, "squash")).is_err(),
+                block_on(host.merge(&repo, &n, "squash", None)).is_err(),
                 "merging twice is an error",
             )?;
         }
@@ -1340,6 +1395,9 @@ async fn try_merge(
     how: &str,
     checked: Option<Result<Touched, String>>,
 ) -> Result<Tried, String> {
+    // The commit whose change was read: the merge goes through only while the
+    // pull request's head is still that one.
+    let mut read_at = None;
     let pull = host
         .pull(name, number, false)
         .await
@@ -1355,6 +1413,7 @@ async fn try_merge(
         if !touched.files.is_empty() {
             return Ok(Tried::Refused(config_refusal(&[&touched])));
         }
+        read_at = Some(touched.head.clone());
         if !pull.head.is_empty() && pull.head != touched.head {
             return Err(format!(
                 "pull request {number}'s head moved from {} to {} while its change was read, so \
@@ -1378,7 +1437,7 @@ async fn try_merge(
             "pull request {number} is a draft: mark it ready for review with \
              `gh pr ready {number} -R {name}`"
         )),
-        PullState::Open => match host.merge(name, number, how).await {
+        PullState::Open => match host.merge(name, number, how, read_at.as_deref()).await {
             Ok(()) => Tried::Merged,
             Err(e)
                 if ["not mergeable", "merge conflict", "conflicts"]
@@ -2911,7 +2970,13 @@ mod tests {
                 Ok(p)
             })
         }
-        fn merge<'a>(&'a self, _: &'a str, _: &'a str, _: &'a str) -> Call<'a, ()> {
+        fn merge<'a>(
+            &'a self,
+            _: &'a str,
+            _: &'a str,
+            _: &'a str,
+            _: Option<&'a str>,
+        ) -> Call<'a, ()> {
             Box::pin(std::future::ready(Ok(())))
         }
         fn main_pipeline<'a>(&'a self, _: &'a str, _: &'a str) -> Call<'a, Checks> {

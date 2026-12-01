@@ -573,18 +573,27 @@ impl CodeHost for GitHub {
         })
     }
 
-    fn merge<'a>(&'a self, repo: &'a str, number: &'a str, how: &'a str) -> Call<'a, ()> {
+    fn merge<'a>(
+        &'a self,
+        repo: &'a str,
+        number: &'a str,
+        how: &'a str,
+        head: Option<&'a str>,
+    ) -> Call<'a, ()> {
         Box::pin(async move {
             if !["squash", "merge", "rebase"].contains(&how) {
                 return Err(CodeHostError::Other(format!(
                     "no way to merge called {how}; squash, merge or rebase"
                 )));
             }
+            // With `sha`, GitHub merges only while the head is that commit, and
+            // answers 409 when it moved.
+            let mut body = json!({ "merge_method": how });
+            if let Some(head) = head {
+                body["sha"] = json!(head);
+            }
             self.api()?
-                .put(
-                    &format!("/repos/{repo}/pulls/{number}/merge"),
-                    &json!({ "merge_method": how }),
-                )
+                .put(&format!("/repos/{repo}/pulls/{number}/merge"), &body)
                 .await
                 .map(|_| ())
         })
@@ -1081,7 +1090,7 @@ mod tests {
         let fake = Fake::new();
         let gh = fake.github();
         for how in ["squash", "merge", "rebase"] {
-            wait(gh.merge("temet-ai/radar", "46", how)).expect("merges");
+            wait(gh.merge("temet-ai/radar", "46", how, None)).expect("merges");
             let sent = fake
                 .seen()
                 .into_iter()
@@ -1096,8 +1105,17 @@ mod tests {
                 )
             );
         }
+        // At a head, the merge holds GitHub to it.
+        let head = "c".repeat(40);
+        wait(gh.merge("temet-ai/radar", "46", "squash", Some(&head))).expect("merges");
+        let sent = fake
+            .seen()
+            .into_iter()
+            .rfind(|s| s.method == "PUT")
+            .expect("sent");
+        assert_eq!(sent.body, json!({ "merge_method": "squash", "sha": head }));
         assert!(
-            wait(gh.merge("temet-ai/radar", "46", "fast-forward"))
+            wait(gh.merge("temet-ai/radar", "46", "fast-forward", None))
                 .is_err_and(|e| e.to_string().contains("squash, merge or rebase"))
         );
     }
@@ -1109,7 +1127,7 @@ mod tests {
             "/repos/temet-ai/radar/pulls/46/merge",
             Reply::Json(405, json!({ "message": "Pull Request is not mergeable" })),
         );
-        let refused = wait(fake.github().merge("temet-ai/radar", "46", "squash"));
+        let refused = wait(fake.github().merge("temet-ai/radar", "46", "squash", None));
         assert!(
             refused
                 .as_ref()

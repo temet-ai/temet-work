@@ -9,7 +9,10 @@ use std::path::{Path, PathBuf};
 use std::process::Command as Git;
 use std::sync::Arc;
 
-use codehost::{CheckRun, Checks, CodeHosts, FakeChannel, FakeCodeHost, Pull, PullState, RunState};
+use codehost::{
+    BlockingCodeHost, CheckRun, Checks, CodeHosts, FakeChannel, FakeCodeHost, Pull, PullState,
+    RunState,
+};
 use temet_work_core::files::parse_project;
 use temet_work_core::host::{carry_out_here, due_here};
 use temet_work_core::ids::{IssueId, ProjectId};
@@ -1234,6 +1237,7 @@ fn a_merge_reads_the_change_again_at_the_head_it_merges_and_refuses_one_a_commit
     host.pulls
         .push(("ankh-morpork/watch".into(), open_at("59", "")));
     let (merged, answers) = (Arc::clone(&host.merged_numbers), Arc::clone(&host.answers));
+    let merged_at = Arc::clone(&host.merged_at);
     let says = |head: &str| {
         answers.lock().expect("answers").insert(
             ("ankh-morpork/watch".into(), "59".into()),
@@ -1341,4 +1345,24 @@ fn a_merge_reads_the_change_again_at_the_head_it_merges_and_refuses_one_a_commit
         }
     );
     assert_eq!(*merged.lock().expect("merged"), ["59"]);
+    // The merge itself holds to the head whose change was read, so a push in
+    // the last gap, after the pull request was read, merges nothing either.
+    assert_eq!(*merged_at.lock().expect("merged at"), [Some(late.clone())]);
+}
+
+#[test]
+fn a_merge_asked_at_a_head_the_pull_request_has_moved_from_merges_nothing() {
+    let mut host = FakeCodeHost::default();
+    host.pulls
+        .push(("ankh-morpork/watch".into(), open_at("59", "")));
+    host.pulls[0].1.head = "b".repeat(40);
+    let at = "a".repeat(40);
+    assert!(
+        host.merge("ankh-morpork/watch", "59", "squash", Some(&at))
+            .is_err_and(|e| e.to_string().contains("Head branch was modified"))
+    );
+    assert!(host.merged_numbers.lock().expect("merged").is_empty());
+    let head = "b".repeat(40);
+    host.merge("ankh-morpork/watch", "59", "squash", Some(&head))
+        .expect("merges at its head");
 }
