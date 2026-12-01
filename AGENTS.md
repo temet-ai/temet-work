@@ -42,6 +42,9 @@ push. CI does not run for it.
   the coupling; never re-record the other crate's snapshots.
 - A test takes milliseconds. Over 2 s is flagged, over 20 s is killed, and a crate's suite
   over 10 s fails CI.
+- A test runs once. Nothing runs a test or a suite again to shake out a flaky one: no
+  retries in nextest or CI, no stress or repeat loops, no rerun until it passes. A flaky
+  test is fixed, or disabled with `#[ignore]` and the reason, in the change that finds it.
 - What review finds is fixed in the pull request under review, while the fix is cheap.
   Never file it as a new issue: issues filed on work just done keep the work from ever
   finishing.
