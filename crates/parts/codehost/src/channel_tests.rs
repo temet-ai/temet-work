@@ -1,0 +1,391 @@
+//! A repository's channel: while it is connected, a pull request in review is
+//! read when a delivery names it or the whole repository, and once after each
+//! connect, and not on its timer.
+
+use super::*;
+use temet_work_core::host::due_here;
+use temet_work_core::settings::Value;
+
+const URL: &str = "https://channel.example.com/ankh";
+const REPO: &str = "city/ankh";
+
+fn pull(number: &str) -> (String, Pull) {
+    (
+        REPO.into(),
+        Pull {
+            number: number.into(),
+            state: PullState::Open,
+            checks: Some(Checks::Pending),
+            conflicting: false,
+            draft: false,
+            branch: String::new(),
+        },
+    )
+}
+
+/// ankh#1, #2 and #3 in review with pull requests 57, 58 and 59, and ankh's
+/// channel set.
+fn world() -> World {
+    let mut w = World::default();
+    w.apply(&Event::ProjectAdded {
+        project: ProjectId::new("ankh"),
+        tracker: "fake".into(),
+        name: REPO.into(),
+        code_host: None,
+        repo: None,
+    });
+    for (key, number) in [("1", "57"), ("2", "58"), ("3", "59")] {
+        let issue = IssueId::new("ankh", key);
+        w.apply(&Event::IssueSynced {
+            issue: issue.clone(),
+            title: format!("issue {key}"),
+            milestone: None,
+            depends_on: vec![],
+            order: 1,
+            closed: false,
+        });
+        let i = w.issues.get_mut(&issue).expect("issue");
+        i.stage = Stage::InReview { round: 1 };
+        i.pulls.insert(ProjectId::new("ankh"), number.into());
+    }
+    w.apply(&Event::SettingSet {
+        scope: Scope::Project(ProjectId::new("ankh")),
+        role: None,
+        key: "webhook_channel".into(),
+        value: Value::Text(URL.into()),
+        by: "person".into(),
+    });
+    w
+}
+
+/// A part reading every 30 s from a fake that hears on `channel` and lists
+/// `pulls`, with the fake's reads.
+fn part(channel: &Arc<FakeChannel>, pulls: &[&str]) -> (CodeHosts, Reads) {
+    let host = FakeCodeHost {
+        pulls: pulls.iter().map(|n| pull(n)).collect(),
+        channel: Some(Arc::clone(channel)),
+        ..FakeCodeHost::default()
+    };
+    let reads = Arc::clone(&host.reads);
+    let mut part = CodeHosts::default().every(30_000);
+    part.add(Box::new(host));
+    (part, reads)
+}
+
+/// The pull requests read when `part` is asked what is due at `now_ms`, after
+/// applying what it reports.
+fn read_at(part: &mut CodeHosts, reads: &Reads, w: &mut World, now_ms: u64) -> Vec<String> {
+    let before = reads.lock().expect("reads").len();
+    let reported = due_here(part, w, now_ms);
+    for e in &reported.events {
+        w.apply(e);
+    }
+    let reads = reads.lock().expect("reads");
+    reads[before..].iter().map(|(_, n, _)| n.clone()).collect()
+}
+
+#[test]
+fn a_connected_channel_stops_the_timer_and_a_delivery_reads_the_pull_request_it_names() {
+    let channel = Arc::new(FakeChannel::default());
+    let (mut part, reads) = part(&channel, &["57", "58", "59"]);
+    let mut w = world();
+    assert_eq!(read_at(&mut part, &reads, &mut w, 0), ["57", "58", "59"]);
+    channel.connect(REPO);
+    assert_eq!(
+        read_at(&mut part, &reads, &mut w, 1_000),
+        ["57", "58", "59"],
+        "a connect reads each once"
+    );
+    assert_eq!(
+        w.channels.get(&ProjectId::new("ankh")),
+        Some(&ChannelState::Connected)
+    );
+    for t in (1..=120).map(|n| n * 30_000) {
+        assert!(read_at(&mut part, &reads, &mut w, t).is_empty(), "at {t}");
+    }
+    channel.changed(REPO, Some("58"));
+    assert_eq!(read_at(&mut part, &reads, &mut w, 3_700_000), ["58"]);
+    assert!(
+        read_at(&mut part, &reads, &mut w, 3_700_001).is_empty(),
+        "once"
+    );
+    channel.changed(REPO, None);
+    assert_eq!(
+        read_at(&mut part, &reads, &mut w, 3_700_002),
+        ["57", "58", "59"],
+        "a delivery for the whole repository reads each"
+    );
+}
+
+#[test]
+fn a_delivery_for_a_pull_request_no_longer_in_review_reads_nothing() {
+    let channel = Arc::new(FakeChannel::default());
+    let (mut part, reads) = part(&channel, &["57", "58", "59"]);
+    let mut w = world();
+    channel.connect(REPO);
+    read_at(&mut part, &reads, &mut w, 0);
+    // ankh#1 merged and is done, ankh#2 was closed in the tracker meanwhile.
+    let one = w.issues.get_mut(&IssueId::new("ankh", "1")).expect("issue");
+    one.merged.insert(ProjectId::new("ankh"));
+    one.stage = Stage::Done;
+    w.issues
+        .get_mut(&IssueId::new("ankh", "2"))
+        .expect("issue")
+        .stage = Stage::Done;
+    channel.changed(REPO, Some("57"));
+    channel.changed(REPO, Some("58"));
+    channel.changed(REPO, Some("60"));
+    assert!(read_at(&mut part, &reads, &mut w, 1_000).is_empty());
+}
+
+#[test]
+fn a_dropped_channel_brings_the_timer_back_and_a_reconnect_reads_once() {
+    let channel = Arc::new(FakeChannel::default());
+    let (mut part, reads) = part(&channel, &["57", "58", "59"]);
+    let mut w = world();
+    channel.connect(REPO);
+    read_at(&mut part, &reads, &mut w, 0);
+    assert!(read_at(&mut part, &reads, &mut w, 60_000).is_empty());
+    channel.drop_connection(REPO);
+    assert_eq!(
+        read_at(&mut part, &reads, &mut w, 61_000).len(),
+        3,
+        "past due"
+    );
+    assert_eq!(
+        w.channels.get(&ProjectId::new("ankh")),
+        Some(&ChannelState::Lost)
+    );
+    assert!(read_at(&mut part, &reads, &mut w, 90_000).is_empty());
+    assert_eq!(
+        read_at(&mut part, &reads, &mut w, 91_000).len(),
+        3,
+        "30 s later"
+    );
+    channel.connect(REPO);
+    assert_eq!(
+        read_at(&mut part, &reads, &mut w, 92_000).len(),
+        3,
+        "the reconnect"
+    );
+    assert!(read_at(&mut part, &reads, &mut w, 200_000).is_empty());
+}
+
+#[test]
+fn a_refused_delivery_reads_nothing_and_is_a_problem_until_one_is_taken_in() {
+    let channel = Arc::new(FakeChannel::default());
+    let (mut part, reads) = part(&channel, &["57", "58", "59"]);
+    let mut w = world();
+    channel.connect(REPO);
+    read_at(&mut part, &reads, &mut w, 0);
+    channel.refuse(REPO, "its signature does not match the secret");
+    assert!(read_at(&mut part, &reads, &mut w, 1_000).is_empty());
+    assert_eq!(
+        part.problem().as_deref(),
+        Some(
+            "ankh: a delivery on its channel was refused: its signature does not match the secret"
+        )
+    );
+    channel.changed(REPO, Some("57"));
+    assert_eq!(read_at(&mut part, &reads, &mut w, 2_000), ["57"]);
+    assert_eq!(part.problem(), None);
+}
+
+#[test]
+fn a_read_that_failed_while_connected_is_tried_again_on_the_timer() {
+    let channel = Arc::new(FakeChannel::default());
+    // The fake lists no 59, so ankh#3's read fails.
+    let (mut part, reads) = part(&channel, &["57", "58"]);
+    let mut w = world();
+    channel.connect(REPO);
+    read_at(&mut part, &reads, &mut w, 0);
+    assert!(part.problem().is_some_and(|p| p.contains("ankh#3")));
+    assert!(read_at(&mut part, &reads, &mut w, 29_999).is_empty());
+    assert_eq!(read_at(&mut part, &reads, &mut w, 30_000), ["59"]);
+}
+
+#[test]
+fn an_issue_that_enters_review_or_a_new_round_while_connected_is_read_at_once() {
+    let channel = Arc::new(FakeChannel::default());
+    let (mut part, reads) = part(&channel, &["57", "58", "59", "60"]);
+    let mut w = world();
+    channel.connect(REPO);
+    read_at(&mut part, &reads, &mut w, 0);
+    // CI may have finished, and its delivery come, before the issue was in review.
+    w.apply(&Event::IssueSynced {
+        issue: IssueId::new("ankh", "4"),
+        title: "issue 4".into(),
+        milestone: None,
+        depends_on: vec![],
+        order: 1,
+        closed: false,
+    });
+    let four = w.issues.get_mut(&IssueId::new("ankh", "4")).expect("issue");
+    four.stage = Stage::InReview { round: 1 };
+    four.pulls.insert(ProjectId::new("ankh"), "60".into());
+    assert_eq!(read_at(&mut part, &reads, &mut w, 1_000), ["60"]);
+    assert!(read_at(&mut part, &reads, &mut w, 2_000).is_empty(), "once");
+    // CI asked for again in the same round, after a fix.
+    let one = w.issues.get_mut(&IssueId::new("ankh", "1")).expect("issue");
+    one.checks_ok = Some(true);
+    read_at(&mut part, &reads, &mut w, 3_000);
+    w.issues
+        .get_mut(&IssueId::new("ankh", "1"))
+        .expect("issue")
+        .checks_ok = None;
+    assert_eq!(read_at(&mut part, &reads, &mut w, 4_000), ["57"]);
+    w.issues
+        .get_mut(&IssueId::new("ankh", "2"))
+        .expect("issue")
+        .round = 2;
+    assert_eq!(
+        read_at(&mut part, &reads, &mut w, 5_000),
+        ["58"],
+        "a new round"
+    );
+}
+
+#[test]
+fn a_push_to_the_base_branch_reads_each_pull_request_at_once_and_again_ci_every_later() {
+    let channel = Arc::new(FakeChannel::default());
+    let (mut part, reads) = part(&channel, &["57", "58", "59"]);
+    let mut w = world();
+    channel.connect(REPO);
+    read_at(&mut part, &reads, &mut w, 0);
+    // The code host works out whether each one conflicts after the push, and
+    // no delivery says when it has: the read at once may not see it.
+    channel.base_moved(REPO);
+    assert_eq!(
+        read_at(&mut part, &reads, &mut w, 1_000),
+        ["57", "58", "59"],
+        "at once"
+    );
+    assert_eq!(
+        part.due(&w, 2_000).next_ms,
+        Some(31_000),
+        "the part asks to be called for the second read"
+    );
+    assert!(read_at(&mut part, &reads, &mut w, 30_999).is_empty());
+    assert_eq!(
+        read_at(&mut part, &reads, &mut w, 31_000),
+        ["57", "58", "59"],
+        "ci_every later"
+    );
+    assert_eq!(part.due(&w, 31_001).next_ms, None);
+    for t in (2..=120).map(|n| n * 30_000) {
+        assert!(read_at(&mut part, &reads, &mut w, t).is_empty(), "at {t}");
+    }
+    // A delivery that names one pull request reads it once, with no second read.
+    channel.changed(REPO, Some("58"));
+    assert_eq!(read_at(&mut part, &reads, &mut w, 3_700_000), ["58"]);
+    assert!(read_at(&mut part, &reads, &mut w, 3_730_000).is_empty());
+}
+
+/// A part on a connected channel whose first read of ankh#1's pull request 57
+/// finds no CI run, with the fake's answers for a later read.
+fn no_run_on_57() -> (CodeHosts, Reads, Answers, World) {
+    let channel = Arc::new(FakeChannel::default());
+    let host = FakeCodeHost {
+        pulls: ["57", "58", "59"].iter().map(|n| pull(n)).collect(),
+        channel: Some(Arc::clone(&channel)),
+        ..FakeCodeHost::default()
+    };
+    let (reads, answers) = (Arc::clone(&host.reads), Arc::clone(&host.answers));
+    let none = Pull {
+        checks: Some(Checks::None),
+        ..pull("57").1
+    };
+    answers
+        .lock()
+        .expect("answers")
+        .insert((REPO.into(), "57".into()), none);
+    let mut part = CodeHosts::default().every(30_000);
+    part.add(Box::new(host));
+    channel.connect(REPO);
+    let mut w = world();
+    assert_eq!(read_at(&mut part, &reads, &mut w, 0), ["57", "58", "59"]);
+    assert_eq!(
+        part.problem(),
+        None,
+        "one read with no run says nothing yet"
+    );
+    (part, reads, answers, w)
+}
+
+#[test]
+fn a_pull_request_whose_read_found_no_ci_run_is_read_again_ci_every_later() {
+    // No delivery may come for it: CI that skips the change, or a conflict,
+    // starts no run.
+    let (mut part, reads, _, mut w) = no_run_on_57();
+    assert_eq!(part.due(&w, 1).next_ms, Some(30_000));
+    assert!(read_at(&mut part, &reads, &mut w, 29_999).is_empty());
+    assert_eq!(read_at(&mut part, &reads, &mut w, 30_000), ["57"]);
+    assert!(
+        part.problem()
+            .is_some_and(|p| p.contains("still no CI run on pull request 57 in ankh")),
+        "the second read lists it"
+    );
+    assert_eq!(part.due(&w, 30_001).next_ms, None);
+    for t in (2..=120).map(|n| n * 30_000) {
+        assert!(read_at(&mut part, &reads, &mut w, t).is_empty(), "at {t}");
+    }
+}
+
+#[test]
+fn setting_ci_to_false_after_a_second_read_with_no_ci_run_reads_it_ci_every_later() {
+    // The problem tells the person to set ci to false; no delivery follows.
+    let (mut part, reads, _, mut w) = no_run_on_57();
+    assert_eq!(read_at(&mut part, &reads, &mut w, 30_000), ["57"]);
+    assert!(part.problem().is_some(), "the second read lists it");
+    w.apply(&Event::SettingSet {
+        scope: Scope::Project(ProjectId::new("ankh")),
+        role: None,
+        key: "ci".into(),
+        value: Value::Flag(false),
+        by: "person".into(),
+    });
+    assert_eq!(part.due(&w, 30_001).next_ms, Some(60_000));
+    assert!(read_at(&mut part, &reads, &mut w, 59_999).is_empty());
+    let reported = due_here(&mut part, &w, 60_000);
+    assert_eq!(reads.lock().expect("reads").len(), 5, "57 read once more");
+    assert_eq!(
+        reported.events,
+        [Event::ChecksFinished {
+            issue: IssueId::new("ankh", "1"),
+            passed: true,
+            failing: vec![],
+        }]
+    );
+    for e in &reported.events {
+        w.apply(e);
+    }
+    assert_eq!(part.problem(), None, "57 is no longer listed");
+    assert_eq!(part.due(&w, 60_001).next_ms, None);
+    for t in (3..=120).map(|n| n * 30_000) {
+        assert!(read_at(&mut part, &reads, &mut w, t).is_empty(), "at {t}");
+    }
+}
+
+#[test]
+fn a_conflict_worked_out_after_a_read_with_no_ci_run_is_reported_on_the_second_read() {
+    let (mut part, reads, answers, w) = no_run_on_57();
+    // GitHub had not worked out the conflict at the first read.
+    answers.lock().expect("answers").insert(
+        (REPO.into(), "57".into()),
+        Pull {
+            checks: Some(Checks::None),
+            conflicting: true,
+            ..pull("57").1
+        },
+    );
+    let reported = due_here(&mut part, &w, 30_000);
+    assert_eq!(reads.lock().expect("reads").len(), 4);
+    assert!(
+        reported.events.contains(&Event::PullConflicts {
+            issue: IssueId::new("ankh", "1"),
+            repo: Some(ProjectId::new("ankh")),
+        }),
+        "{:?}",
+        reported.events
+    );
+}

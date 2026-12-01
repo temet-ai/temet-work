@@ -12,14 +12,18 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use temet_work_core::ids::{IssueId, ProjectId};
-use temet_work_core::model::{Addresses, Issue, Stage};
+use temet_work_core::model::{Addresses, Channel as ChannelState, Issue, Stage};
+use temet_work_core::settings::Scope;
 use temet_work_core::{Answer, At, Command, Due, Effect, Event, Note, Outcome, Part, Work, World};
 
+pub mod channel;
 pub mod copy;
 pub mod read;
 pub mod share;
 
 use copy::{Copies, Point};
+
+pub use channel::{Channel, FakeChannel, Heard, Wake};
 
 /// What a pull request's CI says about its latest commit.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -178,6 +182,13 @@ pub trait CodeHost: Send {
     /// Every check of the latest commit of pull request `number`, with the output
     /// of each failing one's failed steps.
     fn ci(&mut self, repo: &str, number: &str) -> Result<Vec<CheckRun>, CodeHostError>;
+
+    /// Where the service hears, without asking, that a repository's pull
+    /// requests or their CI changed ([`channel`]); none for a service that has
+    /// no such channel. The part asks for it once, when the service is added.
+    fn channel(&self) -> Option<Arc<dyn Channel>> {
+        None
+    }
 }
 
 /// A code host in memory, for tests.
@@ -208,7 +219,17 @@ pub struct FakeCodeHost {
     pub ci_asked: Arc<Mutex<Vec<(String, String)>>>,
     /// When set, each `ci` waits until the gate is opened ([`Gate::open`]).
     pub ci_gate: Option<Gate>,
+    /// The channel it hears changes on, when a test gives it one.
+    pub channel: Option<Arc<FakeChannel>>,
+    /// What a pull request reads as from now on, by (repo, number), in place
+    /// of its entry in `pulls`. Shared, so a test can change it while the part
+    /// holds the fake.
+    pub answers: Answers,
 }
+
+/// What a [`FakeCodeHost`]'s pull requests read as from now on, by (repo,
+/// number).
+pub type Answers = Arc<Mutex<BTreeMap<(String, String), Pull>>>;
 
 /// The reads of pull requests a [`FakeCodeHost`] was asked for, as (repo,
 /// number, whether its CI was asked for).
@@ -256,6 +277,8 @@ impl FakeCodeHost {
             reads: Arc::default(),
             ci_asked: Arc::default(),
             ci_gate: None,
+            channel: None,
+            answers: Arc::default(),
         }
     }
 }
@@ -265,16 +288,28 @@ impl CodeHost for FakeCodeHost {
         self.id
     }
 
+    fn channel(&self) -> Option<Arc<dyn Channel>> {
+        self.channel.clone().map(|c| c as Arc<dyn Channel>)
+    }
+
     fn pull(&mut self, repo: &str, number: &str, ci: bool) -> Result<Pull, CodeHostError> {
         self.reads
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .push((repo.to_string(), number.to_string(), ci));
-        let mut pull = self
-            .pulls
-            .iter()
-            .find(|(r, p)| r == repo && p.number == number)
-            .map(|(_, p)| p.clone())
+        let answer = self
+            .answers
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(&(repo.to_string(), number.to_string()))
+            .cloned();
+        let mut pull = answer
+            .or_else(|| {
+                self.pulls
+                    .iter()
+                    .find(|(r, p)| r == repo && p.number == number)
+                    .map(|(_, p)| p.clone())
+            })
             .ok_or_else(|| CodeHostError::NotFound(format!("{repo} pull request {number}")))?;
         if !ci {
             pull.checks = None;
@@ -537,7 +572,42 @@ pub struct CodeHosts {
     /// The `ci` calls in flight, by code host, repository and pull request, so
     /// asks for the same one at once share a call.
     ci_asks: Arc<CiAsks>,
+    /// The repositories whose channel is followed, each with what it is
+    /// followed on: the code host, its name for the repository and the address.
+    followed: BTreeMap<ProjectId, Followed>,
+    /// The repositories whose channel is connected now, as their service says.
+    connected: BTreeSet<ProjectId>,
+    /// The connects of each followed channel the part has taken in.
+    connects: BTreeMap<ProjectId, u64>,
+    /// The issues a delivery or a connect says to read, until the read starts.
+    pending: BTreeSet<IssueId>,
+    /// What each issue in review was when a read of it last started: its
+    /// round and its pull requests; and whether its CI had been reported when
+    /// the part was last asked what is due. While its channel is connected, a
+    /// change here is read at once, since no delivery may come for it: CI can
+    /// finish before the issue is in review.
+    reviewed: BTreeMap<IssueId, Reviewed>,
+    /// The issues a delivery said the base branch of moved under, until the
+    /// read it woke starts.
+    base_moved: BTreeSet<IssueId>,
+    /// When each issue is read again after its base branch moved: by then the
+    /// code host has worked out whether its pull requests conflict, which the
+    /// read at once may not have seen, and no delivery says so.
+    recheck: BTreeMap<IssueId, u64>,
+    /// Why the last delivery on a repository's channel was refused, until one
+    /// is taken in.
+    refused: BTreeMap<ProjectId, String>,
+    /// The wake each service's channel is given.
+    wake: Wake,
 }
+
+/// What a repository's channel is followed on: the code host, its name for
+/// the repository, and the channel's address.
+type Followed = (String, String, String);
+
+/// An issue in review as a read started, its round and its pull requests, and
+/// whether its CI had been reported at the last `due`.
+type Reviewed = (u8, BTreeMap<ProjectId, String>, bool);
 
 /// The `ci` calls in flight, by code host, the code host's name for the
 /// repository, and pull request.
@@ -553,12 +623,15 @@ struct Adapter {
     host: Held,
     /// The address of each repository's code, as the service gave it.
     addresses: Mutex<BTreeMap<String, Option<String>>>,
+    /// Where the service hears that a repository changed, if it can.
+    channel: Option<Arc<dyn Channel>>,
 }
 
 impl Adapter {
     fn new(host: Box<dyn CodeHost>) -> Self {
         Self {
             id: host.id(),
+            channel: host.channel(),
             host: Arc::new(Mutex::new(host)),
             addresses: Mutex::default(),
         }
@@ -705,7 +778,116 @@ fn refused(issue: &IssueId, reason: String) -> Outcome {
 impl CodeHosts {
     /// Adds a code host. The root package calls this once per compiled-in service.
     pub fn add(&mut self, adapter: Box<dyn CodeHost>) {
-        self.adapters.push(Adapter::new(adapter));
+        let adapter = Adapter::new(adapter);
+        if let Some(channel) = &adapter.channel {
+            channel.wake_with(self.wake.clone());
+        }
+        self.adapters.push(adapter);
+    }
+
+    /// The channel of the code host `id`, if it has one.
+    fn channel_of(&self, id: &str) -> Option<Arc<dyn Channel>> {
+        self.adapters
+            .iter()
+            .find(|a| a.id == id)
+            .and_then(|a| a.channel.clone())
+    }
+
+    /// Follows the channel each project's `webhook_channel` setting names, on
+    /// its code host's service, and takes in what each brought: each issue in
+    /// review whose pull request a delivery names, or whose repository a
+    /// delivery or a connect concerns as a whole, is marked to read. Returns
+    /// the channels' states the world does not hold yet.
+    fn hear(&mut self, world: &World, waiting: &[&Issue]) -> Vec<Event> {
+        let channel_url = |id: &ProjectId| {
+            world
+                .text_at(&Scope::Project(id.clone()), None, "webhook_channel")
+                .unwrap_or_default()
+        };
+        let mut now: BTreeMap<ProjectId, Followed> = BTreeMap::new();
+        for p in world.projects.values().filter(|p| !p.code_host.is_empty()) {
+            let url = channel_url(&p.id);
+            if !url.is_empty() && self.channel_of(&p.code_host).is_some() {
+                now.insert(p.id.clone(), (p.code_host.clone(), p.repo.clone(), url));
+            }
+        }
+        for (id, followed) in &self.followed {
+            if now.get(id) != Some(followed) {
+                let (host, repo, _) = followed;
+                if let Some(channel) = self.channel_of(host) {
+                    channel.follow(repo, "");
+                }
+                self.connects.remove(id);
+                self.connected.remove(id);
+                self.refused.remove(id);
+            }
+        }
+        let mut heard: BTreeMap<ProjectId, (Heard, bool)> = BTreeMap::new();
+        for (id, (host, repo, url)) in &now {
+            let Some(channel) = self.channel_of(host) else {
+                continue;
+            };
+            channel.follow(repo, url);
+            let h = channel.take(repo);
+            let seen = self.connects.entry(id.clone()).or_default();
+            let reconnected = h.connects > *seen;
+            *seen = h.connects;
+            if h.connected {
+                self.connected.insert(id.clone());
+            } else {
+                self.connected.remove(id);
+            }
+            match &h.refused {
+                Some(why) => self.refused.insert(id.clone(), why.clone()),
+                None => self.refused.remove(id),
+            };
+            heard.insert(id.clone(), (h, reconnected));
+        }
+        self.followed = now;
+        // A delivery for a pull request no longer in review, as one merged or
+        // closed, names no issue here and reads nothing.
+        for i in waiting {
+            let open = |repo: &ProjectId| !i.merged.contains(repo);
+            let named = i.pulls.iter().any(|(repo, number)| {
+                open(repo)
+                    && heard.get(repo).is_some_and(|(h, reconnected)| {
+                        *reconnected || h.every_pull || h.pulls.contains(number)
+                    })
+            });
+            if named {
+                self.pending.insert(i.id.clone());
+            }
+            let moved = i
+                .pulls
+                .keys()
+                .any(|repo| open(repo) && heard.get(repo).is_some_and(|(h, _)| h.base_moved));
+            if moved {
+                self.base_moved.insert(i.id.clone());
+            }
+        }
+        let mut events = Vec::new();
+        for id in world.projects.keys() {
+            let state = if self.followed.contains_key(id) {
+                if self.connected.contains(id) {
+                    ChannelState::Connected
+                } else {
+                    ChannelState::Lost
+                }
+            } else if world.channels.contains_key(id) && channel_url(id).is_empty() {
+                // Its channel was taken out of the configuration.
+                ChannelState::Off
+            } else {
+                continue;
+            };
+            let held = world.channels.get(id).copied().unwrap_or(ChannelState::Off);
+            if held != state {
+                events.push(Event::ChannelChanged {
+                    project: id.clone(),
+                    channel: state,
+                });
+            }
+        }
+        events
     }
 
     /// The ids of the code hosts in this build.
@@ -1281,6 +1463,11 @@ impl Part for CodeHosts {
         let still_waiting = |id: &IssueId| waiting.iter().any(|w| &w.id == id);
         self.errors.retain(|id, _| still_waiting(id));
         self.no_run.retain(|(id, ..), _| still_waiting(id));
+        let events = self.hear(world, &waiting);
+        self.pending.retain(|id| still_waiting(id));
+        self.reviewed.retain(|id, _| still_waiting(id));
+        self.base_moved.retain(|id| still_waiting(id));
+        self.recheck.retain(|id, _| still_waiting(id));
         let mut work = Vec::new();
         let mut next_ms: Option<u64> = None;
         for i in waiting {
@@ -1288,17 +1475,64 @@ impl Part for CodeHosts {
             if self.reading.contains(&issue) {
                 continue;
             }
+            // An issue whose every open pull request is on a connected channel
+            // is read when a delivery says so; one whose last read failed is
+            // read again on the timer. So is one whose read found no CI run
+            // only once: no delivery may ever come for it, as when CI skips
+            // the change or the pull request conflicts, and only a second read
+            // says so. Nor may one come after the person sets `ci` to false for
+            // a repository that runs none, as that problem tells them to: the
+            // timer reads it, and the read reports the checks.
+            let recheck = self.recheck.get(&issue).copied();
+            let rechecked = recheck.is_some_and(|at| now_ms >= at);
+            let woken = self.pending.contains(&issue) || rechecked;
+            let quiet = !self.errors.contains_key(&issue)
+                && !self.no_run.iter().any(|((id, repo, _), again)| {
+                    *id == issue && (!*again || !world.repo_flag(id, repo, "ci"))
+                })
+                && i.pulls
+                    .keys()
+                    .filter(|repo| !i.merged.contains(*repo))
+                    .all(|repo| self.connected.contains(repo));
+            // A new issue in review, a new round, a new pull request, or CI
+            // asked for again after it was reported.
+            let reported = i.checks_ok.is_some();
+            let changed = match self.reviewed.get_mut(&issue) {
+                None => true,
+                Some((round, pulls, was)) => {
+                    let again = *was && !reported;
+                    *was = reported;
+                    *round != i.round || *pulls != i.pulls || again
+                }
+            };
             let every = self
                 .every_ms
                 .unwrap_or_else(|| world.setting_number(&issue, None, "ci_every") * 1000);
-            if let Some(at) = self.read_at.get(&issue).map(|at| at + every)
-                && now_ms < at
-            {
-                next_ms = Some(next_ms.map_or(at, |n| n.min(at)));
-                continue;
+            if !woken {
+                if quiet && !changed {
+                    if let Some(at) = recheck {
+                        next_ms = Some(next_ms.map_or(at, |n| n.min(at)));
+                    }
+                    continue;
+                }
+                if !quiet
+                    && let Some(at) = self.read_at.get(&issue).map(|at| at + every)
+                    && now_ms < at
+                {
+                    next_ms = Some(next_ms.map_or(at, |n| n.min(at)));
+                    continue;
+                }
             }
+            self.reviewed
+                .insert(issue.clone(), (i.round, i.pulls.clone(), reported));
+            self.pending.remove(&issue);
             self.read_at.insert(issue.clone(), now_ms);
             let next = (now_ms + every).max(now_ms + 1);
+            if self.base_moved.remove(&issue) {
+                self.recheck.insert(issue.clone(), next);
+            } else if rechecked {
+                self.recheck.remove(&issue);
+            }
             // CI is read only until it has been reported for this round: after
             // that only a conflict, a close or a new branch can change anything.
             let ci = i.checks_ok.is_none();
@@ -1391,26 +1625,36 @@ impl Part for CodeHosts {
             });
         let next_ms = next_ms.into_iter().chain(retries).chain(rereads).min();
         Due {
-            events: Vec::new(),
+            events,
             work,
             next_ms,
         }
     }
 
+    fn wake_with(&mut self, wake: Wake) {
+        for channel in self.adapters.iter().filter_map(|a| a.channel.as_ref()) {
+            channel.wake_with(wake.clone());
+        }
+        self.wake = wake;
+    }
+
     fn problem(&self) -> Option<String> {
         // Made from what the last reads found, so it stays listed between reads.
         let no_run = self.no_run.iter().filter(|(_, again)| **again);
-        let problems: Vec<String> = self
-            .errors
-            .values()
-            .cloned()
-            .chain(no_run.map(|((issue, repo, number), _)| {
-                format!(
-                    "{issue}: still no CI run on pull request {number} in {repo}; set ci to \
+        let problems: Vec<String> =
+            self.errors
+                .values()
+                .cloned()
+                .chain(no_run.map(|((issue, repo, number), _)| {
+                    format!(
+                        "{issue}: still no CI run on pull request {number} in {repo}; set ci to \
                      false for {repo} if it runs none there"
-                )
-            }))
-            .collect();
+                    )
+                }))
+                .chain(self.refused.iter().map(|(repo, why)| {
+                    format!("{repo}: a delivery on its channel was refused: {why}")
+                }))
+                .collect();
         (!problems.is_empty()).then(|| problems.join("; "))
     }
 
@@ -3110,3 +3354,7 @@ mod tests {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "channel_tests.rs"]
+mod channel_tests;

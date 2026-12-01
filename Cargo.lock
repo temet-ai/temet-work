@@ -305,6 +305,7 @@ dependencies = [
  "jiff",
  "reqwest",
  "serde_json",
+ "sha2",
  "tokio",
  "tracker",
 ]

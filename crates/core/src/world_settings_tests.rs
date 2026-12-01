@@ -1405,10 +1405,35 @@ fn a_setting_is_accepted_at_the_levels_that_read_it() {
         let levels: Vec<&str> = spec.levels.iter().map(|l| l.name()).collect();
         let want: &[&str] = if FROM_PROJECT.iter().any(|(key, _)| *key == spec.key) {
             &["project", "area", "global"]
+        } else if spec.key == "webhook_channel" {
+            // A channel carries one repository's deliveries.
+            &["project"]
         } else {
             &["task", "milestone", "project", "area", "global"]
         };
         assert_eq!(levels, want, "{}", spec.key);
+    }
+    // A channel carries one repository's deliveries: it is set for a project alone.
+    let channel = |target: &str| {
+        w.events(
+            None,
+            &set_command(
+                target,
+                "webhook_channel",
+                "https://channel.example.com/watch",
+            ),
+        )
+    };
+    assert!(channel("ankh").is_ok());
+    for (target, level) in [("guild", "area"), ("global", "global"), ("ankh#44", "task")] {
+        assert_eq!(
+            channel(target),
+            Err(format!(
+                "webhook_channel is not read at the {level} level, so a value there would have \
+                 no effect; the levels that read it are: project"
+            )),
+            "{target}"
+        );
     }
     for target in ["ankh#44", "ankh:Clocks"] {
         let set = w.events(None, &set_command(target, "ci_every", "5"));

@@ -94,6 +94,11 @@ pub struct Project {
     /// from a daemon that does not send it.
     #[serde(default)]
     pub done: usize,
+    /// The state of its channel, where its tracker or code host pushes word
+    /// that something changed; none when no channel is followed. Absent in a
+    /// view from a daemon that does not send it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub channel: Option<model::Channel>,
 }
 
 /// The area a project is in.
@@ -665,6 +670,7 @@ fn project(world: &World, p: &model::Project) -> Project {
             .values()
             .filter(|i| i.id.project == p.id && i.stage == Stage::Done)
             .count(),
+        channel: world.channels.get(&p.id).copied(),
     }
 }
 

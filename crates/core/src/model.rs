@@ -619,6 +619,22 @@ pub struct Project {
     pub repo: String,
 }
 
+/// The state of a project's channel: where its tracker or code host pushes
+/// word that something changed, so the project is read when it has, and not
+/// on a timer.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Channel {
+    /// Connected: deliveries come in, and the project is read only when one
+    /// says something changed.
+    Connected,
+    /// Followed but not connected, as while it reconnects: the project is read
+    /// on its timer.
+    Lost,
+    /// Not followed: no channel is set, or no service in the build reads one.
+    Off,
+}
+
 /// What a decision settles.
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum DecisionKind {

@@ -8,14 +8,22 @@
 //! `GITHUB_TOKEN` (or `GH_TOKEN`). Tests run against a fake of the API on a
 //! local socket; the live test reads a public repository and never writes.
 //!
+//! A project's `webhook_channel` is followed through [`crate::channel`]: a
+//! delivery about a pull request, a review or CI says which pull requests to
+//! read, and a push to the default branch says to read each one, for a
+//! conflict, at once and again once GitHub has worked it out ([`Deliveries`]).
+//!
 //! While `TEMET_WORK_SANDBOX` is set to anything but empty, as it is in every
 //! test run, the service that [`GitHub::default`] makes calls nothing.
 
-use crate::Api;
 use crate::rest::{GITHUB, Kind, web_host};
-use ::codehost::{CheckRun, Checks, CodeHost, CodeHostError, Pull, PullState, RunState};
+use crate::{Api, Channels};
+use ::codehost::{
+    Channel, CheckRun, Checks, CodeHost, CodeHostError, Heard, Pull, PullState, RunState, Wake,
+};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, VecDeque};
+use std::sync::Arc;
 
 /// The most check runs, or statuses, read for one commit.
 const MOST_CHECKS: usize = 1000;
@@ -122,28 +130,40 @@ pub struct GitHub {
     host: String,
     /// The logs of the failed jobs read so far.
     logs: Logs,
+    /// Where it hears that a pull request changed; none follows no channel.
+    deliveries: Option<Arc<Deliveries>>,
 }
 
 impl Default for GitHub {
-    /// GitHub as the daemon's environment names it ([`Api::from_env`]). In the
-    /// sandbox it calls nothing.
+    /// GitHub as the daemon's environment names it ([`Api::from_env`]), with
+    /// its channels ([`Channels::from_env`]). In the sandbox it calls nothing.
     fn default() -> Self {
         Self {
             api: Api::from_env().map(Calls).map_err(|e| e.to_string()),
             host: web_host(&std::env::var("GH_HOST").unwrap_or_default()),
             logs: Logs::default(),
+            deliveries: Some(Arc::new(Deliveries(Channels::from_env()))),
         }
     }
 }
 
 impl GitHub {
-    /// A GitHub code host that calls `api`, whose addresses are on github.com.
+    /// A GitHub code host that calls `api`, whose addresses are on github.com,
+    /// and that follows no channel.
     pub fn with(api: Api) -> Self {
         Self {
             api: Ok(Calls(api)),
             host: GITHUB.into(),
             logs: Logs::default(),
+            deliveries: None,
         }
+    }
+
+    /// The same code host, following each repository's channel on `channels`.
+    #[must_use]
+    pub fn channels(mut self, channels: Channels) -> Self {
+        self.deliveries = Some(Arc::new(Deliveries(channels)));
+        self
     }
 
     /// The same code host with addresses on `host`, such as a GitHub Enterprise
@@ -370,9 +390,63 @@ fn failed_steps(job: &Value, log: &str) -> String {
     out
 }
 
+/// A repository's webhook deliveries, as the code-host part hears them: one
+/// about a pull request, a review or CI names the pull requests to read, or,
+/// when it names none (a status, or CI run from a fork), says to read each;
+/// so does a push to the default branch, which can bring a conflict that
+/// GitHub works out after the push, so it is also `base_moved`. Every
+/// other event is the tracker's, or nobody's.
+pub struct Deliveries(Channels);
+
+/// The events about a pull request, a review or CI.
+pub const EVENTS: [&str; 6] = [
+    "pull_request",
+    "pull_request_review",
+    "check_suite",
+    "check_run",
+    "workflow_run",
+    "status",
+];
+
+impl Channel for Deliveries {
+    fn follow(&self, repo: &str, url: &str) {
+        self.0.follow(repo, url);
+    }
+
+    fn take(&self, repo: &str) -> Heard {
+        let news = self.0.take(repo);
+        let mut heard = Heard {
+            connected: news.connected,
+            connects: news.connects,
+            refused: news.refused,
+            ..Heard::default()
+        };
+        for d in news.deliveries {
+            if d.to_default_branch {
+                heard.every_pull = true;
+                heard.base_moved = true;
+            } else if EVENTS.contains(&d.event.as_str()) {
+                if d.pulls.is_empty() {
+                    heard.every_pull = true;
+                }
+                heard.pulls.extend(d.pulls.iter().map(u64::to_string));
+            }
+        }
+        heard
+    }
+
+    fn wake_with(&self, wake: Wake) {
+        self.0.wake_with(move || wake.wake());
+    }
+}
+
 impl CodeHost for GitHub {
     fn id(&self) -> &'static str {
         "github"
+    }
+
+    fn channel(&self) -> Option<Arc<dyn Channel>> {
+        self.deliveries.clone().map(|d| d as Arc<dyn Channel>)
     }
 
     fn pull(&mut self, repo: &str, number: &str, ci: bool) -> Result<Pull, CodeHostError> {
