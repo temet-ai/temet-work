@@ -2570,7 +2570,7 @@ mod tests {
             })
             .collect();
         assert_eq!(synced, ["1"], "only the reopened one");
-        assert_eq!(polled.problem, None, "the retried close worked");
+        assert_eq!(polled.problem, None, "the sync lists no problem of its own");
     }
 
     #[test]
@@ -2616,6 +2616,21 @@ mod tests {
         part.add(Box::new(refusing_close(false)));
         let close = Effect::Close {
             issue: IssueId::new("ankh", "2"),
+        };
+        assert_eq!(
+            carry_out_here(&mut part, &close, &w, 0),
+            Outcome::Failed("Validation Failed (HTTP 422)".into())
+        );
+    }
+
+    #[test]
+    fn a_refused_close_whose_closed_check_fails_too_fails_with_the_refusal() {
+        let w = configured();
+        let mut part = Trackers::default();
+        part.add(Box::new(refusing_close(false)));
+        // The fake does not know ankh#9, so its `closed` fails.
+        let close = Effect::Close {
+            issue: IssueId::new("ankh", "9"),
         };
         assert_eq!(
             carry_out_here(&mut part, &close, &w, 0),
