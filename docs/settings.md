@@ -119,8 +119,10 @@ The program each runtime starts, with the task as the first prompt:
 | `opencode` | `opencode mini --standalone [--agent plan] [--model M[#E]] --prompt TASK` |
 
 The gemini and opencode programs are written from each CLI's `--help` and its own code
-(Gemini CLI 0.67.0, opencode 2.4.3). temet-work has not started an agent with either yet;
-their harness contract tests are the check.
+(Gemini CLI 0.67.0, opencode 2.4.3), and each passes the harness contract. A second daemon
+from #294's branch started an opencode investigator on `openrouter/~google/gemini-pro-latest`
+with effort `high`, and its screen showed that model at that effort through OpenRouter. No
+gemini agent has been started: its CLI has no version set on this machine.
 
 How each `permission` value reaches each runtime:
 
@@ -148,8 +150,9 @@ How each `permission` value reaches each runtime:
   `default`, opencode 2.4.3's own rules allow every tool and ask before a `.env` file is read
   or a pinned skill runs. `--standalone` gives the agent a server of its own under its
   terminal, so its tools run with the agent's environment and the server reads that rule.
-- A `permission` a runtime does not take starts it as its `default` row: gemini and
-  opencode then ask where the person's own configuration says to. Nothing refuses one yet.
+- A `permission` a runtime does not take is refused: the daemon refuses the machine file at
+  start and on each save, and `temet-work check` names it, with the permissions that runtime
+  takes.
 
 ## Runtime, model and effort
 

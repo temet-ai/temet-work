@@ -1,9 +1,10 @@
 //! opencode sessions: `opencode mini --standalone [--agent plan] [--model
 //! PROVIDER/MODEL[#EFFORT]] --prompt TASK` starts opencode's interactive
 //! terminal with its model and the task as its first prompt. A model such as
-//! `openrouter/google/gemini-2.5-pro` reaches OpenRouter through it. It is
-//! written against opencode 2.4.3, from its `--help` and its own code; no session
-//! has been started from it, so the contract test is its only proof.
+//! `openrouter/~google/gemini-pro-latest` reaches OpenRouter through it. It is
+//! written against opencode 2.4.3, from its `--help` and its own code, and a
+//! daemon has started an agent with it on this machine: its screen showed the
+//! model and its effort through OpenRouter (#294).
 //!
 //! `mini` is the interactive command that takes a model: the top-level
 //! `opencode` takes `--auto` and `--prompt` but no model, and `opencode run` sends
