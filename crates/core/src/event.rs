@@ -4,7 +4,7 @@
 use crate::ids::{
     AgentId, DecisionId, FolderId, GroupId, IssueId, MachineId, MilestoneId, ProjectId, RuleId,
 };
-use crate::model::{AgentState, Decision, Plan, Role, Rule};
+use crate::model::{AgentState, Channel, Decision, Plan, Role, Rule};
 use crate::sender::Digest;
 use crate::settings::{Scope, Value};
 
@@ -376,6 +376,15 @@ pub enum Event {
     Held,
     /// A person lifted the hold with `temet-work resume`.
     Resumed,
+    /// A project's channel, where its tracker or code host pushes word that
+    /// something changed, connected, was lost, or is no longer followed. A
+    /// part reports it when its service's state differs from the world's.
+    ChannelChanged {
+        /// The project.
+        project: ProjectId,
+        /// The channel's state now.
+        channel: Channel,
+    },
     /// A person moved an issue to another stage with `temet-work move`: back to
     /// new, to be refined again, or back to ready, for a new author
     /// ([`crate::World::may_move`] says which moves are taken).

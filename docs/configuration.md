@@ -82,6 +82,85 @@ merged at once, in the way the `merge` setting says (`squash`, `merge` or `rebas
 merges, the next waits for the newest pipeline of that commit on the target branch; one held
 at a manual job has not passed and is listed as a problem until someone runs the job.
 
+## A webhook channel
+
+Without a channel, the daemon reads each project on a timer: its issues and milestones every
+`sync_every` (60 s), and each pull request in review every `ci_every` (30 s). Each of those
+reads is conditional, so an unchanged answer costs no rate limit, but it is still a request.
+A project on GitHub can name a webhook channel instead. While the channel is connected, the
+project is read only when a delivery says something changed, so a project where nothing
+changes makes no request to GitHub.
+
+The channel is an address that streams each delivery GitHub posts to it, as
+[smee.io](https://smee.io) does, or a smee server you run yourself. temet-work does not make
+the channel or the webhook. To set one up for `ankh-morpork/watch`:
+
+1. Make a channel: open `https://smee.io/new` and copy the address it sends you to, such as
+   `https://smee.io/AbCdEf123`. Anyone who has the address can read what goes through it, so
+   keep it as you would a password.
+2. Make a secret, and write it to the file the daemon reads it from, readable by you only:
+
+   ```sh
+   mkdir -p ~/.config/temet-work/webhook-secrets/ankh-morpork
+   openssl rand -hex 20 > ~/.config/temet-work/webhook-secrets/ankh-morpork/watch
+   chmod 600 ~/.config/temet-work/webhook-secrets/ankh-morpork/watch
+   ```
+
+   The folder is `$XDG_CONFIG_HOME/temet-work/webhook-secrets/OWNER/NAME`
+   (`~/.config` when `XDG_CONFIG_HOME` is not set).
+3. Add the webhook in the repository's settings, under Webhooks: the payload URL is the
+   channel's address, the content type `application/json`, the secret the file's text, and
+   the events Issues, Milestones, Labels, Pull requests, Pull request reviews, Check runs,
+   Check suites, Workflow runs, Statuses and Pushes. With the GitHub CLI:
+
+   ```sh
+   gh api -X POST repos/ankh-morpork/watch/hooks -f name=web -F active=true \
+     -f 'config[url]=https://smee.io/AbCdEf123' -f 'config[content_type]=json' \
+     -f "config[secret]=$(cat ~/.config/temet-work/webhook-secrets/ankh-morpork/watch)" \
+     -f 'events[]=issues' -f 'events[]=milestone' -f 'events[]=label' \
+     -f 'events[]=pull_request' -f 'events[]=pull_request_review' -f 'events[]=check_run' \
+     -f 'events[]=check_suite' -f 'events[]=workflow_run' -f 'events[]=status' \
+     -f 'events[]=push'
+   ```
+
+4. Set the project's `webhook_channel`, in the file or with `temet-work set watch
+   webhook_channel https://smee.io/AbCdEf123`:
+
+   ```toml
+   [[project]]
+   id = "watch"
+   tracker = "github"
+   name = "ankh-morpork/watch"
+   [project.settings]
+   webhook_channel = "https://smee.io/AbCdEf123"
+   ```
+
+`webhook_channel` is read for a project only, and only a person sets it. What each delivery
+leads to:
+
+| Delivery | Read |
+|---|---|
+| `issues`, `milestone`, `label` | one sync of the project's issues and milestones |
+| `pull_request`, `pull_request_review`, `check_run`, `check_suite`, `workflow_run` | each pull request in review that it names, with its CI while its round's CI has not finished |
+| `status`, and CI that names no pull request, as for a fork's | each of the repository's pull requests in review |
+| `push` to the default branch | each of the repository's pull requests in review, which may now conflict |
+
+A delivery only says what to read. The read goes to GitHub's REST API as it does on the timer,
+so nothing in a delivery's payload is stored or acted on. A delivery whose
+`X-Hub-Signature-256` does not match the secret is dropped, logged on standard error and listed
+under Problems until one that matches comes. When the secret file is missing, deliveries are
+taken unsigned; a forged one then costs one conditional read.
+
+The daemon connects to each channel once, however many parts follow it. While the connection is
+down, as when the daemon starts or the channel drops, the project is read every `sync_every`
+and `ci_every`, and the connection is tried again after 1 s, then after twice as long each time, up to a minute.
+Each time it connects, the project is synced once, and each of its pull requests in review is
+read once, for whatever came while it was down. A pull request that enters review, or starts a
+new round, while the channel is connected is read once at once, since its delivery may have
+come before. `temet-work status --json` gives each project's channel as `connected` or `lost`.
+A project without a channel is read every `sync_every` and `ci_every`, as before. So is a read
+that failed while the channel is connected, until it works.
+
 ## Example
 
 ```toml

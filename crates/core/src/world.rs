@@ -117,6 +117,10 @@ pub struct World {
     /// ([`World::stopped_by`]); its other agents carry on, and its merge is still
     /// asked for.
     pub stopped_issues: BTreeMap<IssueId, AgentId>,
+    /// The state of each project's channel that is followed
+    /// ([`Event::ChannelChanged`]): connected or lost. A project whose channel is
+    /// off is not listed.
+    pub channels: BTreeMap<ProjectId, crate::model::Channel>,
     /// How many events have been applied.
     pub applied: u64,
 }
@@ -1134,6 +1138,15 @@ impl World {
                 self.held = false;
                 self.held_since = None;
             }
+            // A report for a project no longer configured comes too late to matter.
+            Event::ChannelChanged { project, channel } => {
+                if self.projects.contains_key(project) {
+                    match channel {
+                        crate::model::Channel::Off => self.channels.remove(project),
+                        state => self.channels.insert(project.clone(), *state),
+                    };
+                }
+            }
             Event::AgentStoppedByPerson { agent } => {
                 if let Some(a) = self.agents.get(agent)
                     && !self.person_stops.contains_key(agent)
@@ -2104,3 +2117,7 @@ mod stops;
 #[cfg(test)]
 #[path = "world_moves_tests.rs"]
 mod moves;
+
+#[cfg(test)]
+#[path = "world_channel_tests.rs"]
+mod channel;

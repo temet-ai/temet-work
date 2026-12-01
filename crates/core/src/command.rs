@@ -3395,7 +3395,8 @@ mod plan_settings {
         );
         assert!(
             task.contains(
-                "Only a person sets runtime, runner, permission, review_rounds, ci, investigate:"
+                "Only a person sets runtime, runner, permission, review_rounds, ci, investigate, \
+                 webhook_channel:"
             ),
             "{task}"
         );

@@ -229,6 +229,9 @@ const EVERY_LEVEL: &[Level] = &[
 /// there.
 const FROM_PROJECT: &[Level] = &[Level::Project, Level::Area, Level::Global];
 
+/// The level of a setting that belongs to one repository and to no other.
+const ONLY_PROJECT: &[Level] = &[Level::Project];
+
 /// The modes an agent can be started in, which `permission` takes one of.
 const PERMISSIONS: &[&str] = &[
     "default",
@@ -240,7 +243,7 @@ const PERMISSIONS: &[&str] = &[
 ];
 
 /// Every setting, in the order they are listed.
-pub const SPECS: [Spec; 14] = [
+pub const SPECS: [Spec; 15] = [
     Spec {
         key: "runtime",
         kind: Kind::Text,
@@ -370,6 +373,18 @@ pub const SPECS: [Spec; 14] = [
         agents: Agents::MayNot("it is text written into every later investigator's brief"),
         per_role: false,
         levels: FROM_PROJECT,
+    },
+    Spec {
+        key: "webhook_channel",
+        kind: Kind::Text,
+        about: "the address of the channel the repository's webhook deliveries are read from; \
+                while it is connected, a delivery wakes a read and no read runs on a timer",
+        agents: Agents::MayNot(
+            "it decides who carries the repository's events, and whether the project is \
+             read on a timer",
+        ),
+        per_role: false,
+        levels: ONLY_PROJECT,
     },
 ];
 
@@ -1171,7 +1186,7 @@ mod level {
     }
 
     #[test]
-    fn only_a_person_sets_ci_investigate_permission_review_rounds_runner_and_runtime() {
+    fn only_a_person_sets_ci_investigate_permission_review_rounds_runner_runtime_and_the_channel() {
         let mut keys: Vec<&str> = specs()
             .filter(|s| matches!(s.agents, Agents::MayNot(_)))
             .map(|s| s.key)
@@ -1186,6 +1201,7 @@ mod level {
                 "review_rounds",
                 "runner",
                 "runtime",
+                "webhook_channel",
             ]
         );
     }
@@ -1209,6 +1225,7 @@ mod level {
             "sync_every",
             "ci_every",
             "investigate",
+            "webhook_channel",
         ];
         for (keys, per_role) in [(&per[..], true), (&every[..], false)] {
             for key in keys {

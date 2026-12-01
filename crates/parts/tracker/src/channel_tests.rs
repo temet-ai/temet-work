@@ -1,0 +1,192 @@
+//! A project's channel: while it is connected, the project is synced when a
+//! delivery says so and once after each connect, and not on its timer.
+
+use super::*;
+use temet_work_core::host::due_here;
+use temet_work_core::settings::Value;
+
+const URL: &str = "https://channel.example.com/ankh";
+const NAME: &str = "ankh/morpork";
+
+fn ankh() -> ProjectId {
+    ProjectId::new("ankh")
+}
+
+/// The project ankh, with its channel set.
+fn world() -> World {
+    let mut w = World::default();
+    w.apply(&Event::ProjectAdded {
+        project: ankh(),
+        tracker: "fake".into(),
+        name: NAME.into(),
+        code_host: None,
+        repo: None,
+    });
+    set_channel(&mut w, URL);
+    w
+}
+
+fn set_channel(w: &mut World, url: &str) {
+    let event = if url.is_empty() {
+        Event::SettingUnset {
+            scope: Scope::Project(ankh()),
+            role: None,
+            key: "webhook_channel".into(),
+            by: "person".into(),
+        }
+    } else {
+        Event::SettingSet {
+            scope: Scope::Project(ankh()),
+            role: None,
+            key: "webhook_channel".into(),
+            value: Value::Text(url.into()),
+            by: "person".into(),
+        }
+    };
+    w.apply(&event);
+}
+
+/// A part on a fake tracker that hears on `channel`, syncing every minute.
+/// `listed` says whether the tracker knows ankh; a sync of a project it does
+/// not know fails.
+fn part_on(channel: &Arc<FakeChannel>, listed: bool) -> Trackers {
+    let mut part = Trackers::default().every(60_000);
+    let issue = TrackedIssue {
+        key: "12".into(),
+        title: "The night watch keeps the rota".into(),
+        body: String::new(),
+        milestone: None,
+        depends_on: Vec::new(),
+        order: 1,
+        closed: false,
+    };
+    part.add(Box::new(FakeTracker {
+        issues: if listed {
+            vec![(NAME.into(), issue)]
+        } else {
+            Vec::new()
+        },
+        channel: Some(Arc::clone(channel)),
+        ..FakeTracker::default()
+    }));
+    part
+}
+
+fn part(channel: &Arc<FakeChannel>) -> Trackers {
+    part_on(channel, true)
+}
+
+/// Asks `part` what is due at `now_ms`, applies what it reports, and says
+/// whether it synced ankh then.
+fn synced(part: &mut Trackers, w: &mut World, now_ms: u64) -> bool {
+    let reported = due_here(part, w, now_ms);
+    for e in &reported.events {
+        w.apply(e);
+    }
+    part.synced_at.get(&ankh()) == Some(&now_ms)
+}
+
+#[test]
+fn a_connected_channel_stops_the_timer_and_a_delivery_syncs_once() {
+    let channel = Arc::new(FakeChannel::default());
+    let mut part = part(&channel);
+    let mut w = world();
+    assert!(
+        synced(&mut part, &mut w, 0),
+        "the first sync, before any connect"
+    );
+    assert_eq!(channel.followed(NAME).as_deref(), Some(URL));
+    assert_eq!(w.channels.get(&ankh()), Some(&ChannelState::Lost));
+    channel.connect(NAME);
+    assert!(synced(&mut part, &mut w, 1_000), "a connect syncs once");
+    assert_eq!(w.channels.get(&ankh()), Some(&ChannelState::Connected));
+    let quiet = (2..=60)
+        .map(|m| m * 60_000)
+        .any(|t| synced(&mut part, &mut w, t));
+    assert!(!quiet, "no sync on the timer for an hour");
+    assert_eq!(
+        part.due(&w, 3_700_000).next_ms,
+        None,
+        "nothing is due on its own"
+    );
+    channel.changed(NAME);
+    assert!(synced(&mut part, &mut w, 3_700_001), "a delivery syncs");
+    assert!(!synced(&mut part, &mut w, 3_700_002), "once");
+}
+
+#[test]
+fn a_dropped_channel_brings_the_timer_back_and_a_reconnect_syncs_once() {
+    let channel = Arc::new(FakeChannel::default());
+    let mut part = part(&channel);
+    let mut w = world();
+    channel.connect(NAME);
+    assert!(synced(&mut part, &mut w, 0));
+    assert!(!synced(&mut part, &mut w, 120_000));
+    channel.drop_connection(NAME);
+    assert!(synced(&mut part, &mut w, 121_000), "the timer is past due");
+    assert_eq!(w.channels.get(&ankh()), Some(&ChannelState::Lost));
+    assert!(!synced(&mut part, &mut w, 150_000));
+    assert!(synced(&mut part, &mut w, 181_000), "a minute later");
+    channel.connect(NAME);
+    assert!(
+        synced(&mut part, &mut w, 182_000),
+        "the reconnect syncs once"
+    );
+    assert!(
+        !synced(&mut part, &mut w, 300_000),
+        "and the timer stops again"
+    );
+}
+
+#[test]
+fn a_refused_delivery_syncs_nothing_and_is_a_problem_until_one_is_taken_in() {
+    let channel = Arc::new(FakeChannel::default());
+    let mut part = part(&channel);
+    let mut w = world();
+    channel.connect(NAME);
+    assert!(synced(&mut part, &mut w, 0));
+    channel.refuse(NAME, "its signature does not match the secret");
+    let reported = due_here(&mut part, &w, 1_000);
+    assert_eq!(part.synced_at[&ankh()], 0, "no sync");
+    assert_eq!(
+        reported.problem.as_deref(),
+        Some(
+            "ankh: a delivery on its channel was refused: its signature does not match the secret"
+        )
+    );
+    channel.changed(NAME);
+    let reported = due_here(&mut part, &w, 2_000);
+    assert_eq!(part.synced_at[&ankh()], 2_000);
+    assert_eq!(reported.problem, None);
+}
+
+#[test]
+fn a_channel_taken_out_of_the_configuration_is_followed_no_more() {
+    let channel = Arc::new(FakeChannel::default());
+    let mut part = part(&channel);
+    let mut w = world();
+    channel.connect(NAME);
+    assert!(synced(&mut part, &mut w, 0));
+    set_channel(&mut w, "");
+    // A delivery that arrives after the setting went comes too late to matter.
+    channel.changed(NAME);
+    assert!(!synced(&mut part, &mut w, 1_000), "no sync for it");
+    assert_eq!(channel.followed(NAME), None);
+    assert!(w.channels.is_empty(), "the world says off");
+    assert!(synced(&mut part, &mut w, 60_000), "the timer is back");
+}
+
+#[test]
+fn a_sync_that_failed_while_connected_is_tried_again_on_the_timer() {
+    let channel = Arc::new(FakeChannel::default());
+    let mut part = part_on(&channel, false);
+    let mut w = world();
+    channel.connect(NAME);
+    assert!(synced(&mut part, &mut w, 0));
+    assert!(part.problem().is_some(), "the sync failed");
+    assert!(!synced(&mut part, &mut w, 59_999));
+    assert!(
+        synced(&mut part, &mut w, 60_000),
+        "the timer runs while it fails"
+    );
+}

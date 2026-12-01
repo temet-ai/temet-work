@@ -5,13 +5,18 @@
 //! This crate holds the [`Tracker`] contract, a [`FakeTracker`] and the
 //! [`contract`] every tracker service runs. A service depends on the parts it serves only.
 
+pub mod channel;
+
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::sync::{Arc, Mutex, PoisonError};
 
 use temet_work_core::ids::{IssueId, MilestoneId, ProjectId};
-use temet_work_core::model::{Addresses, Issue, Stage};
+use temet_work_core::model::{Addresses, Channel as ChannelState, Issue, Stage};
+use temet_work_core::settings::Scope;
 use temet_work_core::{Due, Effect, Event, IssueText, Note, Outcome, Part, Work, World};
+
+pub use channel::{Channel, FakeChannel, Heard, Wake};
 
 /// An issue as a tracker reports it.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -124,6 +129,13 @@ pub trait Tracker: Send {
         body: &str,
         milestone: Option<&str>,
     ) -> Result<TrackedIssue, TrackerError>;
+
+    /// Where the service hears, without asking, that a project's issues or
+    /// milestones changed ([`channel`]); none for a service that has no such
+    /// channel. The part asks for it once, when the service is added.
+    fn channel(&self) -> Option<Arc<dyn Channel>> {
+        None
+    }
 }
 
 /// The keys an issue's text says it depends on: on each line that starts with
@@ -193,6 +205,8 @@ pub struct FakeTracker {
     /// Titles its list still gives issues after a retitle, as (project, key,
     /// title), as Jira's search does for a while after a write.
     pub stale_titles: Vec<(String, String, String)>,
+    /// The channel it hears changes on, when a test gives it one.
+    pub channel: Option<Arc<FakeChannel>>,
 }
 
 impl Default for FakeTracker {
@@ -211,6 +225,7 @@ impl FakeTracker {
             comments: Vec::new(),
             unlisted: Vec::new(),
             stale_titles: Vec::new(),
+            channel: None,
         }
     }
 }
@@ -218,6 +233,10 @@ impl FakeTracker {
 impl Tracker for FakeTracker {
     fn id(&self) -> &'static str {
         self.id
+    }
+
+    fn channel(&self) -> Option<Arc<dyn Channel>> {
+        self.channel.clone().map(|c| c as Arc<dyn Channel>)
     }
 
     fn issues(&mut self, project: &str) -> Result<Vec<TrackedIssue>, TrackerError> {
@@ -537,7 +556,25 @@ pub struct Trackers {
     /// The titles a person's refine wrote, by issue, kept until a sync lists
     /// them or [`KEEP_WRITTEN_MS`] have passed ([`Trackers::keep_written`]).
     written: BTreeMap<IssueId, Written>,
+    /// The projects whose channel is followed, each with what it is followed
+    /// on: the tracker service, the tracker's name for it and the address.
+    followed: BTreeMap<ProjectId, Followed>,
+    /// The projects whose channel is connected now, as their service says.
+    connected: BTreeSet<ProjectId>,
+    /// The connects of each followed channel the part has taken in.
+    connects: BTreeMap<ProjectId, u64>,
+    /// The projects a delivery or a connect says to sync, until the sync starts.
+    pending: BTreeSet<ProjectId>,
+    /// Why the last delivery on a project's channel was refused, until one is
+    /// taken in.
+    refused: BTreeMap<ProjectId, String>,
+    /// The wake each service's channel is given.
+    wake: Wake,
 }
+
+/// What a project's channel is followed on: the tracker service, the
+/// tracker's name for the project, and the channel's address.
+type Followed = (String, String, String);
 
 /// A tracker service, shared with the work that calls it, which holds it for
 /// one call at a time.
@@ -549,12 +586,15 @@ struct Adapter {
     tracker: Held,
     /// The address of each name's issues, as the service gave it.
     addresses: Mutex<BTreeMap<String, Option<String>>>,
+    /// Where the service hears that a project changed, if it can.
+    channel: Option<Arc<dyn Channel>>,
 }
 
 impl Adapter {
     fn new(tracker: Box<dyn Tracker>) -> Self {
         Self {
             id: tracker.id(),
+            channel: tracker.channel(),
             tracker: Arc::new(Mutex::new(tracker)),
             addresses: Mutex::default(),
         }
@@ -895,7 +935,90 @@ impl Trackers {
 
     /// Adds a tracker. The root package calls this once per compiled-in service.
     pub fn add(&mut self, adapter: Box<dyn Tracker>) {
-        self.adapters.push(Adapter::new(adapter));
+        let adapter = Adapter::new(adapter);
+        if let Some(channel) = &adapter.channel {
+            channel.wake_with(self.wake.clone());
+        }
+        self.adapters.push(adapter);
+    }
+
+    /// Follows the channel each project's `webhook_channel` setting names, on
+    /// its tracker's service, and takes in what each brought: a delivery or a
+    /// connect marks the project to sync. Returns the channels' states the
+    /// world does not hold yet.
+    fn hear(&mut self, world: &World) -> Vec<Event> {
+        let channel_url = |id: &ProjectId| {
+            world
+                .text_at(&Scope::Project(id.clone()), None, "webhook_channel")
+                .unwrap_or_default()
+        };
+        let mut now: BTreeMap<ProjectId, Followed> = BTreeMap::new();
+        for p in world.projects.values().filter(|p| !p.tracker.is_empty()) {
+            let url = channel_url(&p.id);
+            let has_channel = self
+                .adapter(&p.tracker)
+                .is_some_and(|a| a.channel.is_some());
+            if !url.is_empty() && has_channel {
+                now.insert(p.id.clone(), (p.tracker.clone(), p.name.clone(), url));
+            }
+        }
+        for (id, followed) in &self.followed {
+            if now.get(id) != Some(followed) {
+                let (tracker, name, _) = followed;
+                if let Some(channel) = self.adapter(tracker).and_then(|a| a.channel.as_ref()) {
+                    channel.follow(name, "");
+                }
+                self.connects.remove(id);
+                self.connected.remove(id);
+                self.refused.remove(id);
+            }
+        }
+        for (id, (tracker, name, url)) in &now {
+            let Some(channel) = self.adapter(tracker).and_then(|a| a.channel.clone()) else {
+                continue;
+            };
+            channel.follow(name, url);
+            let heard = channel.take(name);
+            let seen = self.connects.entry(id.clone()).or_default();
+            if heard.changed || heard.connects > *seen {
+                self.pending.insert(id.clone());
+            }
+            *seen = heard.connects;
+            if heard.connected {
+                self.connected.insert(id.clone());
+            } else {
+                self.connected.remove(id);
+            }
+            match heard.refused {
+                Some(why) => self.refused.insert(id.clone(), why),
+                None => self.refused.remove(id),
+            };
+        }
+        self.followed = now;
+        self.pending.retain(|id| world.projects.contains_key(id));
+        let mut events = Vec::new();
+        for id in world.projects.keys() {
+            let state = if self.followed.contains_key(id) {
+                if self.connected.contains(id) {
+                    ChannelState::Connected
+                } else {
+                    ChannelState::Lost
+                }
+            } else if world.channels.contains_key(id) && channel_url(id).is_empty() {
+                // Its channel was taken out of the configuration.
+                ChannelState::Off
+            } else {
+                continue;
+            };
+            let held = world.channels.get(id).copied().unwrap_or(ChannelState::Off);
+            if held != state {
+                events.push(Event::ChannelChanged {
+                    project: id.clone(),
+                    channel: state,
+                });
+            }
+        }
+        events
     }
 
     /// The ids of the trackers in this build.
@@ -967,20 +1090,31 @@ impl Part for Trackers {
             w.at_ms
                 .is_none_or(|at| now_ms.saturating_sub(at) < KEEP_WRITTEN_MS)
         });
+        let events = self.hear(world);
         let mut work = Vec::new();
         let mut next_ms: Option<u64> = None;
         for (source, tracker_id, name) in sources(world) {
             if self.syncing.contains(&source) {
                 continue;
             }
+            // A project whose channel is connected is synced when it says so;
+            // one whose last sync failed is tried again on the timer.
+            let woken = self.pending.contains(&source);
+            let quiet = self.connected.contains(&source) && !self.errors.contains_key(&source);
             let every = self
                 .every_ms
                 .unwrap_or_else(|| world.source_number(&source, "sync_every") * 1000);
-            let at = self.synced_at.get(&source).map(|at| at + every);
-            if at.is_some_and(|at| now_ms < at) {
-                next_ms = next_ms.min(at).or(at);
-                continue;
+            if !woken {
+                if quiet {
+                    continue;
+                }
+                let at = self.synced_at.get(&source).map(|at| at + every);
+                if at.is_some_and(|at| now_ms < at) {
+                    next_ms = next_ms.min(at).or(at);
+                    continue;
+                }
             }
+            self.pending.remove(&source);
             self.synced_at.insert(source.clone(), now_ms);
             let next = (now_ms + every).max(now_ms + 1);
             let Some(tracker) = self.adapter(&tracker_id).map(|a| Arc::clone(&a.tracker)) else {
@@ -1017,15 +1151,25 @@ impl Part for Trackers {
             ));
         }
         Due {
-            events: Vec::new(),
+            events,
             work,
             next_ms,
         }
     }
 
     fn problem(&self) -> Option<String> {
-        (!self.errors.is_empty())
-            .then(|| self.errors.values().cloned().collect::<Vec<_>>().join("; "))
+        let refused = self.refused.iter().map(|(project, why)| {
+            format!("{project}: a delivery on its channel was refused: {why}")
+        });
+        let problems: Vec<String> = self.errors.values().cloned().chain(refused).collect();
+        (!problems.is_empty()).then(|| problems.join("; "))
+    }
+
+    fn wake_with(&mut self, wake: Wake) {
+        for channel in self.adapters.iter().filter_map(|a| a.channel.as_ref()) {
+            channel.wake_with(wake.clone());
+        }
+        self.wake = wake;
     }
 
     fn settled(&mut self, note: Note, world: &World, now_ms: u64) -> Outcome {
@@ -2615,3 +2759,7 @@ mod tests {
         );
     }
 }
+
+#[cfg(test)]
+#[path = "channel_tests.rs"]
+mod channel_tests;

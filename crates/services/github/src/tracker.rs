@@ -5,12 +5,20 @@
 //! token is `GITHUB_TOKEN` (or `GH_TOKEN`). Tests run against a fake of the API
 //! on a local socket; the live test reads a public repository and never writes.
 //!
+//! A project's `webhook_channel` is followed through [`crate::channel`]: an
+//! `issues`, `milestone` or `label` delivery says to sync it ([`Deliveries`]).
+//!
 //! While `TEMET_WORK_SANDBOX` is set to anything but empty, as it is in every
 //! test run, the service that [`GitHub::default`] makes calls nothing.
 
-use crate::Api;
+use std::sync::Arc;
+
 use crate::rest::{GITHUB, Kind, web_host};
-use ::tracker::{TrackedIssue, TrackedMilestone, Tracker, TrackerError, depends_on, is_date};
+use crate::{Api, Channels};
+use ::tracker::{
+    Channel, Heard, TrackedIssue, TrackedMilestone, Tracker, TrackerError, Wake, depends_on,
+    is_date,
+};
 use serde_json::{Value, json};
 
 /// The most open issues read from one repository.
@@ -62,26 +70,38 @@ pub struct GitHub {
     api: Result<Calls, String>,
     /// The host the web addresses name.
     host: String,
+    /// Where it hears that a project changed; none follows no channel.
+    deliveries: Option<Arc<Deliveries>>,
 }
 
 impl Default for GitHub {
-    /// GitHub as the daemon's environment names it ([`Api::from_env`]). In the
-    /// sandbox it calls nothing.
+    /// GitHub as the daemon's environment names it ([`Api::from_env`]), with
+    /// its channels ([`Channels::from_env`]). In the sandbox it calls nothing.
     fn default() -> Self {
         Self {
             api: Api::from_env().map(Calls).map_err(|e| e.to_string()),
             host: web_host(&std::env::var("GH_HOST").unwrap_or_default()),
+            deliveries: Some(Arc::new(Deliveries(Channels::from_env()))),
         }
     }
 }
 
 impl GitHub {
-    /// A GitHub tracker that calls `api`, whose web addresses are on github.com.
+    /// A GitHub tracker that calls `api`, whose web addresses are on github.com,
+    /// and that follows no channel.
     pub fn with(api: Api) -> Self {
         Self {
             api: Ok(Calls(api)),
             host: GITHUB.into(),
+            deliveries: None,
         }
+    }
+
+    /// The same tracker, following each project's channel on `channels`.
+    #[must_use]
+    pub fn channels(mut self, channels: Channels) -> Self {
+        self.deliveries = Some(Arc::new(Deliveries(channels)));
+        self
     }
 
     /// The same tracker with web addresses on `host`, such as a GitHub
@@ -150,9 +170,44 @@ fn milestone_of(m: &Value) -> TrackedMilestone {
     }
 }
 
+/// A repository's webhook deliveries, as the tracker part hears them: an
+/// `issues`, `milestone` or `label` delivery says its issues or milestones
+/// changed. Every other event is the code host's, or nobody's.
+pub struct Deliveries(Channels);
+
+/// The events that change what a sync reads.
+pub const EVENTS: [&str; 3] = ["issues", "milestone", "label"];
+
+impl Channel for Deliveries {
+    fn follow(&self, project: &str, url: &str) {
+        self.0.follow(project, url);
+    }
+
+    fn take(&self, project: &str) -> Heard {
+        let news = self.0.take(project);
+        Heard {
+            connected: news.connected,
+            connects: news.connects,
+            changed: news
+                .deliveries
+                .iter()
+                .any(|d| EVENTS.contains(&d.event.as_str())),
+            refused: news.refused,
+        }
+    }
+
+    fn wake_with(&self, wake: Wake) {
+        self.0.wake_with(move || wake.wake());
+    }
+}
+
 impl Tracker for GitHub {
     fn id(&self) -> &'static str {
         "github"
+    }
+
+    fn channel(&self) -> Option<Arc<dyn Channel>> {
+        self.deliveries.clone().map(|d| d as Arc<dyn Channel>)
     }
 
     fn issues(&mut self, project: &str) -> Result<Vec<TrackedIssue>, TrackerError> {

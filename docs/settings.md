@@ -64,6 +64,7 @@ which is the one in effect.
 | `sync_every` | no | project, area, global | 60 s | the tracker part for each project or area |
 | `ci_every` | no | every level | 30 s | the code-host part for each issue |
 | `investigate` | no | project, area, global | none | the investigator's brief, under each project's name: lines a person adds, such as the parts of the code another team owns |
+| `webhook_channel` | no | project | none: the project is read every `sync_every` and `ci_every` | the tracker and code-host parts, which read the project when a delivery on the channel says something changed, and not on `sync_every` or `ci_every` while it is connected (`docs/configuration.md`, "A webhook channel") |
 
 The table is the resolver's: `temet-work settings` lists the same keys, and the code reads
 every one of them through it. A setting with no value and no built-in value, such as
@@ -78,7 +79,8 @@ the daemon at start. A log written before this may hold one. It still replays, a
 `temet-work settings` shows the value from a level that reads the setting, and leaves the
 setting out when there is none. `temet-work unset` removes it, such as
 `temet-work unset radar#44 sync_every`. A refiner's `set` or plan that names
-`investigate` is refused because only a person sets it.
+`investigate` is refused because only a person sets it. `webhook_channel` is read for a
+project alone, since a channel carries one repository's deliveries, and only a person sets it.
 
 ## A model belongs to a runtime
 
