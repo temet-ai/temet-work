@@ -226,7 +226,8 @@ gives that table's scope and role, which has to be the file's global one (its
 `[settings]` `runtime`, else the build's default). A `runtime` a person set by command does
 not move it, so after `temet-work set global runtime codex` a restart on the same file
 keeps its `model = "sonnet"` as `model.claude`; changing the file's own `[settings]`
-`runtime` to `codex` makes it `model.codex` on the next start. The daemon does not start
+`runtime` to `codex` makes it `model.codex` once the daemon reads the file again, at a
+start or when the file is saved. The daemon does not start
 on a plain `model` where that scope and role run another runtime, such as
 `model = "gpt-5-codex"` under `[settings.reviewer]` with reviewers on `codex`, and it names
 `model.codex`: write `codex = "gpt-5-codex"` under `[settings.reviewer.model]` instead. The
@@ -401,7 +402,7 @@ Spaces at the end of such a line are not printed.
 - The group's `model` and the project's `ci` are read as settings at their level, so
   configuration written today keeps working. temet-work no longer deploys: `deploy`,
   `verify` and `run_in` in a configuration file or an older log are not read, and the
-  daemon names any it finds in its configuration in one line when it starts. A group's model
+  daemon names any it finds in its configuration in one line each time it reads the file. A group's model
   becomes the model of the projects and areas it works on, bound to the file's global
   runtime and never refused (`Config::bound`).
 - `Config::check_build` refuses a plain model of the file's tables against the runtimes the

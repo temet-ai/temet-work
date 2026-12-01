@@ -8,6 +8,7 @@ pub mod daemon;
 pub mod mcp;
 pub mod peer;
 pub mod socket;
+pub mod watch;
 
 use std::path::Path;
 

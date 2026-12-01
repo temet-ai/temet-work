@@ -1,5 +1,6 @@
-//! `temet-workd`, the daemon: it reads the configuration, rebuilds its state
-//! from the event log, and runs the event loop (`temet_work::daemon`): it
+//! `temet-workd`, the daemon: it reads the configuration, and again each time
+//! it is saved, rebuilds its state from the event log, and runs the event loop
+//! (`temet_work::daemon`): it
 //! answers commands on its socket as they come, takes in what the parts see as
 //! they see it, and runs their work away from the loop.
 //!
@@ -21,14 +22,14 @@
 //! connects while no daemon runs then starts one (docs/configuration.md).
 //!
 //! `--once` asks each part once what is due, runs that work to its end, and
-//! prints the state as text. The configuration
+//! prints the state as text; it does not watch the configuration. The configuration
 //! defaults to `$XDG_CONFIG_HOME/temet-work/config.toml` and the log to
 //! `$XDG_STATE_HOME/temet-work/events.jsonl`.
 
 use std::path::PathBuf;
 use std::process::ExitCode;
 
-use temet_work::config::Config;
+use temet_work::config::{self, Config};
 use temet_work::daemon::{Daemon, now_ms};
 use temet_work::socket;
 use temet_work_core::Event;
@@ -124,21 +125,16 @@ fn run() -> Result<(), String> {
         let id = format!("{:x}{:x}", now_ms(), std::process::id());
         host.handle(now_ms(), Event::LogStarted { id })?;
     }
-    // A setting that names a runtime or runner this build lacks stops the start,
-    // before anything is logged.
-    config
-        .check_build(host.world())
-        .map_err(|e| format!("{}: {e}", config_path.display()))?;
+    // A file this build cannot run with (a setting that names a runtime or
+    // runner it lacks, or a world left unable to start) stops the start before
+    // anything is logged; on a reload it changes nothing ([`config::prepare`]).
+    let (_, events) = config::prepare(host.world(), &config_path, &text)?;
     // Before the configuration's events, since each of those places work.
     if hold && !host.world().held {
         host.handle(now_ms(), Event::Held)?;
     }
-    for event in config.events(host.world()) {
+    for event in events {
         host.handle(now_ms(), event)?;
-    }
-    let unready = host.world().unready();
-    if !unready.is_empty() {
-        return Err(unready.join("; "));
     }
     if once {
         // Asks each part once what is due, runs that work here, and syncs the log.
@@ -178,7 +174,14 @@ fn run() -> Result<(), String> {
         }
     };
     drop(entered);
-    let daemon = Daemon::new(host, now_ms);
+    let mut daemon = Daemon::new(host, now_ms);
+    // The file is read again each time it is saved, and what changed applied.
+    if let Err(e) = daemon.watch_config(config_path.clone(), text) {
+        eprintln!(
+            "temet-workd: cannot watch {}: {e}; a change to it is read at the next start",
+            config_path.display()
+        );
+    }
     daemon.take_requests(socket::listen_on_with(listener, daemon.views()));
     runtime.block_on(daemon.run())
 }

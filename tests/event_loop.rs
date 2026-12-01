@@ -242,3 +242,37 @@ fn two_followers_share_the_one_view_built_for_the_change() {
     );
     assert_eq!(x, y, "the same line, built once");
 }
+
+#[test]
+fn a_saved_configuration_reaches_a_follower_without_a_restart() {
+    let at = path("config");
+    let file = at.with_extension("toml");
+    let one = "[[project]]\nid = \"ankh\"\ntracker = \"fake\"\nname = \"city/ankh\"\n\n\
+               [[group]]\nid = \"watch\"\nprojects = [\"ankh\"]\nqueue_low = 0\n";
+    std::fs::write(&file, one).expect("write");
+    let mut host = Host::new(World::default(), Vec::new(), Box::new(Memory::default()));
+    temet_work::config::apply(&mut host, &file, one, now_ms()).expect("applied");
+    let mut daemon = Daemon::new(host, now_ms);
+    daemon
+        .watch_config(file.clone(), one.into())
+        .expect("watched");
+    let listener = socket::bind(&at).expect("bind");
+    daemon.take_requests(socket::listen_on_with(listener, daemon.views()));
+    std::thread::spawn(move || {
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .enable_time()
+            .build()
+            .expect("runtime");
+        let _ = runtime.block_on(daemon.run());
+    });
+    let mut follower = watch(&at);
+    // The group goes from the file, and so from the view: it has nothing in
+    // the loop, and with queue_low 0 it started no investigation.
+    let two = one.replace("[[group]]\nid = \"watch\"\nprojects = [\"ankh\"]\nqueue_low = 0\n", "");
+    std::fs::write(&file, two).expect("write");
+    let next = line_within(&mut follower, Duration::from_secs(2)).expect("the view after the save");
+    let Reply::View { view } = serde_json::from_str::<Reply>(&next).expect("a reply") else {
+        panic!("{next}")
+    };
+    assert!(view.groups.is_empty(), "{next}");
+}

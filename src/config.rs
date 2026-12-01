@@ -1,15 +1,18 @@
 //! The daemon's configuration: which projects it works on and where their
 //! issues come from, the work folders agents use, and the groups of agents.
-//! It is TOML, read at start; `docs/configuration.md` has an example.
+//! It is TOML, read at start and again each time it is saved ([`apply`]);
+//! `docs/configuration.md` has an example.
 //!
 //! The configuration becomes events, so the log records when a project, folder
-//! or group was added or changed. Removing one from the file does not remove it
-//! from the loop yet. Settings (`docs/settings.md`) are the exception: the tables
-//! `[settings]`, `[project.settings]`, `[area.settings]` and `[[milestone]]` become
-//! `SettingSet` events recorded as made by the file, and a value that is no longer
-//! in the file is unset again, unless a person or an agent has set it since.
+//! or group was added, changed or removed. One the file no longer lists leaves
+//! once its work is done (`docs/configuration.md`). Settings (`docs/settings.md`)
+//! become `SettingSet` events recorded as made by the file: the tables
+//! `[settings]`, `[project.settings]`, `[area.settings]` and `[[milestone]]`, and a
+//! value that is no longer in the file is unset again, unless a person or an
+//! agent has set it since.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::path::Path;
 
 use serde::Deserialize;
 use temet_work_core::command::PERSON;
@@ -17,7 +20,7 @@ use temet_work_core::ids::{FolderId, GroupId, MachineId, MilestoneId, ProjectId}
 use temet_work_core::model::{INVESTIGATE_EVERY, Role};
 use temet_work_core::settings::{self, FILE, Key, Scope, Value};
 use temet_work_core::world::LOCAL;
-use temet_work_core::{Event, World};
+use temet_work_core::{Event, Host, World};
 
 /// The configuration file.
 #[derive(Debug, Default, Deserialize)]
@@ -604,9 +607,39 @@ impl Config {
     }
 
     /// The events that bring `world` in line with this configuration: one for
-    /// each project, folder or group that is new or changed.
+    /// each project, folder or group that is new or changed, or that `world`
+    /// holds and the file no longer lists. The removals come first: a group, then
+    /// a folder, then a project, each in the order the world holds them. One
+    /// already leaving is not removed again, and one leaving that the file lists
+    /// again is added again.
     pub fn events(&self, world: &World) -> Vec<Event> {
         let mut out = Vec::new();
+        // First, so an issue in the loop of a project removed is never out of
+        // its group's scope while the group's new list leaves the project out.
+        let groups: BTreeSet<&str> = self.groups.iter().map(|g| g.id.as_str()).collect();
+        for g in world.groups.values() {
+            if !g.leaving && !groups.contains(g.id.0.as_str()) {
+                out.push(Event::GroupRemoved {
+                    group: g.id.clone(),
+                });
+            }
+        }
+        let folders: BTreeSet<&str> = self.folders.iter().map(|f| f.id.as_str()).collect();
+        for f in world.folders.values() {
+            if !f.leaving && !folders.contains(f.id.0.as_str()) {
+                out.push(Event::FolderRemoved {
+                    folder: f.id.clone(),
+                });
+            }
+        }
+        let projects: BTreeSet<&str> = self.projects.iter().map(|p| p.id.as_str()).collect();
+        for p in world.projects.values() {
+            if !p.leaving && !projects.contains(p.id.0.as_str()) {
+                out.push(Event::ProjectRemoved {
+                    project: p.id.clone(),
+                });
+            }
+        }
         for p in &self.projects {
             let id = ProjectId::new(&p.id);
             let tracker = p.tracker.clone().unwrap_or_default();
@@ -617,6 +650,7 @@ impl Config {
                     && w.name == p.name
                     && w.code_host == code_host
                     && w.repo == repo
+                    && !w.leaving
             });
             if !same {
                 out.push(Event::ProjectAdded {
@@ -653,7 +687,10 @@ impl Config {
         for f in &self.folders {
             let id = FolderId::new(&f.id);
             let same = world.folders.get(&id).is_some_and(|w| {
-                w.project.0 == f.project && w.machine.0 == f.machine && w.path == f.path
+                w.project.0 == f.project
+                    && w.machine.0 == f.machine
+                    && w.path == f.path
+                    && !w.leaving
             });
             if !same {
                 out.push(Event::FolderAdded {
@@ -707,6 +744,7 @@ impl Config {
                     && w.refining_at_once == refining_at_once
                     && w.queue_low == g.queue_low
                     && w.investigate_every == g.investigate_every.unwrap_or(INVESTIGATE_EVERY)
+                    && !w.leaving
             });
             if !same {
                 out.push(Event::GroupCreated {
@@ -724,6 +762,38 @@ impl Config {
         }
         out
     }
+}
+
+/// The configuration `text`, the file at `path`, checked whole against `world`,
+/// with the events that bring `world` in line with it. It is refused when it does
+/// not parse, names what this build lacks ([`Config::check_build`]), or leaves a
+/// world that cannot start ([`World::unready`]). Nothing is applied here, so a
+/// file refused changes nothing.
+pub fn prepare(world: &World, path: &Path, text: &str) -> Result<(Config, Vec<Event>), String> {
+    let config = Config::parse(text).map_err(|e| format!("{}: {e}", path.display()))?;
+    config
+        .check_build(world)
+        .map_err(|e| format!("{}: {e}", path.display()))?;
+    let events = config.events(world);
+    let (after, _) = world.clone().replay_onto(&events);
+    let unready = after.unready();
+    if !unready.is_empty() {
+        return Err(format!("{}: {}", path.display(), unready.join("; ")));
+    }
+    Ok((config, events))
+}
+
+/// Brings `host` in line with the configuration `text`, the file at `path`:
+/// the daemon's start and each reload of a saved file. Returns the keys the
+/// file holds that are no longer read ([`Config::ignored`]). A file refused
+/// ([`prepare`]) changes nothing; an event that cannot be logged is an error
+/// too.
+pub fn apply(host: &mut Host, path: &Path, text: &str, now_ms: u64) -> Result<Vec<String>, String> {
+    let (config, events) = prepare(host.world(), path, text)?;
+    for event in events {
+        host.handle(now_ms, event)?;
+    }
+    Ok(config.ignored())
 }
 
 #[cfg(test)]
@@ -1760,6 +1830,163 @@ model = "sonnet"
                 .expect("parse")
                 .check_build(&world)
                 .is_ok()
+        );
+    }
+
+    /// [`EXAMPLE`] with a second project, its folder and a group on it.
+    fn bigger() -> String {
+        format!(
+            "{EXAMPLE}
+[[project]]
+id = \"klatch\"
+tracker = \"fake\"
+name = \"desert/klatch\"
+
+[[folder]]
+id = \"klatch-1\"
+project = \"klatch\"
+path = \"/srv/klatch/1\"
+
+[[group]]
+id = \"desert\"
+projects = [\"klatch\"]
+"
+        )
+    }
+
+    #[test]
+    fn what_the_file_no_longer_lists_is_removed_once_and_added_again_while_leaving() {
+        let big = Config::parse(&bigger()).expect("parse");
+        let (world, _) = World::replay(&big.events(&World::default()));
+        let small = Config::parse(EXAMPLE).expect("parse");
+        let events = small.events(&world);
+        assert_eq!(
+            events,
+            [
+                Event::GroupRemoved {
+                    group: GroupId::new("desert")
+                },
+                Event::FolderRemoved {
+                    folder: FolderId::new("klatch-1")
+                },
+                Event::ProjectRemoved {
+                    project: ProjectId::new("klatch")
+                },
+            ]
+        );
+        let (mut after, _) = world.replay_onto(&events);
+        assert_eq!(small.events(&after), vec![], "nothing new the second time");
+        // Held by an issue, the folder is still leaving: listed again, it is
+        // added again.
+        let klatch_1 = FolderId::new("klatch-1");
+        after.folders.insert(
+            klatch_1.clone(),
+            temet_work_core::model::Folder {
+                id: klatch_1.clone(),
+                project: ProjectId::new("klatch"),
+                machine: MachineId::new(LOCAL),
+                path: "/srv/klatch/1".into(),
+                holder: None,
+                leaving: true,
+            },
+        );
+        assert!(big.events(&after).contains(&Event::FolderAdded {
+            folder: klatch_1,
+            project: ProjectId::new("klatch"),
+            machine: MachineId::new(LOCAL),
+            path: "/srv/klatch/1".into(),
+        }));
+    }
+
+    /// A part that offers runners and names no default one, so a world with no
+    /// global runner cannot start.
+    struct Runners;
+
+    impl temet_work_core::Part for Runners {
+        fn id(&self) -> &'static str {
+            "runners"
+        }
+        fn choices(&self) -> Vec<settings::Choice> {
+            vec![settings::Choice {
+                key: "runner".into(),
+                allowed: vec!["clacks".into()],
+                default: None,
+            }]
+        }
+    }
+
+    fn host() -> Host {
+        Host::new(
+            World::default(),
+            vec![Box::new(Runners)],
+            Box::new(temet_work_core::host::Memory::default()),
+        )
+    }
+
+    const RUNNER: &str = "[settings]\nrunner = \"clacks\"\n";
+
+    #[test]
+    fn apply_handles_a_folder_the_file_dropped() {
+        let path = Path::new("config.toml");
+        let mut host = host();
+        let text = format!("{RUNNER}{}", bigger());
+        apply(&mut host, path, &text, 0).expect("applied");
+        assert!(
+            host.world()
+                .folders
+                .contains_key(&FolderId::new("klatch-1"))
+        );
+        let text = format!("{RUNNER}{EXAMPLE}");
+        apply(&mut host, path, &text, 0).expect("applied");
+        assert!(
+            !host
+                .world()
+                .folders
+                .contains_key(&FolderId::new("klatch-1"))
+        );
+        assert!(
+            !host
+                .world()
+                .projects
+                .contains_key(&ProjectId::new("klatch"))
+        );
+    }
+
+    #[test]
+    fn apply_refuses_a_key_it_does_not_know_and_changes_nothing() {
+        let path = Path::new("config.toml");
+        let mut host = host();
+        apply(&mut host, path, &format!("{RUNNER}{EXAMPLE}"), 0).expect("applied");
+        let applied = host.world().applied;
+        let text = format!("{RUNNER}{}\nnight_shift = true\n", bigger());
+        let why = apply(&mut host, path, &text, 0).expect_err("refused");
+        assert!(
+            why.starts_with("config.toml: ") && why.contains("night_shift"),
+            "{why}"
+        );
+        assert_eq!(host.world().applied, applied);
+    }
+
+    #[test]
+    fn apply_refuses_a_file_that_leaves_the_build_unable_to_start_and_applies_none_of_it() {
+        let path = Path::new("config.toml");
+        let mut host = host();
+        apply(&mut host, path, &format!("{RUNNER}{EXAMPLE}"), 0).expect("applied");
+        let applied = host.world().applied;
+        // It passes the build's check, but unsets the only runner.
+        let text = bigger();
+        Config::parse(&text)
+            .expect("parse")
+            .check_build(host.world())
+            .expect("the build can run it");
+        let why = apply(&mut host, path, &text, 0).expect_err("refused");
+        assert!(why.contains("no default runner"), "{why}");
+        assert_eq!(host.world().applied, applied, "none of its events");
+        assert!(
+            !host
+                .world()
+                .projects
+                .contains_key(&ProjectId::new("klatch"))
         );
     }
 }

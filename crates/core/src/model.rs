@@ -535,6 +535,10 @@ pub struct Group {
     /// Minutes from the end of its last investigation before another may start.
     #[serde(default = "investigate_every")]
     pub investigate_every: u64,
+    /// Whether the configuration no longer lists it, and its issues in the loop
+    /// are finishing ([`crate::event::Event::GroupRemoved`]).
+    #[serde(default)]
+    pub leaving: bool,
 }
 
 /// How many minutes a group waits after an investigation ends before it starts
@@ -584,6 +588,10 @@ pub struct Folder {
     pub path: String,
     /// The issue that holds it, if any.
     pub holder: Option<IssueId>,
+    /// Whether the configuration no longer lists it, and it goes once no issue
+    /// or agent holds it ([`crate::event::Event::FolderRemoved`]).
+    #[serde(default)]
+    pub leaving: bool,
 }
 
 /// An area: repositories that work together, and the tracker its own issues come
@@ -617,6 +625,10 @@ pub struct Project {
     pub code_host: String,
     /// The code host's name for the repository.
     pub repo: String,
+    /// Whether the configuration no longer lists it, and its issues an agent
+    /// works on are finishing ([`crate::event::Event::ProjectRemoved`]).
+    #[serde(default)]
+    pub leaving: bool,
 }
 
 /// The state of a project's channel: where its tracker or code host pushes

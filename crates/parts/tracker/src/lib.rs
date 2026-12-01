@@ -1087,7 +1087,9 @@ fn resolve(world: &World, name: &str) -> Option<ProjectId> {
 }
 
 /// Where issues come from: each project and area with a tracker of its own, as
-/// (id, tracker service, tracker's name for it).
+/// (id, tracker service, tracker's name for it). A project the configuration no
+/// longer lists is still one, so its issues that finish are closed; it is not
+/// synced ([`to_sync`]).
 fn sources(world: &World) -> Vec<(ProjectId, String, String)> {
     let projects = world
         .projects
@@ -1100,6 +1102,15 @@ fn sources(world: &World) -> Vec<(ProjectId, String, String)> {
         .filter(|a| !a.tracker.is_empty())
         .map(|a| (a.id.clone(), a.tracker.clone(), a.tracker_name.clone()));
     projects.chain(areas).collect()
+}
+
+/// The sources that are synced: each of [`sources`] but a project the
+/// configuration no longer lists ([`Event::ProjectRemoved`]).
+fn to_sync(world: &World) -> Vec<(ProjectId, String, String)> {
+    sources(world)
+        .into_iter()
+        .filter(|(id, _, _)| !world.projects.get(id).is_some_and(|p| p.leaving))
+        .collect()
 }
 
 /// The issues that `open`, the open issues of `project`, depend on and that are
@@ -1208,7 +1219,11 @@ impl Trackers {
                 .unwrap_or_default()
         };
         let mut now: BTreeMap<ProjectId, Followed> = BTreeMap::new();
-        for p in world.projects.values().filter(|p| !p.tracker.is_empty()) {
+        for p in world
+            .projects
+            .values()
+            .filter(|p| !p.tracker.is_empty() && !p.leaving)
+        {
             let url = channel_url(&p.id);
             let has_channel = self
                 .adapter(&p.tracker)
@@ -1376,7 +1391,7 @@ impl Part for Trackers {
         let events = self.hear(world, now_ms);
         let mut work = Vec::new();
         let mut next_ms: Option<u64> = None;
-        for (source, tracker_id, name) in sources(world) {
+        for (source, tracker_id, name) in to_sync(world) {
             if self.syncing.contains(&source) {
                 continue;
             }
@@ -2836,6 +2851,23 @@ mod tests {
             synced(&polled.events),
             [("ankh#1".into(), "fake"), ("guild#1".into(), "other")]
         );
+    }
+
+    #[test]
+    fn a_project_the_configuration_no_longer_lists_is_not_synced_but_its_issues_still_close() {
+        let mut w = two_sources();
+        // Leaving while an issue of it is in the loop (`Event::ProjectRemoved`).
+        if let Some(p) = w.projects.get_mut(&ProjectId::new("ankh")) {
+            p.leaving = true;
+        }
+        let polled = due_here(&mut two(), &w, 0);
+        assert_eq!(synced(&polled.events), [("guild#1".into(), "other")]);
+        let mut part = two();
+        let close = Effect::Close {
+            issue: IssueId::new("ankh", "1"),
+        };
+        assert_eq!(carry_out_here(&mut part, &close, &w, 0), Outcome::done());
+        assert_eq!(closed_in(&mut part, "ankh/morpork"), [true, false]);
     }
 
     #[test]

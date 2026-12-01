@@ -10,8 +10,13 @@
 //! The view a front end draws is built once per batch that changed something,
 //! and only while something follows it, and sent to every follower at once
 //! ([`Daemon::views`]).
+//!
+//! The configuration file is read again each time it is saved
+//! ([`Daemon::watch_config`]): the kernel says it was, and the loop applies
+//! what changed ([`crate::config::apply`]).
 
 use std::collections::BTreeMap;
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
@@ -30,8 +35,22 @@ pub enum Input {
     Finished(Finished),
     /// A part's service has news: the parts are asked what is due.
     Wake(&'static str),
+    /// The configuration file was saved: it is read and applied again.
+    Config,
     /// The socket stopped listening.
     Closed,
+}
+
+/// Where the loop lists a configuration file it refused on a reload.
+pub const CONFIG_PROBLEM: &str = "config";
+
+/// The configuration file the loop reads again when it is saved, with the text
+/// it last applied.
+struct Watched {
+    path: PathBuf,
+    applied: String,
+    /// The file's `daemon_host` at start, which the runner part was made with.
+    daemon_host: Option<String>,
 }
 
 /// How many inputs wait in the inbox before their senders wait too.
@@ -81,6 +100,8 @@ pub struct Daemon {
     shown: BTreeMap<String, String>,
     blocking: Arc<Semaphore>,
     clock: fn() -> u64,
+    /// The configuration file, once [`Daemon::watch_config`] names it.
+    config: Option<Watched>,
 }
 
 /// The time now, in milliseconds since the Unix epoch.
@@ -122,7 +143,94 @@ impl Daemon {
             shown: BTreeMap::new(),
             blocking: Arc::new(Semaphore::new(BLOCKING)),
             clock,
+            config: None,
         }
+    }
+
+    /// Reads the configuration at `path` again each time it is saved, from
+    /// now on; `applied` is the text the start applied. Whatever the kernel says
+    /// comes in through the inbox ([`Input::Config`]). Without inotify the file
+    /// is read at start only, and the error says why.
+    pub fn watch_config(&mut self, path: PathBuf, applied: String) -> std::io::Result<()> {
+        let tx = self.tx.clone();
+        crate::watch::watch(&path, move || tx.blocking_send(Input::Config).is_ok())?;
+        self.read_config_from(path, applied);
+        Ok(())
+    }
+
+    /// Names the configuration file an [`Input::Config`] reads, with the text
+    /// already applied, without watching it: [`Daemon::watch_config`]'s first
+    /// half, for a test that sends the inputs itself.
+    pub fn read_config_from(&mut self, path: PathBuf, applied: String) {
+        let daemon_host = crate::config::Config::parse(&applied)
+            .ok()
+            .and_then(|c| c.daemon_host);
+        self.config = Some(Watched {
+            path,
+            applied,
+            daemon_host,
+        });
+    }
+
+    /// Reads the configuration file again and applies it when its text changed.
+    /// A file it cannot read or refuses changes nothing: the loop keeps what it
+    /// has and lists why under [`CONFIG_PROBLEM`] until a good file is saved.
+    fn reload(&mut self, now_ms: u64) -> Result<(), String> {
+        let Some(watched) = &self.config else {
+            return Ok(());
+        };
+        let path = watched.path.clone();
+        let text = match std::fs::read_to_string(&path) {
+            Ok(text) => text,
+            Err(e) => {
+                let why = format!(
+                    "{}: cannot read it: {e}; the daemon keeps the file it last read",
+                    path.display()
+                );
+                self.host.set_problem(CONFIG_PROBLEM, Some(why));
+                return Ok(());
+            }
+        };
+        if text == watched.applied {
+            self.host.set_problem(CONFIG_PROBLEM, None);
+            return Ok(());
+        }
+        match crate::config::prepare(self.host.world(), &path, &text) {
+            Ok((config, events)) => {
+                for event in events {
+                    self.host.handle(now_ms, event)?;
+                }
+                let ignored = config.ignored();
+                if !ignored.is_empty() {
+                    eprintln!(
+                        "temet-workd: {}: {}: no longer read: temet-work does not deploy",
+                        path.display(),
+                        ignored.join(", ")
+                    );
+                }
+                // The runner part was made with the start's `daemon_host`.
+                let host_moved = (config.daemon_host != watched.daemon_host).then(|| {
+                    format!(
+                        "{}: daemon_host changed to {}; agents on other machines still reach                          this one as {} until the daemon starts again",
+                        path.display(),
+                        config.daemon_host.as_deref().unwrap_or("none"),
+                        watched.daemon_host.as_deref().unwrap_or("none"),
+                    )
+                });
+                self.host.set_problem(CONFIG_PROBLEM, host_moved);
+                let daemon_host = watched.daemon_host.clone();
+                self.config = Some(Watched {
+                    path,
+                    applied: text,
+                    daemon_host,
+                });
+            }
+            Err(why) => {
+                let why = format!("{why}; the daemon keeps the file it last read");
+                self.host.set_problem(CONFIG_PROBLEM, Some(why));
+            }
+        }
+        Ok(())
     }
 
     /// Where inputs go: the socket's requests and every part's work.
@@ -226,6 +334,7 @@ impl Daemon {
                     flag.store(false, Ordering::SeqCst);
                 }
             }
+            Input::Config => self.reload(now_ms)?,
             Input::Closed => return Err("the socket stopped listening".into()),
         }
         Ok(())
@@ -353,4 +462,125 @@ fn answer(pending: Pending, reply: Reply) {
         eprintln!("{line}");
     }
     pending.answer(reply);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use temet_work_core::World;
+    use temet_work_core::host::Memory;
+    use temet_work_core::ids::{FolderId, GroupId};
+
+    const WATCH: &str = r#"
+[[project]]
+id = "ankh"
+tracker = "fake"
+name = "city/ankh"
+
+[[folder]]
+id = "ankh-1"
+project = "ankh"
+path = "/srv/ankh/1"
+
+[[group]]
+id = "watch"
+projects = ["ankh"]
+"#;
+
+    /// A loop over `text`, applied, read again from a file of its own.
+    fn daemon(name: &str, text: &str) -> (Daemon, PathBuf) {
+        let dir = std::env::temp_dir().join(format!(
+            "temet-work-daemon-config-{}-{name}",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(&dir).expect("test folder");
+        let path = dir.join("config.toml");
+        std::fs::write(&path, text).expect("write");
+        let mut host = Host::new(World::default(), Vec::new(), Box::new(Memory::default()));
+        crate::config::apply(&mut host, &path, text, 0).expect("applied");
+        let mut daemon = Daemon::new(host, || 0);
+        daemon.read_config_from(path.clone(), text.into());
+        (daemon, path)
+    }
+
+    /// The loop takes one saved-file input.
+    fn saved(daemon: &mut Daemon) {
+        daemon
+            .take(0, Input::Config, &mut Vec::new())
+            .expect("taken");
+    }
+
+    #[test]
+    fn a_saved_file_is_applied() {
+        let (mut d, path) = daemon("saved", WATCH);
+        assert!(d.host.world().groups.contains_key(&GroupId::new("watch")));
+        let without_group = WATCH.replace("[[group]]\nid = \"watch\"\nprojects = [\"ankh\"]\n", "");
+        std::fs::write(&path, &without_group).expect("write");
+        saved(&mut d);
+        assert!(!d.host.world().groups.contains_key(&GroupId::new("watch")));
+    }
+
+    #[test]
+    fn a_bad_file_is_a_problem_until_a_good_one_is_saved() {
+        let (mut d, path) = daemon("bad", WATCH);
+        let applied = d.host.world().applied;
+        std::fs::write(&path, format!("{WATCH}\nnight_shift = true\n")).expect("write");
+        saved(&mut d);
+        let problem = d
+            .host
+            .problems()
+            .get(CONFIG_PROBLEM)
+            .cloned()
+            .unwrap_or_default();
+        assert!(
+            problem.contains("night_shift")
+                && problem.ends_with("the daemon keeps the file it last read"),
+            "{problem}"
+        );
+        assert_eq!(d.host.world().applied, applied, "nothing applied");
+        let good = WATCH.replace("path = \"/srv/ankh/1\"", "path = \"/srv/ankh/one\"");
+        std::fs::write(&path, &good).expect("write");
+        saved(&mut d);
+        assert_eq!(d.host.problems().get(CONFIG_PROBLEM), None);
+        assert_eq!(
+            d.host.world().folders[&FolderId::new("ankh-1")].path,
+            "/srv/ankh/one"
+        );
+    }
+
+    #[test]
+    fn the_same_text_again_applies_nothing() {
+        let (mut d, path) = daemon("same", WATCH);
+        let more = format!(
+            "{WATCH}\n[[folder]]\nid = \"ankh-2\"\nproject = \"ankh\"\npath = \"/srv/ankh/2\"\n"
+        );
+        std::fs::write(&path, &more).expect("write");
+        saved(&mut d);
+        let applied = d.host.world().applied;
+        assert!(
+            d.host
+                .world()
+                .folders
+                .contains_key(&FolderId::new("ankh-2"))
+        );
+        // An editor's save says so more than once.
+        saved(&mut d);
+        assert_eq!(d.host.world().applied, applied);
+    }
+
+    #[test]
+    fn a_file_it_cannot_read_is_a_problem_and_changes_nothing() {
+        let (mut d, path) = daemon("gone", WATCH);
+        let applied = d.host.world().applied;
+        std::fs::remove_file(&path).expect("remove");
+        saved(&mut d);
+        assert!(d.host.problems().contains_key(CONFIG_PROBLEM));
+        assert_eq!(d.host.world().applied, applied);
+        assert!(
+            d.host
+                .world()
+                .folders
+                .contains_key(&FolderId::new("ankh-1"))
+        );
+    }
 }

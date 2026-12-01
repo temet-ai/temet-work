@@ -418,6 +418,15 @@ impl Host {
         &self.problems
     }
 
+    /// Sets what is wrong under `key`, or clears it with `None`: for what the
+    /// daemon finds outside the parts, as a configuration file it refused.
+    pub fn set_problem(&mut self, key: &str, problem: Option<String>) {
+        match problem {
+            Some(what) => self.problems.insert(key.to_string(), what),
+            None => self.problems.remove(key),
+        };
+    }
+
     /// What `agent`'s terminal shows now, from the part that runs it: the
     /// text, or work that reads it away from the loop ([`crate::Answer`]).
     pub fn screen(&mut self, agent: &crate::ids::AgentId) -> Result<crate::Answer, String> {
