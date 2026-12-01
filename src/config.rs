@@ -237,11 +237,24 @@ pub fn old_shape(table: &toml::Table) -> Vec<String> {
             .or_else(|| p.get("tracker"))
             .and_then(toml::Value::as_str)
             .unwrap_or("github");
-        if let (Some(name), None) = (name, p.get("repo")) {
-            out.push(format!(
+        let repo = p.get("repo").and_then(toml::Value::as_str);
+        match (name, repo) {
+            (Some(name), None) => out.push(format!(
                 "[[project]] {id} name: repo = \"{host}:{name}\", the code host and its name for \
                  the repository, and path, the person's own checkout"
-            ));
+            )),
+            // The old docs' Jira and GitLab examples: name for the tracker, repo
+            // for the code host's name.
+            (Some(_), Some(repo)) if !repo.contains(':') => out.push(format!(
+                "[[project]] {id} name and repo = \"{repo}\": repo = \"{host}:{repo}\", the code \
+                 host and its name together; the tracker's name for the project is \
+                 [project] tracker_project in its own .temet-work/config.toml"
+            )),
+            (Some(_), Some(_)) => out.push(format!(
+                "[[project]] {id} name: gone; repo names the repository, and the tracker's name \
+                 for the project is [project] tracker_project in its own .temet-work/config.toml"
+            )),
+            (None, _) => {}
         }
         if p.contains_key("tracker") {
             out.push(format!(
@@ -265,6 +278,44 @@ pub fn old_shape(table: &toml::Table) -> Vec<String> {
                     "[[project]] {id} {gone}: gone; temet-work runs no command after a merge, and \
                      the project's own CI deploys"
                 ));
+            }
+        }
+    }
+    // Settings tables that held what an [[agent]] or a project's own file
+    // holds now: [settings], a project's, an area's and a milestone's.
+    let mut tables: Vec<(String, &toml::Table)> = Vec::new();
+    if let Some(t) = table.get("settings").and_then(toml::Value::as_table) {
+        tables.push(("[settings]".into(), t));
+    }
+    for (name, of) in [("project", "id"), ("area", "id"), ("milestone", "name")] {
+        for e in entries(name) {
+            let who = e.get(of).and_then(toml::Value::as_str).unwrap_or("?");
+            if let Some(t) = e.get("settings").and_then(toml::Value::as_table) {
+                tables.push((format!("[{name}.settings] of {who}"), t));
+            }
+        }
+    }
+    for (at, t) in tables {
+        let mut keys: Vec<(String, &str)> = Vec::new();
+        for (key, value) in t {
+            match value.as_table() {
+                Some(inner) if key != "model" => {
+                    keys.extend(inner.keys().map(|k| (format!("{key}.{k}"), k.as_str())));
+                }
+                _ => keys.push((key.clone(), key.as_str())),
+            }
+        }
+        for (written, key) in keys {
+            match key {
+                "runtime" | "model" | "effort" => out.push(format!(
+                    "{written} in {at}: an [[agent]] with id, runtime, model and effort, which a \
+                     group names with agent or agents; a person or a plan sets one for one issue"
+                )),
+                k => {
+                    if let Some(why) = files::misplaced(k, File::Machine) {
+                        out.push(format!("{written} in {at}: {why}"));
+                    }
+                }
             }
         }
     }

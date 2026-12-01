@@ -1,6 +1,7 @@
 //! A machine file in the shape before #271 stops the start with one message
 //! naming each old key and the key that replaced it (decision 123); a save of
-//! one while the daemon runs is refused and the last good file stays. A log
+//! one while the daemon runs is refused and the last good file stays
+//! (`tests/saves.rs`). A log
 //! written before the change still replays: the clones the new file does not
 //! list leave once their issues finish, and no issue changes stage.
 
@@ -108,24 +109,6 @@ fn an_old_file_stops_the_start_with_one_message_naming_each_old_key_and_its_repl
     assert!(!dir.join("events.jsonl").exists(), "nothing is logged");
 }
 
-#[test]
-fn a_save_of_an_old_file_while_the_daemon_runs_is_refused_and_the_last_good_one_stays() {
-    let path = Path::new("config.toml");
-    let world = World {
-        worktrees: Some("/srv/worktrees".into()),
-        ..World::default()
-    };
-    let good = config::prepare(&world, path, NEW).expect("the new shape");
-    let (world, _) = world.replay_onto(good.events());
-    let why = config::prepare(&world, path, OLD).expect_err("the old shape");
-    assert!(why.contains("before temet-work#271"), "{why}");
-    // The daemon's reload keeps what the good file gave (src/daemon.rs `reload`).
-    assert_eq!(
-        Config::parse(NEW).expect("parse").events(&world),
-        Vec::new(),
-        "the world is still the good file's"
-    );
-}
 
 #[test]
 fn a_log_written_before_the_change_replays_and_its_clones_leave_once_their_issues_finish() {
@@ -251,4 +234,54 @@ fn a_start_names_once_a_runtime_or_model_a_person_set_before_as_replaced_by_the_
         said.contains("model.claude = opus at ankh for refiners, set by person"),
         "{said}"
     );
+}
+
+/// The shapes the old docs showed beside [[folder]]: models per runtime in
+/// settings tables, and a project with name and an owner/name repo.
+const OLD_TABLES: &str = r#"
+[settings]
+runtime = "claude"
+
+[settings.model]
+claude = "sonnet"
+
+[settings.reviewer]
+runtime = "codex"
+
+[[project]]
+id = "guild"
+name = "GLD"
+repo = "ankh-morpork/guild"
+code_host = "gitlab"
+
+[project.settings.model]
+claude = "haiku"
+
+[[milestone]]
+of = "guild"
+name = "Heist"
+
+[milestone.settings.model]
+claude = "opus"
+"#;
+
+#[test]
+fn old_model_tables_and_a_name_beside_an_owner_name_repo_are_named_in_the_one_message() {
+    let why = Config::parse(OLD_TABLES).expect_err("old shape");
+    assert!(why.contains("before temet-work#271"), "{why}");
+    for (old, new) in [
+        ("runtime in [settings]", "[[agent]]"),
+        ("model in [settings]", "[[agent]]"),
+        ("reviewer.runtime in [settings]", "[[agent]]"),
+        ("model in [project.settings] of guild", "[[agent]]"),
+        ("model in [milestone.settings] of Heist", "[[agent]]"),
+        (
+            "[[project]] guild name and repo = \"ankh-morpork/guild\"",
+            "repo = \"gitlab:ankh-morpork/guild\"",
+        ),
+        ("[[project]] guild code_host", "first part of repo"),
+    ] {
+        assert!(why.contains(old) && why.contains(new), "{old}: {why}");
+    }
+    assert!(!why.contains("is not a setting, and is not a role either"), "{why}");
 }
