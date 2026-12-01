@@ -55,7 +55,7 @@ pub struct Pull {
 }
 
 /// The first 12 characters of a commit id.
-fn short(id: &str) -> &str {
+pub(crate) fn short(id: &str) -> &str {
     id.get(..12).unwrap_or(id)
 }
 
@@ -247,15 +247,21 @@ fn under(path: &str, folder: &str) -> bool {
             .is_some_and(|rest| rest.starts_with('/'))
 }
 
+/// What a pull request's change does under a folder, as read at one commit.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TouchedAt {
+    /// The commit at the pull request's head when it was read.
+    pub head: String,
+    /// Each file under the folder that the change adds, edits or removes.
+    pub files: Vec<(String, Touch)>,
+}
+
 /// Each file under `folder`, a folder at the repository's top, that the pull
 /// request's change adds, edits or removes, from where its branch left the
-/// default branch to its head, as `change` reads it. A file moved out of the
-/// folder is one it removes, and one moved in one it adds.
-pub fn touched(
-    copies: Arc<Copies>,
-    pull: Pull,
-    folder: &str,
-) -> Result<Vec<(String, Touch)>, String> {
+/// default branch to its head, as `change` reads it, with the commit at that
+/// head. A file moved out of the folder is one it removes, and one moved in
+/// one it adds.
+pub fn touched(copies: Arc<Copies>, pull: Pull, folder: &str) -> Result<TouchedAt, String> {
     let what = pull.repo.what();
     pull.repo.with(&copies, |copy| {
         let head = copy.resolve(
@@ -299,7 +305,7 @@ pub fn touched(
             };
             found.push((path.to_string(), touch));
         }
-        Ok(found)
+        Ok(TouchedAt { head, files: found })
     })
 }
 

@@ -380,7 +380,9 @@ error. The file refuses some keys by name:
   project's own CI deploys.
 
 Only a person changes the project file. `temet-work ready` refuses an author's pull request
-that adds, edits or removes any file under `.temet-work/`, naming each file. Without this,
+that adds, edits or removes any file under `.temet-work/`, naming each file. The merge reads
+the change again at the head it merges, and sends a pull request that a later commit made
+so back to its author with the same reason, merging nothing. Without this,
 an agent's merged change could set `ci`, `review_rounds` or a brief's text, which only a
 person sets. The pull request `temet-work add` opens belongs to no issue, so the loop never
 merges it; you merge it.

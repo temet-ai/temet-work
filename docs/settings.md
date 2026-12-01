@@ -380,7 +380,8 @@ not recorded:
 | `webhook_channel` | it decides who carries the repository's events, and whether the project is read on a timer |
 
 The project file is a person's too: `temet-work ready` refuses an author's pull request that
-changes a file under `.temet-work/` (`docs/configuration.md`, "The project file").
+changes a file under `.temet-work/`, and the merge refuses one that a commit pushed after the
+ready made so (`docs/configuration.md`, "The project file").
 
 A log written before agents were refused may hold one of these set or unset for an issue by
 an agent. The daemon reads such a log and leaves that change out, so the issue takes the

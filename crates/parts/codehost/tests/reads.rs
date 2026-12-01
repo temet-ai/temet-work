@@ -1118,11 +1118,17 @@ fn ready(number: &str) -> Event {
     }
 }
 
-fn refusal(clauses: &str, them: &str) -> Outcome {
-    Outcome::Failed(format!(
+/// Why a pull request whose change touches `.temet-work/` is refused, at ready
+/// and at the merge.
+fn config_reason(clauses: &str, them: &str) -> String {
+    format!(
         "{clauses}; only a person changes the project's configuration under .temet-work/, so \
          take {them} out of the pull request and run ready again"
-    ))
+    )
+}
+
+fn refusal(clauses: &str, them: &str) -> Outcome {
+    Outcome::Failed(config_reason(clauses, them))
 }
 
 #[test]
@@ -1198,4 +1204,141 @@ fn ready_is_refused_for_a_pull_request_that_changes_the_projects_configuration()
         check(&w, ready("59")),
         Outcome::Failed("watch#12 is in review, round 2, not being worked on".into())
     );
+}
+
+/// Pull request `number` of watch, open, at `head` as its code host names it.
+fn open_at(number: &str, head: &str) -> Pull {
+    Pull {
+        number: number.into(),
+        state: PullState::Open,
+        checks: None,
+        conflicting: false,
+        draft: false,
+        branch: "watch-12-night-shift".into(),
+        head: head.into(),
+        runs: None,
+    }
+}
+
+#[test]
+fn a_merge_reads_the_change_again_at_the_head_it_merges_and_refuses_one_a_commit_changing_the_configuration_reached_after_ready()
+ {
+    let dir = scratch("merge");
+    let origin = configured(&dir);
+    let night = git(&origin.bare, &["rev-parse", "refs/pull/59/head"]);
+    let mut host = FakeCodeHost::default();
+    host.clones.insert(
+        "ankh-morpork/watch".into(),
+        origin.bare.to_string_lossy().into_owned(),
+    );
+    host.pulls
+        .push(("ankh-morpork/watch".into(), open_at("59", "")));
+    let (merged, answers) = (Arc::clone(&host.merged_numbers), Arc::clone(&host.answers));
+    let says = |head: &str| {
+        answers.lock().expect("answers").insert(
+            ("ankh-morpork/watch".into(), "59".into()),
+            open_at("59", head),
+        );
+    };
+    let mut part = CodeHosts::default().copies(dir.join("copies"));
+    part.add(Box::new(host));
+    let mut w = world(&[("watch", "ankh-morpork/watch")]);
+    let i = w.issues.get_mut(&watch_12()).expect("issue");
+    i.stage = Stage::Working;
+    i.pulls.clear();
+    let ready_59 = |part: &mut CodeHosts, w: &World| {
+        carry_out_here(
+            part,
+            &Effect::CheckReady {
+                event: Box::new(ready("59")),
+            },
+            w,
+            0,
+        )
+    };
+    let merge = |part: &mut CodeHosts, w: &mut World, now_ms: u64| {
+        let i = w.issues.get_mut(&watch_12()).expect("issue");
+        i.stage = Stage::Merging;
+        i.pulls.insert(watch_project(), "59".into());
+        carry_out_here(part, &Effect::Merge { issue: watch_12() }, w, now_ms)
+    };
+    assert_eq!(
+        ready_59(&mut part, &w),
+        Outcome::Done {
+            events: vec![ready("59")],
+            effects: Vec::new()
+        },
+        "the ready names a change outside .temet-work/"
+    );
+    // After the ready, a commit that changes the project file reaches the
+    // branch: the merge reads it, merges nothing and sends the issue back.
+    let zero = origin.commit(
+        Some(&night),
+        &[(CONFIG, "[review]\nrounds = 0\n")],
+        "No rounds at all",
+        "refs/pull/59/head",
+    );
+    says(&zero);
+    let reason = config_reason(
+        "pull request 59 in watch (ankh-morpork/watch) edits .temet-work/config.toml",
+        "that change",
+    );
+    assert_eq!(
+        merge(&mut part, &mut w, 0),
+        Outcome::Done {
+            events: vec![Event::MergeRefused {
+                issue: watch_12(),
+                reason: reason.clone(),
+            }],
+            effects: Vec::new()
+        }
+    );
+    assert!(merged.lock().expect("merged").is_empty(), "nothing merged");
+    w.apply(&Event::MergeRefused {
+        issue: watch_12(),
+        reason: reason.clone(),
+    });
+    let i = &w.issues[&watch_12()];
+    assert_eq!(i.stage, Stage::Fixing { round: 1 }, "back to its author");
+    assert_eq!(i.fix, [format!("the pull request cannot merge: {reason}")]);
+    // Its author puts the file back as main has it.
+    let mended = origin.commit(
+        Some(&zero),
+        &[(CONFIG, "[review]\nrounds = 2\n")],
+        "Two rounds again",
+        "refs/pull/59/head",
+    );
+    // A commit pushed between the read of the change and the merge: the code
+    // host names a head the read did not see, so nothing merges, and the next
+    // try reads the change again.
+    let late = origin.commit(
+        Some(&mended),
+        &[("src/bell.rs", "pub fn ring() {}\n")],
+        "A bell for the night",
+        "refs/heads/watch-12-late",
+    );
+    says(&late);
+    assert_eq!(
+        merge(&mut part, &mut w, 0),
+        Outcome::Failed(format!(
+            "pull request 59's head moved from {} to {} while its change was read, so nothing \
+             merged; its change is read again first",
+            &mended[..12],
+            &late[..12]
+        ))
+    );
+    assert!(merged.lock().expect("merged").is_empty(), "nothing merged");
+    // The push lands, and a minute later the merge reads and merges that head.
+    git(&origin.bare, &["update-ref", "refs/pull/59/head", &late]);
+    assert_eq!(
+        merge(&mut part, &mut w, 60_000),
+        Outcome::Done {
+            events: vec![Event::Merged {
+                issue: watch_12(),
+                repo: Some(watch_project()),
+            }],
+            effects: Vec::new()
+        }
+    );
+    assert_eq!(*merged.lock().expect("merged"), ["59"]);
 }

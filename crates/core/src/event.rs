@@ -574,12 +574,13 @@ pub enum Event {
         /// The closed pull request's number.
         number: String,
     },
-    /// The code host would not merge the pull request as it stands, such as for a
-    /// conflict with the target branch.
+    /// The pull request cannot merge as it stands, such as for a conflict with
+    /// the target branch, or a change to the project's own configuration that
+    /// reached it after the ready.
     MergeRefused {
         /// The issue.
         issue: IssueId,
-        /// Why, as the code host said it.
+        /// Why, as the code host or the part that checked the change said it.
         reason: String,
     },
 }
