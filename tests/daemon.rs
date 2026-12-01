@@ -4137,11 +4137,15 @@ mod moves {
 }
 
 /// The fake tracker, still in the test's reach once the host has it, which
-/// refuses every retitle with the reason in `refuse` while it holds one.
+/// refuses every retitle with the reason in `refuse` while it holds one, and
+/// every close with the one in `refuse_close`, changing nothing; it counts the
+/// closes it is sent.
 #[derive(Clone, Default)]
 struct Titled {
     fake: std::sync::Arc<std::sync::Mutex<FakeTracker>>,
     refuse: std::sync::Arc<std::sync::Mutex<Option<String>>>,
+    refuse_close: std::sync::Arc<std::sync::Mutex<Option<String>>>,
+    closes: std::sync::Arc<std::sync::Mutex<usize>>,
 }
 
 impl Titled {
@@ -4180,6 +4184,10 @@ impl tracker::BlockingTracker for Titled {
         self.fake.lock().expect("fake").comment(project, key, text)
     }
     fn close(&mut self, project: &str, key: &str) -> Result<(), tracker::TrackerError> {
+        *self.closes.lock().expect("closes") += 1;
+        if let Some(why) = self.refuse_close.lock().expect("refuse_close").clone() {
+            return Err(tracker::TrackerError::Other(why));
+        }
         self.fake.lock().expect("fake").close(project, key)
     }
     fn reopen(&mut self, project: &str, key: &str) -> Result<(), tracker::TrackerError> {
@@ -4488,4 +4496,151 @@ fn a_claude_agent_is_read_by_its_session_id_and_the_log_holds_no_reading() {
             "an event holds a reading: {line}"
         );
     }
+}
+
+const REFUSED_CLOSE: &str = "Validation Failed (HTTP 422)";
+
+impl Titled {
+    fn set_closed(&self, key: &str, closed: bool) {
+        let mut fake = self.fake.lock().expect("fake");
+        let found = fake.issues.iter_mut().find(|(_, i)| i.key == key);
+        found.expect("issue").1.closed = closed;
+    }
+
+    fn is_closed(&self, key: &str) -> bool {
+        let mut fake = self.fake.lock().expect("fake");
+        tracker::BlockingTracker::closed(&mut *fake, "city/ankh", key).expect("known")
+    }
+
+    fn closes_sent(&self) -> usize {
+        *self.closes.lock().expect("closes")
+    }
+}
+
+/// Takes ankh#1 from refining through review and approval, to the point where
+/// the next advance merges it and closes it; `merged` runs just before that, as
+/// the tracker's own close for a pull request that says `Closes #N`.
+fn merge_ankh_1(host: &mut Host, starts: &Starts, merged: impl FnOnce()) {
+    use temet_work::socket::{Reply, answer};
+    use temet_work_core::Verdict;
+    use temet_work_core::model::{Check, Plan};
+
+    let issue = IssueId::new("ankh", "1");
+    let mut run = |by: &str, command: Command| {
+        let request = from(starts, Some(by), command);
+        if let Reply::Refused { why } = answer(host, 1, &request, &Peer::Unchecked).expect("answer")
+        {
+            panic!("{by}: refused: {why}");
+        }
+    };
+    let plan = Plan {
+        repos: Vec::new(),
+        settings: Default::default(),
+        checks: vec![Check {
+            done_when: "the clock strikes thirteen".into(),
+            proven_by: "listening at midnight".into(),
+            state: None,
+        }],
+    };
+    run(
+        "refiner-1",
+        Command::Plan {
+            issue: issue.clone(),
+            plan,
+        },
+    );
+    run(
+        "author-1",
+        Command::Ready {
+            issue: issue.clone(),
+            pull: Some("57".into()),
+            pulls: Default::default(),
+            replies: Vec::new(),
+        },
+    );
+    run(
+        "reviewer-1",
+        Command::Review {
+            issue,
+            verdict: Verdict::Approve,
+            failed: Vec::new(),
+            open: Vec::new(),
+        },
+    );
+    merged();
+}
+
+fn ankh_1_problems(host: &Host) -> Vec<String> {
+    host.problems()
+        .iter()
+        .filter(|(d, p)| d.contains("ankh#1") || p.contains("ankh#1"))
+        .map(|(d, p)| format!("{d}: {p}"))
+        .collect()
+}
+
+#[test]
+fn a_close_refused_because_the_merge_closed_the_issue_is_done_and_lists_no_problem() {
+    let (mut host, starts, _, titled) = titled();
+    *titled.refuse_close.lock().expect("refuse_close") = Some(REFUSED_CLOSE.into());
+    merge_ankh_1(&mut host, &starts, || titled.set_closed("1", true));
+    host.advance(2).expect("CI read, merge and close");
+    let issue = IssueId::new("ankh", "1");
+    assert_eq!(host.world().issues[&issue].stage, Stage::Done);
+    assert!(titled.closes_sent() >= 1, "the close was sent and refused");
+    assert!(host.problems().is_empty(), "{:?}", host.problems());
+    let text = temet_work_core::text::text(host.world(), host.problems());
+    assert!(!text.contains("close ankh#1 in its tracker"), "{text}");
+}
+
+#[test]
+fn a_close_refused_while_the_issue_is_open_is_listed_once_and_clears_when_a_sync_closes_it() {
+    let (mut host, starts, _, titled) = titled();
+    *titled.refuse_close.lock().expect("refuse_close") = Some(REFUSED_CLOSE.into());
+    merge_ankh_1(&mut host, &starts, || ());
+    host.advance(2).expect("CI read, merge and close");
+    let issue = IssueId::new("ankh", "1");
+    assert_eq!(host.world().issues[&issue].stage, Stage::Done);
+    assert_eq!(
+        host.problems()
+            .get("close ankh#1 in its tracker")
+            .map(String::as_str),
+        Some(REFUSED_CLOSE),
+        "{:?}",
+        host.problems()
+    );
+    let text = temet_work_core::text::text(host.world(), host.problems());
+    assert!(
+        text.contains(&format!("close ankh#1 in its tracker: {REFUSED_CLOSE}")),
+        "{text}"
+    );
+    // One sync later, with the refusal still on: the close's line is the only one.
+    host.advance(61_000).expect("sync");
+    assert_eq!(ankh_1_problems(&host).len(), 1, "{:?}", host.problems());
+    assert!(!titled.is_closed("1"));
+    // The refusal is lifted: the next sync asks again, and it works.
+    *titled.refuse_close.lock().expect("refuse_close") = None;
+    host.advance(122_000).expect("sync");
+    assert!(titled.is_closed("1"));
+    assert!(host.problems().is_empty(), "{:?}", host.problems());
+}
+
+#[test]
+fn a_refused_close_clears_at_the_next_sync_when_the_tracker_closed_the_issue_meanwhile() {
+    let (mut host, starts, _, titled) = titled();
+    *titled.refuse_close.lock().expect("refuse_close") = Some(REFUSED_CLOSE.into());
+    merge_ankh_1(&mut host, &starts, || ());
+    host.advance(2).expect("CI read, merge and close");
+    assert_eq!(ankh_1_problems(&host).len(), 1, "{:?}", host.problems());
+    // GitHub closes the issue a moment later; the refusal is still on, and the
+    // next sync no longer lists the issue.
+    titled.set_closed("1", true);
+    host.advance(61_000).expect("sync");
+    assert!(host.problems().is_empty(), "{:?}", host.problems());
+    let sent = titled.closes_sent();
+    host.advance(122_000).expect("sync");
+    assert_eq!(
+        titled.closes_sent(),
+        sent,
+        "a close that worked is forgotten"
+    );
 }

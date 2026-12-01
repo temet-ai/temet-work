@@ -117,7 +117,11 @@ pub trait Tracker: Send + Sync {
     /// Adds a comment to an issue.
     fn comment<'a>(&'a self, project: &'a str, key: &'a str, text: &'a str) -> Call<'a, ()>;
 
-    /// Closes an issue. One already closed counts as closed.
+    /// Closes an issue. One already closed counts as closed. A close sent while
+    /// the tracker is closing the issue itself can still be refused, as GitHub
+    /// did with a 422 for a pull request's `Closes #N` on 1 Dec 2026; the
+    /// tracker part then asks [`Tracker::closed`] and counts a closed issue as
+    /// done.
     fn close<'a>(&'a self, project: &'a str, key: &'a str) -> Call<'a, ()>;
 
     /// Reopens a closed issue, so the tracker lists it as open again. One
@@ -178,7 +182,11 @@ pub trait BlockingTracker: Send {
     /// Adds a comment to an issue.
     fn comment(&mut self, project: &str, key: &str, text: &str) -> Result<(), TrackerError>;
 
-    /// Closes an issue. One already closed counts as closed.
+    /// Closes an issue. One already closed counts as closed. A close sent while
+    /// the tracker is closing the issue itself can still be refused, as GitHub
+    /// did with a 422 for a pull request's `Closes #N` on 1 Dec 2026; the
+    /// tracker part then asks [`BlockingTracker::closed`] and counts a closed
+    /// issue as done.
     fn close(&mut self, project: &str, key: &str) -> Result<(), TrackerError>;
 
     /// Reopens a closed issue, so the tracker lists it as open again. One
@@ -442,6 +450,9 @@ pub struct FakeTracker {
     pub stale_titles: Vec<(String, String, String)>,
     /// The channel it hears changes on, when a test gives it one.
     pub channel: Option<Arc<FakeChannel>>,
+    /// While set, a close is refused with this reason and changes nothing, as
+    /// GitHub refuses one with a 422.
+    pub refuse_close: Option<String>,
 }
 
 impl Default for FakeTracker {
@@ -461,6 +472,7 @@ impl FakeTracker {
             unlisted: Vec::new(),
             stale_titles: Vec::new(),
             channel: None,
+            refuse_close: None,
         }
     }
 }
@@ -533,6 +545,9 @@ impl BlockingTracker for FakeTracker {
     }
 
     fn close(&mut self, project: &str, key: &str) -> Result<(), TrackerError> {
+        if let Some(why) = &self.refuse_close {
+            return Err(TrackerError::Other(why.clone()));
+        }
         let issue = self
             .issues
             .iter_mut()
@@ -809,6 +824,11 @@ pub struct Trackers {
     refused: BTreeMap<ProjectId, String>,
     /// The wake each service's channel is given.
     wake: Wake,
+    /// The issues whose close failed and whose tracker did not show them
+    /// closed, until a close succeeds. Each next sync asks for them again,
+    /// whether or not it lists them: the tracker may have closed the issue
+    /// itself since.
+    failed_closes: BTreeSet<IssueId>,
 }
 
 /// What a project's channel is followed on: the tracker service, the
@@ -884,8 +904,9 @@ struct Checked {
     name: String,
     open: Vec<TrackedIssue>,
     milestones: Result<Vec<TrackedMilestone>, TrackerError>,
-    /// Each close tried again, of an issue the loop closed that is still open.
-    closes: Vec<(IssueId, Result<(), TrackerError>)>,
+    /// The closes to ask for again: an issue the loop closed that is still
+    /// open, or whose close failed.
+    closes: Vec<Effect>,
     /// Each dependency not listed, as written, and whether it is closed, or why
     /// that cannot be known.
     dependencies: Vec<(IssueId, String, Result<bool, String>)>,
@@ -912,7 +933,10 @@ enum Called {
         agent: temet_work_core::ids::AgentId,
         created: Result<TrackedIssue, TrackerError>,
     },
-    Closed(Result<(), TrackerError>),
+    Closed {
+        issue: IssueId,
+        result: Result<(), TrackerError>,
+    },
     Retitled {
         issue: IssueId,
         title: String,
@@ -1489,10 +1513,13 @@ impl Part for Trackers {
         let note = match note.downcast::<Checks>() {
             Ok(checked) => {
                 return match *checked {
-                    Ok(checked) => Outcome::Done {
-                        events: self.after_checks(checked, world),
-                        effects: Vec::new(),
-                    },
+                    Ok(checked) => {
+                        let effects = checked.closes.clone();
+                        Outcome::Done {
+                            events: self.after_checks(checked, world),
+                            effects,
+                        }
+                    }
                     // The sync ends with nothing changed, and says why.
                     Err((SyncLost { source, name }, why)) => {
                         self.syncing.remove(&source);
@@ -1612,11 +1639,28 @@ impl Part for Trackers {
                     }
                 },
             ),
-            Effect::Close { issue } => work(
-                blocks,
-                async move { Called::Closed(tracker.close(&name, &issue.key).await) },
-                |why| Called::Closed(Err(TrackerError::Other(why))),
-            ),
+            Effect::Close { issue } => {
+                let lost = issue.clone();
+                work(
+                    blocks,
+                    async move {
+                        let result = match tracker.close(&name, &issue.key).await {
+                            Ok(()) => Ok(()),
+                            // The tracker may have closed the issue itself as the
+                            // close was sent: an issue it shows closed is done.
+                            Err(e) => match tracker.closed(&name, &issue.key).await {
+                                Ok(true) => Ok(()),
+                                _ => Err(e),
+                            },
+                        };
+                        Called::Closed { issue, result }
+                    },
+                    move |why| Called::Closed {
+                        issue: lost,
+                        result: Err(TrackerError::Other(why)),
+                    },
+                )
+            }
             Effect::Retitle { issue, title } => {
                 // A retitle whose work panicked was not written: the refine says so.
                 let lost = (issue.clone(), title.clone(), name.clone());
@@ -1677,16 +1721,25 @@ impl Trackers {
             self.syncing.remove(&source);
             return Outcome::done();
         };
-        // Closed by the loop, still open in the tracker: the close failed; try again.
-        let closes: Vec<(IssueId, String)> = open
+        // Closed by the loop, still open in the tracker: the close failed; ask
+        // for it again. So is a close that failed and the tracker did not show
+        // closed, listed or not: the tracker may have closed the issue since.
+        let by_loop = |id: &IssueId| world.issues.get(id).is_some_and(|i| i.closed_by_loop);
+        self.failed_closes
+            .retain(|id| id.project != source || by_loop(id));
+        let closes: Vec<Effect> = open
             .iter()
-            .map(|t| {
-                (
-                    IssueId::new(source.0.clone(), t.key.as_str()),
-                    t.key.clone(),
-                )
-            })
-            .filter(|(id, _)| world.issues.get(id).is_some_and(|i| i.closed_by_loop))
+            .map(|t| IssueId::new(source.0.clone(), t.key.as_str()))
+            .filter(|id| by_loop(id))
+            .chain(
+                self.failed_closes
+                    .iter()
+                    .filter(|id| id.project == source)
+                    .cloned(),
+            )
+            .collect::<BTreeSet<_>>()
+            .into_iter()
+            .map(|issue| Effect::Close { issue })
             .collect();
         // A dependency counts as done only once its tracker says it is closed;
         // until then the issue waits.
@@ -1698,18 +1751,18 @@ impl Trackers {
                     (issue, written, route)
                 })
                 .collect();
-        if closes.is_empty() && dependencies.is_empty() {
+        if dependencies.is_empty() {
             let checked = Checked {
                 source,
                 name,
                 open,
                 milestones,
-                closes: Vec::new(),
+                closes: closes.clone(),
                 dependencies: Vec::new(),
             };
             return Outcome::Done {
                 events: self.after_checks(checked, world),
-                effects: Vec::new(),
+                effects: closes,
             };
         }
         let lost = SyncLost {
@@ -1723,11 +1776,6 @@ impl Trackers {
         Outcome::later(work(
             blocks,
             async move {
-                let mut done = Vec::new();
-                for (id, key) in closes {
-                    let closed = tracker.close(&name, &key).await;
-                    done.push((id, closed));
-                }
                 let mut checked = Vec::new();
                 for (issue, written, route) in dependencies {
                     let closed = match route {
@@ -1747,7 +1795,7 @@ impl Trackers {
                     name,
                     open,
                     milestones,
-                    closes: done,
+                    closes,
                     dependencies: checked,
                 })
             },
@@ -1762,18 +1810,13 @@ impl Trackers {
             name,
             open,
             milestones,
-            closes,
             dependencies,
+            ..
         } = checked;
         self.syncing.remove(&source);
         self.errors.remove(&source);
         let mut events = Vec::new();
         let mut unsure = Vec::new();
-        for (id, done) in closes {
-            if let Err(e) = done {
-                unsure.push(format!("closing {id} failed: {e}"));
-            }
-        }
         let milestones = match milestones {
             Ok(listed) => milestone_changes(world, &source, &listed),
             Err(e) => {
@@ -1884,8 +1927,16 @@ impl Trackers {
                 }
                 Err(e) => Outcome::Failed(format!("filing in {name}: {e}")),
             },
-            Called::Closed(Ok(())) => Outcome::done(),
-            Called::Closed(Err(e)) => Outcome::Failed(e.to_string()),
+            Called::Closed { issue, result } => match result {
+                Ok(()) => {
+                    self.failed_closes.remove(&issue);
+                    Outcome::done()
+                }
+                Err(e) => {
+                    self.failed_closes.insert(issue);
+                    Outcome::Failed(e.to_string())
+                }
+            },
             Called::Retitled {
                 issue,
                 title,
@@ -1909,7 +1960,7 @@ impl Trackers {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use temet_work_core::host::{carry_out_here, due_here};
+    use temet_work_core::host::{Reported, carry_out_here, due_here};
     use temet_work_core::ids::{AgentId, GroupId};
 
     fn issue(key: &str, milestone: Option<&str>) -> TrackedIssue {
@@ -2479,7 +2530,33 @@ mod tests {
                 i.closed_by_loop = by_loop;
             }
         }
-        let polled = due_here(&mut part, &w, 1);
+        let source = ProjectId::new("ankh");
+        let due = part.due(&w, 1);
+        let mut asked = Vec::new();
+        let mut events = due.events;
+        for work in due.work {
+            match part.settled(work.wait(), &w, 1) {
+                Outcome::Done {
+                    events: more,
+                    effects,
+                } => {
+                    events.extend(more);
+                    asked.extend(effects);
+                }
+                other => panic!("{other:?}"),
+            }
+        }
+        assert_eq!(
+            asked,
+            [Effect::Close {
+                issue: IssueId::new(source.0.as_str(), "2")
+            }],
+            "the sync asks for the close; it closes nothing itself"
+        );
+        let polled = Reported {
+            events,
+            problem: part.problem(),
+        };
         let synced: Vec<&str> = polled
             .events
             .iter()
@@ -2512,6 +2589,38 @@ mod tests {
             carry_out_here(&mut part, &unknown, &w, 0),
             Outcome::Failed(_)
         ));
+    }
+
+    fn refusing_close(closed: bool) -> FakeTracker {
+        let mut tracker = fake();
+        tracker.issues[1].1.closed = closed;
+        tracker.refuse_close = Some("Validation Failed (HTTP 422)".into());
+        tracker
+    }
+
+    #[test]
+    fn a_refused_close_of_an_issue_the_tracker_shows_closed_is_done() {
+        let w = configured();
+        let mut part = Trackers::default();
+        part.add(Box::new(refusing_close(true)));
+        let close = Effect::Close {
+            issue: IssueId::new("ankh", "2"),
+        };
+        assert_eq!(carry_out_here(&mut part, &close, &w, 0), Outcome::done());
+    }
+
+    #[test]
+    fn a_refused_close_of_an_issue_the_tracker_shows_open_fails_with_the_refusal() {
+        let w = configured();
+        let mut part = Trackers::default();
+        part.add(Box::new(refusing_close(false)));
+        let close = Effect::Close {
+            issue: IssueId::new("ankh", "2"),
+        };
+        assert_eq!(
+            carry_out_here(&mut part, &close, &w, 0),
+            Outcome::Failed("Validation Failed (HTTP 422)".into())
+        );
     }
 
     #[test]

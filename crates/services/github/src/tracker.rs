@@ -289,7 +289,10 @@ impl Tracker for GitHub {
     }
 
     /// Closing an issue already closed, as a pull request that said "Closes #N"
-    /// closes it on merge, is not an error.
+    /// closes it on merge, is not an error. A close sent while GitHub is closing
+    /// the issue itself can still be refused, as it was with a 422 on 1 Dec
+    /// 2026; the tracker part then asks `closed` and counts a closed issue as
+    /// done.
     fn close<'a>(&'a self, project: &'a str, key: &'a str) -> Call<'a, ()> {
         Box::pin(async move {
             self.api()?
