@@ -109,10 +109,11 @@ Uninstall with `cargo uninstall temet-work`. Then delete `~/.config/temet-work/`
 `~/.local/state/temet-work/` to remove its data. The trust entries in `~/.claude.json`, on
 each machine a work folder was on or an agent ran on, stay until you remove them, and so do the
 `readers/` folders made on other machines. The agents it started run in herdr-core terminals labelled
-`owner=temet-work`, and keep running until you stop them. Agents started on tmux run in the
-daemon's own tmux server, `tmux -L temet-work-XXXXXXXX`, until you stop it with
-`tmux -L temet-work-XXXXXXXX kill-server`. Each also carries `herdr.space`,
+`owner=temet-work`, and keep running until you stop them. Each herdr terminal also carries `herdr.space`,
 `herdr.tab` and `herdr.name`, so the herdr app shows it in its group's space, in its issue's
 tab, or for an investigator in a tab of its own. A herdr app that shows a terminal turns
 herdr-core's `keep` on for it and adds a `where` label (`docs/findings/herdr-core.md`,
-Labels).
+Labels). Agents started on tmux run in the daemon's own tmux server,
+`tmux -L temet-work-XXXXXXXX`, until you stop it with `tmux -L temet-work-XXXXXXXX
+kill-server`. Their sessions carry the start's labels, `owner` and `program`, and no `herdr.*`
+label.

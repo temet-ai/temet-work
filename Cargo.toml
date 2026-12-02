@@ -48,7 +48,7 @@ gitlab = { path = "crates/services/gitlab", default-features = false }
 jira = { path = "crates/services/jira", default-features = false }
 herdr = { path = "crates/services/herdr", default-features = false }
 tmux = { path = "crates/services/tmux", default-features = false }
-claude ={ path = "crates/services/claude", default-features = false }
+claude = { path = "crates/services/claude", default-features = false }
 codex = { path = "crates/services/codex", default-features = false }
 gemini = { path = "crates/services/gemini", default-features = false }
 opencode = { path = "crates/services/opencode", default-features = false }

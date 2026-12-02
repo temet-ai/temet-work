@@ -1445,6 +1445,18 @@ impl Runners {
                 keep.push(m);
                 continue;
             }
+            // Its runner cannot tell its state: it may be in a turn, or at a
+            // prompt the runner does not know, so nothing is typed into it
+            // until its runner reads a state again.
+            let id = AgentId::new(m.agent.clone());
+            if seen
+                .get(&id)
+                .or_else(|| world.agents.get(&id).map(|a| &a.state))
+                == Some(&AgentState::Unknown)
+            {
+                keep.push(m);
+                continue;
+            }
             // Busy, at a prompt or unreachable last time, or a send already
             // going: it waits its turn.
             if self.cannot_send(&m.agent, now_ms) {
@@ -4274,6 +4286,42 @@ mod tests {
             vec![AgentState::Unknown]
         );
         assert_eq!(w.agents[&author].state, AgentState::Unknown);
+    }
+
+    #[test]
+    fn a_fix_waits_while_its_author_is_unknown_and_reaches_it_once_its_runner_reads_it_idle() {
+        let issue = IssueId::new("ankh", "1");
+        let mut w = world();
+        at_stage(&mut w, temet_work_core::model::Stage::Fixing { round: 1 });
+        let (mut part, handle) = shared();
+        let author = run(&mut part, &mut w, &["claude"]);
+        w.issues.get_mut(&issue).expect("there").told = false;
+        let t1 = TerminalId("t1".into());
+        handle.fake.lock().expect("fake").work(&t1);
+        states_at(&mut part, &mut w, &author, 0);
+        handle.fake.lock().expect("fake").no_status(&t1);
+        states_at(&mut part, &mut w, &author, 1_000);
+        assert_eq!(w.agents[&author].state, AgentState::Unknown);
+        let fix = Effect::RequestFix {
+            issue: issue.clone(),
+            points: vec!["no test for a stopped clock".into()],
+        };
+        assert_eq!(carry(&mut part, &fix, &w), Outcome::done());
+        for minute in [1, 2, 5] {
+            let polled = step(&mut part, &mut w, minute * 60_000);
+            assert!(
+                !polled.iter().any(|e| matches!(e, Event::Told { .. })),
+                "at {minute} min: {polled:?}"
+            );
+        }
+        assert!(!screen_of(&handle.fake).contains("stopped clock"));
+        assert_eq!(part.waiting(), 1);
+        // Its runner reads it between turns again: the fix goes.
+        handle.fake.lock().expect("fake").unblock(&t1);
+        let polled = step(&mut part, &mut w, 6 * 60_000);
+        assert!(polled.contains(&Event::Told { issue }), "{polled:?}");
+        assert!(screen_of(&handle.fake).contains("- no test for a stopped clock"));
+        assert_eq!(part.waiting(), 0);
     }
 
     #[test]

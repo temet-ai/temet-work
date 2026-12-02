@@ -89,6 +89,10 @@ struct Shared {
     /// Whether the next poll is the first, or the first after tmux could not
     /// be read: it lists every session in full and sweeps old scripts.
     read_before: bool,
+    /// The sessions this runner has started that no poll has seen gone. A
+    /// name goes in before its script is written, so a sweep never removes
+    /// the script of a start that began after the poll listed the sessions.
+    started: BTreeSet<String>,
     wake: Wake,
 }
 
@@ -214,6 +218,7 @@ fn poll(server: &Server, shared: &Mutex<Shared>) {
             .collect();
         for name in vanished {
             let turns = s.known.remove(&name).map(|k| k.turns);
+            s.started.remove(&name);
             s.updates.push(Update {
                 terminal: TerminalId(name),
                 labels: BTreeMap::new(),
@@ -246,6 +251,7 @@ fn poll(server: &Server, shared: &Mutex<Shared>) {
             };
             if status == Status::Gone {
                 s.known.remove(&session.name);
+                s.started.remove(&session.name);
             } else {
                 s.known.insert(session.name, Known { status, turns });
                 if first {
@@ -266,7 +272,7 @@ fn poll(server: &Server, shared: &Mutex<Shared>) {
         let _ = server.set_turns(&name, turns);
     }
     if first {
-        server.sweep(&live);
+        server.sweep(|name| live.contains(name) || lock(shared).started.contains(name));
     }
     if let Some(wake) = wake {
         wake.wake();
@@ -499,13 +505,18 @@ impl Runner for Tmux {
         let server = self.server();
         for _ in 0..100 {
             let name = format!("{base}-{}", self.next.fetch_add(1, Ordering::SeqCst));
-            match server.start(
+            lock(&self.shared).started.insert(name.clone());
+            let started = server.start(
                 &name,
                 &start.cwd,
                 &start.program.argv,
                 &start.program.env,
                 &labels,
-            ) {
+            );
+            if started.is_err() {
+                lock(&self.shared).started.remove(&name);
+            }
+            match started {
                 Ok(()) => {
                     self.start_polling();
                     return Ok(TerminalId(name));
@@ -841,6 +852,58 @@ mod tests {
         assert!(!scripts.join("author-9-9.sh").exists());
         assert!(
             scripts.join("author-1-1.sh").exists(),
+            "its pane has not read it"
+        );
+    }
+
+    /// tmux in memory that starts a session through the runner just after the
+    /// first list of sessions is read, as a start on the daemon's loop can
+    /// while the poll thread reads screens.
+    struct StartsDuringList {
+        tmux: Emulated,
+        runner: std::sync::OnceLock<Tmux>,
+        done: std::sync::atomic::AtomicBool,
+    }
+
+    impl crate::shell::Shell for StartsDuringList {
+        fn run(
+            &self,
+            call: &crate::shell::Call,
+            limit: Duration,
+        ) -> Result<crate::shell::Ran, crate::shell::ShellError> {
+            let ran = self.tmux.run(call, limit);
+            if call.argv.iter().any(|a| a == "list-panes")
+                && !self.done.swap(true, Ordering::SeqCst)
+                && let Some(runner) = self.runner.get()
+            {
+                runner
+                    .start(&start_of("author-2", &["claude"]))
+                    .expect("start");
+            }
+            ran
+        }
+    }
+
+    #[test]
+    fn a_session_started_while_the_first_poll_reads_keeps_its_script() {
+        let shell = Arc::new(StartsDuringList {
+            tmux: Emulated::default(),
+            runner: std::sync::OnceLock::new(),
+            done: std::sync::atomic::AtomicBool::new(false),
+        });
+        let runner = Tmux::default()
+            .shell(shell.clone())
+            .scripts(&folder("race"))
+            .seed(1)
+            .by_hand();
+        let _ = shell.runner.set(runner.clone());
+        runner.poll_now();
+        assert!(
+            shell.done.load(Ordering::SeqCst),
+            "it started during the poll"
+        );
+        assert!(
+            runner.server().script_path("author-2-1").exists(),
             "its pane has not read it"
         );
     }

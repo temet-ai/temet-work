@@ -213,14 +213,18 @@ impl Server {
         }
         std::fs::set_permissions(&self.scripts, std::fs::Permissions::from_mode(0o700))
             .map_err(failed)?;
+        // A script of this name is another start's, whose pane may not have read
+        // it yet: the name is taken, and that script is left as it is.
         let path = self.script_path(name);
         let mut file = std::fs::OpenOptions::new()
             .write(true)
-            .create(true)
-            .truncate(true)
+            .create_new(true)
             .mode(0o600)
             .open(&path)
-            .map_err(failed)?;
+            .map_err(|e| match e.kind() {
+                std::io::ErrorKind::AlreadyExists => ServerError::Taken,
+                _ => failed(e),
+            })?;
         file.write_all(text.as_bytes()).map_err(failed)?;
         Ok(path)
     }
@@ -230,7 +234,8 @@ impl Server {
     /// script file of mode 0600 that the pane's `sh` removes as it reads it,
     /// so no tmux command line holds them. The labels and the turn count are
     /// set in the same tmux call that makes the session. A start that fails
-    /// removes its script.
+    /// removes its script, which is its own: a name whose script is already
+    /// there is [`ServerError::Taken`] before anything is written.
     pub fn start(
         &self,
         name: &str,
@@ -399,9 +404,11 @@ impl Server {
         .map(|_| ())
     }
 
-    /// Removes each start script whose session is not in `live`, as one left
-    /// by a daemon that ended between writing it and its pane reading it.
-    pub fn sweep(&self, live: &BTreeSet<String>) {
+    /// Removes each start script whose session `keep` does not name, as one
+    /// left by a daemon that ended between writing it and its pane reading it.
+    /// `keep` is asked for each script as it is found, so a caller can name a
+    /// session whose start began after its list of sessions was read.
+    pub fn sweep(&self, keep: impl Fn(&str) -> bool) {
         let Ok(entries) = std::fs::read_dir(&self.scripts) else {
             return;
         };
@@ -409,7 +416,7 @@ impl Server {
             let path = entry.path();
             let stem = path.file_stem().map(|s| s.to_string_lossy().into_owned());
             let is_script = path.extension().is_some_and(|e| e == "sh");
-            if is_script && stem.is_some_and(|s| !live.contains(&s)) {
+            if is_script && stem.is_some_and(|s| !keep(&s)) {
                 let _ = std::fs::remove_file(&path);
             }
         }
@@ -532,7 +539,24 @@ mod tests {
             )
         };
         start().expect("start");
+        let script = server.script_path("a-1");
+        let written = std::fs::read_to_string(&script).expect("its script");
+        // Its pane has not read its script yet: a second start of the name is
+        // taken, and leaves that script as it was.
+        let again = server.start(
+            "a-1",
+            Path::new("/srv"),
+            &["claude".into()],
+            &[("TEMET_WORK_AGENT_TOKEN".into(), "octarine".into())],
+            &BTreeMap::new(),
+        );
+        assert_eq!(again, Err(ServerError::Taken));
+        assert_eq!(std::fs::read_to_string(&script).ok(), Some(written));
+        // Its pane has read it: tmux finds the name taken, and the second
+        // start's own script goes.
+        std::fs::remove_file(&script).expect("read by its pane");
         assert_eq!(start(), Err(ServerError::Taken));
+        assert!(!script.exists());
         assert_eq!(server.screen("b-1"), Err(ServerError::NoSession));
     }
 
@@ -545,7 +569,7 @@ mod tests {
         }
         std::fs::write(dir.join("notes.txt"), "kept").expect("write");
         let server = Server::new(Arc::new(Emulated::default()), "temet-work", dir.clone());
-        server.sweep(&BTreeSet::from(["live-1".to_string()]));
+        server.sweep(|name| name == "live-1");
         assert!(dir.join("live-1.sh").exists());
         assert!(!dir.join("gone-2.sh").exists());
         assert!(dir.join("notes.txt").exists());
