@@ -51,7 +51,10 @@ pub fn check(mirror: &dyn Mirror, harness: &mut dyn Harness) -> Result<(), Strin
     ] {
         ensure(state.get(key).is_some(), &format!("the state has no {key}"))?;
     }
-    ensure(state.get("pending").is_none(), "the service gave pending, which is the part's")?;
+    ensure(
+        state.get("pending").is_none(),
+        "the service gave pending, which is the part's",
+    )?;
 
     // A new issue is made once and is in the next state.
     let first = Write::Issue {
@@ -61,11 +64,15 @@ pub fn check(mirror: &dyn Mirror, harness: &mut dyn Harness) -> Result<(), Strin
         milestone: None,
     };
     let before = harness.writes();
-    let made = block_on(mirror.write(&repo, &first)).map_err(|f| format!("a new issue: {}", f.why))?;
+    let made =
+        block_on(mirror.write(&repo, &first)).map_err(|f| format!("a new issue: {}", f.why))?;
     let Written::Issue { issue: number, .. } = made else {
         return Err(format!("a new issue gave {made:?}"));
     };
-    ensure(harness.writes() == before + 1, "a new issue reached the service more than once")?;
+    ensure(
+        harness.writes() == before + 1,
+        "a new issue reached the service more than once",
+    )?;
     let state = block_on(mirror.state(&repo)).map_err(|f| format!("the state: {}", f.why))?;
     ensure(
         state["issues"]
@@ -92,7 +99,11 @@ pub fn check(mirror: &dyn Mirror, harness: &mut dyn Harness) -> Result<(), Strin
     }
     match block_on(mirror.find(&repo, &second, 0)) {
         Ok(Some(Written::Issue { issue, .. })) if issue != number => (),
-        other => return Err(format!("the issue whose answer was lost was not found: {other:?}")),
+        other => {
+            return Err(format!(
+                "the issue whose answer was lost was not found: {other:?}"
+            ));
+        }
     }
 
     // Labels and a milestone are set on an issue.
@@ -110,8 +121,15 @@ pub fn check(mirror: &dyn Mirror, harness: &mut dyn Harness) -> Result<(), Strin
         milestone: None,
     };
     match block_on(mirror.write(&repo, &moved)) {
-        Ok(Written::Move { issue: n, milestone: None }) if n == issue => (),
-        other => return Err(format!("taking an issue out of its milestone gave {other:?}")),
+        Ok(Written::Move {
+            issue: n,
+            milestone: None,
+        }) if n == issue => (),
+        other => {
+            return Err(format!(
+                "taking an issue out of its milestone gave {other:?}"
+            ));
+        }
     }
 
     // A merge is made once, then found, and a second is refused.

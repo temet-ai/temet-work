@@ -81,7 +81,12 @@ fn pull(number: u64, branch: &str, sha: &str, state: &str, merged: bool) -> Valu
 
 impl Stand {
     fn new() -> Self {
-        let mut prs = issue(2, "A pull request, as the issue list holds it", "open", None);
+        let mut prs = issue(
+            2,
+            "A pull request, as the issue list holds it",
+            "open",
+            None,
+        );
         prs["pull_request"] = json!({});
         let state = Arc::new(Mutex::new(State {
             issues: vec![
@@ -249,9 +254,7 @@ fn route(state: &mut State, method: &str, path: &str, body: &Value) -> (u16, Val
             } else {
                 "open"
             };
-            let creator = query
-                .split('&')
-                .find_map(|kv| kv.strip_prefix("creator="));
+            let creator = query.split('&').find_map(|kv| kv.strip_prefix("creator="));
             let list = state
                 .issues
                 .iter()
@@ -292,12 +295,14 @@ fn route(state: &mut State, method: &str, path: &str, body: &Value) -> (u16, Val
             let mut made = issue(n, body["title"].as_str().unwrap_or(""), "open", None);
             made["body"] = body["body"].clone();
             made["created_at"] = json!(iso(now_ms()));
-            made["labels"] = json!(body["labels"]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .map(|l| json!({"name": l, "color": "888888"}))
-                .collect::<Vec<_>>());
+            made["labels"] = json!(
+                body["labels"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .map(|l| json!({"name": l, "color": "888888"}))
+                    .collect::<Vec<_>>()
+            );
             made["milestone"] = body["milestone"]
                 .as_u64()
                 .map_or(Value::Null, |m| json!({"number": m}));
@@ -336,7 +341,10 @@ fn route(state: &mut State, method: &str, path: &str, body: &Value) -> (u16, Val
                 p["state"] = json!("closed");
                 p["merged_at"] = json!(iso(now_ms()));
                 p["merge_commit_sha"] = json!("m3rg3d");
-                (200, json!({"sha": "m3rg3d", "merged": true, "message": "Pull Request successfully merged"}))
+                (
+                    200,
+                    json!({"sha": "m3rg3d", "merged": true, "message": "Pull Request successfully merged"}),
+                )
             }
             None => missing,
         },
@@ -381,7 +389,10 @@ fn the_state_has_the_cache_files_shape() {
     assert_eq!(state["url"], format!("https://example.com/{REPO}"));
     assert_eq!(state["default_branch"], "main");
     assert_eq!(state["following"], false);
-    assert_eq!(state["branches"], json!({"main": "mmm", "misc": "ccc", "vimes-boots": "aaa"}));
+    assert_eq!(
+        state["branches"],
+        json!({"main": "mmm", "misc": "ccc", "vimes-boots": "aaa"})
+    );
     assert_eq!(
         state["milestones"],
         json!([{"number": 1, "title": "Night Watch", "state": "open", "description": "",
@@ -401,7 +412,10 @@ fn the_state_has_the_cache_files_shape() {
     assert_eq!(one["depends"], json!([2]));
     assert_eq!(one["related"], json!([3]));
     assert_eq!(one["milestone"], 1);
-    assert_eq!(one["labels"], json!([{"name": "area: boots", "color": "#d94fb0"}]));
+    assert_eq!(
+        one["labels"],
+        json!([{"name": "area: boots", "color": "#d94fb0"}])
+    );
     assert_eq!(one["assignees"], json!(["vimes"]));
     assert_eq!(one["linked_branches"], json!(["misc"]));
     // Closed in the last week only, with when.
@@ -503,7 +517,10 @@ fn a_refused_merge_and_a_missing_issue_fail_for_good() {
         issue: 99,
         milestone: Some(1),
     };
-    assert_eq!(wait(github.write(REPO, &gone)).expect_err("missing").after, After::Refused);
+    assert_eq!(
+        wait(github.write(REPO, &gone)).expect_err("missing").after,
+        After::Refused
+    );
 }
 
 #[test]

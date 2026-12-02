@@ -28,7 +28,10 @@ pub fn milestones(items: &[Value]) -> Vec<Value> {
         let key = |m: &Value| {
             (
                 m["state"] != "open",
-                m["due_on"].as_str().map(str::to_string).unwrap_or_else(|| "~".into()),
+                m["due_on"]
+                    .as_str()
+                    .map(str::to_string)
+                    .unwrap_or_else(|| "~".into()),
                 m["number"].as_u64().unwrap_or(0),
             )
         };
@@ -41,7 +44,13 @@ pub fn milestones(items: &[Value]) -> Vec<Value> {
 /// outside `A-Za-z0-9-._~` as `%XX` (`area: board` is `area%3A%20board`).
 pub fn path_part(s: &str) -> String {
     s.bytes()
-        .map(|b| if b.is_ascii_alphanumeric() || b"-._~".contains(&b) { (b as char).to_string() } else { format!("%{b:02X}") })
+        .map(|b| {
+            if b.is_ascii_alphanumeric() || b"-._~".contains(&b) {
+                (b as char).to_string()
+            } else {
+                format!("%{b:02X}")
+            }
+        })
         .collect()
 }
 
@@ -137,8 +146,14 @@ pub fn added_by_temet(line: &str) -> bool {
 fn numbers_on(body: &str, word: &str, keep: impl Fn(&str) -> bool) -> Vec<u64> {
     let mut out = Vec::new();
     for line in body.lines().filter(|l| keep(l)) {
-        let t = line.trim_start().trim_start_matches(['-', '*', '>']).trim_start();
-        if !t.get(..word.len()).is_some_and(|w| w.eq_ignore_ascii_case(word)) {
+        let t = line
+            .trim_start()
+            .trim_start_matches(['-', '*', '>'])
+            .trim_start();
+        if !t
+            .get(..word.len())
+            .is_some_and(|w| w.eq_ignore_ascii_case(word))
+        {
             continue;
         }
         let rest = &t[word.len()..];
@@ -147,7 +162,10 @@ fn numbers_on(body: &str, word: &str, keep: impl Fn(&str) -> bool) -> Vec<u64> {
             continue;
         }
         for (at, _) in rest.match_indices('#') {
-            let digits: String = rest[at + 1..].chars().take_while(char::is_ascii_digit).collect();
+            let digits: String = rest[at + 1..]
+                .chars()
+                .take_while(char::is_ascii_digit)
+                .collect();
             if let Ok(n) = digits.parse::<u64>()
                 && !out.contains(&n)
             {
@@ -165,15 +183,22 @@ pub fn linked_issue(pr: &Value) -> Option<u64> {
         let rest = b.strip_prefix("issue-")?;
         let digits: String = rest.chars().take_while(char::is_ascii_digit).collect();
         let after = &rest[digits.len()..];
-        (after.is_empty() || after.starts_with('-')).then(|| digits.parse().ok()).flatten()
+        (after.is_empty() || after.starts_with('-'))
+            .then(|| digits.parse().ok())
+            .flatten()
     });
     from_branch.or_else(|| {
         let body = pr["body"].as_str()?.to_ascii_lowercase();
-        let words = ["close", "closes", "closed", "fix", "fixes", "fixed", "resolve", "resolves", "resolved"];
+        let words = [
+            "close", "closes", "closed", "fix", "fixes", "fixed", "resolve", "resolves", "resolved",
+        ];
         words.iter().find_map(|w| {
             body.match_indices(&format!("{w} #")).find_map(|(at, m)| {
                 let starts_word = at == 0 || !body.as_bytes()[at - 1].is_ascii_alphanumeric();
-                let digits: String = body[at + m.len()..].chars().take_while(char::is_ascii_digit).collect();
+                let digits: String = body[at + m.len()..]
+                    .chars()
+                    .take_while(char::is_ascii_digit)
+                    .collect();
                 starts_word.then(|| digits.parse().ok()).flatten()
             })
         })
@@ -188,7 +213,11 @@ pub fn pulls(items: &[Value]) -> Vec<Value> {
         .iter()
         .filter_map(|p| {
             let issue = linked_issue(p);
-            let state = if !p["merged_at"].is_null() { "merged" } else { p["state"].as_str().unwrap_or("open") };
+            let state = if !p["merged_at"].is_null() {
+                "merged"
+            } else {
+                p["state"].as_str().unwrap_or("open")
+            };
             if issue.is_none() && state != "open" {
                 return None;
             }
@@ -220,11 +249,20 @@ pub fn pulls(items: &[Value]) -> Vec<Value> {
 
 /// The paths a pull request changed, from `pulls/P/files`.
 pub fn files(items: &[Value]) -> Vec<String> {
-    items.iter().filter_map(|f| f["filename"].as_str().map(str::to_string)).collect()
+    items
+        .iter()
+        .filter_map(|f| f["filename"].as_str().map(str::to_string))
+        .collect()
 }
 
 /// The conclusions of a check run that failed.
-pub const FAILED: [&str; 5] = ["failure", "timed_out", "cancelled", "action_required", "startup_failure"];
+pub const FAILED: [&str; 5] = [
+    "failure",
+    "timed_out",
+    "cancelled",
+    "action_required",
+    "startup_failure",
+];
 
 /// Branch names by issue number.
 pub type Linked = BTreeMap<u64, Vec<String>>;
@@ -243,29 +281,41 @@ nodes { number linkedBranches(first: 10) { nodes { ref { name repository { nameW
 pub fn linked_branches(answer: &Value, repo: &str) -> Result<(Linked, Option<String>), String> {
     let issues = &answer["data"]["repository"]["issues"];
     if issues.is_null() {
-        let why = answer["errors"][0]["message"].as_str().unwrap_or("GitHub's answer has no issues");
+        let why = answer["errors"][0]["message"]
+            .as_str()
+            .unwrap_or("GitHub's answer has no issues");
         return Err(format!("the linked branches were not read: {why}"));
     }
     let mut out = BTreeMap::new();
     for issue in issues["nodes"].as_array().into_iter().flatten() {
-        let Some(n) = issue["number"].as_u64() else { continue };
+        let Some(n) = issue["number"].as_u64() else {
+            continue;
+        };
         let names: Vec<String> = issue["linkedBranches"]["nodes"]
             .as_array()
             .into_iter()
             .flatten()
-            .filter(|b| b["ref"]["repository"]["nameWithOwner"].as_str().is_some_and(|r| r.eq_ignore_ascii_case(repo)))
+            .filter(|b| {
+                b["ref"]["repository"]["nameWithOwner"]
+                    .as_str()
+                    .is_some_and(|r| r.eq_ignore_ascii_case(repo))
+            })
             .filter_map(|b| b["ref"]["name"].as_str().map(str::to_string))
             .collect();
         if !names.is_empty() {
             out.insert(n, names);
         }
     }
-    let next = (issues["pageInfo"]["hasNextPage"] == true).then(|| issues["pageInfo"]["endCursor"].as_str().map(str::to_string)).flatten();
+    let next = (issues["pageInfo"]["hasNextPage"] == true)
+        .then(|| issues["pageInfo"]["endCursor"].as_str().map(str::to_string))
+        .flatten();
     Ok((out, next))
 }
 
 fn failed(run: &Value) -> bool {
-    run["conclusion"].as_str().is_some_and(|c| FAILED.contains(&c))
+    run["conclusion"]
+        .as_str()
+        .is_some_and(|c| FAILED.contains(&c))
 }
 
 /// One word for a commit's check runs: `failed` when any failed, `running`
@@ -313,7 +363,15 @@ pub fn merge_state(pr: &Value) -> &'static str {
 
 /// Each branch's head, by name, from `branches`.
 pub fn branches(items: &[Value]) -> BTreeMap<String, String> {
-    items.iter().filter_map(|b| Some((b["name"].as_str()?.to_string(), b["commit"]["sha"].as_str()?.to_string()))).collect()
+    items
+        .iter()
+        .filter_map(|b| {
+            Some((
+                b["name"].as_str()?.to_string(),
+                b["commit"]["sha"].as_str()?.to_string(),
+            ))
+        })
+        .collect()
 }
 
 /// A commit's check runs, each as `{id, name, status, conclusion}`, from
@@ -351,7 +409,10 @@ mod tests {
         assert_eq!(linked_issue(&pr("issue-271", "")), Some(271));
         assert_eq!(linked_issue(&pr("issue-12-config", "")), Some(12));
         assert_eq!(linked_issue(&pr("issue-12x", "")), None);
-        assert_eq!(linked_issue(&pr("feature", "This change.\n\nCloses #44")), Some(44));
+        assert_eq!(
+            linked_issue(&pr("feature", "This change.\n\nCloses #44")),
+            Some(44)
+        );
         assert_eq!(linked_issue(&pr("feature", "Fixes #7 and more")), Some(7));
         assert_eq!(linked_issue(&pr("feature", "prefixes #7")), None);
         assert_eq!(linked_issue(&pr("feature", "see #7")), None);
@@ -361,11 +422,25 @@ mod tests {
     fn checks_are_one_word() {
         let runs = |v: Value| json!({"check_runs": v});
         assert_eq!(checks(&runs(json!([]))), None);
-        assert_eq!(checks(&runs(json!([{"status": "completed", "conclusion": "success"}]))), Some("passed"));
-        assert_eq!(checks(&runs(json!([{"status": "completed", "conclusion": "success"}, {"status": "in_progress", "conclusion": null}]))), Some("running"));
-        assert_eq!(checks(&runs(json!([{"status": "in_progress"}, {"status": "completed", "conclusion": "failure"}]))), Some("failed"));
+        assert_eq!(
+            checks(&runs(
+                json!([{"status": "completed", "conclusion": "success"}])
+            )),
+            Some("passed")
+        );
+        assert_eq!(
+            checks(&runs(
+                json!([{"status": "completed", "conclusion": "success"}, {"status": "in_progress", "conclusion": null}])
+            )),
+            Some("running")
+        );
+        assert_eq!(
+            checks(&runs(
+                json!([{"status": "in_progress"}, {"status": "completed", "conclusion": "failure"}])
+            )),
+            Some("failed")
+        );
     }
-
 
     #[test]
     fn merge_state_from_recorded_answers() {
@@ -397,10 +472,25 @@ mod tests {
         let failed = failed_checks(&runs);
         let names: Vec<&str> = failed.iter().map(|c| c["name"].as_str().unwrap()).collect();
         assert!(names.contains(&"Rust fast tests"));
-        assert!(!names.contains(&"CodeQL"), "a check that passed is not named");
-        assert!(!names.contains(&"Landed through a pull request"), "a skipped check is not named");
-        assert!(failed.iter().all(|c| c["url"].as_str().is_some_and(|u| u.starts_with("https://example.com/"))));
-        assert_eq!(failed_checks(&json!({"check_runs": [{"name": "x", "conclusion": "failure", "details_url": "https://ci.example/1"}]}))[0]["url"], "https://ci.example/1");
+        assert!(
+            !names.contains(&"CodeQL"),
+            "a check that passed is not named"
+        );
+        assert!(
+            !names.contains(&"Landed through a pull request"),
+            "a skipped check is not named"
+        );
+        assert!(failed.iter().all(|c| {
+            c["url"]
+                .as_str()
+                .is_some_and(|u| u.starts_with("https://example.com/"))
+        }));
+        assert_eq!(
+            failed_checks(
+                &json!({"check_runs": [{"name": "x", "conclusion": "failure", "details_url": "https://ci.example/1"}]})
+            )[0]["url"],
+            "https://ci.example/1"
+        );
         assert!(failed_checks(&json!({})).is_empty());
     }
 
@@ -418,7 +508,6 @@ mod tests {
         assert_eq!(out[1]["state"], "merged");
         assert_eq!(out[1]["issue"], 5);
     }
-
 
     #[test]
     fn linked_branches_keep_this_repositorys_and_the_cursor() {
@@ -438,7 +527,11 @@ mod tests {
         let last = json!({"data": {"repository": {"issues": {"pageInfo": {"hasNextPage": false, "endCursor": "x"}, "nodes": []}}}});
         assert_eq!(linked_branches(&last, "o/r").unwrap().1, None);
         let refused = json!({"errors": [{"message": "Resource not accessible by integration"}]});
-        assert!(linked_branches(&refused, "o/r").unwrap_err().contains("not accessible"));
+        assert!(
+            linked_branches(&refused, "o/r")
+                .unwrap_err()
+                .contains("not accessible")
+        );
     }
 
     #[test]
@@ -469,7 +562,10 @@ mod tests {
         assert_eq!(out[0]["number"], 4);
         assert_eq!(out[0]["milestone"], Value::Null);
         assert_eq!(out[1]["milestone"], 2);
-        assert_eq!(out[1]["labels"], json!([{"name": "bug", "color": "#d73a4a"}]));
+        assert_eq!(
+            out[1]["labels"],
+            json!([{"name": "bug", "color": "#d73a4a"}])
+        );
         assert_eq!(out[1]["body"], "");
     }
 
@@ -480,7 +576,10 @@ mod tests {
             json!({"number": 2, "title": "later", "state": "open", "due_on": null}),
             json!({"number": 3, "title": "soon", "state": "open", "due_on": "2026-12-01T00:00:00Z"}),
         ];
-        let titles: Vec<_> = milestones(&items).iter().map(|m| m["title"].clone()).collect();
+        let titles: Vec<_> = milestones(&items)
+            .iter()
+            .map(|m| m["title"].clone())
+            .collect();
         assert_eq!(titles, vec![json!("soon"), json!("later"), json!("old")]);
     }
 
@@ -492,7 +591,10 @@ mod tests {
         assert_eq!(depends_on("Depends on #2\n  depends on #9, #2"), vec![2, 9]);
         assert_eq!(depends_on("- Depends on #4"), vec![4]);
         assert_eq!(depends_on("Depends on #2\nSee #7 too"), vec![2]);
-        assert_eq!(depends_on("This one depends on #7 a little"), Vec::<u64>::new());
+        assert_eq!(
+            depends_on("This one depends on #7 a little"),
+            Vec::<u64>::new()
+        );
         assert_eq!(depends_on("Depends on nothing yet"), Vec::<u64>::new());
         assert_eq!(depends_on(""), Vec::<u64>::new());
     }
@@ -500,7 +602,12 @@ mod tests {
     #[test]
     fn an_issue_is_related_to_the_issues_its_related_lines_name() {
         assert_eq!(related_to("Related: #79"), vec![79]);
-        assert_eq!(related_to("Depends on #2\nrelated #5, #6\n- Related: #5 (added by TemeT: both in area: board)"), vec![5, 6]);
+        assert_eq!(
+            related_to(
+                "Depends on #2\nrelated #5, #6\n- Related: #5 (added by TemeT: both in area: board)"
+            ),
+            vec![5, 6]
+        );
         assert_eq!(related_to("Relatedly, #4 is close"), Vec::<u64>::new());
         assert_eq!(related_to("This is related to #4"), Vec::<u64>::new());
     }
@@ -513,14 +620,18 @@ mod tests {
         let body = "Depends on #5\n\nDepends on #6 (added by TemeT: both change main::main)\n\nRelated: #6";
         assert_eq!(depends_on(body), vec![5]);
         assert_eq!(related_to(body), vec![6]);
-        let items = vec![json!({"number": 9, "title": "x", "body": body, "html_url": "u", "labels": [], "assignees": [], "user": {"login": "a"}})];
+        let items = vec![
+            json!({"number": 9, "title": "x", "body": body, "html_url": "u", "labels": [], "assignees": [], "user": {"login": "a"}}),
+        ];
         assert_eq!(issues(&items)[0]["depends"], json!([5]));
         assert_eq!(issues(&items)[0]["related"], json!([6]));
     }
 
     #[test]
     fn an_issue_carries_what_it_depends_on() {
-        let items = vec![json!({"number": 5, "title": "x", "body": "Depends on #2", "html_url": "u", "labels": [], "assignees": [], "user": {"login": "a"}})];
+        let items = vec![
+            json!({"number": 5, "title": "x", "body": "Depends on #2", "html_url": "u", "labels": [], "assignees": [], "user": {"login": "a"}}),
+        ];
         assert_eq!(issues(&items)[0]["depends"], json!([2]));
     }
 }

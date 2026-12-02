@@ -95,8 +95,12 @@ pub trait Mirror: Send + Sync {
     /// What an earlier attempt at `write`, sent no earlier than `since_ms`,
     /// made, if the service shows it made anything. A write that is the same
     /// change when made twice, as setting labels, may answer none.
-    fn find<'a>(&'a self, repo: &'a str, write: &'a Write, since_ms: u64)
-    -> Call<'a, Option<Written>>;
+    fn find<'a>(
+        &'a self,
+        repo: &'a str,
+        write: &'a Write,
+        since_ms: u64,
+    ) -> Call<'a, Option<Written>>;
 }
 
 /// How many times a write that may have been made is looked for and sent
@@ -290,7 +294,11 @@ pub fn pending(world: &World, repo: &str, now_ms: u64) -> Value {
         .map(|(id, w)| (&w.asked_ms, id, w))
         .collect();
     out.sort_by(|a, b| (a.0, a.1).cmp(&(b.0, b.1)));
-    Value::Array(out.into_iter().map(|(_, id, w)| pending_entry(id, w)).collect())
+    Value::Array(
+        out.into_iter()
+            .map(|(_, id, w)| pending_entry(id, w))
+            .collect(),
+    )
 }
 
 impl Part for Mirrors {
@@ -313,7 +321,10 @@ impl Part for Mirrors {
                 continue;
             }
             if attempt.wait_until > now_ms {
-                due.next_ms = Some(due.next_ms.map_or(attempt.wait_until, |n| n.min(attempt.wait_until)));
+                due.next_ms = Some(
+                    due.next_ms
+                        .map_or(attempt.wait_until, |n| n.min(attempt.wait_until)),
+                );
                 continue;
             }
             // Asked for before this process started: an earlier one may have
@@ -358,17 +369,15 @@ impl Part for Mirrors {
         }
         let attempt = self.attempts.entry(id.clone()).or_default();
         attempt.running = false;
-        let failed = |why: String, status| {
-            Outcome::Done {
-                events: vec![Event::WriteFailed {
-                    id: id.clone(),
-                    repo: record.repo.clone(),
-                    kind: record.write.kind().into(),
-                    why,
-                    status,
-                }],
-                effects: Vec::new(),
-            }
+        let failed = |why: String, status| Outcome::Done {
+            events: vec![Event::WriteFailed {
+                id: id.clone(),
+                repo: record.repo.clone(),
+                kind: record.write.kind().into(),
+                why,
+                status,
+            }],
+            effects: Vec::new(),
         };
         match result {
             Ok(done) => {
@@ -398,7 +407,10 @@ impl Part for Mirrors {
                         let tries = attempt.unanswered;
                         self.attempts.remove(&id);
                         return failed(
-                            format!("no answer after {tries} tries, and none of them shows: {}", f.why),
+                            format!(
+                                "no answer after {tries} tries, and none of them shows: {}",
+                                f.why
+                            ),
                             f.status,
                         );
                     }

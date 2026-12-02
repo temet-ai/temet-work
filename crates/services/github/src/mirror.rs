@@ -112,11 +112,14 @@ impl GitHub {
         self.login
             .get_or_try_init(|| async {
                 let user = api.get("/user").await?;
-                user["login"].as_str().map(str::to_string).ok_or_else(|| Error {
-                    kind: Kind::Invalid,
-                    status: None,
-                    message: "GitHub named no user for the token".into(),
-                })
+                user["login"]
+                    .as_str()
+                    .map(str::to_string)
+                    .ok_or_else(|| Error {
+                        kind: Kind::Invalid,
+                        status: None,
+                        message: "GitHub named no user for the token".into(),
+                    })
             })
             .await
             .cloned()
@@ -255,8 +258,15 @@ async fn read(api: &Api, repo: &str, held: &mut Held, now: u64) -> Result<Value,
     reads.push(Box::pin(async { api.get(&r).await.map(|v| vec![v]) }));
     let mut got = all(reads).await.into_iter();
     let mut next = || got.next().unwrap_or_else(|| Ok(Vec::new()));
-    let (milestones, issues, labels, pulls, branches, closed, repo_object) =
-        (next()?, next()?, next()?, next()?, next()?, next()?, next()?);
+    let (milestones, issues, labels, pulls, branches, closed, repo_object) = (
+        next()?,
+        next()?,
+        next()?,
+        next()?,
+        next()?,
+        next()?,
+        next()?,
+    );
     let default_branch = repo_object
         .first()
         .and_then(|o| o["default_branch"].as_str())
@@ -312,23 +322,31 @@ async fn read(api: &Api, repo: &str, held: &mut Held, now: u64) -> Result<Value,
     let working: Vec<(u64, String, Value)> = pulls
         .iter()
         .filter(|p| p["state"] == "open" && !p["issue"].is_null())
-        .filter_map(|p| Some((p["number"].as_u64()?, p["sha"].as_str()?.to_string(), p["branch"].clone())))
+        .filter_map(|p| {
+            Some((
+                p["number"].as_u64()?,
+                p["sha"].as_str()?.to_string(),
+                p["branch"].clone(),
+            ))
+        })
         .collect();
     let mut asks: Vec<Read<'_, Value>> = Vec::new();
     for (n, sha, _) in &working {
         asks.push(Box::pin(get(api, format!("{r}/pulls/{n}"))));
-        asks.push(Box::pin(
-            get(api, format!("{r}/commits/{sha}/check-runs?per_page=100")),
-        ));
+        asks.push(Box::pin(get(
+            api,
+            format!("{r}/commits/{sha}/check-runs?per_page=100"),
+        )));
     }
     let head = heads.get(&default_branch).cloned();
     let head_apart = head
         .as_ref()
         .filter(|sha| !working.iter().any(|(_, s, _)| s == *sha));
     if let Some(sha) = head_apart {
-        asks.push(Box::pin(
-            get(api, format!("{r}/commits/{sha}/check-runs?per_page=100")),
-        ));
+        asks.push(Box::pin(get(
+            api,
+            format!("{r}/commits/{sha}/check-runs?per_page=100"),
+        )));
     }
     let mut answers = all(asks).await.into_iter();
     let mut checks_by_sha = serde_json::Map::new();
@@ -439,7 +457,11 @@ impl Mirror for GitHub {
             let r = format!("/repos/{repo}");
             let number = |v: &Value, what: &str| {
                 v[what].as_u64().ok_or_else(|| {
-                    Failure::new(After::Unknown, format!("GitHub's answer has no {what}"), None)
+                    Failure::new(
+                        After::Unknown,
+                        format!("GitHub's answer has no {what}"),
+                        None,
+                    )
                 })
             };
             let result = match write {
@@ -453,7 +475,10 @@ impl Mirror for GitHub {
                     if let Some(m) = milestone {
                         ask["milestone"] = json!(m);
                     }
-                    let made = api.post(&format!("{r}/issues"), &ask).await.map_err(failure);
+                    let made = api
+                        .post(&format!("{r}/issues"), &ask)
+                        .await
+                        .map_err(failure);
                     made.and_then(|v| {
                         Ok(Written::Issue {
                             issue: number(&v, "number")?,
@@ -462,7 +487,10 @@ impl Mirror for GitHub {
                     })
                 }
                 Write::Labels { issue, labels } => api
-                    .put(&format!("{r}/issues/{issue}/labels"), &json!({"labels": labels}))
+                    .put(
+                        &format!("{r}/issues/{issue}/labels"),
+                        &json!({"labels": labels}),
+                    )
                     .await
                     .map_err(failure)
                     .map(|v| Written::Labels {
@@ -475,7 +503,10 @@ impl Mirror for GitHub {
                             .collect(),
                     }),
                 Write::Move { issue, milestone } => api
-                    .patch(&format!("{r}/issues/{issue}"), &json!({"milestone": milestone}))
+                    .patch(
+                        &format!("{r}/issues/{issue}"),
+                        &json!({"milestone": milestone}),
+                    )
                     .await
                     .map_err(failure)
                     .map(|v| Written::Move {
@@ -530,7 +561,11 @@ impl Mirror for GitHub {
                     Ok(made
                         .iter()
                         .filter(|i| i.get("pull_request").is_none())
-                        .filter(|i| i["created_at"].as_str().is_some_and(|at| at >= since.as_str()))
+                        .filter(|i| {
+                            i["created_at"]
+                                .as_str()
+                                .is_some_and(|at| at >= since.as_str())
+                        })
                         .find(|i| i["title"] == *title && i["body"].as_str().unwrap_or("") == body)
                         .and_then(|i| {
                             Some(Written::Issue {
@@ -540,7 +575,10 @@ impl Mirror for GitHub {
                         }))
                 }
                 Write::Merge { pull, .. } => {
-                    let p = api.get(&format!("{r}/pulls/{pull}")).await.map_err(failure)?;
+                    let p = api
+                        .get(&format!("{r}/pulls/{pull}"))
+                        .await
+                        .map_err(failure)?;
                     Ok((p["merged"] == true).then(|| Written::Merge {
                         pull: *pull,
                         sha: p["merge_commit_sha"].as_str().unwrap_or("").to_string(),

@@ -1,8 +1,8 @@
 use std::sync::Arc;
 
 use serde_json::Value;
-use temet_work_core::write::{Progress, Write, Written};
 use temet_work_core::work::block_on;
+use temet_work_core::write::{Progress, Write, Written};
 use temet_work_core::{Command, Event, Outcome, Part, World};
 
 use crate::contract::{self, Harness};
@@ -39,7 +39,10 @@ impl Harness for Fake {
 #[test]
 fn the_fake_passes_the_contract() {
     let fake = Arc::new(FakeMirror::default());
-    assert_eq!(contract::check(fake.as_ref(), &mut Fake(fake.clone())), Ok(()));
+    assert_eq!(
+        contract::check(fake.as_ref(), &mut Fake(fake.clone())),
+        Ok(())
+    );
 }
 
 fn kettle() -> Write {
@@ -153,7 +156,13 @@ fn a_write_whose_answer_was_lost_is_found_and_not_made_again() {
     assert_eq!(due.next_ms, Some(2_000 + RETRY_MS));
     let events = round(&mut part, &mut world, 2_000 + RETRY_MS);
     assert!(
-        matches!(&events[..], [Event::WriteDone { done: Written::Issue { issue: 1, .. }, .. }]),
+        matches!(
+            &events[..],
+            [Event::WriteDone {
+                done: Written::Issue { issue: 1, .. },
+                ..
+            }]
+        ),
         "{events:?}"
     );
     assert_eq!(fake.made().len(), 1);
@@ -169,7 +178,13 @@ fn a_write_from_an_earlier_process_is_looked_for_first() {
     block_on(fake.write(REPO, &kettle())).expect("made");
     let events = round(&mut part, &mut world, 1_000);
     assert!(
-        matches!(&events[..], [Event::WriteDone { done: Written::Issue { issue: 1, .. }, .. }]),
+        matches!(
+            &events[..],
+            [Event::WriteDone {
+                done: Written::Issue { issue: 1, .. },
+                ..
+            }]
+        ),
         "{events:?}"
     );
     assert_eq!(fake.made().len(), 1, "made only by the earlier process");
@@ -181,7 +196,11 @@ fn a_refused_write_fails_and_a_rate_limit_waits() {
     let mut world = World::default();
     round(&mut part, &mut world, 1_000);
     send(&mut world, 2_000, &write("omit-4", kettle())).expect("asked");
-    fake.fail(Failure::new(After::Wait(Some(90_000)), "API rate limit exceeded", Some(429)));
+    fake.fail(Failure::new(
+        After::Wait(Some(90_000)),
+        "API rate limit exceeded",
+        Some(429),
+    ));
     assert_eq!(round(&mut part, &mut world, 2_000), []);
     assert_eq!(part.due(&world, 3_000).next_ms, Some(90_000));
     fake.fail(Failure::new(After::Refused, "Validation Failed", Some(422)));
@@ -196,7 +215,10 @@ fn a_refused_write_fails_and_a_rate_limit_waits() {
             status: Some(422),
         }]
     );
-    assert!(matches!(world.writes["omit-4"].progress, Progress::Failed { .. }));
+    assert!(matches!(
+        world.writes["omit-4"].progress,
+        Progress::Failed { .. }
+    ));
     assert!(fake.made().is_empty());
 }
 
@@ -249,13 +271,27 @@ fn the_state_carries_the_repositorys_writes() {
     let s = state(&mut part, &world);
     assert_eq!(s["pending"][0]["state"], "done");
     assert_eq!(s["pending"][0]["issue"], 5);
-    assert!(s["issues"].as_array().expect("issues").iter().any(|i| i["number"] == 5));
+    assert!(
+        s["issues"]
+            .as_array()
+            .expect("issues")
+            .iter()
+            .any(|i| i["number"] == 5)
+    );
     // An hour after it finished, it is no longer listed.
     round(&mut part, &mut world, 3_000 + crate::KEPT_MS);
-    assert_eq!(state(&mut part, &world)["pending"], Value::Array(Vec::new()));
+    assert_eq!(
+        state(&mut part, &world)["pending"],
+        Value::Array(Vec::new())
+    );
     // Another repository's writes are not listed.
     let other = part
-        .read(&world, &Command::Repo { repo: "ankh-morpork/guild".into() })
+        .read(
+            &world,
+            &Command::Repo {
+                repo: "ankh-morpork/guild".into(),
+            },
+        )
         .expect("answers")
         .expect("an answer")
         .wait()

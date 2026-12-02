@@ -74,9 +74,9 @@ impl Write {
             }
             Self::Merge {
                 method: Some(m), ..
-            } if !["squash", "merge", "rebase"].contains(&m.as_str()) => Some(format!(
-                "a merge is squash, merge or rebase, not {m:?}"
-            )),
+            } if !["squash", "merge", "rebase"].contains(&m.as_str()) => {
+                Some(format!("a merge is squash, merge or rebase, not {m:?}"))
+            }
             _ => None,
         }
     }
@@ -230,7 +230,8 @@ mod tests {
 
     #[test]
     fn an_issue_needs_only_a_title() {
-        let w: Write = serde_json::from_str(r#"{"kind":"issue","title":"Vimes"}"#).expect("a write");
+        let w: Write =
+            serde_json::from_str(r#"{"kind":"issue","title":"Vimes"}"#).expect("a write");
         assert_eq!(
             w,
             Write::Issue {
@@ -240,7 +241,8 @@ mod tests {
                 milestone: None
             }
         );
-        let blank: Write = serde_json::from_str(r#"{"kind":"issue","title":" "}"#).expect("a write");
+        let blank: Write =
+            serde_json::from_str(r#"{"kind":"issue","title":" "}"#).expect("a write");
         assert!(blank.refusal().is_some());
     }
 
@@ -254,7 +256,10 @@ mod tests {
         };
         let line = r#"{"state":"done","kind":"issue","issue":161,"url":"https://example.com/watch/issues/161"}"#;
         assert_eq!(serde_json::to_string(&done).expect("json"), line);
-        assert_eq!(serde_json::from_str::<Progress>(line).expect("progress"), done);
+        assert_eq!(
+            serde_json::from_str::<Progress>(line).expect("progress"),
+            done
+        );
         let failed = Progress::Failed {
             kind: "merge".into(),
             why: "Pull Request is not mergeable".into(),
@@ -262,7 +267,10 @@ mod tests {
         };
         let line = r#"{"state":"failed","kind":"merge","why":"Pull Request is not mergeable","status":405}"#;
         assert_eq!(serde_json::to_string(&failed).expect("json"), line);
-        assert_eq!(serde_json::from_str::<Progress>(line).expect("progress"), failed);
+        assert_eq!(
+            serde_json::from_str::<Progress>(line).expect("progress"),
+            failed
+        );
     }
 
     #[test]

@@ -202,13 +202,14 @@ impl Mirror for FakeMirror {
                         issue: *n,
                         url: format!("https://example.com/{repo}/issues/{n}"),
                     }),
-                Write::Merge { pull, .. } => s
-                    .merged
-                    .get(&(repo.to_string(), *pull))
-                    .map(|sha| Written::Merge {
-                        pull: *pull,
-                        sha: sha.clone(),
-                    }),
+                Write::Merge { pull, .. } => {
+                    s.merged
+                        .get(&(repo.to_string(), *pull))
+                        .map(|sha| Written::Merge {
+                            pull: *pull,
+                            sha: sha.clone(),
+                        })
+                }
                 Write::Labels { .. } | Write::Move { .. } => None,
             })
         })

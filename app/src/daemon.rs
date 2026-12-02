@@ -244,11 +244,9 @@ pub async fn send(
     match reply {
         Reply::Done { text } => Ok(text),
         Reply::Refused { why } => Err(Problem::Refused { why }),
-        Reply::View { .. } | Reply::Repo { .. } | Reply::Write { .. } => {
-            Err(Problem::Unreadable {
-                why: "data in place of the command's answer".into(),
-            })
-        }
+        Reply::View { .. } | Reply::Repo { .. } | Reply::Write { .. } => Err(Problem::Unreadable {
+            why: "data in place of the command's answer".into(),
+        }),
     }
 }
 
