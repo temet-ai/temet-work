@@ -1064,7 +1064,11 @@ impl Runners {
     ) -> Vec<Work> {
         let mut counts = std::mem::take(&mut self.counts);
         let mut work = Vec::new();
-        for a in world.agents.values().filter(|a| world.waiting_on(a)) {
+        for a in world
+            .agents
+            .values()
+            .filter(|a| world.waiting_on(a) && world.looks_after(&a.id))
+        {
             let before = counts.remove(&a.id.0);
             work.extend(self.remind_one(world, a, before, seen, now_ms, next));
         }
@@ -1541,7 +1545,7 @@ impl Runners {
         let due: Vec<(AgentId, u64)> = world
             .agents
             .values()
-            .filter(|a| !world.before_move(a))
+            .filter(|a| !world.before_move(a) && world.looks_after(&a.id))
             .filter(|a| world.person_stopped(&a.id).is_none())
             .filter_map(|a| {
                 let at = limit_reset(a, seen)?;
@@ -4631,6 +4635,43 @@ mod tests {
             state: AgentState::Ended,
             lost: false,
         }));
+    }
+
+    /// An agent another daemon started, on an issue that daemon holds, is
+    /// that daemon's to remind and stop, though this one sees it waiting.
+    #[test]
+    fn an_idle_agent_of_another_daemons_issue_is_neither_reminded_nor_stopped() {
+        let mut w = world();
+        let mut part = runners();
+        let issue = IssueId::new("ankh", "1");
+        if let Some(i) = w.issues.get_mut(&issue) {
+            i.stage = temet_work_core::model::Stage::Working;
+        }
+        let author = run(&mut part, &mut w, &["cat"]);
+        w.claims = Some(temet_work_core::Claims {
+            daemon: "lancre".into(),
+            global: true,
+            others: [(temet_work_core::Stream::Issue(issue), "ankh".into())].into(),
+            ..Default::default()
+        });
+        let first = due_here(&mut part, &w, 0).events;
+        apply(&mut w, &first);
+        for n in 1..=3 {
+            let polled = due_here(&mut part, &w, n * 600_000).events;
+            assert!(
+                !polled.iter().any(|e| matches!(
+                    e,
+                    Event::AgentChanged {
+                        state: AgentState::Ended,
+                        ..
+                    }
+                )),
+                "{polled:?}"
+            );
+            apply(&mut w, &polled);
+        }
+        let screen = part.screen(&author.0).expect("screen");
+        assert!(!screen.contains("still waiting on you"), "{screen}");
     }
 
     #[test]

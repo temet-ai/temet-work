@@ -445,7 +445,9 @@ one. What it holds goes to the loop (`Input::Claims`) and into the world (`World
 
 The core decides only under those claims and applies every event. An issue's agents, merges,
 reviews, fixes and closes go out only under the issue's own claim; investigations and filed
-issues under `global`; worktree upkeep under the folder's project (`World::acts_on`). An event
+issues under `global`; worktree upkeep under the folder's project (`World::acts_on`). The
+runner reminds, stops and continues after a usage limit only the agents of issues its daemon
+decides for (`World::looks_after`), though it sees every agent waiting. An event
 whose stream another daemon holds is dropped where it is reported: that daemon reports it from
 its own parts. A batch keeps only the rows of the streams the daemon writes (`World::writes`,
 `World::owner`): those it holds, an issue no daemon holds of a project it holds, and a project

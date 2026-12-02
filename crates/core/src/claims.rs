@@ -144,6 +144,13 @@ impl World {
 
     /// The stream of `agent`'s issue, or the global stream for one on none,
     /// as an investigator, or one the world does not know.
+    /// Whether this daemon looks after `agent`: nudges it, stops it and
+    /// continues it after a usage limit. Only the daemon that decides for its
+    /// issue does, or for the global stream when it has none.
+    pub fn looks_after(&self, agent: &crate::ids::AgentId) -> bool {
+        self.decides(&self.agent_stream(agent))
+    }
+
     fn agent_stream(&self, agent: &crate::ids::AgentId) -> Stream {
         self.agents
             .get(agent)
