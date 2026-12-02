@@ -1,7 +1,7 @@
 # TemeT's stages for temet-work's own issues, the same loop as temet-herdr's.
 # There is no install stage: the live temet-workd service and
 # ~/.config/temet-work/config.toml are a person's to change (AGENTS.md, Rules).
-worktrees = 2
+worktrees = 3
 
 [[stage]]
 name = "plan"
