@@ -536,16 +536,3 @@ fn a_projection_an_older_daemon_sent_still_parses() {
     let read: PublicView = serde_json::from_str(newer).expect("a newer one parses");
     assert_eq!(read.projects[0].waiting, [Waiting::Unknown]);
 }
-
-/// Writes the fixture the test above parses. Run once, when it was made:
-/// `cargo test -p temet-work-core write_the_fixture -- --ignored`.
-#[test]
-#[ignore = "writes tests/fixtures/public-view-288.json, which is never written again"]
-fn write_the_fixture() {
-    let json = serde_json::to_string_pretty(&view()).expect("json") + "\n";
-    std::fs::write(
-        concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/public-view-288.json"),
-        json,
-    )
-    .expect("written");
-}
