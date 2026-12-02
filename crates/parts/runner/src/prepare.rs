@@ -139,6 +139,11 @@ if [ ! -e "$checkout/.git" ]; then
 	case $path in
 	"" | / | . | ..) fail "refusing to remove the folder '$path'" ;;
 	esac
+	# A worktree's .git is a file; a folder with a .git folder is a checkout
+	# of its own, which only a person removes.
+	if [ -d "$path/.git" ]; then
+		fail "refusing to remove $path: it is a checkout of its own, not a worktree of $checkout"
+	fi
 	run "rm -rf $path, whose checkout $checkout is gone" rm -rf -- "$path"
 	echo done
 	exit 0

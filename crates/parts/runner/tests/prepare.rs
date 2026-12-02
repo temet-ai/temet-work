@@ -916,6 +916,14 @@ fn a_worktree_whose_checkout_is_gone_is_removed_as_a_folder_and_nothing_else() {
             removed(),
             "{gone}"
         );
+        // A checkout of its own at the path, not a worktree, is left alone
+        // and the removal fails, saying why.
+        git(&r.root, &["init", "--quiet", wt.to_str().expect("utf-8")]);
+        let Outcome::Failed(why) = carry_out_here(&mut part, &remove, &w, 3) else {
+            panic!("{gone}: a checkout is not removed")
+        };
+        assert!(why.contains("it is a checkout of its own"), "{gone}: {why}");
+        assert!(wt.join(".git").is_dir(), "{gone}");
     }
 }
 

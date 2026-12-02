@@ -451,20 +451,32 @@ fn case_3_a_project_worked_in_its_main_folder_switches_back_after_its_merge() {
     let main = &run.w.folders[&temet_work_core::ids::FolderId::new("ledger/main")];
     assert_eq!(main.kind, FolderKind::Main);
     assert_eq!(main.path, "/home/vimes/src/ledger");
+    // Its author still runs: the branch is not switched under it.
     assert!(
-        after.contains(&Effect::SwitchBack {
-            machine: temet_work_core::ids::MachineId::new("local"),
-            path: "/home/vimes/src/ledger".into()
-        }),
+        after
+            .iter()
+            .all(|e| matches!(e, Effect::Close { .. } | Effect::ReleaseFolder { .. })),
         "{after:?}"
     );
-    // The switch back is the only command after the merge.
-    assert!(
-        after.iter().all(|e| matches!(
-            e,
-            Effect::Close { .. } | Effect::ReleaseFolder { .. } | Effect::SwitchBack { .. }
-        )),
-        "{after:?}"
+    // Once its end is reported, the switch back is the only command.
+    let author = run
+        .w
+        .agents
+        .values()
+        .find(|a| a.role == Role::Author)
+        .map(|a| a.id.clone())
+        .expect("an author");
+    run.apply(Event::AgentChanged {
+        agent: author,
+        state: AgentState::Ended,
+        lost: false,
+    });
+    assert_eq!(
+        std::mem::take(&mut run.effects),
+        [Effect::SwitchBack {
+            machine: temet_work_core::ids::MachineId::new("local"),
+            path: "/home/vimes/src/ledger".into()
+        }]
     );
 }
 
