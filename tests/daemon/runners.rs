@@ -140,13 +140,8 @@ fn with_no_runner_set_every_agent_starts_on_the_builds_default() {
 
 /// A person's `command`, which must be done.
 fn person(t: &mut Two, command: Command) {
-    let request = Request {
-        by: None,
-        secret: None,
-        relayed: false,
-        command,
-    };
-    let reply = answer(&mut t.host, 0, &request, &Peer::Unchecked).expect("answer");
+    let request = Request::new(None, command);
+    let reply = answer(&mut t.host, 0, &request, &Peer::Person).expect("answer");
     assert!(matches!(reply, Reply::Done { .. }), "{reply:?}");
 }
 
