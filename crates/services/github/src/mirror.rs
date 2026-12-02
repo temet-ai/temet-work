@@ -12,7 +12,10 @@
 //!   has no ETag: they are read again only when the open issues or the
 //!   branches changed, or ten minutes passed.
 //! - A write is sent once ([`crate::rest`] never sends one again), and marks
-//!   its repository to be read again. After an answer that never came,
+//!   its repository to be read again. What GitHub's answer says it made is
+//!   laid over every state given after it until GitHub's lists show it, so a
+//!   write that is done is in the lists: those lists can answer from GitHub's
+//!   cache for about a minute after the write. After an answer that never came,
 //!   [`Mirror::find`] looks for what the write made: an issue with its title
 //!   and body made by the token's user since the write was asked for, or the
 //!   pull request merged.
@@ -67,6 +70,109 @@ struct Held {
     linked_at_ms: u64,
     /// The open issues and the branches at the last read of linked branches.
     linked_for: (Vec<Value>, BTreeMap<String, String>),
+    /// What each write made, with when, laid over the state until GitHub's
+    /// lists show it ([`lay_over`]).
+    made: Vec<(u64, Made)>,
+}
+
+/// How long what a write made is laid over the state while GitHub's lists
+/// do not show it, such as after someone changed it back.
+pub const MADE_MS: u64 = 600_000;
+
+/// What a write made, from GitHub's answer to it. GitHub's lists can answer
+/// from a cache for about a minute after a write, so a read right after it
+/// can still show the old list; this is laid over what it shows.
+#[derive(Clone, Debug, PartialEq)]
+enum Made {
+    /// A new issue, shaped as the state's issues are.
+    Issue(Value),
+    /// An issue's labels, each `{name, color}`.
+    Labels { issue: u64, labels: Vec<Value> },
+    /// An issue's milestone.
+    Milestone { issue: u64, milestone: Option<u64> },
+    /// A pull request merged, at this time.
+    Merged { pull: u64, at: String },
+}
+
+/// Lays what writes made over `state`, and drops each that GitHub's lists
+/// already show, or that is older than [`MADE_MS`] at `now`.
+fn lay_over(state: &mut Value, made: &mut Vec<(u64, Made)>, now: u64) {
+    let names = |labels: &Value| -> Vec<String> {
+        let mut n: Vec<String> = labels
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|l| l["name"].as_str().map(str::to_string))
+            .collect();
+        n.sort();
+        n
+    };
+    let issue_at = |state: &Value, n: u64| {
+        state["issues"]
+            .as_array()
+            .and_then(|l| l.iter().position(|i| i["number"] == n))
+    };
+    made.retain(|(at, m)| {
+        if now.saturating_sub(*at) >= MADE_MS {
+            return false;
+        }
+        match m {
+            Made::Issue(issue) => {
+                let n = issue["number"].as_u64().unwrap_or(0);
+                let closed = state["closed"]
+                    .as_array()
+                    .is_some_and(|l| l.iter().any(|i| i["number"] == n));
+                issue_at(state, n).is_none() && !closed
+            }
+            Made::Labels { issue, labels } => issue_at(state, *issue)
+                .is_some_and(|i| names(&state["issues"][i]["labels"]) != names(&json!(labels))),
+            Made::Milestone { issue, milestone } => issue_at(state, *issue)
+                .is_some_and(|i| state["issues"][i]["milestone"] != json!(milestone)),
+            Made::Merged { pull, .. } => state["pulls"].as_array().is_some_and(|l| {
+                l.iter()
+                    .any(|p| p["number"] == *pull && p["state"] != "merged")
+            }),
+        }
+    });
+    for (_, m) in made.iter() {
+        match m {
+            Made::Issue(issue) => {
+                if let Some(list) = state["issues"].as_array_mut() {
+                    list.push(issue.clone());
+                    list.sort_by_key(|i| i["number"].as_u64().unwrap_or(0));
+                }
+            }
+            Made::Labels { issue, labels } => {
+                if let Some(i) = issue_at(state, *issue) {
+                    state["issues"][i]["labels"] = json!(labels);
+                }
+            }
+            Made::Milestone { issue, milestone } => {
+                if let Some(i) = issue_at(state, *issue) {
+                    state["issues"][i]["milestone"] = json!(milestone);
+                }
+            }
+            Made::Merged { pull, at } => {
+                if let Some(p) = state["pulls"]
+                    .as_array_mut()
+                    .and_then(|l| l.iter_mut().find(|p| p["number"] == *pull))
+                {
+                    p["state"] = json!("merged");
+                    p["merged_at"] = json!(at);
+                }
+            }
+        }
+    }
+}
+
+/// An issue from GitHub's answer, shaped as the state's issues are, with no
+/// linked branches yet.
+fn made_issue(answer: &Value) -> Option<Made> {
+    let mut issue = shape::issues(std::slice::from_ref(answer))
+        .into_iter()
+        .next()?;
+    issue["linked_branches"] = json!([]);
+    Some(Made::Issue(issue))
 }
 
 /// The service.
@@ -102,9 +208,15 @@ impl GitHub {
         Arc::clone(held.entry(repo.to_lowercase()).or_default())
     }
 
-    /// Marks `repo` to be read again at the next ask.
-    async fn stale(&self, repo: &str) {
-        self.slot(repo).lock().await.stale = true;
+    /// Marks `repo` to be read again at the next ask, and keeps what a write
+    /// made to lay over what that read shows.
+    async fn stale(&self, repo: &str, made: Option<Made>) {
+        let slot = self.slot(repo);
+        let mut held = slot.lock().await;
+        held.stale = true;
+        if let Some(m) = made {
+            held.made.push((now_ms(), m));
+        }
     }
 
     /// The token's user.
@@ -440,6 +552,7 @@ impl Mirror for GitHub {
             {
                 let mut state = state.clone();
                 state["following"] = json!(following);
+                lay_over(&mut state, &mut held.made, now);
                 return Ok(state);
             }
             let mut state = read(&api, repo, &mut held, now).await.map_err(failure)?;
@@ -447,6 +560,7 @@ impl Mirror for GitHub {
             held.read_at_ms = now;
             held.stale = false;
             state["following"] = json!(following);
+            lay_over(&mut state, &mut held.made, now);
             Ok(state)
         })
     }
@@ -480,10 +594,11 @@ impl Mirror for GitHub {
                         .await
                         .map_err(failure);
                     made.and_then(|v| {
-                        Ok(Written::Issue {
+                        let written = Written::Issue {
                             issue: number(&v, "number")?,
                             url: v["html_url"].as_str().unwrap_or("").to_string(),
-                        })
+                        };
+                        Ok((written, made_issue(&v)))
                     })
                 }
                 Write::Labels { issue, labels } => api
@@ -493,14 +608,21 @@ impl Mirror for GitHub {
                     )
                     .await
                     .map_err(failure)
-                    .map(|v| Written::Labels {
-                        issue: *issue,
-                        labels: v
-                            .as_array()
-                            .into_iter()
-                            .flatten()
-                            .filter_map(|l| l["name"].as_str().map(str::to_string))
-                            .collect(),
+                    .map(|v| {
+                        let written = Written::Labels {
+                            issue: *issue,
+                            labels: v
+                                .as_array()
+                                .into_iter()
+                                .flatten()
+                                .filter_map(|l| l["name"].as_str().map(str::to_string))
+                                .collect(),
+                        };
+                        let made = Made::Labels {
+                            issue: *issue,
+                            labels: shape::labels(&v),
+                        };
+                        (written, Some(made))
                     }),
                 Write::Move { issue, milestone } => api
                     .patch(
@@ -509,9 +631,19 @@ impl Mirror for GitHub {
                     )
                     .await
                     .map_err(failure)
-                    .map(|v| Written::Move {
-                        issue: *issue,
-                        milestone: v["milestone"]["number"].as_u64(),
+                    .map(|v| {
+                        let milestone = v["milestone"]["number"].as_u64();
+                        let made = Made::Milestone {
+                            issue: *issue,
+                            milestone,
+                        };
+                        (
+                            Written::Move {
+                                issue: *issue,
+                                milestone,
+                            },
+                            Some(made),
+                        )
                     }),
                 Write::Merge { pull, method, sha } => {
                     let mut ask = json!({"merge_method": method.as_deref().unwrap_or("squash")});
@@ -521,17 +653,32 @@ impl Mirror for GitHub {
                     api.put(&format!("{r}/pulls/{pull}/merge"), &ask)
                         .await
                         .map_err(failure)
-                        .map(|v| Written::Merge {
-                            pull: *pull,
-                            sha: v["sha"].as_str().unwrap_or("").to_string(),
+                        .map(|v| {
+                            let made = Made::Merged {
+                                pull: *pull,
+                                at: iso(now_ms()),
+                            };
+                            let written = Written::Merge {
+                                pull: *pull,
+                                sha: v["sha"].as_str().unwrap_or("").to_string(),
+                            };
+                            (written, Some(made))
                         })
                 }
             };
             // A write made, or perhaps made, changes what the next read finds.
-            if !matches!(&result, Err(f) if f.after != After::Unknown) {
-                self.stale(repo).await;
+            match result {
+                Ok((written, made)) => {
+                    self.stale(repo, made).await;
+                    Ok(written)
+                }
+                Err(f) => {
+                    if f.after == After::Unknown {
+                        self.stale(repo, None).await;
+                    }
+                    Err(f)
+                }
             }
-            result
         })
     }
 
@@ -558,7 +705,7 @@ impl Mirror for GitHub {
                         )
                         .await
                         .map_err(failure)?;
-                    Ok(made
+                    let made = made
                         .iter()
                         .filter(|i| i.get("pull_request").is_none())
                         .filter(|i| {
@@ -566,20 +713,31 @@ impl Mirror for GitHub {
                                 .as_str()
                                 .is_some_and(|at| at >= since.as_str())
                         })
-                        .find(|i| i["title"] == *title && i["body"].as_str().unwrap_or("") == body)
-                        .and_then(|i| {
-                            Some(Written::Issue {
-                                issue: i["number"].as_u64()?,
-                                url: i["html_url"].as_str().unwrap_or("").to_string(),
-                            })
-                        }))
+                        .find(|i| i["title"] == *title && i["body"].as_str().unwrap_or("") == body);
+                    let Some(i) = made else { return Ok(None) };
+                    let Some(n) = i["number"].as_u64() else {
+                        return Ok(None);
+                    };
+                    self.stale(repo, made_issue(i)).await;
+                    Ok(Some(Written::Issue {
+                        issue: n,
+                        url: i["html_url"].as_str().unwrap_or("").to_string(),
+                    }))
                 }
                 Write::Merge { pull, .. } => {
                     let p = api
                         .get(&format!("{r}/pulls/{pull}"))
                         .await
                         .map_err(failure)?;
-                    Ok((p["merged"] == true).then(|| Written::Merge {
+                    if p["merged"] != true {
+                        return Ok(None);
+                    }
+                    let at = p["merged_at"]
+                        .as_str()
+                        .map_or_else(|| iso(now_ms()), str::to_string);
+                    self.stale(repo, Some(Made::Merged { pull: *pull, at }))
+                        .await;
+                    Ok(Some(Written::Merge {
                         pull: *pull,
                         sha: p["merge_commit_sha"].as_str().unwrap_or("").to_string(),
                     }))

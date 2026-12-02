@@ -27,6 +27,9 @@ struct State {
     pulls: Vec<Value>,
     /// The next write is made and its connection closed with no answer.
     lose: bool,
+    /// The issues and pull requests the lists answer with while they lag
+    /// behind the writes, as GitHub's cached lists do after a write.
+    lagging: Option<(Vec<Value>, Vec<Value>)>,
     seen: Vec<Seen>,
 }
 
@@ -101,6 +104,7 @@ impl Stand {
                 pull(12, "misc", "ccc", "open", false),
             ],
             lose: false,
+            lagging: None,
             seen: Vec::new(),
         }));
         let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
@@ -255,8 +259,8 @@ fn route(state: &mut State, method: &str, path: &str, body: &Value) -> (u16, Val
                 "open"
             };
             let creator = query.split('&').find_map(|kv| kv.strip_prefix("creator="));
-            let list = state
-                .issues
+            let issues = state.lagging.as_ref().map_or(&state.issues, |l| &l.0);
+            let list = issues
                 .iter()
                 .filter(|i| wanted.is_empty() || i["state"] == wanted)
                 .filter(|i| creator.is_none_or(|c| i["user"]["login"] == c))
@@ -264,7 +268,16 @@ fn route(state: &mut State, method: &str, path: &str, body: &Value) -> (u16, Val
                 .collect();
             (200, Value::Array(list))
         }
-        ("GET", ["pulls"]) => (200, Value::Array(state.pulls.clone())),
+        ("GET", ["pulls"]) => (
+            200,
+            Value::Array(
+                state
+                    .lagging
+                    .as_ref()
+                    .map_or(&state.pulls, |l| &l.1)
+                    .clone(),
+            ),
+        ),
         ("GET", ["pulls", n]) => match number(n).and_then(|n| at(&state.pulls, n)) {
             Some(i) => (200, state.pulls[i].clone()),
             None => missing,
@@ -528,4 +541,124 @@ fn times_are_written_as_github_writes_them() {
     assert_eq!(iso(0), "1970-01-01T00:00:00Z");
     assert_eq!(iso(1_796_201_009_852), "2026-12-02T08:43:29Z");
     assert_eq!(iso(951_782_400_000), "2000-02-29T00:00:00Z");
+}
+
+impl Stand {
+    /// Has the lists answer with what they hold now until [`Stand::catch_up`].
+    fn lag(&self) {
+        let mut s = self.state.lock().expect("state");
+        s.lagging = Some((s.issues.clone(), s.pulls.clone()));
+    }
+
+    fn catch_up(&self) {
+        self.state.lock().expect("state").lagging = None;
+    }
+}
+
+#[test]
+fn a_write_that_is_done_is_in_the_state_while_the_lists_lag() {
+    let stand = Stand::new();
+    let github = stand.github();
+    wait(github.state(REPO)).expect("a state");
+    stand.lag();
+    let made = wait(github.write(
+        REPO,
+        &Write::Issue {
+            title: "Nobby's ferret".into(),
+            body: "It bit the Patrician.".into(),
+            labels: vec!["area: boots".into()],
+            milestone: Some(1),
+        },
+    ))
+    .expect("made");
+    let Written::Issue { issue: n, .. } = made else {
+        panic!("{made:?}")
+    };
+    wait(github.write(
+        REPO,
+        &Write::Labels {
+            issue: 1,
+            labels: vec!["area: roof".into()],
+        },
+    ))
+    .expect("labels");
+    wait(github.write(
+        REPO,
+        &Write::Move {
+            issue: 1,
+            milestone: None,
+        },
+    ))
+    .expect("moved");
+    wait(github.write(
+        REPO,
+        &Write::Merge {
+            pull: 12,
+            method: None,
+            sha: None,
+        },
+    ))
+    .expect("merged");
+    let check = |state: &Value| {
+        let issues = state["issues"].as_array().expect("issues");
+        let new = issues
+            .iter()
+            .find(|i| i["number"] == n)
+            .expect("the new issue");
+        assert_eq!(new["title"], "Nobby's ferret");
+        assert_eq!(new["milestone"], 1);
+        assert_eq!(new["labels"][0]["name"], "area: boots");
+        assert_eq!(new["linked_branches"], json!([]));
+        let one = issues.iter().find(|i| i["number"] == 1).expect("issue 1");
+        assert_eq!(
+            one["labels"],
+            json!([{"name": "area: roof", "color": "#888888"}])
+        );
+        assert_eq!(one["milestone"], Value::Null);
+        // Merged, or, once the lists show it, gone: a merged pull request
+        // on no issue is not listed, as in TemeT's own sync.
+        if let Some(pull) = state["pulls"]
+            .as_array()
+            .expect("pulls")
+            .iter()
+            .find(|p| p["number"] == 12)
+        {
+            assert_eq!(pull["state"], "merged");
+            assert!(pull["merged_at"].is_string());
+        }
+    };
+    // The lists still answer as before the writes.
+    let lagging = wait(github.state(REPO)).expect("a state");
+    check(&lagging);
+    let merged_listed = |state: &Value| {
+        state["pulls"]
+            .as_array()
+            .expect("pulls")
+            .iter()
+            .any(|p| p["number"] == 12 && p["state"] == "merged")
+    };
+    assert!(
+        merged_listed(&lagging),
+        "the lagging list still lists pull 12, as merged"
+    );
+    // From memory, the same.
+    check(&wait(github.state(REPO)).expect("a state"));
+    // Once the lists show the writes, what they show is given, and nothing
+    // is laid over it twice.
+    stand.catch_up();
+    let slot = github.slot(REPO);
+    wait(slot.lock()).stale = true;
+    let caught = wait(github.state(REPO)).expect("a state");
+    check(&caught);
+    let count = caught["issues"]
+        .as_array()
+        .expect("issues")
+        .iter()
+        .filter(|i| i["number"] == n)
+        .count();
+    assert_eq!(count, 1);
+    assert!(
+        wait(slot.lock()).made.is_empty(),
+        "the lists show every write"
+    );
 }
