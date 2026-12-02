@@ -2232,7 +2232,7 @@ impl World {
                     permission: self
                         .setting_text(issue, Some(role), "permission")
                         .unwrap_or_default(),
-                    compact_at: self.setting_count(issue, Some(role), crate::settings::COMPACT_AT),
+                    compact_at: self.setting_count(issue, Some(role), "compact_at"),
                     subagent_model: self.setting_text(issue, Some(role), "subagent_model"),
                     ..brief::write(
                         role,

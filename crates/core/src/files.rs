@@ -246,14 +246,14 @@ pub const KEYS: &[Key] = &[
         "settings",
         "compact_at",
         "compact_at",
-        "tokens of context at which an agent's runtime compacts it, from 100000 to 1000000; Claude Code reads it; the runtime's own when left out",
+        "tokens of context at which an agent's runtime compacts it, from 100000 to 1000000, for a runtime that can be told; the runtime's own when left out",
     ),
     setting(
         Machine,
         "settings",
         "subagent_model",
         "subagent_model",
-        "the model every subagent of an agent runs; Claude Code reads it; the agent's own model when left out",
+        "the model every subagent of an agent runs, for a runtime that can be told; the agent's own model when left out",
     ),
     setting(
         Machine,

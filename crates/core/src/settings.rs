@@ -483,7 +483,7 @@ pub const SPECS: [Spec; 24] = [
         key: COMPACT_AT,
         kind: Kind::Count(COMPACT_LEAST),
         about: "tokens of context at which an agent's runtime compacts it, from 100000 to \
-                1000000; Claude Code reads it; the runtime's own when none is set",
+                1000000, for a runtime that can be told; the runtime's own when none is set",
         agents: Agents::MayNot(
             "it decides how much context every later agent on the issue carries into each \
              request, and so what each request costs",
@@ -494,8 +494,8 @@ pub const SPECS: [Spec; 24] = [
     Spec {
         key: "subagent_model",
         kind: Kind::Text,
-        about: "the model an agent's subagents run, every one of them, as its runtime names it; \
-                Claude Code reads it; the agent's own model when none is set",
+        about: "the model an agent's subagents run, every one of them, as its runtime names it, \
+                for a runtime that can be told; the agent's own model when none is set",
         agents: Agents::MayNot(
             "it decides the model, and so the cost, of every subagent of every later agent \
              on the issue",
@@ -580,8 +580,8 @@ pub const NOTIFY: &str = "notify";
 /// compacts it.
 pub const COMPACT_AT: &str = "compact_at";
 
-/// The fewest and the most tokens [`COMPACT_AT`] takes: the range Claude Code
-/// takes for its own `autoCompactWindow`.
+/// The fewest and the most tokens [`COMPACT_AT`] takes: the range the default
+/// runtime takes for its own compaction size.
 const COMPACT_LEAST: u64 = 100_000;
 const COMPACT_MOST: u64 = 1_000_000;
 

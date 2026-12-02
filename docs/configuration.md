@@ -416,8 +416,8 @@ fresh_at = 200000  # tokens of context at or over which an author is replaced by
 remind_after = 20  # minutes an agent its issue waits on may sit idle before it is reminded
 
 [settings.author]
-compact_at = 300000  # tokens of context at which an agent's runtime compacts it, from 100000 to 1000000; Claude Code reads it; the runtime's own when left out
-subagent_model = "sonnet"  # the model every subagent of an agent runs; Claude Code reads it; the agent's own model when left out
+compact_at = 300000  # tokens of context at which an agent's runtime compacts it, from 100000 to 1000000, for a runtime that can be told; the runtime's own when left out
+subagent_model = "sonnet"  # the model every subagent of an agent runs, for a runtime that can be told; the agent's own model when left out
 
 [[project]]
 id = "rota"  # a short name, used in issue ids such as rota#12

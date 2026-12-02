@@ -945,7 +945,7 @@ fn the_compaction_size_and_subagent_model_reach_the_roles_they_are_set_for() {
     );
     let reviewer = brief(Role::Reviewer);
     assert_eq!((reviewer.compact_at, reviewer.subagent_model), (None, None));
-    // The size is held to the range Claude Code takes.
+    // The size is held to the range the default runtime takes.
     for refused in ["50000", "2000000", "lots"] {
         let why = crate::settings::parse_value("compact_at", refused).expect_err(refused);
         assert!(why.contains("from 100000 to 1000000"), "{why}");

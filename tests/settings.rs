@@ -13,10 +13,12 @@ use temet_work_core::settings::{spec, specs};
 
 /// The methods of the world that read a setting; the key is their last argument.
 /// The role is the one before it, for those that take one.
-const READERS: [(&str, bool); 9] = [
+const READERS: [(&str, bool); 11] = [
     ("setting", true),
     ("setting_text", true),
     ("setting_number", true),
+    ("setting_count", true),
+    ("count_at", true),
     ("text_at", true),
     ("number_at", true),
     ("setting_flag", true),
