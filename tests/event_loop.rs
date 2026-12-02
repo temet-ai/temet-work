@@ -356,6 +356,7 @@ fn a_changed_reading_sends_a_new_view_with_no_event() {
             runtime: Some("claude".into()),
             model: None,
             session_id: Some("1b4e28ba-2fa1-41d2-883f-0016d3cca427".into()),
+            provider: None,
         },
     );
     let reading = |context_tokens| Reading {

@@ -1793,6 +1793,7 @@ mod tests {
             runtime: None,
             model: None,
             session_id: None,
+            provider: None,
         }
     }
 
@@ -2935,6 +2936,7 @@ mod plan_settings {
                 runtime: None,
                 model: None,
                 session_id: None,
+                provider: None,
             },
         ]);
         w
@@ -2964,6 +2966,9 @@ mod plan_settings {
                             runtime: (*runtime).into(),
                             model: (*model).into(),
                             effort: None,
+                            provider: None,
+                            aws_region: None,
+                            background_model: None,
                         },
                     )
                 })
@@ -3510,7 +3515,8 @@ mod plan_settings {
                     why,
                     "review_rounds is the same for every role, so it takes no --role; the \
                      settings that take a role are: runtime, model, effort, runner, machine, \
-                     permission, remind_after, reminders, starts, brief"
+                     permission, remind_after, reminders, starts, brief, provider, aws_region, \
+                     background_model"
                 );
             }
         }
@@ -3601,8 +3607,9 @@ mod plan_settings {
         );
         assert!(
             task.contains(
-                "Only a person sets runtime, runner, permission, review_rounds, ci, merged_by, investigate, \
-                 setup, brief, webhook_channel, notify:"
+                "Only a person sets runtime, runner, permission, review_rounds, ci, merged_by, \
+                 investigate, setup, brief, webhook_channel, notify, provider, aws_region, \
+                 background_model:"
             ),
             "{task}"
         );
@@ -4129,6 +4136,7 @@ mod ready_in_several_repositories {
             runtime: None,
             model: None,
             session_id: None,
+            provider: None,
         });
         World::replay(&events).0
     }

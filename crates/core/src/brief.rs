@@ -407,6 +407,9 @@ pub fn write(
         permission: builtin_permission(),
         folder,
         session_id: None,
+        provider: None,
+        aws_region: None,
+        background_model: None,
     }
 }
 
@@ -1033,6 +1036,9 @@ pub fn investigate(what: &Investigating, place: Workplace, rules: &[String]) -> 
         permission: builtin_permission(),
         folder: place.folder,
         session_id: None,
+        provider: None,
+        aws_region: None,
+        background_model: None,
     }
 }
 

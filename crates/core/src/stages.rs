@@ -23,6 +23,17 @@ pub struct Chosen {
     pub model: Option<String>,
     /// The effort; none for the runtime's own default.
     pub effort: Option<String>,
+    /// Where its runtime sends its model calls; none for a runtime that takes
+    /// no provider.
+    pub provider: Option<String>,
+    /// Whether a `provider` setting gave [`Chosen::provider`], rather than the
+    /// group's agent or the runtime's first.
+    pub provider_set: bool,
+    /// The region its provider calls; none for the provider's own default.
+    pub aws_region: Option<String>,
+    /// The model its runtime runs background work on; none for the runtime's
+    /// own choice.
+    pub background_model: Option<String>,
     /// The group's agent for the role, when the group names one.
     pub agent: Option<AgentSpec>,
 }
@@ -196,10 +207,42 @@ impl World {
             .or_else(|| task("model"))
             .or_else(|| own.map(|a| a.model.clone()));
         let effort = task("effort").or_else(|| own.and_then(|a| a.effort.clone()));
+        // Where its model calls go (decision 158): a value at any level of the
+        // chain, else the agent's own, else the runtime's first provider. A
+        // runtime that takes none calls its own provider whatever the setting
+        // says, so it has none (decision 161).
+        let takes = runs
+            .as_ref()
+            .and_then(|r| self.catalog.get("runtime").and_then(|c| c.takes.get(r)));
+        if takes.is_some_and(|t| t.providers.is_empty()) {
+            return Chosen {
+                runtime,
+                model,
+                effort,
+                agent,
+                ..Chosen::default()
+            };
+        }
+        let scope = self.agent_scope(group, issue);
+        let set = self.text_at(&scope, Some(role), "provider");
+        let provider_set = set.is_some();
+        let provider = set
+            .or_else(|| own.and_then(|a| a.provider.clone()))
+            .or_else(|| takes.and_then(|t| t.providers.first().cloned()));
+        let aws_region = self
+            .text_at(&scope, Some(role), "aws_region")
+            .or_else(|| own.and_then(|a| a.aws_region.clone()));
+        let background_model = self
+            .text_at(&scope, Some(role), "background_model")
+            .or_else(|| own.and_then(|a| a.background_model.clone()));
         Chosen {
             runtime,
             model,
             effort,
+            provider,
+            provider_set,
+            aws_region,
+            background_model,
             agent,
         }
     }

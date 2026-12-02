@@ -129,7 +129,8 @@ pub struct Report {
 }
 
 /// The brief `check` asks a runtime's program for: the agent's own runtime,
-/// model and effort, and `permission`.
+/// model, effort and provider with its region and background model, and
+/// `permission`.
 fn sample(a: &AgentConf, permission: &str) -> Brief {
     Brief {
         role: Role::Author,
@@ -141,6 +142,9 @@ fn sample(a: &AgentConf, permission: &str) -> Brief {
         permission: permission.into(),
         folder: None,
         session_id: None,
+        provider: a.provider.clone(),
+        aws_region: a.aws_region.clone(),
+        background_model: a.background_model.clone(),
     }
 }
 
@@ -307,10 +311,14 @@ pub fn check(
             .effort
             .as_ref()
             .map_or_else(String::new, |e| format!(" {e}"));
+        let provider = a
+            .provider
+            .as_ref()
+            .map_or_else(String::new, |p| format!(" on {p}"));
         let started = program(&sample(a, &permission))
             .map_or_else(|e| format!("cannot start: {e}"), |p| line(&p));
         text.push_str(&format!(
-            "  {}: {} {}{effort}: {started}\n",
+            "  {}: {} {}{effort}{provider}: {started}\n",
             a.id, a.runtime, a.model
         ));
     }
@@ -521,6 +529,7 @@ agents = { reviewer = "wide" }
                             models: vec!["opus".into()],
                             efforts: vec!["low".into(), "high".into()],
                             permissions: vec!["auto".into(), "plan".into()],
+                            providers: Vec::new(),
                         },
                     ),
                     ("gemini".to_string(), Takes::default()),

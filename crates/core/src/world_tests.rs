@@ -692,6 +692,7 @@ fn started(agent: &str, role: Role, key: &str) -> Event {
         runtime: None,
         model: None,
         session_id: None,
+        provider: None,
     }
 }
 
@@ -854,6 +855,7 @@ fn on_watch_12(event: Event) -> Event {
             runtime,
             model,
             session_id,
+            provider: None,
         },
         other => other,
     }
@@ -1178,6 +1180,7 @@ fn a_reviewer_of_several_repositories_is_given_the_replacement_of_a_closed_one()
         runtime: None,
         model: None,
         session_id: None,
+        provider: None,
     });
     let ready = Command::Ready {
         issue: gld(),
@@ -1312,6 +1315,7 @@ fn a_closed_pull_request_in_one_repository_is_reopened_or_replaced_there() {
         runtime: None,
         model: None,
         session_id: None,
+        provider: None,
     });
     let task = w
         .launch(

@@ -132,6 +132,7 @@ impl Run {
                     runtime: None,
                     model: None,
                     session_id: None,
+                    provider: None,
                 });
                 self.apply(Event::AgentChanged {
                     agent,
@@ -655,6 +656,7 @@ agents = { refiner = "deep", author = "coder", reviewer = "gem", arbiter = "wide
         runtime: None,
         model: None,
         session_id: None,
+        provider: None,
     });
     let plan = temet_work_core::Command::Plan {
         issue: run.issue.clone(),

@@ -124,6 +124,7 @@ fn investigator(agent: &str) -> Event {
         runtime: None,
         model: None,
         session_id: None,
+        provider: None,
     }
 }
 
@@ -140,6 +141,7 @@ fn started_on(agent: &str, group: &str, role: Role, on: IssueId) -> Event {
         runtime: None,
         model: None,
         session_id: None,
+        provider: None,
     }
 }
 

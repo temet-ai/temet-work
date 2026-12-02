@@ -42,6 +42,14 @@ fn runtimes() -> World {
         models: models.iter().map(|m| (*m).to_string()).collect(),
         efforts: efforts.iter().map(|e| (*e).to_string()).collect(),
         permissions: vec!["auto".into(), "plan".into()],
+        providers: Vec::new(),
+    };
+    let claude = Takes {
+        providers: vec!["anthropic".into(), "bedrock".into()],
+        ..takes(
+            &["low", "medium", "high", "xhigh", "max"],
+            &["opus", "sonnet", "claude-*", "*anthropic.claude-*"],
+        )
     };
     w.catalog.insert(
         "runtime".into(),
@@ -55,13 +63,7 @@ fn runtimes() -> World {
             ],
             default: Some("claude".into()),
             takes: [
-                (
-                    "claude",
-                    takes(
-                        &["low", "medium", "high", "xhigh", "max"],
-                        &["opus", "sonnet", "claude-*"],
-                    ),
-                ),
+                ("claude", claude),
                 (
                     "codex",
                     takes(&["minimal", "low", "medium", "high", "xhigh"], &["gpt-*"]),
@@ -153,6 +155,9 @@ fn a_project_with_authors_gets_that_many_worktrees_of_its_checkout() {
         runtime: "claude".into(),
         model: "opus".into(),
         effort: Some("high".into()),
+        provider: None,
+        aws_region: None,
+        background_model: None,
     };
     assert_eq!(g.agents.len(), 4);
     assert!(g.agents.values().all(|a| *a == deep));
@@ -747,4 +752,84 @@ fn a_project_id_that_is_not_a_plain_name_is_refused_as_its_worktrees_folder_woul
             );
         }
     }
+}
+
+#[test]
+fn an_agent_carries_its_provider_region_and_background_model_and_its_group_gets_them() {
+    let bedrock = ROTA.replace(
+        "effort = \"high\"\n",
+        "effort = \"high\"\nprovider = \"bedrock\"\naws_region = \"eu-west-2\"\n\
+         background_model = \"eu.anthropic.claude-haiku-4-5-20251001-v1:0\"\n",
+    );
+    let c = Config::parse(&bedrock).expect("parse");
+    let a = &c.agents[0];
+    assert_eq!(
+        (
+            a.provider.as_deref(),
+            a.aws_region.as_deref(),
+            a.background_model.as_deref()
+        ),
+        (
+            Some("bedrock"),
+            Some("eu-west-2"),
+            Some("eu.anthropic.claude-haiku-4-5-20251001-v1:0")
+        )
+    );
+    assert_eq!(c.check_build(&runtimes()), Ok(()));
+    let w = world_of(&bedrock);
+    let spec = &w.groups[&GroupId::new("watch")].agents[&Role::Author];
+    assert_eq!(spec.provider.as_deref(), Some("bedrock"));
+    // The agent goes through the log and back whole, and one without the keys
+    // writes none of them.
+    let json = serde_json::to_string(spec).expect("json");
+    assert_eq!(
+        serde_json::from_str::<AgentSpec>(&json).expect("reads"),
+        *spec
+    );
+    let plain = &world_of(ROTA).groups[&GroupId::new("watch")].agents[&Role::Author];
+    let json = serde_json::to_string(plain).expect("json");
+    assert_eq!(
+        json,
+        r#"{"id":"deep","runtime":"claude","model":"opus","effort":"high"}"#
+    );
+    assert_eq!(
+        serde_json::from_str::<AgentSpec>(&json).expect("reads"),
+        *plain
+    );
+}
+
+#[test]
+fn a_provider_its_runtime_does_not_take_is_refused_and_one_that_takes_none_takes_no_provider_key() {
+    let named = |runtime: &str, model: &str, key: &str, value: &str| {
+        ROTA.replace("runtime = \"claude\"", &format!("runtime = \"{runtime}\""))
+            .replace("model = \"opus\"", &format!("model = \"{model}\""))
+            .replace(
+                "effort = \"high\"\n",
+                &format!("effort = \"high\"\n{key} = \"{value}\"\n"),
+            )
+    };
+    let refused = |text: &str| {
+        Config::parse(text)
+            .expect("parse")
+            .check_build(&runtimes())
+            .expect_err("refused")
+    };
+    assert_eq!(
+        refused(&named("claude", "opus", "provider", "vertex")),
+        "agent deep: provider vertex is not one claude takes; it takes anthropic, bedrock"
+    );
+    assert_eq!(
+        refused(&named("codex", "gpt-5-codex", "aws_region", "eu-west-2")),
+        "agent deep: codex takes no provider, so aws_region would have no effect; the runtimes \
+         that take one are claude"
+    );
+    // An unknown key of an agent is still refused.
+    assert!(Config::parse(&named("claude", "opus", "region", "eu-west-2")).is_err());
+    // A setting no runtime takes is refused when the file is checked.
+    let global = format!("[settings]\nprovider = \"vertex\"\n{ROTA}");
+    assert_eq!(
+        refused(&global),
+        "the settings of global: provider \"vertex\" is taken by no runtime in this build; \
+         they take: anthropic, bedrock"
+    );
 }

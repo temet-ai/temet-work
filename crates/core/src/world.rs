@@ -700,6 +700,7 @@ impl World {
                 secret_digest,
                 runtime,
                 model,
+                provider,
                 session_id,
             } => {
                 // An author holds its issue's folders, one per repository; an
@@ -729,6 +730,7 @@ impl World {
                         lost_waited_on: false,
                         runtime: runtime.clone(),
                         model: model.clone(),
+                        provider: provider.clone(),
                         moved_from: None,
                         assigned_at: None,
                         briefed: false,
@@ -2137,6 +2139,9 @@ impl World {
                     runtime: chosen.runtime,
                     model: chosen.model,
                     effort: chosen.effort,
+                    provider: chosen.provider,
+                    aws_region: chosen.aws_region,
+                    background_model: chosen.background_model,
                     permission: self
                         .setting_text(issue, Some(role), "permission")
                         .unwrap_or_default(),

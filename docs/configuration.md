@@ -311,6 +311,44 @@ agents = { refiner = "deep", author = "coder", reviewer = "gem", arbiter = "deep
 The `gemini` agent has no effort, because Gemini CLI takes none. "Agents", below, says what
 each runtime is started with.
 
+### Agents on Amazon Bedrock
+
+A team whose model calls must stay in its own AWS account runs Claude Code on Amazon
+Bedrock. Here every agent of `rota` calls Bedrock in `eu-west-2`, whichever agent its group
+names, and the `deep` agent names an inference profile and the model its background work
+runs on. The daemon is started with the AWS sign-in in its environment, such as
+`AWS_PROFILE`, and passes it on only to agents on Bedrock:
+
+```toml
+# ~/.config/temet-work/config.toml
+[[project]]
+id = "rota"  # a short name, used in issue ids such as rota#12
+repo = "github:ankh-morpork/rota"  # the code host and its name for the repository, as host:owner/name
+path = "/home/vimes/src/rota"  # the person's own checkout of the repository on this machine
+
+[project.settings]
+provider = "bedrock"  # where an agent's model calls go, from those its runtime takes (docs/settings.md lists each runtime's); the agent's own when left out; a runtime that takes none ignores it
+aws_region = "eu-west-2"  # the AWS region an agent on bedrock calls; the agent's own, else the AWS profile's, when left out
+
+[[agent]]
+id = "deep"  # a short name the groups' roles use
+runtime = "claude"  # the runtime that runs it, by its id in this build; temet-work parts lists them
+model = "eu.anthropic.claude-sonnet-4-6"  # the model, as the runtime names it; a runtime that reaches other providers takes provider/model
+effort = "high"  # how hard it thinks, as the runtime names it; left out for a runtime that takes none (docs/settings.md lists each runtime's)
+provider = "bedrock"  # where its model calls go, from those its runtime takes (docs/settings.md lists each runtime's); the runtime's first when left out; a provider setting wins over it
+background_model = "eu.anthropic.claude-haiku-4-5-20251001-v1:0"  # the model it runs background work on, on bedrock; the runtime's choice when left out; a background_model setting wins over it
+
+[[group]]
+id = "watch"  # a short name
+projects = ["rota"]  # the projects it takes issues from
+does = ["refine", "author", "review", "arbitrate"]  # the stages it runs, from refine, author, review, arbitrate and investigate; it starts no other agent
+agent = "deep"  # the [[agent]] each role it runs is started as
+```
+
+Only `claude` takes a provider. An agent on `codex`, `gemini` or `opencode` calls its own
+provider whatever `provider` says. `docs/settings.md`, "Where model calls go", lists what a
+Bedrock agent is started with.
+
 ## The project file
 
 `.temet-work/config.toml` is read from the head of the project's default branch, through the
@@ -412,6 +450,9 @@ sync_every = 60  # seconds between reads of a project's issues
 
 [settings.reviewer]
 remind_after = 20  # minutes an agent its issue waits on may sit idle before it is reminded
+provider = "bedrock"  # where an agent's model calls go, from those its runtime takes (docs/settings.md lists each runtime's); the agent's own when left out; a runtime that takes none ignores it
+aws_region = "eu-west-2"  # the AWS region an agent on bedrock calls; the agent's own, else the AWS profile's, when left out
+background_model = "eu.anthropic.claude-haiku-4-5-20251001-v1:0"  # the model an agent on bedrock runs background work on, as a model id, an inference profile id or an ARN; the agent's own, else the runtime's choice, when left out
 
 [[project]]
 id = "rota"  # a short name, used in issue ids such as rota#12
@@ -491,7 +532,8 @@ A project's `[project.settings]` holds this machine's settings for it, the same 
 ### Settings
 
 `[settings]` holds the settings of how this daemon runs agents, for every project: `runner`,
-`permission`, `machine`, `remind_after`, `reminders`, `starts`, `sync_every` and `ci_every`.
+`permission`, `machine`, `remind_after`, `reminders`, `starts`, `sync_every`, `ci_every`,
+and where agents' model calls go, `provider`, `aws_region` and `background_model`.
 A table named for a role, such as `[settings.reviewer]`, holds that role's values.
 `[project.settings]`, an area's `[area.settings]` and a `[[milestone]]`'s
 `[milestone.settings]` hold the same keys for that project, area or milestone. `docs/settings.md`
@@ -528,6 +570,13 @@ group names an agent that is not listed, or when `agents` names a role the group
 
 `docs/settings.md`, "What each runtime takes", has the full lists, the program each runtime
 starts and how each `permission` value reaches it.
+
+An agent may also name `provider`, where its model calls go, and for Amazon Bedrock
+`aws_region` and `background_model`. Only `claude` takes a provider: `anthropic`, its
+default, or `bedrock`. A `provider`, `aws_region` or `background_model` setting at any
+level wins over the agent's own. One on an agent whose runtime takes no provider is
+refused, naming the runtimes that take one, and a provider its runtime does not take is
+refused, naming those it takes ("Agents on Amazon Bedrock", above).
 
 An effort the runtime does not take is refused, naming the ones it takes. An agent with no
 effort, on a runtime that takes one, is refused too, and an effort on `gemini` is refused,

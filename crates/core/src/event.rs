@@ -290,6 +290,10 @@ pub enum Event {
         /// older logs.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         model: Option<String>,
+        /// The provider its runtime sent its model calls to; none for a runtime
+        /// that takes no provider, and in older logs.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        provider: Option<String>,
         /// The id its runtime was told to give its session, so the session's
         /// own file is found again after a restart; none for a runtime that
         /// takes none, and in older logs.

@@ -1710,6 +1710,7 @@ impl Runners {
                 runtime: Some(runtime.to_string()),
                 model: brief.model.clone(),
                 session_id: brief.session_id.clone(),
+                provider: brief.provider.clone(),
             }],
             work,
         }
@@ -3444,6 +3445,7 @@ mod tests {
             runtime: None,
             model: None,
             session_id: None,
+            provider: None,
         });
         assert_eq!(due_here(&mut part, &other, 0).events, vec![]);
         let stop = Effect::StopAgent {
@@ -4951,7 +4953,7 @@ mod tests {
         let text = temet_work_core::text::text(host.world(), host.problems());
         assert!(
             text.contains(
-                "author-1 on ankh#1: error: You've hit your 5-hour limit · resets 5:40pm (on local)"
+                "author-1 on ankh#1: error: You've hit your 5-hour limit · resets 5:40pm (on local; fake)"
             ),
             "{text}"
         );

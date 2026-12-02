@@ -339,6 +339,9 @@ impl World {
                 runtime: chosen.runtime,
                 model: chosen.model,
                 effort: chosen.effort,
+                provider: chosen.provider,
+                aws_region: chosen.aws_region,
+                background_model: chosen.background_model,
                 permission: self
                     .text_at(&scope, Some(Role::Investigator), "permission")
                     .unwrap_or_default(),

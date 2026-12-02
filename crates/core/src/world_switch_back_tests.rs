@@ -88,6 +88,7 @@ fn author_started(agent: &str, key: &str) -> Event {
         runtime: None,
         model: None,
         session_id: None,
+        provider: None,
     }
 }
 

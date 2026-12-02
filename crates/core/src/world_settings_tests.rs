@@ -164,6 +164,9 @@ fn name_agents(w: &mut World, agents: &[(Role, &str, &str, &str, Option<&str>)])
                         runtime: (*runtime).into(),
                         model: (*model).into(),
                         effort: effort.map(Into::into),
+                        provider: None,
+                        aws_region: None,
+                        background_model: None,
                     },
                 )
             })
@@ -424,6 +427,9 @@ fn a_plain_model_keeps_the_runtime_it_was_written_for() {
                     runtime: "alpha".into(),
                     model: "sonnet".into(),
                     effort: None,
+                    provider: None,
+                    aws_region: None,
+                    background_model: None,
                 },
             )]
             .into(),
@@ -455,6 +461,7 @@ fn a_plain_model_keeps_the_runtime_it_was_written_for() {
             runtime: None,
             model: None,
             session_id: None,
+            provider: None,
         },
     ] {
         w.apply(&event);
@@ -643,6 +650,7 @@ fn starts_changes_how_many_agents_of_a_role_are_tried_on_one_issue() {
         runtime: None,
         model: None,
         session_id: None,
+        provider: None,
     };
     for e in [author(1), author(2)] {
         w.apply(&e);
@@ -1458,6 +1466,7 @@ fn refining() -> World {
             runtime: None,
             model: None,
             session_id: None,
+            provider: None,
         },
     ] {
         w.apply(&event);
@@ -1723,6 +1732,7 @@ fn on_runtimes(runtime: &str, model: &str) -> World {
         models: models.iter().map(ToString::to_string).collect(),
         efforts: efforts.iter().map(ToString::to_string).collect(),
         permissions: Vec::new(),
+        providers: Vec::new(),
     };
     w.catalog.insert(
         "runtime".into(),
@@ -1765,6 +1775,9 @@ fn on_runtimes(runtime: &str, model: &str) -> World {
                 runtime: runtime.into(),
                 model: model.into(),
                 effort: None,
+                provider: None,
+                aws_region: None,
+                background_model: None,
             },
         )]
         .into(),
@@ -1906,5 +1919,261 @@ fn notify_is_a_persons_to_set_for_a_project_and_names_a_variable_or_a_file() {
              the levels that read it are: project"
                 .into()
         )
+    );
+}
+
+/// The settings that say where an agent's model calls go, with a value each.
+const WHERE_CALLS_GO: [(&str, &str); 3] = [
+    ("provider", "cloud"),
+    ("aws_region", "ankh-east-1"),
+    ("background_model", "cloud.haiku"),
+];
+
+/// [`refining`] with runtimes whose providers are stand-ins, as on
+/// [`on_runtimes`]: alpha calls `home`, its first, or `cloud`; beta takes no
+/// provider and calls its own. The group's author runs `author`, its refiner
+/// alpha with no provider of its own.
+fn on_providers(author: crate::model::AgentSpec) -> World {
+    let mut w = refining();
+    let takes = |providers: &[&str]| crate::settings::Takes {
+        providers: providers.iter().map(ToString::to_string).collect(),
+        ..Default::default()
+    };
+    w.catalog.insert(
+        "runtime".into(),
+        crate::settings::Choice {
+            key: "runtime".into(),
+            allowed: vec!["alpha".into(), "beta".into()],
+            default: Some("alpha".into()),
+            takes: [
+                ("alpha".to_string(), takes(&["home", "cloud"])),
+                ("beta".to_string(), takes(&[])),
+            ]
+            .into(),
+        },
+    );
+    w.apply(&Event::GroupCreated {
+        group: GroupId::new("watch"),
+        name: "Night watch".into(),
+        projects: vec![ProjectId::new("ankh")],
+        areas: Vec::new(),
+        milestones: Vec::new(),
+        refining_at_once: 1,
+        model: None,
+        queue_low: None,
+        investigate_every: None,
+        does: None,
+        agents: [
+            (Role::Author, author),
+            (Role::Refiner, spec("alpha", None, None, None)),
+        ]
+        .into(),
+    });
+    w
+}
+
+/// A group's agent of `runtime` with these provider, region and background
+/// model.
+fn spec(
+    runtime: &str,
+    provider: Option<&str>,
+    aws_region: Option<&str>,
+    background_model: Option<&str>,
+) -> crate::model::AgentSpec {
+    crate::model::AgentSpec {
+        id: format!("{runtime}-agent"),
+        runtime: runtime.into(),
+        model: "sonnet".into(),
+        effort: None,
+        provider: provider.map(String::from),
+        aws_region: aws_region.map(String::from),
+        background_model: background_model.map(String::from),
+    }
+}
+
+/// Where `role` on ankh#44 sends its model calls, as its launch says:
+/// provider, region and background model.
+fn calls_go(w: &World, role: Role) -> (Option<String>, Option<String>, Option<String>) {
+    let brief = w
+        .launch(&GroupId::new("watch"), role, &id("ankh", "44"), None)
+        .expect("known")
+        .brief;
+    (brief.provider, brief.aws_region, brief.background_model)
+}
+
+fn some(values: (&str, &str, &str)) -> (Option<String>, Option<String>, Option<String>) {
+    (
+        Some(values.0.into()),
+        Some(values.1.into()),
+        Some(values.2.into()),
+    )
+}
+
+#[test]
+fn where_model_calls_go_is_set_at_every_level_for_every_role_or_one() {
+    let issue = id("ankh", "44");
+    for (target, level) in [
+        ("global", Level::Global),
+        ("guild", Level::Area),
+        ("ankh", Level::Project),
+        ("ankh:Clocks", Level::Milestone),
+        ("ankh#44", Level::Task),
+    ] {
+        for role in [None, Some(Role::Refiner)] {
+            let mut w = on_providers(spec("alpha", None, None, None));
+            for (key, value) in WHERE_CALLS_GO {
+                let set = Command::Set {
+                    target: Target::parse(target),
+                    role,
+                    key: key.into(),
+                    value: value.into(),
+                };
+                for event in w.events(None, &set).expect("a person's set") {
+                    w.apply(&event);
+                }
+                let r = w.setting(&issue, Some(Role::Refiner), key).expect("set");
+                assert_eq!(
+                    (r.value, r.level),
+                    (Value::Text(value.into()), level),
+                    "{key} at {target} for {role:?}"
+                );
+                // A value for the refiner is the refiner's only.
+                assert_eq!(
+                    w.setting(&issue, Some(Role::Author), key).is_some(),
+                    role.is_none(),
+                    "{key} at {target} for {role:?}"
+                );
+            }
+            assert_eq!(
+                calls_go(&w, Role::Refiner),
+                some(("cloud", "ankh-east-1", "cloud.haiku")),
+                "at {target} for {role:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_provider_no_runtime_takes_is_refused_naming_those_taken() {
+    let w = on_providers(spec("alpha", None, None, None));
+    for target in ["global", "ankh", "ankh#44"] {
+        assert_eq!(
+            w.events(None, &set_command(target, "provider", "foo")),
+            Err(
+                "provider \"foo\" is taken by no runtime in this build; they take: home, cloud"
+                    .into()
+            ),
+            "{target}"
+        );
+    }
+    // A region and a background model are any text.
+    for (key, value) in WHERE_CALLS_GO {
+        assert!(
+            w.events(None, &set_command("global", key, value)).is_ok(),
+            "{key}"
+        );
+    }
+}
+
+#[test]
+fn a_refiner_may_not_say_where_model_calls_go() {
+    let w = on_providers(spec("alpha", None, None, None));
+    let refiner = AgentId::new("refiner-1");
+    for (key, value) in WHERE_CALLS_GO {
+        let why = w
+            .events(Some(&refiner), &plan_with(&[(key, value)]))
+            .expect_err("a refiner's plan is refused");
+        assert!(
+            why.contains(key) && why.contains("model calls"),
+            "{key}: {why}"
+        );
+        let why = w
+            .events(Some(&refiner), &set_command("ankh#44", key, value))
+            .expect_err("a refiner's set is refused");
+        assert!(why.contains("model calls"), "{key}: {why}");
+    }
+}
+
+#[test]
+fn a_setting_beats_the_agents_provider_which_beats_the_runtimes_first() {
+    // No setting, no provider of its own: the runtime's first, with no region
+    // or background model.
+    let w = on_providers(spec("alpha", None, None, None));
+    assert_eq!(
+        calls_go(&w, Role::Author),
+        (Some("home".into()), None, None)
+    );
+    let chosen = w.chosen(
+        &GroupId::new("watch"),
+        Role::Author,
+        Some(&id("ankh", "44")),
+    );
+    assert!(!chosen.provider_set);
+    // The agent's own, with no value in the chain.
+    let w = on_providers(spec(
+        "alpha",
+        Some("cloud"),
+        Some("ankh-west-2"),
+        Some("cloud.small"),
+    ));
+    assert_eq!(
+        calls_go(&w, Role::Author),
+        some(("cloud", "ankh-west-2", "cloud.small"))
+    );
+    // A global value beats an agent's own.
+    let mut w = on_providers(spec("alpha", Some("cloud"), Some("ankh-west-2"), None));
+    for (key, value) in [("provider", "home"), ("aws_region", "ankh-east-1")] {
+        for event in w
+            .events(None, &set_command("global", key, value))
+            .expect("set")
+        {
+            w.apply(&event);
+        }
+    }
+    assert_eq!(
+        calls_go(&w, Role::Author),
+        (Some("home".into()), Some("ankh-east-1".into()), None)
+    );
+    let chosen = w.chosen(
+        &GroupId::new("watch"),
+        Role::Author,
+        Some(&id("ankh", "44")),
+    );
+    assert!(chosen.provider_set, "a setting gave it");
+}
+
+#[test]
+fn a_refiners_provider_is_its_own_and_the_author_keeps_the_agents() {
+    let mut w = on_providers(spec("alpha", None, None, None));
+    let set = Command::Set {
+        target: Target::Global,
+        role: Some(Role::Refiner),
+        key: "provider".into(),
+        value: "cloud".into(),
+    };
+    for event in w.events(None, &set).expect("set") {
+        w.apply(&event);
+    }
+    assert_eq!(calls_go(&w, Role::Refiner).0.as_deref(), Some("cloud"));
+    assert_eq!(calls_go(&w, Role::Author).0.as_deref(), Some("home"));
+}
+
+#[test]
+fn a_runtime_that_takes_no_provider_calls_its_own_whatever_the_setting_says() {
+    let mut w = on_providers(spec("beta", None, None, None));
+    for (key, value) in WHERE_CALLS_GO {
+        for event in w
+            .events(None, &set_command("global", key, value))
+            .expect("set")
+        {
+            w.apply(&event);
+        }
+    }
+    // The author runs beta: none of the three reach it.
+    assert_eq!(calls_go(&w, Role::Author), (None, None, None));
+    // The refiner runs alpha, which takes them.
+    assert_eq!(
+        calls_go(&w, Role::Refiner),
+        some(("cloud", "ankh-east-1", "cloud.haiku"))
     );
 }
