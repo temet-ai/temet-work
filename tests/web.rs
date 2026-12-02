@@ -57,6 +57,9 @@ struct Running {
     at: SocketAddr,
     seen: Arc<Mutex<Vec<Event>>>,
     wake: Arc<Mutex<Wake>>,
+    /// The loop's full view, which it publishes after the public one: once
+    /// this changes, the batch before it has been published to the page.
+    full: tokio::sync::watch::Receiver<Option<Arc<str>>>,
 }
 
 impl Running {
@@ -120,6 +123,7 @@ fn start() -> Running {
     let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
     let at = listener.local_addr().expect("address");
     web::serve(listener, TOKEN.into(), daemon.public_views()).expect("serving");
+    let full = daemon.views().follow();
     std::thread::spawn(move || {
         let runtime = tokio::runtime::Builder::new_multi_thread()
             .enable_time()
@@ -127,7 +131,12 @@ fn start() -> Running {
             .expect("runtime");
         let _ = runtime.block_on(daemon.run());
     });
-    let running = Running { at, seen, wake };
+    let running = Running {
+        at,
+        seen,
+        wake,
+        full,
+    };
     // The loop's first batch publishes the first view.
     running.news(Event::Resumed);
     let began = Instant::now();
@@ -588,13 +597,27 @@ fn the_stream_sends_the_page_again_when_an_issue_moves_and_not_when_nothing_chan
         .next(Duration::from_secs(5))
         .expect("the page at once");
     assert!(first.contains("stage-working"), "{first}");
-    // An event that changes nothing on the page sends nothing.
-    r.news(Event::Resumed);
-    assert_eq!(
-        stream.next(Duration::from_millis(300)),
-        None,
-        "the same page"
-    );
+    // An event that changes nothing on the page sends nothing: a setting
+    // changes the loop's full view and not the page. Once the full view has
+    // changed, that batch is published, so the next page the stream sends
+    // must be the one after the move below.
+    let mut full = r.full.clone();
+    full.mark_unchanged();
+    r.news(Event::SettingSet {
+        scope: temet_work_core::settings::Scope::Global,
+        role: None,
+        key: "sync_every".into(),
+        value: temet_work_core::settings::Value::Number(61),
+        by: "person".into(),
+    });
+    let began = Instant::now();
+    while !full.has_changed().expect("the loop runs") {
+        assert!(
+            began.elapsed() < Duration::from_secs(5),
+            "the setting is applied"
+        );
+        std::thread::sleep(Duration::from_millis(5));
+    }
     let began = Instant::now();
     r.news(Event::PullRequestReady {
         issue: IssueId::new("watch", "2"),
@@ -606,7 +629,10 @@ fn the_stream_sends_the_page_again_when_an_issue_moves_and_not_when_nothing_chan
         .next(Duration::from_secs(5))
         .expect("the page after the move");
     assert!(began.elapsed() < Duration::from_secs(5));
-    assert!(second.contains("stage-in_review"), "{second}");
+    assert!(
+        second.contains("stage-in_review"),
+        "the page after the move, with no page sent for the setting: {second}"
+    );
     assert!(second.contains("watch#41"), "{second}");
     // A stream opened later is sent the page as it is now, first.
     let mut later = Stream::open(r.at);
