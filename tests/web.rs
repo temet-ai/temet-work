@@ -319,6 +319,8 @@ fn index(c: &Command) -> usize {
         Command::Start { .. } => 29,
         Command::Assign { .. } => 30,
         Command::Unassign { .. } => 31,
+        Command::Repo { .. } => 32,
+        Command::Write { .. } => 33,
     }
 }
 
@@ -447,6 +449,19 @@ fn commands() -> Vec<Command> {
             issue: issue(),
             agent: AgentId::new("author-1"),
         },
+        Command::Repo {
+            repo: "ankh-morpork/watch".into(),
+        },
+        // A write a person would fear from the page: merging a pull request.
+        Command::Write {
+            repo: "ankh-morpork/watch".into(),
+            id: "w-1".into(),
+            write: temet_work_core::write::Write::Merge {
+                pull: 7,
+                method: None,
+                sha: None,
+            },
+        },
     ]
 }
 
@@ -484,6 +499,7 @@ fn the_pages_token_runs_no_command_however_it_is_put() {
         "/move",
     ];
     let auth = format!("Authorization: Bearer {TOKEN}");
+    let mut tries = Vec::new();
     for command in &all {
         let request = temet_work_core::Request {
             by: None,
@@ -492,10 +508,8 @@ fn the_pages_token_runs_no_command_however_it_is_put() {
             command: command.clone(),
         };
         let line = serde_json::to_string(&request).expect("json");
-        let mut tries = vec![
-            // The JSON line the socket takes, as the first line of a stream.
-            format!("{line}\n{auth}\r\n\r\n"),
-        ];
+        // The JSON line the socket takes, as the first line of a stream.
+        tries.push(format!("{line}\n{auth}\r\n\r\n"));
         for path in paths {
             tries.push(format!(
                 "POST {path} HTTP/1.1\r\n{auth}\r\nContent-Type: application/json\r\n\
@@ -510,15 +524,22 @@ fn the_pages_token_runs_no_command_however_it_is_put() {
                 "POST {path} HTTP/1.1\r\n{auth}\r\nX-Temet-Work-Command: {line}\r\n\r\n"
             ));
         }
-        for raw in tries {
-            let a = send(r.at, &raw);
-            assert!(
-                matches!(a.status, 401 | 404 | 405),
-                "{} for {raw}",
-                a.status
-            );
-        }
     }
+    // Sent from a few threads at once, so a thousand connections take little time.
+    std::thread::scope(|scope| {
+        for share in tries.chunks(tries.len().div_ceil(8)) {
+            scope.spawn(move || {
+                for raw in share {
+                    let a = send(r.at, raw);
+                    assert!(
+                        matches!(a.status, 401 | 404 | 405),
+                        "{} for {raw}",
+                        a.status
+                    );
+                }
+            });
+        }
+    });
     // Nothing reached the loop: the daemon is not held, no stage moved, and
     // the issue a refine would have retitled keeps its title.
     let after = view(&r);
