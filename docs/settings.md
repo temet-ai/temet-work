@@ -63,6 +63,7 @@ which is the one in effect.
 | `review_rounds` | the project file, `[review] rounds` | no | every level | 3 | the loop, per issue |
 | `ci` | the project file, `[checks] ci` | no | every level | true | the code-host part, per issue |
 | `merge` | the project file, `[merge] how` | no | every level | `squash` (or `merge`, `rebase`) | the code host's merge |
+| `merged_by` | the project file, `[merge] by` | no | every level | `daemon` (or `person`) | the loop, which merges the pull request itself under `daemon` and, under `person`, waits in merging for a person to merge it on the code host |
 | `remind_after`, `reminders` | the machine file, `[settings]` | yes | every level | 10 minutes, 2. An idle agent that has never reported working or a finished turn is held as starting for three times `remind_after` (30 minutes), then listed under Problems, and is not reminded or stopped | the runner part, per agent's issue and role |
 | `starts` | the machine file, `[settings] starts` | yes | every level | 3 agents of one role that ended while one issue waited on them. Ends whose program was lost, as on a reboot, count separately, up to three times `starts`, and give up with a problem line of their own | the loop, per issue and role |
 | `sync_every` | the machine file, `[settings] sync_every` | no | project, area, global | 60 s | the tracker part for each project or area |
@@ -526,6 +527,12 @@ Spaces at the end of such a line are not printed.
   author writes, in every repository the issue changes, so no agent decides it.
 - Only a person sets `setup` and `brief`: one is a command run in every checkout, the other
   text in every later brief of a role.
+- Only a person sets `merged_by`. `person` puts a human approver between an agent's change
+  and the default branch, and `daemon` takes that approver away, in every repository the
+  issue changes. Under `person` the issue waits in merging, `status` names the pull request
+  to merge, and a person merges when they judge it fit: the daemon's wait for the main
+  pipeline between repositories does not apply. A closed pull request goes back to the
+  author, and a new commit sends the issue back to review.
 - An agent may still set `merge`. It takes only `squash`, `merge` or `rebase`, is applied
   after review and CI have passed, runs nothing, and changes only the shape of the history
   on `main`.

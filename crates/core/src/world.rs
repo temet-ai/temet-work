@@ -616,6 +616,7 @@ impl World {
                     pulls: BTreeMap::new(),
                     merged: BTreeSet::new(),
                     branches: BTreeMap::new(),
+                    heads: BTreeMap::new(),
                     closed: BTreeMap::new(),
                     fix: Vec::new(),
                     told: false,
@@ -856,6 +857,7 @@ impl World {
                         if i.pulls.insert(repo.clone(), number.clone()) != Some(number) {
                             i.merged.remove(&repo);
                             i.branches.remove(&repo);
+                            i.heads.remove(&repo);
                             // A person's overturn approved the change on
                             // record, not one in another pull request.
                             i.review_waived = false;
@@ -900,6 +902,7 @@ impl World {
                 open,
             } => {
                 let rounds = self.setting_number(issue, None, "review_rounds");
+                let person = self.person_merges(issue);
                 let arbiter_running = self.running(issue, Role::Arbiter).is_some();
                 let reviewer = self.running(issue, Role::Reviewer).map(|a| a.id.clone());
                 let arbiters = self.stop(issue, &[Role::Arbiter]);
@@ -926,7 +929,7 @@ impl World {
                     // The latest verdict counts: a block takes an approval back.
                     i.review_ok = matches!(verdict, Verdict::Approve);
                     match verdict {
-                        Verdict::Approve => Self::try_merge(i, &mut out),
+                        Verdict::Approve => Self::try_merge(i, person, &mut out),
                         Verdict::Block { points } if u64::from(*round) < rounds => {
                             Self::send_back(i, *round, points.clone(), false, arbiters, &mut out);
                         }
@@ -957,13 +960,14 @@ impl World {
                 passed,
                 failing,
             } => {
+                let person = self.person_merges(issue);
                 let arbiters = self.stop(issue, &[Role::Arbiter]);
                 if let Some(i) = self.issues.get_mut(issue) {
                     match i.stage {
                         Stage::InReview { round } | Stage::Arbitration { round } => {
                             i.checks_ok = Some(*passed);
                             if *passed {
-                                Self::try_merge(i, &mut out);
+                                Self::try_merge(i, person, &mut out);
                             } else {
                                 i.review_ok = false;
                                 let points = if failing.is_empty() {
@@ -989,13 +993,14 @@ impl World {
                     // The arbiter's work is done once its ruling is in; a later
                     // arbitration starts a fresh one, which hears that dispute.
                     let done = self.stop(&decision.issue, &[Role::Arbiter]);
+                    let person = self.person_merges(&decision.issue);
                     if let Some(i) = self.issues.get_mut(&decision.issue)
                         && let Stage::Arbitration { round } = i.stage
                     {
                         if approve {
                             out.extend(done);
                             i.review_ok = true;
-                            Self::try_merge(i, &mut out);
+                            Self::try_merge(i, person, &mut out);
                         } else {
                             let points = vec![decision.reason.clone()];
                             Self::send_back(i, round, points, false, done, &mut out);
@@ -1020,9 +1025,10 @@ impl World {
                         let issue = d.issue.clone();
                         let reviewers = self.stop(&issue, &[Role::Reviewer]);
                         let arbiters = self.stop(&issue, &[Role::Arbiter]);
+                        let person = self.person_merges(&issue);
                         if let Some(i) = self.issues.get_mut(&issue) {
                             Self::overturn_ruling(
-                                i, approve, reason, reviewers, arbiters, &mut out,
+                                i, approve, person, reason, reviewers, arbiters, &mut out,
                             );
                         }
                     }
@@ -1046,6 +1052,7 @@ impl World {
                 }
             }
             Event::Merged { issue, repo } => {
+                let person = self.person_merges(issue);
                 let repos = self
                     .issues
                     .get(issue)
@@ -1083,10 +1090,13 @@ impl World {
                         );
                         self.release(folders, &mut out);
                     } else {
-                        // The next repository's pull request merges after this one's.
-                        out.push(Effect::Merge {
-                            issue: issue.clone(),
-                        });
+                        // The next repository's pull request merges after this one's,
+                        // and a person merges it when they judge it fit.
+                        if !person {
+                            out.push(Effect::Merge {
+                                issue: issue.clone(),
+                            });
+                        }
                     }
                 }
             }
@@ -1148,6 +1158,37 @@ impl World {
                     i.branches.insert(repo.clone(), branch.clone());
                 }
             }
+            Event::PullHead {
+                issue,
+                repo,
+                number,
+                head,
+            } => {
+                let person = self.person_merges(issue);
+                // Only the pull request on record: a late read of one since
+                // closed or replaced is history.
+                if let Some(i) = self.issues.get_mut(issue)
+                    && i.pulls.get(repo) == Some(number)
+                {
+                    let before = i.heads.insert(repo.clone(), head.clone());
+                    // A commit pushed while a person is to merge does not carry
+                    // the approval: the issue goes back to review as a new round.
+                    // The head held when it was approved is the one reviewed.
+                    if person && i.stage == Stage::Merging && before.is_some_and(|b| b != *head) {
+                        let round = i.round.max(1).saturating_add(1);
+                        i.stage = Stage::InReview { round };
+                        i.round = round;
+                        i.review_ok = false;
+                        i.review_waived = false;
+                        i.checks_ok = None;
+                        i.set_checks(CheckState::Running);
+                        out.push(Effect::StartReview {
+                            issue: issue.clone(),
+                            round,
+                        });
+                    }
+                }
+            }
             Event::PullClosed {
                 issue,
                 repo,
@@ -1179,6 +1220,7 @@ impl World {
                     i.pulls.remove(repo);
                     i.merged.remove(repo);
                     let branch = i.branches.remove(repo);
+                    i.heads.remove(repo);
                     i.closed.insert(
                         repo.clone(),
                         ClosedPull {
@@ -1777,6 +1819,10 @@ impl World {
             // code-host part does not repeat a merge already done or running.
             let id = i.id.clone();
             let finishing = match i.stage {
+                Stage::Merging if self.person_merges(&id) => {
+                    // A person merges it: nothing to ask for.
+                    continue;
+                }
                 Stage::Merging => Some(Effect::Merge { issue: id }),
                 _ => None,
             };
@@ -2166,6 +2212,7 @@ impl World {
     fn overturn_ruling(
         i: &mut Issue,
         was_approve: bool,
+        person: bool,
         reason: &str,
         reviewers: Vec<Effect>,
         arbiters: Vec<Effect>,
@@ -2207,7 +2254,7 @@ impl World {
                     // The stopped reviewer judges no check, and no one else
                     // will: as with a send-back, the running ones wait.
                     i.checks_wait();
-                    Self::try_merge(i, out);
+                    Self::try_merge(i, person, out);
                 }
                 _ => {}
             }
@@ -2246,14 +2293,23 @@ impl World {
         }
     }
 
-    /// Merges when the review and the checks have both passed.
-    fn try_merge(issue: &mut Issue, out: &mut Vec<Effect>) {
+    /// Merges when the review and the checks have both passed, unless a person
+    /// merges the issue (`person`): then it only waits in merging.
+    fn try_merge(issue: &mut Issue, person: bool, out: &mut Vec<Effect>) {
         if issue.review_ok && issue.checks_ok == Some(true) {
             issue.stage = Stage::Merging;
-            out.push(Effect::Merge {
-                issue: issue.id.clone(),
-            });
+            if !person {
+                out.push(Effect::Merge {
+                    issue: issue.id.clone(),
+                });
+            }
         }
+    }
+
+    /// Whether a person merges `issue`'s pull requests, by `merged_by`, and the
+    /// daemon does not.
+    pub fn person_merges(&self, issue: &IssueId) -> bool {
+        self.setting_text(issue, None, "merged_by").as_deref() == Some("person")
     }
 
     /// Owes a switch back to its default branch to each main folder among

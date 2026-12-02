@@ -355,6 +355,12 @@ pub struct Pull {
     pub number: String,
     /// Whether it has merged.
     pub merged: bool,
+    /// Its address on the code host, only on the pull request a person is to
+    /// merge next ([`World::person_to_merge`]) and when the host gave its
+    /// repository's address; null otherwise, and in a view from a daemon that
+    /// does not send it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub url: Option<String>,
 }
 
 /// Where an issue is in the loop, as one word. They sort in the loop's order.
@@ -775,6 +781,10 @@ fn issue(world: &World, i: &model::Issue) -> Issue {
                 repo: repo.clone(),
                 number: number.clone(),
                 merged: i.merged.contains(repo),
+                url: world
+                    .person_to_merge(i)
+                    .filter(|(next, ..)| next == repo)
+                    .and_then(|(.., url)| url),
             })
             .collect(),
         review_ok: i.review_ok,
@@ -2598,6 +2608,7 @@ mod tests {
             repo: ProjectId::new(repo),
             number: number.into(),
             merged,
+            url: None,
         };
         assert_eq!(
             view.issues[0].pulls,

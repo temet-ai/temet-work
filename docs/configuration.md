@@ -334,6 +334,7 @@ setup = "pnpm install --frozen-lockfile"  # run in each checkout before an autho
 
 [merge]
 how = "rebase"  # how a pull request merges: squash, merge or rebase
+by = "person"  # who merges an approved pull request: daemon, or person, who merges it on the code host
 
 [review]
 rounds = 2  # review rounds before an arbiter rules
@@ -357,6 +358,7 @@ rounds = 1  # review rounds before an arbiter rules
 | `[checks] ci` | Whether a pull request waits for the project's CI before it merges ("CI and merging", below) | `true` |
 | `[checkout] setup` | Run in each worktree, or the main folder, before an author starts there ("Where authors work", below) | Nothing runs |
 | `[merge] how` | How the code host merges a pull request: `squash`, `merge` or `rebase` | `squash` |
+| `[merge] by` | Who merges an approved pull request whose checks pass: `daemon`, or `person`, who merges it on the code host ("CI and merging", below) | `daemon` |
 | `[review] rounds` | How many review rounds an issue gets before an arbiter rules | 3 |
 | `[investigate] focus` | Added to each investigator's brief under the project's name | Nothing added |
 | `[briefs] ROLE` | The file whose text is added to that role's brief, for `refiner`, `author`, `reviewer`, `arbiter` and `investigator` | Nothing added |
@@ -745,6 +747,17 @@ temet-work runs no check of its own. While `[checks] ci` is true, it reads the r
 project's own CI from the code host, and a pull request merges once its review approved and
 its CI passed, in the way `[merge] how` says. With `ci = false` the project has no CI, and the
 reviewer runs the plan's checks.
+
+With `[merge] by = "person"` the daemon does not merge. An issue whose review approved and
+whose checks passed waits in merging, and `temet-work status` shows it as waiting on a person,
+with the address of the pull request to merge: for an issue with pull requests in several
+repositories, the first one not yet merged, in the order the daemon merges them, and then the
+next. The daemon goes on reading the pull requests as it does in review. When a person merges
+them all, the issue goes on as after the daemon's own merge. A pull request a person closes
+without merging goes back to its author with a point saying so, and the author's next pull
+request replaces it. A commit pushed to the branch while the issue waits does not carry the
+approval: the issue goes back to review as a new round. The setting is a person's to set, in
+the project file or at any level `docs/settings.md` lists; an agent that sets it is refused.
 
 After the merge the issue is done and is closed in its tracker. temet-work runs no command
 after a merge, and neither file has `deploy`, `verify` or `run_in`: the project's own CI

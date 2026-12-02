@@ -3499,3 +3499,6 @@ mod refine;
 
 #[path = "world_assign_tests.rs"]
 mod assign;
+
+#[path = "world_person_merge_tests.rs"]
+mod person_merge;

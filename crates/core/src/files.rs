@@ -135,6 +135,13 @@ pub const KEYS: &[Key] = &[
     ),
     setting(
         Project,
+        "merge",
+        "by",
+        "merged_by",
+        "who merges an approved pull request: daemon, or person, who merges it on the code host",
+    ),
+    setting(
+        Project,
         "review",
         "rounds",
         "review_rounds",
@@ -1324,6 +1331,7 @@ mod tests {
             ("12", "ci", "false", Level::Project),
             ("12", "setup", "uv sync", Level::Project),
             ("12", "merge", "rebase", Level::Project),
+            ("12", "merged_by", "person", Level::Project),
             ("12", "review_rounds", "1", Level::Milestone),
             ("13", "review_rounds", "2", Level::Project),
         ] {
@@ -1492,6 +1500,7 @@ setup = "uv sync"
 
 [merge]
 how = "rebase"
+by = "person"
 
 [review]
 rounds = 2
@@ -1521,6 +1530,10 @@ rounds = 1
         assert!(
             f.settings
                 .contains(&(None, "merge".into(), Value::Text("rebase".into())))
+        );
+        assert!(
+            f.settings
+                .contains(&(None, "merged_by".into(), Value::Text("person".into())))
         );
         assert!(
             f.settings
@@ -1554,6 +1567,7 @@ rounds = 1
                 "not read for a milestone",
             ),
             ("[merge]\nhow = \"fast\"\n", "one of squash, merge, rebase"),
+            ("[merge]\nby = \"someone\"\n", "one of daemon, person"),
             ("[checks\n", "TOML"),
         ] {
             let why = parse_project(text).expect_err(text);

@@ -596,6 +596,20 @@ pub enum Event {
         /// Its branch.
         branch: String,
     },
+    /// The code host read the commit at the head of one of an issue's pull
+    /// requests. Logged the first time a read finds it, and again only when it
+    /// changes. While a person is to merge the issue, a head that is not the one
+    /// reviewed sends it back to review.
+    PullHead {
+        /// The issue.
+        issue: IssueId,
+        /// The repository.
+        repo: ProjectId,
+        /// The pull request's number.
+        number: String,
+        /// The commit at its head.
+        head: String,
+    },
     /// A read in review or the merge found that a person closed one of an issue's
     /// pull requests without merging it. It is dropped, and the issue goes back to
     /// its author, who reopens it or opens another and names that with ready.

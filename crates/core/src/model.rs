@@ -148,6 +148,12 @@ pub struct Issue {
     /// reported it; none for one whose branch was never read, and in older logs.
     #[serde(default)]
     pub branches: std::collections::BTreeMap<ProjectId, String>,
+    /// The commit at the head of its pull request in each repository when the
+    /// code host last reported one; none for one never read, and in older logs.
+    /// An approved issue a person is to merge goes back to review when a read
+    /// finds another.
+    #[serde(default)]
+    pub heads: std::collections::BTreeMap<ProjectId, String>,
     /// The pull request a person closed without merging, in each repository
     /// where no ready has named another since. Empty in older logs.
     #[serde(default)]
