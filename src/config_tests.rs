@@ -705,6 +705,79 @@ fn a_machines_disk_free_min_reaches_the_world_and_a_save_without_it_takes_it_awa
 }
 
 #[test]
+fn a_machines_slots_are_logged_first_and_a_save_without_them_takes_them_away() {
+    let path = Path::new("config.toml");
+    let mut host = host();
+    let checkout = "\n[[project.checkout]]\nmachine = \"mac\"\npath = \"/Users/vimes/src/rota\"\n";
+    let rota = ROTA.replacen("\n[[agent]]", &format!("{checkout}\n[[agent]]"), 1);
+    let machines = "\n[[machine]]\nid = \"local\"\nslots = 2\n\n[[machine]]\nid = \"mac\"\nslots = 1\ndisk_free_min = 50\n";
+    let text = format!("{rota}{RUNNER}{machines}");
+    let parsed = Config::parse(&text).expect("parsed");
+    assert_eq!(
+        parsed.machines,
+        vec![
+            MachineConf {
+                id: "local".into(),
+                disk_free_min: None,
+                slots: Some(2),
+            },
+            MachineConf {
+                id: "mac".into(),
+                disk_free_min: Some(50),
+                slots: Some(1),
+            },
+        ]
+    );
+    let events = parsed.events(host.world());
+    assert_eq!(
+        events[..2],
+        [
+            Event::MachineSet {
+                machine: MachineId::new(LOCAL),
+                slots: Some(2),
+            },
+            Event::MachineSet {
+                machine: MachineId::new("mac"),
+                slots: Some(1),
+            },
+        ],
+        "the slots come before every other event"
+    );
+    assert!(
+        !events[2..]
+            .iter()
+            .any(|e| matches!(e, Event::MachineSet { .. }))
+    );
+    apply(&mut host, path, &text, 0).expect("applied");
+    assert_eq!(
+        host.world().slots,
+        BTreeMap::from([(MachineId::new(LOCAL), 2), (MachineId::new("mac"), 1)])
+    );
+    // The same file again gives no slot event.
+    assert!(
+        !Config::parse(&text)
+            .expect("parsed")
+            .events(host.world())
+            .iter()
+            .any(|e| matches!(e, Event::MachineSet { .. }))
+    );
+    // A file whose mac table gives no slots takes mac's away.
+    let fewer = format!("{rota}{RUNNER}\n[[machine]]\nid = \"local\"\nslots = 2\n");
+    assert_eq!(
+        Config::parse(&fewer).expect("parsed").events(host.world())[..1],
+        [Event::MachineSet {
+            machine: MachineId::new("mac"),
+            slots: None,
+        }]
+    );
+    apply(&mut host, path, &fewer, 0).expect("applied");
+    assert_eq!(
+        host.world().slots,
+        BTreeMap::from([(MachineId::new(LOCAL), 2)])
+    );
+}
+
+#[test]
 fn a_machine_table_takes_a_checkouts_machine_and_refuses_a_twin_an_unknown_key_and_zero() {
     let checkout = "\n[[project.checkout]]\nmachine = \"mac\"\npath = \"/Users/vimes/src/rota\"\n";
     // The checkout belongs to the project, so it comes before the agent.
@@ -718,11 +791,13 @@ fn a_machine_table_takes_a_checkouts_machine_and_refuses_a_twin_an_unknown_key_a
         vec![
             MachineConf {
                 id: "mac".into(),
-                disk_free_min: Some(50)
+                disk_free_min: Some(50),
+                slots: None,
             },
             MachineConf {
                 id: "local".into(),
-                disk_free_min: None
+                disk_free_min: None,
+                slots: None,
             },
         ]
     );
@@ -747,6 +822,22 @@ fn a_machine_table_takes_a_checkouts_machine_and_refuses_a_twin_an_unknown_key_a
         (
             "[[machine]]\nid = \"mac\"\ndisk_free_min = \"lots\"\n",
             "[[machine]] mac disk_free_min takes a whole number",
+        ),
+        (
+            "[[machine]]\nid = \"mac\"\nslots = 0\n",
+            "[[machine]] mac slots is at least 1; leave it out for no limit",
+        ),
+        (
+            "[[machine]]\nid = \"mac\"\nslots = 2.5\n",
+            "[[machine]] mac slots takes a whole number",
+        ),
+        (
+            "[[machine]]\nid = \"mac\"\nslots = -1\n",
+            "[[machine]] mac slots takes a whole number",
+        ),
+        (
+            "[[machine]]\nid = \"lancre\"\nslots = 2\n",
+            "[[machine]] lancre: no checkout is on a machine of that name; a [[machine]] is local, mac",
         ),
     ] {
         let why = Config::parse(&format!("{rota}\n{machines}")).expect_err(refusal);

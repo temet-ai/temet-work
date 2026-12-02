@@ -227,6 +227,13 @@ command was not understood or no daemon answered. It also exits 2 when its
 output cannot be written, and says why on standard error. A reader that stops reading
 early, as `head` does, is no such failure: the command line says nothing and exits 0.
 
+The text form of `temet-work status` lists each machine under Machines with the free space on
+the disk of its work folders and its limit, and, for a machine the machine file gives build
+slots, how many are in use: `local  41.2 GB free, no limit; 2 of 3 build slots in use`. Under
+Waiting, an issue whose author or reviewer waits for a build slot has a line naming the machine
+and the step: `rota#44 waiting for a build slot on mac (review round 2)`, `(fix)` or `(author)`
+(`docs/configuration.md`, "Build slots"). The JSON form carries neither.
+
 `temet-work status --json` sends the `view` command (`{"command":"view"}` on the socket)
 and prints the reply as indented JSON: projects with the web addresses of their issues and
 code, milestones, groups, the issues that are not done and the count of done ones, agents,

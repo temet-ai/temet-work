@@ -136,6 +136,17 @@ on are done. No agent starts, and no work folder is prepared, on a machine whose
 has less free space than its `disk_free_min` (`crates/core/src/disk.rs`); the issue is still
 taken or placed, since the limits and the readings are not in the log and a replay must
 place it alike, and `World::missing` asks for the start again once the machine has room.
+A machine's build slots (`slots` in the machine file's `[[machine]]`) cap how many issues
+have an author or a reviewer building there at once. They are in the log
+(`Event::MachineSet`), because a slot decides which issue is placed. An issue holds one slot,
+on the machine where its author or its unapproved reviewer runs, and gives it up when its
+step moves elsewhere or ends. `World::settle_slots` (`crates/core/src/placement.rs`) gives
+them up and out after each event, first to fixes and review rounds that wait, in their
+group's order, then `World::place` places a new author only on a machine with one free.
+`World::waits_for_slot` drops a start, review round or fix for an issue that wants a slot and
+holds none, in the effects of the event and in `World::missing`, which asks again once the
+issue has one; nothing waits on its idle agent meanwhile. A machine without `slots` has no
+limit.
 Review runs for at most three rounds before an arbiter
 rules. From an issue's second send-back to its author on (a review's block, a failed CI run, a
 ruling or a person's overturn; never a conflict or a refused merge), its author steps up a
