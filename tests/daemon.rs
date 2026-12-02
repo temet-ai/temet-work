@@ -19,6 +19,18 @@ use temet_work_core::model::Stage;
 use temet_work_core::{Command, Host, Peer, Request, World};
 use tracker::{FakeTracker, TrackedIssue};
 
+/// A folder for one test's files, its sockets among them. macOS holds a
+/// socket's path to 104 bytes, which a worktree's build folder alone can use
+/// up, so there it is under /tmp, named for the test's process; elsewhere it
+/// is under cargo's folder for test files.
+fn test_folder(name: &str) -> std::path::PathBuf {
+    if cfg!(target_os = "macos") {
+        std::path::PathBuf::from(format!("/tmp/temet-work-{}-{name}", std::process::id()))
+    } else {
+        std::path::PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(name)
+    }
+}
+
 /// The machine file: ankh on the fake code host, one author at a time in a
 /// worktree of its checkout, and a group that does every stage as the fake
 /// runtime's agent. The group comes last, so a test can add a key to it.
@@ -1863,6 +1875,8 @@ fn an_agent_commands_arrive_over_ssh_as_its_own() {
             .expect("a request");
         by.push(pending.request.by.clone().map(|a| a.0));
         assert!(pending.request.relayed, "marked by the relay");
+        // Only Linux lets the daemon read who sent a request (src/peer.rs).
+        #[cfg(target_os = "linux")]
         assert!(matches!(pending.peer, Peer::Read(_)), "{:?}", pending.peer);
         let reply = socket::answer(&mut host, 1, &pending.request, &pending.peer).expect("answer");
         pending.answer(reply);
@@ -2610,7 +2624,7 @@ mod senders {
 
     /// A fresh folder for one test, under cargo's folder for test files.
     fn scratch(name: &str) -> PathBuf {
-        let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!("senders-{name}"));
+        let dir = crate::test_folder(&format!("senders-{name}"));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).expect("scratch");
         dir
@@ -3837,7 +3851,7 @@ mod reads {
                 std::process::id()
             ))
         } else {
-            PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!("daemon-reads-{name}"))
+            crate::test_folder(&format!("daemon-reads-{name}"))
         };
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).expect("scratch");

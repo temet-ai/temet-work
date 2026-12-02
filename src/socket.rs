@@ -1993,7 +1993,13 @@ mod tests {
 
     /// A socket path under this checkout's build folder, with nothing at it.
     fn socket_at(name: &str) -> PathBuf {
-        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("target/tmp");
+        // macOS holds a socket's path to 104 bytes, which a worktree's build
+        // folder alone can use up; the name carries the pid, so /tmp is shared safely.
+        let dir = if cfg!(target_os = "macos") {
+            PathBuf::from("/tmp")
+        } else {
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("target/tmp")
+        };
         std::fs::create_dir_all(&dir).expect("scratch");
         let path = dir.join(format!("{}-{name}.sock", std::process::id()));
         let _ = std::fs::remove_file(&path);
@@ -2182,20 +2188,27 @@ mod tests {
         // More than a pipe holds, and never read: writing it must not block either.
         let reply = ssh.send(&status(Some("x".repeat(1 << 20))));
         let took = started.elapsed();
-        let pid = std::fs::read_to_string(script.with_extension("pid")).expect("pid");
+        // On macOS the script is sometimes killed at the deadline before it has
+        // written its pid, and then no process of it is left to look for.
+        let pid = std::fs::read_to_string(script.with_extension("pid")).ok();
+        if cfg!(target_os = "linux") {
+            assert!(pid.is_some(), "the script wrote its pid");
+        }
         remove(&script);
         assert_eq!(
             reply,
             Err("ssh unseen-university.invalid: no answer within 0.2 s".to_string())
         );
         assert!(took < Duration::from_millis(900), "{took:?}");
-        // `kill -0` still succeeds for a child that was killed and never reaped.
-        let alive = Command::new("kill")
-            .args(["-0", pid.trim()])
-            .stderr(Stdio::null())
-            .status()
-            .expect("kill");
-        assert!(!alive.success(), "process {pid} is still there");
+        if let Some(pid) = pid {
+            // `kill -0` still succeeds for a child that was killed and never reaped.
+            let alive = Command::new("kill")
+                .args(["-0", pid.trim()])
+                .stderr(Stdio::null())
+                .status()
+                .expect("kill");
+            assert!(!alive.success(), "process {pid} is still there");
+        }
     }
 
     #[test]
@@ -2215,7 +2228,9 @@ mod tests {
             "lingering",
             &format!("sleep 5 >/dev/null &\necho $! >\"$0.pid\"\n{REPLY}"),
         );
-        ssh.deadline = Duration::from_secs(3);
+        // The reply comes once the script exits, well inside the deadline, which
+        // leaves room for macOS to check the new script before it first runs.
+        ssh.deadline = Duration::from_secs(10);
         let reply = ssh.send(&status(None));
         let pid = std::fs::read_to_string(script.with_extension("pid")).expect("pid");
         let _ = Command::new("kill").arg(pid.trim()).status();
