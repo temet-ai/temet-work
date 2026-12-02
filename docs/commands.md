@@ -363,7 +363,7 @@ daemon holds any repository a client asks for.
 - The daemon reads the repository again only when what it holds can have changed: after a
   minute, or, while the webhook channel a project's `webhook_channel` names for it is
   connected, when a delivery or a reconnect came, or ten minutes passed. Every read goes
-  with its ETag. A write it made marks the repository to be read again.
+  with its ETag. A write it made marks the repository to be read again, and what GitHub's answer to the write says it made is in every state given after it: a new issue in `issues`, labels or a milestone on their issue, a merged pull request as `merged`. GitHub's lists can answer from a cache for about a minute after a write, so this stays until they show it, for at most ten minutes. A write that is `done` is in the lists.
 - `write` answers at once, before anything is sent: `{"reply":"write","id":ID,"state":"pending"}`.
   The write is logged as `WriteAsked` first, so a restart carries it on. Its `kind` is
   `issue` (`title`, `body`, `labels`, `milestone`), `labels` (`issue` and the whole set it
