@@ -289,8 +289,11 @@ pub fn text(world: &World, problems: &BTreeMap<String, String>) -> String {
         let _ = writeln!(out, "  and {done} done");
     }
     waiting(&mut out, world);
+    // Open work's agents and decisions: a done issue's are read with
+    // `temet-work issue`, `decisions` and `timeline`, since a store loads only
+    // open work.
     let _ = writeln!(out, "Agents");
-    for a in world.agents.values() {
+    for a in world.agents.values().filter(|a| world.open_agent(a)) {
         let stopped = agent_stopped(world, &a.id).map_or_else(String::new, |s| format!("; {s}"));
         let _ = writeln!(
             out,
@@ -305,7 +308,11 @@ pub fn text(world: &World, problems: &BTreeMap<String, String>) -> String {
     // A later line of a decision's or a rule's text sits further in than a row,
     // so none reads as one.
     let inside = |text: &str| indented(text, 4);
-    for d in world.decisions.values() {
+    for d in world
+        .decisions
+        .values()
+        .filter(|d| !world.done(Some(&d.issue)))
+    {
         let options: Vec<String> = d.options.iter().map(|o| inside(o)).collect();
         let chosen = options.get(d.chosen).map_or("?", String::as_str);
         let overturned = d
@@ -1014,6 +1021,13 @@ pub fn issue(
             agent_state(&a.state)
         );
     }
+    let on = world.notes_on(id);
+    if !on.is_empty() {
+        let _ = writeln!(out, "Notes (temet-work notes {id} prints each whole):");
+        for n in on {
+            let _ = writeln!(out, "  {}", note_summary(n));
+        }
+    }
     // Who each stage's agent is, until the issue is past its agents.
     if !matches!(i.stage, Stage::Merging | Stage::Done) {
         let _ = writeln!(out, "Roles:");
@@ -1030,6 +1044,120 @@ pub fn issue(
         role,
     ));
     Some(out)
+}
+
+/// A note as one line of `temet-work issue`: its kind, writer, stage and
+/// round, and its text's first line cut at 100 characters.
+pub fn note_summary(n: &crate::model::Note) -> String {
+    let by =
+        n.by.as_ref()
+            .map_or_else(|| "a person or client".to_string(), ToString::to_string);
+    let stage = n
+        .stage
+        .as_ref()
+        .map_or_else(String::new, |s| format!(" in {s}"));
+    let round = n.round.map_or_else(String::new, |r| format!(", round {r}"));
+    let first = n.text.lines().next().unwrap_or_default();
+    let mut shown: String = first.chars().take(100).collect();
+    if shown.len() < n.text.len() {
+        shown.push_str(" ...");
+    }
+    format!("{} by {by}{stage}{round}: {shown}", n.kind.name())
+}
+
+/// Every field of `n` and its whole text, for `temet-work notes`.
+pub fn note_whole(n: &crate::model::Note) -> String {
+    let by =
+        n.by.as_ref()
+            .map_or_else(|| "a person or client".to_string(), ToString::to_string);
+    let mut out = format!("{} {} on {} by {by}", n.id, n.kind.name(), n.issue);
+    if let Some(s) = &n.stage {
+        let _ = write!(out, " in {s}");
+    }
+    if let Some(r) = n.round {
+        let _ = write!(out, ", round {r}");
+    }
+    if let Some(s) = &n.session {
+        let _ = write!(out, ", session {s}");
+    }
+    if !n.heads.is_empty() {
+        let heads: Vec<String> = n.heads.iter().map(|(p, h)| format!("{p} {h}")).collect();
+        let _ = write!(out, ", at {}", heads.join(", "));
+    }
+    if let Some(r) = &n.replaces {
+        let _ = write!(out, ", replacing {r}");
+    }
+    let _ = writeln!(out);
+    for line in n.text.lines() {
+        let _ = writeln!(out, "  {line}");
+    }
+    out
+}
+
+/// The line that ends a page of a history read: how to ask for the next one,
+/// when there is one.
+fn next_page(command: &str, next: Option<u64>) -> String {
+    next.map_or_else(String::new, |n| {
+        format!("More follow: {command} --after {n}\n")
+    })
+}
+
+/// A page of notes, for `temet-work notes`: each with every field and its
+/// whole text, then how to read the next page. `command` is the command that
+/// read them, which the next page repeats.
+pub fn notes_page(notes: &[crate::model::Note], command: &str, next: Option<u64>) -> String {
+    if notes.is_empty() {
+        return "no notes\n".into();
+    }
+    let mut out: String = notes.iter().map(note_whole).collect();
+    out.push_str(&next_page(command, next));
+    out
+}
+
+/// A page of an issue's events, for `temet-work timeline`: one line each,
+/// with when it was applied (milliseconds since 1970) and its kind.
+pub fn timeline_page(
+    issue: &crate::ids::IssueId,
+    events: &[(u64, &crate::event::Event)],
+    next: Option<u64>,
+) -> String {
+    if events.is_empty() {
+        return format!("nothing is recorded on {issue}\n");
+    }
+    let mut out = String::new();
+    for (at_ms, e) in events {
+        let _ = writeln!(out, "{at_ms} {}", e.kind());
+    }
+    out.push_str(&next_page(&format!("temet-work timeline {issue}"), next));
+    out
+}
+
+/// A page of an issue's decisions, for `temet-work decisions`: each with
+/// its question, the option taken and why, and an overturn when a person made
+/// one.
+pub fn decisions_page(
+    issue: &crate::ids::IssueId,
+    decisions: &[crate::model::Decision],
+    next: Option<u64>,
+) -> String {
+    if decisions.is_empty() {
+        return format!("no decision is recorded on {issue}\n");
+    }
+    let mut out = String::new();
+    for d in decisions {
+        let took = d.options.get(d.chosen).map_or("", String::as_str);
+        let _ = writeln!(
+            out,
+            "decision {} by {}: {}\n  took: {took}\n  why: {}",
+            d.id.0, d.by, d.question, d.reason
+        );
+        if let Some(to) = d.overturned_to {
+            let to = d.options.get(to).map_or("", String::as_str);
+            let _ = writeln!(out, "  overturned to: {to}, because {}", d.overturn_reason);
+        }
+    }
+    out.push_str(&next_page(&format!("temet-work decisions {issue}"), next));
+    out
 }
 
 /// What a person's refine of `id` did, from the world `before` it and the
@@ -2549,17 +2677,10 @@ mod decisions {
         let stage = |w: &mut World, s| w.issues.get_mut(&issue()).expect("synced").stage = s;
         stage(&mut w, Stage::Merging);
         assert!(listed(&w)[0].ends_with("; cost high, point merge"));
+        // A done issue's decisions are read with `temet-work decisions`, as a
+        // store loads only open work's.
         stage(&mut w, Stage::Done);
-        let lines = listed(&w);
-        assert!(
-            lines[0].ends_with("; cost high, point merge (passed)"),
-            "{lines:?}"
-        );
-        assert!(
-            lines[1].contains("; cost medium, point merge (passed); overturned"),
-            "{lines:?}"
-        );
-        assert!(lines[2].ends_with(": the bell is cracked"), "{lines:?}");
+        assert!(listed(&w).is_empty(), "{:?}", listed(&w));
     }
 }
 

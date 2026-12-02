@@ -1,0 +1,99 @@
+#!/usr/bin/env bash
+# Starts one PostgreSQL 19 container for temet-work's store, when it is not running.
+#
+#   scripts/postgres-server NAME PORT            a server whose roles sign in with a password
+#   scripts/postgres-server NAME PORT --trust    a test server: anyone on this machine signs in
+#   ... --trust --no-flush                       the same, writing nothing to disk before a
+#                                                commit returns (scripts/test-postgres)
+#
+# The container comes from the official image, pinned by digest, listens on 127.0.0.1:PORT
+# only, and keeps its data in the volume NAME-data. It loads pg_stat_statements at start
+# (`temet-workd status` reads it) and holds the database temet_work, owned by the role
+# temet_work, which the daemon signs in as and which applies the migrations, and the role
+# temet_work_read for readers. Each role has a transaction_timeout, so no transaction of
+# theirs is left open. Without --trust, each role's password is written once to
+# $XDG_CONFIG_HOME/temet-work/postgres/NAME/ROLE (mode 0600) and never printed.
+#
+# It starts nothing beside the container and changes no other container, such as mike's.
+set -euo pipefail
+
+say() { printf '%s\n' "$*" >&2; }
+
+name=${1:?usage: scripts/postgres-server NAME PORT [--trust] [--no-flush]}
+port=${2:?usage: scripts/postgres-server NAME PORT [--trust] [--no-flush]}
+trust=
+flush=()
+for flag in "${@:3}"; do
+    case "$flag" in
+    --trust) trust=--trust ;;
+    # Nothing is written to disk before a commit returns: for the test server, whose
+    # databases live for one test, where it keeps a cold suite inside its 10 s. A server
+    # whose timings are measured (docs/findings/store-measurements.md) keeps flushing.
+    --no-flush) flush=(-c fsync=off -c synchronous_commit=off -c full_page_writes=off) ;;
+    *)
+        say "unknown option $flag"
+        exit 2
+        ;;
+    esac
+done
+# postgres:19, the multi-platform index, as pulled on 2 Dec 2026.
+image="postgres:19@sha256:4ea94de574c17f0372722806c949757050fbb1cd7648410fe45d6bba275cc00e"
+
+running() { [ "$(docker inspect -f '{{.State.Running}}' "$name" 2>/dev/null)" = true ]; }
+
+psql_as() { # USER DB SQL
+    docker exec -i "$name" psql -v ON_ERROR_STOP=1 -q -U "$1" -d "$2" -c "$3" >/dev/null
+}
+
+if running; then
+    exit 0
+fi
+if docker inspect "$name" >/dev/null 2>&1; then
+    docker start "$name" >/dev/null
+else
+    auth=()
+    if [ "$trust" = --trust ]; then
+        auth=(-e POSTGRES_HOST_AUTH_METHOD=trust)
+    else
+        auth=(-e POSTGRES_PASSWORD="$(openssl rand -hex 24)")
+    fi
+    docker run -d --name "$name" --restart unless-stopped \
+        -p "127.0.0.1:$port:5432" -v "$name-data:/var/lib/postgresql" "${auth[@]}" \
+        "$image" -c shared_preload_libraries=pg_stat_statements -c max_connections=300 \
+        ${flush[@]+"${flush[@]}"} >/dev/null
+fi
+
+for _ in $(seq 1 120); do
+    if docker exec "$name" pg_isready -q -U postgres -h 127.0.0.1 2>/dev/null; then
+        break
+    fi
+    sleep 0.25
+done
+docker exec "$name" pg_isready -q -U postgres -h 127.0.0.1 || { say "$name did not become ready"; exit 1; }
+
+# The roles and the database, once.
+if [ -z "$(docker exec "$name" psql -U postgres -tAc "SELECT 1 FROM pg_roles WHERE rolname = 'temet_work'")" ]; then
+    secret() { # ROLE: its password, made once
+        if [ "$trust" = --trust ]; then
+            printf 'temet_work'
+            return
+        fi
+        local dir="${XDG_CONFIG_HOME:-$HOME/.config}/temet-work/postgres/$name"
+        mkdir -p "$dir"
+        chmod 700 "$dir"
+        if [ ! -s "$dir/$1" ]; then
+            (umask 077 && openssl rand -hex 24 >"$dir/$1")
+        fi
+        cat "$dir/$1"
+    }
+    psql_as postgres postgres "CREATE ROLE temet_work LOGIN PASSWORD '$(secret temet_work)'"
+    psql_as postgres postgres "CREATE ROLE temet_work_read LOGIN PASSWORD '$(secret temet_work_read)'"
+    psql_as postgres postgres "ALTER ROLE temet_work SET transaction_timeout = '15s'"
+    psql_as postgres postgres "ALTER ROLE temet_work_read SET transaction_timeout = '15s'"
+    psql_as postgres postgres "ALTER ROLE temet_work_read SET default_transaction_read_only = on"
+    psql_as postgres postgres "ALTER ROLE temet_work_read SET statement_timeout = '15s'"
+    psql_as postgres postgres "CREATE DATABASE temet_work OWNER temet_work"
+    psql_as postgres temet_work "CREATE EXTENSION IF NOT EXISTS pg_stat_statements"
+    psql_as postgres temet_work "CREATE EXTENSION IF NOT EXISTS pg_trgm"
+fi
+say "$name: PostgreSQL 19 on 127.0.0.1:$port, database temet_work"

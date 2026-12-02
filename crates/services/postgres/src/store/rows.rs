@@ -1,0 +1,457 @@
+//! Where each kind of object is kept, and its body: the table, the row's kind
+//! and key (and round, for a review round), and the object's serde form as
+//! JSON. The match over [`ObjectKey`] is exhaustive, so a kind of object the
+//! core adds does not compile until it has a place.
+
+use std::collections::BTreeMap;
+
+use ::store::core::activity::Track;
+use ::store::core::files::ProjectFileState;
+use ::store::core::ids::{
+    AgentId, DecisionId, FolderId, GroupId, IssueId, MilestoneId, ProjectId, RuleId,
+};
+use ::store::core::model::{
+    Agent, Area, Channel, Decision, DecisionKind, Folder, FolderKind, Group, Investigation, Issue,
+    Note, Plan, Project, Review, Role, Rule,
+};
+use ::store::core::settings::{Entry, Key, Scope};
+use ::store::core::write::WriteRecord;
+use ::store::core::{Object, ObjectKey};
+use serde_json::{Value, json};
+
+/// Where an object is kept: its table, and its row's kind, key and round.
+/// The kind is the fact's kind in `facts` and empty elsewhere until the
+/// object's own kind is known ([`kind_of`]).
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) struct Place {
+    pub table: &'static str,
+    pub kind: String,
+    pub key: String,
+    pub round: Option<i64>,
+}
+
+fn fact(kind: &str, key: impl ToString) -> Place {
+    Place {
+        table: "facts",
+        kind: kind.to_string(),
+        key: key.to_string(),
+        round: None,
+    }
+}
+
+fn row(table: &'static str, key: impl ToString) -> Place {
+    Place {
+        table,
+        kind: String::new(),
+        key: key.to_string(),
+        round: None,
+    }
+}
+
+/// The issue `project#key` names, split at its first `#`, since a project id
+/// holds none and an issue's tracker key may.
+pub(crate) fn issue_id(text: &str) -> Result<IssueId, String> {
+    text.split_once('#')
+        .filter(|(p, k)| !p.is_empty() && !k.is_empty())
+        .map(|(p, k)| IssueId::new(p, k))
+        .ok_or_else(|| format!("{text:?} names no issue"))
+}
+
+/// Where `key` is kept.
+pub(crate) fn place(key: &ObjectKey) -> Place {
+    match key {
+        ObjectKey::Log => fact("log", ""),
+        ObjectKey::Held => fact("held", ""),
+        ObjectKey::HeldSince => fact("held_since", ""),
+        ObjectKey::Applied => fact("applied", ""),
+        ObjectKey::Counters => fact("counters", ""),
+        ObjectKey::PlainModels => fact("plain_models", ""),
+        ObjectKey::AsOf => fact("as_of", ""),
+        ObjectKey::Project(p) => row("projects", p),
+        ObjectKey::Gone(p) => fact("gone", p),
+        ObjectKey::Area(p) => fact("area", p),
+        ObjectKey::ProjectFile(p) => fact("project_file", p),
+        ObjectKey::Milestones(p) => fact("milestones", p),
+        ObjectKey::Channel(p) => fact("channel", p),
+        ObjectKey::Issue(i) => row("issues", i),
+        ObjectKey::Plan(i) => row("plans", i),
+        ObjectKey::Round(i, n) => Place {
+            table: "rounds",
+            kind: String::new(),
+            key: i.to_string(),
+            round: Some(i64::try_from(*n).unwrap_or(i64::MAX)),
+        },
+        ObjectKey::StoppedIssue(i) => fact("stopped_issue", i),
+        ObjectKey::Group(g) => row("groups", g),
+        ObjectKey::Investigation(g) => fact("investigation", g),
+        ObjectKey::Agent(a) => row("agents", a),
+        ObjectKey::Activity(a) => fact("activity", a),
+        ObjectKey::PersonStop(a) => fact("person_stop", a),
+        ObjectKey::Folder(f) => row("folders", f),
+        ObjectKey::Decision(d) => row("decisions", d.0),
+        ObjectKey::Rule(r) => row("rules", r.0),
+        ObjectKey::Setting(k) => fact(
+            "setting",
+            serde_json::to_string(k).unwrap_or_else(|_| String::new()),
+        ),
+        ObjectKey::Write(id) => row("writes", id),
+        ObjectKey::Note(id) => row("notes", id),
+    }
+}
+
+/// The kind a row of `object`'s table carries: an agent's role, a decision's
+/// kind, a folder's kind or a write's; none for a table without kinds.
+fn kind_of(object: &Object) -> Option<String> {
+    match object {
+        Object::Agent(a) => Some(a.role.name().to_string()),
+        Object::Decision(d) => Some(
+            match d.kind {
+                DecisionKind::Ruling { .. } => "ruling",
+                DecisionKind::Choice => "choice",
+            }
+            .to_string(),
+        ),
+        Object::Folder(f) => Some(
+            match f.kind {
+                FolderKind::Clone => "clone",
+                FolderKind::Worktree { .. } => "worktree",
+                FolderKind::Main => "main",
+            }
+            .to_string(),
+        ),
+        Object::Note(n) => Some(n.kind.name().to_string()),
+        Object::Write(w) => Some(
+            serde_json::to_value(&w.write)
+                .ok()
+                .and_then(|v| v.get("kind").and_then(Value::as_str).map(str::to_string))
+                .unwrap_or_default(),
+        ),
+        _ => None,
+    }
+}
+
+fn to<T: serde::Serialize>(v: &T) -> Result<Value, String> {
+    serde_json::to_value(v).map_err(|e| e.to_string())
+}
+
+fn from<T: serde::de::DeserializeOwned>(v: Value) -> Result<T, String> {
+    serde_json::from_value(v).map_err(|e| e.to_string())
+}
+
+/// The row an object is put as, and its body.
+pub(crate) fn put(key: &ObjectKey, object: &Object) -> Result<(Place, String), String> {
+    let mut at = place(key);
+    if let Some(kind) = kind_of(object) {
+        at.kind = kind;
+    }
+    let body = match object {
+        Object::Log(v) => to(v)?,
+        Object::Held(v) => to(v)?,
+        Object::HeldSince(v) => to(v)?,
+        Object::Applied(v) => to(v)?,
+        Object::Counters(v) => to(v)?,
+        // A map keyed by a pair is a list of pairs: JSON keys are text.
+        Object::PlainModels(v) => to(&v.iter().collect::<Vec<_>>())?,
+        Object::AsOf(v) => to(v)?,
+        Object::Project(v) | Object::Gone(v) => to(v)?,
+        Object::Area(v) => to(v)?,
+        Object::ProjectFile(v) => to(v)?,
+        Object::Milestones(v) => to(v)?,
+        Object::Channel(v) => to(v)?,
+        Object::Issue { issue, updated } => json!({"issue": to(issue)?, "updated": updated}),
+        Object::Plan(v) => to(v)?,
+        Object::Round(v) => to(v)?,
+        Object::StoppedIssue(v) => to(v)?,
+        Object::Group(v) => to(v)?,
+        Object::Investigation(v) => to(v)?,
+        Object::Agent(v) => to(v)?,
+        Object::Activity(v) => to(v)?,
+        Object::PersonStop(v) => to(v)?,
+        Object::Folder(v) => to(v)?,
+        Object::Decision(v) => to(v)?,
+        Object::Rule(v) => to(v)?,
+        Object::Setting(v) => to(v)?,
+        Object::Write(v) => to(v)?,
+        Object::Note(v) => {
+            at.round = v.round.map(i64::from);
+            to(v)?
+        }
+    };
+    Ok((at, body.to_string()))
+}
+
+/// The object a row holds, read back from its table, kind, key, round and
+/// body.
+pub(crate) fn get(
+    table: &str,
+    kind: &str,
+    key: &str,
+    round: Option<i64>,
+    body: &str,
+) -> Result<(ObjectKey, Object), String> {
+    let v: Value = serde_json::from_str(body).map_err(|e| e.to_string())?;
+    let bad = || format!("a row of {table} ({kind} {key}) is of no kind this build keeps");
+    Ok(match (table, kind) {
+        ("facts", "log") => (ObjectKey::Log, Object::Log(from(v)?)),
+        ("facts", "held") => (ObjectKey::Held, Object::Held(from(v)?)),
+        ("facts", "held_since") => (ObjectKey::HeldSince, Object::HeldSince(from(v)?)),
+        ("facts", "applied") => (ObjectKey::Applied, Object::Applied(from(v)?)),
+        ("facts", "counters") => (ObjectKey::Counters, Object::Counters(from(v)?)),
+        ("facts", "plain_models") => {
+            let pairs: Vec<((Scope, Option<Role>), String)> = from(v)?;
+            (
+                ObjectKey::PlainModels,
+                Object::PlainModels(pairs.into_iter().collect()),
+            )
+        }
+        ("facts", "as_of") => (ObjectKey::AsOf, Object::AsOf(from(v)?)),
+        ("facts", "gone") => (
+            ObjectKey::Gone(ProjectId::new(key)),
+            Object::Gone(from::<Project>(v)?),
+        ),
+        ("facts", "area") => (
+            ObjectKey::Area(ProjectId::new(key)),
+            Object::Area(from::<Area>(v)?),
+        ),
+        ("facts", "project_file") => (
+            ObjectKey::ProjectFile(ProjectId::new(key)),
+            Object::ProjectFile(from::<ProjectFileState>(v)?),
+        ),
+        ("facts", "milestones") => (
+            ObjectKey::Milestones(ProjectId::new(key)),
+            Object::Milestones(from::<BTreeMap<MilestoneId, Option<String>>>(v)?),
+        ),
+        ("facts", "channel") => (
+            ObjectKey::Channel(ProjectId::new(key)),
+            Object::Channel(from::<Channel>(v)?),
+        ),
+        ("facts", "stopped_issue") => (
+            ObjectKey::StoppedIssue(issue_id(key)?),
+            Object::StoppedIssue(from::<AgentId>(v)?),
+        ),
+        ("facts", "investigation") => (
+            ObjectKey::Investigation(GroupId::new(key)),
+            Object::Investigation(from::<Investigation>(v)?),
+        ),
+        ("facts", "activity") => (
+            ObjectKey::Activity(AgentId::new(key)),
+            Object::Activity(from::<Track>(v)?),
+        ),
+        ("facts", "person_stop") => (
+            ObjectKey::PersonStop(AgentId::new(key)),
+            Object::PersonStop(from(v)?),
+        ),
+        ("facts", "setting") => {
+            let k: Key = serde_json::from_str(key).map_err(|e| e.to_string())?;
+            (ObjectKey::Setting(k), Object::Setting(from::<Entry>(v)?))
+        }
+        ("projects", _) => (
+            ObjectKey::Project(ProjectId::new(key)),
+            Object::Project(from::<Project>(v)?),
+        ),
+        ("issues", _) => {
+            let mut v = v;
+            let issue: Issue = from(v.get_mut("issue").map(Value::take).ok_or_else(bad)?)?;
+            let updated: Option<u64> =
+                from(v.get_mut("updated").map(Value::take).unwrap_or(Value::Null))?;
+            (
+                ObjectKey::Issue(issue_id(key)?),
+                Object::Issue { issue, updated },
+            )
+        }
+        ("plans", _) => (
+            ObjectKey::Plan(issue_id(key)?),
+            Object::Plan(from::<Plan>(v)?),
+        ),
+        ("rounds", _) => (
+            ObjectKey::Round(
+                issue_id(key)?,
+                usize::try_from(round.ok_or_else(bad)?).map_err(|e| e.to_string())?,
+            ),
+            Object::Round(from::<Review>(v)?),
+        ),
+        ("groups", _) => (
+            ObjectKey::Group(GroupId::new(key)),
+            Object::Group(from::<Group>(v)?),
+        ),
+        ("agents", _) => (
+            ObjectKey::Agent(AgentId::new(key)),
+            Object::Agent(from::<Agent>(v)?),
+        ),
+        ("folders", _) => (
+            ObjectKey::Folder(FolderId::new(key)),
+            Object::Folder(from::<Folder>(v)?),
+        ),
+        ("decisions", _) => (
+            ObjectKey::Decision(DecisionId(key.parse().map_err(|_| bad())?)),
+            Object::Decision(from::<Decision>(v)?),
+        ),
+        ("rules", _) => (
+            ObjectKey::Rule(RuleId(key.parse().map_err(|_| bad())?)),
+            Object::Rule(from::<Rule>(v)?),
+        ),
+        ("notes", _) => (
+            ObjectKey::Note(key.to_string()),
+            Object::Note(from::<Note>(v)?),
+        ),
+        ("writes", _) => (
+            ObjectKey::Write(key.to_string()),
+            Object::Write(from::<WriteRecord>(v)?),
+        ),
+        _ => return Err(bad()),
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ::store::core::model::Stage;
+    use ::store::core::settings::Value as SettingValue;
+
+    /// One object of every kind with values in it, as a world keeps them.
+    pub(crate) fn every_kind() -> Vec<(ObjectKey, Object)> {
+        let ankh = ProjectId::new("ankh");
+        let twelve = IssueId::new("ankh", "nowhere#12");
+        let world = ::store::core::World::default();
+        let mut issue = ::store::core::model::Issue {
+            id: twelve.clone(),
+            title: "Find who rang the bell".into(),
+            milestone: Some(MilestoneId::new("Hogswatch")),
+            depends_on: vec![IssueId::new("ankh", "3")],
+            order: 7,
+            stage: Stage::InReview { round: 2 },
+            group: Some(GroupId::new("watch")),
+            folder: None,
+            other_folders: vec![],
+            plan: None,
+            review_ok: false,
+            checks_ok: Some(true),
+            pulls: [(ankh.clone(), "57".to_string())].into(),
+            merged: Default::default(),
+            branches: Default::default(),
+            heads: Default::default(),
+            closed: Default::default(),
+            fix: vec!["say which tower".into()],
+            told: true,
+            fix_keeps_round: false,
+            round: 2,
+            closed_by_loop: false,
+            was_open: true,
+            has_merged: false,
+            review_waived: false,
+            reviews: vec![],
+            person_checks: vec![],
+            moved: None,
+            send_backs: 1,
+            escalations: vec![],
+            renewed_at: None,
+        };
+        issue.plan = None;
+        let _ = world;
+        vec![
+            (ObjectKey::Log, Object::Log(Some("log-1".into()))),
+            (ObjectKey::Held, Object::Held(true)),
+            (ObjectKey::HeldSince, Object::HeldSince(Some(5))),
+            (ObjectKey::Applied, Object::Applied(42)),
+            (
+                ObjectKey::PlainModels,
+                Object::PlainModels(
+                    [(
+                        (Scope::Project(ankh.clone()), Some(Role::Author)),
+                        "opus".to_string(),
+                    )]
+                    .into(),
+                ),
+            ),
+            (ObjectKey::AsOf, Object::AsOf(Some(1_700_000_000_000))),
+            (
+                ObjectKey::Milestones(ankh.clone()),
+                Object::Milestones(
+                    [(MilestoneId::new("Hogswatch"), Some("2026-12-24".into()))].into(),
+                ),
+            ),
+            (
+                ObjectKey::Channel(ankh.clone()),
+                Object::Channel(Channel::Lost),
+            ),
+            (
+                ObjectKey::ProjectFile(ankh.clone()),
+                Object::ProjectFile(ProjectFileState {
+                    commit: "abc".into(),
+                    applied: Some("abc".into()),
+                    error: None,
+                    tracker: Some(("jira".into(), Some("WATCH".into()))),
+                }),
+            ),
+            (
+                ObjectKey::Issue(twelve.clone()),
+                Object::Issue {
+                    issue,
+                    updated: Some(9),
+                },
+            ),
+            (
+                ObjectKey::Round(twelve.clone(), 1),
+                Object::Round(Review {
+                    round: 2,
+                    reviewer: Some(AgentId::new("reviewer-1")),
+                    approve: false,
+                    points: vec!["name the tower".into()],
+                    replies: vec![],
+                    states: vec![],
+                }),
+            ),
+            (
+                ObjectKey::StoppedIssue(twelve.clone()),
+                Object::StoppedIssue(AgentId::new("author-1")),
+            ),
+            (
+                ObjectKey::PersonStop(AgentId::new("author-1")),
+                Object::PersonStop(Some(3)),
+            ),
+            (
+                ObjectKey::Setting((Scope::Project(ankh), Some(Role::Reviewer), "rounds".into())),
+                Object::Setting(Entry {
+                    value: SettingValue::Number(2),
+                    by: "person".into(),
+                }),
+            ),
+            (ObjectKey::Decision(DecisionId(4)), {
+                let (cost, point) = Decision::ruling_cost(true);
+                Object::Decision(Decision {
+                    id: DecisionId(4),
+                    issue: twelve,
+                    by: AgentId::new("arbiter-1"),
+                    kind: DecisionKind::Ruling { approve: true },
+                    question: "merge?".into(),
+                    options: vec!["merge".into(), "fix first".into()],
+                    chosen: 0,
+                    reason: "it holds".into(),
+                    overturned_to: None,
+                    overturn_reason: String::new(),
+                    cost: Some(cost),
+                    point: Some(point),
+                })
+            }),
+        ]
+    }
+
+    #[test]
+    fn every_kind_of_object_reads_back_as_it_was_put() {
+        for (key, object) in every_kind() {
+            let (at, body) = put(&key, &object).unwrap_or_else(|e| panic!("{key:?}: {e}"));
+            let back = get(at.table, &at.kind, &at.key, at.round, &body)
+                .unwrap_or_else(|e| panic!("{key:?}: {e}"));
+            assert_eq!(back, (key.clone(), object), "{key:?} as {at:?}");
+        }
+    }
+
+    #[test]
+    fn an_issue_key_with_a_hash_reads_back() {
+        assert_eq!(
+            issue_id("ankh#nowhere#5").unwrap(),
+            IssueId::new("ankh", "nowhere#5")
+        );
+        assert!(issue_id("ankh").is_err());
+    }
+}

@@ -1,0 +1,173 @@
+//! Moving an older store's history into a store, and checking a store against
+//! its own events: what `temet-workd import` and `temet-workd verify` run.
+//! Both work through the [`Store`] contract alone, so they hold no file or
+//! database code.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use temet_work_core::ids::{AgentId, IssueId};
+use temet_work_core::model::Stage;
+use temet_work_core::settings::Choice;
+use temet_work_core::{Batch, Event, Object, ObjectKey, World};
+
+use crate::contract::{Cursor, whole};
+use crate::{Store, StoreError};
+
+/// How many events go in one batch of an import.
+pub const IMPORT_BATCH: usize = 1_000;
+
+/// The batches that put `events`, applied in order at their times onto a
+/// world that holds `catalog`, into a store: the events a thousand at a time,
+/// each with its stream as the world read it once the event was applied, and
+/// then every object of the world they replay to. Gives the world too.
+pub fn import_batches(
+    events: &[(u64, Event)],
+    catalog: BTreeMap<String, Choice>,
+) -> (Vec<Batch>, World) {
+    let mut world = World {
+        catalog,
+        ..World::default()
+    };
+    let mut out = Vec::new();
+    for chunk in events.chunks(IMPORT_BATCH) {
+        let mut b = Batch::default();
+        for (at, e) in chunk {
+            world.apply_at(*at, e);
+            b.streams.push(world.stream(e));
+            b.events.push((*at, e.clone()));
+        }
+        out.push(b);
+    }
+    let mut objects = Batch::default();
+    objects.changes.put = world.objects().objects;
+    out.push(objects);
+    (out, world)
+}
+
+/// What [`verify`] found.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Verified {
+    /// How many kept events it replayed.
+    pub events: usize,
+    /// How many objects the store holds.
+    pub objects: usize,
+    /// Each object that differs from what the events replay to and that no
+    /// retention explains: none for a store in order.
+    pub differs: Vec<String>,
+    /// Each object that differs because retention deleted the events behind
+    /// it: an agent of a done issue none of whose state changes are kept, and
+    /// the counts of events applied.
+    pub retained: Vec<String>,
+}
+
+impl Verified {
+    /// Whether the store holds what its events replay to.
+    pub fn agrees(&self) -> bool {
+        self.differs.is_empty()
+    }
+}
+
+/// Replays every event `store` keeps onto a world that holds `catalog`, and
+/// compares the objects they replay to with every object the store holds.
+pub async fn verify(
+    store: &dyn Store,
+    catalog: BTreeMap<String, Choice>,
+) -> Result<Verified, StoreError> {
+    let mut world = World {
+        catalog: catalog.clone(),
+        ..World::default()
+    };
+    let mut after = Cursor::default();
+    let mut events = 0;
+    let mut changed: BTreeSet<AgentId> = BTreeSet::new();
+    loop {
+        let page = store.events_after(after, Vec::new(), IMPORT_BATCH).await?;
+        if page.events.is_empty() {
+            break;
+        }
+        for f in &page.events {
+            if let Event::AgentChanged { agent, .. } = &f.event {
+                changed.insert(agent.clone());
+            }
+            world.apply_at(f.at_ms, &f.event);
+        }
+        events += page.events.len();
+        after = page.next;
+        if !page.more {
+            break;
+        }
+    }
+    let held = whole(store).await?;
+    let stored = held.objects.len();
+    // Read back as a world, so a value a store never kept because it never
+    // left its default compares as that default.
+    let kept = World::from_loaded(held, catalog).objects().objects;
+    let replayed = world.objects().objects;
+    let done_issue = |a: &AgentId| {
+        let issue = match kept.get(&ObjectKey::Agent(a.clone())) {
+            Some(Object::Agent(agent)) => agent.issue.clone(),
+            _ => None,
+        };
+        issue.is_some_and(|i| {
+            matches!(
+                kept.get(&ObjectKey::Issue(i)),
+                Some(Object::Issue { issue, .. }) if issue.stage == Stage::Done
+            )
+        })
+    };
+    // An agent of a done issue whose every state change is gone was pruned.
+    let pruned = |a: &AgentId| !changed.contains(a) && done_issue(a);
+    let pruned_agents: BTreeSet<AgentId> = kept
+        .keys()
+        .filter_map(|k| match k {
+            ObjectKey::Agent(a) if pruned(a) => Some(a.clone()),
+            _ => None,
+        })
+        .collect();
+    // A done issue some of whose agents' changes were pruned replays with
+    // those agents still running.
+    let pruned_issue = |i: &IssueId| {
+        pruned_agents.iter().any(|a| {
+            matches!(kept.get(&ObjectKey::Agent(a.clone())),
+                Some(Object::Agent(agent)) if agent.issue.as_ref() == Some(i))
+        })
+    };
+    // A finished write the store let go: kept nowhere, finished in the replay.
+    let pruned_write = |k: &ObjectKey| {
+        !kept.contains_key(k)
+            && matches!(replayed.get(k), Some(Object::Write(w)) if w.finished_ms.is_some())
+    };
+    let mut out = Verified {
+        events,
+        objects: stored,
+        ..Verified::default()
+    };
+    let keys: BTreeSet<&ObjectKey> = kept.keys().chain(replayed.keys()).collect();
+    for key in keys {
+        if kept.get(key) == replayed.get(key) {
+            continue;
+        }
+        let line = format!("{key:?}");
+        let by_retention = match key {
+            ObjectKey::Agent(a) | ObjectKey::Activity(a) => pruned_agents.contains(a),
+            ObjectKey::Issue(i) => pruned_issue(i),
+            ObjectKey::Write(_) => pruned_write(key),
+            _ => false,
+        };
+        if by_retention {
+            out.retained.push(line);
+        } else {
+            out.differs.push(line);
+        }
+    }
+    // The counts follow the events: they differ only once some were deleted.
+    if !out.retained.is_empty() {
+        let (counts, rest): (Vec<String>, Vec<String>) = out
+            .differs
+            .drain(..)
+            .partition(|l| l == "Applied" || l == "AsOf");
+        out.differs = rest;
+        out.retained.extend(counts);
+    }
+    Ok(out)
+}

@@ -1,7 +1,8 @@
-//! The daemon's loop, without its I/O: it logs each event, applies it, and
-//! offers each effect to the parts until one takes it. Parts decide here and
-//! hand their I/O back as [`Work`], which the daemon runs away from the loop;
-//! what the work brings back returns to the same part ([`Host::settle`]).
+//! The daemon's loop, without its I/O: it records each event in the batch it
+//! is building, applies it, and offers each effect to the parts until one
+//! takes it. Parts decide here and hand their I/O back as [`Work`], which the
+//! daemon runs away from the loop; what the work brings back returns to the
+//! same part ([`Host::settle`]).
 //!
 //! Work runs depth first: what an effect leads to is handled before the next
 //! effect, so an agent started by one effect is known before the next one is
@@ -10,11 +11,13 @@
 //! time it is logged with, so the world knows when each issue last changed.
 //!
 //! A batch ends with [`Host::flush`]: the parts are asked what is due, agents
-//! issues are missing are started, the journal is synced once, and only then
-//! is the batch's work handed out, so no work runs before the events behind it
-//! are on disk. A host made with [`Host::new`] runs work in place instead, to
-//! its end, as it is decided: for tests and one-shot runs. The daemon calls
-//! [`Host::defer`].
+//! issues are missing are started, and the batch is handed out: its events,
+//! the objects they changed ([`crate::objects`]) and the work it decided on.
+//! The daemon commits the batch to its store and starts the work only once the
+//! commit returns, so no work runs before the events behind it are kept. A
+//! host made with [`Host::new`] runs work in place instead, to its end, as it
+//! is decided: for tests and one-shot runs, which take the batch with
+//! [`Host::take_batch`]. The daemon calls [`Host::defer`].
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -23,37 +26,9 @@ use crate::effect::Effect;
 use crate::event::Event;
 use crate::model::{Agent, AgentState};
 use crate::notice::Notice;
+use crate::objects::{Changes, Snapshot};
 use crate::work::{Due, Note, Wake, Work};
 use crate::world::World;
-
-/// Where the host writes every event before it applies it.
-pub trait Journal: Send {
-    /// Appends one event, stamped `at_ms`. It need not be on disk until
-    /// [`Journal::sync`]. An error stops the host: state that is not logged
-    /// would be lost on restart.
-    fn append(&mut self, at_ms: u64, event: &Event) -> Result<(), String>;
-
-    /// Makes every event appended so far durable. The host calls it once per
-    /// batch, before any work the batch decided on starts. An error stops the
-    /// host.
-    fn sync(&mut self) -> Result<(), String> {
-        Ok(())
-    }
-}
-
-/// A journal in memory, for tests and builds without a store.
-#[derive(Default)]
-pub struct Memory {
-    /// The events, with their times, in order.
-    pub events: Vec<(u64, Event)>,
-}
-
-impl Journal for Memory {
-    fn append(&mut self, at_ms: u64, event: &Event) -> Result<(), String> {
-        self.events.push((at_ms, event.clone()));
-        Ok(())
-    }
-}
 
 /// What a part did with an effect it was offered, or with what its work
 /// brought back ([`crate::Part::settled`]).
@@ -255,10 +230,44 @@ impl std::fmt::Debug for Finished {
     }
 }
 
+/// What one batch applied: its events, each with the time it was applied at,
+/// and the objects they changed. A store keeps both in one commit.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Batch {
+    /// The events, in the order they were applied, each with its time in
+    /// milliseconds since 1970.
+    pub events: Vec<(u64, Event)>,
+    /// The stream of each event, in the same order, as the world read it once
+    /// the event was applied ([`World::stream`]). A batch made by hand may
+    /// leave it empty: [`Batch::stream_of`] then reads every event as global.
+    pub streams: Vec<crate::Stream>,
+    /// The objects the events changed, as they are after the last one.
+    pub changes: Changes,
+}
+
+impl Batch {
+    /// Whether it holds nothing to keep.
+    pub fn is_empty(&self) -> bool {
+        self.events.is_empty() && self.changes.is_empty()
+    }
+
+    /// The stream of its `n`th event; global for one the batch has no stream
+    /// for.
+    pub fn stream_of(&self, n: usize) -> crate::Stream {
+        self.streams
+            .get(n)
+            .cloned()
+            .unwrap_or(crate::Stream::Global)
+    }
+}
+
 /// What the end of a batch hands the daemon ([`Host::flush`]).
 #[derive(Debug, Default)]
 pub struct Flushed {
-    /// The work the batch decided on, to start now: its events are on disk.
+    /// What the batch applied, for the store to commit before anything else
+    /// of the batch leaves the daemon.
+    pub batch: Batch,
+    /// The work the batch decided on, to start once the batch is committed.
     pub jobs: Vec<Job>,
     /// When something is next due if nothing else comes in: the earliest time
     /// a part asked for, or the next investigation.
@@ -289,11 +298,16 @@ enum Step {
     Settle(Job),
 }
 
-/// The loop with its parts and journal.
+/// The loop with its parts, and the batch it is building.
 pub struct Host {
     world: World,
     parts: Vec<Box<dyn Part>>,
-    journal: Box<dyn Journal>,
+    /// The events applied since the last batch was taken, with their times.
+    logged: Vec<(u64, Event)>,
+    /// The stream of each logged event, in the same order.
+    streams: Vec<crate::Stream>,
+    /// The objects as the last batch left them, to find what the next changed.
+    snapshot: Snapshot,
     problems: BTreeMap<String, String>,
     /// Whether work waits for [`Host::flush`] instead of running in place.
     deferred: bool,
@@ -316,6 +330,12 @@ pub struct Host {
     /// a notice has been given for or which were there when the host started;
     /// none before the first batch.
     told_problems: Option<BTreeSet<String>>,
+    /// The done issues the world was loaded without the rows of, which its
+    /// store still keeps ([`Host::rows_left_in_store`]).
+    rows_out: BTreeSet<crate::ids::IssueId>,
+    /// The events that reopen one of those issues, and the events on its
+    /// stream after them, set aside in order until [`Host::rows_read`].
+    parked: Vec<Event>,
 }
 
 /// What the parts offer for the settings that name a service, by
@@ -375,13 +395,16 @@ pub(crate) fn stopped(agent: &Agent, place: impl FnOnce() -> String) -> Option<(
 }
 
 impl Host {
-    /// A host over `world`, already built from the journal's events.
-    pub fn new(mut world: World, parts: Vec<Box<dyn Part>>, journal: Box<dyn Journal>) -> Self {
+    /// A host over `world`, as its store last kept it.
+    pub fn new(mut world: World, parts: Vec<Box<dyn Part>>) -> Self {
         world.catalog = catalog(&parts);
+        let snapshot = Snapshot::of(&world);
         let mut host = Self {
             world,
             parts,
-            journal,
+            logged: Vec::new(),
+            streams: Vec::new(),
+            snapshot,
             problems: BTreeMap::new(),
             deferred: false,
             queued: Vec::new(),
@@ -392,6 +415,8 @@ impl Host {
             from_due: 0,
             notices: false,
             told_problems: None,
+            rows_out: BTreeSet::new(),
+            parked: Vec::new(),
         };
         host.notices = host.parts.iter().any(|p| p.delivers_notices());
         host.put_addresses();
@@ -532,6 +557,82 @@ impl Host {
             })
     }
 
+    /// Marks each done issue in the world as loaded without its plan, rounds,
+    /// notes, decisions and ended agents, which its store keeps: an event that
+    /// reopens one is set aside until [`Host::rows_read`] puts them back, so
+    /// the issue is worked again with its earlier notes.
+    pub fn rows_left_in_store(&mut self) {
+        self.rows_out = self
+            .world
+            .issues
+            .values()
+            .filter(|i| i.stage == crate::model::Stage::Done)
+            .map(|i| i.id.clone())
+            .collect();
+    }
+
+    /// The issues whose rows must be read from the store before the events
+    /// set aside for them apply.
+    pub fn wanted_rows(&self) -> BTreeSet<crate::ids::IssueId> {
+        self.parked
+            .iter()
+            .filter_map(|e| self.issue_of(e))
+            .collect()
+    }
+
+    /// Puts `rows`, the issue's objects as its store keeps them, back into
+    /// the world, then applies the events set aside for it and carries out
+    /// what they lead to. Without rows (no store, or a read that failed) they
+    /// apply as they are.
+    pub fn rows_read(
+        &mut self,
+        now_ms: u64,
+        issue: &crate::ids::IssueId,
+        rows: Option<crate::Loaded>,
+    ) -> Result<(), String> {
+        if let Some(rows) = rows {
+            self.world.with_held_out(issue, rows);
+        }
+        self.rows_out.remove(issue);
+        let parked = std::mem::take(&mut self.parked);
+        let (mine, rest): (Vec<Event>, Vec<Event>) = parked
+            .into_iter()
+            .partition(|e| self.issue_of(e).as_ref() == Some(issue));
+        self.parked = rest;
+        self.run(now_ms, mine.into_iter().rev().map(Step::Event).collect())?;
+        self.investigations(now_ms, false)
+    }
+
+    /// The issue whose stream `event` is on, if any.
+    fn issue_of(&self, event: &Event) -> Option<crate::ids::IssueId> {
+        match self.world.stream(event) {
+            crate::Stream::Issue(id) => Some(id),
+            _ => None,
+        }
+    }
+
+    /// Whether `event` waits for its issue's rows: it reopens a done issue
+    /// loaded without them, or follows such an event on its stream.
+    fn parks(&self, event: &Event) -> bool {
+        let Some(id) = self.issue_of(event) else {
+            return false;
+        };
+        if self
+            .parked
+            .iter()
+            .any(|p| self.issue_of(p).as_ref() == Some(&id))
+        {
+            return true;
+        }
+        self.rows_out.contains(&id)
+            && matches!(event, Event::IssueSynced { closed: false, .. })
+            && self
+                .world
+                .issues
+                .get(&id)
+                .is_some_and(|i| i.stage == crate::model::Stage::Done && !i.closed_by_loop)
+    }
+
     /// Logs and applies `event`, then carries out everything it leads to, and
     /// ends the investigations that it ended (`World::investigation_events`).
     pub fn handle(&mut self, now_ms: u64, event: Event) -> Result<(), String> {
@@ -589,8 +690,22 @@ impl Host {
         let mut stack = Vec::new();
         match self.parts.iter_mut().find(|p| p.id() == part) {
             Some(p) => {
+                // Work that was lost never did what the command waits on, so
+                // a command it ends is answered with why, whatever its part
+                // makes of the note.
+                let lost = note
+                    .downcast_ref::<crate::work::Lost>()
+                    .map(|l| l.0.clone());
+                let ticket = origin.ticket;
                 let outcome = p.settled(note, &self.world, now_ms);
                 self.take(&mut stack, part, origin, outcome);
+                if let (Some(why), Some(ticket)) = (lost, ticket) {
+                    for (t, result) in &mut self.answered {
+                        if *t == ticket {
+                            *result = Err(why.clone());
+                        }
+                    }
+                }
             }
             // No part of that id: nothing takes the note, and a command waiting
             // on it is answered.
@@ -667,10 +782,12 @@ impl Host {
                 ));
             }
             match step {
+                Step::Event(e) if self.parks(&e) => self.parked.push(e),
                 Step::Event(e) => {
-                    self.journal.append(now_ms, &e)?;
+                    self.logged.push((now_ms, e.clone()));
                     let before = self.stages();
                     let effects = self.world.apply_at(now_ms, &e);
+                    self.streams.push(self.world.stream(&e));
                     let notices = self.notices_of(&e, before);
                     stack.extend(effects.into_iter().rev().map(Step::Effect));
                     // Told first, so notices go out in the order of the events.
@@ -961,12 +1078,12 @@ impl Host {
     }
 
     /// Ends a batch: asks each part what is due and starts the agents issues are
-    /// missing ([`Host::advance`]), syncs the journal, and hands out the work
-    /// the batch decided on, with the time something is next due. The error
-    /// stops the daemon: an event could not be logged or synced.
+    /// missing ([`Host::advance`]), and hands out what the batch applied, the
+    /// work it decided on, and the time something is next due. The error stops
+    /// the daemon: the parts kept asking for more.
     pub fn flush(&mut self, now_ms: u64) -> Result<Flushed, String> {
         self.advance(now_ms)?;
-        self.journal.sync()?;
+        let batch = self.take_batch();
         let next_ms = self
             .next
             .values()
@@ -974,9 +1091,54 @@ impl Host {
             .chain(self.world.investigation_due_ms(now_ms))
             .min();
         Ok(Flushed {
+            batch,
             jobs: std::mem::take(&mut self.queued),
             next_ms,
         })
+    }
+
+    /// What was applied since the last batch was taken: its events, and the
+    /// objects they changed, found by comparing the world with the copy the
+    /// last batch left ([`Snapshot::diff`]). [`Host::flush`] takes it; a host
+    /// that does not defer, as in a one-shot run, takes it itself.
+    pub fn take_batch(&mut self) -> Batch {
+        Batch {
+            events: std::mem::take(&mut self.logged),
+            streams: std::mem::take(&mut self.streams),
+            changes: self.snapshot.diff(&self.world),
+        }
+    }
+
+    /// The events applied since the last batch was taken, each with its time:
+    /// for tests, whose host never hands one out.
+    pub fn logged(&self) -> &[(u64, Event)] {
+        &self.logged
+    }
+
+    /// Starts again from `world`, as the store gave it back after a commit
+    /// failed: the batches decided since were not kept, so what they applied
+    /// is dropped. What no event carries (the catalog, the addresses, the
+    /// readings, the daemon's folders and host name) stays as it was. Returns
+    /// the work decided on since the last flush, which must not run: the
+    /// daemon tells each part its work was lost, so a part that holds
+    /// something in flight hears back.
+    pub fn reload(&mut self, mut world: World) -> Vec<Job> {
+        let now = &self.world;
+        world.catalog = now.catalog.clone();
+        world.addresses = now.addresses.clone();
+        world.readers = now.readers.clone();
+        world.worktrees = now.worktrees.clone();
+        world.daemon_host = now.daemon_host.clone();
+        world.readings = now.readings.clone();
+        world.usage_programs = now.usage_programs.clone();
+        self.snapshot = Snapshot::of(&world);
+        self.world = world;
+        self.logged.clear();
+        self.streams.clear();
+        // What was set aside rests on what was not kept; a sync brings it again.
+        self.parked.clear();
+        self.rows_out.clear();
+        std::mem::take(&mut self.queued)
     }
 
     /// Lists what each part says is wrong for it now, under its id.

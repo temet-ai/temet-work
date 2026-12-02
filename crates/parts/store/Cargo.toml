@@ -1,5 +1,6 @@
 [package]
 name = "store"
+description = "What temet-work keeps between runs: the Store contract the daemon commits each batch to and loads from, a fake in memory, and the contract every store service runs"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -8,8 +9,6 @@ publish.workspace = true
 
 [dependencies]
 temet-work-core.workspace = true
-serde.workspace = true
-serde_json.workspace = true
 
 [lints]
 workspace = true

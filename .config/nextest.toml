@@ -20,6 +20,29 @@ path = "junit.xml"
 # time.
 [test-groups]
 git = { max-threads = 2 }
+# The postgres service's tests share one test server. A reader there waits for every
+# older transaction on the server, in any database, so side by side they wait out each
+# other's transactions and the first one's template, and each one's time grows with its
+# neighbours'. They run one at a time.
+postgres-server = { max-threads = 1 }
+
+[[profile.default.overrides]]
+filter = 'package(postgres) & kind(test)'
+test-group = 'postgres-server'
+
+[[profile.ci.overrides]]
+filter = 'package(postgres) & kind(test)'
+test-group = 'postgres-server'
+
+# The root package's tests that start a daemon on a database of their own
+# (tests/with_database).
+[[profile.default.overrides]]
+filter = 'package(temet-work) & binary(/^(start|old_shape|database)$/)'
+test-group = 'postgres-server'
+
+[[profile.ci.overrides]]
+filter = 'package(temet-work) & binary(/^(start|old_shape|database)$/)'
+test-group = 'postgres-server'
 
 [[profile.default.overrides]]
 filter = '(package(codehost) | package(runner) | package(temet-work)) & binary(/^(reads|prepare|onboard|old_shape)$/)'

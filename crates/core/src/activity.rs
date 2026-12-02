@@ -25,9 +25,9 @@ pub struct Activity {
     agents: BTreeMap<AgentId, Track>,
 }
 
-/// One agent's record.
-#[derive(Clone, Debug, PartialEq, Eq)]
-struct Track {
+/// One agent's record: a store keeps it as it is ([`crate::objects`]).
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct Track {
     /// Its word after the last event that named it.
     word: StateWord,
     /// The time of the event it started at, when that was applied with one.
@@ -101,6 +101,22 @@ impl Activity {
     /// 1970; none in a world replayed without times.
     pub fn as_of_ms(&self) -> Option<u64> {
         self.last_ms
+    }
+
+    /// Each agent's record, for the objects a store keeps.
+    pub(crate) fn tracks(&self) -> &BTreeMap<AgentId, Track> {
+        &self.agents
+    }
+
+    /// The activity a store kept: the time of the last event with one, and
+    /// each agent's record.
+    pub(crate) fn restore(last_ms: Option<u64>, agents: BTreeMap<AgentId, Track>) -> Self {
+        Self { last_ms, agents }
+    }
+
+    /// The same, from parts a snapshot keeps up to date.
+    pub(crate) fn parts_mut(&mut self) -> (&mut Option<u64>, &mut BTreeMap<AgentId, Track>) {
+        (&mut self.last_ms, &mut self.agents)
     }
 
     /// The time of the event `agent` started at; none when that event had no

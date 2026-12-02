@@ -2,22 +2,46 @@
 //! naming each old key and the key that replaced it (decision 123); a save of
 //! one while the daemon runs is refused and the last good file stays
 //! (`tests/saves.rs`). A log
-//! written before the change still replays: the clones the new file does not
-//! list leave once their issues finish, and no issue changes stage.
+//! written before the change, moved into the database with `temet-workd
+//! import`, still replays: the clones the new file does not list leave once
+//! their issues finish, and no issue changes stage.
 
 #![cfg(all(
-    feature = "store",
+    feature = "store-jsonl",
+    feature = "store-postgres",
     feature = "harness-claude",
     feature = "runner-herdr"
 ))]
 
-use std::path::{Path, PathBuf};
-use std::process::Command;
+mod with_database;
 
+use std::path::{Path, PathBuf};
+
+use jsonl::store::Log;
 use temet_work::config::Config;
 use temet_work_core::ids::{FolderId, GroupId, IssueId, MachineId, ProjectId};
 use temet_work_core::model::{Check, FolderKind, Plan, Stage};
 use temet_work_core::{Event, World};
+use with_database::Database;
+
+/// The world a daemon starts from on `db`: what it loads, checked by
+/// `temet-workd verify` to be what its events replay to.
+fn started(db: &Database, dir: &Path) -> World {
+    let out = db.workd(dir, "", &["verify"]);
+    assert!(out.status.success(), "{out:?}");
+    db.world()
+}
+
+/// Writes `events` as an older daemon's log in `dir` and moves it into `db`.
+fn imported(db: &Database, dir: &Path, events: impl IntoIterator<Item = Event>) {
+    let path = dir.join("old.jsonl");
+    let (mut log, _) = Log::open(&path).expect("a log");
+    for event in events {
+        log.append(1, &event).expect("logged");
+    }
+    drop(log);
+    db.import(dir, &path);
+}
 
 /// This machine's file before #271, in its parts, with made-up names.
 const OLD: &str = r#"
@@ -74,24 +98,16 @@ fn dir(name: &str) -> PathBuf {
     dir
 }
 
-/// One round of the daemon on `config` and the log in `dir`.
-fn round(dir: &Path, config: &str) -> std::process::Output {
-    let file = dir.join("config.toml");
-    std::fs::write(&file, config).expect("a config");
-    Command::new(env!("CARGO_BIN_EXE_temet-workd"))
-        .args(["--once", "--config"])
-        .arg(&file)
-        .arg("--log")
-        .arg(dir.join("events.jsonl"))
-        .env("TEMET_WORK_SANDBOX", "1")
-        .output()
-        .expect("runs")
+/// One round of the daemon on `config`, `db` and the state folder `dir`.
+fn round(db: &Database, dir: &Path, config: &str) -> std::process::Output {
+    db.workd(dir, config, &["--once"])
 }
 
 #[test]
 fn an_old_file_stops_the_start_with_one_message_naming_each_old_key_and_its_replacement() {
+    let db = Database::new();
     let dir = dir("old-shape-start");
-    let out = round(&dir, OLD);
+    let out = round(&db, &dir, OLD);
     assert!(!out.status.success(), "{out:?}");
     let said = String::from_utf8_lossy(&out.stderr);
     for (old, new) in [
@@ -106,81 +122,80 @@ fn an_old_file_stops_the_start_with_one_message_naming_each_old_key_and_its_repl
     ] {
         assert!(said.contains(old) && said.contains(new), "{old}: {said}");
     }
-    assert!(!dir.join("events.jsonl").exists(), "nothing is logged");
+    assert_eq!(db.events_of("%"), 0, "nothing is kept");
 }
 
 #[test]
 fn a_log_written_before_the_change_replays_and_its_clones_leave_once_their_issues_finish() {
+    let db = Database::new();
     let dir = dir("old-log-replay");
     let issue = IssueId::new("ankh", "1");
-    let (mut log, _) = store::Log::open(&dir.join("events.jsonl")).expect("a log");
     let plan = Plan {
         checks: vec![Check::new("the clock strikes", "the bell test")],
         ..Plan::default()
     };
-    for event in [
-        Event::LogStarted { id: "lamp".into() },
-        // What the old file gave: a project named for its tracker, two clones
-        // and a group with a model and no stages.
-        Event::ProjectAdded {
-            project: ProjectId::new("ankh"),
-            tracker: "github".into(),
-            name: "ankh-morpork/watch".into(),
-            code_host: None,
-            repo: None,
-        },
-        Event::FolderAdded {
-            folder: FolderId::new("ankh-1"),
-            project: ProjectId::new("ankh"),
-            machine: MachineId::new("local"),
-            path: "/srv/ankh-1".into(),
-            kind: FolderKind::Clone,
-        },
-        Event::FolderAdded {
-            folder: FolderId::new("ankh-2"),
-            project: ProjectId::new("ankh"),
-            machine: MachineId::new("local"),
-            path: "/srv/ankh-2".into(),
-            kind: FolderKind::Clone,
-        },
-        Event::GroupCreated {
-            group: GroupId::new("watch"),
-            name: "watch".into(),
-            projects: vec![ProjectId::new("ankh")],
-            areas: Vec::new(),
-            milestones: vec![temet_work_core::ids::MilestoneId::new("Next")],
-            refining_at_once: 5,
-            model: Some("sonnet".into()),
-            queue_low: None,
-            investigate_every: None,
-            does: None,
-            agents: Default::default(),
-        },
-        Event::IssueSynced {
-            issue: issue.clone(),
-            title: "Mend the clock".into(),
-            milestone: Some(temet_work_core::ids::MilestoneId::new("Next")),
-            depends_on: vec![],
-            order: 1,
-            closed: false,
-        },
-        Event::PlanWritten {
-            issue: issue.clone(),
-            plan,
-        },
-    ] {
-        log.append(1, &event).expect("logged");
-    }
-    drop(log);
+    imported(
+        &db,
+        &dir,
+        [
+            Event::LogStarted { id: "lamp".into() },
+            // What the old file gave: a project named for its tracker, two clones
+            // and a group with a model and no stages.
+            Event::ProjectAdded {
+                project: ProjectId::new("ankh"),
+                tracker: "github".into(),
+                name: "ankh-morpork/watch".into(),
+                code_host: None,
+                repo: None,
+            },
+            Event::FolderAdded {
+                folder: FolderId::new("ankh-1"),
+                project: ProjectId::new("ankh"),
+                machine: MachineId::new("local"),
+                path: "/srv/ankh-1".into(),
+                kind: FolderKind::Clone,
+            },
+            Event::FolderAdded {
+                folder: FolderId::new("ankh-2"),
+                project: ProjectId::new("ankh"),
+                machine: MachineId::new("local"),
+                path: "/srv/ankh-2".into(),
+                kind: FolderKind::Clone,
+            },
+            Event::GroupCreated {
+                group: GroupId::new("watch"),
+                name: "watch".into(),
+                projects: vec![ProjectId::new("ankh")],
+                areas: Vec::new(),
+                milestones: vec![temet_work_core::ids::MilestoneId::new("Next")],
+                refining_at_once: 5,
+                model: Some("sonnet".into()),
+                queue_low: None,
+                investigate_every: None,
+                does: None,
+                agents: Default::default(),
+            },
+            Event::IssueSynced {
+                issue: issue.clone(),
+                title: "Mend the clock".into(),
+                milestone: Some(temet_work_core::ids::MilestoneId::new("Next")),
+                depends_on: vec![],
+                order: 1,
+                closed: false,
+            },
+            Event::PlanWritten {
+                issue: issue.clone(),
+                plan,
+            },
+        ],
+    );
     // Before the new file: the issue is being worked in the first clone.
-    let (_, entries) = store::Log::open(&dir.join("events.jsonl")).expect("reads");
-    let before = store::replay_onto(World::default(), &entries);
+    let before = started(&db, &dir);
     assert_eq!(before.issues[&issue].stage, Stage::Working);
     assert_eq!(before.issues[&issue].folder, Some(FolderId::new("ankh-1")));
-    let out = round(&dir, NEW);
+    let out = round(&db, &dir, NEW);
     assert!(out.status.success(), "{out:?}");
-    let (_, entries) = store::Log::open(&dir.join("events.jsonl")).expect("reads");
-    let after = store::replay_onto(World::default(), &entries);
+    let after = started(&db, &dir);
     let i = &after.issues[&issue];
     assert_eq!(i.stage, Stage::Working, "no issue changes stage");
     assert_eq!(
@@ -209,22 +224,23 @@ fn a_log_written_before_the_change_replays_and_its_clones_leave_once_their_issue
 
 #[test]
 fn a_start_names_once_a_runtime_or_model_a_person_set_before_as_replaced_by_the_groups_agents() {
+    let db = Database::new();
     let dir = dir("old-model-start");
-    let (mut log, _) = store::Log::open(&dir.join("events.jsonl")).expect("a log");
-    for event in [
-        Event::LogStarted { id: "lamp".into() },
-        Event::SettingSet {
-            scope: temet_work_core::settings::Scope::Project(ProjectId::new("ankh")),
-            role: Some(temet_work_core::model::Role::Refiner),
-            key: "model.claude".into(),
-            value: temet_work_core::settings::Value::Text("opus".into()),
-            by: "person".into(),
-        },
-    ] {
-        log.append(1, &event).expect("logged");
-    }
-    drop(log);
-    let out = round(&dir, NEW);
+    imported(
+        &db,
+        &dir,
+        [
+            Event::LogStarted { id: "lamp".into() },
+            Event::SettingSet {
+                scope: temet_work_core::settings::Scope::Project(ProjectId::new("ankh")),
+                role: Some(temet_work_core::model::Role::Refiner),
+                key: "model.claude".into(),
+                value: temet_work_core::settings::Value::Text("opus".into()),
+                by: "person".into(),
+            },
+        ],
+    );
+    let out = round(&db, &dir, NEW);
     assert!(out.status.success(), "{out:?}");
     let said = String::from_utf8_lossy(&out.stderr);
     let line = "no longer read, replaced by the groups' agents";

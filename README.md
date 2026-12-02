@@ -33,7 +33,9 @@ You need Rust 1.98 or later to build it, and on the machine that runs it:
 - a GitHub token in `GITHUB_TOKEN` or `GH_TOKEN`, or `glab`, signed in to GitLab, for the
   code host;
 - an agent runtime, installed and signed in: `claude` (Claude Code), `codex`, `gemini`
-  (Gemini CLI) or `opencode`.
+  (Gemini CLI) or `opencode`;
+- a PostgreSQL 19 database for the daemon's state, or Docker, in which
+  `scripts/postgres-server` starts one.
 
 ```sh
 cargo install --git https://github.com/temet-ai/temet-work --locked --root ~/.local temet-work
@@ -46,6 +48,19 @@ it must be on the `PATH` their terminals get.
 
 ## First run
 
+Start a database, and put its address in a file only you may read. From a checkout of this
+repository:
+
+```sh
+scripts/postgres-server temet-work-pg 5432
+(umask 077 && printf 'postgres://temet_work:%s@127.0.0.1:5432/temet_work\n' \
+  "$(cat ~/.config/temet-work/postgres/temet-work-pg/temet_work)" \
+  > ~/.config/temet-work/database)
+```
+
+The machine file below names that file in `[store] database`. Once it does, `temet-workd
+migrate` makes the database's tables ([The database](docs/configuration.md#the-database)).
+
 Add a project from its checkout on your machine. `temet-work add` reads the repository,
 asks how many authors work at once and which group and agent take its issues, and writes
 temet-work's two files: `.temet-work/config.toml` in the repository, in a pull request you
@@ -56,10 +71,14 @@ merge, and the project's entry in `~/.config/temet-work/config.toml`
 temet-work add /home/me/src/watch
 ```
 
-Or write `~/.config/temet-work/config.toml` yourself, with the project, an agent and a group:
+Or write `~/.config/temet-work/config.toml` yourself, with the database, the project, an agent
+and a group:
 
 ```toml
 # ~/.config/temet-work/config.toml
+[store]
+database = "file:/home/me/.config/temet-work/database"  # where the database's address is: env:NAME or file:PATH, the variable or the file only you may read that holds postgres://...; the daemon does not start without it
+
 [[project]]
 id = "watch"  # a short name, used in issue ids such as rota#12
 repo = "github:ankh-morpork/watch"  # the code host and its name for the repository, as host:owner/name
@@ -81,9 +100,11 @@ agent = "sonnet"  # the [[agent]] each role it runs is started as
 
 `temet-work check` reads the file and says what would run, starting nothing.
 
-Start the daemon, and from another terminal see what it is doing:
+Make the database's tables, start the daemon, and from another terminal see what it is
+doing:
 
 ```sh
+temet-workd migrate
 temet-workd
 temet-work status
 ```
@@ -123,7 +144,7 @@ waits on is reminded after 10 and 20 minutes, and replaced after 30.
 
 ![temet-workd in the middle; the temet-work CLI and its MCP server send it the same commands; it drives herdr-core terminals, GitHub, GitLab and Jira; an agent on another machine reaches it over SSH](docs/images/how-it-runs.png)
 
-`temet-workd` holds all the state, writes each change to an event log, and keeps running
+`temet-workd` holds all the state, writes each change to its PostgreSQL database, and keeps running
 with no window open. The `temet-work` command line and its MCP server send it the same
 commands and read the same views; `temet-work mcp` offers `status`, `issue`, `screen` and
 `settings` to an agent's MCP client, and `--allow act` adds the commands that change
@@ -159,7 +180,8 @@ each one.
 
 ## Privacy
 
-temet-work keeps its configuration and event log under your home folder, and marks
+temet-work keeps its configuration under your home folder and its state in the PostgreSQL
+database you name, deletes agents' state changes and finished writes after 30 days, and marks
 each work folder trusted in Claude Code's `~/.claude.json`. It reaches GitHub through its
 own client for GitHub's REST API, GitLab through `glab`, Jira through `curl`, and the agents through herdr-core,
 and the agent sessions it starts send what they send to their model's provider, such as

@@ -6,17 +6,25 @@ pub mod check;
 pub mod cli;
 pub mod config;
 pub mod daemon;
+#[cfg(feature = "store-postgres")]
+pub mod database;
+pub mod history;
 pub mod mcp;
+#[cfg(feature = "mike")]
+pub mod mike_notes;
 pub mod onboard;
 pub mod socket;
 pub mod token;
 pub mod watch;
 pub mod web;
+pub mod writer;
 
 use std::path::Path;
 
+pub use writer::Keep;
+
 use temet_work_core::host::Host;
-use temet_work_core::{Journal, Part, World};
+use temet_work_core::{Part, World};
 
 /// The parts compiled into this build, in a fixed order: the parts services
 /// plug into first, then the rest.
@@ -85,9 +93,12 @@ pub fn parts_with(log: Option<&Path>) -> Vec<Box<dyn Part>> {
         parts.push(Box::new(part));
     }
     #[cfg(feature = "store")]
-    parts.push(Box::new(store::Store));
+    parts.push(Box::new(store::Stores));
     #[cfg(feature = "mike")]
-    parts.push(Box::new(mike::Mike));
+    parts.push(Box::new(match mike_notes::Inspect::from_env() {
+        Some(api) => mike::Mike::with(std::sync::Arc::new(api)),
+        None => mike::Mike::default(),
+    }));
     #[cfg(feature = "mirror")]
     {
         #[allow(unused_mut)]
@@ -247,48 +258,51 @@ pub fn agent_usage(runtime: &str, session: &AgentSession) -> Result<Option<Strin
     }
 }
 
-/// The daemon's host: the event log at `path` replayed onto a world that
-/// already holds what `parts` offer, so an older log's plain model is bound to
-/// the build's default runtime where the log set no global one. Readers run in
-/// `readers`, beside the log.
-pub fn start(path: &Path, parts: Vec<Box<dyn Part>>) -> Result<Host, String> {
-    let (journal, mut world) = journal(path, temet_work_core::host::catalog(&parts))?;
+/// The host on the event log at `path` (or on nothing, in a build without
+/// the log), and the store, for the writer: what tests start from. The daemon
+/// starts on the database ([`start_on`]).
+pub fn start(path: &Path, parts: Vec<Box<dyn Part>>) -> Result<(Host, Keep), String> {
+    let keep = keep(path, temet_work_core::host::catalog(&parts))?;
+    let host = start_on(&keep, path, parts)?;
+    Ok((host, keep))
+}
+
+/// The store at `path`: the event log, replayed onto a world that holds
+/// `catalog` at each load. It fails when another daemon has the log open.
+#[cfg(feature = "store-jsonl")]
+pub fn keep(path: &Path, catalog: Catalog) -> Result<Keep, String> {
+    let log = jsonl::store::LogStore::open(path, catalog).map_err(|e| e.to_string())?;
+    Ok(Keep::store(std::sync::Arc::new(log)))
+}
+
+/// The daemon's host on `keep`, started from what it loads onto a world that
+/// already holds what `parts` offer. Readers and worktrees go beside `path`,
+/// the state folder's log file, whether or not the log is the store.
+pub fn start_on(keep: &Keep, path: &Path, parts: Vec<Box<dyn Part>>) -> Result<Host, String> {
+    let catalog = temet_work_core::host::catalog(&parts);
+    let loaded = temet_work_core::work::block_on(keep.load())?;
+    let from_store = loaded.is_some();
+    let mut world = match loaded {
+        Some(loaded) => World::from_loaded(loaded, catalog),
+        None => World {
+            catalog,
+            ..World::default()
+        },
+    };
     world.readers = Some(path.with_file_name("readers"));
     world.worktrees = Some(path.with_file_name("worktrees"));
-    Ok(Host::new(world, parts, journal))
+    let mut host = Host::new(world, parts);
+    if from_store {
+        host.rows_left_in_store();
+    }
+    Ok(host)
 }
 
-/// Opens the event log at `path` and rebuilds the state from it, onto a world
-/// that holds `catalog`. A build without the store keeps events in memory, so
-/// nothing survives a restart.
-#[cfg(feature = "store")]
-pub fn journal(path: &Path, catalog: Catalog) -> Result<(Box<dyn Journal>, World), String> {
-    let (log, entries) = store::Log::open(path).map_err(|e| e.to_string())?;
-    // Each entry at the time it was logged with, so a restart gives each issue
-    // the same time it last changed.
-    let world = store::replay_onto(
-        World {
-            catalog,
-            ..World::default()
-        },
-        &entries,
-    );
-    Ok((Box::new(log), world))
-}
-
-/// Opens the event log at `path` and rebuilds the state from it, onto a world
-/// that holds `catalog`. A build without the store keeps events in memory, so
-/// nothing survives a restart.
-#[cfg(not(feature = "store"))]
-pub fn journal(path: &Path, catalog: Catalog) -> Result<(Box<dyn Journal>, World), String> {
-    let _ = path;
-    Ok((
-        Box::new(temet_work_core::host::Memory::default()),
-        World {
-            catalog,
-            ..World::default()
-        },
-    ))
+/// No store: a build without one keeps nothing between runs.
+#[cfg(not(feature = "store-jsonl"))]
+pub fn keep(path: &Path, catalog: Catalog) -> Result<Keep, String> {
+    let _ = (path, catalog);
+    Ok(Keep::nothing())
 }
 
 /// What a build's parts offer for the settings that name a service.

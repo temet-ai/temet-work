@@ -12,6 +12,11 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use store::Fake;
+use temet_work::Keep;
+use with_database::Database;
+
+mod with_database;
 use temet_work::daemon::Daemon;
 use temet_work::web;
 use temet_work_core::ids::{AgentId, DecisionId, GroupId, IssueId, ProjectId, RuleId};
@@ -19,7 +24,7 @@ use temet_work_core::model::Stage;
 use temet_work_core::public::{OpenIssue, PublicPull, PublicView, Waiting};
 use temet_work_core::settings::Target;
 use temet_work_core::view::StageWord;
-use temet_work_core::{Command, Due, Event, Host, Journal, Part, Verdict, Wake, World};
+use temet_work_core::{Command, Due, Event, Host, Part, Verdict, Wake, World};
 
 /// The page's token in these tests.
 const TOKEN: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
@@ -51,29 +56,24 @@ impl Part for News {
     }
 }
 
-/// A journal whose events the test reads.
-struct Shared(Arc<Mutex<Vec<Event>>>);
-
-impl Journal for Shared {
-    fn append(&mut self, _at_ms: u64, event: &Event) -> Result<(), String> {
-        self.0.lock().expect("journal").push(event.clone());
-        Ok(())
-    }
-}
-
 /// The daemon's loop and the page, running.
 struct Running {
     at: SocketAddr,
     seen: Arc<Mutex<Vec<Event>>>,
     wake: Arc<Mutex<Wake>>,
     /// Every event the loop has applied, in order.
-    journal: Arc<Mutex<Vec<Event>>>,
+    store: Fake,
     /// The loop's full view, which it publishes after the public one: once
     /// this changes, the batch before it has been published to the page.
     full: tokio::sync::watch::Receiver<Option<Arc<str>>>,
 }
 
 impl Running {
+    /// Every event the store has been given, in order.
+    fn applied(&self) -> Vec<Event> {
+        self.store.events().into_iter().map(|(_, e)| e).collect()
+    }
+
     /// Hands `event` to the loop through its part.
     fn news(&self, event: Event) {
         self.seen.lock().expect("seen").push(event);
@@ -141,17 +141,13 @@ fn start(name: &str) -> Running {
 fn start_with(serving: web::Serving) -> Running {
     let seen = Arc::new(Mutex::new(Vec::new()));
     let wake = Arc::new(Mutex::new(Wake::none()));
-    let journal = Arc::new(Mutex::new(Vec::new()));
+    let store = Fake::default();
     let part = News {
         seen: Arc::clone(&seen),
         wake: Arc::clone(&wake),
     };
-    let host = Host::new(
-        world(),
-        vec![Box::new(part)],
-        Box::new(Shared(Arc::clone(&journal))),
-    );
-    let daemon = Daemon::new(host, serving.clock);
+    let host = Host::new(world(), vec![Box::new(part)]);
+    let daemon = Daemon::new(host, Keep::store(Arc::new(store.clone())), serving.clock);
     let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
     let at = listener.local_addr().expect("address");
     let token = web::read_token(&serving.token).expect("the token file");
@@ -168,7 +164,7 @@ fn start_with(serving: web::Serving) -> Running {
         at,
         seen,
         wake,
-        journal,
+        store,
         full,
     };
     // The loop's first batch publishes the first view.
@@ -177,6 +173,11 @@ fn start_with(serving: web::Serving) -> Running {
     while view_with(&running, &token).projects.is_empty() {
         assert!(began.elapsed() < Duration::from_secs(5), "no first view");
         std::thread::sleep(Duration::from_millis(10));
+    }
+    // The full view goes out once its batch is kept, after the public one.
+    while running.full.borrow().is_none() {
+        assert!(began.elapsed() < Duration::from_secs(5), "no first full view");
+        std::thread::sleep(Duration::from_millis(5));
     }
     running
 }
@@ -361,6 +362,10 @@ fn index(c: &Command) -> usize {
         Command::Repo { .. } => 32,
         Command::Write { .. } => 33,
         Command::Trial { .. } => 34,
+        Command::Note { .. } => 35,
+        Command::Notes { .. } => 36,
+        Command::Timeline { .. } => 37,
+        Command::Decisions { .. } => 38,
     }
 }
 
@@ -503,6 +508,29 @@ fn commands() -> Vec<Command> {
             },
         },
         Command::Trial { rule: RuleId(1) },
+        Command::Note {
+            issue: issue(),
+            id: "0193a5f0-0000-7000-8000-000000000001".into(),
+            kind: "finding".into(),
+            text: "The gate's hinge is rusted".into(),
+            replaces: None,
+        },
+        Command::Notes {
+            issue: Some(issue()),
+            kind: None,
+            stage: None,
+            search: None,
+            project: None,
+            after: None,
+        },
+        Command::Timeline {
+            issue: issue(),
+            after: None,
+        },
+        Command::Decisions {
+            issue: issue(),
+            after: None,
+        },
     ]
 }
 
@@ -530,7 +558,7 @@ fn the_pages_token_runs_no_command_however_it_is_put() {
     assert!(!before.held);
     assert_eq!(stage_of(&before, "2"), StageWord::Working);
     // What the loop has applied, and its full view, before the requests.
-    let applied = r.journal.lock().expect("journal").clone();
+    let applied = r.applied();
     let mut full = r.full.clone();
     full.mark_unchanged();
     let paths = [
@@ -586,7 +614,7 @@ fn the_pages_token_runs_no_command_however_it_is_put() {
         !full.has_changed().expect("the loop runs"),
         "the loop's view changed"
     );
-    assert_eq!(*r.journal.lock().expect("journal"), applied);
+    assert_eq!(r.applied(), applied);
     // And nothing is still on its way: an event sent now is applied, and is
     // the one event applied since.
     let mark = Event::SettingSet {
@@ -605,7 +633,7 @@ fn the_pages_token_runs_no_command_however_it_is_put() {
         );
         std::thread::sleep(Duration::from_millis(5));
     }
-    let since = r.journal.lock().expect("journal")[applied.len()..].to_vec();
+    let since = r.applied()[applied.len()..].to_vec();
     assert_eq!(since, [mark], "only the mark was applied");
     // So the daemon is not held, no stage moved, and the issue a refine would
     // have retitled keeps its title.
@@ -1475,11 +1503,13 @@ fn web_token_makes_a_file_only_its_user_reads_and_replaces_it_only_when_asked() 
 }
 
 /// Starts `temet-workd` on `config`, with its configuration folder `dir`, a
-/// socket and a log of its own there.
-fn daemon(dir: &std::path::Path, config: &str) -> std::process::Child {
+/// socket and a log of its own there, on the database `db`.
+fn daemon(db: &Database, dir: &std::path::Path, config: &str) -> std::process::Child {
     let file = dir.join("config.toml");
-    std::fs::write(&file, config).expect("a config");
-    std::process::Command::new(env!("CARGO_BIN_EXE_temet-workd"))
+    std::fs::write(&file, with_database::with_store(config)).expect("a config");
+    db.on(&mut std::process::Command::new(env!(
+        "CARGO_BIN_EXE_temet-workd"
+    )))
         .arg("--config")
         .arg(&file)
         .arg("--log")
@@ -1495,7 +1525,8 @@ fn daemon(dir: &std::path::Path, config: &str) -> std::process::Child {
 
 /// What `temet-workd` on `config` says as it refuses to start.
 fn refused(dir: &std::path::Path, config: &str) -> String {
-    let out = daemon(dir, config).wait_with_output().expect("ends");
+    let db = Database::new();
+    let out = daemon(&db, dir, config).wait_with_output().expect("ends");
     assert_eq!(out.status.code(), Some(1), "{out:?}");
     String::from_utf8_lossy(&out.stderr).into_owned()
 }
@@ -1568,7 +1599,8 @@ fn answering(dir: &std::path::Path, child: &mut std::process::Child) {
 #[test]
 fn a_daemon_without_web_opens_no_port_and_one_with_it_serves_the_page_and_refuses_the_tcp_token() {
     let dir = folder("ports");
-    let mut quiet = daemon(&dir, "");
+    let db = Database::new();
+    let mut quiet = daemon(&db, &dir, "");
     answering(&dir, &mut quiet);
     let none = listening(quiet.id());
     let _ = quiet.kill();
@@ -1589,7 +1621,8 @@ fn a_daemon_without_web_opens_no_port_and_one_with_it_serves_the_page_and_refuse
     let at = free.local_addr().expect("address");
     let listen = other.local_addr().expect("address");
     drop((free, other));
-    let mut serving = daemon(&dir, &format!("web = \"{at}\"\nlisten = \"{listen}\"\n"));
+    let db = Database::new();
+    let mut serving = daemon(&db, &dir, &format!("web = \"{at}\"\nlisten = \"{listen}\"\n"));
     answering(&dir, &mut serving);
     let ports = listening(serving.id());
     let page = get(at, "/view.json", Some(&token));

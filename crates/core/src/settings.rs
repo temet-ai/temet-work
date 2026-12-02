@@ -115,7 +115,7 @@ impl Level {
 pub const FILE: &str = "file";
 
 /// A value kept at one scope, with who set it.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Entry {
     /// The value.
     pub value: Value,
@@ -308,6 +308,10 @@ const FROM_PROJECT: &[Level] = &[Level::Project, Level::Area, Level::Global];
 /// The level of a setting that belongs to one repository and to no other.
 const ONLY_PROJECT: &[Level] = &[Level::Project];
 
+/// The level of a setting about the whole store, which one daemon applies to
+/// every project at once.
+const ONLY_GLOBAL: &[Level] = &[Level::Global];
+
 /// The level of a setting that is set for one issue only: the runtime, model
 /// and effort, which otherwise come from the group's agent for the role.
 const ONLY_TASK: &[Level] = &[Level::Task];
@@ -323,7 +327,7 @@ const PERMISSIONS: &[&str] = &[
 ];
 
 /// Every setting, in the order they are listed.
-pub const SPECS: [Spec; 25] = [
+pub const SPECS: [Spec; 27] = [
     Spec {
         key: "runtime",
         kind: Kind::Text,
@@ -580,7 +584,32 @@ pub const SPECS: [Spec; 25] = [
         per_role: false,
         levels: ONLY_PROJECT,
     },
+    Spec {
+        key: KEEP_AGENT_CHANGES,
+        kind: Kind::Count(1),
+        about: "days the store keeps an agent's state changes after its issue is done; a \
+                running agent's are kept whatever this says",
+        agents: Agents::MayNot("it decides how long what temet-work stores is kept"),
+        per_role: false,
+        levels: ONLY_GLOBAL,
+    },
+    Spec {
+        key: KEEP_WRITES,
+        kind: Kind::Count(1),
+        about: "days the store keeps a finished write an outside client asked for; the \
+                event that finished it is kept",
+        agents: Agents::MayNot("it decides how long what temet-work stores is kept"),
+        per_role: false,
+        levels: ONLY_GLOBAL,
+    },
 ];
+
+/// The setting that says how many days the store keeps an agent's state
+/// changes once its issue is done.
+pub const KEEP_AGENT_CHANGES: &str = "keep_agent_changes";
+
+/// The setting that says how many days the store keeps a finished write.
+pub const KEEP_WRITES: &str = "keep_writes";
 
 /// The setting that caps how far an issue's author's effort is stepped up
 /// ([`crate::World::chosen`]).
@@ -702,6 +731,8 @@ pub fn builtin(key: &str) -> Option<Value> {
         "effort_cap" => Value::Text("high".into()),
         "fresh_at" => Value::Number(200_000),
         "trial_issues" => Value::Number(5),
+        KEEP_AGENT_CHANGES => Value::Number(30),
+        KEEP_WRITES => Value::Number(30),
         _ => return None,
     })
 }
@@ -1299,6 +1330,9 @@ impl World {
     /// default runtime only for a group that names none.
     pub fn in_effect(&self, scope: &Scope, role: Option<Role>) -> Vec<(&'static str, Resolved)> {
         specs()
+            // A setting about the whole store is in effect over the global
+            // level alone: no issue or project reads it.
+            .filter(|s| s.levels != ONLY_GLOBAL || matches!(scope, Scope::Global))
             .filter_map(|s| match s.key {
                 "runtime" | "model" | "effort" => {
                     self.agents_value(scope, role, s.key).map(|r| (s.key, r))
@@ -1712,6 +1746,8 @@ mod level {
                 "effort_cap",
                 "fresh_at",
                 "investigate",
+                "keep_agent_changes",
+                "keep_writes",
                 "merged_by",
                 "notify",
                 "permission",
@@ -1769,6 +1805,8 @@ mod level {
             "setup",
             "webhook_channel",
             "notify",
+            "keep_agent_changes",
+            "keep_writes",
         ];
         for (keys, per_role) in [(&per[..], true), (&every[..], false)] {
             for key in keys {

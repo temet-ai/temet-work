@@ -365,6 +365,11 @@ impl World {
             &brief::Rules {
                 own: &self.brief_notes(&self.repos_of(i), a.role),
                 kept: &self.rules_for(&i.id, &a.group),
+                heard: &self
+                    .brief_notes_for(&i.id, a.role)
+                    .into_iter()
+                    .cloned()
+                    .collect::<Vec<_>>(),
             },
         ))
     }

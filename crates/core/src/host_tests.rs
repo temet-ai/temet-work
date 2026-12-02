@@ -5,21 +5,10 @@ use crate::ids::{AgentId, FolderId, GroupId, IssueId, MachineId, MilestoneId, Pr
 use crate::launch::Program;
 use crate::model::{AgentState, Plan, Role};
 
-/// A journal the test can read after the host has taken it.
-#[derive(Clone, Default)]
-struct Shared(Arc<Mutex<Vec<Event>>>, bool);
-
-impl Journal for Shared {
-    fn append(&mut self, _at_ms: u64, event: &Event) -> Result<(), String> {
-        if self.1 {
-            return Err("disk full".into());
-        }
-        self.0
-            .lock()
-            .map_err(|e| e.to_string())?
-            .push(event.clone());
-        Ok(())
-    }
+/// The events `h` has applied since it was made: its batch, which these tests
+/// never take.
+fn logged(h: &Host) -> Vec<Event> {
+    h.logged().iter().map(|(_, e)| e.clone()).collect()
 }
 
 /// Turns a decision to start an agent into a program, as an agent runtime does.
@@ -152,8 +141,8 @@ fn synced(key: &str) -> Event {
     }
 }
 
-fn host(parts: Vec<Box<dyn Part>>, journal: Shared) -> Host {
-    let mut h = Host::new(World::default(), parts, Box::new(journal));
+fn host(parts: Vec<Box<dyn Part>>) -> Host {
+    let mut h = Host::new(World::default(), parts);
     for e in setup(2) {
         h.handle(0, e).expect("setup");
     }
@@ -162,7 +151,7 @@ fn host(parts: Vec<Box<dyn Part>>, journal: Shared) -> Host {
 
 #[test]
 fn each_event_is_applied_at_the_time_it_is_logged_with() {
-    let mut h = host(Vec::new(), Shared::default());
+    let mut h = host(Vec::new());
     let issue = IssueId::new("ankh", "1");
     h.handle(5_000, synced("1")).expect("handle");
     assert_eq!(h.world().updated.at(&issue), Some(5_000));
@@ -224,7 +213,7 @@ fn each_round_the_parts_addresses_are_put_in_the_world_and_the_first_part_wins()
             code: Some("https://git.example.com"),
         }),
     ];
-    let mut h = host(parts, Shared::default());
+    let mut h = host(parts);
     let ankh = ProjectId::new("ankh");
     // The project came from the configuration after the host started: the next
     // round has it.
@@ -242,11 +231,7 @@ fn each_round_the_parts_addresses_are_put_in_the_world_and_the_first_part_wins()
 
 #[test]
 fn a_synced_issue_starts_a_refiner_through_the_parts_and_logs_it() {
-    let journal = Shared::default();
-    let mut h = host(
-        vec![Box::new(Brains), Box::new(Terms::default())],
-        journal.clone(),
-    );
+    let mut h = host(vec![Box::new(Brains), Box::new(Terms::default())]);
     h.handle(1, synced("1")).expect("handle");
     let agent = h
         .world()
@@ -257,22 +242,18 @@ fn a_synced_issue_starts_a_refiner_through_the_parts_and_logs_it() {
     // A reader with no `machine` setting runs on this machine.
     assert_eq!(agent.machine, MachineId::new(crate::world::LOCAL));
     assert!(h.problems().is_empty(), "{:?}", h.problems());
-    let logged = journal.0.lock().expect("journal").clone();
+    let logged = logged(&h);
     assert_eq!(logged.len(), 5);
     assert!(matches!(logged[4], Event::AgentStarted { .. }));
 }
 
 #[test]
 fn a_tick_starts_one_investigator_for_a_group_short_of_work_and_logs_its_start_and_end() {
-    let journal = Shared::default();
-    let mut h = host(
-        vec![Box::new(Brains), Box::new(Terms::default())],
-        journal.clone(),
-    );
+    let mut h = host(vec![Box::new(Brains), Box::new(Terms::default())]);
     h.advance(1_000).expect("tick");
     h.advance(2_000).expect("tick");
     let me = AgentId::new("investigator-1");
-    let logged = journal.0.lock().expect("journal").clone();
+    let logged = logged(&h);
     let since_setup = &logged[3..];
     assert_eq!(
         since_setup,
@@ -306,9 +287,9 @@ fn a_tick_starts_one_investigator_for_a_group_short_of_work_and_logs_its_start_a
         },
     )
     .expect("handle");
-    let logged = journal.0.lock().expect("journal").clone();
+    let after = self::logged(&h);
     assert_eq!(
-        logged.last(),
+        after.last(),
         Some(&Event::InvestigationEnded {
             group: GroupId::new("watch"),
             at_ms: 3_000,
@@ -319,10 +300,7 @@ fn a_tick_starts_one_investigator_for_a_group_short_of_work_and_logs_its_start_a
 
 #[test]
 fn agents_are_numbered_by_role_in_the_order_they_start() {
-    let mut h = host(
-        vec![Box::new(Brains), Box::new(Terms::default())],
-        Shared::default(),
-    );
+    let mut h = host(vec![Box::new(Brains), Box::new(Terms::default())]);
     h.handle(1, synced("1")).expect("one");
     h.handle(2, synced("2")).expect("two");
     let ids: Vec<&str> = h.world().agents.keys().map(|a| a.0.as_str()).collect();
@@ -331,7 +309,7 @@ fn agents_are_numbered_by_role_in_the_order_they_start() {
 
 #[test]
 fn an_effect_no_part_takes_is_a_problem() {
-    let mut h = host(vec![], Shared::default());
+    let mut h = host(vec![]);
     h.handle(1, synced("1")).expect("handle");
     assert_eq!(
         h.problems()
@@ -343,7 +321,7 @@ fn an_effect_no_part_takes_is_a_problem() {
 
 #[test]
 fn issue_text_no_part_reads_is_refused_with_the_reason() {
-    let mut h = host(vec![Box::new(Terms::default())], Shared::default());
+    let mut h = host(vec![Box::new(Terms::default())]);
     h.handle(1, synced("1")).expect("handle");
     assert_eq!(
         h.issue_text(&IssueId::new("ankh", "1")),
@@ -370,7 +348,7 @@ fn a_parts_problem_is_listed_until_it_reports_none() {
         ],
         problem: None,
     };
-    let mut h = host(vec![Box::new(terms)], Shared::default());
+    let mut h = host(vec![Box::new(terms)]);
     assert_eq!(h.advance(1), Ok(0));
     assert_eq!(
         h.problems().get("terms").map(String::as_str),
@@ -381,17 +359,38 @@ fn a_parts_problem_is_listed_until_it_reports_none() {
 }
 
 #[test]
-fn a_journal_that_cannot_write_stops_the_host() {
-    let mut h = Host::new(
-        World::default(),
-        vec![],
-        Box::new(Shared(Arc::default(), true)),
+fn a_batch_holds_its_events_with_their_times_and_the_objects_they_changed() {
+    let mut h = host(vec![]);
+    h.take_batch();
+    h.handle(5_000, synced("1")).expect("handle");
+    let batch = h.take_batch();
+    assert_eq!(batch.events, [(5_000, synced("1"))]);
+    let issue = crate::objects::ObjectKey::Issue(IssueId::new("ankh", "1"));
+    assert!(batch.changes.put.contains_key(&issue), "{batch:?}");
+    assert!(
+        h.take_batch().is_empty(),
+        "a batch taken again holds nothing new"
     );
-    assert_eq!(h.handle(0, synced("1")), Err("disk full".into()));
-    assert_eq!(
-        h.world().applied,
-        0,
-        "an event that was not logged is not applied"
+}
+
+#[test]
+fn a_reload_drops_the_batch_and_hands_back_the_work_it_decided_on() {
+    let slow = Slow::default();
+    let mut h = deferred(&slow);
+    let kept = World::from_loaded(h.world().objects(), BTreeMap::new());
+    h.handle(1, synced("1")).expect("sync");
+    assert!(h.world().agents.contains_key(&AgentId::new("refiner-1")));
+    let dropped = h.reload(kept.clone());
+    assert_eq!(dropped.len(), 1, "the refiner's start, which must not run");
+    assert!(h.logged().is_empty());
+    assert_eq!(h.world().issues, kept.issues);
+    assert!(
+        !h.world().catalog.is_empty() || kept.catalog.is_empty(),
+        "the build's catalog stays"
+    );
+    assert!(
+        h.take_batch().changes.is_empty(),
+        "the reloaded world is the copy the next batch compares with"
     );
 }
 
@@ -409,11 +408,7 @@ fn a_part_that_keeps_asking_for_more_is_stopped() {
             }
         }
     }
-    let mut h = Host::new(
-        World::default(),
-        vec![Box::new(Echo)],
-        Box::new(Memory::default()),
-    );
+    let mut h = Host::new(World::default(), vec![Box::new(Echo)]);
     let mut fails = Vec::new();
     for e in setup(1) {
         fails.push(h.handle(0, e));
@@ -549,14 +544,11 @@ fn stop_problem_goes_when_the_agent_ends() {
         stops: Arc::default(),
     };
     let stops = unstoppable.stops.clone();
-    let mut h = host(
-        vec![
-            Box::new(Brains),
-            Box::new(Terms::default()),
-            Box::new(unstoppable),
-        ],
-        Shared::default(),
-    );
+    let mut h = host(vec![
+        Box::new(Brains),
+        Box::new(Terms::default()),
+        Box::new(unstoppable),
+    ]);
     // refiner-1's stop after its plan fails, and author-1's after a person
     // closes the issue in its tracker.
     feed(&mut h, [synced("1"), planned(&ankh_one())]);
@@ -614,14 +606,11 @@ fn an_unassigned_agents_failing_stop_is_asked_each_round_and_listed_until_it_end
         stops: Arc::default(),
     };
     let stops = unstoppable.stops.clone();
-    let mut h = host(
-        vec![
-            Box::new(Brains),
-            Box::new(Terms::default()),
-            Box::new(unstoppable),
-        ],
-        Shared::default(),
-    );
+    let mut h = host(vec![
+        Box::new(Brains),
+        Box::new(Terms::default()),
+        Box::new(unstoppable),
+    ]);
     feed(&mut h, [synced("1"), planned(&ankh_one())]);
     let author = AgentId::new("author-1");
     assert_eq!(
@@ -677,36 +666,27 @@ fn an_unassigned_agents_failing_stop_is_asked_each_round_and_listed_until_it_end
     );
 }
 
-/// A journal that counts its syncs: how many events had been appended at each.
+/// The batches a test has committed, as the daemon's store does before it
+/// starts their work: how many events had been committed after each.
 #[derive(Clone, Default)]
 struct Counted {
-    events: Arc<Mutex<Vec<Event>>>,
     syncs: Arc<Mutex<Vec<usize>>>,
 }
 
-impl Journal for Counted {
-    fn append(&mut self, _at_ms: u64, event: &Event) -> Result<(), String> {
-        self.events.lock().expect("events").push(event.clone());
-        Ok(())
-    }
-    fn sync(&mut self) -> Result<(), String> {
-        let n = self.events.lock().expect("events").len();
-        self.syncs.lock().expect("syncs").push(n);
-        Ok(())
-    }
-}
-
 impl Counted {
+    /// Commits `batch`.
+    fn commit(&self, batch: &Batch) {
+        let mut syncs = self.syncs.lock().expect("syncs");
+        let n = syncs.last().copied().unwrap_or(0) + batch.events.len();
+        syncs.push(n);
+    }
     fn syncs(&self) -> Vec<usize> {
         self.syncs.lock().expect("syncs").clone()
-    }
-    fn len(&self) -> usize {
-        self.events.lock().expect("events").len()
     }
 }
 
 /// Starts each program as work: the agent is logged as the part decides, and
-/// the work records, when it runs, how many events were on disk then.
+/// the work records, when it runs, how many events were committed then.
 #[derive(Default)]
 struct Slow {
     /// Each agent whose work ran, with the events synced when it ran.
@@ -767,7 +747,10 @@ impl Part for Slow {
         match note.downcast::<IssueId>() {
             Ok(issue) if issue.key == "13" => Outcome::Failed("the tracker refused it".into()),
             Ok(issue) => Outcome::Done {
-                events: vec![Event::Told { issue: *issue }],
+                events: vec![Event::Told {
+                    issue: *issue,
+                    upto: 0,
+                }],
                 effects: vec![],
             },
             Err(_) => Outcome::Failed("not my note".into()),
@@ -786,7 +769,6 @@ fn deferred(slow: &Slow) -> Host {
                 journal: slow.journal.clone(),
             }),
         ],
-        Box::new(slow.journal.clone()),
     )
     .defer();
     for e in setup(5) {
@@ -820,10 +802,11 @@ fn five_starts_in_one_batch_get_five_ids_and_their_work_starts_together_after_on
     );
     let flushed = h.flush(1).expect("flush");
     assert_eq!(
-        slow.journal.syncs(),
-        [slow.journal.len()],
-        "one sync, of every event"
+        flushed.batch.events.len() as u64,
+        h.world().applied,
+        "one batch, of every event"
     );
+    slow.journal.commit(&flushed.batch);
     assert_eq!(flushed.jobs.len(), 5, "all five handed out at once");
     for job in flushed.jobs {
         let finished = job.run();
@@ -867,10 +850,40 @@ fn a_command_that_waits_on_work_is_answered_when_the_work_comes_back() {
         [(
             ticket,
             Ok(vec![Event::Told {
-                issue: IssueId::new("ankh", "1")
+                issue: IssueId::new("ankh", "1"),
+                upto: 0,
             }])
         )]
     );
+}
+
+#[test]
+fn a_command_whose_work_is_lost_with_a_reload_is_answered_with_why() {
+    let slow = Slow::default();
+    let mut h = deferred(&slow);
+    h.handle(1, synced("1")).expect("sync");
+    let close = Effect::Close {
+        issue: IssueId::new("ankh", "1"),
+    };
+    let Performed::Later(ticket) = h.perform(1, &close).expect("perform") else {
+        panic!("waits on work");
+    };
+    // The batch was not kept: the daemon starts again from what was, and the
+    // work it decided on is settled as lost, never run.
+    // The refiner's start and the close.
+    let jobs = h.reload(World::from_loaded(h.world().objects(), BTreeMap::new()));
+    assert_eq!(jobs.len(), 2);
+    let why = "the work of slow was not started, because the store did not keep the change it \
+               rests on: the disk is full";
+    let mut answers = Vec::new();
+    for job in jobs {
+        let (_, back) = job.split();
+        let lost = back.with(Box::new(crate::work::Lost(why.into())));
+        answers.extend(h.settle(2, lost).expect("settle"));
+    }
+    assert_eq!(answers, [(ticket, Err(why.to_string()))]);
+    assert!(h.performing.is_empty(), "no ticket is left waiting");
+    assert!(slow.ran.lock().expect("ran").is_empty(), "nothing ran");
 }
 
 #[test]
@@ -936,7 +949,6 @@ fn a_host_that_does_not_defer_runs_work_in_place_depth_first() {
                 journal: slow.journal.clone(),
             }),
         ],
-        Box::new(slow.journal.clone()),
     );
     for e in setup(2) {
         h.handle(0, e).expect("setup");
@@ -957,7 +969,8 @@ fn a_host_that_does_not_defer_runs_work_in_place_depth_first() {
     assert_eq!(
         h.perform(1, &close).expect("perform"),
         Performed::Now(Ok(vec![Event::Told {
-            issue: IssueId::new("ankh", "1")
+            issue: IssueId::new("ankh", "1"),
+            upto: 0,
         }]))
     );
 }
@@ -982,15 +995,10 @@ fn flush_names_the_earliest_time_a_part_asked_for() {
     let mut h = Host::new(
         World::default(),
         vec![Box::new(Later(30_000)), Box::new(Never)],
-        Box::new(Memory::default()),
     )
     .defer();
     assert_eq!(h.flush(1_000).expect("flush").next_ms, Some(31_000));
-    let mut none = Host::new(
-        World::default(),
-        vec![Box::new(Never)],
-        Box::new(Memory::default()),
-    );
+    let mut none = Host::new(World::default(), vec![Box::new(Never)]);
     assert_eq!(
         none.flush(1_000).expect("flush").next_ms,
         None,
@@ -1000,7 +1008,7 @@ fn flush_names_the_earliest_time_a_part_asked_for() {
 
 #[test]
 fn a_project_file_that_was_not_applied_is_listed_until_one_is() {
-    let mut h = host(Vec::new(), Shared::default());
+    let mut h = host(Vec::new());
     let read = |commit: &str, text: &str| Event::ProjectFileRead {
         project: ProjectId::new("ankh"),
         commit: commit.into(),
@@ -1062,7 +1070,7 @@ impl Part for Unremovable {
 
 #[test]
 fn a_failed_removal_is_listed_while_it_is_asked_for_and_goes_once_its_project_leaves() {
-    let mut h = host(vec![Box::new(Unremovable)], Shared::default());
+    let mut h = host(vec![Box::new(Unremovable)]);
     let removal = Effect::RemoveWorktree {
         folder: FolderId::new("ankh/2"),
         project: ProjectId::new("ankh"),
@@ -1289,11 +1297,7 @@ use crate::model::Stage;
 #[test]
 fn each_stage_change_is_one_notice_in_order() {
     let bell = Bell::default();
-    let mut h = Host::new(
-        World::default(),
-        vec![Box::new(bell.clone())],
-        Box::new(Shared::default()),
-    );
+    let mut h = Host::new(World::default(), vec![Box::new(bell.clone())]);
     for e in new_to_done() {
         h.handle(0, e).expect("handle");
     }
@@ -1318,7 +1322,6 @@ fn one_batch_that_moves_an_issue_twice_gives_two_notices() {
     let mut h = Host::new(
         World::default(),
         vec![Box::new(bell.clone()), Box::new(feed.clone())],
-        Box::new(Shared::default()),
     );
     let events = new_to_done();
     for e in &events[..6] {
@@ -1342,11 +1345,7 @@ fn one_batch_that_moves_an_issue_twice_gives_two_notices() {
 #[test]
 fn an_issue_first_seen_by_a_sync_gives_no_notice() {
     let bell = Bell::default();
-    let mut h = Host::new(
-        World::default(),
-        vec![Box::new(bell.clone())],
-        Box::new(Shared::default()),
-    );
+    let mut h = Host::new(World::default(), vec![Box::new(bell.clone())]);
     for e in notifying() {
         h.handle(0, e).expect("handle");
     }
@@ -1363,11 +1362,7 @@ fn an_issue_first_seen_by_a_sync_gives_no_notice() {
 fn a_host_started_on_a_log_gives_no_notice_for_what_it_holds() {
     let bell = Bell::default();
     let (world, _) = World::replay(&new_to_done());
-    let mut h = Host::new(
-        world,
-        vec![Box::new(bell.clone())],
-        Box::new(Shared::default()),
-    );
+    let mut h = Host::new(world, vec![Box::new(bell.clone())]);
     h.advance(0).expect("advance");
     h.advance(1_000).expect("advance");
     assert!(bell.told().is_empty(), "{:?}", bell.told());
@@ -1376,11 +1371,7 @@ fn a_host_started_on_a_log_gives_no_notice_for_what_it_holds() {
 #[test]
 fn with_no_project_sending_notices_no_stage_change_is_told() {
     let bell = Bell::default();
-    let mut h = Host::new(
-        World::default(),
-        vec![Box::new(bell.clone())],
-        Box::new(Shared::default()),
-    );
+    let mut h = Host::new(World::default(), vec![Box::new(bell.clone())]);
     for e in new_to_done()
         .into_iter()
         .filter(|e| !matches!(e, Event::SettingSet { .. }))
@@ -1393,11 +1384,7 @@ fn with_no_project_sending_notices_no_stage_change_is_told() {
 #[test]
 fn a_choice_recorded_gives_one_notice_with_the_question_and_the_option_taken() {
     let bell = Bell::default();
-    let mut h = Host::new(
-        World::default(),
-        vec![Box::new(bell.clone())],
-        Box::new(Shared::default()),
-    );
+    let mut h = Host::new(World::default(), vec![Box::new(bell.clone())]);
     for e in notifying() {
         h.handle(0, e).expect("handle");
     }
@@ -1435,7 +1422,6 @@ fn a_problem_line_that_appears_gives_one_notice_and_one_that_stays_none() {
     let mut h = Host::new(
         World::default(),
         vec![Box::new(bell.clone()), Box::new(feed.clone())],
-        Box::new(Shared::default()),
     );
     let set = |p: Option<&str>| *feed.problem.lock().expect("problem") = p.map(String::from);
     let told = || bell.told().len();
@@ -1479,7 +1465,6 @@ fn problems_there_when_the_host_starts_give_no_notice() {
     let mut h = Host::new(
         World::default(),
         vec![Box::new(bell.clone()), Box::new(feed.clone())],
-        Box::new(Shared::default()),
     );
     h.advance(0).expect("advance");
     h.advance(1).expect("advance");
@@ -1489,11 +1474,7 @@ fn problems_there_when_the_host_starts_give_no_notice() {
 #[test]
 fn an_issue_that_starts_waiting_on_a_person_to_merge_gives_one_notice() {
     let bell = Bell::default();
-    let mut h = Host::new(
-        World::default(),
-        vec![Box::new(bell.clone())],
-        Box::new(Shared::default()),
-    );
+    let mut h = Host::new(World::default(), vec![Box::new(bell.clone())]);
     let mut events = new_to_done();
     events.insert(
         2,
@@ -1566,11 +1547,7 @@ impl Part for Disk {
 #[test]
 fn a_machine_below_its_disk_limit_is_listed_under_problems_until_it_has_room_again() {
     let free = Arc::new(Mutex::new(5 * crate::disk::GB));
-    let mut h = Host::new(
-        World::default(),
-        vec![Box::new(Disk(Arc::clone(&free)))],
-        Box::new(Memory::default()),
-    );
+    let mut h = Host::new(World::default(), vec![Box::new(Disk(Arc::clone(&free)))]);
     h.set_disk_limits(BTreeMap::from([(MachineId::new("local"), 20)]));
     h.advance(1).expect("tick");
     assert_eq!(

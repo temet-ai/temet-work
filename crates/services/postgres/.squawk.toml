@@ -1,0 +1,14 @@
+# squawk, the linter CI runs on each migration a pull request adds under
+# crates/services/postgres/migrations.
+#
+# `temet-workd migrate` runs each file in a transaction of its own, after setting
+# lock_timeout to 1 s and transaction_timeout to 5 s on the session
+# (crates/services/postgres/src/store/migrate.rs). So a file that fails part way
+# keeps nothing, and the timeouts squawk asks each file to set are already set.
+assume_in_transaction = true
+pg_version = "17.0"
+excluded_rules = [
+    "prefer-robust-stmts",
+    "require-lock-timeout",
+    "require-statement-timeout",
+]

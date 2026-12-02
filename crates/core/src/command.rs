@@ -232,6 +232,62 @@ pub enum Command {
         #[serde(default)]
         cost: Option<String>,
     },
+    /// Records a note on an open issue: what its writer found, tried and
+    /// dropped, or where the work stands. Only an agent working on the issue,
+    /// a person or an outside client may; the same id again records nothing.
+    Note {
+        /// The issue.
+        issue: IssueId,
+        /// The note's id, a UUID its writer made before sending it.
+        id: String,
+        /// What it records: `result`, `finding`, `tried` or `handoff`.
+        kind: String,
+        /// Its text.
+        text: String,
+        /// The note it replaces, by id.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        replaces: Option<String>,
+    },
+    /// The notes on an issue, oldest first, or with `search` the notes across
+    /// issues whose words match, newest first. A page at a time: `after` is
+    /// where the last page ended.
+    Notes {
+        /// The issue; none for a search.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        issue: Option<IssueId>,
+        /// Only notes of this kind.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        kind: Option<String>,
+        /// Only notes this stage wrote.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        stage: Option<String>,
+        /// Words to search every issue's notes for.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        search: Option<String>,
+        /// Only notes on this project's issues, for a search.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        project: Option<ProjectId>,
+        /// Where the last page ended, as its last line said.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        after: Option<String>,
+    },
+    /// What happened to an issue, oldest first, one line per event, a page at a
+    /// time.
+    Timeline {
+        /// The issue.
+        issue: IssueId,
+        /// Where the last page ended, as its last line said.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        after: Option<String>,
+    },
+    /// The decisions made on an issue, done or open, oldest first.
+    Decisions {
+        /// The issue.
+        issue: IssueId,
+        /// Where the last page ended, as its last line said.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        after: Option<String>,
+    },
     /// A person's overturn of a decision an agent made.
     Overturn {
         /// The decision, as `status` lists it.
@@ -415,9 +471,13 @@ impl Command {
             | Self::Hold
             | Self::Resume
             | Self::Stop { .. } => None,
+            Self::Notes { issue, .. } => issue.as_ref(),
             Self::Issue { issue }
             | Self::Change { issue, .. }
             | Self::Ci { issue }
+            | Self::Note { issue, .. }
+            | Self::Timeline { issue, .. }
+            | Self::Decisions { issue, .. }
             | Self::Start { issue } => Some(issue),
             Self::Plan { issue, .. }
             | Self::Ready { issue, .. }
@@ -1001,7 +1061,7 @@ impl World {
                 ));
             }
         };
-        let id = self.decisions.keys().next_back().map_or(1, |d| d.0 + 1);
+        let id = self.next_decision();
         Ok(Decision {
             id: DecisionId(id),
             issue: issue.clone(),
@@ -1238,10 +1298,45 @@ impl World {
                     agent: by.cloned().unwrap_or_else(|| AgentId::new(PERSON)),
                 }
             }
-            Command::Issue { issue } | Command::Change { issue, .. } | Command::Ci { issue } => {
+            Command::Issue { issue }
+            | Command::Change { issue, .. }
+            | Command::Ci { issue }
+            | Command::Timeline { issue, .. }
+            | Command::Decisions { issue, .. } => {
                 at(issue)?;
                 return Ok(None);
             }
+            Command::Notes {
+                issue,
+                kind,
+                search,
+                project,
+                ..
+            } => {
+                if let Some(kind) = kind {
+                    crate::model::NoteKind::parse(kind)?;
+                }
+                match (issue, search) {
+                    (Some(issue), None) => {
+                        at(issue)?;
+                    }
+                    (None, Some(words)) if !words.trim().is_empty() => {}
+                    (Some(_), Some(_)) => {
+                        return Err("notes takes an issue or --search, not both".into());
+                    }
+                    _ => return Err("notes needs an issue, or --search and its words".into()),
+                }
+                if let Some(p) = project
+                    && !self.projects.contains_key(p)
+                {
+                    return Err(format!("there is no project {p}"));
+                }
+                return Ok(None);
+            }
+            Command::Note { .. } => match self.note(by, command)? {
+                Some(note) => Event::NoteWritten { note },
+                None => return Ok(None),
+            },
             Command::Show {
                 project, at: point, ..
             }
@@ -1785,7 +1880,7 @@ impl World {
                 if reason.trim().is_empty() {
                     return Err("a ruling needs a reason".into());
                 }
-                let id = self.decisions.keys().next_back().map_or(1, |d| d.0 + 1);
+                let id = self.next_decision();
                 let (cost, point) = Decision::ruling_cost(*approve);
                 Event::DecisionMade {
                     decision: Decision {
@@ -1985,7 +2080,10 @@ mod tests {
     fn run(w: &mut World, command: Command) -> Result<(), String> {
         if matches!(command, Command::Review { .. }) {
             // The reviewer has heard of the round.
-            w.apply(&Event::Told { issue: issue() });
+            w.apply(&Event::Told {
+                issue: issue(),
+                upto: 0,
+            });
         }
         let event = w
             .check(owner(&command).as_ref(), &command)?
@@ -2419,7 +2517,10 @@ mod tests {
                 .is_err_and(|e| e.contains("the reviewer's")),
             "a person may not review"
         );
-        w.apply(&Event::Told { issue: issue() });
+        w.apply(&Event::Told {
+            issue: issue(),
+            upto: 0,
+        });
         assert!(w.check(Some(&reviewer), &approve).is_ok());
     }
 
@@ -2636,7 +2737,10 @@ mod tests {
     /// The event `command` from its owner becomes on `w`, applied to it.
     fn logged(w: &mut World, command: &Command) -> Event {
         if matches!(command, Command::Review { .. }) {
-            w.apply(&Event::Told { issue: issue() });
+            w.apply(&Event::Told {
+                issue: issue(),
+                upto: 0,
+            });
         }
         let event = w
             .check(owner(command).as_ref(), command)
@@ -2997,7 +3101,10 @@ mod tests {
         let mut w = blocked(&["the clock stops"]);
         let ready = ready_replying(&w);
         logged(&mut w, &ready);
-        w.apply(&Event::Told { issue: issue() });
+        w.apply(&Event::Told {
+            issue: issue(),
+            upto: 0,
+        });
         let over = block(&refs(&many(MOST_POINTS + 1)));
         let why = w
             .check(owner(&over).as_ref(), &over)
@@ -3019,7 +3126,10 @@ mod tests {
         let mut w = w;
         let ready = ready_replying(&w);
         logged(&mut w, &ready);
-        w.apply(&Event::Told { issue: issue() });
+        w.apply(&Event::Told {
+            issue: issue(),
+            upto: 0,
+        });
         let kept = Command::Review {
             issue: issue(),
             verdict: Verdict::Block {
@@ -3802,7 +3912,8 @@ mod plan_settings {
             task.contains(
                 "Only a person sets runtime, runner, permission, review_rounds, ci, merged_by, effort_cap, \
                  compact_at, subagent_model, fresh_at, trial_issues, investigate, setup, brief, \
-                 webhook_channel, notify:"
+                 webhook_channel, notify, keep_agent_changes, \
+                 keep_writes:"
             ),
             "{task}"
         );

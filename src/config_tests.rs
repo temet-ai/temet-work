@@ -757,11 +757,7 @@ impl temet_work_core::Part for Runners {
 }
 
 fn host() -> Host {
-    Host::new(
-        world(),
-        vec![Box::new(Runners)],
-        Box::new(temet_work_core::host::Memory::default()),
-    )
+    Host::new(world(), vec![Box::new(Runners)])
 }
 
 const RUNNER: &str = "\n[settings]\nrunner = \"clacks\"\n";

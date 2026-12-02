@@ -64,8 +64,18 @@ fn run() -> Result<(), String> {
     let mut log_path = xdg("XDG_STATE_HOME", ".local/state", "events.jsonl");
     let mut once = false;
     let mut hold = false;
+    let mut command: Option<Command> = None;
     while let Some(arg) = args.next() {
         match arg.as_str() {
+            "migrate" if command.is_none() => command = Some(Command::Migrate),
+            "verify" if command.is_none() => command = Some(Command::Verify),
+            "import" if command.is_none() => {
+                command = Some(Command::Import(
+                    args.next()
+                        .map(PathBuf::from)
+                        .ok_or("import needs the event log to move, as FILE")?,
+                ));
+            }
             "--config" => {
                 config_path = args
                     .next()
@@ -108,6 +118,9 @@ fn run() -> Result<(), String> {
     // The whole check against the world is [`config::prepare`]'s, once the log
     // is replayed.
     let parsed = Config::parse(&text).map_err(|e| format!("{}: {e}", config_path.display()))?;
+    if let Some(command) = command {
+        return database_command(&command, &parsed, &config_path, &log_path);
+    }
     let untrue = if temet_work::check::checks_here() {
         temet_work::check::untrue(
             &parsed,
@@ -164,11 +177,12 @@ fn run() -> Result<(), String> {
         .build()
         .map_err(|e| format!("cannot start the runtime: {e}"))?;
     let entered = runtime.enter();
-    let host = temet_work::start(
-        &log_path,
-        // The code-host part keeps its copies of the repositories next to the log.
-        temet_work::parts_with(Some(&log_path)),
-    )?;
+    // The code-host part keeps its copies of the repositories in the state
+    // folder, next to where the log was.
+    let parts = temet_work::parts_with(Some(&log_path));
+    let keep = runtime.block_on(store_for(&parsed, &config_path))?;
+    let host = temet_work::start_on(&keep, &log_path, parts)?;
+    runtime.block_on(claim(&keep, host.world()))?;
     // The daemon's work waits for the log to be synced and runs away from the
     // loop, the work the startup events lead to as well; `--once` runs it in
     // place, to its end.
@@ -198,8 +212,10 @@ fn run() -> Result<(), String> {
         );
     }
     if once {
-        // Asks each part once what is due, runs that work here, and syncs the log.
-        host.flush(now_ms())?;
+        // Asks each part once what is due, runs that work here, and commits
+        // every event of the run before it prints.
+        let flushed = host.flush(now_ms())?;
+        runtime.block_on(keep.commit(vec![flushed.batch]))?;
         print!(
             "{}",
             temet_work_core::text::text(host.world(), host.problems())
@@ -253,7 +269,7 @@ fn run() -> Result<(), String> {
         }
     };
     drop(entered);
-    let mut daemon = Daemon::new(host, now_ms);
+    let mut daemon = Daemon::new(host, keep, now_ms);
     // The file is read again each time it is saved, and what changed applied.
     if let Err(e) = daemon.watch_config(config_path.clone(), text) {
         eprintln!(
@@ -278,6 +294,124 @@ fn run() -> Result<(), String> {
         &person,
     ));
     runtime.block_on(daemon.run())
+}
+
+/// What `temet-workd` was asked to do to its database instead of running.
+enum Command {
+    /// Apply the migrations the database lacks.
+    Migrate,
+    /// Move an event log into an empty database.
+    Import(PathBuf),
+    /// Compare what the database holds with what its events replay to.
+    Verify,
+}
+
+/// Runs `command` on the database the machine file names, on a runtime of
+/// its own, and prints what it found.
+#[cfg(feature = "store-postgres")]
+fn database_command(
+    command: &Command,
+    parsed: &Config,
+    config_path: &std::path::Path,
+    log_path: &std::path::Path,
+) -> Result<(), String> {
+    use temet_work::database;
+    let options = database::options(parsed, config_path)?;
+    let daemon = database::daemon_id(parsed);
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+        .map_err(|e| format!("cannot start the runtime: {e}"))?;
+    let _entered = runtime.enter();
+    // The catalog the daemon starts with, so an older log's plain model binds
+    // as it does at a start.
+    let catalog = || temet_work_core::host::catalog(&temet_work::parts_with(Some(log_path)));
+    match command {
+        Command::Migrate => print!("{}", runtime.block_on(database::migrate(&options))?),
+        #[cfg(feature = "store-jsonl")]
+        Command::Import(file) => print!(
+            "{}",
+            runtime.block_on(database::import(&options, file, &daemon, catalog()))?
+        ),
+        #[cfg(not(feature = "store-jsonl"))]
+        Command::Import(_) => {
+            return Err(
+                "this build cannot read an event log: it was built without the store-jsonl \
+                 feature"
+                    .into(),
+            );
+        }
+        Command::Verify => {
+            let (report, agrees) =
+                runtime.block_on(database::verify(&options, &daemon, catalog()))?;
+            print!("{report}");
+            if !agrees {
+                return Err("the database does not hold what its events replay to".into());
+            }
+        }
+    }
+    Ok(())
+}
+
+#[cfg(not(feature = "store-postgres"))]
+fn database_command(
+    _: &Command,
+    _: &Config,
+    _: &std::path::Path,
+    _: &std::path::Path,
+) -> Result<(), String> {
+    Err("this build has no database: it was built without the store-postgres feature".into())
+}
+
+/// The store the daemon keeps its state in: the database the machine file
+/// names, once it has every migration this build has; refused, naming
+/// `[store] database`, when the file names none.
+#[cfg(feature = "store-postgres")]
+async fn store_for(
+    parsed: &Config,
+    config_path: &std::path::Path,
+) -> Result<temet_work::Keep, String> {
+    let options = temet_work::database::options(parsed, config_path)?;
+    let daemon = temet_work::database::daemon_id(parsed);
+    let store = temet_work::database::open(&options, &daemon).await?;
+    Ok(temet_work::Keep::store(std::sync::Arc::new(store)))
+}
+
+/// A build without the database keeps nothing between runs.
+#[cfg(not(feature = "store-postgres"))]
+async fn store_for(_: &Config, _: &std::path::Path) -> Result<temet_work::Keep, String> {
+    eprintln!(
+        "temet-workd: this build has no database (the store-postgres feature), so it keeps \
+         nothing between runs"
+    );
+    Ok(temet_work::Keep::nothing())
+}
+
+/// Takes the claims of what this daemon works on: the whole store's, each
+/// project's and each open issue's, which it renews from then on. Another
+/// daemon holding the whole store's stops the start; one holding a project or
+/// an issue is named.
+async fn claim(keep: &temet_work::Keep, world: &temet_work_core::World) -> Result<(), String> {
+    use temet_work_core::Stream;
+    if !keep.claim(Stream::Global).await? {
+        return Err(
+            "another daemon holds this database's claim on the whole store, and one daemon \
+             works it at a time: stop that daemon, or wait 30 s after it stopped"
+                .into(),
+        );
+    }
+    let open = world
+        .issues
+        .values()
+        .filter(|i| i.stage != temet_work_core::model::Stage::Done)
+        .map(|i| Stream::Issue(i.id.clone()));
+    let projects = world.projects.keys().map(|p| Stream::Project(p.clone()));
+    for on in projects.chain(open) {
+        if !keep.claim(on.clone()).await? {
+            eprintln!("temet-workd: another daemon holds the claim on {on}");
+        }
+    }
+    Ok(())
 }
 
 fn main() -> ExitCode {

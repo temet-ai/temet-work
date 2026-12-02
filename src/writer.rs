@@ -1,0 +1,527 @@
+//! The writer task: the one caller of the store's commit. The loop hands it
+//! each batch it ended, with the batch's replies, the work it decided on and
+//! its view, and goes on with the next batch without waiting. The writer
+//! commits the batches in the order the loop made them, every batch queued
+//! since its last commit in one, and only when the commit returns does it
+//! publish each batch's view, send its replies and start its work, in that
+//! order. So nothing anyone hears of, and no agent started, rests on a change
+//! the store does not hold.
+//!
+//! A commit that fails keeps none of its batches. The writer answers each of
+//! their requests with the reason, settles their work as lost without starting
+//! it, and tells the loop ([`Input::CommitFailed`]), which loads the store
+//! again and goes on from what it holds. Batches the loop made before it heard
+//! are dropped the same way: they rest on the batches that were not kept.
+
+use std::future::Future;
+use std::pin::Pin;
+use std::sync::Arc;
+
+use temet_work_core::host::Job;
+use temet_work_core::{Batch, Loaded, Reply, Work};
+use tokio::sync::{Semaphore, mpsc, watch};
+
+use crate::daemon::{Input, answer};
+use crate::socket::Pending;
+
+/// A store's answer, for a task of its own.
+pub type Kept<T> = Pin<Box<dyn Future<Output = Result<T, String>> + Send>>;
+
+/// Where the daemon keeps what it applied: the store the build has, or none,
+/// for a build without one, which keeps nothing between runs.
+#[derive(Clone, Default)]
+pub struct Keep {
+    #[cfg(feature = "store")]
+    store: Option<Arc<dyn store::Store>>,
+    /// The settings `keep_agent_changes` and `keep_writes`, in days, as the
+    /// loop last read them: the windows the daily prune keeps.
+    retention: Arc<std::sync::Mutex<Option<(u64, u64)>>>,
+    /// The answers to history reads the store gave, until a commit or a
+    /// prune may have changed them.
+    history: Arc<std::sync::Mutex<crate::history::Cache>>,
+}
+
+/// The history cache, whatever a panic left in it.
+fn cache(
+    history: &std::sync::Mutex<crate::history::Cache>,
+) -> std::sync::MutexGuard<'_, crate::history::Cache> {
+    history.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// How often the writer renews the daemon's claims, between commits.
+pub const RENEW_EVERY: std::time::Duration = std::time::Duration::from_secs(10);
+
+/// How many renewals pass between two samples of what the store's statements
+/// cost, for `temet-work status`: five minutes.
+const SAMPLE_EVERY: u64 = 30;
+
+/// How long between two prunes.
+const PRUNE_EVERY_MS: u64 = 24 * 60 * 60 * 1000;
+
+impl Keep {
+    /// Keeps nothing: every commit succeeds, and a start begins empty.
+    pub fn nothing() -> Self {
+        Self::default()
+    }
+
+    /// Keeps everything in `store`.
+    #[cfg(feature = "store")]
+    pub fn store(store: Arc<dyn store::Store>) -> Self {
+        Self {
+            store: Some(store),
+            ..Self::default()
+        }
+    }
+
+    /// Whether there is a store, so status has figures and a done issue's
+    /// plan may be held back.
+    pub fn has_store(&self) -> bool {
+        #[cfg(feature = "store")]
+        return self.store.is_some();
+        #[cfg(not(feature = "store"))]
+        false
+    }
+
+    /// Sets the windows, in days, the next prune keeps.
+    pub fn set_retention(&self, agent_changes: u64, writes: u64) {
+        *self.retention.lock().unwrap_or_else(|e| e.into_inner()) = Some((agent_changes, writes));
+    }
+
+    /// The issue `id`'s objects, its plan and rounds included, as the store
+    /// keeps them; none without a store.
+    pub fn issue(&self, id: temet_work_core::ids::IssueId) -> Kept<Option<Loaded>> {
+        #[cfg(feature = "store")]
+        if let Some(store) = self.store.clone() {
+            return Box::pin(
+                async move { store.issue(id).await.map(Some).map_err(|e| e.to_string()) },
+            );
+        }
+        let _ = id;
+        Box::pin(async { Ok(None) })
+    }
+
+    /// The answer to a history read the world cannot give alone, read from the
+    /// store: `notes` of a done issue or a search, `timeline` and `decisions`.
+    /// None without a store, or for another command. A repeat comes from the
+    /// history cache ([`crate::history`]).
+    pub fn history(&self, command: temet_work_core::Command) -> Kept<Option<String>> {
+        #[cfg(feature = "store")]
+        if let Some(store) = self.store.clone() {
+            let history = self.history.clone();
+            return Box::pin(async move {
+                let key = crate::history::key(&command);
+                let (kept, drops) = {
+                    let mut c = cache(&history);
+                    (c.get(&key), c.drops())
+                };
+                if kept.is_some() {
+                    return Ok(kept);
+                }
+                let about = crate::history::About::of(&command);
+                let read = read_history(&*store, command).await?;
+                if let (Some(text), Some(about)) = (&read, about) {
+                    cache(&history).put(key, about, text.clone(), drops);
+                }
+                Ok(read)
+            });
+        }
+        let _ = command;
+        Box::pin(async { Ok(None) })
+    }
+
+    /// The store's lines for `temet-work status`.
+    pub fn figures(&self) -> Kept<Vec<String>> {
+        #[cfg(feature = "store")]
+        if let Some(store) = self.store.clone() {
+            return Box::pin(async move { store.figures().await.map_err(|e| e.to_string()) });
+        }
+        Box::pin(async { Ok(Vec::new()) })
+    }
+
+    /// Takes the claim on `on`: whether this daemon holds it now.
+    pub fn claim(&self, on: temet_work_core::Stream) -> Kept<bool> {
+        #[cfg(feature = "store")]
+        if let Some(store) = self.store.clone() {
+            return Box::pin(async move {
+                store
+                    .claim(on)
+                    .await
+                    .map(|c| c.is_some())
+                    .map_err(|e| e.to_string())
+            });
+        }
+        let _ = on;
+        Box::pin(async { Ok(true) })
+    }
+
+    /// What the writer does between commits, on its timer: renews the claims,
+    /// every fifth minute samples what the statements cost, and once a day
+    /// prunes what the retention windows no longer keep. Each failure is said
+    /// on standard error and waits for the next turn.
+    async fn upkeep(&self, turn: u64, last_prune_ms: &mut Option<u64>) {
+        #[cfg(feature = "store")]
+        if let Some(store) = self.store.clone() {
+            if let Err(e) = store.renew().await {
+                eprintln!("temet-workd: renewing the daemon's claims failed: {e}");
+            }
+            if turn.is_multiple_of(SAMPLE_EVERY)
+                && let Err(e) = store.sample().await
+            {
+                eprintln!("temet-workd: sampling the store's statements failed: {e}");
+            }
+            let now = crate::daemon::now_ms();
+            let due = last_prune_ms.is_none_or(|at| now.saturating_sub(at) >= PRUNE_EVERY_MS);
+            let windows = *self.retention.lock().unwrap_or_else(|e| e.into_inner());
+            if let (true, Some((agents, writes))) = (due, windows) {
+                *last_prune_ms = Some(now);
+                match store
+                    .prune(store::Retention::days(now, agents, writes))
+                    .await
+                {
+                    Ok(p) if p == store::Pruned::default() => {}
+                    Ok(p) => {
+                        cache(&self.history).clear();
+                        eprintln!(
+                            "temet-workd: the store let go of {} agent state changes and {} \
+                             finished writes past their windows",
+                            p.agent_changes, p.writes
+                        );
+                    }
+                    Err(e) => eprintln!("temet-workd: pruning the store failed: {e}"),
+                }
+            }
+        }
+        let _ = (turn, last_prune_ms);
+    }
+
+    /// Everything kept, or none when nothing is.
+    pub fn load(&self) -> Kept<Option<Loaded>> {
+        #[cfg(feature = "store")]
+        if let Some(store) = self.store.clone() {
+            return Box::pin(
+                async move { store.load().await.map(Some).map_err(|e| e.to_string()) },
+            );
+        }
+        Box::pin(async { Ok(None) })
+    }
+
+    /// Keeps `batches`, in order, all or none.
+    pub fn commit(&self, batches: Vec<Batch>) -> Kept<()> {
+        #[cfg(feature = "store")]
+        if let Some(store) = self.store.clone() {
+            let history = self.history.clone();
+            let changed = crate::history::Changed::of(&batches);
+            return Box::pin(async move {
+                let kept = store.commit(batches).await;
+                // A commit that failed may have kept its rows all the same.
+                cache(&history).committed(&changed);
+                kept.map_err(|e| e.to_string())
+            });
+        }
+        let _ = batches;
+        Box::pin(async { Ok(()) })
+    }
+}
+
+/// One batch the loop ended, and what waits on it.
+pub struct Sent {
+    /// The store the loop's world was loaded from: the count of reloads
+    /// before it. A batch of an older one rests on batches that were not kept.
+    pub generation: u64,
+    /// Its events and the objects they changed.
+    pub batch: Batch,
+    /// The replies to send once it is kept.
+    pub replies: Vec<(Pending, Reply)>,
+    /// The work to start once it is kept.
+    pub jobs: Vec<Job>,
+    /// The view to publish once it is kept, when it changed.
+    pub view: Option<Arc<str>>,
+}
+
+impl Sent {
+    /// Whether there is nothing to commit and nothing waiting on it.
+    pub fn is_empty(&self) -> bool {
+        self.batch.is_empty()
+            && self.replies.is_empty()
+            && self.jobs.is_empty()
+            && self.view.is_none()
+    }
+}
+
+/// Starts each piece of work as a task of its own, under the limit on blocking
+/// work; what it brings back comes in through the inbox.
+#[derive(Clone)]
+pub struct Starter {
+    pub(crate) inbox: mpsc::Sender<Input>,
+    pub(crate) blocking: Arc<Semaphore>,
+}
+
+impl Starter {
+    /// Starts `job`'s work.
+    pub fn start(&self, job: Job) {
+        let tx = self.inbox.clone();
+        let (work, back) = job.split();
+        match work {
+            Work::Blocking(f) => {
+                let permits = Arc::clone(&self.blocking);
+                tokio::spawn(async move {
+                    let _permit = permits.acquire_owned().await;
+                    let part = back.part();
+                    let note = match tokio::task::spawn_blocking(f).await {
+                        Ok(note) => note,
+                        Err(e) => Box::new(temet_work_core::work::Lost(format!(
+                            "the work of {part} ended without an answer: {e}"
+                        ))),
+                    };
+                    let _ = tx.send(Input::Finished(back.with(note))).await;
+                });
+            }
+            Work::Future(f) => {
+                tokio::spawn(async move {
+                    let part = back.part();
+                    // A future that panics still answers, so its part hears back.
+                    let note = match temet_work_core::work::caught(f).await {
+                        Ok(note) => note,
+                        Err(why) => Box::new(temet_work_core::work::Lost(format!(
+                            "the work of {part} ended without an answer: {why}"
+                        ))),
+                    };
+                    let _ = tx.send(Input::Finished(back.with(note))).await;
+                });
+            }
+        }
+    }
+
+    /// Settles `job` as lost for `why`, without starting it: its part hears
+    /// that it never ran.
+    pub async fn lose(&self, job: Job, why: &str) {
+        let (_, back) = job.split();
+        let part = back.part();
+        let note = Box::new(temet_work_core::work::Lost(format!(
+            "the work of {part} was not started, because the store did not keep the change it \
+             rests on: {why}"
+        )));
+        let _ = self.inbox.send(Input::Finished(back.with(note))).await;
+    }
+}
+
+/// The writer task's half: the batches coming in, and where their results go.
+pub struct Writer {
+    pub(crate) keep: Keep,
+    pub(crate) batches: mpsc::UnboundedReceiver<Sent>,
+    pub(crate) starter: Starter,
+    pub(crate) views: Arc<watch::Sender<Option<Arc<str>>>>,
+    /// The newest generation whose commit failed, with why: its batches, and
+    /// older ones, are dropped.
+    pub(crate) dead: Option<(u64, String)>,
+}
+
+impl Writer {
+    /// Commits each run of queued batches until the loop stops sending, and
+    /// between them keeps the store up on a timer ([`Keep::upkeep`]).
+    pub async fn run(mut self) {
+        let mut timer = tokio::time::interval(RENEW_EVERY);
+        timer.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        // The first tick is at once; the claims were just taken at start.
+        timer.tick().await;
+        let (mut turn, mut last_prune_ms) = (0u64, None);
+        loop {
+            let first = tokio::select! {
+                got = self.batches.recv() => match got {
+                    Some(first) => first,
+                    None => return,
+                },
+                _ = timer.tick() => {
+                    turn += 1;
+                    self.keep.upkeep(turn, &mut last_prune_ms).await;
+                    continue;
+                }
+            };
+            let mut sent = vec![first];
+            while let Ok(more) = self.batches.try_recv() {
+                sent.push(more);
+            }
+            let (live, stale): (Vec<Sent>, Vec<Sent>) = sent.into_iter().partition(|s| {
+                self.dead
+                    .as_ref()
+                    .is_none_or(|(dead, _)| s.generation > *dead)
+            });
+            if let Some((_, why)) = self.dead.clone() {
+                for s in stale {
+                    self.refuse(
+                        s,
+                        &format!("an earlier change it rests on was not kept: {why}"),
+                    )
+                    .await;
+                }
+            }
+            if live.is_empty() {
+                continue;
+            }
+            let batches: Vec<Batch> = live
+                .iter()
+                .filter(|s| !s.batch.is_empty())
+                .map(|s| s.batch.clone())
+                .collect();
+            let kept = if batches.is_empty() {
+                Ok(())
+            } else {
+                self.keep.commit(batches).await
+            };
+            match kept {
+                Ok(()) => {
+                    for s in live {
+                        self.deliver(s);
+                    }
+                }
+                Err(why) => {
+                    let generation = live.iter().map(|s| s.generation).max().unwrap_or(0);
+                    self.dead = Some((generation, why.clone()));
+                    eprintln!(
+                        "temet-workd: a commit failed, so the daemon loads the store again: {why}"
+                    );
+                    // The loop hears first, so it has reloaded before the
+                    // lost work's notes come in.
+                    let _ = self
+                        .starter
+                        .inbox
+                        .send(Input::CommitFailed {
+                            generation,
+                            why: why.clone(),
+                        })
+                        .await;
+                    for s in live {
+                        self.refuse(s, &why).await;
+                    }
+                }
+            }
+        }
+    }
+
+    /// Publishes a kept batch's view, sends its replies and starts its work.
+    fn deliver(&self, s: Sent) {
+        // The view goes first, so a follower whose first view is one of these
+        // replies is never sent an older one after it.
+        if let Some(line) = s.view {
+            self.views.send_replace(Some(line));
+        }
+        for (pending, reply) in s.replies {
+            answer(pending, reply);
+        }
+        for job in s.jobs {
+            self.starter.start(job);
+        }
+    }
+
+    /// Answers a batch that was not kept: each request with `why`, and its
+    /// work settled as lost.
+    async fn refuse(&self, s: Sent, why: &str) {
+        for (pending, _) in s.replies {
+            answer(
+                pending,
+                Reply::Refused {
+                    why: format!("not done, because the store did not keep it: {why}"),
+                },
+            );
+        }
+        for job in s.jobs {
+            self.starter.lose(job, why).await;
+        }
+    }
+}
+
+/// Where a page of a history read starts: the position the last page's line
+/// gave, or the start.
+#[cfg(feature = "store")]
+fn after_of(after: Option<&String>) -> Result<Option<u64>, String> {
+    after
+        .map(|a| {
+            a.parse::<u64>().map_err(|_| {
+                format!("--after takes the number the last page ended with, not {a:?}")
+            })
+        })
+        .transpose()
+}
+
+/// Reads `command`'s answer from `store`, as [`Keep::history`] gives it.
+#[cfg(feature = "store")]
+async fn read_history(
+    store: &dyn store::Store,
+    command: temet_work_core::Command,
+) -> Result<Option<String>, String> {
+    use temet_work_core::Command;
+    use temet_work_core::model::NoteKind;
+    use temet_work_core::text;
+    let kind_of = |k: Option<&String>| k.map(|k| NoteKind::parse(k)).transpose();
+    let err = |e: store::StoreError| e.to_string();
+    Ok(Some(match &command {
+        Command::Notes {
+            issue: Some(issue),
+            kind,
+            stage,
+            after,
+            ..
+        } => {
+            let page = store
+                .notes(
+                    issue.clone(),
+                    kind_of(kind.as_ref())?,
+                    stage.clone(),
+                    after_of(after.as_ref())?,
+                )
+                .await
+                .map_err(err)?;
+            let mut again = format!("temet-work notes {issue}");
+            if let Some(k) = kind {
+                again.push_str(&format!(" --kind {k}"));
+            }
+            if let Some(s) = stage {
+                again.push_str(&format!(" --stage {s}"));
+            }
+            text::notes_page(&page.rows, &again, page.next)
+        }
+        Command::Notes {
+            issue: None,
+            search: Some(words),
+            project,
+            kind,
+            after,
+            ..
+        } => {
+            let page = store
+                .search_notes(
+                    words.clone(),
+                    project.clone(),
+                    kind_of(kind.as_ref())?,
+                    after_of(after.as_ref())?,
+                )
+                .await
+                .map_err(err)?;
+            let mut again = format!("temet-work notes --search {words:?}");
+            if let Some(p) = project {
+                again.push_str(&format!(" --project {p}"));
+            }
+            if let Some(k) = kind {
+                again.push_str(&format!(" --kind {k}"));
+            }
+            text::notes_page(&page.rows, &again, page.next)
+        }
+        Command::Timeline { issue, after } => {
+            let page = store
+                .timeline(issue.clone(), after_of(after.as_ref())?)
+                .await
+                .map_err(err)?;
+            let rows: Vec<(u64, &temet_work_core::Event)> =
+                page.rows.iter().map(|h| (h.at_ms, &h.event)).collect();
+            text::timeline_page(issue, &rows, page.next)
+        }
+        Command::Decisions { issue, after } => {
+            let page = store
+                .decisions(issue.clone(), after_of(after.as_ref())?)
+                .await
+                .map_err(err)?;
+            text::decisions_page(issue, &page.rows, page.next)
+        }
+        _ => return Ok(None),
+    }))
+}

@@ -41,8 +41,7 @@ fn the_issue_view_says_why_its_text_was_not_read() {
     use temet_work_core::ids::IssueId;
     use temet_work_core::{Command, Event, Host, Peer, Request, World};
 
-    let memory = Box::new(temet_work_core::host::Memory::default());
-    let mut host = Host::new(World::default(), temet_work::parts(), memory);
+    let mut host = Host::new(World::default(), temet_work::parts());
     let issue = IssueId::new("ankh", "1");
     let synced = Event::IssueSynced {
         issue: issue.clone(),

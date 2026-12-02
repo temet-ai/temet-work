@@ -106,6 +106,42 @@ fn tools() -> Vec<Tool> {
             schema: json!({"type": "object", "properties": {"issue": issue_field()}, "required": ["issue"]}),
         },
         Tool {
+            name: "notes",
+            description: "The notes on an issue, done or open, in the order they were written, each whole with its writer, stage and round; or with search, the notes on any issue whose text holds every word, newest first. A page at a time: after is the number the last page ended with.",
+            acts: false,
+            schema: json!({"type": "object", "properties": {
+                "issue": issue_field(),
+                "kind": {"type": "string", "enum": ["result", "finding", "tried", "handoff"]},
+                "stage": {"type": "string", "description": "Only notes this stage wrote: refine, author, review or arbitrate."},
+                "search": {"type": "string", "description": "Words to find in every issue's notes, instead of an issue."},
+                "project": {"type": "string", "description": "For a search, only this project's issues."},
+                "after": {"type": "string"}
+            }}),
+        },
+        Tool {
+            name: "timeline",
+            description: "What happened to an issue, done or open: one event a line, with its time in milliseconds since 1970 and its kind. A page at a time.",
+            acts: false,
+            schema: json!({"type": "object", "properties": {"issue": issue_field(), "after": {"type": "string"}}, "required": ["issue"]}),
+        },
+        Tool {
+            name: "decisions",
+            description: "The decisions made on an issue, done or open: each question, the option taken and why, and an overturn. A page at a time.",
+            acts: false,
+            schema: json!({"type": "object", "properties": {"issue": issue_field(), "after": {"type": "string"}}, "required": ["issue"]}),
+        },
+        Tool {
+            name: "note",
+            description: "Records a note on the open issue you work on, which reaches whoever works on it next on any machine: a result before your stage's last command, a finding the next agent should know, tried for an approach you dropped and why, or a handoff saying where the work stands before your session stops. At most 16,000 bytes: point at code with show or search instead of pasting it.",
+            acts: true,
+            schema: json!({"type": "object", "properties": {
+                "issue": issue_field(),
+                "kind": {"type": "string", "enum": ["result", "finding", "tried", "handoff"]},
+                "text": {"type": "string"},
+                "replaces": {"type": "string", "description": "The id of an earlier note on the issue that this one replaces."}
+            }, "required": ["issue", "kind", "text"]}),
+        },
+        Tool {
             name: "closed",
             description: "Every issue a person closed in the projects and areas a group takes issues from, one id and title to a line, in the tracker's order.",
             acts: false,
@@ -359,6 +395,14 @@ fn numbers(args: &Value, key: &str) -> Result<Vec<usize>, String> {
         .collect()
 }
 
+/// The text `key` holds, when given and not empty.
+fn maybe(args: &Value, key: &str) -> Option<String> {
+    args.get(key)
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+}
+
 fn issue(args: &Value) -> Result<IssueId, String> {
     let s = text(args, "issue")?;
     IssueId::parse(&s).ok_or_else(|| format!("{s} is not an issue; write project#key"))
@@ -373,6 +417,34 @@ fn command(name: &str, args: &Value) -> Result<Command, String> {
         },
         "closed" => Command::Closed {
             group: temet_work_core::ids::GroupId::new(text(args, "group")?),
+        },
+        "notes" => Command::Notes {
+            issue: maybe(args, "issue")
+                .map(|s| {
+                    IssueId::parse(&s)
+                        .ok_or_else(|| format!("{s} is not an issue; write project#key"))
+                })
+                .transpose()?,
+            kind: maybe(args, "kind"),
+            stage: maybe(args, "stage"),
+            search: maybe(args, "search"),
+            project: maybe(args, "project").map(temet_work_core::ids::ProjectId::new),
+            after: maybe(args, "after"),
+        },
+        "timeline" => Command::Timeline {
+            issue: issue(args)?,
+            after: maybe(args, "after"),
+        },
+        "decisions" => Command::Decisions {
+            issue: issue(args)?,
+            after: maybe(args, "after"),
+        },
+        "note" => Command::Note {
+            issue: issue(args)?,
+            id: crate::cli::fresh_id()?,
+            kind: text(args, "kind")?,
+            text: text(args, "text")?,
+            replaces: maybe(args, "replaces"),
         },
         "screen" => Command::Screen {
             agent: AgentId::new(text(args, "agent")?),
@@ -764,10 +836,22 @@ mod tests {
         assert_eq!(
             read,
             [
-                "change", "ci", "closed", "issue", "screen", "search", "settings", "show", "status"
+                "change",
+                "ci",
+                "closed",
+                "decisions",
+                "issue",
+                "notes",
+                "screen",
+                "search",
+                "settings",
+                "show",
+                "status",
+                "timeline"
             ]
         );
-        assert_eq!(names(Level::Act).len(), 28);
+        assert_eq!(names(Level::Act).len(), 32);
+        assert!(names(Level::Act).contains(&"note".to_string()));
     }
 
     #[test]

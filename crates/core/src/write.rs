@@ -140,7 +140,7 @@ pub enum Progress {
 }
 
 /// One write the world knows of.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct WriteRecord {
     /// The repository, as the client named it (`OWNER/NAME`).
     pub repo: String,

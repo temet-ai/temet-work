@@ -1,0 +1,514 @@
+//! What a store does, whichever service keeps it.
+
+use std::future::Future;
+use std::pin::Pin;
+
+use temet_work_core::ids::{IssueId, ProjectId};
+use temet_work_core::model::{Decision, Note, NoteKind};
+use temet_work_core::{Batch, Event, Loaded, Object, ObjectKey, Stream};
+
+/// A call to a store: a future the daemon runs away from its loop.
+pub type Call<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
+
+/// Why a store could not load or commit, in a line a person reads: under
+/// Problems, and in the reply to each request whose batch was not kept.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StoreError(pub String);
+
+impl std::fmt::Display for StoreError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for StoreError {}
+
+/// Where a reader stands in the kept events: past every event before it in
+/// the order a store delivers them. A store orders events by the transaction
+/// that wrote them and then by position, and hands out only those of
+/// transactions that have finished, so a reader never passes an event that a
+/// slower writer has not committed yet. A store with one writer at a time
+/// numbers its transactions in commit order.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct Cursor {
+    /// The transaction that wrote the event, as the store numbers them.
+    pub xid: u64,
+    /// The event's position in the store, unique and growing.
+    pub position: u64,
+}
+
+/// One kept event, as a reader gets it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Followed {
+    /// Where a reader stands once it has this event.
+    pub cursor: Cursor,
+    /// When it was applied, in milliseconds since 1970.
+    pub at_ms: u64,
+    /// The stream it belongs to.
+    pub stream: Stream,
+    /// Its number in its stream, from 1, with no gaps.
+    pub seq: u64,
+    /// The event.
+    pub event: Event,
+}
+
+/// A page of events after a cursor.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Page {
+    /// The events, in the order the store delivers them.
+    pub events: Vec<Followed>,
+    /// Where to ask from for the next page: the cursor of the last event, or
+    /// the one asked from when the page is empty.
+    pub next: Cursor,
+    /// Whether the page stopped at its limit, so more may follow at once.
+    pub more: bool,
+}
+
+/// A lease on a stream: while a daemon holds it, it alone writes that stream,
+/// and an issue's events under its project's claim too. A claim lapses at
+/// `until_ms` unless renewed; another daemon that takes it over moves its
+/// epoch, so a commit under the old epoch writes nothing.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Claim {
+    /// What it is a claim on.
+    pub on: Stream,
+    /// How many times the claim has changed hands, from 1.
+    pub epoch: u64,
+    /// When it lapses unless renewed, in milliseconds since 1970, by the
+    /// store's clock.
+    pub until_ms: u64,
+}
+
+/// How long a store keeps what it may let go, measured back from `now_ms`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Retention {
+    /// The time now, in milliseconds since 1970.
+    pub now_ms: u64,
+    /// How long after its issue is done an agent's state changes are kept.
+    pub agent_changes_ms: u64,
+    /// How long after it finished an outside client's write is kept.
+    pub writes_ms: u64,
+}
+
+/// One day, in milliseconds.
+pub const DAY_MS: u64 = 24 * 60 * 60 * 1000;
+
+impl Retention {
+    /// The windows the settings `keep_agent_changes` and `keep_writes` give,
+    /// in days.
+    pub fn days(now_ms: u64, agent_changes: u64, writes: u64) -> Self {
+        Self {
+            now_ms,
+            agent_changes_ms: agent_changes.saturating_mul(DAY_MS),
+            writes_ms: writes.saturating_mul(DAY_MS),
+        }
+    }
+}
+
+/// What a prune let go.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Pruned {
+    /// Agent state changes ([`Event::AgentChanged`]) deleted.
+    pub agent_changes: u64,
+    /// Finished writes deleted; the events that asked for and finished them
+    /// stay.
+    pub writes: u64,
+}
+
+/// The most rows one history read gives.
+pub const PAGE_ROWS: usize = 50;
+
+/// The most bytes of text one history read gives: the rows after the one that
+/// passes it wait for the next page.
+pub const PAGE_BYTES: usize = 64 * 1024;
+
+/// A page of a history read: at most [`PAGE_ROWS`] rows and about
+/// [`PAGE_BYTES`] bytes of their text.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Paged<T> {
+    /// The rows, in the read's order.
+    pub rows: Vec<T>,
+    /// Where the next page starts, when there is one: the position to give as
+    /// `after`.
+    pub next: Option<u64>,
+}
+
+impl<T> Default for Paged<T> {
+    fn default() -> Self {
+        Self {
+            rows: Vec::new(),
+            next: None,
+        }
+    }
+}
+
+impl<T> Paged<T> {
+    /// The first rows of `rows` (each with its position and size in bytes, in
+    /// the read's order) that fit a page; `next` is the position of the last
+    /// one kept when more follow. One row is always kept, however large.
+    pub fn of(rows: impl IntoIterator<Item = (u64, T, usize)>) -> Self {
+        let mut out = Self::default();
+        let mut bytes = 0;
+        let mut last = None;
+        for (position, row, size) in rows {
+            if out.rows.len() == PAGE_ROWS || (!out.rows.is_empty() && bytes + size > PAGE_BYTES) {
+                out.next = last;
+                break;
+            }
+            bytes += size;
+            last = Some(position);
+            out.rows.push(row);
+        }
+        out
+    }
+}
+
+/// An event as an issue's timeline shows it: when, and what.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Happened {
+    /// When it was applied, in milliseconds since 1970.
+    pub at_ms: u64,
+    /// The event.
+    pub event: Event,
+}
+
+/// Every kept event of `store`, oldest first, read a thousand at a time: what
+/// the history reads of a store with no queries of its own scan.
+async fn every_event(store: &(impl Store + ?Sized)) -> Result<Vec<Followed>, StoreError> {
+    let mut out = Vec::new();
+    let mut after = Cursor::default();
+    loop {
+        let page = store.events_after(after, Vec::new(), 1000).await?;
+        after = page.next;
+        let more = page.more;
+        out.extend(page.events);
+        if !more {
+            return Ok(out);
+        }
+    }
+}
+
+/// The note a kept event records, with its time, when it records one.
+fn noted(f: &Followed) -> Option<Note> {
+    match &f.event {
+        Event::NoteWritten { note } => {
+            let mut n = note.clone();
+            n.at = f.cursor.position;
+            n.at_ms = f.at_ms;
+            Some(n)
+        }
+        _ => None,
+    }
+}
+
+/// Whether `text` holds every word of `words`, ignoring case: how a store
+/// with no text index searches notes.
+pub fn matches_words(text: &str, words: &str) -> bool {
+    let text = text.to_lowercase();
+    words
+        .split_whitespace()
+        .all(|w| text.contains(&w.to_lowercase()))
+}
+
+/// A reader that follows the kept events of some kinds as they are committed.
+pub trait Follower: Send {
+    /// The next events of its kinds after its cursor, waiting until there is
+    /// at least one; its cursor moves past them.
+    fn next(&mut self) -> Call<'_, Result<Page, StoreError>>;
+}
+
+/// Where temet-work keeps its events and objects. The daemon holds one, and
+/// its writer task is the only caller of [`Store::commit`].
+///
+/// The claim methods have defaults for a store that one daemon keeps alone,
+/// as a file on its machine: every claim is granted, none is ever taken over,
+/// and nothing follows its events.
+pub trait Store: Send + Sync {
+    /// Everything kept, as the last commit that returned left it, but for
+    /// the plan and review rounds of a done issue, which a store may keep back
+    /// and name in [`Loaded::held_out`]: [`Store::issue`] gives them.
+    fn load(&self) -> Call<'_, Result<Loaded, StoreError>>;
+
+    /// Every object of the issue `id`: the issue, its plan and its rounds;
+    /// none when the store holds no such issue. `temet-work issue` reads a
+    /// done issue's through it.
+    fn issue(&self, id: IssueId) -> Call<'_, Result<Loaded, StoreError>> {
+        Box::pin(async move {
+            let all = self.load().await?;
+            Ok(Loaded {
+                objects: all
+                    .objects
+                    .into_iter()
+                    .filter(|(k, o)| of_issue(k, o, &id))
+                    .collect(),
+                held_out: Default::default(),
+            })
+        })
+    }
+
+    /// Deletes, a thousand rows at a time, what `keep` no longer keeps: the
+    /// state changes of agents whose issue was done longer ago than its
+    /// window, and the writes that finished longer ago than theirs. The
+    /// agents themselves stay as they were, so what a daemon loads changes
+    /// only by the writes let go. A store that keeps everything deletes
+    /// nothing.
+    fn prune(&self, keep: Retention) -> Call<'_, Result<Pruned, StoreError>> {
+        let _ = keep;
+        Box::pin(async { Ok(Pruned::default()) })
+    }
+
+    /// Keeps `batches`, the whole of an older store's history, in a store
+    /// that holds no event yet, all or none. It refuses a store that holds
+    /// one, so an import never runs twice.
+    fn import(&self, batches: Vec<Batch>) -> Call<'_, Result<(), StoreError>> {
+        Box::pin(async move {
+            let first = self.events_after(Cursor::default(), Vec::new(), 1).await?;
+            if !first.events.is_empty() {
+                return Err(StoreError(
+                    "the store already holds events: an import goes into an empty one".into(),
+                ));
+            }
+            self.commit(batches).await
+        })
+    }
+
+    /// The notes on `issue`, oldest first, of `kind` and written by `stage`
+    /// when given, after the position `after`: a page of them.
+    fn notes(
+        &self,
+        issue: IssueId,
+        kind: Option<NoteKind>,
+        stage: Option<String>,
+        after: Option<u64>,
+    ) -> Call<'_, Result<Paged<Note>, StoreError>> {
+        Box::pin(async move {
+            let all = every_event(self).await?;
+            Ok(Paged::of(all.iter().filter_map(|f| {
+                let n = noted(f)?;
+                let wanted = n.issue == issue
+                    && kind.is_none_or(|k| n.kind == k)
+                    && stage.as_ref().is_none_or(|s| n.stage.as_ref() == Some(s))
+                    && after.is_none_or(|a| f.cursor.position > a);
+                let size = n.text.len();
+                wanted.then_some((f.cursor.position, n, size))
+            })))
+        })
+    }
+
+    /// The notes on every issue whose text holds `words`, newest first, on
+    /// `project`'s issues and of `kind` when given, before the position
+    /// `after`: a page of them.
+    fn search_notes(
+        &self,
+        words: String,
+        project: Option<ProjectId>,
+        kind: Option<NoteKind>,
+        after: Option<u64>,
+    ) -> Call<'_, Result<Paged<Note>, StoreError>> {
+        Box::pin(async move {
+            let all = every_event(self).await?;
+            Ok(Paged::of(all.iter().rev().filter_map(|f| {
+                let n = noted(f)?;
+                let wanted = matches_words(&n.text, &words)
+                    && project.as_ref().is_none_or(|p| n.issue.project == *p)
+                    && kind.is_none_or(|k| n.kind == k)
+                    && after.is_none_or(|a| f.cursor.position < a);
+                let size = n.text.len();
+                wanted.then_some((f.cursor.position, n, size))
+            })))
+        })
+    }
+
+    /// What happened to `issue`, oldest first, after the position `after`: a
+    /// page of its stream's events.
+    fn timeline(
+        &self,
+        issue: IssueId,
+        after: Option<u64>,
+    ) -> Call<'_, Result<Paged<Happened>, StoreError>> {
+        Box::pin(async move {
+            let all = every_event(self).await?;
+            let on = Stream::Issue(issue);
+            Ok(Paged::of(all.into_iter().filter_map(|f| {
+                let wanted = f.stream == on && after.is_none_or(|a| f.cursor.position > a);
+                let size = format!("{:?}", f.event).len();
+                wanted.then_some((
+                    f.cursor.position,
+                    Happened {
+                        at_ms: f.at_ms,
+                        event: f.event,
+                    },
+                    size,
+                ))
+            })))
+        })
+    }
+
+    /// The decisions made on `issue`, oldest first, each as it stands now
+    /// (overturned or not), after the position `after`: a page of them.
+    fn decisions(
+        &self,
+        issue: IssueId,
+        after: Option<u64>,
+    ) -> Call<'_, Result<Paged<Decision>, StoreError>> {
+        Box::pin(async move {
+            let all = every_event(self).await?;
+            let mut made: Vec<(u64, Decision)> = Vec::new();
+            for f in &all {
+                match &f.event {
+                    Event::DecisionMade { decision } if decision.issue == issue => {
+                        made.push((f.cursor.position, decision.clone()));
+                    }
+                    Event::DecisionOverturned {
+                        decision,
+                        to,
+                        reason,
+                        ..
+                    } => {
+                        if let Some((_, d)) = made.iter_mut().find(|(_, d)| d.id == *decision) {
+                            d.overturned_to = Some(*to);
+                            d.overturn_reason.clone_from(reason);
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            Ok(Paged::of(made.into_iter().filter_map(|(p, d)| {
+                let size = d.reason.len() + d.question.len();
+                after.is_none_or(|a| p > a).then_some((p, d, size))
+            })))
+        })
+    }
+
+    /// Lines on how the store is doing, for `temet-work status`: how long a
+    /// round trip takes, and what each statement cost lately. None for a
+    /// store with nothing to say.
+    fn figures(&self) -> Call<'_, Result<Vec<String>, StoreError>> {
+        Box::pin(async { Ok(Vec::new()) })
+    }
+
+    /// Takes a sample of what the store has done so far, which
+    /// [`Store::figures`] counts the last hour from. The daemon calls it every
+    /// few minutes.
+    fn sample(&self) -> Call<'_, Result<(), StoreError>> {
+        Box::pin(async { Ok(()) })
+    }
+
+    /// Keeps `batches`, in their order, all or none: each batch's events, and
+    /// the objects it changed. It returns once they are durable. One that
+    /// fails keeps none of them, so a load after it gives what was kept
+    /// before it.
+    ///
+    /// A commit checks each claim this handle holds on a stream it writes, or
+    /// on that stream's project: when another daemon has taken one over since,
+    /// it keeps nothing and names the claim. A stream under no claim this
+    /// handle holds is written unchecked, as a lone daemon writes.
+    fn commit(&self, batches: Vec<Batch>) -> Call<'_, Result<(), StoreError>>;
+
+    /// Up to `limit` kept events after `after`, of `kinds` ([`Event::kind`]),
+    /// or of every kind when `kinds` is empty.
+    fn events_after(
+        &self,
+        after: Cursor,
+        kinds: Vec<String>,
+        limit: usize,
+    ) -> Call<'_, Result<Page, StoreError>>;
+
+    /// A reader of the events of `kinds` (every kind when empty) after
+    /// `after`, which waits for each commit that keeps one.
+    fn follow(&self, after: Cursor, kinds: Vec<String>) -> Result<Box<dyn Follower>, StoreError> {
+        let _ = (after, kinds);
+        Err(StoreError(
+            "this store is one daemon's alone: nothing follows its events".into(),
+        ))
+    }
+
+    /// Takes the claim on `on` for this handle's daemon when it is free, has
+    /// lapsed, or is this daemon's already; none when another daemon holds it.
+    /// It never waits on another daemon.
+    fn claim(&self, on: Stream) -> Call<'_, Result<Option<Claim>, StoreError>> {
+        Box::pin(async move {
+            Ok(Some(Claim {
+                on,
+                epoch: 1,
+                until_ms: u64::MAX,
+            }))
+        })
+    }
+
+    /// Takes the claim on the first ready issue of `projects`, in the
+    /// tracker's order, whose claim is free or has lapsed; none when there is
+    /// none. An issue another daemon is claiming at the same moment is passed
+    /// over, never waited for.
+    fn claim_next(&self, projects: Vec<ProjectId>) -> Call<'_, Result<Option<Claim>, StoreError>> {
+        let _ = projects;
+        Box::pin(async { Ok(None) })
+    }
+
+    /// Moves on the lapse of every claim this handle holds, and gives those it
+    /// still holds; one another daemon took over is dropped from the handle.
+    fn renew(&self) -> Call<'_, Result<Vec<Claim>, StoreError>> {
+        Box::pin(async { Ok(Vec::new()) })
+    }
+}
+
+/// Whether `key` is one of the issue `id`'s objects: the issue, its plan or a
+/// round.
+pub fn of_issue(key: &ObjectKey, object: &Object, id: &IssueId) -> bool {
+    match (key, object) {
+        (ObjectKey::Issue(i) | ObjectKey::Plan(i) | ObjectKey::Round(i, _), _) => i == id,
+        (_, Object::Note(n)) => n.issue == *id,
+        (_, Object::Decision(d)) => d.issue == *id,
+        (_, Object::Agent(a)) => a.issue.as_ref() == Some(id),
+        _ => false,
+    }
+}
+
+/// Everything `store` keeps: what it loads, with what it holds back of each
+/// done issue (its plan, rounds, notes, decisions and agents) read through
+/// [`Store::issue`].
+pub async fn whole(store: &dyn Store) -> Result<Loaded, StoreError> {
+    let mut all = store.load().await?;
+    let mut held: std::collections::BTreeSet<IssueId> =
+        std::mem::take(&mut all.held_out).into_keys().collect();
+    held.extend(all.objects.iter().filter_map(|(k, o)| match (k, o) {
+        (ObjectKey::Issue(id), Object::Issue { issue, .. })
+            if issue.stage == temet_work_core::model::Stage::Done =>
+        {
+            Some(id.clone())
+        }
+        _ => None,
+    }));
+    for id in held {
+        all.objects.extend(store.issue(id).await?.objects);
+    }
+    Ok(all)
+}
+
+/// The claims a commit of `batches` is checked against: each of `held` on a
+/// stream the batches write, or on such a stream's project, with its epoch.
+pub fn checked_claims(
+    batches: &[Batch],
+    held: &std::collections::BTreeMap<Stream, u64>,
+) -> std::collections::BTreeMap<Stream, u64> {
+    let mut out = std::collections::BTreeMap::new();
+    for b in batches {
+        for n in 0..b.events.len() {
+            let s = b.stream_of(n);
+            for on in std::iter::once(s.clone()).chain(s.covered_by()) {
+                if let Some(epoch) = held.get(&on) {
+                    out.insert(on, *epoch);
+                }
+            }
+        }
+    }
+    out
+}
+
+/// The refusal of a commit whose claim on `on`, at `epoch`, another daemon
+/// has taken over.
+pub fn lost_claim(on: &Stream, epoch: u64) -> StoreError {
+    StoreError(format!(
+        "the claim on {on} at epoch {epoch} is no longer this daemon's: another daemon took it over, so nothing of the commit was kept"
+    ))
+}

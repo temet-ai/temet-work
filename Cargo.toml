@@ -33,6 +33,9 @@ listenfd = "1.0"
 tokio = { version = "1", default-features = false, features = ["rt-multi-thread", "sync", "time", "macros"] }
 # HTTP for GitHub's REST client (crates/services/github/src/rest.rs), as radar's is built.
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls"] }
+# PostgreSQL for the store (crates/services/postgres), with runtime queries only: no
+# macros, no query cache and no database at build time.
+sqlx = { version = "0.9.1", default-features = false, features = ["runtime-tokio", "postgres"] }
 temet-work-core = { path = "crates/core" }
 tracker = { path = "crates/parts/tracker" }
 codehost = { path = "crates/parts/codehost" }
@@ -53,6 +56,8 @@ codex = { path = "crates/services/codex", default-features = false }
 gemini = { path = "crates/services/gemini", default-features = false }
 opencode = { path = "crates/services/opencode", default-features = false }
 webhook = { path = "crates/services/webhook", default-features = false }
+jsonl = { path = "crates/services/jsonl", default-features = false }
+postgres = { path = "crates/services/postgres", default-features = false }
 
 [workspace.lints.rust]
 unsafe_code = "forbid"
@@ -75,7 +80,7 @@ publish.workspace = true
 # (`github::tracker`). `cargo run --no-default-features --features tracker`
 # builds one part alone; scripts/check-mixes builds every mix that matters.
 [features]
-default = ["tracker", "runner", "harness", "codehost", "store", "mike", "tracker-github", "tracker-jira", "runner-herdr", "runner-tmux", "harness-claude", "harness-codex", "harness-gemini", "harness-opencode", "codehost-github", "codehost-gitlab", "notify", "notify-webhook", "mirror", "mirror-github"]
+default = ["tracker", "runner", "harness", "codehost", "store", "store-jsonl", "store-postgres", "mike", "tracker-github", "tracker-jira", "runner-herdr", "runner-tmux", "harness-claude", "harness-codex", "harness-gemini", "harness-opencode", "codehost-github", "codehost-gitlab", "notify", "notify-webhook", "mirror", "mirror-github"]
 tracker = ["dep:tracker"]
 runner = ["dep:runner"]
 harness = ["dep:harness"]
@@ -95,6 +100,11 @@ harness-opencode = ["harness", "opencode/harness"]
 codehost-github = ["codehost", "github/codehost"]
 codehost-gitlab = ["codehost", "gitlab/codehost"]
 notify-webhook = ["notify", "webhook/notify"]
+# The event log, which `temet-workd import` reads into the database. No daemon
+# runs on it.
+store-jsonl = ["store", "jsonl/store"]
+# The daemon keeps its state in PostgreSQL.
+store-postgres = ["store", "postgres/store"]
 mirror-github = ["mirror", "github/mirror"]
 
 [dependencies]
@@ -125,8 +135,11 @@ codex = { workspace = true, optional = true }
 gemini = { workspace = true, optional = true }
 opencode = { workspace = true, optional = true }
 webhook = { workspace = true, optional = true }
+jsonl = { workspace = true, optional = true }
+postgres = { workspace = true, optional = true }
 # waitid, to stop a child that runs too long while another thread waits on it.
-rustix = { workspace = true, features = ["process"] }
+# uname, for the machine's name, which names the daemon in its database.
+rustix = { workspace = true, features = ["process", "system"] }
 
 # inotify, to read the configuration again when it is saved.
 [target.'cfg(target_os = "linux")'.dependencies]

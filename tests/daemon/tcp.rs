@@ -524,11 +524,15 @@ fn variant(command: &Command) -> usize {
         Command::Repo { .. } => 32,
         Command::Write { .. } => 33,
         Command::Trial { .. } => 34,
+        Command::Note { .. } => 35,
+        Command::Notes { .. } => 36,
+        Command::Timeline { .. } => 37,
+        Command::Decisions { .. } => 38,
     }
 }
 
 /// How many variants [`variant`] numbers.
-const VARIANTS: usize = 35;
+const VARIANTS: usize = 39;
 
 /// One command of each variant, in [`variant`]'s order. Each is one that a
 /// second sending answers as the first did: a read, or a change refiner-1 may
@@ -680,6 +684,29 @@ fn one_of_each() -> Vec<Command> {
             },
         },
         Command::Trial { rule: RuleId(1) },
+        Command::Note {
+            issue: IssueId::new("ankh", "1"),
+            id: "0193a1b2-7c3d-4e4f-8a5b-6c7d8e9f0a1b".into(),
+            kind: "finding".into(),
+            text: "The lamp on Treacle Mine Road is dry".into(),
+            replaces: None,
+        },
+        Command::Notes {
+            issue: Some(IssueId::new("ankh", "1")),
+            kind: None,
+            stage: None,
+            search: None,
+            project: None,
+            after: None,
+        },
+        Command::Timeline {
+            issue: IssueId::new("ankh", "1"),
+            after: None,
+        },
+        Command::Decisions {
+            issue: IssueId::new("ankh", "1"),
+            after: None,
+        },
     ];
     assert_eq!(
         all.iter().map(variant).collect::<Vec<_>>(),
@@ -746,7 +773,7 @@ fn the_same_request_gets_equal_replies_through_the_socket_and_through_tcp() {
 }
 
 /// The TCP ports the process `pid` listens on, from `/proc`.
-#[cfg(target_os = "linux")]
+#[cfg(all(target_os = "linux", feature = "store-postgres"))]
 fn listening_ports(pid: u32) -> Vec<u16> {
     let sockets: std::collections::BTreeSet<String> = std::fs::read_dir(format!("/proc/{pid}/fd"))
         .expect("its files")
@@ -774,26 +801,37 @@ fn listening_ports(pid: u32) -> Vec<u16> {
     ports
 }
 
-/// A `temet-workd` on an empty machine file but `extra`, with its log and
-/// socket in `dir` and `dir` as its `XDG_CONFIG_HOME`.
-fn second_daemon(dir: &Path, extra: &str) -> std::process::Child {
-    std::fs::write(dir.join("config.toml"), extra).expect("a config");
-    std::process::Command::new(env!("CARGO_BIN_EXE_temet-workd"))
-        .arg("--config")
-        .arg(dir.join("config.toml"))
-        .arg("--log")
-        .arg(dir.join("events.jsonl"))
-        .env("TEMET_WORK_SOCKET", dir.join("d.sock"))
-        .env("XDG_CONFIG_HOME", dir)
-        .env("TEMET_WORK_SANDBOX", "1")
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::piped())
-        .spawn()
-        .expect("the daemon runs")
+/// A `temet-workd` on an empty machine file but `extra`, keeping its state in
+/// `db`, with its socket in `dir` and `dir` as its `XDG_CONFIG_HOME`.
+#[cfg(feature = "store-postgres")]
+fn second_daemon(
+    db: &crate::with_database::Database,
+    dir: &Path,
+    extra: &str,
+) -> std::process::Child {
+    std::fs::write(
+        dir.join("config.toml"),
+        crate::with_database::with_store(extra),
+    )
+    .expect("a config");
+    db.on(&mut std::process::Command::new(env!(
+        "CARGO_BIN_EXE_temet-workd"
+    )))
+    .arg("--config")
+    .arg(dir.join("config.toml"))
+    .arg("--log")
+    .arg(dir.join("events.jsonl"))
+    .env("TEMET_WORK_SOCKET", dir.join("d.sock"))
+    .env("XDG_CONFIG_HOME", dir)
+    .env("TEMET_WORK_SANDBOX", "1")
+    .stdout(std::process::Stdio::null())
+    .stderr(std::process::Stdio::piped())
+    .spawn()
+    .expect("the daemon runs")
 }
 
 /// Waits until `dir`'s daemon answers on its socket.
-#[cfg(target_os = "linux")]
+#[cfg(all(target_os = "linux", feature = "store-postgres"))]
 fn answering(dir: &Path, daemon: &mut std::process::Child) {
     let until = Instant::now() + Duration::from_secs(10);
     while std::os::unix::net::UnixStream::connect(dir.join("d.sock")).is_err() {
@@ -811,11 +849,12 @@ fn answering(dir: &Path, daemon: &mut std::process::Child) {
 }
 
 // It reads the daemon's open ports from `/proc`, which only Linux has.
-#[cfg(target_os = "linux")]
+#[cfg(all(target_os = "linux", feature = "store-postgres"))]
 #[test]
 fn a_daemon_without_listen_opens_no_tcp_port_and_one_with_it_answers_there() {
+    let db = crate::with_database::Database::new();
     let dir = scratch("daemon-none");
-    let mut daemon = second_daemon(&dir, "");
+    let mut daemon = second_daemon(&db, &dir, "");
     answering(&dir, &mut daemon);
     let ports = listening_ports(daemon.id());
     let _ = daemon.kill();
@@ -829,7 +868,7 @@ fn a_daemon_without_listen_opens_no_tcp_port_and_one_with_it_answers_there() {
         .port();
     let dir = scratch("daemon-listen");
     token_in(&dir);
-    let mut daemon = second_daemon(&dir, &format!("listen = \"127.0.0.1:{port}\"\n"));
+    let mut daemon = second_daemon(&db, &dir, &format!("listen = \"127.0.0.1:{port}\"\n"));
     answering(&dir, &mut daemon);
     let ports = listening_ports(daemon.id());
     let at: SocketAddr = format!("127.0.0.1:{port}").parse().expect("an address");
@@ -842,11 +881,13 @@ fn a_daemon_without_listen_opens_no_tcp_port_and_one_with_it_answers_there() {
     assert_eq!(out.status.code(), Some(0), "{out:?}");
 }
 
+#[cfg(feature = "store-postgres")]
 #[test]
 fn a_daemon_with_listen_and_no_token_file_does_not_start_and_says_to_run_temet_work_token() {
+    let db = crate::with_database::Database::new();
     let dir = scratch("daemon-no-token");
     let out = {
-        let daemon = second_daemon(&dir, "listen = \"127.0.0.1:0\"\n");
+        let daemon = second_daemon(&db, &dir, "listen = \"127.0.0.1:0\"\n");
         daemon.wait_with_output().expect("it ends")
     };
     assert!(!out.status.success(), "{out:?}");
@@ -858,5 +899,5 @@ fn a_daemon_with_listen_and_no_token_file_does_not_start_and_says_to_run_temet_w
         ) && said.contains("run temet-work token"),
         "{said}"
     );
-    assert!(!dir.join("events.jsonl").exists(), "nothing is logged");
+    assert_eq!(db.events_of("%"), 0, "nothing is kept");
 }

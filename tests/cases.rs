@@ -187,6 +187,7 @@ impl Run {
         });
         self.apply(Event::Told {
             issue: self.issue.clone(),
+            upto: 0,
         });
         self.apply(Event::ReviewFinished {
             issue: self.issue.clone(),
@@ -413,6 +414,7 @@ fn case_2_a_python_project_sets_up_each_worktree_before_its_author_and_runs_noth
     });
     rest.apply(Event::Told {
         issue: rest.issue.clone(),
+        upto: 0,
     });
     rest.apply(Event::ReviewFinished {
         issue: rest.issue.clone(),

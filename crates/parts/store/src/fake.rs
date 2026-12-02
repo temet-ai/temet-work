@@ -1,0 +1,491 @@
+//! A store in memory, for the daemon's tests and the contract's own: it keeps
+//! the events and applies each batch's changes to its objects, and a test can
+//! hold its commits or make the next one fail. Handles made with
+//! [`Fake::daemon`] share it as other daemons share a database: each holds
+//! its own claims, and leases lapse on the fake's own clock.
+
+use std::collections::BTreeMap;
+use std::future::Future;
+use std::pin::Pin;
+use std::sync::{Arc, Mutex, MutexGuard};
+use std::task::{Context, Poll, Waker};
+
+use temet_work_core::ids::{IssueId, ProjectId};
+use temet_work_core::model::Stage;
+use temet_work_core::{Batch, Event, Loaded, Object, ObjectKey, Stream};
+
+use crate::contract::{
+    Claim, Cursor, Followed, Follower, Page, Pruned, Retention, checked_claims, lost_claim,
+};
+use crate::{Call, Store, StoreError};
+
+/// How long a claim lasts unless renewed, in milliseconds.
+pub const LEASE_MS: u64 = 30_000;
+
+/// A store in memory. Clones share it and its claims, so a test keeps one
+/// and gives the daemon another; [`Fake::daemon`] gives another daemon's
+/// handle on it.
+#[derive(Clone)]
+pub struct Fake {
+    inner: Arc<Mutex<Inner>>,
+    /// The daemon this handle works for.
+    daemon: String,
+    /// The claims this handle holds, with their epochs.
+    held: Arc<Mutex<BTreeMap<Stream, u64>>>,
+}
+
+impl Default for Fake {
+    fn default() -> Self {
+        Self {
+            inner: Arc::default(),
+            daemon: "fake".into(),
+            held: Arc::default(),
+        }
+    }
+}
+
+/// A claim as the fake keeps it.
+#[derive(Clone, Debug)]
+struct Lease {
+    daemon: String,
+    epoch: u64,
+    until_ms: u64,
+}
+
+#[derive(Default)]
+struct Inner {
+    events: Vec<Followed>,
+    objects: Loaded,
+    /// Each stream's last number.
+    seqs: BTreeMap<Stream, u64>,
+    /// How many commits have kept something: the fake's transaction numbers.
+    xid: u64,
+    claims: BTreeMap<Stream, Lease>,
+    /// The fake's clock, in milliseconds since 1970.
+    now_ms: u64,
+    /// How many batches each commit carried, in the order they were called.
+    commits: Vec<usize>,
+    /// Whether commits wait until [`Fake::release`].
+    held: bool,
+    /// The commits waiting while it is held.
+    waiting: Vec<Waker>,
+    /// The followers waiting for a commit.
+    following: Vec<Waker>,
+    /// Why the next commit fails, when a test said it should.
+    fail: Option<String>,
+}
+
+impl Fake {
+    /// A store that already holds `objects`, as one a daemon starts from.
+    pub fn holding(objects: Loaded) -> Self {
+        let fake = Self::default();
+        fake.inner().objects = objects;
+        fake
+    }
+
+    /// Another daemon's handle on the same store, holding no claim.
+    pub fn daemon(&self, name: &str) -> Self {
+        Self {
+            inner: self.inner.clone(),
+            daemon: name.to_string(),
+            held: Arc::default(),
+        }
+    }
+
+    fn inner(&self) -> MutexGuard<'_, Inner> {
+        self.inner.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    fn held(&self) -> MutexGuard<'_, BTreeMap<Stream, u64>> {
+        self.held.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Holds every commit from now on: each waits until [`Fake::release`].
+    pub fn hold(&self) {
+        self.inner().held = true;
+    }
+
+    /// Lets every held commit go on, and those after it.
+    pub fn release(&self) {
+        let waiting = {
+            let mut inner = self.inner();
+            inner.held = false;
+            std::mem::take(&mut inner.waiting)
+        };
+        for w in waiting {
+            w.wake();
+        }
+    }
+
+    /// Makes the next commit fail with `why`, keeping nothing of it.
+    pub fn fail_next(&self, why: &str) {
+        self.inner().fail = Some(why.to_string());
+    }
+
+    /// How many batches each commit called so far carried, in order: a held
+    /// commit counts once it is called.
+    pub fn commits(&self) -> Vec<usize> {
+        self.inner().commits.clone()
+    }
+
+    /// Every event committed, with its time, in order.
+    pub fn events(&self) -> Vec<(u64, Event)> {
+        self.inner()
+            .events
+            .iter()
+            .map(|f| (f.at_ms, f.event.clone()))
+            .collect()
+    }
+
+    /// Moves the fake's clock on by `ms`.
+    pub fn advance(&self, ms: u64) {
+        self.inner().now_ms += ms;
+    }
+
+    /// Makes the claim on `on` lapse now, as if its daemon stopped renewing.
+    pub fn expire(&self, on: &Stream) {
+        let mut inner = self.inner();
+        let now = inner.now_ms;
+        if let Some(lease) = inner.claims.get_mut(on) {
+            lease.until_ms = now;
+        }
+    }
+
+    /// Takes `on` for this handle when it is free, lapsed or this daemon's.
+    fn take(&self, inner: &mut Inner, on: &Stream) -> Option<Claim> {
+        let now = inner.now_ms;
+        let until_ms = now + LEASE_MS;
+        let epoch = match inner.claims.get(on) {
+            None => 1,
+            Some(l) if l.daemon == self.daemon => l.epoch,
+            Some(l) if l.until_ms <= now => l.epoch + 1,
+            Some(_) => return None,
+        };
+        inner.claims.insert(
+            on.clone(),
+            Lease {
+                daemon: self.daemon.clone(),
+                epoch,
+                until_ms,
+            },
+        );
+        self.held().insert(on.clone(), epoch);
+        Some(Claim {
+            on: on.clone(),
+            epoch,
+            until_ms,
+        })
+    }
+}
+
+fn wanted(kinds: &[String], event: &Event) -> bool {
+    kinds.is_empty() || kinds.iter().any(|k| k == event.kind())
+}
+
+fn page(inner: &Inner, after: Cursor, kinds: &[String], limit: usize) -> Page {
+    let mut events: Vec<Followed> = inner
+        .events
+        .iter()
+        .filter(|f| f.cursor > after && wanted(kinds, &f.event))
+        .take(limit.saturating_add(1))
+        .cloned()
+        .collect();
+    let more = events.len() > limit;
+    events.truncate(limit);
+    let next = events.last().map_or(after, |f| f.cursor);
+    Page { events, next, more }
+}
+
+impl Store for Fake {
+    fn load(&self) -> Call<'_, Result<Loaded, StoreError>> {
+        // As a database does, it holds back the plan and rounds of a done issue.
+        let objects = self.inner().objects.clone().without_done_plans();
+        Box::pin(async move { Ok(objects) })
+    }
+
+    fn issue(&self, id: IssueId) -> Call<'_, Result<Loaded, StoreError>> {
+        let objects = self
+            .inner()
+            .objects
+            .objects
+            .iter()
+            .filter(|(k, o)| crate::contract::of_issue(k, o, &id))
+            .map(|(k, o)| (k.clone(), o.clone()))
+            .collect();
+        Box::pin(async move {
+            Ok(Loaded {
+                objects,
+                held_out: Default::default(),
+            })
+        })
+    }
+
+    fn prune(&self, keep: Retention) -> Call<'_, Result<Pruned, StoreError>> {
+        let mut inner = self.inner();
+        let gone_by = |at: Option<u64>, window: u64| {
+            at.is_some_and(|at| at.saturating_add(window) <= keep.now_ms)
+        };
+        let done_long_ago: Vec<IssueId> = inner
+            .objects
+            .objects
+            .iter()
+            .filter_map(|(k, o)| match (k, o) {
+                (ObjectKey::Issue(id), Object::Issue { issue, updated })
+                    if issue.stage == Stage::Done && gone_by(*updated, keep.agent_changes_ms) =>
+                {
+                    Some(id.clone())
+                }
+                _ => None,
+            })
+            .collect();
+        let before = inner.events.len();
+        inner.events.retain(|f| {
+            !(matches!(f.event, Event::AgentChanged { .. })
+                && matches!(&f.stream, Stream::Issue(id) if done_long_ago.contains(id)))
+        });
+        let agent_changes = (before - inner.events.len()) as u64;
+        let writes: Vec<ObjectKey> = inner
+            .objects
+            .objects
+            .iter()
+            .filter(
+                |(_, o)| matches!(o, Object::Write(w) if gone_by(w.finished_ms, keep.writes_ms)),
+            )
+            .map(|(k, _)| k.clone())
+            .collect();
+        for k in &writes {
+            inner.objects.objects.remove(k);
+        }
+        let pruned = Pruned {
+            agent_changes,
+            writes: writes.len() as u64,
+        };
+        Box::pin(async move { Ok(pruned) })
+    }
+
+    fn commit(&self, batches: Vec<Batch>) -> Call<'_, Result<(), StoreError>> {
+        self.inner().commits.push(batches.len());
+        let store = self.clone();
+        Box::pin(async move {
+            Released(store.clone()).await;
+            let checked = checked_claims(&batches, &store.held());
+            let followers = {
+                let mut inner = store.inner();
+                if let Some(why) = inner.fail.take() {
+                    return Err(StoreError(why));
+                }
+                for (on, epoch) in &checked {
+                    let ours = inner
+                        .claims
+                        .get(on)
+                        .is_some_and(|l| l.daemon == store.daemon && l.epoch == *epoch);
+                    if !ours {
+                        return Err(lost_claim(on, *epoch));
+                    }
+                }
+                if batches.iter().any(|b| !b.events.is_empty()) {
+                    inner.xid += 1;
+                }
+                let xid = inner.xid;
+                for batch in batches {
+                    inner.objects.apply(&batch.changes);
+                    for (n, (at_ms, event)) in batch.events.iter().enumerate() {
+                        let stream = batch.stream_of(n);
+                        let seq = inner.seqs.entry(stream.clone()).or_default();
+                        *seq += 1;
+                        let seq = *seq;
+                        let position = inner.events.len() as u64 + 1;
+                        inner.events.push(Followed {
+                            cursor: Cursor { xid, position },
+                            at_ms: *at_ms,
+                            stream,
+                            seq,
+                            event: event.clone(),
+                        });
+                    }
+                }
+                std::mem::take(&mut inner.following)
+            };
+            for w in followers {
+                w.wake();
+            }
+            Ok(())
+        })
+    }
+
+    fn events_after(
+        &self,
+        after: Cursor,
+        kinds: Vec<String>,
+        limit: usize,
+    ) -> Call<'_, Result<Page, StoreError>> {
+        let page = page(&self.inner(), after, &kinds, limit);
+        Box::pin(async move { Ok(page) })
+    }
+
+    fn follow(&self, after: Cursor, kinds: Vec<String>) -> Result<Box<dyn Follower>, StoreError> {
+        Ok(Box::new(FakeFollower {
+            fake: self.clone(),
+            cursor: after,
+            kinds,
+        }))
+    }
+
+    fn claim(&self, on: Stream) -> Call<'_, Result<Option<Claim>, StoreError>> {
+        let got = self.take(&mut self.inner(), &on);
+        Box::pin(async move { Ok(got) })
+    }
+
+    fn claim_next(&self, projects: Vec<ProjectId>) -> Call<'_, Result<Option<Claim>, StoreError>> {
+        let got = {
+            let mut inner = self.inner();
+            let now = inner.now_ms;
+            let mut ready: Vec<(u64, Stream)> = inner
+                .objects
+                .objects
+                .iter()
+                .filter_map(|(k, v)| match (k, v) {
+                    (ObjectKey::Issue(id), Object::Issue { issue, .. })
+                        if issue.stage == Stage::Ready && projects.contains(&id.project) =>
+                    {
+                        Some((issue.order, Stream::Issue(id.clone())))
+                    }
+                    _ => None,
+                })
+                .filter(|(_, s)| inner.claims.get(s).is_none_or(|l| l.until_ms <= now))
+                .collect();
+            ready.sort();
+            match ready.into_iter().next() {
+                Some((_, on)) => self.take(&mut inner, &on),
+                None => None,
+            }
+        };
+        Box::pin(async move { Ok(got) })
+    }
+
+    fn renew(&self) -> Call<'_, Result<Vec<Claim>, StoreError>> {
+        let kept = {
+            let mut inner = self.inner();
+            let until_ms = inner.now_ms + LEASE_MS;
+            let mut held = self.held();
+            let mut kept = Vec::new();
+            held.retain(|on, epoch| match inner.claims.get_mut(on) {
+                Some(l) if l.daemon == self.daemon && l.epoch == *epoch => {
+                    l.until_ms = until_ms;
+                    kept.push(Claim {
+                        on: on.clone(),
+                        epoch: *epoch,
+                        until_ms,
+                    });
+                    true
+                }
+                _ => false,
+            });
+            kept
+        };
+        Box::pin(async move { Ok(kept) })
+    }
+}
+
+/// A follower of the fake: it reads after its cursor, and waits for the next
+/// commit when there is nothing.
+struct FakeFollower {
+    fake: Fake,
+    cursor: Cursor,
+    kinds: Vec<String>,
+}
+
+impl Follower for FakeFollower {
+    fn next(&mut self) -> Call<'_, Result<Page, StoreError>> {
+        Box::pin(std::future::poll_fn(move |cx| {
+            let mut inner = self.fake.inner();
+            let got = page(&inner, self.cursor, &self.kinds, 1_000);
+            if got.events.is_empty() {
+                inner.following.push(cx.waker().clone());
+                return Poll::Pending;
+            }
+            self.cursor = got.next;
+            Poll::Ready(Ok(got))
+        }))
+    }
+}
+
+/// Ready once the fake is not held.
+struct Released(Fake);
+
+impl Future for Released {
+    type Output = ();
+
+    fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<()> {
+        let mut inner = self.0.inner();
+        if inner.held {
+            inner.waiting.push(cx.waker().clone());
+            Poll::Pending
+        } else {
+            Poll::Ready(())
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    struct Harness(Fake);
+
+    impl crate::tests::Harness for Harness {
+        fn empty(&mut self) -> Arc<dyn Store> {
+            self.0 = Fake::default();
+            Arc::new(self.0.clone())
+        }
+        fn again(&mut self) -> Arc<dyn Store> {
+            Arc::new(self.0.clone())
+        }
+        fn fail_next(&mut self) {
+            self.0.fail_next("the disk is full");
+        }
+        fn second(&mut self) -> Option<Arc<dyn Store>> {
+            Some(Arc::new(self.0.daemon("lancre")))
+        }
+        fn expire(&mut self, on: &Stream) {
+            self.0.expire(on);
+        }
+    }
+
+    #[test]
+    fn the_fake_keeps_the_contract() {
+        assert_eq!(crate::tests::check(&mut Harness(Fake::default())), Ok(()));
+    }
+
+    #[test]
+    fn a_held_commit_waits_for_its_release() {
+        let fake = Fake::default();
+        fake.hold();
+        let mut call = fake.commit(vec![Batch::default()]);
+        let waker = Waker::noop();
+        let mut cx = Context::from_waker(waker);
+        assert!(call.as_mut().poll(&mut cx).is_pending());
+        assert_eq!(fake.commits(), [1], "counted once called");
+        fake.release();
+        assert_eq!(call.as_mut().poll(&mut cx), Poll::Ready(Ok(())));
+    }
+
+    #[test]
+    fn a_claim_lapses_on_the_fakes_clock_unless_renewed() {
+        let a = Fake::default();
+        let b = a.daemon("lancre");
+        let on = Stream::Global;
+        use temet_work_core::work::block_on as block;
+        assert_eq!(
+            block(a.claim(on.clone())).unwrap().map(|c| c.epoch),
+            Some(1)
+        );
+        a.advance(LEASE_MS - 1);
+        assert_eq!(block(a.renew()).unwrap().len(), 1, "renewed in time");
+        a.advance(LEASE_MS - 1);
+        assert_eq!(block(b.claim(on.clone())).unwrap(), None, "still a's");
+        a.advance(2);
+        assert_eq!(block(b.claim(on)).unwrap().map(|c| c.epoch), Some(2));
+        assert_eq!(block(a.renew()).unwrap(), [], "a lost it");
+    }
+}

@@ -1607,6 +1607,9 @@ fn a_setting_is_accepted_at_the_levels_that_read_it() {
             // a brief text are in one repository's own file; a webhook takes
             // one repository's notices.
             &["project"]
+        } else if ["keep_agent_changes", "keep_writes"].contains(&spec.key) {
+            // How long the store keeps what it holds, for every project at once.
+            &["global"]
         } else {
             &["task", "milestone", "project", "area", "global"]
         };

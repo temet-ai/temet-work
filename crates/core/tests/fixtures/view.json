@@ -91,7 +91,8 @@
       "stopped": null,
       "stopped_since": null,
       "assignable": [],
-      "waits": null
+      "waits": null,
+      "notes": []
     },
     {
       "id": "watch#1",
@@ -114,7 +115,8 @@
       "stopped": null,
       "stopped_since": null,
       "assignable": [],
-      "waits": null
+      "waits": null,
+      "notes": []
     },
     {
       "id": "watch#2",
@@ -141,7 +143,8 @@
       "stopped": "refiner-1",
       "stopped_since": 1795001860000,
       "assignable": [],
-      "waits": null
+      "waits": null,
+      "notes": []
     },
     {
       "id": "watch#3",
@@ -178,7 +181,8 @@
       "stopped": null,
       "stopped_since": null,
       "assignable": [],
-      "waits": null
+      "waits": null,
+      "notes": []
     },
     {
       "id": "watch#4",
@@ -248,7 +252,8 @@
       "stopped": null,
       "stopped_since": null,
       "assignable": [],
-      "waits": null
+      "waits": null,
+      "notes": []
     },
     {
       "id": "watch#5",
@@ -303,7 +308,8 @@
       "stopped": null,
       "stopped_since": null,
       "assignable": [],
-      "waits": "no group authors watch's issues with no milestone"
+      "waits": "no group authors watch's issues with no milestone",
+      "notes": []
     }
   ],
   "done": 2,
@@ -424,59 +430,6 @@
         "tokens": 2900000,
         "cost_cents": 1234
       }
-    },
-    {
-      "id": "author-5",
-      "group": "night-watch",
-      "role": "author",
-      "issue": "watch#6",
-      "machine": "pseudopolis",
-      "folder": "yard-1",
-      "state": "ended",
-      "state_text": "ended",
-      "started": 25,
-      "runtime": null,
-      "model": null,
-      "stopped_by_person": false,
-      "stopped_at": null,
-      "assigned": false,
-      "unassigned": false,
-      "activity": null,
-      "state_since_ms": 1795001500000,
-      "recent": [
-        null,
-        null,
-        null,
-        null,
-        null,
-        null,
-        null,
-        null,
-        null,
-        null,
-        null,
-        null,
-        null,
-        null,
-        null,
-        null,
-        null,
-        null,
-        null,
-        "idle",
-        "idle",
-        "ended",
-        "ended",
-        "ended",
-        "ended",
-        "ended",
-        "ended",
-        "ended",
-        "ended",
-        "ended"
-      ],
-      "context": null,
-      "usage": null
     },
     {
       "id": "refiner-1",

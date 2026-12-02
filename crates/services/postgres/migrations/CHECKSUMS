@@ -1,0 +1,5 @@
+# The SHA-256 digest of each migration, oldest first. A merged migration is never
+# edited: tests/migrations.rs fails when a file's digest differs from its line here.
+# A new migration adds its line; no line is ever changed.
+20261202180000_initial.sql 3c5a76305b3b2b1c2b8cae123c3c2b6c590382aa7a54605d3b4b6e52172834db
+20261202200000_read_schema.sql 54d281c08abc5516854631b394c400b056ef6e54a417a765a450f319996534a7

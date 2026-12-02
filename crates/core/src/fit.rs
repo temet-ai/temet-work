@@ -40,6 +40,8 @@ pub(crate) enum Rank {
     ActedOn,
     /// An arbiter's latest review round.
     LatestRound,
+    /// The notes earlier agents wrote on the issue that the reader needs.
+    Notes,
     /// A project's own rules for the role, from its `[briefs]`: they give way
     /// before what the reader acts on.
     Project,

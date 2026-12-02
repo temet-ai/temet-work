@@ -67,7 +67,10 @@ fn an_agent_at_work_finishes_its_step_and_the_next_step_waits_for_the_resume() {
 
     // The reviewer's block sends no fix.
     let mut w = in_review();
-    w.apply(&Event::Told { issue: issue("1") });
+    w.apply(&Event::Told {
+        issue: issue("1"),
+        upto: 0,
+    });
     w.apply(&Event::Held);
     let block = verdict(
         1,

@@ -330,7 +330,10 @@ fn fixing() -> Logged {
 fn arbitration() -> Logged {
     let mut l = fixing();
     l.apply(pull_ready(&[], &["it says so now"]));
-    l.apply(Event::Told { issue: twelve() });
+    l.apply(Event::Told {
+        issue: twelve(),
+        upto: 0,
+    });
     l.apply(verdict(2, block("still the wrong tower"), vec![1]));
     l.apply(started("arbiter-1", Role::Arbiter, twelve(), None));
     assert_eq!(l.w.issues[&twelve()].stage, Stage::Arbitration { round: 2 });
@@ -987,7 +990,10 @@ fn an_old_reviewer_hears_no_round_and_an_old_arbiter_no_dispute() {
     l.apply(started("reviewer-2", Role::Reviewer, twelve(), None));
     l.apply(verdict(1, block("no tower"), vec![1]));
     l.apply(pull_ready(&[], &["there is now"]));
-    l.apply(Event::Told { issue: twelve() });
+    l.apply(Event::Told {
+        issue: twelve(),
+        upto: 0,
+    });
     let effects = l.apply(verdict(2, block("still none"), vec![1]));
     let arbiter = Effect::StartAgent {
         group: group(),
@@ -1066,3 +1072,7 @@ fn the_move_is_in_the_log_and_a_replay_gives_the_same_world() {
     }
     assert_eq!(at, live);
 }
+
+// The objects tests use these fixtures.
+#[path = "objects_tests.rs"]
+mod objects;

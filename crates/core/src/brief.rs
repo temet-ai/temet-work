@@ -9,7 +9,7 @@ use crate::fit::{self, Entry, Item, Part, Rank};
 use crate::ids::IssueId;
 use crate::ids::ProjectId;
 use crate::launch::Brief;
-use crate::model::{Check, Issue, Role};
+use crate::model::{Check, Issue, Note, Role};
 use crate::text::indented;
 
 /// A work folder an author holds: the project it is a checkout of, the code
@@ -38,6 +38,9 @@ pub struct Workplace {
     /// The text each repository the agent works on adds to its role's brief,
     /// from the files its `[briefs]` names, under the repository's name.
     pub notes: Vec<(ProjectId, String)>,
+    /// The notes on the issue the agent's role needs, the latest handoff of
+    /// its role first ([`crate::World::brief_notes_for`]).
+    pub issue_notes: Vec<Note>,
 }
 
 /// One of an issue's pull requests: the project, the code host's name for its
@@ -396,6 +399,105 @@ fn record_choices(issue: &IssueId) -> String {
     )
 }
 
+/// When and how an agent of `role` on `issue` records notes: what the next
+/// agent of its step, a reviewer or an arbiter reads instead of a file on one
+/// machine. An investigator works on no issue, so it hears none of this.
+fn recording_notes(issue: &IssueId, role: Role) -> Vec<Part> {
+    let result = match role {
+        Role::Refiner => {
+            "a result when your plan is written, before you send it, with what you looked at and \
+             why the plan is as it is"
+        }
+        Role::Author => {
+            "a result when your change is ready, before you run temet-work ready, with what you \
+             changed and what you left out"
+        }
+        Role::Reviewer => {
+            "a result when your verdict is decided, before you send it, with what you checked and \
+             how"
+        }
+        Role::Arbiter => {
+            "a result when your ruling is decided, before you send it, with what decided it"
+        }
+        Role::Investigator => return Vec::new(),
+    };
+    vec![Part::Whole(format!(
+        "Record what you learn on {issue} as notes, which reach whoever works on it next on any \
+         machine: {result}; a finding when you find something the next agent should know; tried \
+         when you drop an approach, saying why; and a handoff saying where the work stands before \
+         your session stops, as when you are reminded that the issue still waits on you. Keep them \
+         in notes, not in files: a file in this folder stays on this machine. Run, with the text \
+         on standard input:\n\
+         temet-work note {issue} --kind result|finding|tried|handoff - <<'NOTE'\n\
+         <the note>\n\
+         NOTE\n\
+         A note holds at most 16,000 bytes: point at code with temet-work show or temet-work \
+         search instead of pasting it.\n"
+    ))]
+}
+
+/// `parts` of a brief for `role` on `issue` with, before the command they end
+/// with, how to record notes and the notes `heard` the role needs.
+fn with_notes(mut parts: Vec<Part>, issue: &IssueId, role: Role, heard: &[Note]) -> Vec<Part> {
+    let at = match parts.last() {
+        Some(Part::Command(_)) => parts.len() - 1,
+        _ => parts.len(),
+    };
+    let mut added = recording_notes(issue, role);
+    added.extend(issue_notes_part(
+        issue,
+        heard,
+        "Notes earlier agents wrote on it, a handoff of your role first",
+    ));
+    parts.splice(at..at, added);
+    parts
+}
+
+/// Said after a note a brief or a message cuts short.
+fn note_pointer(issue: &IssueId) -> String {
+    format!(" (cut here; temet-work notes {issue} prints it whole)")
+}
+
+/// `notes` on `issue` as part of a brief or a message, under `heading`: each
+/// with its kind, writer, stage and round, cut at [`fit::ITEM_CHARS`]
+/// characters with the command that prints it whole, the first that fit kept
+/// and the rest counted on a line. Nothing when there are none.
+fn issue_notes_part(issue: &IssueId, notes: &[Note], heading: &str) -> Vec<Part> {
+    if notes.is_empty() {
+        return Vec::new();
+    }
+    let pointer = note_pointer(issue);
+    let entries = notes
+        .iter()
+        .map(|n| {
+            let by =
+                n.by.as_ref()
+                    .map_or_else(|| "a person or client".to_string(), ToString::to_string);
+            let round = n.round.map_or_else(String::new, |r| format!(", round {r}"));
+            entry(
+                format!("- {} by {by}{round}: ", n.kind.name()),
+                &n.text,
+                &pointer,
+            )
+        })
+        .collect();
+    let id = issue.clone();
+    vec![
+        Part::Whole(format!("{heading}:\n")),
+        Part::first(Rank::Notes, entries, move |left: Range<usize>| {
+            let notes = if left.len() == 1 {
+                "note is"
+            } else {
+                "notes are"
+            };
+            format!(
+                "{} more {notes} left out here; temet-work notes {id} prints every one.\n",
+                left.len()
+            )
+        }),
+    ]
+}
+
 /// Writes the brief for an agent of `role` on `issue`, run in `place`.
 /// `rules` are the kept rules from overturned decisions; each brief ends with them.
 /// `source` is the tracker's name for where the issue comes from, and `repos`
@@ -417,16 +519,19 @@ pub fn write(
         folder,
         held,
         notes,
+        issue_notes,
         ..
     } = place;
+    let parts = with_notes(
+        role_parts(role, issue, source, repos, &held, pulls),
+        &issue.id,
+        role,
+        &issue_notes,
+    );
     Brief {
         role,
         issue: Some(issue.id.clone()),
-        task: with_rules(
-            role_parts(role, issue, source, repos, &held, pulls),
-            &notes,
-            rules,
-        ),
+        task: with_rules(parts, &notes, rules),
         runtime: None,
         model: None,
         effort: None,
@@ -445,6 +550,8 @@ pub struct Rules<'a> {
     pub own: &'a [(ProjectId, String)],
     /// The rules kept from overturned decisions, which end every brief.
     pub kept: &'a [String],
+    /// The notes on the issue the role needs ([`Workplace::issue_notes`]).
+    pub heard: &'a [Note],
 }
 
 /// What a running agent a person moved onto `issue` is sent: `line`, which says
@@ -466,7 +573,11 @@ pub fn moved(
 ) -> String {
     let mut parts = vec![Part::Whole(line.to_string())];
     parts.extend(role_parts(role, issue, source, repos, &[], pulls));
-    with_rules(parts, rules.own, rules.kept)
+    with_rules(
+        with_notes(parts, &issue.id, role, rules.heard),
+        rules.own,
+        rules.kept,
+    )
 }
 
 /// What an agent of `role` on `issue` is told when it carries on the session of
@@ -1184,7 +1295,23 @@ pub(crate) fn reply_flags(count: usize) -> String {
 /// needs a number in the ready. Like a brief, it is held to [`fit::LIMIT`]
 /// bytes, each point cut with a pointer to `temet-work issue`.
 pub fn fixes(issue: &Issue, repos: &[ProjectId], points: &[String]) -> String {
+    fixes_hearing(issue, repos, points, &[])
+}
+
+/// [`fixes`], telling the author too the notes `heard` that others wrote on
+/// the issue since its last message, before the command it ends with.
+pub fn fixes_hearing(
+    issue: &Issue,
+    repos: &[ProjectId],
+    points: &[String],
+    heard: &[Note],
+) -> String {
     let id = &issue.id;
+    let laid_out = |mut parts: Vec<Part>| {
+        let at = parts.len() - 1;
+        parts.splice(at..at, since_last(id, heard));
+        fit::laid_out(parts)
+    };
     let pointer = cut_pointer(id);
     let lacking = repos.iter().filter(|r| !issue.pulls.contains_key(*r));
     let numbers: String = if repos.len() > 1 {
@@ -1198,7 +1325,7 @@ pub fn fixes(issue: &Issue, repos: &[ProjectId], points: &[String]) -> String {
     };
     let fix_these = || Part::Whole("Fix these, from the review or the checks:\n".into());
     let Some(block) = issue.block_to_answer() else {
-        return fit::laid_out(vec![
+        return laid_out(vec![
             fix_these(),
             list(id, points, false, TO_FIX, &pointer),
             Part::Command(format!("Then push and run: temet-work ready {id}{numbers}")),
@@ -1210,7 +1337,7 @@ pub fn fixes(issue: &Issue, repos: &[ProjectId], points: &[String]) -> String {
     );
     let round = block.round;
     if points == block.points.as_slice() {
-        fit::laid_out(vec![
+        laid_out(vec![
             Part::Whole(format!(
                 "Review round {round} blocked {id}. Fix each of its points:\n"
             )),
@@ -1220,7 +1347,7 @@ pub fn fixes(issue: &Issue, repos: &[ProjectId], points: &[String]) -> String {
             )),
         ])
     } else {
-        fit::laid_out(vec![
+        laid_out(vec![
             fix_these(),
             list(id, points, false, TO_FIX, &pointer),
             Part::Whole(format!(
@@ -1331,6 +1458,18 @@ pub fn next_round(
     pulls: &[Pulled],
     notes: &[(ProjectId, String)],
 ) -> String {
+    next_round_hearing(issue, round, pulls, notes, &[])
+}
+
+/// [`next_round`], telling the reviewer too the notes `heard` that others
+/// wrote on the issue since its last message, before the command it ends with.
+pub fn next_round_hearing(
+    issue: &Issue,
+    round: u8,
+    pulls: &[Pulled],
+    notes: &[(ProjectId, String)],
+    heard: &[Note],
+) -> String {
     let id = &issue.id;
     let mut parts = vec![Part::Whole(format!(
         "The author pushed fixes for {id}; this is review round {round}. Review the whole change again, \
@@ -1345,6 +1484,7 @@ pub fn next_round(
         hold = hold_to_the_issue(id),
     )));
     parts.extend(project_notes(notes));
+    parts.extend(since_last(id, heard));
     parts.push(Part::Command(how_to_judge(
         issue,
         round,
@@ -1352,6 +1492,32 @@ pub fn next_round(
         several(pulls),
     )));
     fit::laid_out(parts)
+}
+
+/// The notes `heard` on `issue` that others wrote since an agent's last
+/// message, as part of its next message; nothing when there are none.
+fn since_last(issue: &IssueId, heard: &[Note]) -> Vec<Part> {
+    issue_notes_part(
+        issue,
+        heard,
+        "Notes written on it since your last message, oldest first",
+    )
+}
+
+/// What an agent its issue is waiting on hears when it has been idle a while.
+/// The last reminder before its session is stopped (`last`) also asks it for a
+/// handoff note, so the agent that takes its place starts from where it
+/// stands.
+pub fn nudge_before_stop(role: Role, issue: &IssueId, last: bool) -> String {
+    let said = nudge(role, issue);
+    if !last || role == Role::Investigator {
+        return said;
+    }
+    format!(
+        "{said} If you cannot finish, your session will be stopped soon and a fresh agent will \
+         take your place: first record where the work stands, what is done and what is left, \
+         with temet-work note {issue} --kind handoff - and the text on standard input."
+    )
 }
 
 /// What an agent its issue is waiting on hears when it has been idle a while.
@@ -2363,6 +2529,17 @@ pub(crate) mod tests {
         .task
     }
 
+    /// `task`, a brief on watch#31 for `role`, without the part saying how to
+    /// record notes, which it must hold.
+    fn without_how_to_note(task: String, role: Role) -> String {
+        let Some(Part::Whole(how)) = recording_notes(&IssueId::new("watch", "31"), role).pop()
+        else {
+            panic!("{role:?} records notes");
+        };
+        assert!(task.contains(&how), "{task}");
+        task.replacen(&how, "", 1)
+    }
+
     const TWO_HELD: [(&str, &str); 2] = [
         ("watch", "ankh-morpork/watch"),
         ("clacks", "ankh-morpork/clacks"),
@@ -2371,7 +2548,10 @@ pub(crate) mod tests {
     #[test]
     fn the_first_authors_brief_asks_for_a_new_pull_request() {
         assert_eq!(
-            before_stop(&author_task(&TWO_HELD[..1], &[])),
+            before_stop(&without_how_to_note(
+                author_task(&TWO_HELD[..1], &[]),
+                Role::Author
+            )),
             "Work on watch#31: A lamp with no oil: refuse it, or list it under Problems. It is issue \
              31 of ankh-morpork/watch in its tracker.\n\
              Read the issue's own text: run temet-work issue watch#31, which prints the issue's text \
@@ -2394,7 +2574,10 @@ pub(crate) mod tests {
              <pull request number>"
         );
         assert_eq!(
-            before_stop(&author_task(&TWO_HELD, &[])),
+            before_stop(&without_how_to_note(
+                author_task(&TWO_HELD, &[]),
+                Role::Author
+            )),
             "Work on watch#31: A lamp with no oil: refuse it, or list it under Problems. It is issue \
              31 of ankh-morpork/watch in its tracker.\n\
              Read the issue's own text: run temet-work issue watch#31, which prints the issue's text \

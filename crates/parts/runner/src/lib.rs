@@ -385,6 +385,10 @@ struct Message {
     /// Whether it is what the issue's stage needs the agent to hear, so its
     /// arrival counts as told. A reminder does not.
     tells: bool,
+    /// For a message that tells: the count of events the world had applied
+    /// when it was written, so its arrival marks the notes heard up to there
+    /// and a note written while it waits goes in the next message. 0 otherwise.
+    upto: u64,
     /// Whether it is the brief for the issue a person moved its agent to
     /// ([`Effect::Brief`]), so its arrival is reported as
     /// [`Event::Briefed`].
@@ -1154,6 +1158,8 @@ impl Runners {
         if u64::from(count.nudges) < reminders {
             count.since = now_ms;
             count.nudges += 1;
+            // The last reminder before the stop also asks for a handoff note.
+            let last = u64::from(count.nudges) == reminders;
             next.at(now_ms + after_ms);
             self.counts.insert(agent.clone(), count);
             self.queue(Message {
@@ -1162,9 +1168,10 @@ impl Runners {
                 issue: issue.cloned(),
                 text: issue.map_or_else(
                     || brief::investigation_nudge(&a.group),
-                    |issue| brief::nudge(a.role, issue),
+                    |issue| brief::nudge_before_stop(a.role, issue, last),
                 ),
                 tells: false,
+                upto: 0,
                 briefs: false,
                 sending: false,
             });
@@ -1497,6 +1504,7 @@ impl Runners {
             issue: Some(issue.clone()),
             text,
             tells: false,
+            upto: 0,
             briefs: true,
             sending: false,
         });
@@ -2153,7 +2161,10 @@ impl Runners {
                     let m = self.outbox.remove(at);
                     if !ended {
                         if m.tells {
-                            events.extend(m.issue.map(|issue| Event::Told { issue }));
+                            events.extend(m.issue.map(|issue| Event::Told {
+                                issue,
+                                upto: m.upto,
+                            }));
                         } else if m.briefs {
                             events.extend(m.issue.map(|issue| Event::Briefed {
                                 agent: id.clone(),
@@ -3485,12 +3496,29 @@ impl Part for Runners {
                 else {
                     return Outcome::done();
                 };
+                let text = brief::fixes_hearing(
+                    i,
+                    &world.repos_of(i),
+                    points,
+                    &world
+                        .notes_since(&author.id)
+                        .into_iter()
+                        .cloned()
+                        .collect::<Vec<_>>(),
+                );
+                // Fixes still waiting were written with the notes known then:
+                // these take their place, with any note written since. One
+                // being sent stays, and so does a reminder.
+                self.outbox.retain(|m| {
+                    !(m.agent == author.id.0 && m.tells && !m.sending && m.text != text)
+                });
                 self.queue(Message {
                     id: 0,
                     agent: author.id.0.clone(),
                     issue: Some(issue.clone()),
-                    text: brief::fixes(i, &world.repos_of(i), points),
+                    text,
                     tells: true,
+                    upto: world.applied,
                     briefs: false,
                     sending: false,
                 });
@@ -3516,7 +3544,12 @@ impl Part for Runners {
                 // takes its place. A reminder stays, and so does the same
                 // message, waiting or being sent.
                 let notes = world.brief_notes(&world.repos_of(i), Role::Reviewer);
-                let text = brief::next_round(i, *round, &world.pulled(i), &notes);
+                let heard: Vec<_> = world
+                    .notes_since(&reviewer.id)
+                    .into_iter()
+                    .cloned()
+                    .collect();
+                let text = brief::next_round_hearing(i, *round, &world.pulled(i), &notes, &heard);
                 self.outbox
                     .retain(|m| !(m.agent == reviewer.id.0 && m.tells && m.text != text));
                 self.queue(Message {
@@ -3525,6 +3558,7 @@ impl Part for Runners {
                     issue: Some(issue.clone()),
                     text,
                     tells: true,
+                    upto: world.applied,
                     briefs: false,
                     sending: false,
                 });
@@ -3707,6 +3741,111 @@ mod tests {
         );
     }
 
+    /// A person's finding on ankh#1, written after `w`'s agents started.
+    fn finding(w: &mut World) {
+        noted(
+            w,
+            "0193a1b2-7c3d-4e4f-8a5b-6c7d8e9f0a1b",
+            "The clock is wound backwards",
+        );
+    }
+
+    /// A person's finding on ankh#1 with `id` and `text`.
+    fn noted(w: &mut World, id: &str, text: &str) {
+        w.apply(&Event::NoteWritten {
+            note: temet_work_core::model::Note {
+                id: id.into(),
+                issue: IssueId::new("ankh", "1"),
+                kind: temet_work_core::model::NoteKind::Finding,
+                by: None,
+                stage: None,
+                round: None,
+                session: None,
+                heads: Default::default(),
+                replaces: None,
+                at: 0,
+                at_ms: 0,
+                text: text.into(),
+            },
+        });
+    }
+
+    #[test]
+    fn a_running_author_hears_a_new_note_with_its_fixes_once_its_turn_ends() {
+        let fix = Effect::RequestFix {
+            issue: IssueId::new("ankh", "1"),
+            points: vec!["no test for a stopped clock".into()],
+        };
+        let mut w = world();
+        let mut part = runners();
+        let idle = run(&mut part, &mut w, &["cat"]);
+        finding(&mut w);
+        carry(&mut part, &fix, &w);
+        let screen = part.screen(&idle.0).expect("screen");
+        assert!(
+            screen.contains("Notes written on it since your last message")
+                && screen.contains("The clock is wound backwards"),
+            "{screen}"
+        );
+
+        // An author at a prompt hears the fixes once its turn ends. A note
+        // written while they wait is not in them, and so is not heard: the next
+        // message carries it.
+        let mut w = world();
+        at_stage(&mut w, temet_work_core::model::Stage::Fixing { round: 1 });
+        let (mut part, handle) = shared();
+        let terminals = handle.fake.clone();
+        let asking = run(&mut part, &mut w, &[fake::PROMPT_PROGRAM]);
+        finding(&mut w);
+        carry(&mut part, &fix, &w);
+        assert_eq!(part.waiting(), 1, "it waits for the turn to end");
+        assert!(!screen_of(&terminals).contains("wound backwards"));
+        noted(
+            &mut w,
+            "0193a1b2-7c3d-4e4f-8a5b-6c7d8e9f0a1c",
+            "The pendulum is missing",
+        );
+        // The same fixes asked for again wait once, now with that note too.
+        carry(&mut part, &fix, &w);
+        assert_eq!(part.waiting(), 1, "the fixes wait once");
+        noted(
+            &mut w,
+            "0193a1b2-7c3d-4e4f-8a5b-6c7d8e9f0a1d",
+            "The hands are glued on",
+        );
+        terminals
+            .lock()
+            .expect("lock")
+            .unblock(&TerminalId("t1".into()));
+        let polled = step(&mut part, &mut w, 1);
+        assert!(
+            polled.iter().any(|e| matches!(e, Event::Told { .. })),
+            "{polled:?}"
+        );
+        let screen = screen_of(&terminals);
+        assert!(
+            screen.contains("Notes written on it since your last message")
+                && screen.contains("The clock is wound backwards")
+                && screen.contains("The pendulum is missing"),
+            "{screen}"
+        );
+        assert_eq!(
+            screen.matches("- no test for a stopped clock").count(),
+            1,
+            "{screen}"
+        );
+        assert!(!screen.contains("glued"), "{screen}");
+        let unheard: Vec<_> = w.notes_since(&asking).iter().map(|n| &n.text).collect();
+        assert_eq!(unheard, ["The hands are glued on"]);
+        let again = Effect::RequestFix {
+            issue: IssueId::new("ankh", "1"),
+            points: vec!["no test for glued hands".into()],
+        };
+        carry(&mut part, &again, &w);
+        let screen = screen_of(&terminals);
+        assert!(screen.contains("The hands are glued on"), "{screen}");
+    }
+
     #[test]
     fn fixes_reach_the_author_between_turns_and_wait_while_it_is_at_a_prompt() {
         let fix = Effect::RequestFix {
@@ -3720,7 +3859,8 @@ mod tests {
             carry(&mut part, &fix, &w),
             Outcome::Done {
                 events: vec![Event::Told {
-                    issue: IssueId::new("ankh", "1")
+                    issue: IssueId::new("ankh", "1"),
+                    upto: w.applied,
                 }],
                 effects: vec![]
             },
@@ -3792,7 +3932,8 @@ mod tests {
                 carry(&mut part, &next, &w),
                 Outcome::Done {
                     events: vec![Event::Told {
-                        issue: IssueId::new("ankh", "1")
+                        issue: IssueId::new("ankh", "1"),
+                        upto: w.applied,
                     }],
                     effects: vec![]
                 }
@@ -4869,6 +5010,7 @@ mod tests {
         let agent = run(&mut part, &mut w, &["cat"]);
         w.apply(&Event::Told {
             issue: IssueId::new("ankh", "1"),
+            upto: 0,
         });
         for (key, n) in [("remind_after", 1), ("reminders", 0)] {
             w.apply(&Event::SettingSet {
@@ -5514,7 +5656,6 @@ mod tests {
 
     #[test]
     fn an_agent_on_another_machine_is_read_there_and_its_reading_reaches_the_view() {
-        use temet_work_core::host::Memory;
         use temet_work_core::{Host, View};
         let fake = FakeRunner::default().prints("agent-usage", READING);
         let calls = fake.calls();
@@ -5569,11 +5710,7 @@ mod tests {
                     .collect()
             }
         }
-        let mut host = Host::new(
-            w,
-            vec![Box::new(part), Box::new(Gives)],
-            Box::new(Memory::default()),
-        );
+        let mut host = Host::new(w, vec![Box::new(part), Box::new(Gives)]);
         host.advance(1_000).expect("advance");
         host.advance(1_001).expect("advance");
         assert_eq!(
@@ -5917,13 +6054,12 @@ mod tests {
     #[test]
     fn an_agent_at_a_prompt_is_a_problem_naming_agent_folder_and_prompt_until_it_goes() {
         use temet_work_core::Host;
-        use temet_work_core::host::Memory;
         let mut w = world();
         at_stage(&mut w, temet_work_core::model::Stage::Working);
         let (mut part, handle) = shared();
         let fake = handle.fake;
         let agent = run(&mut part, &mut w, &["cat"]);
-        let mut host = Host::new(w, vec![Box::new(part)], Box::new(Memory::default()));
+        let mut host = Host::new(w, vec![Box::new(part)]);
         host.advance(1).expect("advance");
         assert!(host.problems().is_empty(), "{:?}", host.problems());
 
@@ -6002,28 +6138,22 @@ mod tests {
         screen_of(fake).lines().filter(|l| *l == CONTINUE).count()
     }
 
-    /// A journal a test can read after the host has it.
-    #[derive(Clone, Default)]
-    struct Kept(std::sync::Arc<std::sync::Mutex<Vec<Event>>>);
-
-    impl temet_work_core::host::Journal for Kept {
-        fn append(&mut self, _at_ms: u64, event: &Event) -> Result<(), String> {
-            self.0.lock().expect("kept").push(event.clone());
-            Ok(())
-        }
+    /// Every event `host` applied since it was made: none of these tests ends
+    /// a batch, so the host still holds them all.
+    fn logged(host: &temet_work_core::Host) -> Vec<Event> {
+        host.logged().iter().map(|(_, e)| e.clone()).collect()
     }
 
     #[test]
     fn an_agent_whose_turn_ends_in_an_error_is_a_problem_naming_agent_folder_and_line() {
         use temet_work_core::Host;
-        use temet_work_core::host::Memory;
         let mut w = world();
         at_stage(&mut w, temet_work_core::model::Stage::Working);
         let (mut part, handle) = shared();
         let fake = handle.fake;
         let t1 = TerminalId("t1".into());
         run(&mut part, &mut w, &["claude"]);
-        let mut host = Host::new(w, vec![Box::new(part)], Box::new(Memory::default()));
+        let mut host = Host::new(w, vec![Box::new(part)]);
         host.advance(nov27(16, 49)).expect("advance");
         assert!(host.problems().is_empty(), "{:?}", host.problems());
 
@@ -6080,8 +6210,7 @@ mod tests {
         let (mut part, handle) = shared();
         let fake = handle.fake;
         let author = run(&mut part, &mut w, &["claude"]);
-        let kept = Kept::default();
-        let mut host = Host::new(w, vec![Box::new(part)], Box::new(kept.clone()));
+        let mut host = Host::new(w, vec![Box::new(part)]);
         fake.lock()
             .expect("lock")
             .end_in_error(&TerminalId("t1".into()), LIMIT);
@@ -6115,7 +6244,7 @@ mod tests {
         }
         assert_eq!(continues(&fake), 1, "once");
         // The same one author, never ended, and no start since: `starts` is untouched.
-        let events = kept.0.lock().expect("kept").clone();
+        let events = logged(&host);
         assert!(
             !events.iter().any(|e| matches!(
                 e,
@@ -6189,8 +6318,7 @@ mod tests {
         let fake = handle.fake;
         run(&mut part, &mut w, &["claude"]);
         moved_back(&mut w);
-        let kept = Kept::default();
-        let mut host = Host::new(w, vec![Box::new(part)], Box::new(kept.clone()));
+        let mut host = Host::new(w, vec![Box::new(part)]);
         fake.lock()
             .expect("lock")
             .end_in_error(&TerminalId("t1".into()), LIMIT);
@@ -6233,7 +6361,7 @@ mod tests {
         let (mut part, handle) = shared();
         let fake = handle.fake.clone();
         run(&mut part, &mut w, &["claude"]);
-        let mut host = Host::new(w, vec![Box::new(part)], Box::new(Kept::default()));
+        let mut host = Host::new(w, vec![Box::new(part)]);
         fake.lock()
             .expect("lock")
             .end_in_error(&TerminalId("t1".into()), LIMIT);
@@ -7254,7 +7382,12 @@ mod tests {
         assert_eq!(part.waiting(), 1);
         w.apply(&Event::Resumed);
         let polled = step(&mut part, &mut w, 32 * 60_000);
-        assert!(polled.contains(&Event::Told { issue }), "{polled:?}");
+        assert!(
+            polled
+                .iter()
+                .any(|e| matches!(e, Event::Told { issue: i, .. } if *i == issue)),
+            "{polled:?}"
+        );
         assert!(screen_of(&terminals).contains("- no test for a stopped clock"));
     }
 
@@ -8482,7 +8615,8 @@ mod tests {
             part.settled(note, &w, 2),
             Outcome::Done {
                 events: vec![Event::Told {
-                    issue: IssueId::new("ankh", "1")
+                    issue: IssueId::new("ankh", "1"),
+                    upto: w.applied,
                 }],
                 effects: vec![]
             }
@@ -8613,24 +8747,6 @@ mod tests {
         }
     }
 
-    /// A journal that keeps every event and counts its syncs.
-    #[derive(Clone, Default)]
-    struct Synced {
-        events: Arc<Mutex<Vec<Event>>>,
-        syncs: Arc<std::sync::atomic::AtomicUsize>,
-    }
-
-    impl temet_work_core::Journal for Synced {
-        fn append(&mut self, _at_ms: u64, event: &Event) -> Result<(), String> {
-            self.events.lock().expect("events").push(event.clone());
-            Ok(())
-        }
-        fn sync(&mut self) -> Result<(), String> {
-            self.syncs.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-            Ok(())
-        }
-    }
-
     /// The project ankh with its folder, the group watch refining
     /// `refining_at_once` of its issues at once, and the issues `keys`.
     fn group_of(refining_at_once: usize, keys: &[&str]) -> Vec<Event> {
@@ -8675,16 +8791,14 @@ mod tests {
     }
 
     #[test]
-    fn five_starts_one_event_leads_to_get_five_ids_and_hand_out_five_jobs_after_one_sync() {
+    fn five_starts_one_event_leads_to_get_five_ids_and_hand_out_five_jobs_in_one_batch() {
         let fake = FakeRunner::default();
         let starts = fake.starts();
         let mut runners = Runners::default();
         runners.add(Box::new(fake));
-        let journal = Synced::default();
         let mut h = temet_work_core::Host::new(
             World::default(),
             vec![Box::new(Programs), Box::new(runners)],
-            Box::new(journal.clone()),
         )
         .defer();
         let mut events = group_of(5, &["1", "2", "3", "4", "5"]);
@@ -8695,12 +8809,10 @@ mod tests {
         }
         assert!(h.world().agents.is_empty());
         h.handle(1, created).expect("the group");
-        let started: Vec<String> = journal
-            .events
-            .lock()
-            .expect("events")
+        let started: Vec<String> = h
+            .logged()
             .iter()
-            .filter_map(|e| match e {
+            .filter_map(|(_, e)| match e {
                 Event::AgentStarted { agent, .. } => Some(agent.0.clone()),
                 _ => None,
             })
@@ -8719,9 +8831,14 @@ mod tests {
         assert!(starts.lock().expect("starts").is_empty(), "no terminal yet");
         let flushed = h.flush(1).expect("flush");
         assert_eq!(
-            journal.syncs.load(std::sync::atomic::Ordering::SeqCst),
-            1,
-            "one sync for the batch"
+            flushed
+                .batch
+                .events
+                .iter()
+                .filter(|(_, e)| matches!(e, Event::AgentStarted { .. }))
+                .count(),
+            5,
+            "the five starts are in the one batch the writer commits before any runs"
         );
         assert_eq!(
             flushed.jobs.len(),
@@ -8832,7 +8949,6 @@ mod tests {
         let mut h = temet_work_core::Host::new(
             World::default(),
             vec![Box::new(Programs), Box::new(runners)],
-            Box::new(temet_work_core::host::Memory::default()),
         );
         for e in group_of(1, &["1"]) {
             h.handle(0, e).expect("setup");
@@ -9249,7 +9365,6 @@ mod tests {
         let mut h = temet_work_core::Host::new(
             World::default(),
             vec![Box::new(Programs), Box::new(runners)],
-            Box::new(temet_work_core::host::Memory::default()),
         )
         .defer();
         for e in group_of(5, &["1", "2", "3", "4", "5"]) {

@@ -217,7 +217,10 @@ fn twelve_in_review() -> Logged {
         Some(watch("12")),
         None,
     ));
-    l.apply(Event::Told { issue: watch("12") });
+    l.apply(Event::Told {
+        issue: watch("12"),
+        upto: 0,
+    });
     l
 }
 

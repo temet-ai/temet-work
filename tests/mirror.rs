@@ -8,7 +8,6 @@ use std::sync::Arc;
 use mirror::fake::FakeMirror;
 use mirror::{Mirror, Mirrors};
 use temet_work::socket;
-use temet_work_core::host::Memory;
 use temet_work_core::write::{Progress, Write, Written};
 use temet_work_core::{Command, Host, Peer, Reply, Request, World};
 
@@ -18,11 +17,7 @@ fn host() -> (Host, Arc<FakeMirror>) {
     let fake = Arc::new(FakeMirror::default());
     let mut part = Mirrors::default();
     part.add(fake.clone() as Arc<dyn Mirror>);
-    let host = Host::new(
-        World::default(),
-        vec![Box::new(part)],
-        Box::new(Memory::default()),
-    );
+    let host = Host::new(World::default(), vec![Box::new(part)]);
     (host, fake)
 }
 
@@ -112,11 +107,7 @@ fn a_bad_repository_or_id_is_refused() {
 #[cfg(all(feature = "codehost", feature = "mirror-github"))]
 #[test]
 fn with_every_part_repo_reaches_the_mirror() {
-    let mut host = Host::new(
-        World::default(),
-        temet_work::parts(),
-        Box::new(Memory::default()),
-    );
+    let mut host = Host::new(World::default(), temet_work::parts());
     let reply = ask(&mut host, 1, Command::Repo { repo: REPO.into() });
     let Reply::Refused { why } = reply else {
         panic!("not refused in the sandbox: {reply:?}");

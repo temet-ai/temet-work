@@ -88,7 +88,10 @@ fn refining(rounds: u64) -> World {
 /// hears of its round first.
 fn events(w: &mut World, by: &str, command: &Command) -> Result<Vec<Event>, String> {
     if matches!(command, Command::Review { .. }) {
-        w.apply(&Event::Told { issue: watch4() });
+        w.apply(&Event::Told {
+            issue: watch4(),
+            upto: 0,
+        });
     }
     w.events(Some(&AgentId::new(by)), command)
 }

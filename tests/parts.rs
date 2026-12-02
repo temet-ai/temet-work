@@ -47,6 +47,23 @@ const UI_WORDS: [&str; 7] = [
     "slint",
 ];
 
+/// Database drivers and libraries: only [`DATABASE_SERVICE`] may depend on one,
+/// so every SQL statement temet-work sends is in that one crate.
+const DB_DRIVERS: [&str; 9] = [
+    "sqlx",
+    "tokio-postgres",
+    "postgres-types",
+    "deadpool-postgres",
+    "bb8-postgres",
+    "diesel",
+    "rusqlite",
+    "libsql",
+    "sea-orm",
+];
+
+/// The service that serves the store part from a database.
+const DATABASE_SERVICE: &str = "postgres";
+
 /// Part names that are everyday words elsewhere: only their crate path counts.
 const WORDS: [&str; 6] = ["store", "tracker", "runner", "harness", "notify", "mirror"];
 
@@ -424,6 +441,50 @@ fn no_ui_library_outside_a_front_end() {
         found.is_empty(),
         "only a front end may use a UI library:\n{}",
         found.join("\n")
+    );
+}
+
+/// Each crate of `ws` other than [`DATABASE_SERVICE`] that depends on a
+/// database driver, with the driver.
+fn database_drivers_outside_the_service(ws: &[Krate]) -> Vec<String> {
+    ws.iter()
+        .filter(|k| k.name != DATABASE_SERVICE)
+        .flat_map(|k| {
+            k.deps
+                .iter()
+                .filter(|d| DB_DRIVERS.contains(&d.as_str()))
+                .map(move |d| format!("{} depends on {d}", k.name))
+        })
+        .collect()
+}
+
+#[test]
+fn only_the_postgres_service_uses_a_database_driver() {
+    let found = database_drivers_outside_the_service(&workspace());
+    assert!(
+        found.is_empty(),
+        "only {DATABASE_SERVICE} may use a database driver:\n{}",
+        found.join("\n")
+    );
+}
+
+#[test]
+fn a_part_that_depends_on_a_database_driver_is_found() {
+    let krate = |name: &str, kind, deps: &[&str]| Krate {
+        name: name.into(),
+        dir: root().join("crates/parts").join(name),
+        kind,
+        deps: deps.iter().map(|d| d.to_string()).collect(),
+        serves: Vec::new(),
+    };
+    let ws = [
+        krate("ledger", Kind::Part, &[core().as_str(), "sqlx", "serde"]),
+        krate(DATABASE_SERVICE, Kind::Service, &["sqlx", "store"]),
+        krate("store", Kind::Part, &[core().as_str()]),
+    ];
+    assert_eq!(
+        database_drivers_outside_the_service(&ws),
+        ["ledger depends on sqlx"]
     );
 }
 

@@ -362,11 +362,13 @@ impl Rig {
             std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o600)).expect("0600");
         }
         // One API and one set of channels for both services, as the daemon has.
+        // A dropped channel tries again after 1 ms, then at most every 4 ms: a
+        // test that drops it before each of many steps waits that each time.
         let github = github::GitHub::with(
             api(&base),
             Some(
                 github::Channels::new(Some(secrets.clone()))
-                    .waits(Duration::from_millis(5), Duration::from_millis(20)),
+                    .waits(Duration::from_millis(1), Duration::from_millis(4)),
             ),
         );
         let (tx, wakes) = mpsc::channel();
