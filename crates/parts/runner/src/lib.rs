@@ -3106,9 +3106,23 @@ impl Part for Runners {
         }
         // A full list from a runner: an agent of this log whose terminal that runner
         // holds, and which is not on its list and was not started since, is gone. An
-        // agent no runner holds yet is judged by the first runner's list, the one
-        // that starts agents when no setting names another.
+        // agent no runner holds yet, as after a restart, is judged by the list of the
+        // runner its settings name now, else the first runner's: never by another
+        // runner's list, which cannot hold its terminal.
         let listed_any = !lists.is_empty();
+        let mut judges: BTreeMap<String, usize> = BTreeMap::new();
+        if listed_any {
+            for a in world.agents.values() {
+                if a.state == AgentState::Ended || self.terminals.contains_key(&a.id.0) {
+                    continue;
+                }
+                let scope = world.agent_scope(&a.group, a.issue.as_ref());
+                judges.insert(
+                    a.id.0.clone(),
+                    self.pick(world, &scope, a.role).unwrap_or(0),
+                );
+            }
+        }
         for (i, listed) in lists {
             let alive: BTreeSet<String> = listed
                 .iter()
@@ -3124,7 +3138,7 @@ impl Part for Runners {
                 let name = &a.id.0;
                 let judged_here = match self.terminals.get(name) {
                     Some((r, _)) => *r == i,
-                    None => i == 0,
+                    None => judges.get(name) == Some(&i),
                 };
                 if judged_here
                     && a.state != AgentState::Ended
@@ -4597,6 +4611,127 @@ mod tests {
         assert_eq!(due_here(&mut part, &w, 0).events, vec![]);
         assert_eq!(w.agents[&first].state, AgentState::Idle);
         assert_eq!(w.agents[&second].state, AgentState::Idle);
+    }
+
+    /// After a restart the part holds no terminal: an agent on the second
+    /// runner, as its settings name, is judged by that runner's list only. The
+    /// first runner's list, which cannot hold its terminal, ends nothing.
+    #[test]
+    fn after_a_restart_each_agent_is_judged_only_by_the_list_of_the_runner_its_settings_name() {
+        let mut w = world();
+        let (first, second) = (Lists::named("first"), Lists::named("second"));
+        let both = || {
+            let mut part = Runners::default();
+            part.add(Box::new(first.clone()));
+            part.add(Box::new(second.clone()));
+            part
+        };
+        w.apply(&Event::SettingSet {
+            scope: temet_work_core::settings::Scope::Global,
+            role: None,
+            key: "runner".into(),
+            value: temet_work_core::settings::Value::Text("second".into()),
+            by: "file".into(),
+        });
+        let mut before = both();
+        let agent = run(&mut before, &mut w, &["cat"]);
+        step(&mut before, &mut w, 0);
+        drop(before);
+        // A restart: the part holds no terminal, and no update for the agent
+        // comes in. The first runner lists what it holds, none of this agent's.
+        let mut part = both();
+        first.list(vec![]);
+        let polled = step(&mut part, &mut w, 60_000);
+        assert!(
+            !ended(&polled, &agent),
+            "the first runner's list: {polled:?}"
+        );
+        second.list(vec![agent.0.as_str()]);
+        let polled = step(&mut part, &mut w, 61_000);
+        assert!(
+            !ended(&polled, &agent),
+            "its own runner lists it: {polled:?}"
+        );
+        // Another restart, after its program ended: its own runner's list
+        // does not hold it.
+        let mut part = both();
+        second.list(vec![]);
+        let polled = step(&mut part, &mut w, 62_000);
+        assert!(ended(&polled, &agent), "{polled:?}");
+    }
+
+    /// A named fake runner whose feed hands the part the full list a test sets,
+    /// as a runner does on connecting.
+    #[derive(Clone)]
+    struct Lists {
+        fake: FakeRunner,
+        list: std::sync::Arc<std::sync::Mutex<Option<Vec<Update>>>>,
+    }
+
+    impl Lists {
+        fn named(id: &'static str) -> Self {
+            Self {
+                fake: FakeRunner::named(id),
+                list: Default::default(),
+            }
+        }
+
+        /// The next full list: a live terminal for each agent named.
+        fn list(&self, agents: Vec<&str>) {
+            let list = agents
+                .into_iter()
+                .enumerate()
+                .map(|(n, a)| Update {
+                    terminal: TerminalId(format!("t{}", n + 1)),
+                    labels: BTreeMap::from([("agent".to_string(), a.to_string())]),
+                    status: Status::Between,
+                    doing: None,
+                    turns: Some(1),
+                })
+                .collect();
+            *self.list.lock().expect("list") = Some(list);
+        }
+    }
+
+    impl Runner for Lists {
+        fn id(&self) -> &'static str {
+            self.fake.id()
+        }
+        fn is_default(&self) -> bool {
+            self.fake.id() == "first"
+        }
+        fn start(&self, start: &Start) -> Result<TerminalId, RunnerError> {
+            self.fake.start(start)
+        }
+        fn send(&self, t: &TerminalId, text: &str, only_if_idle: bool) -> Result<(), RunnerError> {
+            self.fake.send(t, text, only_if_idle)
+        }
+        fn screen(&self, t: &TerminalId) -> Result<String, RunnerError> {
+            self.fake.screen(t)
+        }
+        fn stop(&self, t: &TerminalId) -> Result<(), RunnerError> {
+            self.fake.stop(t)
+        }
+        fn exec(&self, machine: Option<&str>, program: &Program) -> Result<String, RunnerError> {
+            self.fake.exec(machine, program)
+        }
+        fn feed(&self) -> Arc<dyn Feed> {
+            Arc::new(ListsFeed(self.fake.feed(), Arc::clone(&self.list)))
+        }
+    }
+
+    struct ListsFeed(
+        Arc<dyn Feed>,
+        std::sync::Arc<std::sync::Mutex<Option<Vec<Update>>>>,
+    );
+
+    impl Feed for ListsFeed {
+        fn updates(&self) -> Vec<Update> {
+            self.0.updates()
+        }
+        fn listed(&self) -> Option<Vec<Update>> {
+            self.1.lock().expect("list").take()
+        }
     }
 
     #[test]
