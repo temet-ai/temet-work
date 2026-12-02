@@ -206,6 +206,24 @@ fn run() -> Result<(), String> {
         );
         return Ok(());
     }
+    // The person token: made when missing, never replaced, and read again for
+    // each request that carries one, so a file fixed or made anew counts at
+    // once. Made before the socket answers, so a client that reaches the
+    // daemon finds it. One that cannot be used refuses the person's commands,
+    // not the start.
+    let person = temet_work::token::person_path();
+    match temet_work::token::ensure(&person) {
+        Ok(true) => eprintln!(
+            "temet-workd: made the person token in {}; a command that changes something and \
+             names no agent needs it",
+            person.display()
+        ),
+        Ok(false) => {}
+        Err(why) => {
+            eprintln!("temet-workd: person-token: {why}");
+            host.set_problem(temet_work::daemon::PERSON_TOKEN_PROBLEM, Some(why));
+        }
+    }
     let socket_path = socket::path();
     let listener = match passed {
         // The service manager's socket: it stays where the manager put it, and whatever
@@ -253,7 +271,12 @@ fn run() -> Result<(), String> {
         .map_err(|e| format!("the web page cannot start: {e}"))?;
         eprintln!("temet-workd: the status page is at http://{at}/");
     }
-    daemon.take_requests(socket::listen_on_both(listener, tcp, daemon.views()));
+    daemon.take_requests(socket::listen_on_both(
+        listener,
+        tcp,
+        daemon.views(),
+        &person,
+    ));
     runtime.block_on(daemon.run())
 }
 

@@ -120,60 +120,64 @@ itself is in no log, reply, status or issue text.
   one, another agent's, or an id this daemon did not start. A command that names an agent
   whose session has ended is refused too. An agent started before agents had secrets has
   no digest in the log and is taken by its id until it ends.
-- On Linux the daemon also reads the process that sent the command, through its socket
-  (`SO_PEERCRED`), and that process's parents in `/proc`, and looks in each one's
-  environment for a secret it issued. A command that names agent A from inside agent B's
-  process tree is refused, even with A's own secret, so an agent that reads another
-  agent's secret from `/proc` cannot use it from inside its own process tree. For a
-  command that came through `temet-work relay` the tree read is the relay's own, on the
-  daemon's machine under `sshd`, which says nothing of the machine the command came from.
-  The relay's mark only adds refusals, so a process on the daemon's machine that sets it
-  is still judged by its own tree.
-- On Linux the sending process itself may be impossible to read: its program has no read
-  bit, it called `prctl(PR_SET_DUMPABLE, 0)`, or it has ended. The daemon still reads its
-  parents, so a secret found there refuses the command as above. A command that changes
-  something and names an agent is refused from such a process even when nothing is found,
-  and the refusal says why it could not be read. `status`, `issue`, `closed`, `screen`
-  and `settings` still answer it. An agent's own `temet-work` stays alive and readable
-  while it waits for the reply.
 - A command that names no agent is a person's. It may read from anywhere. A command that
   changes something (`rule`, `overturn`, `proposal`, `hold`, `resume`, `move`,
-  `refine`, `stop`, `start`, `assign`, `unassign`, `set` and `unset`) is
-  refused when it carries an agent's secret; when, on Linux, the sending process or one of
-  its parents holds a secret this daemon issued, which still holds after the agent unsets
-  both variables with `env -u`; when the sending process cannot be read; or when it came
-  through `temet-work relay` or over TCP from another machine, whose processes the daemon
-  cannot see. A person runs these commands in a shell outside any agent's terminal, on the daemon's
-  machine.
+  `refine`, `stop`, `start`, `assign`, `unassign`, `set` and `unset`) is refused when it
+  carries an agent's secret, and done only when it carries the person token. This holds on
+  the local socket, through `temet-work relay` and over TCP, on Linux and on macOS; the
+  daemon reads no process.
 - A secret another daemon issued does not count, so a second daemon, and the tests, work
   from inside an agent's terminal.
 
+The person token is 256 random bits as 64 hex digits in
+`$XDG_CONFIG_HOME/temet-work/person-token`, else `~/.config/temet-work/person-token`,
+mode 0600. The daemon makes it when it starts and the file is missing, and never replaces
+one. It is a separate file from the TCP token (`temet-work token`), because an agent that
+reaches the daemon over TCP holds the TCP token, and holding it must not make anyone the
+person. `temet-work` decides what to send, in this order:
+
+- with `TEMET_WORK_AGENT` or `TEMET_WORK_AGENT_TOKEN` set, no person token: a request is an
+  agent's or a person's, never both;
+- with `TEMET_WORK_PERSON_TOKEN` set, its value; set and empty, no token, and the file is
+  not read. The daemon sets it to empty in every agent's environment, so an agent that
+  unsets its two variables still sends no token, under a terminal or not;
+- with it unset, the file, when standard input is a terminal;
+- otherwise no token.
+
+So a person at a terminal needs no variable. A script a person runs sets
+`TEMET_WORK_PERSON_TOKEN` for that command or that script. Never export it from a shell
+profile (`~/.zshrc`, `~/.bashrc`): an agent's shell tool reads the profile too, and the
+profile's value takes the place of the empty one the daemon set, which gives the token to
+every agent. `temet-work mcp` sends `TEMET_WORK_PERSON_TOKEN` when its own environment
+holds it and reads no file. The desktop app reads the file for each command it sends.
+
+A refused command says what was missing: `hold is a person's command and the request
+carries no person token: an agent may not run it; a person runs it from a terminal, or with
+TEMET_WORK_PERSON_TOKEN set`. A token that does not match the file is refused with `it is
+not the token in the daemon's FILE`, and a file the daemon cannot use (missing, empty, or
+open to others) with the reason, naming the file. `temet-work token --person` makes the
+file when it is missing, and `temet-work token --person --new` replaces it; the next
+command needs the new token, with no restart.
+
 Agents run as the same user as the daemon, so this does not stop an agent that:
 
-- starts any process outside its process tree (`hc exec`, `hc run`, a double fork,
-  `tmux new -d`, `systemd-run --user`, `at`, cron, `setsid -f`): with both variables
-  dropped it passes as a person, and with another agent's id and secret it passes as
-  that agent. `hc exec` and `hc run` start the program as herdr-core's child with
-  herdr-core's environment, not the agent's, so it passes as a person even without
-  `env -u`;
+- reads the person-token file on purpose, or unsets its variables and
+  `TEMET_WORK_PERSON_TOKEN` and runs `temet-work` under a terminal, on a machine that holds
+  the file. Only running agents as another user or in a sandbox would stop that;
+- reads another agent's secret from that agent's environment (`/proc` on Linux) and sends
+  it: it passes as that agent;
 - edits the daemon's files or its event log;
-- logs in to the daemon's machine over SSH and runs `temet-work` there, outside the relay;
-- runs on another machine and reads another agent's secret from that machine's `/proc`:
-  through the relay it passes as that agent, since the daemon cannot see the processes
-  there;
 - sends text to another agent's terminal through herdr-core (`hc send`, `hc keys`): it
   acts as that agent. A line starting with `!` runs as a shell command in that agent's
-  process tree with its secret, so both the secret check and the tree check pass, and
-  plain text is a prompt that agent acts on. `hc send` run from a terminal puts an
-  `<hc from="…">` tag before the text, which unsetting `HC_TERMINAL_ID` leaves out.
-  Terminals carry `group`, `issue` and `role` labels, so one such as the terminal of
-  `reviewer-3` on `watch#12` is easy to find;
+  shell, with its secret, and plain text is a prompt that agent acts on. `hc send` run
+  from a terminal puts an `<hc from="…">` tag before the text, which unsetting
+  `HC_TERMINAL_ID` leaves out. Terminals carry `group`, `issue` and `role` labels, so one
+  such as the terminal of `reviewer-3` on `watch#12` is easy to find;
 - types into a person's terminal.
 
-On macOS the daemon checks secrets but not process trees, because `SO_PEERCRED` and
-`/proc` are Linux only and refusing every command a person sends would leave a person no
-way to run them. There an agent that unsets both variables passes as a person, and one
-that has read another agent's secret passes as that agent.
+On a machine without the person-token file, such as another machine where only agents
+work, or AgentCore, an agent has no way to run a person's command. Copy the file only to
+machines where a person works.
 
 An agent on another machine sends its secret through `temet-work` on that machine, so
 that machine needs a build that sends it: install the same one there as on the daemon's
@@ -790,8 +794,7 @@ unassign ISSUE AGENT`; the window's issue pane offers both under its actions but
 are a person's commands. An agent's is refused with `assign is a person's: AGENT is an
 agent, and only a person assigns an agent to an issue or unassigns one` (or `unassign is a
 person's: ...`). As for every command that changes something and names no agent, so is one
-that carries an agent's secret, comes from an agent's process tree or from a process that
-cannot be read, or comes through `temet-work relay`. Each accepted one is an event in the
+that carries an agent's secret or no person token. Each accepted one is an event in the
 log, so a restart keeps who works on what.
 
 `assign ISSUE AGENT` moves AGENT onto ISSUE. AGENT is a running refiner, reviewer or
@@ -969,7 +972,8 @@ connect, about 45 s of silence on an open link, and 60 s in all; past that ssh i
 and the command fails with `ssh HOST: no answer within 60 s`. A host ssh cannot reach
 fails with `ssh HOST: could not connect: ...`.
 The hidden command `temet-work relay` copies one request line from standard input to the
-local socket, marked as relayed, and the reply line back; it exits 4 when no daemon
+local socket, marked as relayed, and the reply line back; it adds no person token, and the
+mark decides nothing; it exits 4 when no daemon
 answers. Before it sends the request, it asks the daemon its build on the same connection.
 When `--build` is missing or names another build, it does not send the request and replies
 with a refusal that names the daemon's build:
@@ -989,16 +993,18 @@ back; the client then fails with `tcp://HOST:PORT: the daemon closed the connect
 without answering: check that the token (TEMET_WORK_TOKEN, or the token file) is the one
 in the daemon's token file`. After the right token, a hello at another build, or with
 none, gets the relay's refusal, `temet-work on NAME is build X, the daemon is build Y:
-update it`, and its request goes nowhere. The daemon cannot read who sent a request over
-TCP, so it takes each one as relayed, whatever it says: a command that names an agent
-needs that agent's secret, and one that names no agent and changes something is refused,
-as through the relay. A connect gets 10 s and the whole command 60 s, as over SSH. The
+update it`, and its request goes nowhere. The token admits the connection and nothing more:
+each request on it is judged as on the socket, so a command that names an agent needs that
+agent's secret, and one that names no agent and changes something needs the person token.
+A connect gets 10 s and the whole command 60 s, as over SSH. The
 token proves who the client is and nothing more: the traffic is not encrypted, so use it
 on a private network such as a tailnet.
 `temet-work token` makes the token file on the daemon's machine: 256 random bits as 64 hex
 digits, mode 0600, in a folder it makes when missing. It prints the file's path, not the
 token, and refuses to replace a file already there; `temet-work token --new` replaces it,
-and the next connection needs the new token.
+and the next connection needs the new token. `temet-work token --person` makes the
+person-token file in the same way, and `--person --new` replaces it (see "How the daemon
+knows who sent a command").
 The hidden command `temet-work trust-folder RUNTIME PATH` marks PATH trusted for the
 runtime in its user files on the machine it runs on, as the daemon does before an agent
 starts in a folder on its own machine. For a folder on another machine the daemon runs it

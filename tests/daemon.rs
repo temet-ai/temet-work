@@ -14,7 +14,7 @@ use runner::fake::{FakeRunner, Starts};
 use temet_work::config::Config;
 use temet_work_core::host::Memory;
 use temet_work_core::ids::{AgentId, IssueId};
-use temet_work_core::launch::SECRET_VAR;
+use temet_work_core::launch::{PERSON_VAR, SECRET_VAR};
 use temet_work_core::model::Stage;
 use temet_work_core::{Command, Host, Peer, Request, World};
 use tracker::{FakeTracker, TrackedIssue};
@@ -167,9 +167,24 @@ fn from(starts: &Starts, by: Option<&str>, command: Command) -> Request {
     Request {
         by: by.map(AgentId::new),
         secret: by.map(|a| secret(starts, a)),
+        person: None,
         relayed: false,
         command,
     }
+}
+
+/// The person token the person's requests here carry, in
+/// [`temet_work_core::launch::PERSON_VAR`] for the command line.
+const PERSON: &str = "sam-vimes-person-token";
+
+/// The person-token file beside the socket at `sock`, holding [`PERSON`], mode
+/// 0600, for the daemon listening there.
+fn person_file(sock: &std::path::Path) -> std::path::PathBuf {
+    use std::os::unix::fs::PermissionsExt;
+    let file = sock.with_extension("person-token");
+    std::fs::write(&file, PERSON).expect("person token");
+    std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o600)).expect("chmod");
+    file
 }
 
 fn host_on(
@@ -438,7 +453,7 @@ fn a_reviewer_whose_agent_runs_codex_starts_the_codex_program() {
     let (mut host, starts) = host_on(Box::new(Memory::default()), runtimes, &config, None);
     let run = |host: &mut Host, by: Option<&str>, command: Command| {
         let request = from(&starts, by, command);
-        match answer(host, 1, &request, &Peer::Unchecked).expect("answer") {
+        match answer(host, 1, &request, &Peer::Person).expect("answer") {
             Reply::Done { text } => text,
             Reply::Refused { why } => panic!("refused: {why}"),
             other => panic!("not text: {other:?}"),
@@ -516,7 +531,7 @@ fn a_refiners_plan_naming_runtime_is_refused_and_the_author_runs_claude_in_plan_
     let (mut host, starts) = host_on(Box::new(kept.clone()), runtimes, &on_claude(), None);
     let run = |host: &mut Host, by: Option<&str>, command: Command| {
         let request = from(&starts, by, command);
-        answer(host, 1, &request, &Peer::Unchecked).expect("answer")
+        answer(host, 1, &request, &Peer::Person).expect("answer")
     };
     let done = |reply: Reply| match reply {
         Reply::Done { text } => text,
@@ -646,8 +661,11 @@ fn commands_reach_the_daemon_over_its_socket() {
     use temet_work::socket::{self, Reply};
 
     let path = std::path::PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("daemon-test.sock");
-    let requests = socket::listen(&path).expect("listen");
-    assert!(socket::listen(&path).is_err(), "a second daemon is refused");
+    let requests = socket::listen(&path, &person_file(&path)).expect("listen");
+    assert!(
+        socket::listen(&path, &person_file(&path)).is_err(),
+        "a second daemon is refused"
+    );
     let (mut host, starts) = host();
     host.advance(0).expect("advance");
     let client = {
@@ -696,7 +714,7 @@ fn a_persons_hold_starts_nothing_through_rounds_and_a_restart_until_a_resume() {
     let kept = Kept::default();
     let (mut host, starts) = host_with(Box::new(kept.clone()));
     let ask = |host: &mut Host, starts: &Starts, by: Option<&str>, command: Command| {
-        socket::answer(host, 1, &from(starts, by, command), &Peer::Unchecked).expect("answer")
+        socket::answer(host, 1, &from(starts, by, command), &Peer::Person).expect("answer")
     };
     let held = ask(&mut host, &starts, None, Command::Hold);
     assert!(
@@ -778,22 +796,21 @@ fn a_persons_stop_starts_no_agent_on_its_issue_through_rounds_and_a_restart_unti
     };
 
     // An agent may not stop an agent, even with its own secret; nor may a
-    // person's command sent from inside its process tree with both variables
-    // unset.
+    // person's command sent with both its variables unset, which carries no
+    // person token.
     let own = ask(
         &mut host,
         &from(&starts, Some("refiner-1"), stop.clone()),
-        &Peer::Unchecked,
+        &Peer::Person,
     );
     assert!(
         matches!(&own, Reply::Refused { why } if why.starts_with("stop is a person's: refiner-1 is an agent")),
         "{own:?}"
     );
-    let inside = Peer::Read(vec![runner::digest(&secret(&starts, "refiner-1"))]);
-    let tree = ask(&mut host, &Request::new(None, stop.clone()), &inside);
+    let bare = ask(&mut host, &Request::new(None, stop.clone()), &Peer::NONE);
     assert!(
-        matches!(&tree, Reply::Refused { why } if why.starts_with("stop names no agent but comes from inside refiner-1's process tree")),
-        "{tree:?}"
+        matches!(&bare, Reply::Refused { why } if why.starts_with("stop is a person's command and the request carries no person token")),
+        "{bare:?}"
     );
     assert!(
         host.world().person_stopped(&refiner).is_none(),
@@ -801,11 +818,7 @@ fn a_persons_stop_starts_no_agent_on_its_issue_through_rounds_and_a_restart_unti
     );
 
     // A person's stop reaches the runner, which stops the terminal: the agent ends.
-    let stopped = ask(
-        &mut host,
-        &Request::new(None, stop.clone()),
-        &Peer::Unchecked,
-    );
+    let stopped = ask(&mut host, &Request::new(None, stop.clone()), &Peer::Person);
     assert_eq!(
         stopped,
         Reply::Done {
@@ -828,11 +841,7 @@ fn a_persons_stop_starts_no_agent_on_its_issue_through_rounds_and_a_restart_unti
         Stage::Refining,
         "it keeps its stage"
     );
-    let again = ask(
-        &mut host,
-        &Request::new(None, stop.clone()),
-        &Peer::Unchecked,
-    );
+    let again = ask(&mut host, &Request::new(None, stop.clone()), &Peer::Person);
     assert!(
         matches!(&again, Reply::Refused { why } if why.starts_with("refiner-1 is already stopped by a person")),
         "{again:?}"
@@ -842,7 +851,7 @@ fn a_persons_stop_starts_no_agent_on_its_issue_through_rounds_and_a_restart_unti
     let Reply::Done { text } = ask(
         &mut host,
         &Request::new(None, Command::Status),
-        &Peer::Unchecked,
+        &Peer::Person,
     ) else {
         panic!("no status");
     };
@@ -855,11 +864,7 @@ fn a_persons_stop_starts_no_agent_on_its_issue_through_rounds_and_a_restart_unti
         text.contains("refiner-1 on ankh#1: ended (on local); stopped by a person at "),
         "{text}"
     );
-    match ask(
-        &mut host,
-        &Request::new(None, Command::View),
-        &Peer::Unchecked,
-    ) {
+    match ask(&mut host, &Request::new(None, Command::View), &Peer::Person) {
         Reply::View { view } => {
             let i = view
                 .issues
@@ -904,7 +909,7 @@ fn a_persons_stop_starts_no_agent_on_its_issue_through_rounds_and_a_restart_unti
                 issue: issue.clone(),
             },
         ),
-        &Peer::Unchecked,
+        &Peer::Person,
     );
     assert_eq!(
         started,
@@ -923,7 +928,7 @@ fn a_persons_stop_starts_no_agent_on_its_issue_through_rounds_and_a_restart_unti
     let twice = ask(
         &mut again,
         &Request::new(None, Command::Start { issue }),
-        &Peer::Unchecked,
+        &Peer::Person,
     );
     assert!(
         matches!(&twice, Reply::Refused { why } if why.starts_with("ankh#1 is not stopped")),
@@ -950,7 +955,7 @@ fn a_persons_assign_and_unassign_reach_the_daemon_and_exit_0_and_an_agents_are_r
     assert_eq!(on(&host, "refiner-2"), Some(IssueId::new("ankh", "2")));
     let token = secret(&starts, "refiner-1");
     let path = std::path::PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("assign-exit.sock");
-    let requests = socket::listen(&path).expect("listen");
+    let requests = socket::listen(&path, &person_file(&path)).expect("listen");
     let run = move |args: &[&str], agent: Option<&str>| {
         let mut command = std::process::Command::new(env!("CARGO_BIN_EXE_temet-work"));
         command
@@ -960,10 +965,12 @@ fn a_persons_assign_and_unassign_reach_the_daemon_and_exit_0_and_an_agents_are_r
         match agent {
             Some(secret) => command
                 .env("TEMET_WORK_AGENT", "refiner-1")
-                .env(SECRET_VAR, secret),
+                .env(SECRET_VAR, secret)
+                .env(PERSON_VAR, ""),
             None => command
                 .env_remove("TEMET_WORK_AGENT")
-                .env_remove(SECRET_VAR),
+                .env_remove(SECRET_VAR)
+                .env(PERSON_VAR, PERSON),
         };
         command.output().expect("runs")
     };
@@ -1053,7 +1060,7 @@ fn plan_one_check(host: &mut Host, starts: &Starts) {
         plan: temet_work::cli::plan(ONE_CHECK).expect("plan"),
     };
     let request = from(starts, Some("refiner-1"), command);
-    let reply = socket::answer(host, 1, &request, &Peer::Unchecked).expect("answer");
+    let reply = socket::answer(host, 1, &request, &Peer::Person).expect("answer");
     assert!(matches!(reply, Reply::Done { .. }), "{reply:?}");
 }
 
@@ -1065,7 +1072,7 @@ fn issue_view(host: &mut Host) -> String {
         issue: IssueId::new("ankh", "1"),
     };
     let request = Request::new(None, command);
-    match socket::answer(host, 1, &request, &Peer::Unchecked).expect("answer") {
+    match socket::answer(host, 1, &request, &Peer::Person).expect("answer") {
         Reply::Done { text } => text,
         Reply::Refused { why } => panic!("refused: {why}"),
         other => panic!("not text: {other:?}"),
@@ -1145,7 +1152,7 @@ fn an_issue_goes_from_plan_through_two_review_rounds_with_one_reviewer() {
     let issue = IssueId::new("ankh", "1");
     let run = |host: &mut Host, by: &str, command: Command| {
         let request = from(&starts, Some(by), command);
-        match answer(host, 1, &request, &Peer::Unchecked).expect("answer") {
+        match answer(host, 1, &request, &Peer::Person).expect("answer") {
             Reply::Done { text } => text,
             Reply::Refused { why } => panic!("{by}: refused: {why}"),
             other => panic!("not text: {other:?}"),
@@ -1179,7 +1186,7 @@ fn an_issue_goes_from_plan_through_two_review_rounds_with_one_reviewer() {
     // more; the author's own ready is accepted.
     let wrong = from(&starts, Some("refiner-1"), ready.clone());
     assert_eq!(
-        answer(&mut host, 1, &wrong, &Peer::Unchecked).expect("answer"),
+        answer(&mut host, 1, &wrong, &Peer::Person).expect("answer"),
         Reply::Refused {
             why: "refiner-1 has ended, so no request may name it; an agent the issue \
                   still needs is started again with a new id"
@@ -1264,7 +1271,7 @@ mod settings_commands {
 
     fn ask(host: &mut Host, by: Option<&str>, command: Command) -> Reply {
         let request = Request::new(by.map(AgentId::new), command);
-        answer(host, 1, &request, &Peer::Unchecked).expect("answer")
+        answer(host, 1, &request, &Peer::Person).expect("answer")
     }
 
     fn set(
@@ -1436,7 +1443,7 @@ mod settings_commands {
         }
         let refiner = |host: &mut Host, command: Command| {
             let request = from(&starts, Some("refiner-1"), command);
-            answer(host, 1, &request, &Peer::Unchecked).expect("answer")
+            answer(host, 1, &request, &Peer::Person).expect("answer")
         };
         for role in [None, Some(Role::Author)] {
             assert_eq!(
@@ -1549,7 +1556,7 @@ mod settings_commands {
     fn a_refused_setting_exits_1_and_a_done_one_exits_0() {
         use temet_work::socket;
         let path = std::path::PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("settings-exit.sock");
-        let requests = socket::listen(&path).expect("listen");
+        let requests = socket::listen(&path, &person_file(&path)).expect("listen");
         let run = {
             let path = path.clone();
             move |args: &[&str]| {
@@ -1558,6 +1565,7 @@ mod settings_commands {
                     .env("TEMET_WORK_SOCKET", &path)
                     .env_remove("TEMET_WORK_AGENT")
                     .env_remove(SECRET_VAR)
+                    .env(PERSON_VAR, PERSON)
                     .env_remove("TEMET_WORK_DAEMON")
                     .output()
                     .expect("runs")
@@ -1616,7 +1624,7 @@ fn the_same_request_gets_equal_replies_through_the_socket_and_through_ssh() {
     use temet_work::socket::{self, Local, Ssh, Transport};
 
     let path = std::path::PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("transports.sock");
-    let requests = socket::listen(&path).expect("listen");
+    let requests = socket::listen(&path, &person_file(&path)).expect("listen");
     let stub = stub_ssh("equal", &path, None);
     let (mut host, starts) = host();
     host.advance(0).expect("advance");
@@ -1674,7 +1682,7 @@ fn status_json_prints_the_view() {
     use temet_work::socket;
 
     let path = std::path::PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("view.sock");
-    let requests = socket::listen(&path).expect("listen");
+    let requests = socket::listen(&path, &person_file(&path)).expect("listen");
     let client = std::thread::spawn(move || {
         std::process::Command::new(env!("CARGO_BIN_EXE_temet-work"))
             .args(["status", "--json"])
@@ -1712,7 +1720,7 @@ fn status_writing_to(
     use temet_work::socket;
 
     let path = std::path::PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(socket);
-    let requests = socket::listen(&path).expect("listen");
+    let requests = socket::listen(&path, &person_file(&path)).expect("listen");
     let (mut host, _) = host();
     host.advance(0).expect("advance");
     [
@@ -1801,7 +1809,7 @@ fn an_address_with_a_path_reaches_that_daemons_socket() {
     use temet_work::socket::{self, Ssh, Transport};
 
     let path = std::path::PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("second.sock");
-    let requests = socket::listen(&path).expect("listen");
+    let requests = socket::listen(&path, &person_file(&path)).expect("listen");
     // The stub's own socket is another, dead one: only the path in the address can win.
     let dead = std::path::PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("dead.sock");
     let stub = stub_ssh("second", &dead, None);
@@ -1832,7 +1840,7 @@ fn an_agent_commands_arrive_over_ssh_as_its_own() {
     use temet_work::socket;
 
     let sock = std::path::PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("ssh-agent.sock");
-    let requests = socket::listen(&sock).expect("listen");
+    let requests = socket::listen(&sock, &person_file(&sock)).expect("listen");
     let stub = stub_ssh("agent", &sock, None);
     let plan = std::path::PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("ssh-plan.yaml");
     std::fs::write(
@@ -1878,9 +1886,10 @@ fn an_agent_commands_arrive_over_ssh_as_its_own() {
             .expect("a request");
         by.push(pending.request.by.clone().map(|a| a.0));
         assert!(pending.request.relayed, "marked by the relay");
-        // Only Linux lets the daemon read who sent a request (src/peer.rs).
-        #[cfg(target_os = "linux")]
-        assert!(matches!(pending.peer, Peer::Read(_)), "{:?}", pending.peer);
+        // Known by its secret alone, on any system: an agent sends no person
+        // token, and the daemon reads no process.
+        assert_eq!(pending.request.person, None);
+        assert_eq!(pending.peer, Peer::NONE);
         let reply = socket::answer(&mut host, 1, &pending.request, &pending.peer).expect("answer");
         pending.answer(reply);
     }
@@ -2007,7 +2016,7 @@ fn a_client_at_a_different_build_is_refused_and_nothing_reaches_the_daemon() {
     use temet_work_core::{Command, Request};
 
     let path = std::path::PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("other-build.sock");
-    let requests = socket::listen(&path).expect("listen");
+    let requests = socket::listen(&path, &person_file(&path)).expect("listen");
     let stub = relay_stub("other-build", &path, "other");
     let reply = Ssh {
         target: "stub".into(),
@@ -2030,7 +2039,7 @@ fn a_client_at_a_different_build_is_refused_and_nothing_reaches_the_daemon() {
 #[test]
 fn a_person_at_a_different_build_reads_one_line_and_exit_code_1() {
     let sock = std::path::PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("other-build-cli.sock");
-    let _requests = temet_work::socket::listen(&sock).expect("listen");
+    let _requests = temet_work::socket::listen(&sock, &person_file(&sock)).expect("listen");
     let stub = relay_stub("other-build-cli", &sock, "other");
     let path = format!(
         "{}:{}",
@@ -2058,7 +2067,7 @@ fn the_relay_compares_the_client_with_the_daemons_build_not_its_own() {
 
     assert_ne!("octarine", temet_work::BUILD);
     let path = std::path::PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("daemon-build.sock");
-    let requests = socket::listen_as(&path, "octarine").expect("listen");
+    let requests = socket::listen_as(&path, "octarine", &person_file(&path)).expect("listen");
     let send_as = |name: &str, build: &str| {
         let stub = relay_stub(name, &path, build);
         std::thread::spawn(move || {
@@ -2146,7 +2155,7 @@ fn an_overturn_and_a_keep_go_through_the_daemon_and_reach_the_next_brief() {
     .expect("decision");
     let mut ask = |by: Option<&str>, command| {
         let request = from(&starts, by, command);
-        answer(&mut host, 1, &request, &Peer::Unchecked).expect("answer")
+        answer(&mut host, 1, &request, &Peer::Person).expect("answer")
     };
     let overturn = Command::Overturn {
         decision: temet_work_core::ids::DecisionId(1),
@@ -2311,7 +2320,7 @@ agent = "clerk"
 
     fn run(f: &mut Fixture, by: &str, command: Command) -> Reply {
         let request = from(&f.starts, Some(by), command);
-        answer(&mut f.host, 1, &request, &Peer::Unchecked).expect("answer")
+        answer(&mut f.host, 1, &request, &Peer::Person).expect("answer")
     }
 
     fn done(reply: Reply) -> String {
@@ -2453,7 +2462,7 @@ fn chosen() -> (Host, Starts, Kept, String) {
     assert_eq!(host.world().issues[&issue].stage, Stage::Working);
     let before = host.world().agents[&author].clone();
     let request = from(&starts, Some("author-1"), clacks_choice(Some("medium")));
-    let reply = answer(&mut host, 1, &request, &Peer::Unchecked).expect("answer");
+    let reply = answer(&mut host, 1, &request, &Peer::Person).expect("answer");
     let Reply::Done { text } = reply else {
         panic!("the choice is refused: {reply:?}");
     };
@@ -2473,7 +2482,7 @@ fn an_authors_choice_is_listed_by_status_and_the_view_and_kept_in_the_log() {
     assert_eq!(reply, "decision 1 is recorded");
     let mut ask = |by: Option<&str>, command| {
         let request = from(&starts, by, command);
-        answer(&mut host, 1, &request, &Peer::Unchecked).expect("answer")
+        answer(&mut host, 1, &request, &Peer::Person).expect("answer")
     };
     let Reply::Done { text } = ask(None, Command::Status) else {
         panic!("status refused");
@@ -2513,7 +2522,7 @@ fn an_authors_choice_is_listed_by_status_and_the_view_and_kept_in_the_log() {
     let mut bare: Request = serde_json::from_str(raw).expect("a request without a cost reads");
     bare.secret = from(&starts, Some("author-1"), Command::Status).secret;
     assert!(matches!(
-        answer(&mut host, 1, &bare, &Peer::Unchecked).expect("answer"),
+        answer(&mut host, 1, &bare, &Peer::Person).expect("answer"),
         Reply::Refused { why } if why.contains("cost to undo: low, medium or high")
     ));
     assert_eq!(host.world().decisions.len(), 1);
@@ -2561,7 +2570,7 @@ fn an_authors_choice_is_listed_by_status_and_the_view_and_kept_in_the_log() {
             &mut host,
             1,
             &from(&starts, Some("author-1"), ready),
-            &Peer::Unchecked
+            &Peer::Person
         )
         .expect("answer"),
         Reply::Done {
@@ -2578,7 +2587,7 @@ fn a_person_overturns_an_agents_recorded_choice_through_the_daemon() {
     let issue = IssueId::new("ankh", "1");
     let mut ask = |by: Option<&str>, command| {
         let request = from(&starts, by, command);
-        answer(&mut host, 1, &request, &Peer::Unchecked).expect("answer")
+        answer(&mut host, 1, &request, &Peer::Person).expect("answer")
     };
     let overturn = Command::Overturn {
         decision: temet_work_core::ids::DecisionId(1),
@@ -2615,8 +2624,9 @@ fn a_person_overturns_an_agents_recorded_choice_through_the_daemon() {
     assert_eq!(host.world().issues[&issue].stage, Stage::Working);
 }
 
-/// Who may send what (issue 28): every agent's own secret, the process tree a
-/// request comes from, and the relay from another machine.
+/// Who may send what (issues 28 and 304): every agent's own secret, and the
+/// person token a person's command carries, on the socket, through the relay
+/// from another machine and over TCP, with no process read.
 mod senders {
     use super::*;
     use std::path::{Path, PathBuf};
@@ -2674,14 +2684,15 @@ mod senders {
     }
 
     /// The built `temet-work` with `args`, reaching the daemon at `socket`, with
-    /// neither agent variable set.
+    /// neither agent variable set and no person token.
     fn temet_work(socket: &Path, args: &[&str]) -> std::process::Command {
         let mut cmd = std::process::Command::new(env!("CARGO_BIN_EXE_temet-work"));
         cmd.args(args)
             .env("TEMET_WORK_SOCKET", socket)
             .env_remove("TEMET_WORK_DAEMON")
             .env_remove("TEMET_WORK_AGENT")
-            .env_remove(SECRET_VAR);
+            .env_remove(SECRET_VAR)
+            .env_remove(PERSON_VAR);
         cmd
     }
 
@@ -2698,77 +2709,6 @@ mod senders {
             cmd.env(SECRET_VAR, s);
         }
         outcome(cmd.output().expect("runs"))
-    }
-
-    /// `temet-work args` from a child of a shell that holds `parent` as its agent
-    /// variables. The shell waits for the command instead of becoming it, as an
-    /// agent's shell does, and the child runs it with `child` as its own
-    /// variables: none at all when `child` is `None` (`env -u` both).
-    #[cfg(target_os = "linux")]
-    fn under(
-        socket: &Path,
-        parent: (&str, &str),
-        child: Option<(&str, &str)>,
-        args: &[&str],
-    ) -> (Option<i32>, String, String) {
-        under_with(socket, parent, child, args, "")
-    }
-
-    /// [`under`], with `input` on the command's standard input.
-    #[cfg(target_os = "linux")]
-    fn under_with(
-        socket: &Path,
-        parent: (&str, &str),
-        child: Option<(&str, &str)>,
-        args: &[&str],
-        input: &str,
-    ) -> (Option<i32>, String, String) {
-        let built = Path::new(env!("CARGO_BIN_EXE_temet-work"));
-        under_program(built, socket, parent, child, args, input)
-    }
-
-    /// [`under_with`], running `program` as the command.
-    #[cfg(target_os = "linux")]
-    fn under_program(
-        program: &Path,
-        socket: &Path,
-        parent: (&str, &str),
-        child: Option<(&str, &str)>,
-        args: &[&str],
-        input: &str,
-    ) -> (Option<i32>, String, String) {
-        use std::io::Write;
-        let set: Vec<String> = match child {
-            None => ["-u", "TEMET_WORK_AGENT", "-u", SECRET_VAR]
-                .map(String::from)
-                .to_vec(),
-            Some((by, secret)) => vec![
-                format!("TEMET_WORK_AGENT={by}"),
-                format!("{SECRET_VAR}={secret}"),
-            ],
-        };
-        // `; exit $?` keeps the shell alive as the command's parent.
-        let mut child = std::process::Command::new("sh")
-            .args(["-c", "env \"$@\"; exit $?", "sh"])
-            .args(&set)
-            .arg(program)
-            .args(args)
-            .env("TEMET_WORK_SOCKET", socket)
-            .env_remove("TEMET_WORK_DAEMON")
-            .env("TEMET_WORK_AGENT", parent.0)
-            .env(SECRET_VAR, parent.1)
-            .stdin(std::process::Stdio::piped())
-            .stdout(std::process::Stdio::piped())
-            .stderr(std::process::Stdio::piped())
-            .spawn()
-            .expect("sh runs");
-        child
-            .stdin
-            .take()
-            .expect("stdin")
-            .write_all(input.as_bytes())
-            .expect("input");
-        outcome(child.wait_with_output().expect("sh ends"))
     }
 
     /// Two projects, ankh here and klatch on the machine mac, refined at once.
@@ -2830,7 +2770,7 @@ agent = "clerk"
         };
         let mut shown = Vec::new();
         let mut ask = |host: &mut Host, request: Request| {
-            let reply = answer(host, 1, &request, &Peer::Unchecked).expect("answer");
+            let reply = answer(host, 1, &request, &Peer::Person).expect("answer");
             shown.push(format!("{reply:?}"));
             reply
         };
@@ -2884,7 +2824,7 @@ agent = "clerk"
                 assert!(!text.contains(secret.as_str()), "{text}");
             }
             // Only its digest is kept.
-            let digest = temet_work::peer::digest(secret);
+            let digest = temet_work::token::digest(secret);
             assert!(written.contains(&digest.0), "{written}");
         }
     }
@@ -2895,7 +2835,7 @@ agent = "clerk"
         let sock = dir.join("daemon.sock");
         let plan = dir.join("plan.yaml");
         std::fs::write(&plan, PLAN).expect("plan");
-        let requests = socket::listen(&sock).expect("listen");
+        let requests = socket::listen(&sock, &person_file(&sock)).expect("listen");
         let (mut host, starts) = host();
         host.advance(0).expect("sync");
         // One review round, so that the first block goes to the arbiter.
@@ -2905,13 +2845,8 @@ agent = "clerk"
             key: "review_rounds".into(),
             value: "1".into(),
         };
-        let set = answer(
-            &mut host,
-            1,
-            &Request::new(None, one_round),
-            &Peer::Unchecked,
-        )
-        .expect("answer");
+        let set =
+            answer(&mut host, 1, &Request::new(None, one_round), &Peer::Person).expect("answer");
         assert!(matches!(set, Reply::Done { .. }), "{set:?}");
         let client = std::thread::spawn({
             let sock = sock.clone();
@@ -2974,7 +2909,7 @@ agent = "clerk"
     fn an_agent_acts_through_mcp_with_its_secret_and_is_refused_without_it() {
         use std::io::Write;
         let sock = scratch("mcp").join("daemon.sock");
-        let requests = socket::listen(&sock).expect("listen");
+        let requests = socket::listen(&sock, &person_file(&sock)).expect("listen");
         let (mut host, starts) = host();
         host.advance(0).expect("sync");
         let refiner = secret(&starts, "refiner-1");
@@ -3078,7 +3013,7 @@ agent = "clerk"
         );
         assert_eq!(
             second.world().agents[&AgentId::new("refiner-1")].secret_digest,
-            Some(temet_work::peer::digest(&earlier))
+            Some(temet_work::token::digest(&earlier))
         );
         let plan = |key: &str| Command::Plan {
             issue: IssueId::new("ankh", key),
@@ -3089,7 +3024,7 @@ agent = "clerk"
                 secret,
                 ..Request::new(Some(AgentId::new(by)), command)
             };
-            answer(&mut second, 1, &request, &Peer::Unchecked).expect("answer")
+            answer(&mut second, 1, &request, &Peer::Person).expect("answer")
         };
         assert!(matches!(
             ask("refiner-1", Some("0".repeat(64)), plan("1")),
@@ -3141,7 +3076,7 @@ agent = "clerk"
                 issue: Some(IssueId::new("ankh", "1")),
                 machine: MachineId::new("local"),
                 folder: None,
-                secret_digest: Some(temet_work::peer::digest(secret)),
+                secret_digest: Some(temet_work::token::digest(secret)),
                 runtime: None,
                 model: None,
                 session_id: None,
@@ -3189,43 +3124,6 @@ agent = "clerk"
         Host::new(w, Vec::new(), Box::new(Memory::default()))
     }
 
-    /// A random secret, as the runner makes one.
-    #[cfg(target_os = "linux")]
-    fn fresh() -> String {
-        use std::io::Read;
-        let mut bytes = [0u8; 32];
-        std::fs::File::open("/dev/urandom")
-            .and_then(|mut f| f.read_exact(&mut bytes))
-            .expect("random");
-        temet_work_core::Digest::from_bytes(&bytes).0
-    }
-
-    /// A new folder in the temp dir that only this user can write, removed when
-    /// dropped, so a failed test leaves nothing in it either.
-    #[cfg(target_os = "linux")]
-    struct Private(PathBuf);
-
-    #[cfg(target_os = "linux")]
-    impl Private {
-        fn new() -> Self {
-            use std::os::unix::fs::DirBuilderExt;
-            // A random name, and `create` fails on a folder someone else made.
-            let dir = std::env::temp_dir().join(format!("temet-work-test-{}", &fresh()[..16]));
-            std::fs::DirBuilder::new()
-                .mode(0o700)
-                .create(&dir)
-                .expect("a new folder");
-            Self(dir)
-        }
-    }
-
-    #[cfg(target_os = "linux")]
-    impl Drop for Private {
-        fn drop(&mut self) {
-            let _ = std::fs::remove_dir_all(&self.0);
-        }
-    }
-
     /// The commands a person may run and an agent may not.
     const PERSONS: [&[&str]; 7] = [
         &["rule", "ankh#1", "approve", "the", "bell", "is", "fine"],
@@ -3237,59 +3135,73 @@ agent = "clerk"
         &["unset", "ankh", "review_rounds"],
     ];
 
-    #[cfg(target_os = "linux")]
+    /// What the daemon says to a person's command that carries no person token.
+    const NO_TOKEN: &str = "is a person's command and the request carries no person token";
+
+    /// How the person-token variable is left for a command.
+    #[derive(Clone, Copy, Debug)]
+    enum Token<'a> {
+        /// Set and empty, as the runner leaves it in every agent's environment.
+        Empty,
+        /// Not set at all.
+        Unset,
+        /// Set to a token.
+        Is(&'a str),
+    }
+
+    /// `cmd` with the person-token variable left as `token` says.
+    fn with(mut cmd: std::process::Command, token: Token) -> std::process::Command {
+        match token {
+            Token::Empty => cmd.env(PERSON_VAR, ""),
+            Token::Unset => cmd.env_remove(PERSON_VAR),
+            Token::Is(t) => cmd.env(PERSON_VAR, t),
+        };
+        cmd
+    }
+
     #[test]
-    fn a_person_command_from_inside_an_agents_process_tree_is_refused_even_with_its_variables_unset()
-     {
+    fn a_person_command_from_an_agent_with_its_variables_unset_is_refused_and_a_persons_is_done() {
         let sock = scratch("tree").join("daemon.sock");
-        let requests = socket::listen(&sock).expect("listen");
-        let author = fresh();
+        let requests = socket::listen(&sock, &person_file(&sock)).expect("listen");
         let mut host = tree_host(
-            &[("author-1", Role::Author, &author)],
+            &[("author-1", Role::Author, "carrot-secret")],
             Stage::Arbitration { round: 3 },
         );
         let client = std::thread::spawn({
             let sock = sock.clone();
-            let author = author.clone();
             move || {
-                let inside: Vec<_> = PERSONS
+                let run = |args: &[&str], token| {
+                    outcome(with(temet_work(&sock, args), token).output().expect("runs"))
+                };
+                // An agent's shell with both its variables unset: refused with
+                // the variable empty and with it gone.
+                let agent: Vec<_> = PERSONS
                     .iter()
-                    .map(|args| under(&sock, ("author-1", &author), None, args))
+                    .flat_map(|args| [run(args, Token::Empty), run(args, Token::Unset)])
                     .collect();
                 let reads: Vec<_> = [&["status"][..], &["issue", "ankh#1"], &["settings", "ankh"]]
                     .iter()
-                    .map(|args| under(&sock, ("author-1", &author), None, args))
+                    .map(|args| run(args, Token::Empty))
                     .collect();
-                // A person's own shell, then a shell holding a secret this daemon
-                // never issued, as a second daemon's agent would.
-                let outside: Vec<_> = PERSONS
+                // The person, with the person token.
+                let person: Vec<_> = PERSONS
                     .iter()
-                    .map(|args| outcome(temet_work(&sock, args).output().expect("runs")))
+                    .map(|args| run(args, Token::Is(PERSON)))
                     .collect();
-                let foreign = fresh();
-                let other: Vec<_> = PERSONS[5..]
-                    .iter()
-                    .map(|args| under(&sock, ("author-1", &foreign), None, args))
-                    .collect();
-                (inside, reads, outside, other)
+                (agent, reads, person)
             }
         });
-        let (inside, reads, outside, other) = serve(&mut host, &requests, client);
-        for (args, got) in PERSONS.iter().zip(&inside) {
-            assert_eq!(got.0, Some(1), "{args:?}: {got:?}");
-            assert!(
-                got.2
-                    .contains("names no agent but comes from inside author-1's process tree"),
-                "{args:?}: {got:?}"
-            );
+        let (agent, reads, person) = serve(&mut host, &requests, client);
+        for got in &agent {
+            assert_eq!(got.0, Some(1), "{got:?}");
+            assert!(got.2.contains(NO_TOKEN), "{got:?}");
         }
         for got in &reads {
             assert_eq!(got.0, Some(0), "{got:?}");
         }
-        for (args, got) in PERSONS.iter().zip(outside.iter().chain(&other)) {
+        for (args, got) in PERSONS.iter().zip(&person) {
             assert_eq!(got.0, Some(0), "{args:?}: {got:?}");
         }
-        assert_eq!(other.len(), 2);
         assert!(
             host.world()
                 .rules
@@ -3298,184 +3210,115 @@ agent = "clerk"
         );
     }
 
-    #[cfg(target_os = "linux")]
-    #[test]
-    fn a_stolen_secret_is_refused_by_the_secret_in_the_thiefs_own_process_tree() {
-        let sock = scratch("stolen").join("daemon.sock");
-        let requests = socket::listen(&sock).expect("listen");
-        let (author, reviewer) = (fresh(), fresh());
-        let mut host = tree_host(
-            &[
-                ("author-1", Role::Author, &author),
-                ("reviewer-1", Role::Reviewer, &reviewer),
-            ],
-            Stage::InReview { round: 1 },
-        );
-        let approve = ["review", "ankh#1", "approve"];
-        let client = std::thread::spawn({
-            let sock = sock.clone();
-            let (author, reviewer) = (author.clone(), reviewer.clone());
-            move || {
-                under(
-                    &sock,
-                    ("author-1", &author),
-                    Some(("reviewer-1", &reviewer)),
-                    &approve,
-                )
-            }
-        });
-        let stolen = serve(&mut host, &requests, client);
-        assert_eq!(stolen.0, Some(1), "{stolen:?}");
-        assert!(
-            stolen.2.contains(
-                "names reviewer-1 but comes from inside author-1's process tree, which holds author-1's secret"
-            ),
-            "{stolen:?}"
-        );
-        let issue = IssueId::new("ankh", "1");
-        assert!(!host.world().issues[&issue].review_ok, "still in review");
-        // The reviewer's own shell sends the same command, and it counts.
-        let client = std::thread::spawn({
-            let sock = sock.clone();
-            move || {
-                under(
-                    &sock,
-                    ("reviewer-1", &reviewer),
-                    Some(("reviewer-1", &reviewer)),
-                    &approve,
-                )
-            }
-        });
-        let own = serve(&mut host, &requests, client);
-        assert_eq!(own.0, Some(0), "{own:?}");
-        assert!(host.world().issues[&issue].review_ok, "approved");
-    }
+    /// The person's commands that issue 304 names, which an agent may not run
+    /// on any transport.
+    const NAMED: [&[&str]; 6] = [
+        &["hold"],
+        &["resume"],
+        &["move", "ankh#2", "new"],
+        &["overturn", "1", "1", "the", "big", "one", "is", "heard"],
+        &["set", "ankh", "review_rounds", "2"],
+        &["proposal", "1", "keep"],
+    ];
 
-    #[cfg(target_os = "linux")]
     #[test]
-    fn a_stolen_secret_from_a_sender_that_cannot_be_read_is_refused() {
-        let sock = scratch("unreadable").join("daemon.sock");
-        // A copy with no read bit runs non-dumpable, so its environ is root's.
-        // It goes to the temp dir: on a busy project disk the copy alone can
-        // take seconds. `install` writes it, so no thread here holds it open
-        // when it runs.
-        let copy = Private::new();
-        let hidden = copy.0.join("temet-work");
-        let installed = std::process::Command::new("install")
-            .args(["-m", "111", env!("CARGO_BIN_EXE_temet-work")])
-            .arg(&hidden)
-            .status()
-            .expect("install runs");
-        assert!(installed.success(), "{installed}");
-        let requests = socket::listen(&sock).expect("listen");
-        let (author, reviewer) = (fresh(), fresh());
+    fn an_agent_without_its_variables_is_refused_a_persons_commands_on_every_transport() {
+        let dir = scratch("every");
+        let sock = dir.join("daemon.sock");
+        // The person-token file and the TCP token in the folder the command
+        // line takes as its XDG_CONFIG_HOME: an agent's command line reads
+        // neither file on its own.
+        let xdg = dir.join("xdg");
+        let file = xdg.join("temet-work/person-token");
+        temet_work::token::make_person(&file, false).expect("person token");
+        let person = temet_work::token::read_as(&file, temet_work::token::Kind::Person)
+            .expect("person token");
+        let tcp_file = xdg.join("temet-work/token");
+        temet_work::token::make(&tcp_file, false).expect("tcp token");
+        let tcp_token = temet_work::token::read(&tcp_file).expect("tcp token");
+        let local = socket::listen(&sock, &file).expect("listen");
+        let tcp = socket::listen_tcp("127.0.0.1:0".parse().expect("an address"), &tcp_file)
+            .expect("it listens");
+        let at = tcp.listener.local_addr().expect("bound");
+        let over_tcp = socket::listen_tcp_on(tcp, temet_work::BUILD, &file);
+        let stub = stub_ssh("senders-every", &sock, None);
         let mut host = tree_host(
-            &[
-                ("author-1", Role::Author, &author),
-                ("reviewer-1", Role::Reviewer, &reviewer),
-            ],
-            Stage::InReview { round: 1 },
+            &[("author-1", Role::Author, "carrot-secret")],
+            Stage::Arbitration { round: 3 },
         );
-        let approve = ["review", "ankh#1", "approve"];
-        let client = std::thread::spawn({
-            let sock = sock.clone();
-            let (author, reviewer) = (author.clone(), reviewer.clone());
-            move || {
-                under_program(
-                    &hidden,
-                    &sock,
-                    ("author-1", &author),
-                    Some(("reviewer-1", &reviewer)),
-                    &approve,
-                    "",
-                )
+        let client = std::thread::spawn(move || {
+            let path = format!(
+                "{}:{}",
+                stub.parent().expect("dir").display(),
+                std::env::var("PATH").unwrap_or_default()
+            );
+            let run = |via: &str, args: &[&str], token| {
+                let mut cmd = temet_work(&sock, args);
+                cmd.env("XDG_CONFIG_HOME", &xdg);
+                match via {
+                    "ssh" => {
+                        cmd.env_remove("TEMET_WORK_SOCKET")
+                            .env("TEMET_WORK_DAEMON", "ssh://stub")
+                            .env("PATH", &path);
+                    }
+                    "tcp" => {
+                        // As an agent that reaches the daemon over TCP holds it.
+                        cmd.env_remove("TEMET_WORK_SOCKET")
+                            .env("TEMET_WORK_DAEMON", format!("tcp://{at}"))
+                            .env(temet_work::token::TOKEN_VAR, &tcp_token);
+                    }
+                    _ => {}
+                }
+                outcome(with(cmd, token).output().expect("runs"))
+            };
+            let mut refused = Vec::new();
+            let mut done = Vec::new();
+            for via in ["socket", "ssh", "tcp"] {
+                for args in NAMED {
+                    for token in [Token::Empty, Token::Unset] {
+                        refused.push((via, args, token, run(via, args, token)));
+                    }
+                }
+                for args in [&["hold"][..], &["resume"]] {
+                    done.push((via, args, run(via, args, Token::Is(&person))));
+                }
             }
+            (refused, done)
         });
-        let (stolen, seen) = serve_seeing(&mut host, &requests, client);
-        // Run as root the copy would be readable, and this test would prove nothing.
-        assert!(
-            matches!(&seen[..], [Peer::Unreadable { .. }]),
-            "the daemon read the sender: {seen:?}"
-        );
-        assert_eq!(stolen.0, Some(1), "{stolen:?}");
-        assert!(
-            stolen.2.contains(
-                "names reviewer-1 but comes from inside author-1's process tree, which holds author-1's secret"
-            ),
-            "{stolen:?}"
-        );
-        let issue = IssueId::new("ankh", "1");
-        assert!(!host.world().issues[&issue].review_ok, "still in review");
-        // The reviewer's own temet-work sends the same command, and it counts.
-        let client = std::thread::spawn({
-            let sock = sock.clone();
-            move || as_agent(&sock, "reviewer-1", Some(&reviewer), &approve)
-        });
-        let own = serve(&mut host, &requests, client);
-        assert_eq!(own.0, Some(0), "{own:?}");
-        assert!(host.world().issues[&issue].review_ok, "approved");
-    }
-
-    #[cfg(target_os = "linux")]
-    #[test]
-    fn a_stolen_secret_sent_through_a_local_relay_is_refused_all_the_same() {
-        let sock = scratch("stolen-relay").join("daemon.sock");
-        let requests = socket::listen(&sock).expect("listen");
-        let (author, reviewer) = (fresh(), fresh());
-        let mut host = tree_host(
-            &[
-                ("author-1", Role::Author, &author),
-                ("reviewer-1", Role::Reviewer, &reviewer),
-            ],
-            Stage::InReview { round: 1 },
-        );
-        // The request the reviewer would send, which the relay marks as relayed.
-        let line = serde_json::to_string(&Request {
-            by: Some(AgentId::new("reviewer-1")),
-            secret: Some(reviewer.clone()),
-            relayed: true,
-            command: Command::Review {
-                issue: IssueId::new("ankh", "1"),
-                verdict: temet_work_core::Verdict::Approve,
-                failed: Vec::new(),
-                open: Vec::new(),
-            },
-        })
-        .expect("line");
-        let client = std::thread::spawn({
-            let sock = sock.clone();
-            move || {
-                under_with(
-                    &sock,
-                    ("author-1", &author),
-                    None,
-                    &[
-                        "relay",
-                        "--socket",
-                        &sock.display().to_string(),
-                        "--build",
-                        temet_work::BUILD,
-                        "--host",
-                        "lancre",
-                    ],
-                    &format!("{line}\n"),
-                )
+        // Answers both listeners until the client ends.
+        while !client.is_finished() {
+            for requests in [&local, &over_tcp] {
+                if let Ok(p) = requests.recv_timeout(std::time::Duration::from_millis(1)) {
+                    let reply = answer(&mut host, 1, &p.request, &p.peer).expect("answer");
+                    p.answer(reply);
+                }
             }
-        });
-        let got = serve(&mut host, &requests, client);
-        assert_eq!(got.0, Some(0), "the relay ran: {got:?}");
-        let reply: Reply = serde_json::from_str(&got.1).expect("a reply");
-        assert!(
-            matches!(&reply, Reply::Refused { why } if why.contains("inside author-1's process tree")),
-            "{reply:?}"
-        );
-        assert!(!host.world().issues[&IssueId::new("ankh", "1")].review_ok);
+        }
+        let (refused, done) = client.join().expect("client");
+        assert_eq!(refused.len(), 36);
+        for (via, args, token, got) in &refused {
+            let name = args[0];
+            assert_eq!(got.0, Some(1), "{via} {args:?} {token:?}: {got:?}");
+            assert!(
+                got.2.contains(&format!("{name} {NO_TOKEN}")),
+                "{via} {args:?} {token:?}: {got:?}"
+            );
+        }
+        for (via, args, got) in &done {
+            assert_eq!(got.0, Some(0), "{via} {args:?}: {got:?}");
+        }
+        let w = host.world();
+        assert!(!w.held, "the person's last resume");
+        // Not moved back to new; the person's resume let its author start.
+        assert_ne!(w.issues[&IssueId::new("ankh", "2")].stage, Stage::New);
+        assert!(w.rules.values().all(|r| r.state == RuleState::Proposed));
+        assert!(w.decisions.values().all(|d| d.overturned_to.is_none()));
     }
 
     #[test]
-    fn a_person_command_through_the_relay_is_refused_and_reads_pass() {
+    fn a_person_command_through_the_relay_needs_the_person_token_and_reads_pass() {
         let sock = scratch("relay").join("daemon.sock");
-        let requests = socket::listen(&sock).expect("listen");
+        let requests = socket::listen(&sock, &person_file(&sock)).expect("listen");
         let stub = stub_ssh("senders-relay", &sock, None);
         let mut host = tree_host(&[], Stage::Arbitration { round: 3 });
         let client = std::thread::spawn(move || {
@@ -3484,25 +3327,28 @@ agent = "clerk"
                 stub.parent().expect("dir").display(),
                 std::env::var("PATH").unwrap_or_default()
             );
-            let run = |args: &[&str]| {
+            let run = |args: &[&str], token| {
                 let mut cmd = temet_work(Path::new("/nonexistent.sock"), args);
                 cmd.env_remove("TEMET_WORK_SOCKET")
                     .env("TEMET_WORK_DAEMON", "ssh://stub")
                     .env("PATH", &path);
-                outcome(cmd.output().expect("runs"))
+                outcome(with(cmd, token).output().expect("runs"))
             };
-            (run(PERSONS[0]), run(PERSONS[5]), run(&["status"]))
+            (
+                run(PERSONS[0], Token::Unset),
+                run(PERSONS[5], Token::Unset),
+                run(&["status"], Token::Unset),
+                run(PERSONS[5], Token::Is(PERSON)),
+            )
         });
-        let (rule, set, status) = serve(&mut host, &requests, client);
+        let (rule, set, status, person) = serve(&mut host, &requests, client);
         for got in [&rule, &set] {
             assert_eq!(got.0, Some(1), "{got:?}");
-            assert!(
-                got.2.contains("came through temet-work relay")
-                    && got.2.contains("run it on the daemon's machine"),
-                "{got:?}"
-            );
+            assert!(got.2.contains(NO_TOKEN), "{got:?}");
         }
         assert_eq!(status.0, Some(0), "{status:?}");
+        // A person on another machine, with a copy of the person token.
+        assert_eq!(person.0, Some(0), "{person:?}");
     }
 }
 
@@ -3563,7 +3409,7 @@ agent = "clerk"
     }
 
     fn ask(host: &mut Host, request: Request) -> Reply {
-        answer(host, 1_000, &request, &Peer::Unchecked).expect("answer")
+        answer(host, 1_000, &request, &Peer::Person).expect("answer")
     }
 
     fn file(title: &str) -> Command {
@@ -3896,7 +3742,7 @@ mod reads {
         let (bare, first) = origin(&dir);
         let mut host = host(&dir, &bare);
         let path = dir.join("daemon.sock");
-        let requests = socket::listen(&path).expect("listen");
+        let requests = socket::listen(&path, &super::person_file(&path)).expect("listen");
         let lines = [
             r#"{"by":null,"command":{"command":"change","issue":{"project":"ankh","key":"1"}}}"#.to_string(),
             r#"{"by":null,"command":{"command":"show","project":"ankh","path":"clock.rs","at":{"issue":{"project":"ankh","key":"1"}}}}"#.into(),
@@ -3957,7 +3803,7 @@ mod reads {
         let (bare, _) = origin(&dir);
         let mut host = host(&dir, &bare);
         let path = dir.join("daemon.sock");
-        let requests = socket::listen(&path).expect("listen");
+        let requests = socket::listen(&path, &super::person_file(&path)).expect("listen");
         let cases: Vec<Vec<&str>> = vec![
             vec!["change", "ankh#1", "--by-commit"],
             vec!["show", "ankh", "", "--at", "ankh#1"],
@@ -4048,7 +3894,7 @@ mod moves {
             host,
             1,
             &from(&starts, by, command),
-            &Peer::Unchecked,
+            &Peer::Person,
         )
         .expect("answer")
         {
@@ -4092,7 +3938,7 @@ mod moves {
             &mut host,
             1,
             &from(&starts, None, back(StageWord::Merging)),
-            &Peer::Unchecked,
+            &Peer::Person,
         )
         .expect("answer");
         assert!(
@@ -4103,7 +3949,7 @@ mod moves {
             &mut host,
             1,
             &from(&starts, Some("refiner-2"), back(StageWord::New)),
-            &Peer::Unchecked,
+            &Peer::Person,
         )
         .expect("answer");
         assert!(
@@ -4132,6 +3978,8 @@ mod moves {
             .arg(dir.join("events.jsonl"))
             .env("TEMET_WORK_SOCKET", &socket)
             .env("TEMET_WORK_SANDBOX", "1")
+            // Its person-token file in `dir`, never the user's own.
+            .env("XDG_CONFIG_HOME", dir)
             .stdout(std::process::Stdio::null())
             .stderr(std::process::Stdio::null())
             .spawn()
@@ -4147,15 +3995,18 @@ mod moves {
         child
     }
 
-    /// `temet-work ARGS` against the daemon in `dir`, as a person: its
-    /// standard output, after a success.
+    /// `temet-work ARGS` against the daemon in `dir`, as a person, with the
+    /// person token that daemon made: its standard output, after a success.
     fn cli(dir: &std::path::Path, args: &[&str]) -> String {
+        let person = std::fs::read_to_string(dir.join("temet-work/person-token"))
+            .expect("the daemon made its person token");
         let out = std::process::Command::new(env!("CARGO_BIN_EXE_temet-work"))
             .args(args)
             .env("TEMET_WORK_SOCKET", dir.join("d.sock"))
             .env_remove("TEMET_WORK_DAEMON")
             .env_remove("TEMET_WORK_AGENT")
             .env_remove(SECRET_VAR)
+            .env(PERSON_VAR, person.trim())
             .output()
             .expect("runs");
         assert!(out.status.success(), "{args:?}: {out:?}");
@@ -4393,7 +4244,7 @@ fn a_persons_refine_writes_the_title_to_the_tracker_first_and_status_and_the_vie
 
     let (mut host, starts, kept, titled) = titled();
     let ask = |host: &mut Host, by: Option<&str>, command| {
-        answer(host, 1, &from(&starts, by, command), &Peer::Unchecked).expect("answer")
+        answer(host, 1, &from(&starts, by, command), &Peer::Person).expect("answer")
     };
     let reply = ask(
         &mut host,
@@ -4478,7 +4329,7 @@ fn a_tracker_that_refuses_the_title_refuses_the_refine_and_nothing_is_logged() {
         None,
         refine_ankh_1(Some("Mend the clock by dusk"), &[("a check", "")], true),
     );
-    let reply = answer(&mut host, 1, &request, &Peer::Unchecked).expect("answer");
+    let reply = answer(&mut host, 1, &request, &Peer::Person).expect("answer");
     let Reply::Refused { why } = reply else {
         panic!("taken: {reply:?}");
     };
@@ -4507,7 +4358,7 @@ fn a_send_through_the_daemon_stops_the_refiner_and_starts_one_with_the_persons_c
         None,
         refine_ankh_1(None, &[("the clock strikes six at dusk", "")], true),
     );
-    let reply = answer(&mut host, 1, &request, &Peer::Unchecked).expect("answer");
+    let reply = answer(&mut host, 1, &request, &Peer::Person).expect("answer");
     assert_eq!(
         reply,
         Reply::Done {
@@ -4539,7 +4390,7 @@ fn a_send_through_the_daemon_stops_the_refiner_and_starts_one_with_the_persons_c
         refine_ankh_1(Some("Mend the clock"), &[], false),
     );
     assert_eq!(
-        answer(&mut host, 1, &same, &Peer::Unchecked).expect("answer"),
+        answer(&mut host, 1, &same, &Peer::Person).expect("answer"),
         Reply::Done {
             text: "nothing changed on ankh#1".into()
         }
@@ -4664,8 +4515,7 @@ fn merge_ankh_1(host: &mut Host, starts: &Starts, merged: impl FnOnce()) {
     let issue = IssueId::new("ankh", "1");
     let mut run = |by: &str, command: Command| {
         let request = from(starts, Some(by), command);
-        if let Reply::Refused { why } = answer(host, 1, &request, &Peer::Unchecked).expect("answer")
-        {
+        if let Reply::Refused { why } = answer(host, 1, &request, &Peer::Person).expect("answer") {
             panic!("{by}: refused: {why}");
         }
     };

@@ -3,22 +3,26 @@
 //! Every agent the daemon starts gets a random secret of its own in
 //! [`SECRET_VAR`](crate::launch::SECRET_VAR); the event log keeps only the
 //! secret's SHA-256 digest, in [`Event::AgentStarted`](crate::Event). A request
-//! that names an agent must carry that agent's secret. A request that names no
-//! agent is a person's, unless the daemon can tell it came from an agent: it
-//! carries an agent's secret, the daemon found one in the sending process or its
-//! parents, or it came from another machine through the relay.
+//! that names an agent must carry that agent's secret.
 //!
-//! The process tree is read for every request, relayed or not. The relay's mark
-//! only adds refusals, so a local process that marks its own request as relayed
-//! is still judged by its own tree.
+//! A request that names no agent and changes something is a person's only when
+//! it carries the person token ([`PERSON_VAR`](crate::launch::PERSON_VAR)), the
+//! one in the daemon's person-token file, and no agent's secret. The daemon
+//! checks the token the same way on every transport (its socket, the relay over
+//! SSH, TCP) and on every system, and reads no other process. Agents run as the
+//! person's own user, so they can reach any socket the person can: a credential
+//! the agent does not hold is the only line a channel can keep, and the person
+//! holds it.
 //!
-//! The core only compares digests. Making a secret, hashing one and reading
-//! another process are I/O: the part that starts agents and the daemon do them.
+//! The core only compares digests and is told whether the person token matched.
+//! Making a secret, hashing one and reading the token file are I/O: the part that
+//! starts agents and the daemon do them.
 
 use serde::{Deserialize, Serialize};
 
 use crate::command::Command;
 use crate::ids::AgentId;
+use crate::launch::PERSON_VAR;
 use crate::model::{Agent, AgentState};
 use crate::world::World;
 
@@ -40,23 +44,25 @@ impl Digest {
     }
 }
 
-/// What the daemon learned about the process that sent a request.
+/// Whether a request proved it came from the person.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Peer {
-    /// The sending process and its parents were read: the digests of the agent
-    /// secrets found in their environments, from any daemon.
-    Read(Vec<Digest>),
-    /// The sending process itself could not be read.
-    Unreadable {
-        /// Why it could not be read.
-        why: String,
-        /// The digests of the agent secrets found in its parents, which are
-        /// read all the same; empty when none was found or none could be reached.
-        above: Vec<Digest>,
+    /// The request carried the person token in the daemon's file, or was made
+    /// inside the daemon.
+    Person,
+    /// It did not prove it: it carried no person token, or one the daemon could
+    /// not match.
+    Unproven {
+        /// Why a token it carried could not be matched, naming the file, such as
+        /// a file others may read or one that holds another token; none when it
+        /// carried no token.
+        why: Option<String>,
     },
-    /// Not looked at: the platform has no process tree to read (macOS), or the
-    /// request was made inside the daemon.
-    Unchecked,
+}
+
+impl Peer {
+    /// A request that carried no person token.
+    pub const NONE: Self = Self::Unproven { why: None };
 }
 
 /// A request's sender, as far as the daemon can tell.
@@ -66,11 +72,8 @@ pub struct Sender {
     pub by: Option<AgentId>,
     /// The digest of the secret the request carried.
     pub proof: Option<Digest>,
-    /// What the daemon learned about the sending process.
+    /// Whether it proved it came from the person.
     pub peer: Peer,
-    /// Whether the request says it came through `temet-work relay`, from
-    /// another machine whose processes the daemon cannot see.
-    pub relayed: bool,
 }
 
 impl World {
@@ -86,24 +89,11 @@ impl World {
     /// A request that names an agent needs that agent's secret, for every
     /// command, reads included; an agent started before secrets existed (no
     /// digest on record) is taken by its id until it ends. A request that names
-    /// an agent whose session has ended is refused. Either way, a secret this daemon
-    /// gave another agent in the sender's process tree refuses it. A request
-    /// that names no agent may read anything; one that changes something is
-    /// refused when it carries an agent's secret, comes from inside an agent's
-    /// process tree, or through the relay. Named or not, a command that changes
-    /// something is refused from a process that cannot be read.
+    /// an agent whose session has ended is refused. A request that names no
+    /// agent may read anything; one that changes something is refused when it
+    /// carries an agent's secret, and otherwise unless it carried the person
+    /// token ([`Peer::Person`]).
     pub fn admit(&self, sender: &Sender, command: &Command) -> Result<(), String> {
-        let (digests, unreadable) = match &sender.peer {
-            Peer::Read(digests) => (digests.as_slice(), None),
-            Peer::Unreadable { why, above } => (above.as_slice(), Some(why)),
-            Peer::Unchecked => (Default::default(), None),
-        };
-        let mut found: Vec<&AgentId> = digests
-            .iter()
-            .filter_map(|d| self.holder(d).map(|a| &a.id))
-            .collect();
-        found.sort();
-        found.dedup();
         let carried = sender.proof.as_ref().and_then(|p| self.holder(p));
         let Some(by) = &sender.by else {
             if !command.changes() {
@@ -117,27 +107,18 @@ impl World {
                     agent.id
                 ));
             }
-            if let Some(agent) = found.first() {
-                return Err(format!(
-                    "{name} names no agent but comes from inside {agent}'s process tree: an \
-                     agent may not run a person's command; a person runs it from a shell \
-                     outside any agent's terminal"
-                ));
-            }
-            if let Some(why) = unreadable {
-                return Err(format!(
-                    "{name} names no agent, and the process that sent it cannot be read ({why}), \
-                     so it cannot be told from an agent's"
-                ));
-            }
-            if sender.relayed {
-                return Err(format!(
-                    "{name} names no agent and came through temet-work relay from another \
-                     machine, where the daemon cannot see who sent it: run it on the daemon's \
-                     machine"
-                ));
-            }
-            return Ok(());
+            return match &sender.peer {
+                Peer::Person => Ok(()),
+                Peer::Unproven { why: None } => Err(format!(
+                    "{name} is a person's command and the request carries no person token: an \
+                     agent may not run it; a person runs it from a terminal, or with \
+                     {PERSON_VAR} set"
+                )),
+                Peer::Unproven { why: Some(why) } => Err(format!(
+                    "{name} is a person's command and the person token it carries could not be \
+                     checked: {why}"
+                )),
+            };
         };
         let Some(agent) = self.agents.get(by) else {
             return Err(format!("{by} is not an agent this daemon started"));
@@ -151,44 +132,21 @@ impl World {
             ));
         }
         match (&agent.secret_digest, &sender.proof, carried) {
-            (_, _, Some(other)) if other.id != *by => {
-                return Err(format!(
-                    "the request names {by} but carries {}'s secret, not {by}'s",
-                    other.id
-                ));
-            }
-            (Some(_), None, _) => {
-                return Err(format!(
-                    "the request names {by} but carries no secret: {by}'s commands need the \
-                     TEMET_WORK_AGENT_TOKEN it was started with"
-                ));
-            }
-            (Some(digest), Some(proof), _) if digest != proof => {
-                return Err(format!(
-                    "the request names {by} but its secret is wrong: {by}'s commands need the \
-                     TEMET_WORK_AGENT_TOKEN it was started with"
-                ));
-            }
+            (_, _, Some(other)) if other.id != *by => Err(format!(
+                "the request names {by} but carries {}'s secret, not {by}'s",
+                other.id
+            )),
+            (Some(_), None, _) => Err(format!(
+                "the request names {by} but carries no secret: {by}'s commands need the \
+                 TEMET_WORK_AGENT_TOKEN it was started with"
+            )),
+            (Some(digest), Some(proof), _) if digest != proof => Err(format!(
+                "the request names {by} but its secret is wrong: {by}'s commands need the \
+                 TEMET_WORK_AGENT_TOKEN it was started with"
+            )),
             // The right secret, or an agent started before secrets, taken by its id.
-            _ => {}
+            _ => Ok(()),
         }
-        if let Some(other) = found.iter().find(|a| **a != by) {
-            return Err(format!(
-                "the request names {by} but comes from inside {other}'s process tree, which \
-                 holds {other}'s secret"
-            ));
-        }
-        // A client keeps its connection open until the reply, so an agent's own
-        // is alive and readable; one that is not may hold anything.
-        if let Some(why) = unreadable
-            && command.changes()
-        {
-            return Err(format!(
-                "the request names {by}, but the process that sent it could not be read ({why}), \
-                 so it cannot be told from another agent's"
-            ));
-        }
-        Ok(())
     }
 }
 
@@ -326,21 +284,6 @@ mod tests {
             by: by.map(AgentId::new),
             proof: proof.map(d),
             peer,
-            relayed: false,
-        }
-    }
-
-    fn relayed(by: Option<&str>, proof: Option<&str>, peer: Peer) -> Sender {
-        Sender {
-            relayed: true,
-            ..sender(by, proof, peer)
-        }
-    }
-
-    fn unreadable(why: &str, above: Vec<Digest>) -> Peer {
-        Peer::Unreadable {
-            why: why.into(),
-            above,
         }
     }
 
@@ -353,9 +296,144 @@ mod tests {
         }
     }
 
+    /// Every command that is a person's alone, as the issue names them, and the
+    /// other person's commands that change something.
+    fn persons() -> Vec<Command> {
+        let issue = IssueId::new("ankh", "1");
+        vec![
+            Command::Hold,
+            Command::Resume,
+            Command::Move {
+                issue: issue.clone(),
+                stage: crate::view::StageWord::New,
+            },
+            Command::Overturn {
+                decision: crate::ids::DecisionId(1),
+                option: 1,
+                reason: "Vimes says no".into(),
+            },
+            Command::Set {
+                target: crate::settings::Target::Global,
+                role: None,
+                key: "model".into(),
+                value: "opus".into(),
+            },
+            Command::Proposal {
+                rule: RuleId(1),
+                keep: true,
+            },
+            Command::Refine {
+                issue: issue.clone(),
+                title: Some("The gate shuts at dusk".into()),
+                checks: None,
+                send: true,
+            },
+            Command::Stop {
+                agent: AgentId::new("reviewer-1"),
+            },
+            Command::Start { issue },
+        ]
+    }
+
+    fn reads() -> Vec<Command> {
+        vec![
+            Command::Status,
+            Command::View,
+            Command::Issue {
+                issue: IssueId::new("ankh", "1"),
+            },
+            Command::Closed {
+                group: GroupId::new("watch"),
+            },
+            Command::Screen {
+                agent: AgentId::new("author-1"),
+            },
+            Command::Settings {
+                target: crate::settings::Target::Global,
+                role: None,
+            },
+        ]
+    }
+
     #[test]
     fn digest_from_bytes_is_lowercase_hex() {
         assert_eq!(Digest::from_bytes(&[0, 0xab, 0x10]).0, "00ab10");
+    }
+
+    #[test]
+    fn a_persons_change_needs_the_person_token() {
+        let w = world();
+        for command in persons() {
+            assert!(command.changes(), "{command:?}");
+            let name = command.name();
+            let why = w
+                .admit(&sender(None, None, Peer::NONE), &command)
+                .expect_err("no person token");
+            assert_eq!(
+                why,
+                format!(
+                    "{name} is a person's command and the request carries no person token: an \
+                     agent may not run it; a person runs it from a terminal, or with \
+                     TEMET_WORK_PERSON_TOKEN set"
+                )
+            );
+            assert_eq!(
+                w.admit(&sender(None, None, Peer::Person), &command),
+                Ok(()),
+                "{command:?}"
+            );
+        }
+        for read in reads() {
+            assert_eq!(
+                w.admit(&sender(None, None, Peer::NONE), &read),
+                Ok(()),
+                "{read:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_person_token_that_could_not_be_checked_says_why() {
+        let w = world();
+        let peer = Peer::Unproven {
+            why: Some(
+                "the token file /home/vimes/.config/temet-work/person-token can be read \
+                       or changed by others than its user (mode 0644)"
+                    .into(),
+            ),
+        };
+        let why = w
+            .admit(&sender(None, None, peer), &Command::Hold)
+            .expect_err("refused");
+        assert!(
+            why.starts_with("hold is a person's command and the person token it carries could not")
+                && why.contains("person-token")
+                && why.contains("0644"),
+            "{why}"
+        );
+    }
+
+    #[test]
+    fn an_agents_secret_refuses_a_persons_command_even_with_the_person_token() {
+        let w = world();
+        for command in persons() {
+            let name = command.name();
+            let why = w
+                .admit(&sender(None, Some("a"), Peer::Person), &command)
+                .expect_err("an agent's secret");
+            assert_eq!(
+                why,
+                format!(
+                    "{name} names no agent but carries author-1's secret: an agent may not run \
+                     a person's command"
+                )
+            );
+        }
+        // A secret no agent of this daemon holds is no agent's.
+        assert_eq!(
+            w.admit(&sender(None, Some("f"), Peer::Person), &Command::Hold),
+            Ok(())
+        );
     }
 
     #[test]
@@ -363,68 +441,38 @@ mod tests {
         let w = world();
         let review = |s: Sender| w.admit(&s, &approve());
         assert_eq!(
-            review(sender(Some("reviewer-1"), Some("b"), Peer::Unchecked)),
+            review(sender(Some("reviewer-1"), Some("b"), Peer::NONE)),
             Ok(())
         );
-        let missing = review(sender(Some("reviewer-1"), None, Peer::Unchecked)).expect_err("no");
+        let missing = review(sender(Some("reviewer-1"), None, Peer::NONE)).expect_err("no");
         assert!(
             missing.contains("reviewer-1") && missing.contains("no secret"),
             "{missing}"
         );
-        let wrong = review(sender(Some("reviewer-1"), Some("c"), Peer::Unchecked)).expect_err("no");
+        let wrong = review(sender(Some("reviewer-1"), Some("c"), Peer::NONE)).expect_err("no");
         assert!(
             wrong.contains("reviewer-1") && wrong.contains("wrong"),
             "{wrong}"
         );
-        let swapped =
-            review(sender(Some("reviewer-1"), Some("a"), Peer::Unchecked)).expect_err("no");
+        let swapped = review(sender(Some("reviewer-1"), Some("a"), Peer::NONE)).expect_err("no");
         assert_eq!(
             swapped,
             "the request names reviewer-1 but carries author-1's secret, not reviewer-1's"
         );
-        let unknown =
-            review(sender(Some("reviewer-9"), Some("b"), Peer::Unchecked)).expect_err("no");
+        let unknown = review(sender(Some("reviewer-9"), Some("b"), Peer::NONE)).expect_err("no");
         assert_eq!(unknown, "reviewer-9 is not an agent this daemon started");
         // Reads too: any request that names an agent.
-        let status = w.admit(
-            &sender(Some("reviewer-1"), None, Peer::Unchecked),
-            &Command::Status,
-        );
-        assert!(status.is_err());
-        let unnamed = sender(Some("reviewer-1"), None, Peer::Unchecked);
+        let unnamed = sender(Some("reviewer-1"), None, Peer::NONE);
+        assert!(w.admit(&unnamed, &Command::Status).is_err());
         assert_eq!(
             w.admit(&unnamed, &Command::View),
             w.admit(&unnamed, &Command::Status)
         );
-        let named = sender(Some("reviewer-1"), Some("b"), Peer::Unchecked);
+        let named = sender(Some("reviewer-1"), Some("b"), Peer::NONE);
         assert_eq!(w.admit(&named, &Command::View), Ok(()));
-        // Through the relay, from a clean tree, the secret is proof enough.
-        assert_eq!(
-            review(relayed(Some("reviewer-1"), Some("b"), Peer::Read(vec![]))),
-            Ok(())
-        );
-    }
-
-    #[test]
-    fn marking_a_request_as_relayed_does_not_skip_the_process_tree() {
-        let w = world();
-        // author-1 sends reviewer-1's stolen secret, marked as if it came
-        // through the relay.
-        let why = w
-            .admit(
-                &relayed(Some("reviewer-1"), Some("b"), Peer::Read(vec![d("a")])),
-                &approve(),
-            )
-            .expect_err("refused");
-        assert!(why.contains("inside author-1's process tree"), "{why}");
-        let keep = Command::Proposal {
-            rule: RuleId(1),
-            keep: true,
-        };
-        let why = w
-            .admit(&relayed(None, None, Peer::Read(vec![d("a")])), &keep)
-            .expect_err("refused");
-        assert!(why.contains("inside author-1's process tree"), "{why}");
+        // The person token makes no agent's request the person's.
+        let person = sender(Some("reviewer-1"), None, Peer::Person);
+        assert_eq!(review(person), Err(missing));
     }
 
     #[test]
@@ -436,33 +484,17 @@ mod tests {
             reason: "fine".into(),
         };
         assert_eq!(
-            w.admit(&sender(Some("arbiter-1"), None, Peer::Read(vec![])), &rule),
+            w.admit(&sender(Some("arbiter-1"), None, Peer::NONE), &rule),
             Ok(())
-        );
-        // Unless the sender's own process tree holds another agent's secret.
-        let why = w
-            .admit(
-                &sender(Some("arbiter-1"), None, Peer::Read(vec![d("a")])),
-                &rule,
-            )
-            .expect_err("refused");
-        assert!(
-            why.contains("arbiter-1") && why.contains("author-1's process tree"),
-            "{why}"
         );
     }
 
     #[test]
     fn an_agent_that_has_ended_is_refused_however_the_request_came() {
         let w = world();
-        // The ended reviewer with no digest, named with no secret: through the
-        // relay from a clean tree, and where no tree can be read.
-        for s in [
-            relayed(Some("reviewer-0"), None, Peer::Read(vec![])),
-            sender(Some("reviewer-0"), None, Peer::Unchecked),
-        ] {
+        for peer in [Peer::NONE, Peer::Person] {
             assert_eq!(
-                w.admit(&s, &approve()),
+                w.admit(&sender(Some("reviewer-0"), None, peer), &approve()),
                 Err(
                     "reviewer-0 has ended, so no request may name it; an agent the issue \
                      still needs is started again with a new id"
@@ -473,301 +505,20 @@ mod tests {
         // An ended agent with a digest, even with its own secret, and for a read.
         let why = w
             .admit(
-                &sender(Some("reviewer-2"), Some("e"), Peer::Unchecked),
+                &sender(Some("reviewer-2"), Some("e"), Peer::NONE),
                 &Command::Status,
             )
             .expect_err("refused");
         assert!(why.starts_with("reviewer-2 has ended"), "{why}");
         let view = w.admit(
-            &sender(Some("reviewer-2"), Some("e"), Peer::Unchecked),
+            &sender(Some("reviewer-2"), Some("e"), Peer::NONE),
             &Command::View,
         );
         assert_eq!(view, Err(why));
     }
 
     #[test]
-    fn another_agents_secret_in_the_process_tree_refuses_a_stolen_one() {
-        let w = world();
-        // author-1 read reviewer-1's secret and sends it as reviewer-1.
-        let why = w
-            .admit(
-                &sender(Some("reviewer-1"), Some("b"), Peer::Read(vec![d("a")])),
-                &approve(),
-            )
-            .expect_err("refused");
-        assert_eq!(
-            why,
-            "the request names reviewer-1 but comes from inside author-1's process tree, \
-             which holds author-1's secret"
-        );
-        // Its own secret in the tree, and one from another daemon, are fine.
-        assert_eq!(
-            w.admit(
-                &sender(
-                    Some("reviewer-1"),
-                    Some("b"),
-                    Peer::Read(vec![d("b"), d("f")])
-                ),
-                &approve()
-            ),
-            Ok(())
-        );
-    }
-
-    #[test]
-    fn secrets_found_above_an_unreadable_sender_count() {
-        let w = world();
-        let why = w
-            .admit(
-                &sender(
-                    Some("reviewer-1"),
-                    Some("b"),
-                    unreadable("process 40: denied", vec![d("a")]),
-                ),
-                &approve(),
-            )
-            .expect_err("refused");
-        assert_eq!(
-            why,
-            "the request names reviewer-1 but comes from inside author-1's process tree, \
-             which holds author-1's secret"
-        );
-    }
-
-    #[test]
-    fn a_named_agents_change_from_an_unreadable_sender_is_refused_and_reads_answer() {
-        let w = world();
-        // Nothing found above it, or only the named agent's own secret.
-        for above in [vec![], vec![d("f")], vec![d("b")]] {
-            let s = sender(
-                Some("reviewer-1"),
-                Some("b"),
-                unreadable("process 40 has ended", above),
-            );
-            assert_eq!(
-                w.admit(&s, &approve()),
-                Err(
-                    "the request names reviewer-1, but the process that sent it could not be read \
-                     (process 40 has ended), so it cannot be told from another agent's"
-                        .into()
-                )
-            );
-            for read in [
-                Command::Status,
-                Command::View,
-                Command::Issue {
-                    issue: IssueId::new("ankh", "1"),
-                },
-                Command::Closed {
-                    group: GroupId::new("watch"),
-                },
-                Command::Screen {
-                    agent: AgentId::new("author-1"),
-                },
-                Command::Settings {
-                    target: crate::settings::Target::Global,
-                    role: None,
-                },
-            ] {
-                assert_eq!(w.admit(&s, &read), Ok(()), "{read:?}");
-            }
-        }
-        // An agent started before secrets is no exception.
-        let rule = Command::Rule {
-            issue: IssueId::new("ankh", "1"),
-            approve: true,
-            reason: "fine".into(),
-        };
-        let s = sender(
-            Some("arbiter-1"),
-            None,
-            unreadable("SO_PEERCRED: no", vec![]),
-        );
-        let why = w.admit(&s, &rule).expect_err("refused");
-        assert!(
-            why.contains("arbiter-1") && why.contains("SO_PEERCRED: no"),
-            "{why}"
-        );
-    }
-
-    #[test]
-    fn a_person_command_from_inside_an_agent_is_refused_and_reads_still_answer() {
-        let w = world();
-        let keep = Command::Proposal {
-            rule: RuleId(1),
-            keep: true,
-        };
-        let inside = Peer::Read(vec![d("a")]);
-        let why = w
-            .admit(&sender(None, None, inside.clone()), &keep)
-            .expect_err("refused");
-        assert!(
-            why.starts_with("proposal names no agent but comes from inside author-1's"),
-            "{why}"
-        );
-        for read in [
-            Command::Status,
-            Command::View,
-            Command::Screen {
-                agent: AgentId::new("author-1"),
-            },
-        ] {
-            assert_eq!(w.admit(&sender(None, None, inside.clone()), &read), Ok(()));
-        }
-        // Outside any agent, and with only another daemon's secrets around.
-        assert_eq!(
-            w.admit(&sender(None, None, Peer::Read(vec![])), &keep),
-            Ok(())
-        );
-        assert_eq!(
-            w.admit(&sender(None, None, Peer::Read(vec![d("f")])), &keep),
-            Ok(())
-        );
-        assert_eq!(w.admit(&sender(None, None, Peer::Unchecked), &keep), Ok(()));
-    }
-
-    #[test]
-    fn a_move_is_refused_from_an_agent_however_it_comes() {
-        let w = world();
-        let back = Command::Move {
-            issue: IssueId::new("ankh", "1"),
-            stage: crate::view::StageWord::New,
-        };
-        let carried = w
-            .admit(&sender(None, Some("a"), Peer::Read(vec![])), &back)
-            .expect_err("refused");
-        assert!(
-            carried.starts_with("move names no agent but carries author-1's secret"),
-            "{carried}"
-        );
-        let inside = w
-            .admit(&sender(None, None, Peer::Read(vec![d("b")])), &back)
-            .expect_err("refused");
-        assert!(
-            inside.starts_with("move names no agent but comes from inside reviewer-1's"),
-            "{inside}"
-        );
-        let above = w
-            .admit(
-                &sender(None, None, unreadable("process 9: gone", vec![d("a")])),
-                &back,
-            )
-            .expect_err("refused");
-        assert!(above.contains("inside author-1's process tree"), "{above}");
-        let unread = w
-            .admit(
-                &sender(None, None, unreadable("process 9: gone", vec![])),
-                &back,
-            )
-            .expect_err("refused");
-        assert!(unread.contains("process 9: gone"), "{unread}");
-        let far = w
-            .admit(&relayed(None, None, Peer::Read(vec![])), &back)
-            .expect_err("refused");
-        assert!(far.contains("temet-work relay"), "{far}");
-        // From a person's shell, outside any agent.
-        assert_eq!(
-            w.admit(&sender(None, None, Peer::Read(vec![])), &back),
-            Ok(())
-        );
-    }
-
-    #[test]
-    fn stop_and_start_are_a_persons_and_refused_as_every_persons_command_is() {
-        let w = world();
-        let commands = [
-            Command::Stop {
-                agent: AgentId::new("reviewer-1"),
-            },
-            Command::Start {
-                issue: IssueId::new("ankh", "1"),
-            },
-        ];
-        for command in &commands {
-            assert!(command.changes(), "{command:?}");
-            let name = command.name();
-            // From inside an agent's process tree with both variables unset.
-            let why = w
-                .admit(&sender(None, None, Peer::Read(vec![d("a")])), command)
-                .expect_err("refused");
-            assert!(
-                why.starts_with(&format!(
-                    "{name} names no agent but comes from inside author-1's process tree"
-                )),
-                "{why}"
-            );
-            // Carrying an agent's secret, from a process that cannot be read,
-            // and through the relay from another machine.
-            let carried = w
-                .admit(&sender(None, Some("a"), Peer::Read(vec![])), command)
-                .expect_err("refused");
-            assert!(carried.contains("carries author-1's secret"), "{carried}");
-            let unread = w
-                .admit(
-                    &sender(None, None, unreadable("process 7: gone", vec![])),
-                    command,
-                )
-                .expect_err("refused");
-            assert!(unread.contains("cannot be read"), "{unread}");
-            let far = w
-                .admit(&relayed(None, None, Peer::Read(vec![])), command)
-                .expect_err("refused");
-            assert!(far.contains("temet-work relay"), "{far}");
-            // A person's shell outside any agent.
-            assert_eq!(
-                w.admit(&sender(None, None, Peer::Read(vec![])), command),
-                Ok(())
-            );
-        }
-    }
-
-    #[test]
-    fn a_person_command_that_cannot_be_traced_is_refused_saying_why() {
-        let w = world();
-        let set = Command::Set {
-            target: crate::settings::Target::Global,
-            role: None,
-            key: "model".into(),
-            value: "opus".into(),
-        };
-        let carried = w
-            .admit(&sender(None, Some("a"), Peer::Read(vec![])), &set)
-            .expect_err("refused");
-        assert!(carried.contains("carries author-1's secret"), "{carried}");
-        let why = w
-            .admit(
-                &sender(None, None, unreadable("process 7: gone", vec![])),
-                &set,
-            )
-            .expect_err("refused");
-        assert!(why.contains("process 7: gone"), "{why}");
-        // A secret found above an unreadable sender names the agent.
-        let why = w
-            .admit(
-                &sender(None, None, unreadable("process 7: gone", vec![d("a")])),
-                &set,
-            )
-            .expect_err("refused");
-        assert!(why.contains("inside author-1's process tree"), "{why}");
-        let far = w
-            .admit(&relayed(None, None, Peer::Read(vec![])), &set)
-            .expect_err("refused");
-        assert!(
-            far.contains("temet-work relay") && far.contains("run it on the daemon's machine"),
-            "{far}"
-        );
-        assert_eq!(
-            w.admit(&relayed(None, None, Peer::Read(vec![])), &Command::Status),
-            Ok(())
-        );
-        assert_eq!(
-            w.admit(&relayed(None, None, Peer::Read(vec![])), &Command::View),
-            Ok(())
-        );
-    }
-
-    #[test]
-    fn admit_refuses_a_refine_from_an_agent_however_it_came() {
+    fn a_refine_named_as_its_agent_is_admitted_and_the_loop_refuses_it() {
         let w = world();
         let refine = Command::Refine {
             issue: IssueId::new("ankh", "1"),
@@ -775,40 +526,8 @@ mod tests {
             checks: None,
             send: true,
         };
-        let carried = w
-            .admit(&sender(None, Some("a"), Peer::Read(vec![])), &refine)
-            .expect_err("an agent's secret");
-        assert!(
-            carried.starts_with("refine names no agent but carries author-1's secret"),
-            "{carried}"
-        );
-        let inside = w
-            .admit(&sender(None, None, Peer::Read(vec![d("b")])), &refine)
-            .expect_err("an agent's process tree");
-        assert!(
-            inside.starts_with("refine names no agent but comes from inside reviewer-1's"),
-            "{inside}"
-        );
-        let unread = w
-            .admit(
-                &sender(None, None, unreadable("process 7: gone", vec![])),
-                &refine,
-            )
-            .expect_err("a process that cannot be read");
-        assert!(unread.contains("process 7: gone"), "{unread}");
-        let far = w
-            .admit(&relayed(None, None, Peer::Read(vec![])), &refine)
-            .expect_err("relayed");
-        assert!(
-            far.starts_with("refine names no agent and came through temet-work relay"),
-            "{far}"
-        );
-        // Named as the agent with its own secret, the loop refuses it as an agent's.
         assert_eq!(
-            w.admit(
-                &sender(Some("author-1"), Some("a"), Peer::Read(vec![d("a")])),
-                &refine
-            ),
+            w.admit(&sender(Some("author-1"), Some("a"), Peer::NONE), &refine),
             Ok(())
         );
         let why = w
@@ -817,11 +536,6 @@ mod tests {
         assert!(
             why.starts_with("refine is a person's: author-1 is an agent"),
             "{why}"
-        );
-        // A person outside any agent is taken at their word.
-        assert_eq!(
-            w.admit(&sender(None, None, Peer::Read(vec![])), &refine),
-            Ok(())
         );
     }
 }

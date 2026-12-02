@@ -16,6 +16,30 @@ pub const AGENT_VAR: &str = "TEMET_WORK_AGENT";
 /// ([`crate::sender`]).
 pub const SECRET_VAR: &str = "TEMET_WORK_AGENT_TOKEN";
 
+/// The environment variable that gives the command line the person token
+/// instead of its file ([`person_token_path`]). A command that changes
+/// something and names no agent needs that token ([`crate::sender`]). Every
+/// agent is started with it set to empty, which tells the command line it runs
+/// in an agent's shell and must not read the file.
+pub const PERSON_VAR: &str = "TEMET_WORK_PERSON_TOKEN";
+
+/// The person-token file, from the values of `XDG_CONFIG_HOME` and `HOME`, each
+/// `None` when unset; an empty value counts as unset:
+/// `$XDG_CONFIG_HOME/temet-work/person-token`, else
+/// `$HOME/.config/temet-work/person-token`. Reading the environment and the
+/// file is left to the caller.
+pub fn person_token_path(
+    xdg_config_home: Option<&std::ffi::OsStr>,
+    home: Option<&std::ffi::OsStr>,
+) -> PathBuf {
+    let set = |v: Option<&std::ffi::OsStr>| v.filter(|v| !v.is_empty()).map(PathBuf::from);
+    set(xdg_config_home)
+        .or_else(|| set(home).map(|h| h.join(".config")))
+        .unwrap_or_default()
+        .join("temet-work")
+        .join("person-token")
+}
+
 /// A program to start: its arguments, first the program itself, and the
 /// environment variables it adds. Its `Debug` form hides the value of
 /// [`SECRET_VAR`].
@@ -144,4 +168,27 @@ pub enum ResumeRun {
         /// Why not.
         why: String,
     },
+}
+
+#[cfg(test)]
+mod tests {
+    use super::person_token_path;
+    use std::ffi::OsStr;
+    use std::path::PathBuf;
+
+    #[test]
+    fn the_person_token_is_in_xdg_config_home_else_in_home_and_an_empty_one_is_unset() {
+        let xdg = Some(OsStr::new("/srv/vimes/config"));
+        let home = Some(OsStr::new("/home/vimes"));
+        assert_eq!(
+            person_token_path(xdg, home),
+            PathBuf::from("/srv/vimes/config/temet-work/person-token")
+        );
+        for unset in [None, Some(OsStr::new(""))] {
+            assert_eq!(
+                person_token_path(unset, home),
+                PathBuf::from("/home/vimes/.config/temet-work/person-token")
+            );
+        }
+    }
 }

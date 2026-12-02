@@ -27,7 +27,7 @@ fn host() -> (Host, Arc<FakeMirror>) {
 }
 
 fn ask(host: &mut Host, now_ms: u64, command: Command) -> Reply {
-    socket::answer(host, now_ms, &Request::new(None, command), &Peer::Unchecked).expect("answer")
+    socket::answer(host, now_ms, &Request::new(None, command), &Peer::Person).expect("answer")
 }
 
 fn kettle() -> Command {

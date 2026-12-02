@@ -424,7 +424,8 @@ impl Command {
     }
 }
 
-/// A command and who sent it. Its `Debug` form hides the secret.
+/// A command and who sent it. Its `Debug` form hides the secret and the person
+/// token.
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Request {
     /// The agent that sent it; `None` for a person.
@@ -433,7 +434,13 @@ pub struct Request {
     /// ([`SECRET_VAR`](crate::launch::SECRET_VAR)), when it has one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub secret: Option<String>,
-    /// Set by `temet-work relay`: the request came from another machine.
+    /// The person token ([`PERSON_VAR`](crate::launch::PERSON_VAR)), when a
+    /// person sent it: a command that changes something and names no agent
+    /// needs it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub person: Option<String>,
+    /// Set by `temet-work relay`: the request came from another machine. It
+    /// says where the request came from and decides nothing.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub relayed: bool,
     /// The command.
@@ -441,11 +448,13 @@ pub struct Request {
 }
 
 impl Request {
-    /// A request from `by`, or from a person, carrying no secret.
+    /// A request from `by`, or from a person, carrying no secret and no person
+    /// token.
     pub fn new(by: Option<AgentId>, command: Command) -> Self {
         Self {
             by,
             secret: None,
+            person: None,
             relayed: false,
             command,
         }
@@ -457,6 +466,7 @@ impl std::fmt::Debug for Request {
         f.debug_struct("Request")
             .field("by", &self.by)
             .field("secret", &self.secret.as_ref().map(|_| "<hidden>"))
+            .field("person", &self.person.as_ref().map(|_| "<hidden>"))
             .field("relayed", &self.relayed)
             .field("command", &self.command)
             .finish()
