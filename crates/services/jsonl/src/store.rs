@@ -370,11 +370,17 @@ impl Store for LogStore {
                     at_ms: e.at_ms,
                     stream,
                     seq: *seq,
+                    daemon: String::new(),
                     event: e.event,
                 });
             }
             let next = events.last().map_or(after, |f: &Followed| f.cursor);
-            Ok(Page { events, next, more })
+            Ok(Page {
+                events,
+                next,
+                more,
+                unread: None,
+            })
         })
     }
 }

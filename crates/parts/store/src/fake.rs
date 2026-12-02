@@ -15,7 +15,8 @@ use temet_work_core::model::Stage;
 use temet_work_core::{Batch, Event, Loaded, Object, ObjectKey, Stream};
 
 use crate::contract::{
-    Claim, Cursor, Followed, Follower, Page, Pruned, Retention, checked_claims, lost_claim,
+    Claim, Cursor, Followed, Follower, Held, Holders, Page, Pruned, Retention, Unread,
+    checked_claims, held_by_another, lost_claim, written,
 };
 use crate::{Call, Store, StoreError};
 
@@ -55,6 +56,10 @@ struct Lease {
 #[derive(Default)]
 struct Inner {
     events: Vec<Followed>,
+    /// Events a newer build wrote, which this one cannot read.
+    unread: Vec<Unread>,
+    /// The last position given out.
+    position: u64,
     objects: Loaded,
     /// Each stream's last number.
     seqs: BTreeMap<Stream, u64>,
@@ -142,6 +147,29 @@ impl Fake {
         self.inner().now_ms += ms;
     }
 
+    /// Keeps an event of `kind` on `stream` that this build cannot read, as
+    /// a newer build's daemon would.
+    pub fn write_unread(&self, stream: &Stream, kind: &str) {
+        let mut inner = self.inner();
+        inner.xid += 1;
+        inner.position += 1;
+        let cursor = Cursor {
+            xid: inner.xid,
+            position: inner.position,
+        };
+        inner.unread.push(Unread {
+            cursor,
+            stream: stream.clone(),
+            kind: kind.to_string(),
+            why: format!("this build has no event {kind}"),
+        });
+        let followers = std::mem::take(&mut inner.following);
+        drop(inner);
+        for w in followers {
+            w.wake();
+        }
+    }
+
     /// Makes the claim on `on` lapse now, as if its daemon stopped renewing.
     pub fn expire(&self, on: &Stream) {
         let mut inner = self.inner();
@@ -151,15 +179,20 @@ impl Fake {
         }
     }
 
-    /// Takes `on` for this handle when it is free, lapsed or this daemon's.
-    fn take(&self, inner: &mut Inner, on: &Stream) -> Option<Claim> {
+    /// Takes `on` for this handle when it is free or this daemon's, or, with
+    /// `seen`, when it is still as seen and has lapsed.
+    fn take(&self, inner: &mut Inner, on: &Stream, seen: Option<&Claim>) -> Option<Claim> {
         let now = inner.now_ms;
         let until_ms = now + LEASE_MS;
-        let epoch = match inner.claims.get(on) {
-            None => 1,
-            Some(l) if l.daemon == self.daemon => l.epoch,
-            Some(l) if l.until_ms <= now => l.epoch + 1,
-            Some(_) => return None,
+        let epoch = match (inner.claims.get(on), seen) {
+            (None, None) => 1,
+            (Some(l), None) if l.daemon == self.daemon => l.epoch,
+            (Some(l), Some(seen))
+                if l.epoch == seen.epoch && l.until_ms == seen.until_ms && l.until_ms <= now =>
+            {
+                l.epoch + 1
+            }
+            _ => return None,
         };
         inner.claims.insert(
             on.clone(),
@@ -183,17 +216,24 @@ fn wanted(kinds: &[String], event: &Event) -> bool {
 }
 
 fn page(inner: &Inner, after: Cursor, kinds: &[String], limit: usize) -> Page {
+    let unread = inner.unread.iter().find(|u| u.cursor > after).cloned();
+    let before = |c: Cursor| unread.as_ref().is_none_or(|u| c < u.cursor);
     let mut events: Vec<Followed> = inner
         .events
         .iter()
-        .filter(|f| f.cursor > after && wanted(kinds, &f.event))
+        .filter(|f| f.cursor > after && before(f.cursor) && wanted(kinds, &f.event))
         .take(limit.saturating_add(1))
         .cloned()
         .collect();
     let more = events.len() > limit;
     events.truncate(limit);
     let next = events.last().map_or(after, |f| f.cursor);
-    Page { events, next, more }
+    Page {
+        events,
+        next,
+        more,
+        unread: unread.filter(|_| !more),
+    }
 }
 
 impl Store for Fake {
@@ -274,6 +314,13 @@ impl Store for Fake {
                 if let Some(why) = inner.fail.take() {
                     return Err(StoreError(why));
                 }
+                for on in written(&batches) {
+                    if let Some(l) = inner.claims.get(&on)
+                        && l.daemon != store.daemon
+                    {
+                        return Err(held_by_another(&on, &l.daemon));
+                    }
+                }
                 for (on, epoch) in &checked {
                     let ours = inner
                         .claims
@@ -294,12 +341,14 @@ impl Store for Fake {
                         let seq = inner.seqs.entry(stream.clone()).or_default();
                         *seq += 1;
                         let seq = *seq;
-                        let position = inner.events.len() as u64 + 1;
+                        inner.position += 1;
+                        let position = inner.position;
                         inner.events.push(Followed {
                             cursor: Cursor { xid, position },
                             at_ms: *at_ms,
                             stream,
                             seq,
+                            daemon: store.daemon.clone(),
                             event: event.clone(),
                         });
                     }
@@ -332,14 +381,38 @@ impl Store for Fake {
     }
 
     fn claim(&self, on: Stream) -> Call<'_, Result<Option<Claim>, StoreError>> {
-        let got = self.take(&mut self.inner(), &on);
+        let got = self.take(&mut self.inner(), &on, None);
         Box::pin(async move { Ok(got) })
+    }
+
+    fn take_over(&self, seen: Claim) -> Call<'_, Result<Option<Claim>, StoreError>> {
+        let got = self.take(&mut self.inner(), &seen.on, Some(&seen));
+        Box::pin(async move { Ok(got) })
+    }
+
+    fn claims(&self) -> Call<'_, Result<Holders, StoreError>> {
+        let inner = self.inner();
+        let holders = Holders {
+            now_ms: inner.now_ms,
+            held: inner
+                .claims
+                .iter()
+                .map(|(on, l)| Held {
+                    daemon: l.daemon.clone(),
+                    claim: Claim {
+                        on: on.clone(),
+                        epoch: l.epoch,
+                        until_ms: l.until_ms,
+                    },
+                })
+                .collect(),
+        };
+        Box::pin(async move { Ok(holders) })
     }
 
     fn claim_next(&self, projects: Vec<ProjectId>) -> Call<'_, Result<Option<Claim>, StoreError>> {
         let got = {
             let mut inner = self.inner();
-            let now = inner.now_ms;
             let mut ready: Vec<(u64, Stream)> = inner
                 .objects
                 .objects
@@ -352,11 +425,11 @@ impl Store for Fake {
                     }
                     _ => None,
                 })
-                .filter(|(_, s)| inner.claims.get(s).is_none_or(|l| l.until_ms <= now))
+                .filter(|(_, s)| !inner.claims.contains_key(s))
                 .collect();
             ready.sort();
             match ready.into_iter().next() {
-                Some((_, on)) => self.take(&mut inner, &on),
+                Some((_, on)) => self.take(&mut inner, &on, None),
                 None => None,
             }
         };
@@ -400,7 +473,7 @@ impl Follower for FakeFollower {
         Box::pin(std::future::poll_fn(move |cx| {
             let mut inner = self.fake.inner();
             let got = page(&inner, self.cursor, &self.kinds, 1_000);
-            if got.events.is_empty() {
+            if got.events.is_empty() && got.unread.is_none() {
                 inner.following.push(cx.waker().clone());
                 return Poll::Pending;
             }
@@ -450,6 +523,10 @@ mod tests {
         fn expire(&mut self, on: &Stream) {
             self.0.expire(on);
         }
+        fn write_unread(&mut self, on: &Stream, kind: &str) -> bool {
+            self.0.write_unread(on, kind);
+            true
+        }
     }
 
     #[test]
@@ -485,7 +562,13 @@ mod tests {
         a.advance(LEASE_MS - 1);
         assert_eq!(block(b.claim(on.clone())).unwrap(), None, "still a's");
         a.advance(2);
-        assert_eq!(block(b.claim(on)).unwrap().map(|c| c.epoch), Some(2));
+        assert_eq!(
+            block(b.claim(on.clone())).unwrap(),
+            None,
+            "lapsed, not free"
+        );
+        let seen = block(b.claims()).unwrap().held[0].claim.clone();
+        assert_eq!(block(b.take_over(seen)).unwrap().map(|c| c.epoch), Some(2));
         assert_eq!(block(a.renew()).unwrap(), [], "a lost it");
     }
 }

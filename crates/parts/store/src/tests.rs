@@ -12,7 +12,7 @@ use temet_work_core::model::{AgentState, Channel, Check, Note, NoteKind, Plan, R
 use temet_work_core::work::block_on;
 use temet_work_core::{Batch, Host, ObjectKey, Stream, World};
 
-use crate::contract::{Cursor, Followed};
+use crate::contract::{Claim, Cursor, Followed};
 use crate::{Call, Store};
 
 /// What a store's tests supply so the contract can drive it.
@@ -37,6 +37,13 @@ pub trait Harness {
     /// Makes the claim on `on` lapse now, as if its daemon stopped renewing.
     fn expire(&mut self, on: &Stream) {
         let _ = on;
+    }
+
+    /// Keeps an event of `kind` on `on` that this build cannot read, as a
+    /// newer build's daemon would; false for a store one daemon keeps alone.
+    fn write_unread(&mut self, on: &Stream, kind: &str) -> bool {
+        let _ = (on, kind);
+        false
     }
 
     /// Whether the store keeps everything it was given, so a prune deletes
@@ -612,11 +619,41 @@ fn shared(harness: &mut dyn Harness) -> Result<(), String> {
         .map_err(|e| format!("a commit under a held claim failed: {e}"))?;
     let kept = loaded(a.as_ref())?;
 
-    // Once it lapses the other takes it over, and the first one's commit
-    // under the old epoch keeps nothing and names the claim.
+    // Once it lapses the other may not claim it as if it were free: it takes
+    // it over from the lapse it saw, and only that one. The first one's
+    // commit under the old epoch then keeps nothing and names the claim.
     harness.expire(&project);
-    let theirs = block_on(b.claim(project.clone()))
-        .map_err(|e| format!("a claim failed: {e}"))?
+    ensure(
+        block_on(b.claim(project.clone()))
+            .map_err(|e| format!("a claim failed: {e}"))?
+            .is_none(),
+        "a lapsed claim was granted as a free one",
+    )?;
+    let listed = block_on(b.claims()).map_err(|e| format!("the claims listing failed: {e}"))?;
+    let seen = listed
+        .held
+        .iter()
+        .find(|h| h.claim.on == project)
+        .ok_or("the claims listing left out a held claim")?;
+    ensure(
+        seen.claim.until_ms <= listed.now_ms && seen.claim.epoch == mine.epoch,
+        &format!(
+            "the listing does not show the lapsed claim as it is: {seen:?} at {}",
+            listed.now_ms
+        ),
+    )?;
+    let other = Claim {
+        epoch: seen.claim.epoch + 1,
+        ..seen.claim.clone()
+    };
+    ensure(
+        block_on(b.take_over(other))
+            .map_err(|e| format!("a takeover failed: {e}"))?
+            .is_none(),
+        "a takeover of a claim not as seen was granted",
+    )?;
+    let theirs = block_on(b.take_over(seen.claim.clone()))
+        .map_err(|e| format!("a takeover failed: {e}"))?
         .ok_or("a lapsed claim was not taken over")?;
     ensure(
         theirs.epoch > mine.epoch,
@@ -673,6 +710,10 @@ fn shared(harness: &mut dyn Harness) -> Result<(), String> {
         started.elapsed() < Duration::from_secs(2),
         "two daemons claiming at once waited on each other",
     )?;
+    let (holder, other) = match (&x, &y) {
+        (Some(_), None) => (&a, &b),
+        _ => (&b, &a),
+    };
     let got: Vec<_> = x.into_iter().chain(y).collect();
     ensure(
         got.len() == 1 && got[0].on == twelve,
@@ -696,14 +737,47 @@ fn shared(harness: &mut dyn Harness) -> Result<(), String> {
         upto: 0,
     };
     let (made_c, _) = made(vec![vec![told.clone()]]);
+    // The daemon that does not hold the issue may not write it.
+    match block_on(other.commit(made_c.clone())) {
+        Ok(()) => return Err("a commit on an issue another daemon holds was kept".into()),
+        Err(e) => ensure(
+            e.0.contains(&twelve.to_string()),
+            &format!("the refusal does not name the stream: {e}"),
+        )?,
+    }
     let mut follower = b
         .follow(end, vec!["Told".into()])
         .map_err(|e| format!("a follow failed: {e}"))?;
-    let (page, kept) = both(follower.next(), a.commit(made_c));
+    let (page, kept) = both(follower.next(), holder.commit(made_c));
     kept.map_err(|e| format!("a commit failed: {e}"))?;
     let page = page.map_err(|e| format!("a follower failed: {e}"))?;
     ensure(
         page.events.len() == 1 && page.events[0].event == told && page.events[0].stream == twelve,
         "the follower did not hear the one event of its kind committed while it waited",
-    )
+    )?;
+
+    // Each event names the daemon that committed it.
+    let all = all_after(b.as_ref(), Cursor::default(), &[], 1_000)?;
+    let names: std::collections::BTreeSet<&str> = all.iter().map(|f| f.daemon.as_str()).collect();
+    ensure(
+        names.len() == 2 && !names.contains(""),
+        &format!("the events do not name the two daemons that committed them: {names:?}"),
+    )?;
+
+    // An event a newer build wrote stops a reader in front of it.
+    let end = page.next;
+    if harness.write_unread(&twelve, "Boiled") {
+        let page = block_on(b.events_after(end, Vec::new(), 1_000))
+            .map_err(|e| format!("a read failed: {e}"))?;
+        ensure(
+            page.events.is_empty()
+                && page.next == end
+                && page
+                    .unread
+                    .as_ref()
+                    .is_some_and(|u| u.kind == "Boiled" && u.stream == twelve),
+            &format!("a reader passed an event it cannot read: {page:?}"),
+        )?;
+    }
+    Ok(())
 }

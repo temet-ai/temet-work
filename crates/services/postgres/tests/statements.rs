@@ -87,6 +87,17 @@ fn each_method_sends_one_statement_and_a_commit_one_more_to_notify() {
     sent("a claim of the next issue", &mut || {
         block_on(store.claim_next(vec![ProjectId::new("ankh")])).expect("a claim");
     });
+    sent("a listing of the claims", &mut || {
+        block_on(store.claims()).expect("a listing");
+    });
+    sent("a takeover", &mut || {
+        let seen = store::contract::Claim {
+            on: Stream::Global,
+            epoch: 1,
+            until_ms: 0,
+        };
+        block_on(store.take_over(seen)).expect("a takeover");
+    });
     sent("a renewal", &mut || {
         block_on(store.renew()).expect("a renewal");
     });

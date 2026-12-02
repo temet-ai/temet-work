@@ -15,6 +15,10 @@ pub const EVENTS_AFTER_KINDS: &str = include_str!("../../sql/events_after_kinds.
 pub const CLAIM: &str = include_str!("../../sql/claim.sql");
 /// Takes the claim on the next ready issue.
 pub const CLAIM_NEXT: &str = include_str!("../../sql/claim_next.sql");
+/// Takes over a lapsed claim as seen.
+pub const TAKE_OVER: &str = include_str!("../../sql/take_over.sql");
+/// Lists every claim held.
+pub const CLAIMS: &str = include_str!("../../sql/claims.sql");
 /// Renews the claims a daemon holds.
 pub const RENEW: &str = include_str!("../../sql/renew.sql");
 
@@ -60,4 +64,6 @@ pub const ALL: &[(&str, &str)] = &[
     ("claim", CLAIM),
     ("claim_next", CLAIM_NEXT),
     ("renew", RENEW),
+    ("take_over", TAKE_OVER),
+    ("claims", CLAIMS),
 ];

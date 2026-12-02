@@ -48,8 +48,26 @@ pub struct Followed {
     pub stream: Stream,
     /// Its number in its stream, from 1, with no gaps.
     pub seq: u64,
+    /// The daemon that committed it, as the store names it, so a daemon
+    /// passes over its own events read back.
+    pub daemon: String,
     /// The event.
     pub event: Event,
+}
+
+/// A kept event this build cannot read: one a newer build wrote. A reader
+/// stops in front of it and never passes it, so the daemon pauses the work
+/// of its project until it is upgraded.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Unread {
+    /// Where it is in the kept events.
+    pub cursor: Cursor,
+    /// The stream it belongs to.
+    pub stream: Stream,
+    /// Its kind, as the build that wrote it names it.
+    pub kind: String,
+    /// Why this build cannot read it.
+    pub why: String,
 }
 
 /// A page of events after a cursor.
@@ -62,6 +80,9 @@ pub struct Page {
     pub next: Cursor,
     /// Whether the page stopped at its limit, so more may follow at once.
     pub more: bool,
+    /// The event the page stopped in front of because this build cannot
+    /// read it; `next` stays before it.
+    pub unread: Option<Unread>,
 }
 
 /// A lease on a stream: while a daemon holds it, it alone writes that stream,
@@ -77,6 +98,25 @@ pub struct Claim {
     /// When it lapses unless renewed, in milliseconds since 1970, by the
     /// store's clock.
     pub until_ms: u64,
+}
+
+/// A claim and the daemon that holds it, as [`Store::claims`] lists it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Held {
+    /// The daemon, as the store names it.
+    pub daemon: String,
+    /// Its claim.
+    pub claim: Claim,
+}
+
+/// Every claim a store holds, with the store's time, so a daemon can tell a
+/// lapsed one by the same clock that lapses it.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Holders {
+    /// The store's time, in milliseconds since 1970.
+    pub now_ms: u64,
+    /// The claims, each with its daemon.
+    pub held: Vec<Held>,
 }
 
 /// How long a store keeps what it may let go, measured back from `now_ms`.
@@ -401,8 +441,11 @@ pub trait Store: Send + Sync {
     ///
     /// A commit checks each claim this handle holds on a stream it writes, or
     /// on that stream's project: when another daemon has taken one over since,
-    /// it keeps nothing and names the claim. A stream under no claim this
-    /// handle holds is written unchecked, as a lone daemon writes.
+    /// it keeps nothing and names the claim. It keeps nothing either when it
+    /// writes a stream whose claim another daemon holds, lapsed or not, until
+    /// a takeover moves it. A stream under no claim at all is written as a
+    /// lone daemon writes. The streams written are those of the events and
+    /// those whose rows the changes write ([`Batch::owners`]).
     fn commit(&self, batches: Vec<Batch>) -> Call<'_, Result<(), StoreError>>;
 
     /// Up to `limit` kept events after `after`, of `kinds` ([`Event::kind`]),
@@ -423,9 +466,10 @@ pub trait Store: Send + Sync {
         ))
     }
 
-    /// Takes the claim on `on` for this handle's daemon when it is free, has
-    /// lapsed, or is this daemon's already; none when another daemon holds it.
-    /// It never waits on another daemon.
+    /// Takes the claim on `on` for this handle's daemon when it is free or
+    /// this daemon's already; none when another daemon holds it, even lapsed:
+    /// a lapsed claim moves only by [`Store::take_over`]. It never waits on
+    /// another daemon.
     fn claim(&self, on: Stream) -> Call<'_, Result<Option<Claim>, StoreError>> {
         Box::pin(async move {
             Ok(Some(Claim {
@@ -437,12 +481,25 @@ pub trait Store: Send + Sync {
     }
 
     /// Takes the claim on the first ready issue of `projects`, in the
-    /// tracker's order, whose claim is free or has lapsed; none when there is
-    /// none. An issue another daemon is claiming at the same moment is passed
+    /// tracker's order, that no daemon holds; none when there is none. An issue another daemon is claiming at the same moment is passed
     /// over, never waited for.
     fn claim_next(&self, projects: Vec<ProjectId>) -> Call<'_, Result<Option<Claim>, StoreError>> {
         let _ = projects;
         Box::pin(async { Ok(None) })
+    }
+
+    /// Takes over `seen`, a claim another daemon holds, when it is still as
+    /// seen (the same epoch and lapse) and has lapsed by the store's clock;
+    /// none otherwise. The epoch moves on, so the old holder's later commits
+    /// keep nothing. A lone daemon's store has nothing to take over.
+    fn take_over(&self, seen: Claim) -> Call<'_, Result<Option<Claim>, StoreError>> {
+        let _ = seen;
+        Box::pin(async { Ok(None) })
+    }
+
+    /// Every claim the store holds, with its daemon, and the store's time.
+    fn claims(&self) -> Call<'_, Result<Holders, StoreError>> {
+        Box::pin(async { Ok(Holders::default()) })
     }
 
     /// Moves on the lapse of every claim this handle holds, and gives those it
@@ -492,9 +549,8 @@ pub fn checked_claims(
     held: &std::collections::BTreeMap<Stream, u64>,
 ) -> std::collections::BTreeMap<Stream, u64> {
     let mut out = std::collections::BTreeMap::new();
-    for b in batches {
-        for n in 0..b.events.len() {
-            let s = b.stream_of(n);
+    for s in written(batches) {
+        {
             for on in std::iter::once(s.clone()).chain(s.covered_by()) {
                 if let Some(epoch) = held.get(&on) {
                     out.insert(on, *epoch);
@@ -503,6 +559,26 @@ pub fn checked_claims(
         }
     }
     out
+}
+
+/// Every stream `batches` write: their events' streams, and those whose rows
+/// their changes write.
+pub fn written(batches: &[Batch]) -> std::collections::BTreeSet<Stream> {
+    batches
+        .iter()
+        .flat_map(|b| {
+            (0..b.events.len())
+                .map(|n| b.stream_of(n))
+                .chain(b.owners.iter().cloned())
+        })
+        .collect()
+}
+
+/// The refusal of a commit that writes `on`, which `daemon` holds.
+pub fn held_by_another(on: &Stream, daemon: &str) -> StoreError {
+    StoreError(format!(
+        "{on} is {daemon}'s: another daemon holds its claim, so nothing of the commit was kept"
+    ))
 }
 
 /// The refusal of a commit whose claim on `on`, at `epoch`, another daemon

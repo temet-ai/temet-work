@@ -1,11 +1,12 @@
 -- Takes the claim on one stream ($1 kind, $2 key) for daemon $3, for $4 seconds: a claim
--- that is free, lapsed or already the daemon's is taken, and a new one is made. A claim
--- another daemon holds is left, and so is one another statement has locked: it is skipped,
--- never waited for. A claim that changes hands moves its epoch.
+-- that is free or already the daemon's is taken, and a new one is made. A claim another
+-- daemon holds is left, lapsed or not (take_over.sql moves a lapsed one), and so is one
+-- another statement has locked: it is skipped, never waited for. A claim that changes hands
+-- moves its epoch.
 WITH free AS (
     SELECT kind, key
     FROM temet_work.claims
-    WHERE kind = $1 AND key = $2 AND (daemon IS NULL OR daemon = $3 OR until < now())
+    WHERE kind = $1 AND key = $2 AND (daemon IS NULL OR daemon = $3)
     FOR UPDATE SKIP LOCKED
 ), taken AS (
     UPDATE temet_work.claims c

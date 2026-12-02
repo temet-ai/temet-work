@@ -2,19 +2,25 @@
 -- stream; each stream's last number; and each object's last version, or its removal. It
 -- gives the notification for each stream it wrote, which notify.sql sends. It first locks the claims it writes under, in key order, and
 -- counts those still the daemon's at the epoch it holds; every write runs behind that
--- count, so a claim another daemon took over writes nothing and is named in `lost`.
+-- count, so a claim another daemon took over writes nothing and is named in `lost`. A stream
+-- it writes whose claim another daemon holds, lapsed or not, writes nothing either and is
+-- named in `theirs`.
 --
 -- $1 daemon; $2-$4 the claims to check (kind, key, epoch); $5-$11 the events in order
 -- (stream, time in ms, kind, project, issue, agent, body); $12-$17 the objects put (table,
 -- kind, key, round, body, the number of the event after which it was put, 0 for none);
--- $18-$21 the objects removed (table, kind, key, round).
+-- $18-$21 the objects removed (table, kind, key, round); $22-$23 every stream written
+-- (kind, key): the events' and those whose rows the objects are.
 WITH wanted AS (
     SELECT w.kind, w.key, w.epoch
     FROM unnest($2::text[], $3::text[], $4::bigint[]) AS w(kind, key, epoch)
+), written AS (
+    SELECT w.kind, w.key
+    FROM unnest($22::text[], $23::text[]) AS w(kind, key)
 ), locked AS (
     SELECT c.kind, c.key, c.daemon, c.epoch
     FROM temet_work.claims c
-    WHERE (c.kind, c.key) IN (SELECT kind, key FROM wanted)
+    WHERE (c.kind, c.key) IN (SELECT kind, key FROM wanted UNION SELECT kind, key FROM written)
     ORDER BY c.kind, c.key
     FOR SHARE
 ), lost AS (
@@ -22,8 +28,13 @@ WITH wanted AS (
     FROM wanted w
     LEFT JOIN locked l ON l.kind = w.kind AND l.key = w.key
     WHERE l.key IS NULL OR l.daemon IS DISTINCT FROM $1 OR l.epoch <> w.epoch
+), theirs AS (
+    SELECT l.kind, l.key, l.daemon
+    FROM locked l
+    JOIN written w ON w.kind = l.kind AND w.key = l.key
+    WHERE l.daemon IS NOT NULL AND l.daemon <> $1
 ), ok AS (
-    SELECT NOT EXISTS (SELECT 1 FROM lost) AS ok
+    SELECT NOT EXISTS (SELECT 1 FROM lost) AND NOT EXISTS (SELECT 1 FROM theirs) AS ok
 ), ev AS (
     SELECT e.stream, e.at_ms, e.kind, e.project, e.issue, e.agent, e.body, e.ord
     FROM unnest($5::text[], $6::bigint[], $7::text[], $8::text[], $9::text[], $10::text[], $11::text[])
@@ -145,6 +156,7 @@ WITH wanted AS (
 SELECT
     (SELECT ok FROM ok) AS ok,
     (SELECT array_agg(l.kind || ' ' || l.key || ' ' || l.epoch ORDER BY l.kind, l.key) FROM lost l) AS lost,
+    (SELECT array_agg(t.kind || ' ' || t.key || ' ' || t.daemon ORDER BY t.kind, t.key) FROM theirs t) AS theirs,
     -- What notify.sql sends once this has committed, one per stream.
     (SELECT array_agg(json_build_object(
         'stream', s.stream, 'xid', s.xid::text, 'position', s.position, 'kinds', s.kinds)::text

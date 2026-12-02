@@ -89,6 +89,34 @@ impl Harness for Server {
             })
             .expect("the claim lapses");
     }
+
+    fn write_unread(&mut self, on: &Stream, kind: &str) -> bool {
+        let options = self.dbs.last().expect("a database").options();
+        let stream = format!("{}:{}", on.kind(), on.key());
+        let kind = kind.to_string();
+        self.rt
+            .block_on(async move {
+                let mut conn = PgConnection::connect_with(&options).await?;
+                sqlx::query(
+                    "WITH s AS (
+                         INSERT INTO temet_work.streams (stream, seq) VALUES ($1, 1)
+                         ON CONFLICT (stream) DO UPDATE SET seq = temet_work.streams.seq + 1
+                         RETURNING seq
+                     )
+                     INSERT INTO temet_work.events (stream, seq, at, kind, daemon, body)
+                     SELECT $1, s.seq, now(), $2, 'a newer build',
+                         jsonb_build_object($2::text, jsonb_build_object('lamps', 3))
+                     FROM s",
+                )
+                .bind(stream)
+                .bind(kind)
+                .execute(&mut conn)
+                .await?;
+                conn.close().await
+            })
+            .expect("the event is kept");
+        true
+    }
 }
 
 #[test]

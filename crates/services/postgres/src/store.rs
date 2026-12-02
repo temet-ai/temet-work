@@ -25,7 +25,8 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
 use ::store::contract::{
-    Claim, Cursor, Followed, Follower, Page, Pruned, Retention, checked_claims, lost_claim,
+    Claim, Cursor, Followed, Follower, Held, Holders, Page, Pruned, Retention, Unread,
+    checked_claims, held_by_another, lost_claim, written,
 };
 use ::store::contract::{Happened, PAGE_ROWS, Paged};
 use ::store::core::ids::{IssueId, ProjectId};
@@ -39,6 +40,10 @@ use sqlx::{Connection, Row};
 
 /// How long a claim lasts unless renewed, in seconds.
 pub const LEASE_SECS: f64 = 30.0;
+
+/// The most claims one listing gives: far more than the open issues and
+/// projects of any one store.
+const CLAIMS_LISTED: i64 = 10_000;
 
 /// The channel each commit notifies on, once per stream it wrote.
 pub const CHANNEL: &str = "temet_work_events";
@@ -346,6 +351,7 @@ impl PgStore {
             .map_err(db("reading events"))?;
         let mut below = 0;
         let mut events = Vec::new();
+        let mut unread = None;
         for r in rows {
             let b: String = r.try_get("below").map_err(db("reading events"))?;
             below = b.parse().unwrap_or(0);
@@ -355,36 +361,72 @@ impl PgStore {
             else {
                 continue;
             };
-            events.push(followed(&r, position)?);
+            if unread.is_some() {
+                continue;
+            }
+            match followed(&r, position)? {
+                Ok(f) => events.push(f),
+                // A reader stops in front of an event it cannot read.
+                Err(u) => unread = Some(u),
+            }
         }
-        let more = events.len() > limit;
+        let more = unread.is_none() && events.len() > limit;
         events.truncate(limit);
         let next = events.last().map_or(after, |f: &Followed| f.cursor);
-        Ok((Page { events, next, more }, below))
+        Ok((
+            Page {
+                events,
+                next,
+                more,
+                unread,
+            },
+            below,
+        ))
     }
 }
 
-fn followed(r: &PgRow, position: i64) -> Result<Followed, StoreError> {
+/// The event of a row `events_after.sql` gives, or, for one this build
+/// cannot read, what a reader stops in front of.
+fn followed(r: &PgRow, position: i64) -> Result<Result<Followed, Unread>, StoreError> {
     let xid: String = r.try_get("xid").map_err(db("reading events"))?;
     let at_ms: i64 = r.try_get("at_ms").map_err(db("reading events"))?;
     let stream: String = r.try_get("stream").map_err(db("reading events"))?;
     let seq: i64 = r.try_get("seq").map_err(db("reading events"))?;
+    let daemon: String = r.try_get("daemon").map_err(db("reading events"))?;
     let body: String = r.try_get("body").map_err(db("reading events"))?;
-    let event: Event = serde_json::from_str(&body).map_err(|e| {
-        StoreError(format!(
-            "the database holds an event this build cannot read, at position {position}: {e}"
-        ))
-    })?;
-    Ok(Followed {
-        cursor: Cursor {
-            xid: xid.parse().unwrap_or(0),
-            position: u64::try_from(position).unwrap_or(0),
-        },
+    let cursor = Cursor {
+        xid: xid.parse().unwrap_or(0),
+        position: u64::try_from(position).unwrap_or(0),
+    };
+    let stream = stream_of(&stream)?;
+    let event: Event = match serde_json::from_str(&body) {
+        Ok(event) => event,
+        Err(e) => {
+            return Ok(Err(Unread {
+                cursor,
+                stream,
+                kind: kind_of(&body),
+                why: format!("this build cannot read it, at position {position}: {e}"),
+            }));
+        }
+    };
+    Ok(Ok(Followed {
+        cursor,
         at_ms: u64::try_from(at_ms).unwrap_or(0),
-        stream: stream_of(&stream)?,
+        stream,
         seq: u64::try_from(seq).unwrap_or(0),
+        daemon,
         event,
-    })
+    }))
+}
+
+/// The kind an event's body names: its one key, or the string it is.
+fn kind_of(body: &str) -> String {
+    match serde_json::from_str::<serde_json::Value>(body) {
+        Ok(serde_json::Value::String(kind)) => kind,
+        Ok(serde_json::Value::Object(o)) => o.keys().next().cloned().unwrap_or_default(),
+        _ => String::from("(unreadable)"),
+    }
 }
 
 type Query = sqlx::query::Query<'static, sqlx::Postgres, sqlx::postgres::PgArguments>;
@@ -396,6 +438,7 @@ fn commit_query(
     batches: &[Batch],
 ) -> Result<Query, StoreError> {
     let p = Params::of(batches)?;
+    let wrote = written(batches);
     let mut put = (vec![], vec![], vec![], vec![], vec![], vec![]);
     for (key, (object, ev)) in &p.put {
         let (at, body) = rows::put(key, object)
@@ -446,7 +489,14 @@ fn commit_query(
         .bind(del.0)
         .bind(del.1)
         .bind(del.2)
-        .bind(del.3))
+        .bind(del.3)
+        .bind(
+            wrote
+                .iter()
+                .map(|s| s.kind().to_string())
+                .collect::<Vec<_>>(),
+        )
+        .bind(wrote.iter().map(Stream::key).collect::<Vec<_>>()))
 }
 
 /// The objects, and the done issues held out, of rows of (tbl, kind, key, n,
@@ -756,6 +806,13 @@ impl Store for PgStore {
                 }
                 return Ok(());
             }
+            let theirs: Option<Vec<String>> = row.try_get("theirs").map_err(db("committing"))?;
+            if let Some(first) = theirs.unwrap_or_default().into_iter().next() {
+                let mut parts = first.splitn(3, ' ');
+                let (kind, key) = (parts.next().unwrap_or(""), parts.next().unwrap_or(""));
+                let on = Stream::parse(kind, key).unwrap_or(Stream::Global);
+                return Err(held_by_another(&on, parts.next().unwrap_or("")));
+            }
             let lost: Option<Vec<String>> = row.try_get("lost").map_err(db("committing"))?;
             let first = lost
                 .unwrap_or_default()
@@ -915,6 +972,60 @@ impl Store for PgStore {
             let claim = claim_row(&row, on.clone())?;
             me.held().insert(on, claim.epoch);
             Ok(Some(claim))
+        })
+    }
+
+    fn take_over(&self, seen: Claim) -> Call<'_, Result<Option<Claim>, StoreError>> {
+        let me = self.clone();
+        self.spawn(async move {
+            me.sent();
+            let row = sqlx::query(sql::TAKE_OVER)
+                .bind(seen.on.kind())
+                .bind(seen.on.key())
+                .bind(&me.0.daemon)
+                .bind(LEASE_SECS)
+                .bind(i64::try_from(seen.epoch).unwrap_or(i64::MAX))
+                .bind(i64::try_from(seen.until_ms).unwrap_or(i64::MAX))
+                .fetch_optional(&me.0.pools.write)
+                .await
+                .map_err(db("taking a claim over"))?;
+            let Some(row) = row else { return Ok(None) };
+            let claim = claim_row(&row, seen.on.clone())?;
+            me.held().insert(seen.on, claim.epoch);
+            Ok(Some(claim))
+        })
+    }
+
+    fn claims(&self) -> Call<'_, Result<Holders, StoreError>> {
+        let me = self.clone();
+        self.spawn(async move {
+            me.sent();
+            let rows = sqlx::query(sql::CLAIMS)
+                .bind(CLAIMS_LISTED)
+                .fetch_all(&me.0.pools.read)
+                .await
+                .map_err(db("listing claims"))?;
+            let mut out = Holders::default();
+            for r in rows {
+                let now: i64 = r.try_get("now_ms").map_err(db("listing claims"))?;
+                out.now_ms = u64::try_from(now).unwrap_or(0);
+                let Some(kind) = r
+                    .try_get::<Option<String>, _>("kind")
+                    .map_err(db("listing claims"))?
+                else {
+                    continue;
+                };
+                let key: String = r.try_get("key").map_err(db("listing claims"))?;
+                let daemon: String = r.try_get("daemon").map_err(db("listing claims"))?;
+                let on = Stream::parse(&kind, &key).ok_or_else(|| {
+                    StoreError(format!("the database holds a claim {kind} {key}"))
+                })?;
+                out.held.push(Held {
+                    daemon,
+                    claim: claim_row(&r, on)?,
+                });
+            }
+            Ok(out)
         })
     }
 
