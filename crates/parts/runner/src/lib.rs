@@ -21,7 +21,7 @@ use std::time::Duration;
 
 use temet_work_core::brief;
 use temet_work_core::ids::{AgentId, FolderId, IssueId, MachineId, ProjectId};
-use temet_work_core::launch::{AGENT_VAR, Launch, PERSON_VAR, ResumeRun, SECRET_VAR};
+use temet_work_core::launch::{AGENT_VAR, InputCheck, Launch, PERSON_VAR, ResumeRun, SECRET_VAR};
 use temet_work_core::model::{AgentState, DiskReading, FolderKind, Reading, Role};
 use temet_work_core::sender::Digest;
 use temet_work_core::settings::{Choice, Scope};
@@ -33,6 +33,7 @@ pub use temet_work_core::launch::Program;
 pub use temet_work_core::work::Wake;
 
 pub mod contract;
+pub mod deliver;
 pub mod disk;
 pub mod fake;
 pub mod prepare;
@@ -168,6 +169,18 @@ pub struct Update {
     pub turns: Option<u64>,
 }
 
+/// What a send that typed its text and pressed Enter saw the program do.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Delivery {
+    /// The program started a turn.
+    Started,
+    /// The program did not start a turn within the runner's wait: the text may
+    /// still be in its input box.
+    NotStarted,
+    /// The program reports no status, so the runner cannot tell.
+    Unknown,
+}
+
 /// Why a runner call failed.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum RunnerError {
@@ -255,15 +268,24 @@ pub trait Runner: Send + Sync {
         self.exec(machine, program)
     }
 
-    /// Types `text` and presses Enter. With `only_if_idle`, a terminal in a turn
-    /// refuses with [`RunnerError::Busy`]; otherwise the text waits for the next
-    /// turn. A terminal at a prompt always refuses with [`RunnerError::Blocked`].
+    /// Types `text` and presses Enter, and says whether the program started a
+    /// turn ([`Delivery`]). With `only_if_idle`, a terminal in a turn refuses
+    /// with [`RunnerError::Busy`]; otherwise the text waits for the next turn.
+    /// A terminal at a prompt always refuses with [`RunnerError::Blocked`]. A
+    /// refusal types nothing.
     fn send(
         &self,
         terminal: &TerminalId,
         text: &str,
         only_if_idle: bool,
-    ) -> Result<(), RunnerError>;
+    ) -> Result<Delivery, RunnerError>;
+
+    /// Presses Enter, typing nothing else: for text a send left in the
+    /// program's input box. The default does not.
+    fn enter(&self, terminal: &TerminalId) -> Result<(), RunnerError> {
+        let _ = terminal;
+        Err(RunnerError::NotBuilt("pressing Enter on its own".into()))
+    }
 
     /// The visible screen, as text. Cheap; history is not included.
     fn screen(&self, terminal: &TerminalId) -> Result<String, RunnerError>;
@@ -592,7 +614,18 @@ struct Sent {
     terminal: TerminalId,
     what: Sending,
     heard: u64,
-    result: Result<(), RunnerError>,
+    result: Result<deliver::Delivered, RunnerError>,
+}
+
+/// The sends to one agent held in a row because its input box held text or a
+/// dialog was open ([`deliver::How::Held`]).
+struct Hold {
+    /// How many in a row.
+    count: u32,
+    /// Why the last one was held.
+    reason: String,
+    /// Whether the last one was a [`CONTINUE`], which waits in no outbox.
+    continues: bool,
 }
 
 /// The earliest time after `now` that something is due, for [`Due::next_ms`]:
@@ -772,6 +805,20 @@ pub struct Runners {
     /// again once [`PREPARE_AGAIN_MS`] has passed; an ask before then, or
     /// while the next try runs, is answered with its reason.
     unremoved: BTreeMap<FolderId, Failure>,
+    /// The pauses between the steps of a send ([`deliver::Pauses`]).
+    pauses: deliver::Pauses,
+    /// The agents whose last sends were held, typing nothing, because the
+    /// input box held text or a dialog was open. One held
+    /// [`deliver::HOLD_POLLS`] times in a row is listed under Problems. In
+    /// memory only.
+    held: BTreeMap<String, Hold>,
+    /// When each agent whose last send was held is sent to again: a hold is
+    /// polled every [`SEND_AGAIN_MS`], whatever its terminal reports between.
+    hold_until: BTreeMap<String, u64>,
+    /// The agents whose last message stayed in their input box after the
+    /// extra Enter presses, with the problem line, until a send to the agent
+    /// goes or its terminal reports a turn. In memory only.
+    stuck: BTreeMap<String, String>,
 }
 
 /// The folder of the daemon's own programs, read once when the part is made:
@@ -842,6 +889,26 @@ impl Runners {
     pub fn zone(mut self, zone: jiff::tz::TimeZone) -> Self {
         self.zone = Zone(zone);
         self
+    }
+
+    /// Waits `pauses` between the steps of a send, in place of the real ones:
+    /// tests give [`deliver::Pauses::none`], so no test sleeps.
+    #[must_use]
+    pub fn pauses(mut self, pauses: deliver::Pauses) -> Self {
+        self.pauses = pauses;
+        self
+    }
+
+    /// The check of what `agent`'s input box shows, from the runtime it was
+    /// started with; none for a runtime with no check, or an agent from a log
+    /// older than runtimes.
+    fn input_check(world: &World, agent: &str) -> Option<InputCheck> {
+        let runtime = world
+            .agents
+            .get(&AgentId::new(agent.to_string()))?
+            .runtime
+            .as_deref()?;
+        world.input_checks.get(runtime).copied()
     }
 
     /// Adds a runner. The root package calls this once per compiled-in service.
@@ -940,8 +1007,10 @@ impl Runners {
         )
     }
 
-    /// Work that types `text` into `agent`'s terminal, only if it is idle; the
-    /// agent is marked as being sent to until it comes back.
+    /// Work that types `text` into `agent`'s terminal, only if it is idle,
+    /// checking its input box with `check` before and after
+    /// ([`deliver::deliver_one`]); the agent is marked as being sent to until
+    /// it comes back.
     fn send_work(
         &mut self,
         agent: &str,
@@ -949,15 +1018,17 @@ impl Runners {
         terminal: TerminalId,
         text: String,
         what: Sending,
+        check: Option<InputCheck>,
     ) -> Work {
         self.sending.insert(agent.to_string());
         let heard = self.heard.get(agent).copied().unwrap_or_default();
         let held = Arc::clone(&self.adapters[runner].runner);
+        let pauses = self.pauses;
         let agent = agent.to_string();
         let lost = (agent.clone(), terminal.clone());
         Work::blocking_or(
             move || {
-                let result = held.send(&terminal, &text, true);
+                let result = deliver::deliver_one(&*held, &terminal, &text, check, &pauses);
                 Called::Sent(Sent {
                     agent,
                     terminal,
@@ -989,6 +1060,7 @@ impl Runners {
             || self.stopping.contains(agent)
             || self.reading.contains_key(agent)
             || self.send_again.get(agent).is_some_and(|at| now_ms < *at)
+            || self.hold_until.get(agent).is_some_and(|at| now_ms < *at)
     }
 
     /// Reminds an idle agent its issue waits on, `reminders` times (two by default),
@@ -1476,13 +1548,21 @@ impl Runners {
             }
             m.sending = true;
             let text = m.text.clone();
-            work.push(self.send_work(&m.agent, i, terminal, text, Sending::Message(m.id)));
+            let check = Self::input_check(world, &m.agent);
+            work.push(self.send_work(&m.agent, i, terminal, text, Sending::Message(m.id), check));
             keep.push(m);
         }
         // Messages queued while this ran, by none of the above, keep their place
         // after the ones it went through.
         keep.append(&mut self.outbox);
         self.outbox = keep;
+        // A hold counts while a message still waits for its agent, or while
+        // a continue waits on it.
+        let outbox = &self.outbox;
+        self.held
+            .retain(|agent, h| h.continues || outbox.iter().any(|m| m.agent == *agent));
+        let held = &self.held;
+        self.hold_until.retain(|agent, _| held.contains_key(agent));
         work
     }
 
@@ -1562,12 +1642,14 @@ impl Runners {
             if self.cannot_send(&agent.0, now_ms) {
                 continue;
             }
+            let check = Self::input_check(world, &agent.0);
             work.push(self.send_work(
                 &agent.0,
                 i,
                 terminal,
                 CONTINUE.to_string(),
                 Sending::Continue { at },
+                check,
             ));
         }
         work
@@ -2158,8 +2240,59 @@ impl Runners {
             Sending::Message(n) => self.outbox.iter().position(|m| m.id == n),
             Sending::Continue { .. } => None,
         };
+        let result = result.map(|d| {
+            for line in &d.log {
+                eprintln!("input box: {agent}: {line}");
+            }
+            d.how
+        });
         match result {
-            Ok(()) => {
+            // Nothing was typed: the box holds text or a dialog is open. The
+            // message waits and is tried again SEND_AGAIN_MS later, whatever
+            // the terminal reports meanwhile; the third hold in a row is
+            // listed under Problems.
+            Ok(deliver::How::Held(reason)) => {
+                if let Some(at) = queued {
+                    self.outbox[at].sending = false;
+                }
+                if ended {
+                    return Outcome::done();
+                }
+                let hold = self.held.entry(agent.clone()).or_insert(Hold {
+                    count: 0,
+                    reason: String::new(),
+                    continues: false,
+                });
+                hold.count += 1;
+                hold.reason.clone_from(&reason);
+                hold.continues = matches!(what, Sending::Continue { .. });
+                eprintln!(
+                    "input box: {agent}: {reason}; held ({} of {})",
+                    hold.count,
+                    deliver::HOLD_POLLS
+                );
+                self.hold_until
+                    .insert(agent, now_ms.saturating_add(SEND_AGAIN_MS));
+                Outcome::done()
+            }
+            Ok(how) => {
+                self.held.remove(&agent);
+                self.hold_until.remove(&agent);
+                // The text stays in the box and is not typed again. It still
+                // counts as told, so the loop does not ask for it again: a
+                // person's Enter sends it.
+                if how == deliver::How::Stuck && !ended {
+                    self.stuck.insert(
+                        agent.clone(),
+                        format!(
+                            "{agent}: the message stays unsent in its input box after {} more \
+                             Enter presses",
+                            deliver::ENTERS
+                        ),
+                    );
+                } else {
+                    self.stuck.remove(&agent);
+                }
                 let mut events = Vec::new();
                 if let Some(at) = queued {
                     let m = self.outbox.remove(at);
@@ -2974,6 +3107,13 @@ impl Part for Runners {
             .chain(self.starting_problems())
             .chain(self.unreadable.iter().cloned())
             .chain(self.not_switched.values().cloned())
+            .chain(
+                self.held
+                    .iter()
+                    .filter(|(_, h)| h.count >= deliver::HOLD_POLLS)
+                    .map(|(agent, h)| format!("{agent}: {}", h.reason)),
+            )
+            .chain(self.stuck.values().cloned())
             .collect();
         (!problems.is_empty()).then(|| problems.join("; "))
     }
@@ -3088,6 +3228,11 @@ impl Part for Runners {
                 *self.begun.entry(agent.clone()).or_default() |= past;
                 if past {
                     self.resumed.remove(&agent);
+                }
+                // A turn began, as after a person pressed Enter on what a
+                // send left in the box.
+                if u.status == Status::Working {
+                    self.stuck.remove(&agent);
                 }
                 self.terminals
                     .insert(agent.clone(), (i, u.terminal.clone()));
@@ -3248,7 +3393,7 @@ impl Part for Runners {
         for f in self.start_failed.values() {
             next.at(f.at_ms.saturating_add(START_AGAIN_MS));
         }
-        for at in self.send_again.values() {
+        for at in self.send_again.values().chain(self.hold_until.values()) {
             next.at(*at);
         }
         // A folder's next preparation for an issue whose last one failed: the
@@ -3297,6 +3442,9 @@ impl Part for Runners {
         self.resumed.retain(|agent| live(agent));
         self.heard.retain(|agent, _| live(agent));
         self.send_again.retain(|agent, _| live(agent));
+        self.held.retain(|agent, _| live(agent));
+        self.hold_until.retain(|agent, _| live(agent));
+        self.stuck.retain(|agent, _| live(agent));
         Due {
             events,
             work,
@@ -4071,7 +4219,12 @@ mod tests {
         fn start(&self, start: &Start) -> Result<TerminalId, RunnerError> {
             self.fake.lock().expect("fake").start(start)
         }
-        fn send(&self, t: &TerminalId, text: &str, only_if_idle: bool) -> Result<(), RunnerError> {
+        fn send(
+            &self,
+            t: &TerminalId,
+            text: &str,
+            only_if_idle: bool,
+        ) -> Result<Delivery, RunnerError> {
             self.fake.lock().expect("fake").send(t, text, only_if_idle)
         }
         fn screen(&self, t: &TerminalId) -> Result<String, RunnerError> {
@@ -5109,7 +5262,7 @@ mod tests {
             terminal: &TerminalId,
             text: &str,
             only_if_idle: bool,
-        ) -> Result<(), RunnerError> {
+        ) -> Result<Delivery, RunnerError> {
             self.0.send(terminal, text, only_if_idle)
         }
         fn screen(&self, terminal: &TerminalId) -> Result<String, RunnerError> {
@@ -6062,9 +6215,9 @@ mod tests {
             terminal: &TerminalId,
             text: &str,
             only_if_idle: bool,
-        ) -> Result<(), RunnerError> {
+        ) -> Result<Delivery, RunnerError> {
             match self.0.send(terminal, text, only_if_idle) {
-                Err(RunnerError::Blocked) => Ok(()),
+                Err(RunnerError::Blocked) => Ok(Delivery::Started),
                 other => other,
             }
         }
@@ -8495,7 +8648,12 @@ mod tests {
             self.called();
             self.fake.start(start)
         }
-        fn send(&self, t: &TerminalId, text: &str, only_if_idle: bool) -> Result<(), RunnerError> {
+        fn send(
+            &self,
+            t: &TerminalId,
+            text: &str,
+            only_if_idle: bool,
+        ) -> Result<Delivery, RunnerError> {
             self.called();
             if let Some((begun, go)) = self.held.lock().expect("held").as_ref() {
                 let _ = begun.send(());
@@ -9176,7 +9334,12 @@ mod tests {
                 "herdr-core: no answer to terminal.run within 10 s (io)".into(),
             ))
         }
-        fn send(&self, t: &TerminalId, text: &str, only_if_idle: bool) -> Result<(), RunnerError> {
+        fn send(
+            &self,
+            t: &TerminalId,
+            text: &str,
+            only_if_idle: bool,
+        ) -> Result<Delivery, RunnerError> {
             self.0.send(t, text, only_if_idle)
         }
         fn screen(&self, t: &TerminalId) -> Result<String, RunnerError> {
@@ -9290,7 +9453,12 @@ mod tests {
             }
             self.fake.start(start)
         }
-        fn send(&self, t: &TerminalId, text: &str, only_if_idle: bool) -> Result<(), RunnerError> {
+        fn send(
+            &self,
+            t: &TerminalId,
+            text: &str,
+            only_if_idle: bool,
+        ) -> Result<Delivery, RunnerError> {
             self.fake.send(t, text, only_if_idle)
         }
         fn screen(&self, t: &TerminalId) -> Result<String, RunnerError> {
@@ -9384,7 +9552,12 @@ mod tests {
             drop(n);
             self.fake.start(start)
         }
-        fn send(&self, t: &TerminalId, text: &str, only_if_idle: bool) -> Result<(), RunnerError> {
+        fn send(
+            &self,
+            t: &TerminalId,
+            text: &str,
+            only_if_idle: bool,
+        ) -> Result<Delivery, RunnerError> {
             self.fake.send(t, text, only_if_idle)
         }
         fn screen(&self, t: &TerminalId) -> Result<String, RunnerError> {
@@ -9441,3 +9614,6 @@ mod tests {
         );
     }
 }
+
+#[cfg(test)]
+mod deliver_tests;

@@ -170,6 +170,57 @@ pub enum ResumeRun {
     },
 }
 
+/// What an agent's terminal shows where its input box is, as its runtime's
+/// check reads the screen's text ([`InputCheck`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum InputBox {
+    /// The box is empty, or holds only the runtime's placeholder: text typed
+    /// now goes in on its own.
+    Empty,
+    /// The box holds text that has not been sent, which may be a person's.
+    Draft {
+        /// What the box holds after the prompt mark.
+        text: String,
+        /// Whether the box shows the runtime's badge for pasted text.
+        pasted: bool,
+    },
+    /// A dialog is open in place of the box: text typed now would answer it.
+    /// The text is the reason a person is shown, such as `an update dialog is
+    /// open`.
+    Dialog(String),
+    /// The screen matches nothing the check knows, as after a change in the
+    /// runtime's screens.
+    Unrecognised,
+}
+
+/// A runtime's check of a screen's text: a pure function, which reads nothing
+/// but the text it is given. The part that makes programs gives one for each
+/// runtime that has one, and the part that runs terminals calls it before and
+/// after it types into an agent ([`crate::World::input_checks`]).
+#[derive(Clone, Copy)]
+pub struct InputCheck(pub fn(&str) -> InputBox);
+
+impl InputCheck {
+    /// What `screen` shows where the input box is.
+    pub fn read(&self, screen: &str) -> InputBox {
+        (self.0)(screen)
+    }
+}
+
+impl std::fmt::Debug for InputCheck {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("InputCheck(..)")
+    }
+}
+
+impl PartialEq for InputCheck {
+    fn eq(&self, other: &Self) -> bool {
+        std::ptr::fn_addr_eq(self.0, other.0)
+    }
+}
+
+impl Eq for InputCheck {}
+
 #[cfg(test)]
 mod tests {
     use super::person_token_path;

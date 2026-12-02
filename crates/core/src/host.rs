@@ -420,6 +420,7 @@ impl Host {
     /// A host over `world`, as its store last kept it.
     pub fn new(mut world: World, parts: Vec<Box<dyn Part>>) -> Self {
         world.catalog = catalog(&parts);
+        world.input_checks = parts.iter().flat_map(|p| p.input_checks()).collect();
         let snapshot = Snapshot::of(&world);
         let mut host = Self {
             world,

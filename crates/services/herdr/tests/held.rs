@@ -10,7 +10,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use herdr::runner::Herdr;
-use runner::{Runner, RunnerError, TerminalId};
+use runner::{Delivery, Runner, RunnerError, TerminalId};
 use serde_json::{Value, json};
 
 /// What the stand-in has been asked, and how it answers.
@@ -59,7 +59,7 @@ fn answer(stream: UnixStream, core: &Core) {
             }
             "terminal.send" => {
                 core.sends.fetch_add(1, Ordering::SeqCst);
-                json!({})
+                json!({"status": "idle", "turn": 0, "started": true})
             }
             "terminal.rm" => {
                 let ending = core.after_live.lock().expect("lock").take();
@@ -150,7 +150,7 @@ fn a_send_only_if_idle_reads_the_status_the_subscription_holds() {
     let idle = herdr.send(&TerminalId("t8".into()), "go on", true);
     let _ = std::fs::remove_dir_all(&folder);
     assert_eq!(busy, Err(RunnerError::Busy));
-    assert_eq!(idle, Ok(()));
+    assert_eq!(idle, Ok(Delivery::Started));
     assert_eq!(core.sends.load(Ordering::SeqCst), 1);
     assert_eq!(core.gets.load(Ordering::SeqCst), 0, "no terminal.get");
 }

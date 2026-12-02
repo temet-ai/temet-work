@@ -34,7 +34,9 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use ::runner::{Feed, Program, Runner, RunnerError, Start, Status, TerminalId, Update, Wake};
+use ::runner::{
+    Delivery, Feed, Program, Runner, RunnerError, Start, Status, TerminalId, Update, Wake,
+};
 use serde_json::{Value, json};
 
 /// The label every terminal this client starts carries, and the subscription's filter.
@@ -944,6 +946,18 @@ impl Herdr {
     }
 }
 
+/// What a `terminal.send` reply says the program did: `started` true when it
+/// went working within herdr-core's wait, false when it did not, and null or
+/// missing when the program reports no status (or herdr-core is older than
+/// 0.1.22 and sends no `started`).
+fn delivery(reply: &Value) -> Delivery {
+    match reply.get("started").and_then(Value::as_bool) {
+        Some(true) => Delivery::Started,
+        Some(false) => Delivery::NotStarted,
+        None => Delivery::Unknown,
+    }
+}
+
 fn mapped(terminal: &TerminalId, e: RpcError) -> RunnerError {
     match e.kind.as_str() {
         "blocked" => RunnerError::Blocked,
@@ -1017,7 +1031,7 @@ impl Runner for Herdr {
         terminal: &TerminalId,
         text: &str,
         only_if_idle: bool,
-    ) -> Result<(), RunnerError> {
+    ) -> Result<Delivery, RunnerError> {
         if only_if_idle {
             // herdr-core's `if` matches one word, and a turn that ended reads `done`,
             // not `idle`. The status the subscription last pushed for the terminal
@@ -1047,6 +1061,16 @@ impl Runner for Herdr {
         self.request(
             "terminal.send",
             json!({"terminal": terminal.0, "text": text}),
+        )
+        .map(|reply| delivery(&reply))
+        .map_err(|e| mapped(terminal, e))
+    }
+
+    /// `terminal.keys` with the one key `enter`.
+    fn enter(&self, terminal: &TerminalId) -> Result<(), RunnerError> {
+        self.request(
+            "terminal.keys",
+            json!({"terminal": terminal.0, "keys": ["enter"]}),
         )
         .map(|_| ())
         .map_err(|e| mapped(terminal, e))
@@ -1130,6 +1154,15 @@ mod tests {
             machine: machine.map(String::from),
             ..Start::default()
         }
+    }
+
+    #[test]
+    fn a_sends_reply_says_whether_the_program_started_a_turn() {
+        let reply = |started: Value| json!({"status": "idle", "turn": 3, "started": started});
+        assert_eq!(delivery(&reply(json!(true))), Delivery::Started);
+        assert_eq!(delivery(&reply(json!(false))), Delivery::NotStarted);
+        assert_eq!(delivery(&reply(Value::Null)), Delivery::Unknown);
+        assert_eq!(delivery(&json!({"status": "idle"})), Delivery::Unknown);
     }
 
     #[test]

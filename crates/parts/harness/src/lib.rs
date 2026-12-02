@@ -24,7 +24,9 @@ use temet_work_core::{Effect, Outcome, Part, World};
 
 /// The core types this contract uses, re-exported so services need no other crate.
 pub use temet_work_core::ids::{AgentId, IssueId};
-pub use temet_work_core::launch::{Brief, Program, Resume};
+pub use temet_work_core::launch::{Brief, InputBox, InputCheck, Program, Resume};
+
+pub mod input;
 pub use temet_work_core::model::{Reading, Role};
 pub use temet_work_core::settings::Takes;
 
@@ -153,6 +155,16 @@ pub trait Harness: Send {
     /// before a resume starts there. `None`, the default, for a runtime that
     /// resumes no session.
     fn has_session_program(&self, _folder: &Path, _id: &str) -> Option<Program> {
+        None
+    }
+
+    /// This runtime's check of what an agent's input box shows, from the
+    /// text of its terminal's screen: empty, a draft not yet sent, a dialog in
+    /// its place, or a screen it does not recognise. The part that runs
+    /// terminals calls it before and after it types into an agent of this
+    /// runtime. `None`, the default, for a runtime with no check: its agents
+    /// are typed into without one.
+    fn input_check(&self) -> Option<InputCheck> {
         None
     }
 }
@@ -725,6 +737,14 @@ impl Part for Harnesses {
                 .map(|a| (a.id().to_string(), a.takes()))
                 .collect(),
         }]
+    }
+
+    /// The check of each runtime that has one, by its id.
+    fn input_checks(&self) -> BTreeMap<String, InputCheck> {
+        self.adapters
+            .iter()
+            .filter_map(|a| Some((a.id().to_string(), a.input_check()?)))
+            .collect()
     }
 
     /// The program that reads each live agent's session on its machine, from

@@ -609,6 +609,17 @@ prompt, and the line goes when the agent goes on or ends. An agent whose turn en
 error, such as a usage limit, is listed the same way with the line its turn ended on
 (`docs/architecture.md`, "Who coordinates").
 
+Before the daemon types a message into a Claude Code or Codex agent, it reads the agent's
+screen. While the input box holds text that was not sent, such as a prompt an interrupt put
+back or a person's draft, or a dialog is open in its place, the daemon types nothing and tries
+again 30 s later. After three tries in a row the agent is listed under Problems, as
+`author-12: input box holds unsent text` or `author-12: an update dialog is open`, until the
+message goes. The daemon never clears the box: send or delete the text yourself. When a send
+starts no turn and the text is still in the box, the daemon presses Enter up to two more times;
+if the text is still there, it lists `author-12: the message stays unsent in its input box after
+2 more Enter presses` and does not type the message again. A screen the check does not
+recognise is typed into as before, and so is an agent of another runtime.
+
 ### Worktrees
 
 With `authors = 3`, temet-work makes three git worktrees of the checkout at `path`, in

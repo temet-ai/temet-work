@@ -1,0 +1,10 @@
+# Written by hand: codex-cli 0.172.0 did not ask to trust a new folder on this machine; the words are starfane's recorded `do you trust the contents of this directory?` (crates/starfane-tmux/src/gate.rs, commit 0909c72), in the layout of update.txt.
+
+> You are in /home/vimes/src/pseudopolis
+
+  Do you trust the contents of this directory? Working with untrusted contents comes with higher risk of prompt injection.
+
+› 1. Yes, continue
+  2. No, quit
+
+  Press enter to continue

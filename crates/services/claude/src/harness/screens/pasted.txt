@@ -1,0 +1,16 @@
+# Written by hand: a paste whose Enter was taken as part of it cannot be made on demand; the badge is Claude Code's `[Pasted text #N +M lines]`, as starfane records it (crates/starfane-tmux/src/gate.rs, commit 0909c72), in the layout of interrupted.txt.
+
+ ▐▛███▛█   Claude Code v2.1.334
+▝▜██████▀  Haiku 5.5 · Claude Ultra
+ ▝▝   ▝▝   /home/vimes/src/watch · /rc
+
+❯ Check the rota for the night watch.
+
+⏺ The rota has Nobby on nights all week.
+
+✻ Baked for 3s · done 23:41
+────────────────────────────────────────────────────────────────────────────────
+❯ [Pasted text #1 +14 lines]
+────────────────────────────────────────────────────────────────────────────────
+  8a419993-5b3e-4b96-9475-6d841ce2ab9f   ctx ▰▱▱▱▱▱▱▱▱▱ 60k   SV   $0.01
+  ⏵⏵ auto mode on (shift+tab to cycle)

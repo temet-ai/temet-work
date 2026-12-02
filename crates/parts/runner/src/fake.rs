@@ -14,7 +14,9 @@ use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use crate::contract::Harness;
-use crate::{Feed, Program, Runner, RunnerError, Start, Status, TerminalId, Update};
+use temet_work_core::launch::{InputBox, InputCheck};
+
+use crate::{Delivery, Feed, Program, Runner, RunnerError, Start, Status, TerminalId, Update};
 
 #[derive(Clone, Debug)]
 struct Term {
@@ -33,6 +35,13 @@ struct Term {
     /// The turns it has finished: one for its launch turn, unless the runner
     /// misses launch turns, and one more each time its status leaves working.
     finished: u64,
+    /// What its input box shows, drawn as a last line [`BOX`] and the text;
+    /// none draws no box.
+    input: Option<String>,
+    /// How many times Enter was pressed on its own since its last send.
+    presses: usize,
+    /// Whether text has been sent to it.
+    sent: bool,
 }
 
 /// How the turn a send starts goes.
@@ -79,6 +88,19 @@ struct Fake {
     start_errors: std::collections::VecDeque<RunnerError>,
     /// What every send fails with, typing nothing.
     send_error: Option<RunnerError>,
+    /// What every send that types its text answers.
+    delivery: Delivery,
+    /// Whether a send that answers other than started leaves its text in the
+    /// input box, and after how many presses of Enter it goes (never when
+    /// `None`).
+    leaves: Option<Option<usize>>,
+    /// What every press of Enter fails with.
+    enter_error: Option<RunnerError>,
+    /// What every screen read fails with, from the start or, with `true`,
+    /// once the terminal has been sent to.
+    screen_error: Option<(RunnerError, bool)>,
+    /// Every send and every press of Enter, in order.
+    typed: Typed,
     /// Whether the terminals it starts report idle at turn 0, their launch
     /// turn unseen.
     miss_launches: bool,
@@ -108,6 +130,45 @@ pub enum Call {
 /// Every `exec`, `start` and `stop` a fake runner was given, in order, shared like [`Starts`].
 pub type Calls = std::sync::Arc<std::sync::Mutex<Vec<Call>>>;
 
+/// What a fake runner typed into a terminal.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Keyed {
+    /// A send that typed its text.
+    Send(TerminalId, String),
+    /// A press of Enter on its own.
+    Enter(TerminalId),
+}
+
+/// Every send that typed and every press of Enter, in order, shared like [`Starts`].
+pub type Typed = std::sync::Arc<std::sync::Mutex<Vec<Keyed>>>;
+
+/// How a fake terminal draws its input box: a last line that starts with this.
+pub const BOX: &str = "box> ";
+
+/// The check of a fake terminal's input box ([`input_box`]), for a test world's
+/// `input_checks`.
+pub const CHECK: InputCheck = InputCheck(input_box);
+
+/// What a fake terminal's input box shows: its last line, [`BOX`] and the
+/// text. No text is empty, `dialog: WHY` a dialog, `pasted: TEXT` pasted
+/// text, and anything else a draft. A screen with no such line is not
+/// recognised.
+pub fn input_box(screen: &str) -> InputBox {
+    let Some(text) = screen.lines().last().and_then(|l| l.strip_prefix(BOX)) else {
+        return InputBox::Unrecognised;
+    };
+    if text.is_empty() {
+        InputBox::Empty
+    } else if let Some(why) = text.strip_prefix("dialog: ") {
+        InputBox::Dialog(why.into())
+    } else {
+        InputBox::Draft {
+            pasted: text.starts_with("pasted: "),
+            text: text.into(),
+        }
+    }
+}
+
 impl Default for FakeRunner {
     fn default() -> Self {
         Self::named("fake")
@@ -130,6 +191,11 @@ impl FakeRunner {
                 stop_errors: std::collections::VecDeque::new(),
                 start_errors: std::collections::VecDeque::new(),
                 send_error: None,
+                delivery: Delivery::Started,
+                leaves: None,
+                enter_error: None,
+                screen_error: None,
+                typed: Typed::default(),
                 miss_launches: false,
             })),
         }
@@ -193,6 +259,43 @@ impl FakeRunner {
     /// terminal service that cannot be reached does.
     pub fn fail_sends(&mut self, error: RunnerError) {
         self.fake().send_error = Some(error);
+    }
+
+    /// Makes every send that types its text answer `delivery`.
+    pub fn answer_sends(&mut self, delivery: Delivery) {
+        self.fake().delivery = delivery;
+    }
+
+    /// Makes a send that answers other than [`Delivery::Started`] leave its
+    /// text in the terminal's input box, as when the program took its Enter
+    /// as part of the paste. The text goes, and the turn starts, at the
+    /// `presses`th press of Enter; it never goes when `None`.
+    pub fn leave_sent_text(&mut self, presses: Option<usize>) {
+        self.fake().leaves = Some(presses);
+    }
+
+    /// Makes every press of Enter fail with `error`.
+    pub fn fail_enter(&mut self, error: RunnerError) {
+        self.fake().enter_error = Some(error);
+    }
+
+    /// Makes every screen read fail with `error`: from now on, or, with
+    /// `after_send`, once the terminal has been sent to.
+    pub fn fail_screens(&mut self, error: RunnerError, after_send: bool) {
+        self.fake().screen_error = Some((error, after_send));
+    }
+
+    /// Draws `terminal`'s input box showing `text`, as [`input_box`] reads
+    /// it; `None` draws no box.
+    pub fn show_input(&mut self, terminal: &TerminalId, text: Option<&str>) {
+        if let Some(t) = self.fake().terms.get_mut(terminal) {
+            t.input = text.map(String::from);
+        }
+    }
+
+    /// Every send that typed and every press of Enter, in order.
+    pub fn typed(&self) -> Typed {
+        self.fake().typed.clone()
     }
 
     /// Makes each terminal started from now on report idle at turn 0, as
@@ -428,6 +531,9 @@ impl Fake {
                 failing: None,
                 shell: false,
                 finished: u64::from(!self.miss_launches),
+                input: None,
+                presses: 0,
+                sent: false,
             },
         );
         self.update(&id, None);
@@ -460,7 +566,7 @@ impl Fake {
         terminal: &TerminalId,
         text: &str,
         only_if_idle: bool,
-    ) -> Result<(), RunnerError> {
+    ) -> Result<Delivery, RunnerError> {
         if let Some(e) = &self.send_error {
             return Err(e.clone());
         }
@@ -471,7 +577,7 @@ impl Fake {
         if t.shell {
             // The shell takes it as a command line; nothing reports a turn.
             t.screen.push(text.to_string());
-            return Ok(());
+            return Ok(Delivery::Unknown);
         }
         match t.status {
             Status::Gone => return Err(RunnerError::Gone),
@@ -479,7 +585,26 @@ impl Fake {
             Status::Working if only_if_idle => return Err(RunnerError::Busy),
             _ => {}
         }
+        if let Ok(mut typed) = self.typed.lock() {
+            typed.push(Keyed::Send(terminal.clone(), text.to_string()));
+        }
+        t.sent = true;
+        t.presses = 0;
+        let delivery = self.delivery;
+        if delivery != Delivery::Started && self.leaves.is_some() {
+            t.input = Some(text.to_string());
+            return Ok(delivery);
+        }
         t.screen.push(text.to_string());
+        self.turn(terminal, text);
+        Ok(delivery)
+    }
+
+    /// Starts the turn typed text starts, as a send does.
+    fn turn(&mut self, terminal: &TerminalId, text: &str) {
+        let Some(t) = self.terms.get_mut(terminal) else {
+            return;
+        };
         t.status = Status::Working;
         let turns = t.turns;
         t.failing = (turns == Turns::Fail).then_some(Failing::Unreported);
@@ -487,14 +612,53 @@ impl Fake {
         if turns == Turns::End {
             self.set(terminal, Status::Between);
         }
+    }
+
+    /// Presses Enter: the text a send left in the box goes, and its turn
+    /// starts, at the press [`FakeRunner::leave_sent_text`] names.
+    fn enter(&mut self, terminal: &TerminalId) -> Result<(), RunnerError> {
+        if let Ok(mut typed) = self.typed.lock() {
+            typed.push(Keyed::Enter(terminal.clone()));
+        }
+        if let Some(e) = &self.enter_error {
+            return Err(e.clone());
+        }
+        let goes_at = self.leaves.flatten();
+        let t = self
+            .terms
+            .get_mut(terminal)
+            .ok_or_else(|| RunnerError::Unknown(terminal.clone()))?;
+        if t.status == Status::Gone {
+            return Err(RunnerError::Gone);
+        }
+        t.presses += 1;
+        if goes_at.is_some_and(|n| t.presses >= n)
+            && let Some(text) = t.input.replace(String::new()).filter(|x| !x.is_empty())
+        {
+            t.screen.push(text.clone());
+            self.turn(terminal, &text);
+        }
         Ok(())
     }
 
     fn screen(&mut self, terminal: &TerminalId) -> Result<String, RunnerError> {
-        self.terms
+        let t = self
+            .terms
             .get(terminal)
-            .map(|t| t.screen.join("\n"))
-            .ok_or_else(|| RunnerError::Unknown(terminal.clone()))
+            .ok_or_else(|| RunnerError::Unknown(terminal.clone()))?;
+        if let Some((e, after_send)) = &self.screen_error
+            && (!after_send || t.sent)
+        {
+            return Err(e.clone());
+        }
+        let mut lines = t.screen.clone();
+        // The box is one line, as a program draws text it holds in a line.
+        lines.extend(
+            t.input
+                .as_ref()
+                .map(|i| format!("{BOX}{}", i.replace('\n', " "))),
+        );
+        Ok(lines.join("\n"))
     }
 
     fn stop(&mut self, terminal: &TerminalId) -> Result<(), RunnerError> {
@@ -543,8 +707,12 @@ impl Runner for FakeRunner {
         terminal: &TerminalId,
         text: &str,
         only_if_idle: bool,
-    ) -> Result<(), RunnerError> {
+    ) -> Result<Delivery, RunnerError> {
         self.fake().send(terminal, text, only_if_idle)
+    }
+
+    fn enter(&self, terminal: &TerminalId) -> Result<(), RunnerError> {
+        self.fake().enter(terminal)
     }
 
     fn screen(&self, terminal: &TerminalId) -> Result<String, RunnerError> {

@@ -211,6 +211,13 @@ pub trait Part: Send {
         std::collections::BTreeMap::new()
     }
 
+    /// Each runtime's check of what an agent's input box shows, by runtime id,
+    /// for the runtimes this part makes programs for that have one. The host
+    /// puts them in the world once ([`World::input_checks`]).
+    fn input_checks(&self) -> std::collections::BTreeMap<String, launch::InputCheck> {
+        std::collections::BTreeMap::new()
+    }
+
     /// The latest reading of each live agent's session this part has taken
     /// in, from the programs in [`World::usage_programs`]. The host puts them
     /// in the world after each batch ([`World::readings`]); none is logged.
