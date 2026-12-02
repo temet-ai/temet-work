@@ -47,6 +47,66 @@ pub struct Config {
     pub milestones: Vec<MilestoneConf>,
     /// The global settings; a table per role holds that role's.
     pub settings: Option<toml::Table>,
+    /// Machines with a limit on their work disk.
+    pub machines: Vec<MachineConf>,
+}
+
+/// One `[[machine]]`: this machine (`local`) or another with a checkout, and
+/// the gigabytes that must stay free on the disk of its work folders.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MachineConf {
+    /// `local`, or the `machine` of a `[[project.checkout]]`.
+    pub id: String,
+    /// Gigabytes of 10^9 bytes that must stay free; none for no limit.
+    pub disk_free_min: Option<u64>,
+}
+
+impl Config {
+    /// The limit of each machine that has one, in gigabytes.
+    pub fn disk_limits(&self) -> BTreeMap<MachineId, u64> {
+        self.machines
+            .iter()
+            .filter_map(|m| Some((MachineId::new(&m.id), m.disk_free_min?)))
+            .collect()
+    }
+
+    /// Reads the `[[machine]]` tables, refusing an unknown key, a duplicate
+    /// id, an id that is neither `local` nor a checkout's machine (a misspelt
+    /// one would hold nothing), and a limit below 1.
+    fn machines(table: &toml::Table, projects: &[ProjectConf]) -> Result<Vec<MachineConf>, String> {
+        let mut known: Vec<&str> = vec![LOCAL];
+        for c in projects.iter().flat_map(|p| &p.checkouts) {
+            if !known.contains(&c.machine.as_str()) {
+                known.push(&c.machine);
+            }
+        }
+        let mut out: Vec<MachineConf> = Vec::new();
+        for m in entries(table, "machine")? {
+            let id = id_of(m, "machine")?;
+            let at = format!("[[machine]] {id}");
+            only(m, "machine", &["id", "disk_free_min"], &at)?;
+            if !known.contains(&id.as_str()) {
+                return Err(format!(
+                    "{at}: no checkout is on a machine of that name; a [[machine]] is {}",
+                    known.join(", ")
+                ));
+            }
+            if out.iter().any(|o| o.id == id) {
+                return Err(format!("{at} is listed twice"));
+            }
+            let disk_free_min = m
+                .get("disk_free_min")
+                .map(|v| count(v, &format!("{at} disk_free_min")))
+                .transpose()?;
+            if disk_free_min == Some(0) {
+                return Err(format!(
+                    "{at} disk_free_min is at least 1 gigabyte; leave it out for no limit"
+                ));
+            }
+            out.push(MachineConf { id, disk_free_min });
+        }
+        Ok(out)
+    }
 }
 
 /// One `[[project]]`: a repository and where its checkouts are.
@@ -561,7 +621,7 @@ impl Config {
                             .clone(),
                     );
                 }
-                "project" | "area" | "milestone" | "agent" | "group" => {}
+                "project" | "area" | "milestone" | "agent" | "group" | "machine" => {}
                 other => return Err(files::unknown(File::Machine, "", other)),
             }
         }
@@ -618,6 +678,7 @@ impl Config {
         for g in entries(&table, "group")? {
             config.groups.push(Self::group(g)?);
         }
+        config.machines = Self::machines(&table, &config.projects)?;
         config.check()?;
         Ok(config)
     }
@@ -1589,10 +1650,12 @@ pub fn prepare(world: &World, path: &Path, text: &str) -> Result<Prepared, Strin
 }
 
 impl Prepared {
-    /// Brings `host` in line with the file: its `daemon_host`, then its events.
-    /// The only error is an event that cannot be logged.
+    /// Brings `host` in line with the file: its `daemon_host` and its
+    /// machines' disk limits, then its events. The only error is an event that
+    /// cannot be logged.
     pub fn apply(self, host: &mut Host, _path: &Path, now_ms: u64) -> Result<(), String> {
         host.set_daemon_host(self.config.daemon_host.clone());
+        host.set_disk_limits(self.config.disk_limits());
         for event in self.events {
             host.handle(now_ms, event)?;
         }

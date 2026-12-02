@@ -3488,6 +3488,9 @@ mod scope;
 #[path = "world_hold_tests.rs"]
 mod hold;
 
+#[path = "world_disk_tests.rs"]
+mod disk;
+
 #[path = "world_readers_tests.rs"]
 mod readers;
 

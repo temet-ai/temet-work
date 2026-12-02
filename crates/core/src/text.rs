@@ -182,6 +182,10 @@ pub fn text(world: &World, problems: &BTreeMap<String, String>) -> String {
             project(&mut out, p, "  ");
         }
     }
+    let _ = writeln!(out, "Machines");
+    for m in world.disk_machines() {
+        let _ = writeln!(out, "  {m}  {}", world.disk_line(&m));
+    }
     let _ = writeln!(out, "Groups");
     for g in world.groups.values() {
         let projects: Vec<String> = g.projects.iter().map(ToString::to_string).collect();
@@ -1316,6 +1320,9 @@ radar#44, author
         let want = "\
 Projects
   radar: city/radar in t
+Machines
+  local  not read yet, no limit
+  mac  not read yet, no limit
 Groups
   watch (Night watch): radar; every milestone; does refine, author, review, arbitrate, investigate; refines 3 at a time; 1 in its queue, investigates below 2
 Issues

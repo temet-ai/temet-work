@@ -660,6 +660,80 @@ fn apply_sets_the_daemon_host_and_a_file_without_one_takes_it_away() {
 }
 
 #[test]
+fn a_machines_disk_free_min_reaches_the_world_and_a_save_without_it_takes_it_away() {
+    let path = Path::new("config.toml");
+    let mut host = host();
+    let text = format!(
+        "{ROTA}{RUNNER}\n[[machine]]\nid = \"local\"\ndisk_free_min = 20\n\n\
+         [[machine]]\nid = \"local-spare\"\n"
+    );
+    // A machine no checkout is on is refused, naming the ones there are.
+    let why = apply(&mut host, path, &text, 0).expect_err("refused");
+    assert!(
+        why.contains("[[machine]] local-spare: no checkout is on a machine of that name; a [[machine]] is local"),
+        "{why}"
+    );
+    let text = format!("{ROTA}{RUNNER}\n[[machine]]\nid = \"local\"\ndisk_free_min = 20\n");
+    apply(&mut host, path, &text, 0).expect("applied");
+    assert_eq!(
+        host.world().disk_limits,
+        BTreeMap::from([(MachineId::new(LOCAL), 20)])
+    );
+    apply(&mut host, path, &format!("{ROTA}{RUNNER}"), 0).expect("applied");
+    assert!(host.world().disk_limits.is_empty());
+}
+
+#[test]
+fn a_machine_table_takes_a_checkouts_machine_and_refuses_a_twin_an_unknown_key_and_zero() {
+    let checkout = "\n[[project.checkout]]\nmachine = \"mac\"\npath = \"/Users/vimes/src/rota\"\n";
+    // The checkout belongs to the project, so it comes before the agent.
+    let rota = ROTA.replacen("\n[[agent]]", &format!("{checkout}\n[[agent]]"), 1);
+    let parsed = Config::parse(&format!(
+        "{rota}\n[[machine]]\nid = \"mac\"\ndisk_free_min = 50\n\n[[machine]]\nid = \"local\"\n"
+    ))
+    .expect("parsed");
+    assert_eq!(
+        parsed.machines,
+        vec![
+            MachineConf {
+                id: "mac".into(),
+                disk_free_min: Some(50)
+            },
+            MachineConf {
+                id: "local".into(),
+                disk_free_min: None
+            },
+        ]
+    );
+    assert_eq!(
+        parsed.disk_limits(),
+        BTreeMap::from([(MachineId::new("mac"), 50)]),
+        "no limit for local"
+    );
+    for (machines, refusal) in [
+        (
+            "[[machine]]\nid = \"mac\"\n[[machine]]\nid = \"mac\"\n",
+            "[[machine]] mac is listed twice",
+        ),
+        (
+            "[[machine]]\nid = \"mac\"\nfree_min = 5\n",
+            "[[machine]] mac: [machine] free_min",
+        ),
+        (
+            "[[machine]]\nid = \"mac\"\ndisk_free_min = 0\n",
+            "[[machine]] mac disk_free_min is at least 1 gigabyte",
+        ),
+        (
+            "[[machine]]\nid = \"mac\"\ndisk_free_min = \"lots\"\n",
+            "[[machine]] mac disk_free_min takes a whole number",
+        ),
+    ] {
+        let why = Config::parse(&format!("{rota}\n{machines}")).expect_err(refusal);
+        assert!(why.contains(refusal), "{why}");
+    }
+}
+
+#[test]
 fn apply_refuses_an_old_file_or_a_key_it_does_not_know_and_changes_nothing() {
     let path = Path::new("config.toml");
     let mut host = host();

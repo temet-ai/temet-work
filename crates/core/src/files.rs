@@ -398,6 +398,18 @@ pub const KEYS: &[Key] = &[
         "escalate_to",
         "the [[agent]] an issue's author steps up to once this one, at its highest effort, sent the issue back again; the ladder ends here when left out",
     ),
+    key(
+        Machine,
+        "machine",
+        "id",
+        "a machine: local for this one, or the machine of a [[project.checkout]]",
+    ),
+    key(
+        Machine,
+        "machine",
+        "disk_free_min",
+        "gigabytes that must stay free on the disk of its work folders; below it no new agent starts there; no limit when left out",
+    ),
     key(Machine, "group", "id", "a short name"),
     key(
         Machine,

@@ -167,6 +167,17 @@ pub struct World {
     /// agent whose runtime has a reader, put in by the host after each batch
     /// from what the parts give. It is not built from events.
     pub usage_programs: BTreeMap<AgentId, Program>,
+    /// The gigabytes that must stay free on the disk that holds each machine's
+    /// work folders (`disk_free_min` in the machine file's `[[machine]]`). Put
+    /// in by the daemon at start and each time it reads the configuration
+    /// again ([`crate::Host::set_disk_limits`]); it is not built from events. A
+    /// machine not listed has no limit.
+    pub disk_limits: BTreeMap<MachineId, u64>,
+    /// The latest reading of the free space on the disk that holds each
+    /// machine's work folders, put in by the host after each batch from what
+    /// the parts give. It is not built from events and is not logged. Below its
+    /// limit a machine starts no new agent ([`World::waits_for_disk`]).
+    pub disk_free: BTreeMap<MachineId, crate::model::DiskReading>,
 }
 
 /// When each issue last changed: the time of the last event after which its
@@ -1519,7 +1530,10 @@ impl World {
             Event::Retried { .. } | Event::Deployed { .. } | Event::Verified { .. } => {}
         }
         out.retain(|e| {
-            !self.waits_for_scope(e) && !self.waits_for_person(e) && !self.waits_for_unassigned(e)
+            !self.waits_for_scope(e)
+                && !self.waits_for_person(e)
+                && !self.waits_for_unassigned(e)
+                && !self.waits_for_disk(e)
         });
         let mut out = self.retarget(out);
         self.follow_scope();
@@ -1532,7 +1546,11 @@ impl World {
                 .filter_map(|f| self.folders.get(f))
                 .map(Self::switch_back),
         );
-        out.extend(self.place());
+        // An issue is taken or placed whatever the disks hold, since they are
+        // not in the log and a replay must place it alike; only the start on a
+        // machine short of disk waits, and `missing` asks for it again.
+        let placed = self.place();
+        out.extend(placed.into_iter().filter(|e| !self.waits_for_disk(e)));
         out
     }
 
@@ -2078,8 +2096,9 @@ impl World {
                 out.start.push(effect);
             }
         }
-        out.start
-            .retain(|e| !self.waits_for_person(e) && !self.waits_for_unassigned(e));
+        out.start.retain(|e| {
+            !self.waits_for_person(e) && !self.waits_for_unassigned(e) && !self.waits_for_disk(e)
+        });
         out.start = self.retarget(std::mem::take(&mut out.start));
         out
     }

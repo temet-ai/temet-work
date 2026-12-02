@@ -185,6 +185,12 @@ impl World {
             if !rested || self.queue(g) >= self.queue_low(g) {
                 continue;
             }
+            // Its investigator would run on a machine short of disk: it begins
+            // once that machine has room. The start is logged, so a replay
+            // begins it alike.
+            if self.disk_short(&self.investigator_place(g).0).is_some() {
+                continue;
+            }
             let agent = self.next_investigator(&names);
             names.push(agent.clone());
             out.push(Event::InvestigationStarted {

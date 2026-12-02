@@ -417,11 +417,14 @@ impl Host {
     /// Puts in the world what the parts give that no event carries: the web
     /// addresses for each project and area, the first part to give one winning;
     /// the program that reads each live agent's session; and each live agent's
-    /// latest reading, the first part to give one winning.
+    /// latest reading, the first part to give one winning; and the latest
+    /// reading of each machine's free disk space, the first part to give one
+    /// winning.
     fn put_addresses(&mut self) {
         let mut all: BTreeMap<crate::ids::ProjectId, crate::model::Addresses> = BTreeMap::new();
         let mut programs = BTreeMap::new();
         let mut readings = BTreeMap::new();
+        let mut disks = BTreeMap::new();
         for part in &self.parts {
             for (id, given) in part.addresses(&self.world) {
                 let a = all.entry(id).or_default();
@@ -436,10 +439,18 @@ impl Host {
             for (agent, reading) in part.readings() {
                 readings.entry(agent).or_insert(reading);
             }
+            for (machine, reading) in part.disk_free() {
+                disks.entry(machine).or_insert(reading);
+            }
         }
+        // Only the machines whose disk is read now: one the configuration no
+        // longer uses is no longer shown or held.
+        let machines = self.world.disk_machines();
+        disks.retain(|m, _| machines.contains(m));
         self.world.addresses = all;
         self.world.usage_programs = programs;
         self.world.readings = readings;
+        self.world.disk_free = disks;
     }
 
     /// The loop's state.
@@ -457,6 +468,13 @@ impl Host {
     /// ([`World::daemon_host`]); an empty name is none.
     pub fn set_daemon_host(&mut self, host: Option<String>) {
         self.world.daemon_host = host.filter(|h| !h.is_empty());
+    }
+
+    /// Sets the gigabytes that must stay free on each machine's disk
+    /// ([`World::disk_limits`]), from the machine file; a machine left out has
+    /// no limit.
+    pub fn set_disk_limits(&mut self, limits: BTreeMap<crate::ids::MachineId, u64>) {
+        self.world.disk_limits = limits;
     }
 
     /// Sets what is wrong under `key`, or clears it with `None`: for what the
@@ -622,6 +640,9 @@ impl Host {
         self.problems
             .retain(|k, _| !crate::files::of_a_project_file(k));
         self.problems.extend(self.world.project_file_problems());
+        // A machine whose disk is below its limit, until it is back above it.
+        self.problems.retain(|k, _| !crate::disk::of_disk(k));
+        self.problems.extend(self.world.disk_problems(now_ms));
         self.run(
             now_ms,
             missing.start.into_iter().rev().map(Step::Effect).collect(),
