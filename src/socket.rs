@@ -566,12 +566,14 @@ fn exited_within(child: &Child, limit: Duration) -> bool {
     };
     let (ended, end) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
-        let _ = ended.send(waitid(
+        let waited = waitid(
             WaitId::Pid(pid),
             WaitIdOptions::EXITED | WaitIdOptions::NOWAIT,
-        ));
+        );
+        // On macOS the wait status holds a raw pointer and cannot cross threads.
+        let _ = ended.send(waited.is_ok());
     });
-    matches!(end.recv_timeout(limit), Ok(Ok(_)))
+    matches!(end.recv_timeout(limit), Ok(true))
 }
 
 /// One of a child's pipes, being read on a thread of its own.

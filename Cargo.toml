@@ -119,6 +119,8 @@ codex = { workspace = true, optional = true }
 gemini = { workspace = true, optional = true }
 opencode = { workspace = true, optional = true }
 webhook = { workspace = true, optional = true }
+# waitid, to stop a child that runs too long while another thread waits on it.
+rustix = { workspace = true, features = ["process"] }
 
 # SO_PEERCRED, to read who sent a request on the daemon's socket; inotify, to
 # read the configuration again when it is saved.
