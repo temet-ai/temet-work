@@ -1,0 +1,51 @@
+# TemeT's stages for temet-work's own issues, the same loop as temet-herdr's.
+# There is no install stage: the live temet-workd service and
+# ~/.config/temet-work/config.toml are a person's to change (AGENTS.md, Rules).
+worktrees = 2
+
+[[stage]]
+name = "plan"
+program = "agy"
+model = "gemini-4-hydrogen-high"
+brief = """
+Write the plan in your result: what changes, in which crates, files and functions, and how \
+each done-when of the issue is checked by a test that fails without the change. Change no \
+file. Read AGENTS.md and docs/architecture.md first: the core names no tool or service and \
+does no I/O, a part depends on the core only, a service on the parts it serves only. Name \
+the folders the branch will work in, as `scripts/scope` takes them. Where the issue leaves a \
+choice open, take the one you would defend and say why in the plan."""
+
+[[stage]]
+name = "implement"
+checkout = "worktree"
+model = "opus"
+effort = "high"
+brief = """
+Follow the plan. Run `scripts/scope` with the plan's folders before your first commit. Test \
+each crate you change with `cargo nextest run -p <crate>`, once. Before you push, rebase \
+onto origin/main and run `scripts/check-changed` once. A real run goes on a second \
+temet-workd started from your branch with its own --config, --log and TEMET_WORK_SOCKET; \
+never touch the live temet-workd service or ~/.config/temet-work/config.toml. A change to \
+what temet-work stores or sends updates docs/privacy.md in the same commit. Test data uses \
+Discworld names. Open the pull request with `Closes #N` in its description. On a later \
+round, answer each review point by its number."""
+
+[[stage]]
+name = "review"
+program = "agy"
+reviewers = ["code-reviewer"]
+# The arbiter rules from round 2, as in temet-herdr: on 1-2 Dec, rounds 3-7 cost $141 of
+# the night's $1,136 at list prices.
+rounds = 2
+model = "gemini-4-hydrogen-high"
+on_revise = "implement"
+brief = """
+Judge the pull request against the issue's done-when and the plan. Read it on GitHub. A finding \
+is fixed in this pull request, never filed as a new issue. When the plan found nothing to \
+change, judge its finding against the done-when instead."""
+
+# A pull request merges only once it builds and passes on top of main as it is now.
+[[stage]]
+name = "merge"
+merge = "squash"
+check = "scripts/check-changed"
