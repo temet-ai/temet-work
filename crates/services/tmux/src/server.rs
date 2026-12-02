@@ -204,6 +204,13 @@ impl Server {
             .mode(0o700)
             .create(&self.scripts)
             .map_err(failed)?;
+        // The folder must be a folder of this user's: a symlink is refused, and
+        // only the folder's owner can set its mode, so a folder another user
+        // made in a shared place fails here and no script is written in it.
+        let real = std::fs::symlink_metadata(&self.scripts).map_err(failed)?;
+        if !real.file_type().is_dir() {
+            return Err(failed(std::io::Error::other("it is not a folder")));
+        }
         std::fs::set_permissions(&self.scripts, std::fs::Permissions::from_mode(0o700))
             .map_err(failed)?;
         let path = self.script_path(name);
@@ -415,6 +422,7 @@ mod tests {
     use crate::emulated::Emulated;
 
     fn folder(name: &str) -> PathBuf {
+        // mike-keep: rust-temp-dir a test's scripts folder; Server::write_script refuses one that is a symlink or whose mode it cannot set, which a folder another user made is
         let dir = std::env::temp_dir().join(format!("tmux-server-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         dir
@@ -541,6 +549,31 @@ mod tests {
         assert!(dir.join("live-1.sh").exists());
         assert!(!dir.join("gone-2.sh").exists());
         assert!(dir.join("notes.txt").exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_scripts_folder_that_is_a_symlink_fails_the_start_and_writes_nothing() {
+        let dir = folder("symlink");
+        let elsewhere = dir.join("elsewhere");
+        std::fs::create_dir_all(&elsewhere).expect("dir");
+        let link = dir.join("scripts");
+        std::os::unix::fs::symlink(&elsewhere, &link).expect("symlink");
+        let tmux = Emulated::default();
+        let server = Server::new(Arc::new(tmux.clone()), "temet-work", link);
+        let started = server.start(
+            "a-1",
+            Path::new("/srv"),
+            &["cat".into()],
+            &[("TEMET_WORK_AGENT_TOKEN".into(), "octarine".into())],
+            &BTreeMap::new(),
+        );
+        assert!(
+            matches!(&started, Err(ServerError::Failed(why)) if why.contains("not a folder")),
+            "{started:?}"
+        );
+        assert_eq!(std::fs::read_dir(&elsewhere).expect("read").count(), 0);
+        assert!(tmux.sessions().is_empty());
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

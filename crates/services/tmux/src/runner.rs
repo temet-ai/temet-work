@@ -338,10 +338,16 @@ impl Tmux {
     /// The server this runner uses.
     pub fn server(&self) -> Server {
         let socket = self.socket_name();
-        let scripts = self
-            .scripts
-            .clone()
-            .unwrap_or_else(|| std::env::temp_dir().join(format!("{socket}-scripts")));
+        // With no log to put them beside, scripts go in the user's own runtime
+        // folder when there is one, else the temporary folder, which is the
+        // user's own on macOS; `Server` refuses a folder it cannot make its own.
+        let scripts = self.scripts.clone().unwrap_or_else(|| {
+            std::env::var_os("XDG_RUNTIME_DIR")
+                .map(PathBuf::from)
+                // mike-keep: rust-temp-dir the server writes a script only in a real folder whose mode it could set to 0700, which only its owner can, so a folder another user made there fails the start
+                .unwrap_or_else(std::env::temp_dir)
+                .join(format!("{socket}-scripts"))
+        });
         Server::new(Arc::clone(&self.shell), socket, scripts)
     }
 
@@ -616,6 +622,7 @@ mod tests {
     use std::path::Path;
 
     fn folder(name: &str) -> PathBuf {
+        // mike-keep: rust-temp-dir a test's scripts folder; Server::write_script refuses one that is a symlink or whose mode it cannot set, which a folder another user made is
         let dir = std::env::temp_dir().join(format!("tmux-runner-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         dir

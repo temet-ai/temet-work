@@ -24,3 +24,8 @@ workspace = true
 
 [dev-dependencies]
 runner.workspace = true
+
+# The contract runs the runner, so a build without it has no contract test.
+[[test]]
+name = "contract"
+required-features = ["runner"]

@@ -26,8 +26,7 @@ fn recording() -> PathBuf {
 }
 
 fn scripts(name: &str) -> PathBuf {
-    // mike-keep: rust-temp-dir Server::write_script sets the folder to 0700 with set_permissions, which fails on a folder another user made, so the start fails and nothing is written there.
-    let dir = std::env::temp_dir().join(format!("tmux-contract-{name}-{}", std::process::id()));
+    let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!("tmux-contract-{name}"));
     let _ = std::fs::remove_dir_all(&dir);
     dir
 }
