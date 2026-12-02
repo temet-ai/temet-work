@@ -4634,3 +4634,8 @@ fn a_refused_close_clears_at_the_next_sync_when_the_tracker_closed_the_issue_mea
 /// The daemon over TCP, in a file of its own.
 #[path = "daemon/tcp.rs"]
 mod tcp;
+
+/// Agents on the fake runner and on tmux at once, in a file of its own.
+#[cfg(feature = "runner-tmux")]
+#[path = "daemon/runners.rs"]
+mod runners;

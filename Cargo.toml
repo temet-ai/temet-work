@@ -47,7 +47,8 @@ github = { path = "crates/services/github", default-features = false }
 gitlab = { path = "crates/services/gitlab", default-features = false }
 jira = { path = "crates/services/jira", default-features = false }
 herdr = { path = "crates/services/herdr", default-features = false }
-claude = { path = "crates/services/claude", default-features = false }
+tmux = { path = "crates/services/tmux", default-features = false }
+claude ={ path = "crates/services/claude", default-features = false }
 codex = { path = "crates/services/codex", default-features = false }
 gemini = { path = "crates/services/gemini", default-features = false }
 opencode = { path = "crates/services/opencode", default-features = false }
@@ -74,7 +75,7 @@ publish.workspace = true
 # (`github::tracker`). `cargo run --no-default-features --features tracker`
 # builds one part alone; scripts/check-mixes builds every mix that matters.
 [features]
-default = ["tracker", "runner", "harness", "codehost", "store", "mike", "tracker-github", "tracker-jira", "runner-herdr", "harness-claude", "harness-codex", "harness-gemini", "harness-opencode", "codehost-github", "codehost-gitlab", "notify", "notify-webhook", "mirror", "mirror-github"]
+default = ["tracker", "runner", "harness", "codehost", "store", "mike", "tracker-github", "tracker-jira", "runner-herdr", "runner-tmux", "harness-claude", "harness-codex", "harness-gemini", "harness-opencode", "codehost-github", "codehost-gitlab", "notify", "notify-webhook", "mirror", "mirror-github"]
 tracker = ["dep:tracker"]
 runner = ["dep:runner"]
 harness = ["dep:harness"]
@@ -86,6 +87,7 @@ mirror = ["dep:mirror"]
 tracker-github = ["tracker", "github/tracker"]
 tracker-jira = ["tracker", "jira/tracker"]
 runner-herdr = ["runner", "herdr/runner"]
+runner-tmux = ["runner", "tmux/runner"]
 harness-claude = ["harness", "claude/harness"]
 harness-codex = ["harness", "codex/harness"]
 harness-gemini = ["harness", "gemini/harness"]
@@ -117,6 +119,7 @@ github = { workspace = true, optional = true }
 gitlab = { workspace = true, optional = true }
 jira = { workspace = true, optional = true }
 herdr = { workspace = true, optional = true }
+tmux = { workspace = true, optional = true }
 claude = { workspace = true, optional = true }
 codex = { workspace = true, optional = true }
 gemini = { workspace = true, optional = true }

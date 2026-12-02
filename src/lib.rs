@@ -58,6 +58,15 @@ pub fn parts_with(log: Option<&Path>) -> Vec<Box<dyn Part>> {
         let mut part = runner::Runners::default();
         #[cfg(feature = "runner-herdr")]
         part.add(Box::new(herdr::runner::Herdr::default().build(BUILD)));
+        // Agents in tmux, for a `runner = "tmux"` setting: a tmux server named
+        // from the log, and start scripts in `tmux` beside it.
+        #[cfg(feature = "runner-tmux")]
+        part.add(Box::new(match log {
+            Some(log) => tmux::runner::Tmux::default()
+                .log(log)
+                .scripts(&log.with_file_name("tmux")),
+            None => tmux::runner::Tmux::default(),
+        }));
         parts.push(Box::new(part));
     }
     #[cfg(feature = "harness")]

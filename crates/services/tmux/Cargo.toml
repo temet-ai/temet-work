@@ -1,0 +1,26 @@
+[package]
+name = "tmux"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+# The part this service serves, its module of the same name. On here; the root
+# package turns it on with its own feature. Without it, the crate's tmux
+# commands (`server`) build alone, for another runner that shares them.
+[features]
+default = ["runner"]
+runner = ["dep:runner"]
+# Runs tests/contract.rs against the tmux on this machine and records it.
+live = []
+
+[dependencies]
+runner = { workspace = true, optional = true }
+serde_json.workspace = true
+
+[lints]
+workspace = true
+
+[dev-dependencies]
+runner.workspace = true

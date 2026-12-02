@@ -449,8 +449,8 @@ pub enum AgentState {
     /// The session has ended.
     Ended,
     /// Its runner cannot tell whether it is in a turn or between turns, as
-    /// when the screen it reads shows nothing it knows, or after herdr-core
-    /// restarted and has no state for it yet. Taken only by an agent last seen
+    /// when the screen it reads shows nothing it knows, or after its terminal
+    /// service restarted and has no state for it yet. Taken only by an agent last seen
     /// working, so a state no one can tell is never shown as working. Nothing
     /// is typed into it and it is neither reminded nor stopped.
     Unknown,
