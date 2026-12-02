@@ -795,7 +795,8 @@ fn a_view_that_changes_but_leaves_the_body_the_same_does_not_hold_back_the_keepa
         listener,
         web::Serving {
             clock: fixture_time,
-            ..quick("page-busy")
+            keepalive: Duration::from_millis(5),
+            ..web::Serving::new(token_file("page-busy"))
         },
         followed,
     )
@@ -805,20 +806,20 @@ fn a_view_that_changes_but_leaves_the_body_the_same_does_not_hold_back_the_keepa
     // A daemon logging events less than a keepalive apart: each view differs
     // from the last only in its time, which the body does not show.
     let busy = std::thread::spawn(move || {
-        for n in 1..=100 {
+        for n in 1..=60 {
             let mut view = base.clone();
             view.as_of_ms = Some(fixture_time() - n);
             views.send_replace(Some(Arc::new(view)));
-            std::thread::sleep(Duration::from_millis(2));
+            std::thread::sleep(Duration::from_millis(1));
         }
     });
     let began = Instant::now();
     let (mut pages, mut alive) = (0, 0);
-    while began.elapsed() < Duration::from_millis(200) {
-        match stream.next_event(Duration::from_millis(200)) {
+    while began.elapsed() < Duration::from_millis(60) {
+        match stream.next_event(Duration::from_millis(60)) {
             Some((name, _)) if name == "page" => pages += 1,
             Some((name, data)) if name == "alive" => {
-                assert_eq!(data, "20");
+                assert_eq!(data, "5");
                 alive += 1;
             }
             Some(other) => panic!("{other:?}"),
@@ -827,8 +828,8 @@ fn a_view_that_changes_but_leaves_the_body_the_same_does_not_hold_back_the_keepa
     }
     busy.join().expect("the views");
     assert_eq!(pages, 0, "the body did not change");
-    // One each 20 ms with nothing else sent: 10 in 200 ms.
-    assert!(alive >= 4, "{alive} keepalives in 200 ms");
+    // One each 5 ms with nothing else sent: 12 in 60 ms.
+    assert!(alive >= 4, "{alive} keepalives in 60 ms");
 }
 
 #[test]
