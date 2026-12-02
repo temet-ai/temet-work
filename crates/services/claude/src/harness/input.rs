@@ -60,13 +60,22 @@ pub fn input_box(screen: &str) -> InputBox {
 
 /// The text of the box at the bottom of `lines`: the lines between its last
 /// two rules, when at most [`UNDER`] lines follow the lower one and the first
-/// line between them starts with a prompt mark. `None` when no such box is
-/// there, as while a dialog shows.
+/// line between them starts with a prompt mark. A box so tall that its upper
+/// rule is above the screen, as when an interrupt put a long brief back, is
+/// the lines above the one rule there is, unless a dialog's words are under
+/// it. `None` when no such box is there, as while a dialog shows.
 fn boxed(lines: &[&str]) -> Option<String> {
     let rules: Vec<usize> = (0..lines.len()).filter(|&i| is_rule(lines[i])).collect();
     let close = *rules.last()?;
-    let open = *rules.get(rules.len().checked_sub(2)?)?;
-    if lines.len() - 1 - close > UNDER || open + 1 >= close {
+    if lines.len() - 1 - close > UNDER {
+        return None;
+    }
+    let Some(open) = rules.len().checked_sub(2).map(|i| rules[i]) else {
+        let shown = &lines[..close];
+        let dialog = shows_any(bottom(lines), &TRUST) || shows_any(bottom(lines), &CHOICE);
+        return (!shown.is_empty() && !dialog).then(|| box_text(shown[0], &shown[1..]));
+    };
+    if open + 1 >= close {
         return None;
     }
     let first = MARKS.iter().find_map(|m| after_mark(lines[open + 1], *m))?;
@@ -156,6 +165,24 @@ mod tests {
         assert_eq!(
             input_box(include_str!("screens/quoted-dialog.txt")),
             InputBox::Empty
+        );
+    }
+
+    #[test]
+    fn a_box_taller_than_the_screen_is_a_draft() {
+        // An interrupted brief fills the screen: its upper rule and prompt mark
+        // are above the top.
+        let rule = "─".repeat(80);
+        let screen = format!(
+            "  review round 2 of ankh-morpork/watch#12\n  the clock in the Watch House\n{rule}\n  \
+             8a419993-5b3e-4b96-9475-6d841ce2ab9f   SV   $0.00\n  ⏵⏵ auto mode on (shift+tab to cycle)"
+        );
+        assert_eq!(
+            input_box(&screen),
+            draft(
+                "review round 2 of ankh-morpork/watch#12 the clock in the Watch House",
+                false
+            )
         );
     }
 
