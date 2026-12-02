@@ -323,7 +323,7 @@ const PERMISSIONS: &[&str] = &[
 ];
 
 /// Every setting, in the order they are listed.
-pub const SPECS: [Spec; 20] = [
+pub const SPECS: [Spec; 21] = [
     Spec {
         key: "runtime",
         kind: Kind::Text,
@@ -466,6 +466,20 @@ pub const SPECS: [Spec; 20] = [
         levels: EVERY_LEVEL,
     },
     Spec {
+        key: "effort_cap",
+        kind: Kind::Text,
+        about: "the highest effort an issue's author is stepped up to when the issue keeps \
+                going back to be fixed, as its runtime names it; past it the author steps up to \
+                its agent's escalate_to; a runtime without it stops at its highest effort \
+                below max",
+        agents: Agents::MayNot(
+            "it decides how hard, and so how dearly, every later author on the issue may be \
+             made to think",
+        ),
+        per_role: false,
+        levels: EVERY_LEVEL,
+    },
+    Spec {
         key: "investigate",
         kind: Kind::Text,
         about: "lines added to the investigator's brief under the project's name, such as \
@@ -517,6 +531,10 @@ pub const SPECS: [Spec; 20] = [
         levels: ONLY_PROJECT,
     },
 ];
+
+/// The setting that caps how far an issue's author's effort is stepped up
+/// ([`crate::World::chosen`]).
+pub const EFFORT_CAP: &str = "effort_cap";
 
 /// The setting that names where a project's notices go ([`crate::notice`]).
 pub const NOTIFY: &str = "notify";
@@ -622,6 +640,7 @@ pub fn builtin(key: &str) -> Option<Value> {
         "starts" => Value::Number(3),
         "sync_every" => Value::Number(60),
         "ci_every" => Value::Number(30),
+        "effort_cap" => Value::Text("high".into()),
         _ => return None,
     })
 }
@@ -644,7 +663,7 @@ pub fn check_value(key: &str, value: &Value) -> Result<(), String> {
 }
 
 /// Whether `by`, as a change records it, is an agent.
-fn is_agent(by: &str) -> bool {
+pub(crate) fn is_agent(by: &str) -> bool {
     by != FILE && by != PERSON
 }
 
@@ -725,6 +744,9 @@ impl World {
     /// model for a runtime it does not have, and says which ones it has.
     pub fn check_choice(&self, key: &str, value: &Value) -> Result<(), String> {
         self.check_model_runtime(key)?;
+        if key == EFFORT_CAP {
+            return self.check_effort_anywhere(key, value);
+        }
         let Some(choice) = self.catalog.get(key) else {
             return Ok(());
         };
@@ -735,6 +757,27 @@ impl World {
                 choice.listed()
             )),
         }
+    }
+
+    /// Refuses an effort no runtime of this build takes, when some take one: a
+    /// cap no runtime names would never be reached.
+    fn check_effort_anywhere(&self, key: &str, value: &Value) -> Result<(), String> {
+        let Some(c) = self.catalog.get("runtime") else {
+            return Ok(());
+        };
+        let efforts: std::collections::BTreeSet<&str> = c
+            .takes
+            .values()
+            .flat_map(|t| t.efforts.iter().map(String::as_str))
+            .collect();
+        let v = value.to_string();
+        if efforts.is_empty() || efforts.contains(v.as_str()) {
+            return Ok(());
+        }
+        Err(format!(
+            "{key} \"{v}\" is no effort a runtime of this build takes; they take: {}",
+            efforts.into_iter().collect::<Vec<_>>().join(", ")
+        ))
     }
 
     /// Refuses a `model.<runtime>` key whose runtime this build does not have.
@@ -1229,6 +1272,27 @@ impl World {
                 by: Some(e.by.clone()),
             });
         }
+        // A step up the escalation ladder set it, for the author.
+        let escalated = self
+            .issues
+            .get(issue)
+            .and_then(|i| i.escalations.last())
+            .filter(|_| role == Role::Author);
+        if let (Some(e), Some(v)) = (escalated, &value) {
+            let from_step = match key {
+                "runtime" => e.agent.as_ref().map(|a| &a.runtime),
+                "model" => e.agent.as_ref().map(|a| &a.model),
+                _ => e.effort.as_ref(),
+            };
+            if from_step == Some(v) {
+                return Some(Resolved {
+                    value: Value::Text(v.clone()),
+                    level: Level::Task,
+                    scope: Some(at),
+                    by: Some(format!("escalation at round {} ({})", e.round, e.reason)),
+                });
+            }
+        }
         match (value, &chosen.agent, group) {
             (Some(v), Some(agent), Some(group)) => Some(Resolved {
                 value: Value::Text(v),
@@ -1562,6 +1626,7 @@ mod level {
             [
                 "brief",
                 "ci",
+                "effort_cap",
                 "investigate",
                 "merged_by",
                 "notify",
@@ -1609,6 +1674,7 @@ mod level {
             "merged_by",
             "sync_every",
             "ci_every",
+            "effort_cap",
             "investigate",
             "setup",
             "webhook_channel",
@@ -2479,6 +2545,7 @@ mod unknown_adapter {
                     runtime: "beta".into(),
                     model: "gpt-x".into(),
                     effort: None,
+                    escalate_to: None,
                 },
             )]
             .into(),

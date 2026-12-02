@@ -21,9 +21,9 @@ use crate::ids::{
 use crate::launch::{Launch, Program};
 use crate::model::Decision;
 use crate::model::{
-    Addresses, Agent, AgentState, Area, CheckState, ClosedPull, DecisionKind, Folder, FolderKind,
-    Group, INVESTIGATE_EVERY, Investigation, Issue, PointState, Project, Reading, Review, Role,
-    Rule, RuleState, Stage, Step,
+    Addresses, Agent, AgentState, Area, CheckState, ClosedPull, DecisionKind, Escalation, Folder,
+    FolderKind, Group, INVESTIGATE_EVERY, Investigation, Issue, PointState, Project, Reading,
+    Review, Role, Rule, RuleState, Stage, Step,
 };
 use crate::placement::Unlisted;
 use crate::settings::{self, FILE, Scope, Value};
@@ -232,6 +232,7 @@ fn mark(i: &Issue) -> u64 {
     }
     i.moved.hash(&mut h);
     i.person_checks.hash(&mut h);
+    (i.send_backs, &i.escalations).hash(&mut h);
     h.finish()
 }
 
@@ -647,6 +648,8 @@ impl World {
                     reviews: Vec::new(),
                     moved: None,
                     person_checks: Vec::new(),
+                    send_backs: 0,
+                    escalations: Vec::new(),
                 });
                 entry.title = title.clone();
                 entry.milestone = milestone.clone();
@@ -667,6 +670,8 @@ impl World {
                     entry.fix.clear();
                     entry.review_waived = false;
                     entry.reviews.clear();
+                    entry.send_backs = 0;
+                    entry.escalations.clear();
                 }
                 // A pull request that closes its issue on merge, when only the
                 // first of several merged, must not finish it: the loop closes it
@@ -925,6 +930,7 @@ impl World {
                 let arbiter_running = self.running(issue, Role::Arbiter).is_some();
                 let reviewer = self.running(issue, Role::Reviewer).map(|a| a.id.clone());
                 let arbiters = self.stop(issue, &[Role::Arbiter]);
+                let failed_again = self.failed_again(issue, *round, "review block", false);
                 if let Some(i) = self.issues.get_mut(issue)
                     && i.stage == (Stage::InReview { round: *round })
                 {
@@ -951,6 +957,7 @@ impl World {
                         Verdict::Approve => Self::try_merge(i, person, &mut out),
                         Verdict::Block { points } if u64::from(*round) < rounds => {
                             Self::send_back(i, *round, points.clone(), false, arbiters, &mut out);
+                            Self::step_up(i, failed_again, &mut out);
                         }
                         Verdict::Block { .. } => {
                             // An issue in review was taken by a group, so it has one.
@@ -981,6 +988,8 @@ impl World {
             } => {
                 let person = self.person_merges(issue);
                 let arbiters = self.stop(issue, &[Role::Arbiter]);
+                let round = self.issues.get(issue).map_or(0, |i| i.round);
+                let failed_again = self.failed_again(issue, round, "CI failed", false);
                 if let Some(i) = self.issues.get_mut(issue) {
                     match i.stage {
                         Stage::InReview { round } | Stage::Arbitration { round } => {
@@ -998,6 +1007,7 @@ impl World {
                                         .collect()
                                 };
                                 Self::send_back(i, round, points, true, arbiters, &mut out);
+                                Self::step_up(i, failed_again, &mut out);
                             }
                         }
                         _ => {}
@@ -1013,6 +1023,10 @@ impl World {
                     // arbitration starts a fresh one, which hears that dispute.
                     let done = self.stop(&decision.issue, &[Role::Arbiter]);
                     let person = self.person_merges(&decision.issue);
+                    let round = self.issues.get(&decision.issue).map_or(0, |i| i.round);
+                    let failed_again = (!approve)
+                        .then(|| self.failed_again(&decision.issue, round, "arbiter ruling", true))
+                        .flatten();
                     if let Some(i) = self.issues.get_mut(&decision.issue)
                         && let Stage::Arbitration { round } = i.stage
                     {
@@ -1023,6 +1037,7 @@ impl World {
                         } else {
                             let points = vec![decision.reason.clone()];
                             Self::send_back(i, round, points, false, done, &mut out);
+                            Self::step_up(i, failed_again, &mut out);
                         }
                     }
                 }
@@ -1045,10 +1060,17 @@ impl World {
                         let reviewers = self.stop(&issue, &[Role::Reviewer]);
                         let arbiters = self.stop(&issue, &[Role::Arbiter]);
                         let person = self.person_merges(&issue);
+                        let round = self.issues.get(&issue).map_or(0, |i| i.round);
+                        let failed_again = approve
+                            .then(|| self.failed_again(&issue, round, "overturned", true))
+                            .flatten();
                         if let Some(i) = self.issues.get_mut(&issue) {
-                            Self::overturn_ruling(
+                            let sent_back = Self::overturn_ruling(
                                 i, approve, person, reason, reviewers, arbiters, &mut out,
                             );
+                            if sent_back {
+                                Self::step_up(i, failed_again, &mut out);
+                            }
                         }
                     }
                 }
@@ -1955,7 +1977,9 @@ impl World {
                 // The part that delivers it drops a message already waiting. One
                 // a person moved hears it in the brief it is sent
                 // ([`Self::briefs_again`]).
-                if !i.told && !working.awaits_brief() {
+                // One that runs what a step up the ladder replaced is being
+                // stopped: a fresh one starts once it has ended.
+                if !i.told && !working.awaits_brief() && !self.escalated_past(working) {
                     match i.stage {
                         Stage::Fixing { .. } => out.start.push(Effect::RequestFix {
                             issue: i.id.clone(),
@@ -2103,10 +2127,12 @@ impl World {
                 Role::Refiner => i.plan.is_some(),
                 // Its issue let them go, as at a close before a reopen, and
                 // holds others now, for a later author.
+                // Or a later step up the escalation ladder replaced what it runs.
                 Role::Author => {
                     let holds =
                         |f: &FolderId| i.folder.as_ref() == Some(f) || i.other_folders.contains(f);
-                    i.folder.is_some() && !agent.held.is_empty() && !agent.held.iter().any(holds)
+                    (i.folder.is_some() && !agent.held.is_empty() && !agent.held.iter().any(holds))
+                        || self.escalated_past(agent)
                 }
                 _ => false,
             },
@@ -2257,8 +2283,9 @@ impl World {
         });
     }
 
-    /// What a person's overturn of an arbiter's ruling does to its issue. Once the
-    /// issue has merged nothing changes: the loop cannot undo a merge.
+    /// What a person's overturn of an arbiter's ruling does to its issue, and
+    /// whether it sent the issue back to its author. Once the issue has merged
+    /// nothing changes: the loop cannot undo a merge.
     fn overturn_ruling(
         i: &mut Issue,
         was_approve: bool,
@@ -2267,7 +2294,7 @@ impl World {
         reviewers: Vec<Effect>,
         arbiters: Vec<Effect>,
         out: &mut Vec<Effect>,
-    ) {
+    ) -> bool {
         if was_approve {
             // Approved, now to be fixed: back to the author, with the person's reason.
             match i.stage {
@@ -2277,11 +2304,13 @@ impl World {
                     }
                     i.review_ok = false;
                     Self::send_back(i, round, vec![reason.to_string()], false, arbiters, out);
+                    return true;
                 }
                 Stage::Merging => {
                     i.review_ok = false;
                     let round = i.round.max(1);
                     Self::send_back(i, round, vec![reason.to_string()], false, arbiters, out);
+                    return true;
                 }
                 Stage::Fixing { .. } => {
                     i.fix.push(reason.to_string());
@@ -2307,6 +2336,44 @@ impl World {
                     Self::try_merge(i, person, out);
                 }
                 _ => {}
+            }
+        }
+        false
+    }
+
+    /// What a send-back the change earned leads to, before it is applied: the
+    /// step its author takes up the escalation ladder ([`World::escalation`]),
+    /// with the author running now, which runs what the step replaces. None
+    /// when no step is due.
+    fn failed_again(
+        &self,
+        issue: &IssueId,
+        round: u8,
+        reason: &str,
+        judged: bool,
+    ) -> Option<(Escalation, Option<AgentId>)> {
+        let step = self.escalation(issue, round, reason, judged)?;
+        let author = self.running(issue, Role::Author).map(|a| a.id.clone());
+        Some((step, author))
+    }
+
+    /// Counts a send-back the change earned, after [`Self::send_back`], and
+    /// takes the step up the ladder that was due ([`Self::failed_again`]). A
+    /// running author cannot change what it runs, so it is stopped instead of
+    /// told the fix: a fresh one starts as the step says once it has ended,
+    /// and hears the fix in its brief.
+    fn step_up(i: &mut Issue, step: Option<(Escalation, Option<AgentId>)>, out: &mut [Effect]) {
+        i.send_backs = i.send_backs.saturating_add(1);
+        let Some((step, author)) = step else {
+            return;
+        };
+        i.escalations.push(step);
+        if let Some(agent) = author {
+            let told = out
+                .iter()
+                .rposition(|e| matches!(e, Effect::RequestFix { issue, .. } if *issue == i.id));
+            if let Some(n) = told {
+                out[n] = Effect::StopAgent { agent };
             }
         }
     }
@@ -2766,3 +2833,7 @@ mod stages_run;
 #[cfg(test)]
 #[path = "world_switch_back_tests.rs"]
 mod switch_back;
+
+#[cfg(test)]
+#[path = "world_escalation_tests.rs"]
+mod escalation;

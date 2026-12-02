@@ -197,6 +197,46 @@ pub struct Issue {
     /// started before it has its step over for good.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub moved: Option<Moved>,
+    /// How many times it went back to its author because the change failed: a
+    /// review's block, a failed CI run, an arbiter's ruling or a person's
+    /// overturn of an approval. A conflict, a pull request a person closed and
+    /// a merge the code host refused send it back too, but are not counted.
+    /// 0 in older logs.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub send_backs: u8,
+    /// The steps up its author took because it kept going back to be fixed,
+    /// in order; the last one is what the author runs now
+    /// ([`crate::World::chosen`]). Empty until the second send-back, and in
+    /// older logs.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub escalations: Vec<Escalation>,
+}
+
+fn is_zero(n: &u8) -> bool {
+    *n == 0
+}
+
+/// One step up the escalation ladder for an issue's author, taken when the
+/// issue went back to be fixed again: a higher effort on the same agent, or
+/// the agent its agent escalates to. It holds what the author runs from then
+/// on, so the last one is all [`crate::World::chosen`] reads.
+#[derive(Clone, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+pub struct Escalation {
+    /// The round the send-back that took it answered.
+    pub round: u8,
+    /// When: how many events the loop had applied once it took it, so an
+    /// author with a smaller [`Agent::started`] runs what it replaced.
+    pub at: u64,
+    /// What sent the issue back, in a few words: `review block`, `CI failed`.
+    pub reason: String,
+    /// The effort the author runs from now on; none for a runtime that takes
+    /// none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub effort: Option<String>,
+    /// The agent the author is started as from now on, once a step switched
+    /// it; none while every step was an effort on the group's agent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent: Option<AgentSpec>,
 }
 
 /// A person's move of an issue to another stage.
@@ -683,7 +723,9 @@ impl Step {
 
 /// An agent a group's role is started as: a runtime, its model and the effort
 /// it thinks with, as one `[[agent]]` of the machine file names them.
-#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, serde::Serialize, serde::Deserialize)]
+#[derive(
+    Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, serde::Serialize, serde::Deserialize,
+)]
 pub struct AgentSpec {
     /// Its id in the machine file (`deep`).
     pub id: String,
@@ -695,6 +737,11 @@ pub struct AgentSpec {
     /// takes no effort.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub effort: Option<String>,
+    /// The agent an issue's author steps up to once this one, at its highest
+    /// effort, has sent the issue back again (`[[agent]] escalate_to`); none
+    /// where the ladder ends.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub escalate_to: Option<Box<AgentSpec>>,
 }
 
 /// How many minutes a group waits after an investigation ends before it starts

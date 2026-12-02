@@ -526,7 +526,10 @@ fn role_parts(
                  temet-work plan {id} - <<'PLAN'\n\
                  checks:\n  - done_when: one outcome a person can observe\n    proven_by: the command, test or page that shows it\n\
                  PLAN\n\
-                 For an issue that is hard, add a settings: map beside checks: with task-level values, such as model: opus; \
+                 Leave the author's model and effort to its group's agent: never raise them ahead of time, since \
+                 an issue that keeps going back to be fixed steps its author up on its own. Only where every check is \
+                 mechanical, self-contained and unambiguous, add a settings: map beside checks: that sets a lower \
+                 effort, such as effort: low, or a lighter model its runtime takes; \
                  they are recorded as yours and a person can overturn them. \
                  A model you set is the author's only: the models of reviewers, arbiters and refiners are \
                  a person's to set. \
@@ -1316,6 +1319,37 @@ pub(crate) mod tests {
     use crate::ids::{AgentId, FolderId, GroupId, MachineId, MilestoneId, ProjectId};
     use crate::model::{Check, Plan, Stage};
     use crate::world::World;
+
+    #[test]
+    fn the_refiners_brief_keeps_the_groups_agent_and_only_lowers_it_for_mechanical_checks() {
+        let id = IssueId::new("ankh", "1");
+        let mut world = World::default();
+        world.apply(&Event::IssueSynced {
+            issue: id.clone(),
+            title: "Mend the clock".into(),
+            milestone: None,
+            depends_on: vec![],
+            order: 1,
+            closed: false,
+        });
+        let brief = write(
+            Role::Refiner,
+            &world.issues[&id],
+            None,
+            &[],
+            Workplace::default(),
+            &[],
+            &[],
+        );
+        for line in [
+            "never raise them ahead of time",
+            "mechanical, self-contained and unambiguous",
+            "effort: low",
+        ] {
+            assert!(brief.task.contains(line), "{line} is not in {}", brief.task);
+        }
+        assert!(!brief.task.contains("model: opus"), "{}", brief.task);
+    }
 
     #[test]
     fn the_refiners_brief_names_the_settings_only_a_person_sets() {

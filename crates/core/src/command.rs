@@ -751,7 +751,19 @@ impl World {
         };
         if agent.role == role && agent.works_on(issue) {
             // A person moved the issue after it started: its step is over.
-            return self.moved_past(agent, step).map_or(Ok(()), Err);
+            if let Some(why) = self.moved_past(agent, step) {
+                return Err(why);
+            }
+            // The issue's author stepped up the escalation ladder after it
+            // started: a fresh author does the step as the ladder says.
+            if self.escalated_past(agent) {
+                return Err(format!(
+                    "{step} for {issue} is no longer {}'s: the issue went back to be fixed \
+                     again, and a fresh author takes it at a higher effort or as another agent",
+                    agent.id
+                ));
+            }
+            return Ok(());
         }
         if let Some(why) = Self::taken_off(agent, issue) {
             return Err(format!(
@@ -3018,6 +3030,7 @@ mod plan_settings {
                             runtime: (*runtime).into(),
                             model: (*model).into(),
                             effort: None,
+                            escalate_to: None,
                         },
                     )
                 })
@@ -3655,8 +3668,8 @@ mod plan_settings {
         );
         assert!(
             task.contains(
-                "Only a person sets runtime, runner, permission, review_rounds, ci, merged_by, investigate, \
-                 setup, brief, webhook_channel, notify:"
+                "Only a person sets runtime, runner, permission, review_rounds, ci, merged_by, effort_cap, \
+                 investigate, setup, brief, webhook_channel, notify:"
             ),
             "{task}"
         );

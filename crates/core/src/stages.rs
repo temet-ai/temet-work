@@ -23,7 +23,8 @@ pub struct Chosen {
     pub model: Option<String>,
     /// The effort; none for the runtime's own default.
     pub effort: Option<String>,
-    /// The group's agent for the role, when the group names one.
+    /// The group's agent for the role, when the group names one, or the agent
+    /// a step up the escalation ladder switched an author to.
     pub agent: Option<AgentSpec>,
 }
 
@@ -167,21 +168,31 @@ impl World {
     }
 
     /// The runtime, model and effort an agent of `role` that `group` starts on
-    /// `issue` runs (decision 125): a value a person or a plan set for the
-    /// issue, else the group's agent for the role. A model or effort the agent
-    /// gives is its runtime's, so it goes only with that runtime.
+    /// `issue` runs (decision 125): a value a person set for the issue, else the
+    /// last step its author took up the escalation ladder ([`crate::escalate`]),
+    /// else a value a plan set for the issue, else the group's agent for the
+    /// role. Once a step switched the author's agent, a plan's values give way
+    /// to that agent's. A model or effort the agent gives is its runtime's, so
+    /// it goes only with that runtime.
     pub fn chosen(&self, group: &GroupId, role: Role, issue: Option<&IssueId>) -> Chosen {
-        let agent = self
-            .groups
-            .get(group)
-            .and_then(|g| g.agents.get(&role))
-            .cloned();
-        let task = |key: &str| -> Option<String> {
-            let at = Scope::Task(issue?.clone());
-            self.settings
-                .get(&(at.clone(), Some(role), key.to_string()))
-                .or_else(|| self.settings.get(&(at, None, key.to_string())))
-                .map(|e| e.value.to_string())
+        let step = issue
+            .and_then(|id| self.issues.get(id))
+            .filter(|_| role == Role::Author)
+            .and_then(|i| i.escalations.last());
+        let switched = step.and_then(|e| e.agent.clone());
+        let agent = switched.clone().or_else(|| {
+            self.groups
+                .get(group)
+                .and_then(|g| g.agents.get(&role))
+                .cloned()
+        });
+        let given = |key: &str| self.task_setting(issue?, role, key);
+        let person = |key: &str| given(key).filter(|(_, person)| *person).map(|(v, _)| v);
+        // Once a step switched the agent, a plan's value gives way to it.
+        let task = |key: &str| {
+            given(key)
+                .filter(|(_, person)| *person || switched.is_none())
+                .map(|(v, _)| v)
         };
         let runtime = task("runtime").or_else(|| agent.as_ref().map(|a| a.runtime.clone()));
         let runs = runtime
@@ -195,13 +206,33 @@ impl World {
             .and_then(|r| task(&format!("model.{r}")))
             .or_else(|| task("model"))
             .or_else(|| own.map(|a| a.model.clone()));
-        let effort = task("effort").or_else(|| own.and_then(|a| a.effort.clone()));
+        let effort = match step {
+            Some(e) => person("effort").or_else(|| e.effort.clone()),
+            None => task("effort").or_else(|| own.and_then(|a| a.effort.clone())),
+        };
         Chosen {
             runtime,
             model,
             effort,
             agent,
         }
+    }
+
+    /// The value of `key` set for `issue` that an agent of `role` runs, the
+    /// role's own before the one for every role, and whether a person set it.
+    /// [`World::chosen`] reads the issue's runtime, model and effort with it,
+    /// and the escalation ladder asks it whose value would run.
+    pub(crate) fn task_setting(
+        &self,
+        issue: &IssueId,
+        role: Role,
+        key: &str,
+    ) -> Option<(String, bool)> {
+        let at = Scope::Task(issue.clone());
+        self.settings
+            .get(&(at.clone(), Some(role), key.to_string()))
+            .or_else(|| self.settings.get(&(at, None, key.to_string())))
+            .map(|e| (e.value.to_string(), !crate::settings::is_agent(&e.by)))
     }
 
     /// The runtime the author of `issue` runs: the issue's own, else that of the
