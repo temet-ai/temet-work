@@ -1423,7 +1423,7 @@ number, such as `author-3-1733170000001`. To watch one, list the server's sessio
 attach:
 
 ```sh
-ls ${TMPDIR:-/tmp}/tmux-$(id -u)/            # the daemon's socket is the temet-work-… one
+ls ${TMUX_TMPDIR:-/tmp}/tmux-$(id -u)/       # the daemon's socket is the temet-work-… one
 tmux -L temet-work-XXXXXXXX ls
 tmux -L temet-work-XXXXXXXX attach -t author-3-1733170000001
 ```
@@ -1450,8 +1450,27 @@ reads it. No tmux command line holds them.
 
 Under systemd, a tmux server the daemon started is in the daemon's control group, and
 `systemctl --user restart temet-workd` ends it with every agent in it. To keep the agents
-across a restart, add `KillMode=process` under `[Service]` in the daemon's unit, so systemd
-stops only the daemon itself.
+across a restart, start the server from a unit of its own before the daemon, so it lives in
+that unit's control group and the daemon's sessions are made on it:
+
+```ini
+# ~/.config/systemd/user/temet-work-tmux.service
+[Unit]
+Description=The tmux server temet-workd runs its agents on
+Before=temet-workd.service
+
+[Service]
+Type=forking
+# The socket name the daemon uses: temet-work-XXXXXXXX from `tmux ls` above.
+ExecStart=/usr/bin/tmux -L temet-work-XXXXXXXX -f /dev/null new-session -d -s keep
+ExecStop=/usr/bin/tmux -L temet-work-XXXXXXXX kill-server
+
+[Install]
+WantedBy=default.target
+```
+
+The `keep` session holds the server open while no agent runs; the daemon reads only the
+sessions it started.
 
 ## Running the daemon
 
