@@ -5,8 +5,9 @@ worktrees = 2
 
 [[stage]]
 name = "plan"
-program = "agy"
-model = "gemini-4-hydrogen-high"
+# Gemini (agy) until its quota resets, about 17:30 SAST on 2 Dec; Claude Opus meanwhile.
+model = "opus"
+effort = "high"
 brief = """
 Write the plan in your result: what changes, in which crates, files and functions, and how \
 each done-when of the issue is checked by a test that fails without the change. Change no \
@@ -32,12 +33,13 @@ round, answer each review point by its number."""
 
 [[stage]]
 name = "review"
-program = "agy"
 reviewers = ["code-reviewer"]
 # The arbiter rules from round 2, as in temet-herdr: on 1-2 Dec, rounds 3-7 cost $141 of
 # the night's $1,136 at list prices.
 rounds = 2
-model = "gemini-4-hydrogen-high"
+# Gemini (agy) until its quota resets, about 17:30 SAST on 2 Dec; Claude Opus meanwhile.
+model = "opus"
+effort = "high"
 on_revise = "implement"
 brief = """
 Judge the pull request against the issue's done-when and the plan. Read it on GitHub. A finding \
