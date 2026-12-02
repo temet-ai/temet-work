@@ -351,6 +351,16 @@ fn words(v: &toml::Value, at: &str) -> Result<Vec<String>, String> {
         .collect()
 }
 
+/// Whether `id` is a plain name: ASCII letters, digits, `-`, `_` and `.`,
+/// starting with a letter or a digit, so it is one folder's name and never
+/// `.`, `..` or a path.
+pub fn plain_name(id: &str) -> bool {
+    id.chars().next().is_some_and(|c| c.is_ascii_alphanumeric())
+        && id
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
+}
+
 /// A word.
 fn word(v: &toml::Value, at: &str) -> Result<String, String> {
     match v {
@@ -756,6 +766,16 @@ impl Config {
     fn check(&self) -> Result<(), String> {
         let mut projects = BTreeSet::new();
         for p in &self.projects {
+            // Its worktrees are `<worktrees>/<id>/<n>`: an id with a slash,
+            // `..` or a leading `/` would put them, and their removal,
+            // outside that folder.
+            if !plain_name(&p.id) {
+                return Err(format!(
+                    "project id \"{}\" is not a plain name: it names the folder of its worktrees, \
+                     so it takes letters, digits, -, _ and ., and starts with a letter or digit",
+                    p.id
+                ));
+            }
             if !projects.insert(p.id.as_str()) {
                 return Err(format!("project {} is listed twice", p.id));
             }

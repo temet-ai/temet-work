@@ -225,7 +225,11 @@ fn folder() -> FolderId {
 /// A world with the work folder `watch-1` of `kind` at `path` on `machine`,
 /// and the project's `setup` when one is given.
 fn world(kind: FolderKind, path: &Path, machine: &str, setup: Option<&str>) -> World {
-    let mut w = World::default();
+    // The daemon's worktrees folder: a worktree's is `<it>/<project>/<n>`.
+    let mut w = World {
+        worktrees: path.parent().and_then(Path::parent).map(Path::to_path_buf),
+        ..World::default()
+    };
     w.apply(&Event::FolderAdded {
         folder: folder(),
         project: ProjectId::new("watch"),
@@ -630,6 +634,7 @@ fn a_main_folder_with_uncommitted_files_is_not_switched_back_and_says_why_until_
 
 const CHECKOUT: &str = "/Users/vimes/watch";
 const WORKTREE: &str = "/Users/vimes/.local/state/temet-work/worktrees/watch/1";
+const WORKTREES: &str = "/Users/vimes/.local/state/temet-work/worktrees";
 
 /// Every `exec` the fake was given: its machine, the script and the script's
 /// arguments.
@@ -677,7 +682,7 @@ fn a_worktree_on_another_machine_is_made_reset_and_set_up_there() {
     };
     let mac = Some("mac".to_string());
     assert_eq!((m1, m2), (&mac, &mac));
-    assert_eq!(args1, &[CHECKOUT, WORKTREE]);
+    assert_eq!(args1, &[CHECKOUT, WORKTREE, WORKTREES]);
     for command in [
         r#"git -C "$checkout" worktree prune"#,
         r#"git -C "$checkout" worktree add --detach "$path""#,
@@ -728,7 +733,10 @@ fn a_main_folder_on_another_machine_is_checked_and_set_up_there() {
 #[test]
 fn a_switch_back_and_a_removal_on_another_machine_run_there() {
     let (fake, mut part) = done_on_mac();
-    let w = on_mac(FolderKind::Main, CHECKOUT, None);
+    let w = World {
+        worktrees: Some(WORKTREES.into()),
+        ..on_mac(FolderKind::Main, CHECKOUT, None)
+    };
     let back = Effect::SwitchBack {
         machine: MachineId::new("mac"),
         path: CHECKOUT.into(),
@@ -752,7 +760,7 @@ fn a_switch_back_and_a_removal_on_another_machine_run_there() {
         switch.contains(r#"git -C "$path" switch --quiet "$default""#),
         "{switch}"
     );
-    assert_eq!(args2, &[CHECKOUT, WORKTREE]);
+    assert_eq!(args2, &[CHECKOUT, WORKTREE, WORKTREES]);
     for command in [
         r#"git -C "$checkout" worktree remove --force "$path""#,
         r#"git -C "$checkout" worktree prune"#,
@@ -916,15 +924,181 @@ fn a_worktree_whose_checkout_is_gone_is_removed_as_a_folder_and_nothing_else() {
             removed(),
             "{gone}"
         );
-        // A checkout of its own at the path, not a worktree, is left alone
-        // and the removal fails, saying why.
+        // Another repository at the path, inside the worktrees folder, goes
+        // as a folder too: nothing but temet-work's worktrees lies there.
         git(&r.root, &["init", "--quiet", wt.to_str().expect("utf-8")]);
-        let Outcome::Failed(why) = carry_out_here(&mut part, &remove, &w, 3) else {
-            panic!("{gone}: a checkout is not removed")
-        };
-        assert!(why.contains("it is a checkout of its own"), "{gone}: {why}");
-        assert!(wt.join(".git").is_dir(), "{gone}");
+        assert_eq!(
+            carry_out_here(&mut part, &remove, &w, 3),
+            removed(),
+            "{gone}"
+        );
+        assert!(!wt.exists(), "{gone}");
     }
+}
+
+/// The person deletes the checkout of `r` and clones it again at the same
+/// path: a worktree made before points at a git folder that is gone.
+fn clone_again_in_place(r: &Repos) {
+    std::fs::remove_dir_all(&r.watch).expect("rm");
+    git(&r.root, &["clone", "--quiet", "origin.git", "watch"]);
+}
+
+/// Whether the folder at `wt` is a worktree of `r`'s checkout as it is now.
+fn worktree_of_checkout(r: &Repos, wt: &Path) -> bool {
+    let common = git_status(
+        wt,
+        &["rev-parse", "--path-format=absolute", "--git-common-dir"],
+    );
+    common.0 && Path::new(&common.1).canonicalize().ok() == r.watch.join(".git").canonicalize().ok()
+}
+
+#[test]
+fn a_worktree_of_a_checkout_cloned_again_in_place_or_a_plain_folder_is_made_again() {
+    for left in ["cloned-again", "plain-folder", "another-repository"] {
+        let r = repos(&format!("again-{left}"));
+        let mut part = part(Local::new(&r.root));
+        let w = worktree_world(&r, LOCAL, None);
+        let wt = r.worktree(1);
+        match left {
+            "cloned-again" => {
+                assert_eq!(prepare(&mut part, &w, 0), prepared());
+                clone_again_in_place(&r);
+                assert!(!worktree_of_checkout(&r, &wt), "stale before");
+            }
+            "plain-folder" => {
+                std::fs::create_dir_all(&wt).expect("mkdir");
+                std::fs::write(wt.join("notes.txt"), "the dragon\n").expect("write");
+            }
+            _ => {
+                git(&r.root, &["init", "--quiet", wt.to_str().expect("utf-8")]);
+            }
+        }
+        // Prepared again, a minute after any failure: made anew of the
+        // checkout as it is now, at origin's head.
+        assert_eq!(
+            prepare(&mut part, &w, PREPARE_AGAIN_MS),
+            prepared(),
+            "{left}"
+        );
+        assert!(worktree_of_checkout(&r, &wt), "{left}");
+        assert_eq!(
+            git(&wt, &["rev-parse", "HEAD"]),
+            git(&r.origin, &["rev-parse", "main"]),
+            "{left}"
+        );
+        assert!(!wt.join("notes.txt").exists(), "{left}");
+        assert!(
+            r.watch.join("README").exists() && r.origin.exists(),
+            "{left}"
+        );
+    }
+}
+
+#[test]
+fn a_worktree_of_a_checkout_cloned_again_in_place_or_a_plain_folder_is_removed_as_a_folder() {
+    for left in ["cloned-again", "plain-folder"] {
+        let r = repos(&format!("remove-{left}"));
+        let mut part = part(Local::new(&r.root));
+        let w = worktree_world(&r, LOCAL, None);
+        let wt = r.worktree(1);
+        assert_eq!(prepare(&mut part, &w, 0), prepared());
+        if left == "cloned-again" {
+            clone_again_in_place(&r);
+        } else {
+            git(
+                &r.watch,
+                &["worktree", "remove", "--force", wt.to_str().expect("utf-8")],
+            );
+            std::fs::create_dir_all(&wt).expect("mkdir");
+            std::fs::write(wt.join("notes.txt"), "the dragon\n").expect("write");
+        }
+        let remove = Effect::RemoveWorktree {
+            folder: folder(),
+            project: ProjectId::new("watch"),
+            machine: MachineId::new(LOCAL),
+            checkout: r.watch.display().to_string(),
+            path: wt.display().to_string(),
+        };
+        assert_eq!(
+            carry_out_here(&mut part, &remove, &w, 1),
+            removed(),
+            "{left}"
+        );
+        assert!(!wt.exists(), "{left}");
+        assert!(r.watch.join("README").exists(), "{left}");
+        // The checkout lists itself alone.
+        assert_eq!(
+            git(&r.watch, &["worktree", "list", "--porcelain"])
+                .lines()
+                .filter(|l| l.starts_with("worktree "))
+                .count(),
+            1,
+            "{left}"
+        );
+    }
+}
+
+#[test]
+fn a_folder_is_removed_only_under_the_worktrees_folder_with_no_trailing_slash_or_link() {
+    let r = repos("confined");
+    let mut part = part(Local::new(&r.root));
+    let mut w = worktree_world(&r, LOCAL, None);
+    let root = r.root.join("worktrees");
+    std::fs::create_dir_all(root.join("watch")).expect("mkdir");
+    // The person's own things, outside the worktrees folder.
+    let own = r.root.join("vimes");
+    std::fs::create_dir_all(own.join("notes")).expect("mkdir");
+    std::fs::write(own.join("notes/keep"), "Sybil\n").expect("write");
+    let link = root.join("watch/2");
+    std::os::unix::fs::symlink(own.join("notes"), &link).expect("symlink");
+    let through = root.join("watch/through");
+    std::os::unix::fs::symlink(&own, &through).expect("symlink");
+    let remove = |path: String| Effect::RemoveWorktree {
+        folder: folder(),
+        project: ProjectId::new("watch"),
+        machine: MachineId::new(LOCAL),
+        checkout: r.watch.display().to_string(),
+        path,
+    };
+    for (path, said) in [
+        (
+            own.join("notes").display().to_string(),
+            "does not lie under the worktrees folder",
+        ),
+        (
+            format!("{}/../../vimes/notes", root.join("watch").display()),
+            "does not lie under",
+        ),
+        (link.display().to_string(), "is a symbolic link"),
+        (format!("{}/", link.display()), "ends in a slash"),
+        (
+            through.join("notes").display().to_string(),
+            "does not lie under",
+        ),
+        (root.display().to_string(), "does not lie under"),
+    ] {
+        let Outcome::Failed(why) = carry_out_here(&mut part, &remove(path.clone()), &w, 0) else {
+            panic!("{path} is not removed")
+        };
+        assert!(why.contains(said), "{path}: {why}");
+        assert!(own.join("notes/keep").exists(), "{path}");
+        // Each refusal is answered for a minute; the next is asked later.
+        part = self::part(Local::new(&r.root));
+    }
+    // With no worktrees folder named, nothing is removed as a folder.
+    w.worktrees = None;
+    let plain = root.join("watch/3");
+    std::fs::create_dir_all(&plain).expect("mkdir");
+    let Outcome::Failed(why) =
+        carry_out_here(&mut part, &remove(plain.display().to_string()), &w, 0)
+    else {
+        panic!("removed with no worktrees folder")
+    };
+    assert!(
+        why.contains("the daemon names no worktrees folder"),
+        "{why}"
+    );
+    assert!(plain.exists());
 }
 
 #[test]
@@ -986,7 +1160,10 @@ fn a_switch_back_that_fails_is_not_reported_and_runs_again_a_minute_later_until_
 #[test]
 fn a_main_folder_being_switched_back_is_not_switched_twice_at_once() {
     let (fake, mut part) = done_on_mac();
-    let w = on_mac(FolderKind::Main, CHECKOUT, None);
+    let w = World {
+        worktrees: Some(WORKTREES.into()),
+        ..on_mac(FolderKind::Main, CHECKOUT, None)
+    };
     let back = Effect::SwitchBack {
         machine: MachineId::new("mac"),
         path: CHECKOUT.into(),

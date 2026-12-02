@@ -2139,7 +2139,7 @@ impl Runners {
             // A hand-made clone is given to its author as it is.
             FolderKind::Clone => return Outcome::done(),
             FolderKind::Worktree { checkout } => (
-                prepare::worktree(checkout, &f.path),
+                prepare::worktree(checkout, &f.path, &worktrees_of(world)),
                 Some(checkout.as_str()),
             ),
             FolderKind::Main => (prepare::main_folder(&f.path), None),
@@ -2397,7 +2397,7 @@ impl Runners {
             Err(e) => return Outcome::Failed(e),
         };
         self.removing.insert(folder.clone());
-        let program = prepare::remove_worktree(checkout, path);
+        let program = prepare::remove_worktree(checkout, path, &worktrees_of(world));
         let (f, m, p) = (folder.clone(), machine.clone(), path.to_string());
         let (lost_f, lost_m, lost_p) = (folder.clone(), machine.clone(), path.to_string());
         Outcome::later(self.git_work(
@@ -3109,6 +3109,16 @@ impl Part for Runners {
     }
 }
 
+/// The daemon's worktrees folder as the scripts take it: the one path under
+/// which they remove a folder, the same on every machine (decision 126). Empty
+/// when the world names none, and then they remove no folder.
+fn worktrees_of(world: &World) -> String {
+    world
+        .worktrees
+        .as_ref()
+        .map(|w| w.to_string_lossy().into_owned())
+        .unwrap_or_default()
+}
 #[cfg(test)]
 mod tests {
     use super::*;

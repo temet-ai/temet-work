@@ -34,7 +34,12 @@ pub const LAST_LINES: usize = 5;
 /// `default_branch PATH` sets `default` to the branch `origin/HEAD` names,
 /// setting `origin/HEAD` from the remote first when it is missing;
 /// `uncommitted PATH` sets `count` to the number of lines `git status
-/// --porcelain` prints there.
+/// --porcelain` prints there; `worktree_of PATH CHECKOUT` holds when the
+/// folder at `PATH` is a worktree of the checkout at `CHECKOUT`, its git common
+/// folder being the checkout's own; `remove_folder PATH ROOT` removes the folder
+/// at `PATH`, whatever it holds, only where it lies under the worktrees folder
+/// `ROOT` once resolved, with no trailing slash and no symbolic link, and fails
+/// saying why for anything else.
 const PRELUDE: &str = r#"set -u
 fail() {
 	printf 'failed %s\n' "$1"
@@ -62,16 +67,50 @@ uncommitted() {
 	count=0
 	[ -z "$changed" ] || count=$(printf '%s\n' "$changed" | wc -l | tr -d ' ')
 }
+worktree_of() {
+	[ -e "$1/.git" ] && [ -e "$2/.git" ] || return 1
+	mine=$(git -C "$1" rev-parse --path-format=absolute --git-common-dir 2>/dev/null) || return 1
+	theirs=$(git -C "$2" rev-parse --path-format=absolute --git-common-dir 2>/dev/null) || return 1
+	mine=$(cd -P -- "$mine" 2>/dev/null && pwd) || return 1
+	theirs=$(cd -P -- "$theirs" 2>/dev/null && pwd) || return 1
+	[ "$mine" = "$theirs" ]
+}
+remove_folder() {
+	[ -e "$1" ] || [ -L "$1" ] || return 0
+	[ -n "$2" ] || fail "refusing to remove $1: the daemon names no worktrees folder"
+	case $1 in
+	*/) fail "refusing to remove $1: it ends in a slash" ;;
+	esac
+	if [ -L "$1" ]; then fail "refusing to remove $1: it is a symbolic link"; fi
+	base=$(basename -- "$1")
+	case $base in
+	. | ..) fail "refusing to remove $1" ;;
+	esac
+	root=$(cd -P -- "$2" 2>/dev/null && pwd) ||
+		fail "refusing to remove $1: the worktrees folder $2 is not there"
+	parent=$(cd -P -- "$(dirname -- "$1")" 2>/dev/null && pwd) ||
+		fail "refusing to remove $1: its folder cannot be entered"
+	case $parent/ in
+	"$root"/?*) ;;
+	*) fail "refusing to remove $1: it does not lie under the worktrees folder $2" ;;
+	esac
+	run "rm -rf $1" rm -rf -- "$parent/$base"
+}
 "#;
 
 /// Makes the worktree at `$2` of the checkout at `$1` when it is missing, then
 /// fetches and puts it at the head of the default branch, detached, with
 /// nothing uncommitted. `git clean -fd` leaves ignored files, such as a build
-/// folder or a virtualenv, so the next setup starts warm.
+/// folder or a virtualenv, so the next setup starts warm. Anything else at the
+/// path, which is not a worktree of this checkout (one of a clone deleted and
+/// cloned again in place, a plain folder, another repository), is removed
+/// first, within the worktrees folder `$3`, and the worktree made again.
 const WORKTREE: &str = r#"checkout=$1
 path=$2
+worktrees=$3
 echo "preparing the worktree $path of $checkout" >&2
-if [ ! -e "$path/.git" ]; then
+if ! worktree_of "$path" "$checkout"; then
+	remove_folder "$path" "$worktrees"
 	parent=$(dirname "$path")
 	run "mkdir -p $parent" mkdir -p "$parent"
 	run "git -C $checkout worktree prune" git -C "$checkout" worktree prune
@@ -128,30 +167,23 @@ echo done
 "#;
 
 /// Removes the worktree at `$2` of the checkout at `$1`, whatever it holds,
-/// then prunes the checkout's list of worktrees. When the checkout is gone, or
-/// is no git repository, as after it was deleted or cloned again elsewhere,
-/// nothing but the worktree's own folder knows it: that one folder is removed,
-/// and nothing else.
+/// then prunes the checkout's list of worktrees. Anything else at the path,
+/// which is not a worktree of this checkout (the checkout is gone, or was
+/// cloned again in place or elsewhere, or the path holds a plain folder or
+/// another repository), is removed as a folder, only within the worktrees
+/// folder `$3`, and nothing else.
 const REMOVE: &str = r#"checkout=$1
 path=$2
+worktrees=$3
 echo "removing the worktree $path of $checkout" >&2
-if [ ! -e "$checkout/.git" ]; then
-	case $path in
-	"" | / | . | ..) fail "refusing to remove the folder '$path'" ;;
-	esac
-	# A worktree's .git is a file; a folder with a .git folder is a checkout
-	# of its own, which only a person removes.
-	if [ -d "$path/.git" ]; then
-		fail "refusing to remove $path: it is a checkout of its own, not a worktree of $checkout"
-	fi
-	run "rm -rf $path, whose checkout $checkout is gone" rm -rf -- "$path"
-	echo done
-	exit 0
-fi
-if [ -e "$path" ]; then
+if worktree_of "$path" "$checkout"; then
 	run "git -C $checkout worktree remove --force $path" git -C "$checkout" worktree remove --force "$path"
+else
+	remove_folder "$path" "$worktrees"
 fi
-run "git -C $checkout worktree prune" git -C "$checkout" worktree prune
+if [ -e "$checkout/.git" ] && git -C "$checkout" rev-parse --git-dir >/dev/null 2>&1; then
+	run "git -C $checkout worktree prune" git -C "$checkout" worktree prune
+fi
 echo done
 "#;
 
@@ -175,9 +207,10 @@ fn script(body: &str, args: &[&str], git: bool) -> Program {
 }
 
 /// The program that makes and resets the worktree at `path` of the checkout
-/// at `checkout`.
-pub fn worktree(checkout: &str, path: &str) -> Program {
-    script(WORKTREE, &[checkout, path], true)
+/// at `checkout`, removing anything else at `path` only within the worktrees
+/// folder `worktrees` (empty: nothing is removed).
+pub fn worktree(checkout: &str, path: &str, worktrees: &str) -> Program {
+    script(WORKTREE, &[checkout, path, worktrees], true)
 }
 
 /// The program that checks the main folder at `path`.
@@ -197,9 +230,10 @@ pub fn switch_back(path: &str) -> Program {
 }
 
 /// The program that removes the worktree at `path` of the checkout at
-/// `checkout`.
-pub fn remove_worktree(checkout: &str, path: &str) -> Program {
-    script(REMOVE, &[checkout, path], true)
+/// `checkout`, or anything else at `path` as a folder, only within the
+/// worktrees folder `worktrees` (empty: nothing is removed as a folder).
+pub fn remove_worktree(checkout: &str, path: &str, worktrees: &str) -> Program {
+    script(REMOVE, &[checkout, path, worktrees], true)
 }
 
 /// What one of these programs printed.
@@ -360,9 +394,17 @@ mod tests {
 
     #[test]
     fn every_program_is_sh_with_its_script_and_arguments() {
-        let p = worktree("/home/vimes/watch", "/home/vimes/wt/1");
+        let p = worktree("/home/vimes/watch", "/home/vimes/wt/1", "/home/vimes/wt");
         assert_eq!(p.argv[..2], ["sh", "-c"]);
-        assert_eq!(p.argv[3..], ["sh", "/home/vimes/watch", "/home/vimes/wt/1"]);
+        assert_eq!(
+            p.argv[3..],
+            [
+                "sh",
+                "/home/vimes/watch",
+                "/home/vimes/wt/1",
+                "/home/vimes/wt"
+            ]
+        );
         assert_eq!(p.env, [("GIT_TERMINAL_PROMPT".into(), "0".into())]);
         let s = setup("/home/vimes/wt/1", "uv sync");
         assert_eq!(s.argv[3..], ["sh", "/home/vimes/wt/1", "uv sync"]);

@@ -679,3 +679,41 @@ fn a_folder_of_an_older_log_the_file_no_longer_lists_leaves_once_its_issue_finis
     let f = &w.folders[&FolderId::new("rota-1")];
     assert!(f.leaving && f.holder.is_some(), "it stays while held");
 }
+
+#[test]
+fn a_project_id_that_is_not_a_plain_name_is_refused_as_its_worktrees_folder_would_leave_the_root() {
+    for id in [
+        "../ankh",
+        "/srv/ankh",
+        "ankh/watch",
+        ".ankh",
+        "..",
+        "ankh morpork",
+        "ankh#12",
+        "",
+    ] {
+        let text = format!(
+            "[[project]]\nid = \"{id}\"\nrepo = \"github:ankh-morpork/watch\"\n\
+             path = \"/srv/vimes/watch\"\nauthors = 2\n"
+        );
+        let why = Config::parse(&text).expect_err(id);
+        assert!(
+            why.contains("is not a plain name") || why.contains("takes a word"),
+            "{id}: {why}"
+        );
+    }
+    for id in ["ankh", "ankh-morpork_2.0", "7th-watch"] {
+        let text = format!(
+            "[[project]]\nid = \"{id}\"\nrepo = \"github:ankh-morpork/watch\"\n\
+             path = \"/srv/vimes/watch\"\nauthors = 2\n"
+        );
+        let config = Config::parse(&text).expect(id);
+        for f in config.folders(Path::new("/srv/worktrees")) {
+            assert!(
+                Path::new(&f.path).parent() == Some(&Path::new("/srv/worktrees").join(id)),
+                "{id}: {}",
+                f.path
+            );
+        }
+    }
+}

@@ -248,8 +248,13 @@ the folder goes, and a removal that fails while the configuration lists no work 
 machine, which may be retired, is given up by the runner part (`Event::WorktreeLeft`) and the folder
 goes. The runner part decides the second, after a failure, because the configuration names machines
 only through their folders and removes the old ones before it adds the new, so a machine can look
-unlisted for a moment while a file is applied. A worktree whose checkout is gone, or is no git
-repository, is removed as a folder, that path and nothing else. A failed removal or switch back is
+unlisted for a moment while a file is applied. Both the preparation and the removal
+tell a worktree of the checkout (its git common folder the checkout's own) from anything else at
+its path: a worktree of a clone deleted and cloned again in place, a plain folder or another
+repository. The preparation removes anything else and makes the worktree again; the removal
+removes it as a folder. A folder is removed only where its path lies under the daemon's worktrees
+folder once resolved, with no trailing slash and no symbolic link, and a project id is a plain
+name, so `<worktrees>/<project>/<n>` stays inside that folder. A failed removal or switch back is
 listed under Problems only while it is still asked for. A refiner, reviewer, arbiter or investigator holds no folder.
 It runs in an empty folder of the daemon's for its project, `readers/PROJECT` beside the event log,
 which is made on the agent's machine before it starts. That folder is no checkout, and no author

@@ -932,9 +932,13 @@ and main folders the projects' `authors` give, with ids such as `rota/1`, `rota/
   cannot be reached, is listed under Problems and tried again a minute later, and one lost to
   a restart is asked for again. Until the removal is done no author is given the worktree or
   its path, even when the file lists it again, as after lowering `authors` and raising it
-  back; then it is free, and the next author's preparation makes it anew. When the checkout
-  at `path` is gone, or is no git repository any more, the worktree's own folder is deleted,
-  and nothing else. A removal that can never be done is not asked for again: once the file no
+  back; then it is free, and the next author's preparation makes it anew. When what is at the
+  worktree's path is not a worktree of the checkout at `path`, as when the checkout was
+  deleted, or cloned again in place, or a plain folder was left there, the removal deletes
+  that one folder, and a preparation deletes it and makes the worktree again. temet-work
+  deletes a folder only under its worktrees folder, never one reached through a symbolic link,
+  and a project's `id` is a plain name (letters, digits, `-`, `_` and `.`, starting with a
+  letter or a digit), so its worktrees stay inside that folder. A removal that can never be done is not asked for again: once the file no
   longer lists the project, the worktree is tried once and the folder goes; and a removal that
   fails while the file lists no checkout on its machine any more, as when the machine is
   retired, is given up (`WorktreeLeft` in the log) and the folder goes. What is left on that
