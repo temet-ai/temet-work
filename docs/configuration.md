@@ -966,7 +966,8 @@ Each message goes in its own POST, one at a time for each webhook and in order, 
 dropped, and Problems lists `notify` with the reference, the status or error kind and the
 message dropped, never the address. A variable that is not set, or a file that is missing or
 that others may read, drops the message at once with the same line. The next post that works
-clears it. At most 100 messages wait for one webhook; past that the oldest is dropped with the
+clears it, and so does a change that leaves no project naming that reference: `notify` set to
+another, unset, or its project taken out. At most 100 messages wait for one webhook; past that the oldest is dropped with the
 same line. Messages not yet posted are lost when the daemon restarts. None of this holds up the
 loop: posts run away from it, and nothing waits on them.
 

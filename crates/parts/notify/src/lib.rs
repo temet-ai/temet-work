@@ -248,6 +248,22 @@ impl Notices {
         }
     }
 
+    /// Drops the problem line of each reference no project names any more: its
+    /// `notify` was changed or unset, or its project left, so no post to it
+    /// will come to clear the line.
+    fn forget_unnamed(&mut self, world: &World) {
+        if self.problems.is_empty() {
+            return;
+        }
+        let named: BTreeSet<String> = world
+            .projects
+            .keys()
+            .filter_map(|p| world.notify_reference(p))
+            .collect();
+        self.problems
+            .retain(|reference, _| named.contains(reference));
+    }
+
     /// Drops the first text of `reference`'s queue with a problem line saying why.
     fn drop_first(&mut self, reference: &str, why: &str) {
         let Some(hook) = self.hooks.get_mut(reference) else {
@@ -401,7 +417,7 @@ impl Part for Notices {
         self.go_on(now_ms)
     }
 
-    fn settled(&mut self, note: Note, _world: &World, now_ms: u64) -> Outcome {
+    fn settled(&mut self, note: Note, world: &World, now_ms: u64) -> Outcome {
         let Ok(posted) = note.downcast::<Posted>() else {
             return Outcome::done();
         };
@@ -428,10 +444,12 @@ impl Part for Notices {
             }
         }
         self.hooks.retain(|_, h| h.sending || !h.waiting.is_empty());
+        self.forget_unnamed(world);
         self.go_on(now_ms)
     }
 
-    fn due(&mut self, _world: &World, now_ms: u64) -> Due {
+    fn due(&mut self, world: &World, now_ms: u64) -> Due {
+        self.forget_unnamed(world);
         let work = self.start(now_ms).into_iter().collect();
         let next_ms = self
             .hooks

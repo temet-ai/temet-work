@@ -323,3 +323,63 @@ fn a_wait_on_a_person_names_the_pull_request_to_merge() {
          Pull request: https://git.example.com/watch/pull/57"
     );
 }
+
+fn set_notify(w: &mut World, reference: Option<&str>) {
+    let scope = Scope::Project(ProjectId::new("watch"));
+    match reference {
+        Some(r) => w.apply(&Event::SettingSet {
+            scope,
+            role: None,
+            key: "notify".into(),
+            value: Value::Text(r.into()),
+            by: "person".into(),
+        }),
+        None => w.apply(&Event::SettingUnset {
+            scope,
+            role: None,
+            key: "notify".into(),
+            by: "person".into(),
+        }),
+    };
+}
+
+#[test]
+fn a_line_goes_once_no_project_names_its_reference() {
+    // A drop for env:OLD, then notify moved to a reference whose posts work.
+    let poster = fake();
+    let mut part = part(&poster, [0; 3]);
+    let mut w = world();
+    set_notify(&mut w, Some("env:OLD"));
+    carry_out_here(&mut part, &moved(Stage::New, Stage::Refining), &w, 0);
+    assert!(
+        part.problem()
+            .is_some_and(|l| l.starts_with("notify env:OLD:"))
+    );
+    set_notify(&mut w, Some("env:WATCH_HOOK"));
+    carry_out_here(&mut part, &moved(Stage::Refining, Stage::Ready), &w, 1);
+    assert_eq!(
+        poster.taken().len(),
+        1,
+        "the post to the new reference worked"
+    );
+    assert_eq!(part.problem(), None);
+
+    // The same with notify unset: nothing posts again, and the line still goes.
+    let mut part = self::part(&poster, [0; 3]);
+    let mut w = world();
+    set_notify(&mut w, Some("env:OLD"));
+    carry_out_here(&mut part, &moved(Stage::New, Stage::Refining), &w, 0);
+    assert!(part.problem().is_some());
+    set_notify(&mut w, None);
+    assert_eq!(due_here(&mut part, &w, 1).problem, None);
+}
+
+#[test]
+fn a_line_stays_while_its_reference_is_still_named() {
+    let poster = fake();
+    let mut part = part(&poster, [0; 3]);
+    let mut w = world();
+    set_notify(&mut w, Some("env:OLD"));
+    carry_out_here(&mut part, &moved(Stage::New, Stage::Refining), &w, 0);
+    assert!(due_here(&mut part, &w, 1).problem.is_some());
+}
