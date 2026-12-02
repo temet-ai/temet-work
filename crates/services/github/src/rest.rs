@@ -471,8 +471,25 @@ impl Api {
         self.write(Method::PUT, route, body).await
     }
 
+    /// Asks GitHub's GraphQL API `query` with `variables`, once, and gives
+    /// its answer whole, `data` and `errors` as GitHub sent them. It is at
+    /// `/graphql` on github.com and `/api/graphql` on a GitHub Enterprise
+    /// server.
+    pub async fn graphql(&self, query: &str, variables: &Value) -> Result<Value, Error> {
+        let url = match self.base.strip_suffix("/api/v3") {
+            Some(host) => format!("{host}/api/graphql"),
+            None => format!("{}/graphql", self.base),
+        };
+        let body = serde_json::json!({"query": query, "variables": variables});
+        self.write_to(Method::POST, url, &body).await
+    }
+
     async fn write(&self, method: Method, route: &str, body: &Value) -> Result<Value, Error> {
-        let url = format!("{}{route}", self.base);
+        self.write_to(method, format!("{}{route}", self.base), body)
+            .await
+    }
+
+    async fn write_to(&self, method: Method, url: String, body: &Value) -> Result<Value, Error> {
         let text = serde_json::to_vec(body)
             .map_err(|e| Error::new(Kind::Invalid, format!("cannot write the request: {e}")))?;
         self.rt

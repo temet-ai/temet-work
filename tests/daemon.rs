@@ -429,7 +429,7 @@ fn a_reviewer_whose_agent_runs_codex_starts_the_codex_program() {
         match answer(host, 1, &request, &Peer::Unchecked).expect("answer") {
             Reply::Done { text } => text,
             Reply::Refused { why } => panic!("refused: {why}"),
-            Reply::View { view } => panic!("a view: {view:?}"),
+            other => panic!("not text: {other:?}"),
         }
     };
     host.advance(0).expect("sync");
@@ -509,7 +509,7 @@ fn a_refiners_plan_naming_runtime_is_refused_and_the_author_runs_claude_in_plan_
     let done = |reply: Reply| match reply {
         Reply::Done { text } => text,
         Reply::Refused { why } => panic!("refused: {why}"),
-        Reply::View { view } => panic!("a view: {view:?}"),
+        other => panic!("not text: {other:?}"),
     };
     done(run(
         &mut host,
@@ -1056,7 +1056,7 @@ fn issue_view(host: &mut Host) -> String {
     match socket::answer(host, 1, &request, &Peer::Unchecked).expect("answer") {
         Reply::Done { text } => text,
         Reply::Refused { why } => panic!("refused: {why}"),
-        Reply::View { view } => panic!("a view: {view:?}"),
+        other => panic!("not text: {other:?}"),
     }
 }
 
@@ -1136,7 +1136,7 @@ fn an_issue_goes_from_plan_through_two_review_rounds_with_one_reviewer() {
         match answer(host, 1, &request, &Peer::Unchecked).expect("answer") {
             Reply::Done { text } => text,
             Reply::Refused { why } => panic!("{by}: refused: {why}"),
-            Reply::View { view } => panic!("a view: {view:?}"),
+            other => panic!("not text: {other:?}"),
         }
     };
     let plan = Plan {
@@ -1285,7 +1285,7 @@ mod settings_commands {
         match reply {
             Reply::Done { text } => text,
             Reply::Refused { why } => panic!("refused: {why}"),
-            Reply::View { view } => panic!("a view: {view:?}"),
+            other => panic!("not text: {other:?}"),
         }
     }
 
@@ -1293,7 +1293,7 @@ mod settings_commands {
         match reply {
             Reply::Refused { why } => why,
             Reply::Done { text } => panic!("done: {text}"),
-            Reply::View { view } => panic!("a view: {view:?}"),
+            other => panic!("not text: {other:?}"),
         }
     }
 
@@ -2297,7 +2297,7 @@ agent = "clerk"
         match reply {
             Reply::Done { text } => text,
             Reply::Refused { why } => panic!("refused: {why}"),
-            Reply::View { view } => panic!("a view: {view:?}"),
+            other => panic!("not text: {other:?}"),
         }
     }
 
@@ -4033,7 +4033,7 @@ mod moves {
         {
             Reply::Done { text } => text,
             Reply::Refused { why } => panic!("refused: {why}"),
-            Reply::View { view } => panic!("a view: {view:?}"),
+            other => panic!("not text: {other:?}"),
         };
         plan_one_check(&mut host, &starts);
         let ready = Command::Ready {

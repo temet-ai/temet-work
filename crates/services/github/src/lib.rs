@@ -1,9 +1,11 @@
 //! GitHub, as temet-work's tracker and as its code host: [`tracker`] reads and
 //! writes issues and milestones, [`codehost`] reads pull requests and their CI
-//! and merges them. Both call GitHub's REST API through one client, [`rest`],
-//! from the daemon's own process, signed in with `GITHUB_TOKEN` (or
-//! `GH_TOKEN`), and both hear a repository's webhook deliveries through one
-//! [`Channels`]. [`GitHub`] holds the two and hands them to each service.
+//! and merges them, and [`mirror`] holds a repository's state for outside
+//! clients and makes the writes they send. All call GitHub's REST API through
+//! one client, [`rest`], from the daemon's own process, signed in with
+//! `GITHUB_TOKEN` (or `GH_TOKEN`), and all hear a repository's webhook
+//! deliveries through one [`Channels`]. [`GitHub`] holds the two and hands
+//! them to each service.
 //! Each part GitHub serves is a feature of its name.
 
 use std::sync::Arc;
@@ -13,6 +15,8 @@ pub mod rest;
 
 #[cfg(feature = "codehost")]
 pub mod codehost;
+#[cfg(feature = "mirror")]
+pub mod mirror;
 #[cfg(feature = "tracker")]
 pub mod tracker;
 
@@ -62,6 +66,12 @@ impl GitHub {
     #[cfg(feature = "tracker")]
     pub fn tracker(&self) -> tracker::GitHub {
         tracker::GitHub::on(self.api.clone(), self.channels.clone()).host(&self.host)
+    }
+
+    /// The mirror service on this API and these channels.
+    #[cfg(feature = "mirror")]
+    pub fn mirror(&self) -> mirror::GitHub {
+        mirror::GitHub::on(self.api.clone(), self.channels.clone())
     }
 
     /// The code-host service on this API and these channels.

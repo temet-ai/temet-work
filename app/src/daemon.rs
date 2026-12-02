@@ -244,8 +244,8 @@ pub async fn send(
     match reply {
         Reply::Done { text } => Ok(text),
         Reply::Refused { why } => Err(Problem::Refused { why }),
-        Reply::View { .. } => Err(Problem::Unreadable {
-            why: "a view in place of the command's answer".into(),
+        Reply::View { .. } | Reply::Repo { .. } | Reply::Write { .. } => Err(Problem::Unreadable {
+            why: "data in place of the command's answer".into(),
         }),
     }
 }
@@ -386,6 +386,9 @@ fn read_views(stream: &UnixStream, deadline: Duration, sent: &mpsc::UnboundedSen
             Ok(Reply::Refused { why }) => Err(Problem::Refused { why }),
             Ok(Reply::Done { text }) => Err(Problem::Unreadable {
                 why: format!("a done reply in place of a view: {text}"),
+            }),
+            Ok(Reply::Repo { .. } | Reply::Write { .. }) => Err(Problem::Unreadable {
+                why: "a repository's state or a write in place of a view".into(),
             }),
             Err(e) => Err(Problem::Unreadable { why: e.to_string() }),
         };

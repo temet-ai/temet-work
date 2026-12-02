@@ -1,0 +1,15 @@
+[package]
+name = "mirror"
+description = "Holds a repository's state for outside clients that would otherwise read the service themselves, and makes the writes they send, each once"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+temet-work-core.workspace = true
+serde_json.workspace = true
+
+[lints]
+workspace = true

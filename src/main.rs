@@ -109,6 +109,16 @@ fn main() -> ExitCode {
                 ExitCode::from(2)
             }
         },
+        // No command line sends these; a reply that holds one is shown whole.
+        Ok(reply @ (Reply::Repo { .. } | Reply::Write { .. })) => {
+            match serde_json::to_string(&reply) {
+                Ok(json) => output(&json),
+                Err(e) => {
+                    eprintln!("the reply cannot be written as JSON: {e}");
+                    ExitCode::from(2)
+                }
+            }
+        }
         Err(e) => {
             eprintln!("{e}");
             ExitCode::from(2)

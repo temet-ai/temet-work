@@ -38,6 +38,7 @@ harness = { path = "crates/parts/harness" }
 store = { path = "crates/parts/store" }
 mike = { path = "crates/parts/mike" }
 notify = { path = "crates/parts/notify" }
+mirror = { path = "crates/parts/mirror" }
 # A service comes with none of the parts it serves: the root package turns each on.
 github = { path = "crates/services/github", default-features = false }
 gitlab = { path = "crates/services/gitlab", default-features = false }
@@ -70,7 +71,7 @@ publish.workspace = true
 # (`github::tracker`). `cargo run --no-default-features --features tracker`
 # builds one part alone; scripts/check-mixes builds every mix that matters.
 [features]
-default = ["tracker", "runner", "harness", "codehost", "store", "mike", "tracker-github", "tracker-jira", "runner-herdr", "harness-claude", "harness-codex", "harness-gemini", "harness-opencode", "codehost-github", "codehost-gitlab", "notify", "notify-webhook"]
+default = ["tracker", "runner", "harness", "codehost", "store", "mike", "tracker-github", "tracker-jira", "runner-herdr", "harness-claude", "harness-codex", "harness-gemini", "harness-opencode", "codehost-github", "codehost-gitlab", "notify", "notify-webhook", "mirror", "mirror-github"]
 tracker = ["dep:tracker"]
 runner = ["dep:runner"]
 harness = ["dep:harness"]
@@ -78,6 +79,7 @@ codehost = ["dep:codehost"]
 store = ["dep:store"]
 mike = ["dep:mike"]
 notify = ["dep:notify"]
+mirror = ["dep:mirror"]
 tracker-github = ["tracker", "github/tracker"]
 tracker-jira = ["tracker", "jira/tracker"]
 runner-herdr = ["runner", "herdr/runner"]
@@ -88,6 +90,7 @@ harness-opencode = ["harness", "opencode/harness"]
 codehost-github = ["codehost", "github/codehost"]
 codehost-gitlab = ["codehost", "gitlab/codehost"]
 notify-webhook = ["notify", "webhook/notify"]
+mirror-github = ["mirror", "github/mirror"]
 
 [dependencies]
 temet-work-core.workspace = true
@@ -106,6 +109,7 @@ codehost = { workspace = true, optional = true }
 store = { workspace = true, optional = true }
 mike = { workspace = true, optional = true }
 notify = { workspace = true, optional = true }
+mirror = { workspace = true, optional = true }
 github = { workspace = true, optional = true }
 gitlab = { workspace = true, optional = true }
 jira = { workspace = true, optional = true }

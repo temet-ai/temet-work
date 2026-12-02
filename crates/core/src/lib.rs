@@ -31,6 +31,7 @@ pub mod text;
 pub mod view;
 pub mod work;
 pub mod world;
+pub mod write;
 
 pub use command::{At, Command, Request};
 pub use effect::Effect;

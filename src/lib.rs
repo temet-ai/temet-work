@@ -36,7 +36,11 @@ pub fn parts_with(log: Option<&Path>) -> Vec<Box<dyn Part>> {
     let mut parts: Vec<Box<dyn Part>> = Vec::new();
     // One GitHub for its tracker and code host: one client, one store of
     // answers, one set of webhook channels.
-    #[cfg(any(feature = "tracker-github", feature = "codehost-github"))]
+    #[cfg(any(
+        feature = "tracker-github",
+        feature = "codehost-github",
+        feature = "mirror-github"
+    ))]
     let github = github::GitHub::from_env();
     #[cfg(feature = "tracker")]
     {
@@ -75,6 +79,14 @@ pub fn parts_with(log: Option<&Path>) -> Vec<Box<dyn Part>> {
     parts.push(Box::new(store::Store));
     #[cfg(feature = "mike")]
     parts.push(Box::new(mike::Mike));
+    #[cfg(feature = "mirror")]
+    {
+        #[allow(unused_mut)]
+        let mut part = mirror::Mirrors::default();
+        #[cfg(feature = "mirror-github")]
+        part.add(std::sync::Arc::new(github.mirror()));
+        parts.push(Box::new(part));
+    }
     #[cfg(feature = "notify")]
     {
         #[allow(unused_mut)]

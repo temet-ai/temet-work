@@ -54,6 +54,23 @@ pub enum Command {
     /// connection: a front end follows it instead of asking for `view` again and
     /// again. Admitted as `view` is.
     Watch,
+    /// A repository's state as the part that holds repositories keeps it, as
+    /// JSON, for an outside client that would otherwise read the service
+    /// itself (`docs/commands.md`, "Repositories for other clients").
+    Repo {
+        /// The repository (`OWNER/NAME`).
+        repo: String,
+    },
+    /// A write to a repository under an id the client chose, made once
+    /// ([`crate::write`]). The reply comes before anything is sent.
+    Write {
+        /// The repository (`OWNER/NAME`).
+        repo: String,
+        /// The client's id.
+        id: String,
+        /// The write.
+        write: crate::write::Write,
+    },
     /// One issue in full, as text.
     Issue {
         /// The issue.
@@ -372,6 +389,8 @@ impl Command {
             Self::Status
             | Self::View
             | Self::Watch
+            | Self::Repo { .. }
+            | Self::Write { .. }
             | Self::ReadRepo { .. }
             | Self::AddProject { .. }
             | Self::Closed { .. }
@@ -1065,6 +1084,41 @@ impl World {
             }
             Command::Status | Command::View | Command::Watch | Command::Screen { .. } => {
                 return Ok(None);
+            }
+            Command::Repo { repo } => {
+                if let Some(why) = crate::write::repo_refusal(repo) {
+                    return Err(why);
+                }
+                return Ok(None);
+            }
+            Command::Write { repo, id, write } => {
+                if let Some(by) = by {
+                    return Err(format!(
+                        "a write is an outside client's or a person's: {by} is an agent, and \
+                         its issue's own commands change the tracker and the code host"
+                    ));
+                }
+                if let Some(why) = crate::write::id_refusal(id)
+                    .or_else(|| crate::write::repo_refusal(repo))
+                    .or_else(|| write.refusal())
+                {
+                    return Err(why);
+                }
+                // The same id again makes nothing; the reply gives where the
+                // first is.
+                if let Some(known) = self.writes.get(id) {
+                    if known.repo == *repo && known.write == *write {
+                        return Ok(None);
+                    }
+                    return Err(format!(
+                        "write {id} was sent before with another write; an id names one write"
+                    ));
+                }
+                Event::WriteAsked {
+                    id: id.clone(),
+                    repo: repo.clone(),
+                    write: write.clone(),
+                }
             }
             Command::Closed { group } => {
                 if !self.groups.contains_key(group) {

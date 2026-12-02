@@ -1176,7 +1176,7 @@ pub fn answer_or_defer(
     // A screen asks the terminal's runner, so it is read away from the loop
     // like code is.
     let screen = matches!(request.command, temet_work_core::Command::Screen { .. });
-    if !request.command.reads_code() && !screen {
+    if !request.command.read_by_a_part() && !screen {
         return answer_here(host, now_ms, request, peer).map(Answered::Now);
     }
     if let Err(why) = host
@@ -1193,22 +1193,41 @@ pub fn answer_or_defer(
         temet_work_core::Command::Screen { agent } => host.screen(agent),
         command => host.read(command),
     };
+    // A repository's state is JSON, and goes out as JSON.
+    let repo = matches!(request.command, temet_work_core::Command::Repo { .. });
+    let reply = move |read: Result<String, String>| match read {
+        Ok(text) if repo => match serde_json::from_str(&text) {
+            Ok(state) => Reply::Repo { state },
+            Err(e) => Reply::Refused {
+                why: format!("the repository's state is not JSON: {e}"),
+            },
+        },
+        Ok(text) => Reply::Done { text },
+        Err(why) => Reply::Refused { why },
+    };
     Ok(match answer {
-        Ok(temet_work_core::Answer::Now(text)) => Answered::Now(Reply::Done { text }),
+        Ok(temet_work_core::Answer::Now(text)) => Answered::Now(reply(Ok(text))),
         Ok(temet_work_core::Answer::Later(work)) => {
-            Answered::Later(Box::new(move || match work() {
-                Ok(text) => Reply::Done { text },
-                Err(why) => Reply::Refused { why },
-            }))
+            Answered::Later(Box::new(move || reply(work())))
         }
-        Ok(temet_work_core::Answer::Future(future)) => Answered::Future(Box::pin(async move {
-            match future.await {
-                Ok(text) => Reply::Done { text },
-                Err(why) => Reply::Refused { why },
-            }
-        })),
+        Ok(temet_work_core::Answer::Future(future)) => {
+            Answered::Future(Box::pin(async move { reply(future.await) }))
+        }
         Err(why) => Answered::Now(Reply::Refused { why }),
     })
+}
+
+/// Where the write `id` is, as the `write` command answers.
+fn write_reply(host: &Host, id: &str) -> Reply {
+    match host.world().writes.get(id) {
+        Some(w) => Reply::Write {
+            id: id.to_string(),
+            progress: w.progress.clone(),
+        },
+        None => Reply::Refused {
+            why: format!("there is no write {id}"),
+        },
+    }
 }
 
 /// Answers a request that reads no code, now.
@@ -1225,6 +1244,8 @@ fn answer_here(
     match host.world().events(request.by.as_ref(), &request.command) {
         Err(why) => Ok(Reply::Refused { why }),
         Ok(events) if events.is_empty() => Ok(match &request.command {
+            // Sent before: where the first is.
+            temet_work_core::Command::Write { id, .. } => write_reply(host, id),
             temet_work_core::Command::Settings { target, role } => {
                 match temet_work_core::text::settings(host.world(), target, *role) {
                     Ok(text) => Reply::Done { text },
@@ -1261,6 +1282,9 @@ fn answer_here(
             });
             for event in events {
                 host.handle(now_ms, event)?;
+            }
+            if let temet_work_core::Command::Write { id, .. } = &request.command {
+                return Ok(write_reply(host, id));
             }
             if let Some(text) = changed.or(moved) {
                 return Ok(Reply::Done { text });
@@ -1520,8 +1544,19 @@ fn assignment(
 pub fn request_line(request: &Request, reply: &Reply) -> Option<String> {
     let came_of_it = match reply {
         Reply::Refused { why } => format!("refused: {why}"),
-        Reply::Done { .. } | Reply::View { .. } if request.command.changes() => "done".to_string(),
-        Reply::Done { .. } | Reply::View { .. } => return None,
+        Reply::Write { id, progress } => {
+            let state = serde_json::to_value(progress)
+                .ok()
+                .and_then(|v| v["state"].as_str().map(str::to_string))
+                .unwrap_or_default();
+            format!("write {id} {state}")
+        }
+        Reply::Done { .. } | Reply::View { .. } | Reply::Repo { .. }
+            if request.command.changes() =>
+        {
+            "done".to_string()
+        }
+        Reply::Done { .. } | Reply::View { .. } | Reply::Repo { .. } => return None,
     };
     // The variant's name alone: its fields may be long.
     let debug = format!("{:?}", request.command);

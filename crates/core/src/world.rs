@@ -137,6 +137,10 @@ pub struct World {
     /// ([`Event::ChannelChanged`]): connected or lost. A project whose channel is
     /// off is not listed.
     pub channels: BTreeMap<ProjectId, crate::model::Channel>,
+    /// The writes outside clients asked for, by their ids
+    /// ([`crate::write`]), finished ones among them, so an id sent again
+    /// makes nothing.
+    pub writes: BTreeMap<String, crate::write::WriteRecord>,
     /// Each project that left the configuration and has gone
     /// ([`World::drop_left`]), as it was when it went, until the file lists it
     /// again. Its last issues' close is asked for in the event that takes it
@@ -287,6 +291,21 @@ impl World {
         self.note_activity(event, Some(at_ms));
         if *event == Event::Held && self.held_since.is_none() {
             self.held_since = Some(at_ms);
+        }
+        match event {
+            Event::WriteAsked { id, .. } => {
+                if let Some(w) = self.writes.get_mut(id)
+                    && w.asked_ms == 0
+                {
+                    w.asked_ms = at_ms;
+                }
+            }
+            Event::WriteDone { id, .. } | Event::WriteFailed { id, .. } => {
+                if let Some(w) = self.writes.get_mut(id) {
+                    w.finished_ms.get_or_insert(at_ms);
+                }
+            }
+            _ => (),
         }
         if let Event::AgentStoppedByPerson { agent } = event
             && let Some(at) = self.person_stops.get_mut(agent)
@@ -1367,6 +1386,37 @@ impl World {
             }
             Event::Briefed { agent, issue } => self.briefed(agent, issue),
             Event::Held => self.held = true,
+            Event::WriteAsked { id, repo, write } => {
+                self.writes
+                    .entry(id.clone())
+                    .or_insert_with(|| crate::write::WriteRecord {
+                        repo: repo.clone(),
+                        write: write.clone(),
+                        progress: crate::write::Progress::Pending,
+                        asked_ms: 0,
+                        finished_ms: None,
+                    });
+            }
+            Event::WriteDone { id, done, .. } => {
+                if let Some(w) = self.writes.get_mut(id) {
+                    w.progress = crate::write::Progress::Done { done: done.clone() };
+                }
+            }
+            Event::WriteFailed {
+                id,
+                kind,
+                why,
+                status,
+                ..
+            } => {
+                if let Some(w) = self.writes.get_mut(id) {
+                    w.progress = crate::write::Progress::Failed {
+                        kind: kind.clone(),
+                        why: why.clone(),
+                        status: *status,
+                    };
+                }
+            }
             Event::Moved { issue, stage } => self.apply_move(issue, *stage, &mut out),
             Event::Resumed => {
                 self.held = false;
