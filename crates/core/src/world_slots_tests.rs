@@ -272,9 +272,15 @@ fn a_reviewer_on_the_authors_machine_takes_its_slot_without_waiting() {
     assert_eq!(fixes(&w.apply(&verdict("1", 1, false))), vec![issue("1")]);
     assert_eq!(holds(&w, "1"), Some(LOCAL));
     assert_eq!(stage(&w, "2"), Stage::Ready);
-    w.apply(&Event::Told { issue: issue("1") });
+    w.apply(&Event::Told {
+        issue: issue("1"),
+        upto: 0,
+    });
     assert_eq!(reviews(&w.apply(&ready("1"))), vec![issue("1")]);
-    w.apply(&Event::Told { issue: issue("1") });
+    w.apply(&Event::Told {
+        issue: issue("1"),
+        upto: 0,
+    });
     // Approved, it waits for its checks and builds nothing: the second starts.
     let effects = w.apply(&verdict("1", 2, true));
     assert_eq!(authors(&effects), vec![issue("2")]);
@@ -326,7 +332,10 @@ fn a_reviewer_on_another_machine_is_counted_where_it_runs() {
     // approved; then issue 1's review round starts.
     assert_eq!(reviews(&w.apply(&ready("2"))), vec![issue("2")]);
     w.apply(&started("reviewer-2", Role::Reviewer, "2", LOCAL));
-    w.apply(&Event::Told { issue: issue("2") });
+    w.apply(&Event::Told {
+        issue: issue("2"),
+        upto: 0,
+    });
     w.apply(&verdict("2", 1, true));
     assert_eq!(holds(&w, "1"), Some(LOCAL));
     assert_eq!(reviews(&w.missing().start), vec![issue("1")]);
@@ -383,7 +392,10 @@ fn an_approved_issue_waiting_for_its_checks_holds_no_slot() {
             started("author-1", Role::Author, "1", LOCAL),
             ready("1"),
             started("reviewer-1", Role::Reviewer, "1", LOCAL),
-            Event::Told { issue: issue("1") },
+            Event::Told {
+                issue: issue("1"),
+                upto: 0,
+            },
         ],
     );
     assert_eq!(stage(&w, "2"), Stage::Ready);
@@ -410,7 +422,10 @@ fn an_approved_issue_waiting_for_its_checks_holds_no_slot() {
     // The second is approved: the first's fix goes out.
     w.apply(&ready("2"));
     w.apply(&started("reviewer-2", Role::Reviewer, "2", LOCAL));
-    w.apply(&Event::Told { issue: issue("2") });
+    w.apply(&Event::Told {
+        issue: issue("2"),
+        upto: 0,
+    });
     w.apply(&verdict("2", 1, true));
     assert_eq!(fixes(&w.missing().start), vec![issue("1")]);
     assert!(w.waiting_on(&w.agents[&AgentId::new("author-1")]));

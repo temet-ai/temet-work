@@ -840,6 +840,7 @@ kinds!(
     Moved,
     AgentStoppedByPerson,
     IssueStartedByPerson,
+    MachineSet,
     Assigned,
     Unassigned,
     Briefed,

@@ -58,8 +58,8 @@ CREATE TABLE temet_work.claims (
 CREATE TABLE temet_work.facts (
     kind text NOT NULL CHECK (kind IN (
         'log', 'held', 'held_since', 'applied', 'plain_models', 'as_of', 'gone', 'area',
-        'project_file', 'milestones', 'channel', 'stopped_issue', 'investigation', 'activity',
-        'person_stop', 'setting', 'counters') OR kind LIKE 'kept %'),
+        'project_file', 'milestones', 'channel', 'stopped_issue', 'machine_slots', 'slot_holder',
+        'investigation', 'activity', 'person_stop', 'setting', 'counters') OR kind LIKE 'kept %'),
     key text NOT NULL,
     body jsonb NOT NULL,
     updated_at timestamptz NOT NULL,

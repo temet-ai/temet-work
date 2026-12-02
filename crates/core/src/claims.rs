@@ -183,6 +183,7 @@ impl World {
             | ObjectKey::Group(_)
             | ObjectKey::Investigation(_)
             | ObjectKey::Setting(_)
+            | ObjectKey::MachineSlots(_)
             | ObjectKey::Write(_) => Stream::Global,
             ObjectKey::Project(p)
             | ObjectKey::ProjectFile(p)
@@ -191,7 +192,8 @@ impl World {
             ObjectKey::Issue(i)
             | ObjectKey::Plan(i)
             | ObjectKey::Round(i, _)
-            | ObjectKey::StoppedIssue(i) => issue(i),
+            | ObjectKey::StoppedIssue(i)
+            | ObjectKey::SlotHolder(i) => issue(i),
             ObjectKey::Agent(a) | ObjectKey::Activity(a) | ObjectKey::PersonStop(a) => agent(a),
             ObjectKey::Folder(f) => match object {
                 Some(Object::Folder(x)) => project(&x.project),

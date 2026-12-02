@@ -8,7 +8,7 @@ use std::collections::BTreeMap;
 use ::store::core::activity::Track;
 use ::store::core::files::ProjectFileState;
 use ::store::core::ids::{
-    AgentId, DecisionId, FolderId, GroupId, IssueId, MilestoneId, ProjectId, RuleId,
+    AgentId, DecisionId, FolderId, GroupId, IssueId, MachineId, MilestoneId, ProjectId, RuleId,
 };
 use ::store::core::model::{
     Agent, Area, Channel, Decision, DecisionKind, Folder, FolderKind, Group, Investigation, Issue,
@@ -82,6 +82,8 @@ pub(crate) fn place(key: &ObjectKey) -> Place {
             round: Some(i64::try_from(*n).unwrap_or(i64::MAX)),
         },
         ObjectKey::StoppedIssue(i) => fact("stopped_issue", i),
+        ObjectKey::MachineSlots(m) => fact("machine_slots", m),
+        ObjectKey::SlotHolder(i) => fact("slot_holder", i),
         ObjectKey::Group(g) => row("groups", g),
         ObjectKey::Investigation(g) => fact("investigation", g),
         ObjectKey::Agent(a) => row("agents", a),
@@ -162,6 +164,8 @@ pub(crate) fn put(key: &ObjectKey, object: &Object) -> Result<(Place, String), S
         Object::Plan(v) => to(v)?,
         Object::Round(v) => to(v)?,
         Object::StoppedIssue(v) => to(v)?,
+        Object::MachineSlots(v) => to(v)?,
+        Object::SlotHolder(v) => to(v)?,
         Object::Group(v) => to(v)?,
         Object::Investigation(v) => to(v)?,
         Object::Agent(v) => to(v)?,
@@ -228,6 +232,14 @@ pub(crate) fn get(
         ("facts", "stopped_issue") => (
             ObjectKey::StoppedIssue(issue_id(key)?),
             Object::StoppedIssue(from::<AgentId>(v)?),
+        ),
+        ("facts", "machine_slots") => (
+            ObjectKey::MachineSlots(MachineId::new(key)),
+            Object::MachineSlots(from::<usize>(v)?),
+        ),
+        ("facts", "slot_holder") => (
+            ObjectKey::SlotHolder(issue_id(key)?),
+            Object::SlotHolder(from::<MachineId>(v)?),
         ),
         ("facts", "investigation") => (
             ObjectKey::Investigation(GroupId::new(key)),
@@ -404,6 +416,14 @@ mod tests {
             (
                 ObjectKey::StoppedIssue(twelve.clone()),
                 Object::StoppedIssue(AgentId::new("author-1")),
+            ),
+            (
+                ObjectKey::MachineSlots(MachineId::new("lamp")),
+                Object::MachineSlots(2),
+            ),
+            (
+                ObjectKey::SlotHolder(twelve.clone()),
+                Object::SlotHolder(MachineId::new("lamp")),
             ),
             (
                 ObjectKey::PersonStop(AgentId::new("author-1")),

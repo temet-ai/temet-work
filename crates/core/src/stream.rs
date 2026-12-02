@@ -155,7 +155,8 @@ impl World {
             | E::InvestigationEnded { .. }
             | E::WriteAsked { .. }
             | E::WriteDone { .. }
-            | E::WriteFailed { .. } => Stream::Global,
+            | E::WriteFailed { .. }
+            | E::MachineSet { .. } => Stream::Global,
         }
     }
 }

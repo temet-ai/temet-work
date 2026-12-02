@@ -14,7 +14,9 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use crate::activity::{Activity, Track};
 use crate::files::ProjectFileState;
-use crate::ids::{AgentId, DecisionId, FolderId, GroupId, IssueId, MilestoneId, ProjectId, RuleId};
+use crate::ids::{
+    AgentId, DecisionId, FolderId, GroupId, IssueId, MachineId, MilestoneId, ProjectId, RuleId,
+};
 use crate::model::{
     Agent, Area, Channel, Decision, Folder, Group, Investigation, Issue, Note, Plan, Project,
     Review, Role, Rule,
@@ -64,6 +66,10 @@ pub enum ObjectKey {
     Round(IssueId, usize),
     /// An issue a person stopped an agent of ([`World::stopped_issues`]).
     StoppedIssue(IssueId),
+    /// A machine's build slots ([`World::slots`]).
+    MachineSlots(MachineId),
+    /// The machine an issue holds a build slot on ([`World::slot_holders`]).
+    SlotHolder(IssueId),
     /// A group.
     Group(GroupId),
     /// A group's investigation.
@@ -134,6 +140,10 @@ pub enum Object {
     Round(Review),
     /// [`ObjectKey::StoppedIssue`]: the first agent stopped on it.
     StoppedIssue(AgentId),
+    /// [`ObjectKey::MachineSlots`]: how many.
+    MachineSlots(usize),
+    /// [`ObjectKey::SlotHolder`]: the machine.
+    SlotHolder(MachineId),
     /// [`ObjectKey::Group`].
     Group(Group),
     /// [`ObjectKey::Investigation`].
@@ -418,6 +428,8 @@ impl World {
             held_since: _,
             person_stops: _,
             stopped_issues: _,
+            slots: _,
+            slot_holders: _,
             channels: _,
             writes: _,
             notes: _,
@@ -482,6 +494,15 @@ impl World {
             (
                 ObjectKey::StoppedIssue(k.clone()),
                 Object::StoppedIssue(v.clone()),
+            )
+        });
+        each(&self.slots, &mut o, |k, v| {
+            (ObjectKey::MachineSlots(k.clone()), Object::MachineSlots(*v))
+        });
+        each(&self.slot_holders, &mut o, |k, v| {
+            (
+                ObjectKey::SlotHolder(k.clone()),
+                Object::SlotHolder(v.clone()),
             )
         });
         each(&self.groups, &mut o, |k, v| {
@@ -583,6 +604,12 @@ impl World {
                 }
                 (ObjectKey::StoppedIssue(k), Object::StoppedIssue(v)) => {
                     w.stopped_issues.insert(k, v);
+                }
+                (ObjectKey::MachineSlots(k), Object::MachineSlots(v)) => {
+                    w.slots.insert(k, v);
+                }
+                (ObjectKey::SlotHolder(k), Object::SlotHolder(v)) => {
+                    w.slot_holders.insert(k, v);
                 }
                 (ObjectKey::Group(k), Object::Group(v)) => {
                     w.groups.insert(k, v);
@@ -756,6 +783,20 @@ impl Snapshot {
             &now.stopped_issues,
             |k| ObjectKey::StoppedIssue(k.clone()),
             |v| Object::StoppedIssue(v.clone()),
+        );
+        walk(
+            &mut c,
+            &mut old.slots,
+            &now.slots,
+            |k| ObjectKey::MachineSlots(k.clone()),
+            |v| Object::MachineSlots(*v),
+        );
+        walk(
+            &mut c,
+            &mut old.slot_holders,
+            &now.slot_holders,
+            |k| ObjectKey::SlotHolder(k.clone()),
+            |v| Object::SlotHolder(v.clone()),
         );
         walk(
             &mut c,
