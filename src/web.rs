@@ -52,7 +52,7 @@ const HEAD_WITHIN: Duration = Duration::from_secs(10);
 /// How long a write to a client may wait.
 const WRITE_WITHIN: Duration = Duration::from_secs(10);
 
-/// How often an event stream on which nothing changed is woken: it sends a
+/// How long an event stream goes without sending anything: then it sends a
 /// keepalive, and ends when the client has gone, the write fails or the token
 /// it was opened with is no longer the page's.
 const KEEPALIVE: Duration = Duration::from_secs(15);
@@ -66,7 +66,8 @@ pub struct Serving {
     pub connections: usize,
     /// How long a client has to send its whole request head.
     pub head_within: Duration,
-    /// How often an event stream on which nothing changed is woken.
+    /// How long an event stream goes without sending anything before it
+    /// sends a keepalive.
     pub keepalive: Duration,
     /// The time now, in milliseconds since 1970: each view is served as at it
     /// ([`PublicView::at`]).
@@ -435,8 +436,9 @@ fn answer(mut stream: TcpStream, serving: &Serving, views: Views) {
 /// Sends the page's body now, and again each time the view changes it, until
 /// the connection goes. A body the same as the last one sent is not sent
 /// again, and a follower that reads slowly misses the views built meanwhile
-/// and gets the latest. Between views the stream wakes each
-/// [`Serving::keepalive`]: it sends a keepalive event, so a dead connection is
+/// and gets the latest. When [`Serving::keepalive`] has passed since the
+/// stream last sent anything, however many views that left the body the same
+/// came meanwhile, it sends a keepalive event, so a dead connection is
 /// found by its failed write and the page's script sees a silent one, and it
 /// ends when the client has gone or `token`, the token it was opened with, is
 /// no longer the page's. Each view is sent as at the time it is sent, so an
@@ -456,7 +458,10 @@ fn stream_page(
     }
     let alive = format!("event: alive\ndata: {}\n\n", serving.keepalive.as_millis());
     let mut last = String::new();
-    let mut woken = false;
+    // When the stream was last written to: a keepalive goes once
+    // `serving.keepalive` has passed since then, however often a view that
+    // leaves the body the same has woken the stream meanwhile.
+    let mut written = Instant::now();
     loop {
         if closed(&stream) || !read_token(&serving.token).is_ok_and(|t| same(&t, token)) {
             return;
@@ -467,20 +472,20 @@ fn stream_page(
             let out = event(&body);
             last = body;
             out
-        } else if woken {
+        } else if written.elapsed() >= serving.keepalive {
             alive.clone()
         } else {
             String::new()
         };
-        if !sent.is_empty()
-            && (stream.write_all(sent.as_bytes()).is_err() || stream.flush().is_err())
-        {
-            return;
+        if !sent.is_empty() {
+            if stream.write_all(sent.as_bytes()).is_err() || stream.flush().is_err() {
+                return;
+            }
+            written = Instant::now();
         }
-        match within(views.changed(), serving.keepalive) {
-            Some(Err(_)) => return,
-            Some(Ok(())) => woken = false,
-            None => woken = true,
+        let left = serving.keepalive.saturating_sub(written.elapsed());
+        if let Some(Err(_)) = within(views.changed(), left) {
+            return;
         }
     }
 }

@@ -549,7 +549,7 @@ same address without it.
 | Path | Answer |
 |---|---|
 | `/` | The page |
-| `/events` | The page's body as a server-sent event stream (`page` events): sent at once, and again each time it changes; between them an `alive` event every 15 s, whose data is that time in milliseconds |
+| `/events` | The page's body as a server-sent event stream (`page` events): sent at once, and again each time it changes; and an `alive` event whenever 15 s pass with nothing else sent on it, whose data is that time in milliseconds |
 | `/view.json` | What the page is made from, as JSON |
 | `/page.js`, `/page.css` | The page's script and style |
 | `/archivo-regular.ttf`, `/archivo-semibold.ttf` | Archivo, the typeface the desktop app uses |

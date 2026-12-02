@@ -16,7 +16,7 @@ use temet_work::daemon::Daemon;
 use temet_work::web;
 use temet_work_core::ids::{AgentId, DecisionId, GroupId, IssueId, ProjectId, RuleId};
 use temet_work_core::model::Stage;
-use temet_work_core::public::{PublicView, Waiting};
+use temet_work_core::public::{OpenIssue, PublicPull, PublicView, Waiting};
 use temet_work_core::settings::Target;
 use temet_work_core::view::StageWord;
 use temet_work_core::{Command, Due, Event, Host, Journal, Part, Verdict, Wake, World};
@@ -780,6 +780,57 @@ fn a_follower_that_left_frees_its_place_at_the_next_keepalive() {
     );
 }
 
+/// The recorded view's own time.
+fn fixture_time() -> u64 {
+    1_795_000_000_000
+}
+
+#[test]
+fn a_view_that_changes_but_leaves_the_body_the_same_does_not_hold_back_the_keepalive() {
+    let base: PublicView = serde_json::from_str(FIXTURE).expect("the fixture");
+    let (views, followed) = tokio::sync::watch::channel(Some(Arc::new(base.clone())));
+    let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
+    let at = listener.local_addr().expect("address");
+    web::serve(
+        listener,
+        web::Serving {
+            clock: fixture_time,
+            ..quick("page-busy")
+        },
+        followed,
+    )
+    .expect("serving");
+    let mut stream = Stream::open(at);
+    stream.next(Duration::from_secs(5)).expect("the page");
+    // A daemon logging events less than a keepalive apart: each view differs
+    // from the last only in its time, which the body does not show.
+    let busy = std::thread::spawn(move || {
+        for n in 1..=100 {
+            let mut view = base.clone();
+            view.as_of_ms = Some(fixture_time() - n);
+            views.send_replace(Some(Arc::new(view)));
+            std::thread::sleep(Duration::from_millis(2));
+        }
+    });
+    let began = Instant::now();
+    let (mut pages, mut alive) = (0, 0);
+    while began.elapsed() < Duration::from_millis(200) {
+        match stream.next_event(Duration::from_millis(200)) {
+            Some((name, _)) if name == "page" => pages += 1,
+            Some((name, data)) if name == "alive" => {
+                assert_eq!(data, "20");
+                alive += 1;
+            }
+            Some(other) => panic!("{other:?}"),
+            None => break,
+        }
+    }
+    busy.join().expect("the views");
+    assert_eq!(pages, 0, "the body did not change");
+    // One each 20 ms with nothing else sent: 10 in 200 ms.
+    assert!(alive >= 4, "{alive} keepalives in 200 ms");
+}
+
 #[test]
 fn a_client_that_sends_its_head_a_byte_at_a_time_is_cut_off_at_the_deadline() {
     let r = start_with(web::Serving {
@@ -1055,20 +1106,7 @@ fn the_stream_sends_the_page_again_when_an_issue_moves_and_not_when_nothing_chan
 fn the_page_made_from_a_recorded_view_shows_each_issues_stage_and_pull_requests() {
     let view: PublicView = serde_json::from_str(FIXTURE).expect("the fixture");
     let page = web::page(Some(&view));
-    // The rows of each project's open list, one line each, by the issue each
-    // is for.
-    let mut rows = std::collections::BTreeMap::new();
-    for list in page.split("<ul class=\"rows open\">").skip(1) {
-        let list = list.split("</ul>").next().expect("the list ends");
-        for row in list.lines().filter(|l| l.starts_with("<li>")) {
-            let id = row
-                .split("<span class=\"id\">")
-                .nth(1)
-                .and_then(|r| r.split("</span>").next())
-                .expect("the row names its issue");
-            assert!(rows.insert(id.to_string(), row).is_none(), "{id} twice");
-        }
-    }
+    let rows = open_rows(&page);
     let mut open = 0;
     for p in &view.projects {
         for i in &p.open {
@@ -1116,6 +1154,120 @@ fn the_page_made_from_a_recorded_view_shows_each_issues_stage_and_pull_requests(
     let waiting = page.find("Waiting on a person").expect("the section");
     let first_issue = page.find("Count the spoons").expect("an issue");
     assert!(waiting < first_issue);
+}
+
+/// The rows of each project's open list in `page`, one line each, by the
+/// issue each is for.
+fn open_rows(page: &str) -> std::collections::BTreeMap<String, &str> {
+    let mut rows = std::collections::BTreeMap::new();
+    for list in page.split("<ul class=\"rows open\">").skip(1) {
+        let list = list.split("</ul>").next().expect("the list ends");
+        for row in list.lines().filter(|l| l.starts_with("<li>")) {
+            let id = row
+                .split("<span class=\"id\">")
+                .nth(1)
+                .and_then(|r| r.split("</span>").next())
+                .expect("the row names its issue");
+            assert!(rows.insert(id.to_string(), row).is_none(), "{id} twice");
+        }
+    }
+    rows
+}
+
+#[test]
+fn each_issues_row_shows_its_stage_word_its_pull_requests_states_and_when_it_changed() {
+    // The word a person reads for each stage an open issue can be in.
+    let words = [
+        (StageWord::New, "new"),
+        (StageWord::Refining, "refining"),
+        (StageWord::Ready, "ready"),
+        (StageWord::Working, "working"),
+        (StageWord::InReview, "in review"),
+        (StageWord::Fixing, "fixing"),
+        (StageWord::Arbitration, "with arbiter"),
+        (StageWord::Merging, "merging"),
+    ];
+    // When each changed, as an instant and as the page writes it until its
+    // script writes the reader's own time; the first never changed.
+    let changed = [
+        None,
+        Some(("2026-11-18T12:08:43Z", "2026-11-18 12:08 UTC")),
+        Some(("2026-11-18T13:10:46Z", "2026-11-18 13:10 UTC")),
+        Some(("2026-11-18T14:12:49Z", "2026-11-18 14:12 UTC")),
+        Some(("2026-11-18T15:14:52Z", "2026-11-18 15:14 UTC")),
+        Some(("2026-11-18T16:16:55Z", "2026-11-18 16:16 UTC")),
+        Some(("2026-11-18T17:18:58Z", "2026-11-18 17:18 UTC")),
+        Some(("2026-11-18T18:21:01Z", "2026-11-18 18:21 UTC")),
+    ];
+    let pull = |number: usize, merged: bool| PublicPull {
+        repo: ProjectId::new("watch"),
+        number: number.to_string(),
+        merged,
+        url: Some(format!("https://example.com/watch/pull/{number}")),
+    };
+    let mut view: PublicView = serde_json::from_str(FIXTURE).expect("the fixture");
+    view.projects[0].open = words
+        .iter()
+        .enumerate()
+        .map(|(n, (stage, _))| OpenIssue {
+            id: format!("watch#{}", 10 + n),
+            url: None,
+            title: format!("Polish badge {n}"),
+            stage: *stage,
+            // 1 h 2 min 3 s apart, from the fixture's own time.
+            updated_ms: (n > 0).then(|| 1_795_000_000_000 + n as u64 * 3_723_000),
+            // Each has one pull request merged and one open, but the first,
+            // which has only an open one.
+            pulls: if n == 0 {
+                vec![pull(200, false)]
+            } else {
+                vec![pull(100 + n, true), pull(200 + n, false)]
+            },
+        })
+        .collect();
+    let page = web::page(Some(&view));
+    let rows = open_rows(&page);
+    for (n, (stage, word)) in words.iter().enumerate() {
+        let issue = &view.projects[0].open[n];
+        let row = rows.get(&issue.id).expect("a row for the issue");
+        assert!(
+            row.contains(&format!("stage-{}\"", stage.name()))
+                && row.contains(&format!("</svg>{word}</span>")),
+            "{}: the word {word}: {row}",
+            issue.id
+        );
+        for p in &issue.pulls {
+            let state = if p.merged { "merged" } else { "open" };
+            assert!(
+                row.contains(&format!(
+                    "<a href=\"https://example.com/watch/pull/{0}\">PR watch#{0}</a> <span class=\"state {state}\">{state}</span>",
+                    p.number
+                )),
+                "{}: PR {} {state}: {row}",
+                issue.id,
+                p.number
+            );
+        }
+        match changed[n] {
+            Some((instant, text)) => assert!(
+                row.contains(&format!(
+                    "<span class=\"when\"><time datetime=\"{instant}\" data-show=\"at\">{text}</time></span>"
+                )),
+                "{}: changed {text}: {row}",
+                issue.id
+            ),
+            None => assert!(
+                row.ends_with("<span class=\"when\"></span></li>"),
+                "{}: never changed: {row}",
+                issue.id
+            ),
+        }
+    }
+    assert_eq!(
+        rows.len(),
+        view.projects.iter().map(|p| p.open.len()).sum::<usize>(),
+        "a row for each open issue and no more: {rows:?}"
+    );
 }
 
 /// The words of the page's text, with its tags and references taken out.
