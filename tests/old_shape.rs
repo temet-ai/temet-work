@@ -2,9 +2,11 @@
 //! naming each old key and the key that replaced it (decision 123); a save of
 //! one while the daemon runs is refused and the last good file stays
 //! (`tests/saves.rs`). A log
-//! written before the change, moved into the database with `temet-workd
-//! import`, still replays: the clones the new file does not list leave once
-//! their issues finish, and no issue changes stage.
+//! written before the change still replays: the clones the new file does not
+//! list leave once their issues finish, and no issue changes stage. Those
+//! starts run in the test's process on the event log (`tests/in_process`);
+//! `temet-workd import` moves such a log into the database whole
+//! (`tests/database.rs`).
 
 #![cfg(all(
     feature = "store-jsonl",
@@ -13,35 +15,16 @@
     feature = "runner-herdr"
 ))]
 
+mod in_process;
 mod with_database;
 
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
-use jsonl::store::Log;
+use in_process::{loaded, round_here, written};
 use temet_work::config::Config;
+use temet_work_core::Event;
 use temet_work_core::ids::{FolderId, GroupId, IssueId, MachineId, ProjectId};
 use temet_work_core::model::{Check, FolderKind, Plan, Stage};
-use temet_work_core::{Event, World};
-use with_database::Database;
-
-/// The world a daemon starts from on `db`: what it loads, checked by
-/// `temet-workd verify` to be what its events replay to.
-fn started(db: &Database, dir: &Path) -> World {
-    let out = db.workd(dir, "", &["verify"]);
-    assert!(out.status.success(), "{out:?}");
-    db.world()
-}
-
-/// Writes `events` as an older daemon's log in `dir` and moves it into `db`.
-fn imported(db: &Database, dir: &Path, events: impl IntoIterator<Item = Event>) {
-    let path = dir.join("old.jsonl");
-    let (mut log, _) = Log::open(&path).expect("a log");
-    for event in events {
-        log.append(1, &event).expect("logged");
-    }
-    drop(log);
-    db.import(dir, &path);
-}
 
 /// This machine's file before #271, in its parts, with made-up names.
 const OLD: &str = r#"
@@ -98,16 +81,10 @@ fn dir(name: &str) -> PathBuf {
     dir
 }
 
-/// One round of the daemon on `config`, `db` and the state folder `dir`.
-fn round(db: &Database, dir: &Path, config: &str) -> std::process::Output {
-    db.workd(dir, config, &["--once"])
-}
-
 #[test]
 fn an_old_file_stops_the_start_with_one_message_naming_each_old_key_and_its_replacement() {
-    let db = Database::new();
     let dir = dir("old-shape-start");
-    let out = round(&db, &dir, OLD);
+    let out = with_database::workd(with_database::NOWHERE, &dir, OLD, &["--once"]);
     assert!(!out.status.success(), "{out:?}");
     let said = String::from_utf8_lossy(&out.stderr);
     for (old, new) in [
@@ -122,22 +99,19 @@ fn an_old_file_stops_the_start_with_one_message_naming_each_old_key_and_its_repl
     ] {
         assert!(said.contains(old) && said.contains(new), "{old}: {said}");
     }
-    assert_eq!(db.events_of("%"), 0, "nothing is kept");
 }
 
 #[test]
 fn a_log_written_before_the_change_replays_and_its_clones_leave_once_their_issues_finish() {
-    let db = Database::new();
     let dir = dir("old-log-replay");
     let issue = IssueId::new("ankh", "1");
     let plan = Plan {
         checks: vec![Check::new("the clock strikes", "the bell test")],
         ..Plan::default()
     };
-    imported(
-        &db,
+    written(
         &dir,
-        [
+        &[
             Event::LogStarted { id: "lamp".into() },
             // What the old file gave: a project named for its tracker, two clones
             // and a group with a model and no stages.
@@ -190,12 +164,11 @@ fn a_log_written_before_the_change_replays_and_its_clones_leave_once_their_issue
         ],
     );
     // Before the new file: the issue is being worked in the first clone.
-    let before = started(&db, &dir);
+    let before = loaded(&dir);
     assert_eq!(before.issues[&issue].stage, Stage::Working);
     assert_eq!(before.issues[&issue].folder, Some(FolderId::new("ankh-1")));
-    let out = round(&db, &dir, NEW);
-    assert!(out.status.success(), "{out:?}");
-    let after = started(&db, &dir);
+    round_here(&dir, NEW, false).unwrap_or_else(|e| panic!("{e}"));
+    let after = loaded(&dir);
     let i = &after.issues[&issue];
     assert_eq!(i.stage, Stage::Working, "no issue changes stage");
     assert_eq!(
@@ -224,12 +197,10 @@ fn a_log_written_before_the_change_replays_and_its_clones_leave_once_their_issue
 
 #[test]
 fn a_start_names_once_a_runtime_or_model_a_person_set_before_as_replaced_by_the_groups_agents() {
-    let db = Database::new();
     let dir = dir("old-model-start");
-    imported(
-        &db,
+    written(
         &dir,
-        [
+        &[
             Event::LogStarted { id: "lamp".into() },
             Event::SettingSet {
                 scope: temet_work_core::settings::Scope::Project(ProjectId::new("ankh")),
@@ -240,14 +211,10 @@ fn a_start_names_once_a_runtime_or_model_a_person_set_before_as_replaced_by_the_
             },
         ],
     );
-    let out = round(&db, &dir, NEW);
-    assert!(out.status.success(), "{out:?}");
-    let said = String::from_utf8_lossy(&out.stderr);
-    let line = "no longer read, replaced by the groups' agents";
-    assert_eq!(said.matches(line).count(), 1, "{said}");
-    assert!(
-        said.contains("model.claude = opus at ankh for refiners, set by person"),
-        "{said}"
+    let (_, replaced) = round_here(&dir, NEW, false).unwrap_or_else(|e| panic!("{e}"));
+    assert_eq!(
+        replaced,
+        ["model.claude = opus at ankh for refiners, set by person"]
     );
 }
 

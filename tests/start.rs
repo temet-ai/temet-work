@@ -1,9 +1,11 @@
 //! The daemon does not start with an agent in its file whose runtime this
 //! build lacks, or a setting that names a runner it lacks, and says which ones
 //! it has. It names once a model set before #271 that it no longer reads.
-//! `--hold` starts it held. Each daemon here keeps its state in a database of
-//! the test's own (`tests/with_database`); an older log is moved in with
-//! `temet-workd import` first.
+//! `--hold` starts it held. A start here runs in the test's process, as
+//! `temet-workd --once` runs it ([`temet_work::starting`]), on an event log in
+//! the test's folder; what a start keeps through restarts, and a start by the
+//! service manager, run `temet-workd` on a database of the test's own
+//! (`tests/with_database`).
 
 #![cfg(all(
     feature = "harness-claude",
@@ -13,10 +15,12 @@
     feature = "store-postgres"
 ))]
 
+mod in_process;
 mod with_database;
 
 use std::path::Path;
 
+use in_process::{round_here, written};
 use temet_work_core::Event;
 use with_database::{Database, dir};
 
@@ -37,27 +41,14 @@ fn once(db: &Database, dir: &Path, config: &str, flags: &[&str]) -> std::process
     db.workd(dir, config, &args)
 }
 
-/// Writes `events` as an older daemon's log in `dir` and moves it into `db`.
-fn imported(db: &Database, dir: &Path, events: &[Event]) {
-    let path = dir.join("old.jsonl");
-    let (mut log, _) = jsonl::store::Log::open(&path).expect("a log");
-    for event in events {
-        log.append(1, event).expect("logged");
-    }
-    drop(log);
-    db.import(dir, &path);
-}
-
-/// The line `status` prints for ankh#1 after one round on a store that holds
-/// it as a new issue, with a configuration whose group would take it, and
-/// `flags`.
-fn ankh_1_after_a_round(name: &str, flags: &[&str]) -> String {
+/// The line `status` prints for ankh#1 after one round on a log that holds
+/// it as a new issue, with a configuration whose group would take it, held
+/// when `hold`.
+fn ankh_1_after_a_round(name: &str, hold: bool) -> String {
     use temet_work_core::ids::IssueId;
 
-    let db = Database::new();
     let dir = dir(name);
-    imported(
-        &db,
+    written(
         &dir,
         &[
             Event::LogStarted { id: "lamp".into() },
@@ -75,21 +66,19 @@ fn ankh_1_after_a_round(name: &str, flags: &[&str]) -> String {
         "{ANKH}{DEEP}[[group]]\nid = \"watch\"\nname = \"Night watch\"\n\
          projects = [\"ankh\"]\ndoes = [\"refine\"]\nagent = \"deep\"\n"
     );
-    let out = once(&db, &dir, &config, flags);
-    assert!(out.status.success(), "{out:?}");
-    String::from_utf8_lossy(&out.stdout)
-        .lines()
+    let (text, _) = round_here(&dir, &config, hold).unwrap_or_else(|e| panic!("{e}"));
+    text.lines()
         .find(|l| l.contains("ankh#1"))
-        .unwrap_or_else(|| panic!("no ankh#1 in {out:?}"))
+        .unwrap_or_else(|| panic!("no ankh#1 in {text}"))
         .to_string()
 }
 
 #[test]
 fn hold_is_logged_before_the_configuration_places_work() {
     // Without the hold, the group the configuration adds takes the issue at once.
-    let line = ankh_1_after_a_round("start-unheld-order", &[]);
+    let line = ankh_1_after_a_round("start-unheld-order", false);
     assert!(line.contains("refining"), "{line}");
-    let line = ankh_1_after_a_round("start-hold-order", &["--hold"]);
+    let line = ankh_1_after_a_round("start-hold-order", true);
     assert!(line.contains("new") && !line.contains("refining"), "{line}");
 }
 
@@ -115,10 +104,8 @@ fn a_start_over_a_log_with_a_persons_project_model_names_it_once_as_replaced() {
     use temet_work_core::model::Role;
     use temet_work_core::settings::{Scope, Value};
 
-    let db = Database::new();
     let dir = dir("start-replaced");
-    imported(
-        &db,
+    written(
         &dir,
         &[
             Event::LogStarted { id: "lamp".into() },
@@ -138,43 +125,29 @@ fn a_start_over_a_log_with_a_persons_project_model_names_it_once_as_replaced() {
             },
         ],
     );
-    let out = once(&db, &dir, ANKH, &["--hold"]);
-    assert!(out.status.success(), "{out:?}");
-    let err = String::from_utf8_lossy(&out.stderr);
+    let (_, replaced) = round_here(&dir, ANKH, true).unwrap_or_else(|e| panic!("{e}"));
     assert_eq!(
-        err.matches("no longer read, replaced by the groups' agents in ")
-            .count(),
-        1,
-        "{err}"
-    );
-    assert!(
-        err.contains("model.claude = haiku at ankh for reviewers, set by person"),
-        "{err}"
+        replaced,
+        ["model.claude = haiku at ankh for reviewers, set by person"]
     );
 }
 
 #[test]
 fn an_agents_runtime_this_build_lacks_stops_the_daemon_listing_the_ones_it_has() {
-    let db = Database::new();
-    let out = once(
-        &db,
+    let err = round_here(
         &dir("start-runtime"),
         "[[agent]]\nid = \"far\"\nruntime = \"nonesuch\"\nmodel = \"hex\"\n",
-        &[],
-    );
-    assert!(!out.status.success());
-    let err = String::from_utf8_lossy(&out.stderr);
+        false,
+    )
+    .expect_err("refused");
     assert!(err.contains("agent far: runtime \"nonesuch\""), "{err}");
     assert!(err.contains("this build has: claude, codex"), "{err}");
 }
 
 #[test]
 fn a_runner_this_build_lacks_at_any_level_stops_the_daemon_too() {
-    let db = Database::new();
     let config = format!("{ANKH}[project.settings.reviewer]\nrunner = \"nonesuch\"\n");
-    let out = once(&db, &dir("start-runner"), &config, &[]);
-    assert!(!out.status.success());
-    let err = String::from_utf8_lossy(&out.stderr);
+    let err = round_here(&dir("start-runner"), &config, false).expect_err("refused");
     assert!(err.contains("nonesuch") && err.contains("herdr"), "{err}");
 }
 
@@ -183,19 +156,13 @@ fn a_runner_this_build_lacks_at_any_level_stops_the_daemon_too() {
 #[cfg(feature = "tracker-jira")]
 #[test]
 fn an_area_on_the_jira_tracker_loads_and_the_daemon_polls_it() {
-    let db = Database::new();
     let config = format!(
         "{ANKH}[[area]]\nid = \"guild\"\nprojects = [\"ankh\"]\ntracker = \"jira\"\n\
          tracker_project = \"ENG\"\n"
     );
-    let out = once(&db, &dir("start-jira"), &config, &[]);
-    assert!(
-        out.status.success(),
-        "{}",
-        String::from_utf8_lossy(&out.stderr)
-    );
+    let (text, _) =
+        round_here(&dir("start-jira"), &config, false).unwrap_or_else(|e| panic!("{e}"));
     // The sandbox is on, so Jira is not called; the poll's failure shows it was made.
-    let text = String::from_utf8_lossy(&out.stdout);
     assert!(text.contains("TEMET_WORK_SANDBOX"), "{text}");
 }
 

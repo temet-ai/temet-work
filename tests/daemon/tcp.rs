@@ -802,32 +802,28 @@ fn listening_ports(pid: u32) -> Vec<u16> {
 }
 
 /// A `temet-workd` on an empty machine file but `extra`, keeping its state in
-/// `db`, with its socket in `dir` and `dir` as its `XDG_CONFIG_HOME`.
+/// the database at `url`, with its socket in `dir` and `dir` as its
+/// `XDG_CONFIG_HOME`.
 #[cfg(feature = "store-postgres")]
-fn second_daemon(
-    db: &crate::with_database::Database,
-    dir: &Path,
-    extra: &str,
-) -> std::process::Child {
+fn second_daemon(url: &str, dir: &Path, extra: &str) -> std::process::Child {
     std::fs::write(
         dir.join("config.toml"),
         crate::with_database::with_store(extra),
     )
     .expect("a config");
-    db.on(&mut std::process::Command::new(env!(
-        "CARGO_BIN_EXE_temet-workd"
-    )))
-    .arg("--config")
-    .arg(dir.join("config.toml"))
-    .arg("--log")
-    .arg(dir.join("events.jsonl"))
-    .env("TEMET_WORK_SOCKET", dir.join("d.sock"))
-    .env("XDG_CONFIG_HOME", dir)
-    .env("TEMET_WORK_SANDBOX", "1")
-    .stdout(std::process::Stdio::null())
-    .stderr(std::process::Stdio::piped())
-    .spawn()
-    .expect("the daemon runs")
+    std::process::Command::new(env!("CARGO_BIN_EXE_temet-workd"))
+        .env(crate::with_database::VAR, url)
+        .arg("--config")
+        .arg(dir.join("config.toml"))
+        .arg("--log")
+        .arg(dir.join("events.jsonl"))
+        .env("TEMET_WORK_SOCKET", dir.join("d.sock"))
+        .env("XDG_CONFIG_HOME", dir)
+        .env("TEMET_WORK_SANDBOX", "1")
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .expect("the daemon runs")
 }
 
 /// Waits until `dir`'s daemon answers on its socket.
@@ -854,7 +850,7 @@ fn answering(dir: &Path, daemon: &mut std::process::Child) {
 fn a_daemon_without_listen_opens_no_tcp_port_and_one_with_it_answers_there() {
     let db = crate::with_database::Database::new();
     let dir = scratch("daemon-none");
-    let mut daemon = second_daemon(&db, &dir, "");
+    let mut daemon = second_daemon(db.url(), &dir, "");
     answering(&dir, &mut daemon);
     let ports = listening_ports(daemon.id());
     let _ = daemon.kill();
@@ -868,7 +864,7 @@ fn a_daemon_without_listen_opens_no_tcp_port_and_one_with_it_answers_there() {
         .port();
     let dir = scratch("daemon-listen");
     token_in(&dir);
-    let mut daemon = second_daemon(&db, &dir, &format!("listen = \"127.0.0.1:{port}\"\n"));
+    let mut daemon = second_daemon(db.url(), &dir, &format!("listen = \"127.0.0.1:{port}\"\n"));
     answering(&dir, &mut daemon);
     let ports = listening_ports(daemon.id());
     let at: SocketAddr = format!("127.0.0.1:{port}").parse().expect("an address");
@@ -884,10 +880,13 @@ fn a_daemon_without_listen_opens_no_tcp_port_and_one_with_it_answers_there() {
 #[cfg(feature = "store-postgres")]
 #[test]
 fn a_daemon_with_listen_and_no_token_file_does_not_start_and_says_to_run_temet_work_token() {
-    let db = crate::with_database::Database::new();
     let dir = scratch("daemon-no-token");
     let out = {
-        let daemon = second_daemon(&db, &dir, "listen = \"127.0.0.1:0\"\n");
+        let daemon = second_daemon(
+            crate::with_database::NOWHERE,
+            &dir,
+            "listen = \"127.0.0.1:0\"\n",
+        );
         daemon.wait_with_output().expect("it ends")
     };
     assert!(!out.status.success(), "{out:?}");
@@ -899,5 +898,4 @@ fn a_daemon_with_listen_and_no_token_file_does_not_start_and_says_to_run_temet_w
         ) && said.contains("run temet-work token"),
         "{said}"
     );
-    assert_eq!(db.events_of("%"), 0, "nothing is kept");
 }

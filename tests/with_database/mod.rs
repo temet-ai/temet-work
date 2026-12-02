@@ -79,24 +79,32 @@ impl Drop for Database {
     }
 }
 
-impl Database {
-    /// `temet-workd` with `args`, on the machine file `config` (its database
-    /// named at the end) and the state folder `dir`, in the sandbox.
-    pub fn workd(&self, dir: &Path, config: &str, args: &[&str]) -> std::process::Output {
-        std::fs::create_dir_all(dir).expect("a folder");
-        let file = dir.join("config.toml");
-        std::fs::write(&file, with_store(config)).expect("a config");
-        self.on(&mut std::process::Command::new(env!(
-            "CARGO_BIN_EXE_temet-workd"
-        )))
+/// A database address no daemon can reach, for a start that must stop
+/// before it opens its database: had it tried, it would stop saying so.
+pub const NOWHERE: &str = "postgres://temet@db.invalid/none";
+
+/// `temet-workd` with `args`, on the machine file `config` (its database,
+/// at `url`, named at the end) and the state folder `dir`, in the sandbox.
+pub fn workd(url: &str, dir: &Path, config: &str, args: &[&str]) -> std::process::Output {
+    std::fs::create_dir_all(dir).expect("a folder");
+    let file = dir.join("config.toml");
+    std::fs::write(&file, with_store(config)).expect("a config");
+    std::process::Command::new(env!("CARGO_BIN_EXE_temet-workd"))
         .args(args)
         .arg("--config")
         .arg(&file)
         .arg("--log")
         .arg(dir.join("events.jsonl"))
+        .env(VAR, url)
         .env("TEMET_WORK_SANDBOX", "1")
         .output()
         .expect("runs")
+}
+
+impl Database {
+    /// [`workd`] on this database.
+    pub fn workd(&self, dir: &Path, config: &str, args: &[&str]) -> std::process::Output {
+        workd(&self.url, dir, config, args)
     }
 
     /// Moves the event log at `log` in with `temet-workd import`, which must

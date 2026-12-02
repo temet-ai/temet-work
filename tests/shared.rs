@@ -303,3 +303,28 @@ fn a_claim_moves_after_thirty_seconds_lapsed_and_the_old_holder_writes_nothing()
         "{refused}"
     );
 }
+
+/// A machine file this build cannot run with stops the start before the
+/// daemon claims anything, so no other daemon waits out a claim it left.
+#[test]
+fn a_start_refused_for_its_machine_file_leaves_no_claim() {
+    let fake = store();
+    let keep = temet_work::Keep::store(Arc::new(fake.daemon("vimes")));
+    let dir = std::path::PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("shared-refused");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("a folder");
+    let file = dir.join("config.toml");
+    let text = "[[agent]]\nid = \"far\"\nruntime = \"nonesuch\"\nmodel = \"hex\"\n";
+    // The build's parts, which name the runtimes it has; their services are
+    // made in a runtime, as in the daemon.
+    let runtime = tokio::runtime::Runtime::new().expect("a runtime");
+    let _in = runtime.enter();
+    let log = dir.join("events.jsonl");
+    let parts = temet_work::parts_with(Some(&log));
+    let refused = temet_work::starting(&keep, &log, parts, &file, text)
+        .err()
+        .expect("refused");
+    assert!(refused.contains("nonesuch"), "{refused}");
+    let held = block_on(fake.claims()).expect("the claims").held;
+    assert!(held.is_empty(), "{held:?}");
+}

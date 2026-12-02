@@ -316,6 +316,122 @@ pub fn start_after(
     Ok((host, after))
 }
 
+/// A daemon's start up to its claims: the host loaded from its store, and its
+/// machine file checked against what the store holds.
+pub struct Starting {
+    host: Host,
+    #[cfg_attr(not(feature = "store"), allow(dead_code))]
+    after: temet_work_core::AfterLoad,
+    prepared: config::Prepared,
+}
+
+/// Loads the daemon's host from `keep` ([`start_after`]) and checks the
+/// machine file `text`, read from `config_path`, against it. A file this
+/// build cannot run with (a setting that names a runtime or runner it lacks,
+/// or a world left unable to start) is refused here ([`config::prepare`]):
+/// before the daemon claims anything or logs anything, so a refused start
+/// leaves no claim for another daemon to wait out.
+pub fn starting(
+    keep: &Keep,
+    log_path: &Path,
+    parts: Vec<Box<dyn Part>>,
+    config_path: &Path,
+    text: &str,
+) -> Result<Starting, String> {
+    let (host, after) = start_after(keep, log_path, parts)?;
+    let prepared = config::prepare(host.world(), config_path, text)?;
+    Ok(Starting {
+        host,
+        after,
+        prepared,
+    })
+}
+
+impl Starting {
+    /// The claims of a daemon whose store other daemons may share: the global
+    /// stream and its projects when no daemon holds them, and its share of the
+    /// open issues no daemon holds ([`claimer`]), which it keeps up from then
+    /// on, set on its host. A daemon on a database shares it with any other:
+    /// it decides only under the claims it takes now, before its machine
+    /// file's events, so a daemon without the global claim applies none of
+    /// them. None for a store one daemon keeps alone.
+    #[cfg(feature = "store")]
+    pub async fn share(&mut self, keep: &Keep) -> Result<Option<shared::Shared>, String> {
+        use claimer::{Claimer, Wants, boot_ms};
+        let Some(store) = keep.handle() else {
+            return Ok(None);
+        };
+        if store.daemon().is_empty() {
+            return Ok(None);
+        }
+        let mut claimer = Claimer::new(store, boot_ms);
+        let claims = claimer.turn(&Wants::of(self.host.world())).await?;
+        if !claims.global {
+            let holder = claims
+                .others
+                .get(&temet_work_core::Stream::Global)
+                .map_or("another daemon", String::as_str);
+            eprintln!(
+                "temet-workd: {holder} holds this store's global claim, so this daemon applies \
+                 none of its machine file's settings, groups, projects or folders and starts no \
+                 investigation; it works the projects and issues it holds"
+            );
+        }
+        eprintln!(
+            "temet-workd: working as {} on {} project(s) and {} open issue(s) of this store",
+            claims.daemon,
+            claims.projects.len(),
+            claims.issues.len()
+        );
+        self.host.set_claims(Some(claims.clone()));
+        let after = std::mem::take(&mut self.after);
+        Ok(Some(shared::Shared::new(
+            claimer,
+            claims,
+            after,
+            self.host.world(),
+        )))
+    }
+
+    /// Logs the start and applies the machine file at `config_path`: a new
+    /// log's id first, then a hold when `hold` asks for one and the store holds
+    /// none, before the file's events, since each of those places work. With
+    /// `once` the host's work runs in place, to its end; without it, the work
+    /// waits for the log to be synced and runs away from the loop
+    /// ([`Host::defer`]), the work the startup events lead to as well. Returns
+    /// the host and the settings the groups' agents replaced, which are no
+    /// longer read.
+    pub fn begin(
+        self,
+        once: bool,
+        hold: bool,
+        config_path: &Path,
+        now_ms: u64,
+    ) -> Result<(Host, Vec<String>), String> {
+        let mut host = if once { self.host } else { self.host.defer() };
+        if host.world().log.is_none() {
+            // A new log: its id labels the terminals its agents run in.
+            let id = format!("{now_ms:x}{:x}", std::process::id());
+            host.handle(now_ms, temet_work_core::Event::LogStarted { id })?;
+        }
+        if hold && !host.world().held {
+            host.handle(now_ms, temet_work_core::Event::Held)?;
+        }
+        self.prepared.apply(&mut host, config_path, now_ms)?;
+        let replaced = config::replaced(host.world());
+        Ok((host, replaced))
+    }
+}
+
+/// One round, as `temet-workd --once` runs it: each part asked once what is
+/// due, that work run here, and every event of the run committed to `keep`.
+/// Returns what `temet-work status` prints after it.
+pub fn round(host: &mut Host, keep: &Keep, now_ms: u64) -> Result<String, String> {
+    let flushed = host.flush(now_ms)?;
+    temet_work_core::work::block_on(keep.commit(vec![flushed.batch]))?;
+    Ok(temet_work_core::text::text(host.world(), host.problems()))
+}
+
 /// No store: a build without one keeps nothing between runs.
 #[cfg(not(feature = "store-jsonl"))]
 pub fn keep(path: &Path, catalog: Catalog) -> Result<Keep, String> {
