@@ -123,6 +123,9 @@ pub struct AgentConf {
     pub model: String,
     /// The effort; none for a runtime that takes none.
     pub effort: Option<String>,
+    /// The agent an issue's author steps up to once this one, at its highest
+    /// effort, sent the issue back again; none where the escalation ladder ends.
+    pub escalate_to: Option<String>,
 }
 
 /// One `[[group]]`.
@@ -592,13 +595,22 @@ impl Config {
         for a in entries(&table, "agent")? {
             let id = id_of(a, "agent")?;
             let at = format!("[[agent]] {id}");
-            only(a, "agent", &["id", "runtime", "model", "effort"], &at)?;
+            only(
+                a,
+                "agent",
+                &["id", "runtime", "model", "effort", "escalate_to"],
+                &at,
+            )?;
             config.agents.push(AgentConf {
                 runtime: needed(a, "agent", "runtime", &at)?,
                 model: needed(a, "agent", "model", &at)?,
                 effort: a
                     .get("effort")
                     .map(|v| word(v, &format!("{at} effort")))
+                    .transpose()?,
+                escalate_to: a
+                    .get("escalate_to")
+                    .map(|v| word(v, &format!("{at} escalate_to")))
                     .transpose()?,
                 id,
             });
@@ -871,6 +883,9 @@ impl Config {
             if !agents.insert(a.id.as_str()) {
                 return Err(format!("agent {} is listed twice", a.id));
             }
+        }
+        for a in &self.agents {
+            self.ladder(a)?;
         }
         let mut groups = BTreeSet::new();
         for g in &self.groups {
@@ -1154,7 +1169,8 @@ impl Config {
         Ok(out)
     }
 
-    /// The agent each role of `g` is started as.
+    /// The agent each role of `g` is started as, with the agents it escalates
+    /// to.
     pub fn agents_of(&self, g: &GroupConf) -> BTreeMap<Role, AgentSpec> {
         g.does
             .iter()
@@ -1162,17 +1178,60 @@ impl Config {
             .filter_map(|role| {
                 let id = g.agents.get(&role).or(g.agent.as_ref())?;
                 let a = self.agents.iter().find(|a| &a.id == id)?;
-                Some((
-                    role,
-                    AgentSpec {
-                        id: a.id.clone(),
-                        runtime: a.runtime.clone(),
-                        model: a.model.clone(),
-                        effort: a.effort.clone(),
-                    },
-                ))
+                Some((role, self.spec(a)))
             })
             .collect()
+    }
+
+    /// `a` as a group's role is started as, with the agents it escalates to;
+    /// [`Config::check`] has refused a ladder that names an unknown agent or
+    /// comes back on itself.
+    fn spec(&self, a: &AgentConf) -> AgentSpec {
+        let plain = |a: &AgentConf| AgentSpec {
+            id: a.id.clone(),
+            runtime: a.runtime.clone(),
+            model: a.model.clone(),
+            effort: a.effort.clone(),
+            escalate_to: None,
+        };
+        self.ladder(a)
+            .unwrap_or_else(|_| vec![a])
+            .into_iter()
+            .rev()
+            .map(plain)
+            .reduce(|above, mut below| {
+                below.escalate_to = Some(Box::new(above));
+                below
+            })
+            .unwrap_or_else(|| plain(a))
+    }
+
+    /// `a` and the agents its `escalate_to` leads to, in order. An agent it
+    /// names that is not listed, or one met twice, is refused.
+    fn ladder<'a>(&'a self, a: &'a AgentConf) -> Result<Vec<&'a AgentConf>, String> {
+        let mut ladder = vec![a];
+        let mut at = a;
+        while let Some(next) = &at.escalate_to {
+            let Some(found) = self.agents.iter().find(|x| &x.id == next) else {
+                return Err(format!(
+                    "agent {} escalates to agent {next}, which is not listed",
+                    at.id
+                ));
+            };
+            if ladder.iter().any(|x| x.id == found.id) {
+                let ids: Vec<&str> = ladder.iter().map(|x| x.id.as_str()).collect();
+                return Err(format!(
+                    "agent {}'s escalate_to comes back to agent {}: {} -> {}; a ladder ends",
+                    a.id,
+                    found.id,
+                    ids.join(" -> "),
+                    found.id
+                ));
+            }
+            ladder.push(found);
+            at = found;
+        }
+        Ok(ladder)
     }
 
     /// Why this build cannot run with the file: a setting that names a runner
@@ -1219,7 +1278,11 @@ impl Config {
                 continue;
             }
             for g in &self.groups {
-                for (r, a) in self.agents_of(g) {
+                let reached = self.agents_of(g).into_iter().flat_map(|(r, a)| {
+                    std::iter::successors(Some(a), |a| a.escalate_to.as_deref().cloned())
+                        .map(move |a| (r, a))
+                });
+                for (r, a) in reached {
                     if role.is_some_and(|role| role != r) {
                         continue;
                     }

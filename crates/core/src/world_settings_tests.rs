@@ -164,6 +164,7 @@ fn name_agents(w: &mut World, agents: &[(Role, &str, &str, &str, Option<&str>)])
                         runtime: (*runtime).into(),
                         model: (*model).into(),
                         effort: effort.map(Into::into),
+                        escalate_to: None,
                     },
                 )
             })
@@ -424,6 +425,7 @@ fn a_plain_model_keeps_the_runtime_it_was_written_for() {
                     runtime: "alpha".into(),
                     model: "sonnet".into(),
                     effort: None,
+                    escalate_to: None,
                 },
             )]
             .into(),
@@ -1765,6 +1767,7 @@ fn on_runtimes(runtime: &str, model: &str) -> World {
                 runtime: runtime.into(),
                 model: model.into(),
                 effort: None,
+                escalate_to: None,
             },
         )]
         .into(),

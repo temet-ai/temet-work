@@ -6,7 +6,7 @@ use std::fmt::Write;
 
 use crate::IssueText;
 use crate::ids::GroupId;
-use crate::model::{AgentState, Issue, PointState, Review, Stage, Step};
+use crate::model::{AgentState, Issue, PointState, Review, Role, Stage, Step};
 use crate::placement::{Hold, StartWait, Unlisted, Why};
 use crate::world::World;
 
@@ -258,9 +258,13 @@ pub fn text(world: &World, problems: &BTreeMap<String, String>) -> String {
             String::new()
         };
         let stopped = issue_stopped(world, i).map_or_else(String::new, |s| format!("; {s}"));
+        let escalated = i
+            .escalations
+            .last()
+            .map_or_else(String::new, |e| format!("; author {}", escalation(e)));
         let _ = writeln!(
             out,
-            "  {}  {}  {}{milestone}{pulls}{stopped}",
+            "  {}  {}  {}{milestone}{pulls}{stopped}{escalated}",
             i.id,
             issue_stage(world, i),
             i.title
@@ -525,6 +529,21 @@ fn stage_waits(world: &World, listed: &[&crate::ids::IssueId]) -> Vec<String> {
     lines
 }
 
+/// One step up the escalation ladder in a few words: what it runs and when and
+/// why it took it, as `effort high (escalated at round 2: review block)` or
+/// `agent deep (escalated at round 3: arbiter ruling)`.
+pub fn escalation(e: &crate::model::Escalation) -> String {
+    let what = match (&e.agent, &e.effort) {
+        (Some(a), Some(effort)) if e.effort != a.effort => {
+            format!("agent {}, effort {effort}", a.id)
+        }
+        (Some(a), _) => format!("agent {}", a.id),
+        (None, Some(effort)) => format!("effort {effort}"),
+        (None, None) => "its runtime's default effort".to_string(),
+    };
+    format!("{what} (escalated at round {}: {})", e.round, e.reason)
+}
+
 /// Who `issue`'s agent of `step` is: the agent the group that does the step
 /// names, with the runtime, model and effort it runs on this issue, each marked
 /// when the issue's own setting gives it; or why none starts.
@@ -535,6 +554,13 @@ fn role_line(world: &World, i: &Issue, step: Step) -> String {
     };
     let chosen = world.chosen(&group, role, Some(&i.id));
     let agent = chosen.agent.as_ref();
+    // The author's last step up the escalation ladder, and what it set.
+    let step = i.escalations.last().filter(|_| role == Role::Author);
+    let marked =
+        |e: &crate::model::Escalation| format!(" (escalated at round {}: {})", e.round, e.reason);
+    let switched = step
+        .filter(|e| e.agent.is_some() && e.agent.as_ref() == agent)
+        .map_or_else(String::new, marked);
     // A value the group's agent does not give is the issue's own.
     let own = |value: &str, agents: Option<&str>| {
         if agents == Some(value) {
@@ -559,14 +585,20 @@ fn role_line(world: &World, i: &Issue, step: Step) -> String {
         None => "its runtime's default model".to_string(),
     });
     if let Some(e) = &chosen.effort {
-        what.push(format!(
-            "effort {}",
-            own(e, agent.and_then(|a| a.effort.as_deref()))
-        ));
+        let agents = agent.and_then(|a| a.effort.as_deref());
+        let stepped = step.filter(|s| s.effort.as_ref() == Some(e) && agents != Some(e.as_str()));
+        what.push(match stepped {
+            Some(s) => format!("effort {e}{}", marked(s)),
+            None => format!("effort {}", own(e, agents)),
+        });
     }
     let what = what.join(", ");
     match agent {
-        Some(a) => format!("{}: {} of group {group}: {what}", role.name(), a.id),
+        Some(a) => format!(
+            "{}: {}{switched} of group {group}: {what}",
+            role.name(),
+            a.id
+        ),
         None => format!("{}: group {group} names no agent: {what}", role.name()),
     }
 }
@@ -842,6 +874,12 @@ pub fn issue(
         };
         let _ = writeln!(out, "Pull request: {repo} #{number}{state}");
     }
+    if !i.escalations.is_empty() {
+        let _ = writeln!(out, "Escalations:");
+        for e in &i.escalations {
+            let _ = writeln!(out, "  - {}", escalation(e));
+        }
+    }
     own_text(&mut out, read);
     if let Some(plan) = &i.plan {
         let _ = writeln!(out, "Plan:");
@@ -1078,6 +1116,7 @@ radar#44, author
   starts         3       built in
   sync_every     60      built in
   ci_every       30      built in
+  effort_cap     high    built in
 ";
         assert_eq!(
             settings(&w, &target, Some(Role::Author)).expect("a known issue"),
@@ -2559,6 +2598,7 @@ pub(crate) mod stages {
             runtime: runtime.into(),
             model: model.into(),
             effort: Some(effort.into()),
+            escalate_to: None,
         }
     }
 

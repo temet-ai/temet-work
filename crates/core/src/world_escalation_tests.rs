@@ -1,0 +1,689 @@
+//! The escalation ladder (#310): an issue that keeps going back to be fixed
+//! steps its author's effort up, then switches it to the agent its agent
+//! escalates to, and never before the second send-back.
+
+use super::*;
+use crate::command::Command;
+use crate::event::{Event, Verdict};
+use crate::ids::{GroupId, MachineId};
+use crate::model::{AgentSpec, Check, Plan};
+use crate::settings::{Choice, Scope, Takes, Value};
+
+fn watch44() -> IssueId {
+    IssueId::new("ankh", "44")
+}
+
+fn group() -> GroupId {
+    GroupId::new("watch")
+}
+
+/// An agent as the machine file names it: its id, runtime, model and effort,
+/// and the agent it escalates to.
+fn spec(id: &str, runtime: &str, model: &str, effort: Option<&str>) -> AgentSpec {
+    AgentSpec {
+        id: id.into(),
+        runtime: runtime.into(),
+        model: model.into(),
+        effort: effort.map(Into::into),
+        escalate_to: None,
+    }
+}
+
+fn escalating(mut from: AgentSpec, to: AgentSpec) -> AgentSpec {
+    from.escalate_to = Some(Box::new(to));
+    from
+}
+
+/// A build whose runtimes say what they take. The core names no runtime, so
+/// they are stand-ins: alpha takes opus, sonnet and haiku with an effort from
+/// low to max; beta any gpt- model with one from minimal to xhigh; gamma any
+/// model and no effort.
+fn catalog() -> BTreeMap<String, Choice> {
+    let takes = |models: &[&str], efforts: &[&str]| Takes {
+        models: models.iter().map(ToString::to_string).collect(),
+        efforts: efforts.iter().map(ToString::to_string).collect(),
+        permissions: Vec::new(),
+    };
+    [(
+        "runtime".to_string(),
+        Choice {
+            key: "runtime".into(),
+            allowed: vec!["alpha".into(), "beta".into(), "gamma".into()],
+            default: Some("alpha".into()),
+            takes: [
+                (
+                    "alpha".to_string(),
+                    takes(
+                        &["opus", "sonnet", "haiku"],
+                        &["low", "medium", "high", "xhigh", "max"],
+                    ),
+                ),
+                (
+                    "beta".to_string(),
+                    takes(&["gpt-*"], &["minimal", "low", "medium", "high", "xhigh"]),
+                ),
+                ("gamma".to_string(), takes(&[], &[])),
+            ]
+            .into(),
+        },
+    )]
+    .into()
+}
+
+/// A world and every event applied to it, in order, so a test can replay them.
+struct Run {
+    w: World,
+    log: Vec<Event>,
+    authors: u32,
+}
+
+impl Run {
+    fn apply(&mut self, event: Event) -> Vec<Effect> {
+        let out = self.w.apply(&event);
+        self.log.push(event);
+        out
+    }
+
+    /// Runs `command` as `by`, applying the events it becomes.
+    fn command(&mut self, by: &str, command: &Command) -> Result<Vec<Effect>, String> {
+        let events = self.w.events(Some(&AgentId::new(by)), command)?;
+        Ok(events.into_iter().flat_map(|e| self.apply(e)).collect())
+    }
+
+    /// What the author of ankh#44 runs now.
+    fn author(&self) -> (Option<String>, Option<String>, Option<String>) {
+        let c = self.w.chosen(&group(), Role::Author, Some(&watch44()));
+        (c.runtime, c.model, c.effort)
+    }
+
+    /// What a fresh author of ankh#44 would be started as.
+    fn brief(&self) -> (Option<String>, Option<String>, Option<String>) {
+        let b = self
+            .w
+            .launch(&group(), Role::Author, &watch44(), None)
+            .expect("known")
+            .brief;
+        (b.runtime, b.model, b.effort)
+    }
+
+    /// Starts a fresh author on ankh#44 and returns its id.
+    fn start_author(&mut self) -> AgentId {
+        self.authors += 1;
+        let agent = AgentId::new(format!("author-{}", self.authors));
+        self.apply(Event::AgentStarted {
+            agent: agent.clone(),
+            group: group(),
+            role: Role::Author,
+            issue: Some(watch44()),
+            machine: MachineId::new("morpork"),
+            folder: Some(FolderId::new("yard")),
+            secret_digest: None,
+            runtime: None,
+            model: None,
+            session_id: None,
+        });
+        agent
+    }
+
+    fn end(&mut self, agent: &AgentId) {
+        self.apply(Event::AgentChanged {
+            agent: agent.clone(),
+            state: AgentState::Ended,
+            lost: false,
+        });
+    }
+
+    /// The author's ready, then a reviewer's block of the round it starts.
+    fn block(&mut self) -> Vec<Effect> {
+        self.apply(Event::PullRequestReady {
+            issue: watch44(),
+            pull: Some("7".into()),
+            pulls: Default::default(),
+            replies: Vec::new(),
+        });
+        let round = self.w.issues[&watch44()].round;
+        self.apply(Event::ReviewFinished {
+            issue: watch44(),
+            round,
+            verdict: Verdict::Block {
+                points: vec!["the clock still strikes twelve".into()],
+            },
+            failed: None,
+            open: None,
+        })
+    }
+
+    /// The author's ready, then CI failing on the round it starts.
+    fn ci_fails(&mut self) -> Vec<Effect> {
+        self.apply(Event::PullRequestReady {
+            issue: watch44(),
+            pull: Some("7".into()),
+            pulls: Default::default(),
+            replies: Vec::new(),
+        });
+        self.apply(Event::ChecksFinished {
+            issue: watch44(),
+            passed: false,
+            failing: Vec::new(),
+        })
+    }
+
+    fn set(&mut self, scope: Scope, key: &str, value: &str, by: &str) {
+        self.apply(Event::SettingSet {
+            scope,
+            role: None,
+            key: key.into(),
+            value: Value::Text(value.into()),
+            by: by.into(),
+        });
+    }
+}
+
+/// ankh#44 being refined by refiner-1 in group watch, whose author is `author`,
+/// with up to 9 review rounds so no arbiter rules before a test is done.
+fn refining(author: AgentSpec) -> Run {
+    let mut run = Run {
+        w: World {
+            catalog: catalog(),
+            ..World::default()
+        },
+        log: Vec::new(),
+        authors: 0,
+    };
+    let ankh = ProjectId::new("ankh");
+    for event in [
+        Event::ProjectAdded {
+            project: ankh.clone(),
+            tracker: "t".into(),
+            name: "city/ankh".into(),
+            code_host: None,
+            repo: None,
+        },
+        Event::FolderAdded {
+            folder: FolderId::new("yard"),
+            project: ankh.clone(),
+            machine: MachineId::new("morpork"),
+            path: "/srv/yard".into(),
+            kind: Default::default(),
+        },
+        Event::GroupCreated {
+            group: group(),
+            name: "Night watch".into(),
+            projects: vec![ankh.clone()],
+            areas: Vec::new(),
+            milestones: Vec::new(),
+            refining_at_once: 1,
+            model: None,
+            queue_low: None,
+            investigate_every: None,
+            does: None,
+            agents: [(Role::Author, author)].into(),
+        },
+        Event::SettingSet {
+            scope: Scope::Project(ankh),
+            role: None,
+            key: "review_rounds".into(),
+            value: Value::Number(9),
+            by: "file".into(),
+        },
+        Event::IssueSynced {
+            issue: watch44(),
+            title: "Mend the clock".into(),
+            milestone: None,
+            depends_on: vec![],
+            order: 1,
+            closed: false,
+        },
+        Event::AgentStarted {
+            agent: AgentId::new("refiner-1"),
+            group: group(),
+            role: Role::Refiner,
+            issue: Some(watch44()),
+            machine: MachineId::new("morpork"),
+            folder: None,
+            secret_digest: None,
+            runtime: None,
+            model: None,
+            session_id: None,
+        },
+    ] {
+        run.apply(event);
+    }
+    assert_eq!(run.w.issues[&watch44()].stage, Stage::Refining);
+    run
+}
+
+/// ankh#44's plan, with `settings`.
+fn plan(settings: &[(&str, &str)]) -> Command {
+    Command::Plan {
+        issue: watch44(),
+        plan: Plan {
+            checks: vec![Check::new(
+                "the clock strikes thirteen",
+                "listening at midnight",
+            )],
+            repos: Vec::new(),
+            settings: settings
+                .iter()
+                .map(|(k, v)| (k.to_string(), Value::Text(v.to_string())))
+                .collect(),
+        },
+    }
+}
+
+/// ankh#44 planned with `settings` and worked on by author-1.
+fn worked(author: AgentSpec, settings: &[(&str, &str)]) -> Run {
+    let mut run = refining(author);
+    run.command("refiner-1", &plan(settings)).expect("accepted");
+    assert_eq!(run.w.issues[&watch44()].stage, Stage::Working);
+    run.start_author();
+    run
+}
+
+fn runs(
+    runtime: &str,
+    model: &str,
+    effort: Option<&str>,
+) -> (Option<String>, Option<String>, Option<String>) {
+    (
+        Some(runtime.into()),
+        Some(model.into()),
+        effort.map(Into::into),
+    )
+}
+
+fn told_fix(effects: &[Effect]) -> bool {
+    effects
+        .iter()
+        .any(|e| matches!(e, Effect::RequestFix { .. }))
+}
+
+fn stops(effects: &[Effect], agent: &AgentId) -> bool {
+    effects
+        .iter()
+        .any(|e| matches!(e, Effect::StopAgent { agent: a } if a == agent))
+}
+
+/// The author of the ladder most tests climb: alpha sonnet at low, which
+/// escalates to beta's gpt-5 at high.
+fn climber() -> AgentSpec {
+    escalating(
+        spec("coder", "alpha", "sonnet", Some("low")),
+        spec("deep", "beta", "gpt-5", Some("high")),
+    )
+}
+
+#[test]
+fn the_first_send_back_never_escalates_whatever_sent_it() {
+    for first in [Run::block as fn(&mut Run) -> Vec<Effect>, Run::ci_fails] {
+        let mut run = worked(climber(), &[]);
+        let effects = first(&mut run);
+        assert!(told_fix(&effects), "{effects:?}");
+        assert!(!stops(&effects, &AgentId::new("author-1")), "{effects:?}");
+        let i = &run.w.issues[&watch44()];
+        assert_eq!((i.send_backs, i.escalations.len()), (1, 0));
+        assert_eq!(run.author(), runs("alpha", "sonnet", Some("low")));
+    }
+}
+
+#[test]
+fn later_send_backs_step_the_effort_up_to_the_cap_then_switch_to_escalate_to_then_hold() {
+    let mut run = worked(climber(), &[]);
+    run.block();
+    // Round 2: effort medium, on the same agent. The running author cannot
+    // change what it runs, so it is stopped instead of told the fix.
+    let author1 = AgentId::new("author-1");
+    let effects = run.block();
+    assert!(stops(&effects, &author1), "{effects:?}");
+    assert!(!told_fix(&effects), "{effects:?}");
+    assert_eq!(run.author(), runs("alpha", "sonnet", Some("medium")));
+    assert_eq!(
+        run.w
+            .chosen(&group(), Role::Author, Some(&watch44()))
+            .agent
+            .map(|a| a.id),
+        Some("coder".into())
+    );
+    // Nothing waits on it, nobody tells it the fix, and its stop is asked for
+    // until it ends; no fresh author starts while it runs.
+    let old = &run.w.agents[&author1];
+    assert!(run.w.over_for_good(old) && !run.w.waiting_on(old));
+    let missing = run.w.missing();
+    assert!(stops(&missing.start, &author1), "{missing:?}");
+    assert!(!told_fix(&missing.start), "{missing:?}");
+    assert!(
+        !missing
+            .start
+            .iter()
+            .any(|e| matches!(e, Effect::StartAgent { .. })),
+        "{missing:?}"
+    );
+    // Its step commands are refused.
+    let refused = run.w.events(
+        Some(&author1),
+        &Command::Ready {
+            issue: watch44(),
+            pull: Some("7".into()),
+            pulls: BTreeMap::new(),
+            replies: Vec::new(),
+        },
+    );
+    assert!(
+        refused
+            .as_ref()
+            .is_err_and(|e| e.contains("a fresh author takes it")),
+        "{refused:?}"
+    );
+    // Once it has ended, without counting toward starts, a fresh one starts as
+    // the step says and hears the fix in its brief.
+    run.end(&author1);
+    assert!(!run.w.agents[&author1].ended_waited_on);
+    let missing = run.w.missing();
+    assert!(missing.given_up.is_empty(), "{missing:?}");
+    assert!(
+        missing.start.iter().any(|e| matches!(
+            e,
+            Effect::StartAgent {
+                role: Role::Author,
+                ..
+            }
+        )),
+        "{missing:?}"
+    );
+    assert_eq!(run.brief(), runs("alpha", "sonnet", Some("medium")));
+    let author2 = run.start_author();
+    assert!(run.w.waiting_on(&run.w.agents[&author2]));
+    // Round 3: high, the default cap.
+    assert!(stops(&run.block(), &author2));
+    assert_eq!(run.author(), runs("alpha", "sonnet", Some("high")));
+    run.end(&author2);
+    run.start_author();
+    // Round 4: at the cap, so the agent coder escalates to, on another runtime.
+    run.block();
+    assert_eq!(run.author(), runs("beta", "gpt-5", Some("high")));
+    assert_eq!(
+        run.w
+            .chosen(&group(), Role::Author, Some(&watch44()))
+            .agent
+            .map(|a| a.id),
+        Some("deep".into())
+    );
+    run.end(&AgentId::new("author-3"));
+    let author4 = run.start_author();
+    // Round 5: deep is at the cap too and escalates to nothing: it holds, and
+    // the running author is told the fix as ever.
+    let effects = run.block();
+    assert!(told_fix(&effects), "{effects:?}");
+    assert!(!stops(&effects, &author4), "{effects:?}");
+    assert_eq!(run.author(), runs("beta", "gpt-5", Some("high")));
+    let steps: Vec<(u8, Option<&str>, Option<&str>)> = run.w.issues[&watch44()]
+        .escalations
+        .iter()
+        .map(|e| {
+            (
+                e.round,
+                e.effort.as_deref(),
+                e.agent.as_ref().map(|a| a.id.as_str()),
+            )
+        })
+        .collect();
+    assert_eq!(
+        steps,
+        [
+            (2, Some("medium"), None),
+            (3, Some("high"), None),
+            (4, Some("high"), Some("deep")),
+        ]
+    );
+}
+
+#[test]
+fn the_cap_follows_effort_cap_and_with_no_escalate_to_the_ladder_ends_there() {
+    let mut run = worked(spec("coder", "alpha", "sonnet", Some("high")), &[]);
+    run.set(
+        Scope::Project(ProjectId::new("ankh")),
+        "effort_cap",
+        "xhigh",
+        "file",
+    );
+    run.block();
+    run.block();
+    assert_eq!(run.author(), runs("alpha", "sonnet", Some("xhigh")));
+    run.end(&AgentId::new("author-1"));
+    let author = run.start_author();
+    let effects = run.block();
+    assert!(
+        told_fix(&effects) && !stops(&effects, &author),
+        "{effects:?}"
+    );
+    assert_eq!(run.author(), runs("alpha", "sonnet", Some("xhigh")));
+    assert_eq!(run.w.issues[&watch44()].escalations.len(), 1);
+}
+
+#[test]
+fn repeated_ci_failures_in_one_round_escalate_from_the_second() {
+    let mut run = worked(climber(), &[]);
+    run.ci_fails();
+    assert_eq!(run.w.issues[&watch44()].round, 1);
+    run.ci_fails();
+    let i = &run.w.issues[&watch44()];
+    assert_eq!((i.round, i.escalations.len()), (1, 1));
+    assert_eq!(i.escalations[0].reason, "CI failed");
+    assert_eq!(run.author(), runs("alpha", "sonnet", Some("medium")));
+}
+
+#[test]
+fn a_runtime_that_takes_no_effort_steps_straight_to_escalate_to() {
+    let author = escalating(
+        spec("plain", "gamma", "abacus", None),
+        spec("deep", "alpha", "opus", Some("high")),
+    );
+    let mut run = worked(author, &[]);
+    run.block();
+    assert_eq!(run.author(), runs("gamma", "abacus", None));
+    run.block();
+    assert_eq!(run.author(), runs("alpha", "opus", Some("high")));
+}
+
+#[test]
+fn a_conflict_or_a_refused_merge_is_no_failure_of_the_change_and_never_escalates() {
+    let mut run = worked(climber(), &[]);
+    run.block();
+    run.apply(Event::PullRequestReady {
+        issue: watch44(),
+        pull: Some("7".into()),
+        pulls: Default::default(),
+        replies: Vec::new(),
+    });
+    let effects = run.apply(Event::PullConflicts {
+        issue: watch44(),
+        repo: None,
+    });
+    assert!(told_fix(&effects), "{effects:?}");
+    let i = &run.w.issues[&watch44()];
+    assert_eq!((i.send_backs, i.escalations.len()), (1, 0));
+}
+
+#[test]
+fn a_persons_effort_for_the_issue_holds_and_their_model_stops_the_switch() {
+    // A person's effort: nothing steps, not even the agent.
+    let mut run = worked(climber(), &[]);
+    run.set(Scope::Task(watch44()), "effort", "low", "person");
+    for _ in 0..3 {
+        run.block();
+    }
+    assert_eq!(run.author(), runs("alpha", "sonnet", Some("low")));
+    assert!(run.w.issues[&watch44()].escalations.is_empty());
+    // A person's model: the effort steps up to the cap, and the agent stays.
+    let mut run = worked(climber(), &[]);
+    run.set(Scope::Task(watch44()), "model.alpha", "haiku", "person");
+    for _ in 0..5 {
+        run.block();
+    }
+    assert_eq!(run.author(), runs("alpha", "haiku", Some("high")));
+    // A person's effort set after a step still wins over it.
+    run.set(Scope::Task(watch44()), "effort", "max", "person");
+    assert_eq!(run.author(), runs("alpha", "haiku", Some("max")));
+}
+
+#[test]
+fn a_plan_runs_its_lighter_setting_first_then_climbs_and_gives_way_to_the_groups_agent() {
+    // A plan's effort and model are checked against what the runtime takes.
+    let mut run = refining(spec("coder", "alpha", "opus", Some("high")));
+    for (settings, refused) in [
+        (
+            [("effort", "minimal")],
+            "minimal is not an effort alpha takes",
+        ),
+        (
+            [("model.alpha", "gpt-5")],
+            "gpt-5 is not a model alpha takes",
+        ),
+    ] {
+        let why = run
+            .command("refiner-1", &plan(&settings))
+            .expect_err("refused");
+        assert!(why.contains(refused), "{why}");
+    }
+    run.command("refiner-1", &plan(&[("model", "haiku"), ("effort", "low")]))
+        .expect("accepted");
+    run.start_author();
+    // Round 1 runs the lighter setting, and its first send-back keeps it.
+    assert_eq!(run.brief(), runs("alpha", "haiku", Some("low")));
+    run.block();
+    assert_eq!(run.author(), runs("alpha", "haiku", Some("low")));
+    // Then the effort climbs on the plan's model, to the cap.
+    run.block();
+    assert_eq!(run.author(), runs("alpha", "haiku", Some("medium")));
+    run.block();
+    assert_eq!(run.author(), runs("alpha", "haiku", Some("high")));
+    // Then the group's own agent takes over, and the plan's values give way.
+    run.block();
+    assert_eq!(run.author(), runs("alpha", "opus", Some("high")));
+    let last = run.w.issues[&watch44()].escalations.last().cloned();
+    assert_eq!(
+        last.and_then(|e| e.agent).map(|a| a.id),
+        Some("coder".into())
+    );
+    // Then it holds.
+    run.block();
+    assert_eq!(run.w.issues[&watch44()].escalations.len(), 3);
+}
+
+#[test]
+fn an_arbiters_send_back_escalates_even_on_the_first_round() {
+    let mut run = worked(climber(), &[]);
+    run.apply(Event::SettingSet {
+        scope: Scope::Task(watch44()),
+        role: None,
+        key: "review_rounds".into(),
+        value: Value::Number(1),
+        by: "person".into(),
+    });
+    run.block();
+    assert!(matches!(
+        run.w.issues[&watch44()].stage,
+        Stage::Arbitration { round: 1 }
+    ));
+    run.apply(Event::DecisionMade {
+        decision: crate::model::Decision {
+            id: DecisionId(1),
+            issue: watch44(),
+            by: AgentId::new("arbiter-1"),
+            kind: DecisionKind::Ruling { approve: false },
+            question: "Does ankh#44 merge after 1 review round?".into(),
+            options: vec!["merge".into(), "fix first".into()],
+            chosen: 1,
+            reason: "the clock is still a minute slow".into(),
+            overturned_to: None,
+            overturn_reason: String::new(),
+            cost: None,
+            point: None,
+        },
+    });
+    let i = &run.w.issues[&watch44()];
+    assert_eq!(i.escalations.len(), 1, "{i:?}");
+    assert_eq!(i.escalations[0].reason, "arbiter ruling");
+    assert_eq!(run.author(), runs("alpha", "sonnet", Some("medium")));
+}
+
+#[test]
+fn a_move_by_a_person_starts_the_ladder_again() {
+    let mut run = worked(climber(), &[]);
+    run.block();
+    run.block();
+    assert_eq!(run.w.issues[&watch44()].escalations.len(), 1);
+    let mut out = Vec::new();
+    run.w.take_back(&watch44(), Stage::Ready, &mut out);
+    let i = &run.w.issues[&watch44()];
+    assert_eq!((i.send_backs, i.escalations.len()), (0, 0));
+    assert_eq!(run.author(), runs("alpha", "sonnet", Some("low")));
+}
+
+#[test]
+fn a_replay_of_the_log_gives_the_same_steps_runtime_model_effort_and_text() {
+    let mut run = worked(climber(), &[]);
+    run.block();
+    run.block();
+    run.end(&AgentId::new("author-1"));
+    run.start_author();
+    run.block();
+    run.end(&AgentId::new("author-2"));
+    run.start_author();
+    run.block();
+    let (replayed, _) = World {
+        catalog: catalog(),
+        ..World::default()
+    }
+    .replay_onto(&run.log);
+    assert_eq!(replayed.issues, run.w.issues);
+    assert_eq!(
+        replayed.chosen(&group(), Role::Author, Some(&watch44())),
+        run.w.chosen(&group(), Role::Author, Some(&watch44()))
+    );
+    let status = crate::text::text(&run.w, &BTreeMap::new());
+    assert_eq!(crate::text::text(&replayed, &BTreeMap::new()), status);
+    assert!(
+        status.contains("; author agent deep (escalated at round 4: review block)"),
+        "{status}"
+    );
+    let read = Ok(crate::IssueText {
+        from: "the tracker".into(),
+        text: String::new(),
+    });
+    let issue = crate::text::issue(&run.w, &watch44(), &read).expect("known");
+    assert_eq!(
+        crate::text::issue(&replayed, &watch44(), &read),
+        Some(issue.clone())
+    );
+    for line in [
+        "Escalations:\n  - effort medium (escalated at round 2: review block)\n  \
+         - effort high (escalated at round 3: review block)\n  \
+         - agent deep (escalated at round 4: review block)\n",
+        "  author: deep (escalated at round 4: review block) of group watch: beta, gpt-5, \
+         effort high\n",
+    ] {
+        assert!(issue.contains(line), "{line} is not in {issue}");
+    }
+    // At an effort step, the effort is the one marked.
+    let mut run = worked(climber(), &[]);
+    run.block();
+    run.block();
+    let issue = crate::text::issue(&run.w, &watch44(), &read).expect("known");
+    assert!(
+        issue.contains(
+            "  author: coder of group watch: alpha, sonnet, effort medium (escalated at \
+             round 2: review block)\n"
+        ),
+        "{issue}"
+    );
+    let settings = run.w.in_effect(&Scope::Task(watch44()), Some(Role::Author));
+    let effort = settings
+        .iter()
+        .find(|(k, _)| *k == "effort")
+        .map(|(_, r)| r.by.clone());
+    assert_eq!(
+        effort,
+        Some(Some("escalation at round 2 (review block)".into()))
+    );
+}

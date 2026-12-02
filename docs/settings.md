@@ -68,6 +68,7 @@ which is the one in effect.
 | `starts` | the machine file, `[settings] starts` | yes | every level | 3 agents of one role that ended while one issue waited on them. Ends whose program was lost, as on a reboot, count separately, up to three times `starts`, and give up with a problem line of their own | the loop, per issue and role |
 | `sync_every` | the machine file, `[settings] sync_every` | no | project, area, global | 60 s | the tracker part for each project or area |
 | `ci_every` | the machine file, `[settings] ci_every` | no | every level | 30 s | the code-host part for each issue |
+| `effort_cap` | the machine file, `[settings] effort_cap` | no | every level | `high`; a runtime that takes no `high` stops at its highest effort below `max` | the loop, when an issue goes back to be fixed again and its author steps up its effort ("Escalation", below) |
 | `investigate` | the project file, `[investigate] focus` | no | project, area, global | none | the investigator's brief, under each project's name: lines a person adds, such as the parts of the code another team owns |
 | `setup` | the project file, `[checkout] setup` | no | project | none | the part that readies a folder, which runs it in each worktree, or the main folder, before an author starts there (`docs/configuration.md`, "Where authors work") |
 | `brief` | the project file, `[briefs] ROLE`: the text of the file it names | yes | project | none | each role's brief, under the project's name |
@@ -176,6 +177,11 @@ An agent of a role on an issue runs:
   model when it runs its agent's runtime;
 - the issue's `effort`, else its agent's effort when it runs its agent's runtime.
 
+For an author, a step up the escalation ladder (below) comes between a person's value and a
+plan's: a value a person set for the issue wins over the step, and the step wins over the
+plan's. Once a step has switched the author to another agent, the plan's values give way to
+that agent's runtime, model and effort.
+
 A model's name means something to one runtime only, so a model never reaches an agent of
 another one:
 
@@ -198,6 +204,50 @@ author runs `opus`, and its reviewer still runs `gpt-5-codex`.
 issue's reviewer runs, and the agent they come from ("Seeing them", below).
 `temet-work status` lists each value under the key it is recorded with, so a plain model
 shows as `model.<runtime>`.
+
+### Escalation
+
+An issue that keeps going back to its author tends to fail the same way again if nothing
+changes, so its author steps up a ladder, one step for each send-back from the second on:
+
+1. The effort, one step along the efforts its runtime takes ("What each runtime takes",
+   above), such as `low` to `medium`, up to `effort_cap` (`high` when no level sets one).
+   A runtime that takes no `effort_cap` stops at its highest effort below `max`. An agent
+   that names no effort steps straight to the cap.
+2. Once the effort is at the cap, or above it, or the runtime takes no effort, the agent its
+   agent's `escalate_to` names (`docs/configuration.md`, "Agents"), with that agent's runtime,
+   model and effort, which may be another runtime and provider. Where a plan gave the author
+   a lighter model than its group's agent, the group's agent comes first.
+
+Then the effort climbs again on the new agent, and so on up the ladder. Where it ends, with
+no `escalate_to` left, nothing changes: the author fixes the issue as it runs.
+
+- The first send-back never escalates: round 1 and its fix run what the group's agent, or
+  the plan, says. Only an arbiter's ruling and a person's overturn of an approval escalate
+  on a first send-back, since a judge has found the change wanting.
+- A send-back the change did not earn never escalates and is not counted: a conflict with
+  the branch it merges into, a pull request a person closed, a merge the code host refused.
+  A review's block, a failed CI run, an arbiter's ruling and a person's overturn are counted.
+- An effort a person set for the issue holds: the effort does not step, and neither does
+  the agent. A runtime or model a person set holds the agent; the effort still steps.
+- An author that runs cannot change what it runs, so a step stops it rather than telling it
+  the fix. Its end does not count toward `starts`, nothing it sends for its step is taken,
+  and a fresh author starts as the step says once it has ended, with the fix in its brief.
+- A person's `temet-work move` of the issue, and a reopen in the tracker, start the ladder
+  again.
+
+Each step is kept with the issue as the loop applies the review, check or ruling that sent
+it back, so a restart, which replays the event log, takes the same steps.
+`temet-work status` ends the issue's line with its last step, as `author effort high
+(escalated at round 3: review block)`, `temet-work issue` lists every step under
+`Escalations:` and marks the author's agent or effort that a step set in its `Roles:`, and
+`temet-work settings ISSUE --role author` names the step that set the effort, model or
+runtime.
+
+A refiner keeps its group's agent for the author unless every check of its plan is
+mechanical, self-contained and unambiguous; then it may set a lower `effort` or a lighter
+model the runtime takes, which round 1 runs. It never raises them ahead of time: the ladder
+does that when a change fails.
 
 How many issues a group refines at once stays on the group: it is how much the group
 takes on, not how a piece of work is done. So do `queue_low` and `investigate_every`, which

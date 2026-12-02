@@ -235,6 +235,9 @@ impl World {
         i.round = 0;
         i.review_waived = false;
         i.reviews.clear();
+        // Moved by a person, it starts the ladder again.
+        i.send_backs = 0;
+        i.escalations.clear();
         i.moved = Some(Moved { at, to });
         self.release(folders, out);
     }

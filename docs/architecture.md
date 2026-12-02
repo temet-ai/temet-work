@@ -129,7 +129,16 @@ effects for the daemon to carry out; after every event it takes the next issue f
 and starts an author on a ready issue when a work folder is free in every repository it
 changes (on the issue's `machine`, when that setting names one) and the issues it depends
 on are done. Review runs for at most three rounds before an arbiter
-rules. After every batch the daemon also starts any agent an issue needs and does not have: one
+rules. From an issue's second send-back to its author on (a review's block, a failed CI run, a
+ruling or a person's overturn; never a conflict or a refused merge), its author steps up a
+ladder kept in the core (`crates/core/src/escalate.rs`): its effort, one step along its
+runtime's efforts up to `effort_cap`, then the agent its agent's `escalate_to` names, which
+may run another runtime. A value a person set for the issue holds, and where the ladder ends
+nothing changes. The step is kept on the issue as `World::apply` takes the event that sent it
+back, so a replay takes the same steps, and `World::chosen` reads the last one when it starts
+an author. A running author cannot change what it runs, so the step stops it instead of
+telling it the fix; that end uses no start, and a fresh author starts as the step says once it
+has ended (`docs/settings.md`, "Escalation"). After every batch the daemon also starts any agent an issue needs and does not have: one
 whose session ended, or one it decided on and did not start before it stopped. After three
 agents of one role have ended on one issue while it waited on them, it stops and lists the
 issue as a problem. An agent whose program was lost, as on a reboot, does not count toward

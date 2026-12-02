@@ -153,6 +153,7 @@ fn a_project_with_authors_gets_that_many_worktrees_of_its_checkout() {
         runtime: "claude".into(),
         model: "opus".into(),
         effort: Some("high".into()),
+        escalate_to: None,
     };
     assert_eq!(g.agents.len(), 4);
     assert!(g.agents.values().all(|a| *a == deep));
@@ -746,5 +747,114 @@ fn a_project_id_that_is_not_a_plain_name_is_refused_as_its_worktrees_folder_woul
                 f.path
             );
         }
+    }
+}
+
+/// ROTA with its agent deep escalating to `to`, and `more` agents after it.
+fn escalating(to: &str, more: &str) -> String {
+    ROTA.replace(
+        "effort = \"high\"\n",
+        &format!("effort = \"high\"\nescalate_to = \"{to}\"\n{more}"),
+    )
+}
+
+const WIDE: &str =
+    "\n[[agent]]\nid = \"wide\"\nruntime = \"codex\"\nmodel = \"gpt-5-codex\"\neffort = \"high\"\n";
+
+#[test]
+fn an_agents_escalate_to_reaches_each_role_it_runs_with_the_ladder_behind_it() {
+    let w = world_of(&escalating("wide", WIDE));
+    let g = &w.groups[&GroupId::new("watch")];
+    let author = &g.agents[&Role::Author];
+    let wide = author.escalate_to.as_deref().expect("deep escalates");
+    assert_eq!(
+        (
+            wide.id.as_str(),
+            wide.runtime.as_str(),
+            wide.escalate_to.is_none()
+        ),
+        ("wide", "codex", true)
+    );
+    // A change of the ladder alone changes the group.
+    let none = Config::parse(ROTA).expect("parse");
+    assert!(
+        none.events(&w)
+            .iter()
+            .any(|e| matches!(e, Event::GroupCreated { .. })),
+        "{:?}",
+        none.events(&w)
+    );
+}
+
+#[test]
+fn an_escalate_to_that_names_no_agent_or_comes_back_on_itself_is_refused() {
+    let unknown = Config::parse(&escalating("vetinari", "")).expect_err("unknown");
+    assert_eq!(
+        unknown,
+        "agent deep escalates to agent vetinari, which is not listed"
+    );
+    let own = Config::parse(&escalating("deep", "")).expect_err("itself");
+    assert!(
+        own.contains("agent deep's escalate_to comes back to agent deep"),
+        "{own}"
+    );
+    let round = Config::parse(&escalating(
+        "wide",
+        &WIDE.replace(
+            "effort = \"high\"\n",
+            "effort = \"high\"\nescalate_to = \"deep\"\n",
+        ),
+    ))
+    .expect_err("a loop");
+    assert!(
+        round.contains("deep -> wide -> deep; a ladder ends"),
+        "{round}"
+    );
+}
+
+#[test]
+fn an_agent_on_a_ladder_is_held_to_its_runtime_and_the_effort_cap_to_an_effort_a_runtime_takes() {
+    let mut world = runtimes();
+    // A permission the agent a role escalates to cannot take is refused: here
+    // gemini takes auto only, and claude plan too.
+    if let Some(gemini) = world
+        .catalog
+        .get_mut("runtime")
+        .and_then(|c| c.takes.get_mut("gemini"))
+    {
+        gemini.permissions = vec!["auto".into()];
+    }
+    let gemini = WIDE
+        .replace("codex", "gemini")
+        .replace("gpt-5-codex", "gemini-2.5-pro")
+        .replace("effort = \"high\"\n", "");
+    let text = format!(
+        "{}\n[settings]\npermission = \"plan\"\n",
+        escalating("wide", &gemini)
+    );
+    let why = Config::parse(&text)
+        .expect("parse")
+        .check_build(&world)
+        .expect_err("refused");
+    assert!(
+        why.contains("run agent wide: permission plan is not one gemini takes"),
+        "{why}"
+    );
+    assert!(!why.contains("claude"), "{why}");
+    // The cap is an effort some runtime takes.
+    let cap = |value: &str| format!("{ROTA}\n[settings]\neffort_cap = \"{value}\"\n");
+    let why = Config::parse(&cap("hihg"))
+        .expect("parse")
+        .check_build(&world)
+        .expect_err("refused");
+    assert!(
+        why.contains("effort_cap \"hihg\" is no effort a runtime of this build takes"),
+        "{why}"
+    );
+    for taken in ["xhigh", "minimal"] {
+        Config::parse(&cap(taken))
+            .expect("parse")
+            .check_build(&world)
+            .expect(taken);
     }
 }

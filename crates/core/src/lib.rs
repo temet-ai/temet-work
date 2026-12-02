@@ -10,6 +10,7 @@ mod assign;
 pub mod brief;
 pub mod command;
 pub mod effect;
+pub mod escalate;
 pub mod event;
 pub mod files;
 mod fit;

@@ -1135,6 +1135,7 @@ mod tests {
                         runtime: (*runtime).into(),
                         model: (*model).into(),
                         effort: effort.map(String::from),
+                        escalate_to: None,
                     };
                     (*role, spec)
                 })
@@ -1661,6 +1662,7 @@ mod tests {
                         runtime: "other".into(),
                         model: "librarian".into(),
                         effort: None,
+                        escalate_to: None,
                     },
                 )]
                 .into(),

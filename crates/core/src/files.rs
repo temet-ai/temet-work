@@ -234,6 +234,13 @@ pub const KEYS: &[Key] = &[
         "ci_every",
         "seconds between reads of a pull request's CI",
     ),
+    setting(
+        Machine,
+        "settings",
+        "effort_cap",
+        "effort_cap",
+        "the highest effort an issue's author is stepped up to when the issue keeps going back to be fixed: high when left out",
+    ),
     key(
         Machine,
         "project",
@@ -363,6 +370,12 @@ pub const KEYS: &[Key] = &[
         "agent",
         "effort",
         "how hard it thinks, as the runtime names it; left out for a runtime that takes none (docs/settings.md lists each runtime's)",
+    ),
+    key(
+        Machine,
+        "agent",
+        "escalate_to",
+        "the [[agent]] an issue's author steps up to once this one, at its highest effort, sent the issue back again; the ladder ends here when left out",
     ),
     key(Machine, "group", "id", "a short name"),
     key(

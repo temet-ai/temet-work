@@ -409,6 +409,7 @@ listen = "100.64.0.2:7420"  # an address and port the daemon also listens on for
 [settings]
 permission = "auto"  # what an agent's runtime lets it do without asking: auto, or another mode docs/settings.md lists for each runtime
 sync_every = 60  # seconds between reads of a project's issues
+effort_cap = "high"  # the highest effort an issue's author is stepped up to when the issue keeps going back to be fixed: high when left out
 
 [settings.reviewer]
 remind_after = 20  # minutes an agent its issue waits on may sit idle before it is reminded
@@ -460,6 +461,7 @@ id = "quick"  # a short name the groups' roles use
 runtime = "claude"  # the runtime that runs it, by its id in this build; temet-work parts lists them
 model = "sonnet"  # the model, as the runtime names it; a runtime that reaches other providers takes provider/model
 effort = "medium"  # how hard it thinks, as the runtime names it; left out for a runtime that takes none (docs/settings.md lists each runtime's)
+escalate_to = "deep"  # the [[agent]] an issue's author steps up to once this one, at its highest effort, sent the issue back again; the ladder ends here when left out
 
 [[group]]
 id = "night"  # a short name
@@ -491,7 +493,8 @@ A project's `[project.settings]` holds this machine's settings for it, the same 
 ### Settings
 
 `[settings]` holds the settings of how this daemon runs agents, for every project: `runner`,
-`permission`, `machine`, `remind_after`, `reminders`, `starts`, `sync_every` and `ci_every`.
+`permission`, `machine`, `remind_after`, `reminders`, `starts`, `sync_every`, `ci_every` and
+`effort_cap`.
 A table named for a role, such as `[settings.reviewer]`, holds that role's values.
 `[project.settings]`, an area's `[area.settings]` and a `[[milestone]]`'s
 `[milestone.settings]` hold the same keys for that project, area or milestone. `docs/settings.md`
@@ -540,6 +543,14 @@ issue another model, recorded for the runtime its author runs, and a refiner's p
 a model or an effort for the issue's author. A value at a project, area, milestone or global level is
 not read, and `temet-work set` refuses one there (`docs/settings.md`, "Runtime, model and
 effort").
+
+`escalate_to` names the agent an issue's author steps up to when the issue keeps going back
+to be fixed and the effort has reached `effort_cap`; that agent may name its own. In the
+example above, an author on `quick` steps from `medium` to `high`, then becomes `deep`. The
+machine file is refused when `escalate_to` names an agent that is not listed, or when a
+ladder comes back to an agent already on it. A `permission` is held to the runtime of every
+agent on a role's ladder, not only the first. With no `escalate_to`, the ladder ends at the
+cap. `docs/settings.md`, "Escalation", has every step and what stops one.
 
 ## Where authors work
 
