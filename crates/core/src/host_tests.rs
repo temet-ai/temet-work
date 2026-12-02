@@ -203,6 +203,7 @@ impl Part for Places {
                     crate::model::Addresses {
                         issues: at(self.issues),
                         code: at(self.code),
+                        ..Default::default()
                     },
                 )
             })
@@ -233,6 +234,7 @@ fn each_round_the_parts_addresses_are_put_in_the_world_and_the_first_part_wins()
         crate::model::Addresses {
             issues: Some("https://tracker.example.com/ankh".into()),
             code: Some("https://git.example.com/ankh".into()),
+            ..Default::default()
         }
     );
 }
@@ -1102,4 +1104,441 @@ fn a_failed_removal_is_listed_while_it_is_asked_for_and_goes_once_its_project_le
     .expect("project removed");
     h.advance(4).expect("tick");
     assert_eq!(line(&h), None, "{:?}", h.problems());
+}
+
+/// Delivers notices by keeping them, as a part that posts them would.
+#[derive(Clone, Default)]
+struct Bell {
+    told: Arc<Mutex<Vec<crate::notice::Notice>>>,
+    problem: Arc<Mutex<Option<String>>>,
+}
+
+impl Bell {
+    fn told(&self) -> Vec<crate::notice::Notice> {
+        self.told.lock().expect("told").clone()
+    }
+}
+
+impl Part for Bell {
+    fn id(&self) -> &'static str {
+        "bell"
+    }
+    fn delivers_notices(&self) -> bool {
+        true
+    }
+    fn carry_out(&mut self, effect: &Effect, _world: &World, _now_ms: u64) -> Outcome {
+        let Effect::Notify { notice } = effect else {
+            return Outcome::NotMine;
+        };
+        self.told.lock().expect("told").push(notice.clone());
+        Outcome::done()
+    }
+    fn problem(&self) -> Option<String> {
+        self.problem.lock().expect("problem").clone()
+    }
+}
+
+/// Reports the events it is given once, at the next call of `due`, and lists
+/// the problem it is set to.
+#[derive(Clone, Default)]
+struct Feed {
+    events: Arc<Mutex<Vec<Event>>>,
+    problem: Arc<Mutex<Option<String>>>,
+}
+
+impl Part for Feed {
+    fn id(&self) -> &'static str {
+        "feed"
+    }
+    fn due(&mut self, _world: &World, _now_ms: u64) -> Due {
+        Due {
+            events: std::mem::take(&mut *self.events.lock().expect("events")),
+            ..Due::nothing()
+        }
+    }
+    fn problem(&self) -> Option<String> {
+        self.problem.lock().expect("problem").clone()
+    }
+}
+
+fn notifying() -> Vec<Event> {
+    vec![
+        Event::ProjectAdded {
+            project: ProjectId::new("ankh"),
+            tracker: "fake".into(),
+            name: "city/ankh".into(),
+            code_host: None,
+            repo: None,
+        },
+        Event::SettingSet {
+            scope: crate::settings::Scope::Project(ProjectId::new("ankh")),
+            role: None,
+            key: "notify".into(),
+            value: crate::settings::Value::Text("env:HOOK".into()),
+            by: "person".into(),
+        },
+    ]
+}
+
+fn sync_in_m1(key: &str, closed: bool) -> Event {
+    Event::IssueSynced {
+        issue: IssueId::new("ankh", key),
+        title: format!("Mend clock {key}"),
+        milestone: Some(MilestoneId::new("m1")),
+        depends_on: vec![],
+        order: 1,
+        closed,
+    }
+}
+
+fn the_watch() -> Event {
+    Event::GroupCreated {
+        group: GroupId::new("watch"),
+        name: "Night watch".into(),
+        projects: vec![ProjectId::new("ankh")],
+        areas: Vec::new(),
+        milestones: vec![MilestoneId::new("m1")],
+        refining_at_once: 1,
+        model: None,
+        queue_low: None,
+        investigate_every: None,
+        does: None,
+        agents: Default::default(),
+    }
+}
+
+fn ready_for_review() -> Event {
+    Event::PullRequestReady {
+        issue: IssueId::new("ankh", "1"),
+        pull: None,
+        pulls: Default::default(),
+        replies: Vec::new(),
+    }
+}
+
+fn reviewed(round: u8, approve: bool) -> Event {
+    Event::ReviewFinished {
+        issue: IssueId::new("ankh", "1"),
+        round,
+        verdict: if approve {
+            crate::Verdict::Approve
+        } else {
+            crate::Verdict::Block {
+                points: vec!["the pendulum still sticks".into()],
+            }
+        },
+        failed: None,
+        open: None,
+    }
+}
+
+/// The events that take issue 1 from new to done, one stage at a time.
+fn new_to_done() -> Vec<Event> {
+    let mut events = notifying();
+    events.extend([
+        sync_in_m1("1", false),
+        the_watch(),
+        Event::PlanWritten {
+            issue: IssueId::new("ankh", "1"),
+            plan: Plan::default(),
+        },
+        Event::FolderAdded {
+            folder: FolderId::new("f1"),
+            project: ProjectId::new("ankh"),
+            machine: MachineId::new("morpork"),
+            path: "/srv/ankh/f1".into(),
+            kind: Default::default(),
+        },
+        ready_for_review(),
+        reviewed(1, false),
+        ready_for_review(),
+        reviewed(2, true),
+        Event::ChecksFinished {
+            issue: IssueId::new("ankh", "1"),
+            passed: true,
+            failing: vec![],
+        },
+        Event::Merged {
+            issue: IssueId::new("ankh", "1"),
+            repo: None,
+        },
+    ]);
+    events
+}
+
+fn moves(told: &[crate::notice::Notice]) -> Vec<(Stage, Stage)> {
+    told.iter()
+        .filter_map(|n| match n {
+            crate::notice::Notice::Stage {
+                issue,
+                from,
+                to,
+                title,
+            } => {
+                assert_eq!((issue.key.as_str(), title.as_str()), ("1", "Mend clock 1"));
+                Some((*from, *to))
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+use crate::model::Stage;
+
+#[test]
+fn each_stage_change_is_one_notice_in_order() {
+    let bell = Bell::default();
+    let mut h = Host::new(
+        World::default(),
+        vec![Box::new(bell.clone())],
+        Box::new(Shared::default()),
+    );
+    for e in new_to_done() {
+        h.handle(0, e).expect("handle");
+    }
+    assert_eq!(
+        moves(&bell.told()),
+        [
+            (Stage::New, Stage::Refining),
+            (Stage::Refining, Stage::Ready),
+            (Stage::Ready, Stage::Working),
+            (Stage::Working, Stage::InReview { round: 1 }),
+            (Stage::InReview { round: 1 }, Stage::Fixing { round: 1 }),
+            (Stage::Fixing { round: 1 }, Stage::InReview { round: 2 }),
+            (Stage::InReview { round: 2 }, Stage::Merging),
+            (Stage::Merging, Stage::Done),
+        ]
+    );
+}
+
+#[test]
+fn one_batch_that_moves_an_issue_twice_gives_two_notices() {
+    let (bell, feed) = (Bell::default(), Feed::default());
+    let mut h = Host::new(
+        World::default(),
+        vec![Box::new(bell.clone()), Box::new(feed.clone())],
+        Box::new(Shared::default()),
+    );
+    let events = new_to_done();
+    for e in &events[..6] {
+        h.handle(0, e.clone()).expect("handle");
+    }
+    let before = bell.told().len();
+    feed.events
+        .lock()
+        .expect("events")
+        .extend([ready_for_review(), reviewed(1, false)]);
+    h.advance(0).expect("advance");
+    assert_eq!(
+        moves(&bell.told()[before..]),
+        [
+            (Stage::Working, Stage::InReview { round: 1 }),
+            (Stage::InReview { round: 1 }, Stage::Fixing { round: 1 }),
+        ]
+    );
+}
+
+#[test]
+fn an_issue_first_seen_by_a_sync_gives_no_notice() {
+    let bell = Bell::default();
+    let mut h = Host::new(
+        World::default(),
+        vec![Box::new(bell.clone())],
+        Box::new(Shared::default()),
+    );
+    for e in notifying() {
+        h.handle(0, e).expect("handle");
+    }
+    h.handle(0, sync_in_m1("1", false)).expect("open");
+    h.handle(0, sync_in_m1("2", true)).expect("done");
+    assert_eq!(
+        h.world().issues[&IssueId::new("ankh", "2")].stage,
+        Stage::Done
+    );
+    assert!(bell.told().is_empty(), "{:?}", bell.told());
+}
+
+#[test]
+fn a_host_started_on_a_log_gives_no_notice_for_what_it_holds() {
+    let bell = Bell::default();
+    let (world, _) = World::replay(&new_to_done());
+    let mut h = Host::new(
+        world,
+        vec![Box::new(bell.clone())],
+        Box::new(Shared::default()),
+    );
+    h.advance(0).expect("advance");
+    h.advance(1_000).expect("advance");
+    assert!(bell.told().is_empty(), "{:?}", bell.told());
+}
+
+#[test]
+fn with_no_project_sending_notices_no_stage_change_is_told() {
+    let bell = Bell::default();
+    let mut h = Host::new(
+        World::default(),
+        vec![Box::new(bell.clone())],
+        Box::new(Shared::default()),
+    );
+    for e in new_to_done()
+        .into_iter()
+        .filter(|e| !matches!(e, Event::SettingSet { .. }))
+    {
+        h.handle(0, e).expect("handle");
+    }
+    assert!(moves(&bell.told()).is_empty());
+}
+
+#[test]
+fn a_choice_recorded_gives_one_notice_with_the_question_and_the_option_taken() {
+    let bell = Bell::default();
+    let mut h = Host::new(
+        World::default(),
+        vec![Box::new(bell.clone())],
+        Box::new(Shared::default()),
+    );
+    for e in notifying() {
+        h.handle(0, e).expect("handle");
+    }
+    h.handle(0, sync_in_m1("1", false)).expect("sync");
+    let choice = crate::model::Decision {
+        id: crate::ids::DecisionId(1),
+        issue: IssueId::new("ankh", "1"),
+        by: AgentId::new("author-1"),
+        kind: crate::model::DecisionKind::Choice,
+        question: "Which spring".into(),
+        options: vec!["the brass one".into(), "the steel one".into()],
+        chosen: 1,
+        reason: "steel keeps its tension".into(),
+        overturned_to: None,
+        overturn_reason: String::new(),
+        cost: None,
+        point: None,
+    };
+    h.handle(0, Event::DecisionMade { decision: choice })
+        .expect("decided");
+    assert_eq!(
+        bell.told(),
+        [crate::notice::Notice::Decision {
+            issue: IssueId::new("ankh", "1"),
+            title: "Mend clock 1".into(),
+            question: "Which spring".into(),
+            took: "the steel one".into(),
+        }]
+    );
+}
+
+#[test]
+fn a_problem_line_that_appears_gives_one_notice_and_one_that_stays_none() {
+    let (bell, feed) = (Bell::default(), Feed::default());
+    let mut h = Host::new(
+        World::default(),
+        vec![Box::new(bell.clone()), Box::new(feed.clone())],
+        Box::new(Shared::default()),
+    );
+    let set = |p: Option<&str>| *feed.problem.lock().expect("problem") = p.map(String::from);
+    let told = || bell.told().len();
+    h.advance(0).expect("the first batch");
+    set(Some("the tracker cannot be reached"));
+    h.advance(1).expect("advance");
+    assert_eq!(
+        bell.told(),
+        [crate::notice::Notice::problem(
+            "feed",
+            "the tracker cannot be reached"
+        )]
+    );
+    for n in 2..12 {
+        if n == 5 {
+            set(Some("the tracker still cannot be reached"));
+        }
+        h.advance(n).expect("advance");
+    }
+    assert_eq!(
+        told(),
+        1,
+        "a line that stays, or changes its text, gives none"
+    );
+    set(None);
+    h.advance(12).expect("advance");
+    set(Some("the tracker cannot be reached"));
+    h.advance(13).expect("advance");
+    assert_eq!(told(), 2, "a line that came back after it was cleared");
+    // The delivering part's own problem never gives a notice.
+    *bell.problem.lock().expect("problem") = Some("notify env:HOOK: status 500".into());
+    h.advance(14).expect("advance");
+    assert_eq!(told(), 2);
+    assert!(h.problems().contains_key("bell"));
+}
+
+#[test]
+fn problems_there_when_the_host_starts_give_no_notice() {
+    let (bell, feed) = (Bell::default(), Feed::default());
+    *feed.problem.lock().expect("problem") = Some("the tracker cannot be reached".into());
+    let mut h = Host::new(
+        World::default(),
+        vec![Box::new(bell.clone()), Box::new(feed.clone())],
+        Box::new(Shared::default()),
+    );
+    h.advance(0).expect("advance");
+    h.advance(1).expect("advance");
+    assert!(bell.told().is_empty());
+}
+
+#[test]
+fn an_issue_that_starts_waiting_on_a_person_to_merge_gives_one_notice() {
+    let bell = Bell::default();
+    let mut h = Host::new(
+        World::default(),
+        vec![Box::new(bell.clone())],
+        Box::new(Shared::default()),
+    );
+    let mut events = new_to_done();
+    events.insert(
+        2,
+        Event::SettingSet {
+            scope: crate::settings::Scope::Project(ProjectId::new("ankh")),
+            role: None,
+            key: "merged_by".into(),
+            value: crate::settings::Value::Text("person".into()),
+            by: "person".into(),
+        },
+    );
+    // The author names pull request 57; the daemon does not merge it.
+    for e in &mut events {
+        if let Event::PullRequestReady { pulls, .. } = e {
+            pulls.insert(ProjectId::new("ankh"), "57".into());
+        }
+    }
+    let merged = events.pop().expect("the merge");
+    for e in events {
+        h.handle(0, e).expect("handle");
+    }
+    assert_eq!(
+        h.world().issues[&IssueId::new("ankh", "1")].stage,
+        Stage::Merging
+    );
+    let waits = |told: &[crate::notice::Notice]| {
+        told.iter()
+            .filter(|n| matches!(n, crate::notice::Notice::ToMerge { .. }))
+            .cloned()
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        waits(&bell.told()),
+        [crate::notice::Notice::ToMerge {
+            issue: IssueId::new("ankh", "1"),
+            title: "Mend clock 1".into(),
+            repo: ProjectId::new("ankh"),
+            number: "57".into(),
+        }]
+    );
+    // Further batches while it waits tell nothing more; the merge is a stage change.
+    h.advance(1_000).expect("advance");
+    h.handle(2_000, merged).expect("merged");
+    assert_eq!(waits(&bell.told()).len(), 1);
+    assert_eq!(
+        moves(&bell.told()).last(),
+        Some(&(Stage::Merging, Stage::Done))
+    );
 }

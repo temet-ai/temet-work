@@ -726,6 +726,13 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "2bf50223579dc7cdcfb3bfcacf7069ff68243f8c363f62ffa99cf000a6b9c451"
 
 [[package]]
+name = "notify"
+version = "0.0.1"
+dependencies = [
+ "temet-work-core",
+]
+
+[[package]]
 name = "num-traits"
 version = "0.2.19"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1216,6 +1223,7 @@ dependencies = [
  "jira",
  "listenfd",
  "mike",
+ "notify",
  "opencode",
  "runner",
  "rustix",
@@ -1228,6 +1236,7 @@ dependencies = [
  "tokio",
  "toml",
  "tracker",
+ "webhook",
 ]
 
 [[package]]
@@ -1576,6 +1585,16 @@ checksum = "5a6580f308b1fad9207618087a65c04e7a10bc77e02c8e84e9b00dd4b12fa0bb"
 dependencies = [
  "js-sys",
  "wasm-bindgen",
+]
+
+[[package]]
+name = "webhook"
+version = "0.0.1"
+dependencies = [
+ "notify",
+ "reqwest",
+ "serde_json",
+ "tokio",
 ]
 
 [[package]]

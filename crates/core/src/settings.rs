@@ -323,7 +323,7 @@ const PERMISSIONS: &[&str] = &[
 ];
 
 /// Every setting, in the order they are listed.
-pub const SPECS: [Spec; 19] = [
+pub const SPECS: [Spec; 20] = [
     Spec {
         key: "runtime",
         kind: Kind::Text,
@@ -503,7 +503,37 @@ pub const SPECS: [Spec; 19] = [
         per_role: false,
         levels: ONLY_PROJECT,
     },
+    Spec {
+        key: "notify",
+        kind: Kind::Text,
+        about: "where the project's notices go: env:NAME or file:PATH, the environment \
+                variable or file that holds the webhook's address, read at each post; one \
+                notice for each stage change, decision recorded and problem line",
+        agents: Agents::MayNot(
+            "it decides where what happens to the project's issues is sent, outside the \
+             daemon's machine",
+        ),
+        per_role: false,
+        levels: ONLY_PROJECT,
+    },
 ];
+
+/// The setting that names where a project's notices go ([`crate::notice`]).
+pub const NOTIFY: &str = "notify";
+
+/// Refuses a `notify` value that is not `env:NAME` or `file:PATH`. The message
+/// never repeats the value, since a literal address carries its key.
+fn check_reference(value: &str) -> Result<(), String> {
+    let named = |rest: Option<&str>| rest.is_some_and(|r| !r.trim().is_empty());
+    if named(value.strip_prefix("env:")) || named(value.strip_prefix("file:")) {
+        return Ok(());
+    }
+    Err(format!(
+        "{NOTIFY} takes env:NAME or file:PATH, the environment variable or the file that holds \
+         the webhook's address, never the address itself: an address carries its key, and a \
+         setting is logged and shown"
+    ))
+}
 
 /// Every setting the daemon knows.
 pub fn specs() -> impl Iterator<Item = &'static Spec> {
@@ -607,6 +637,7 @@ pub fn check_value(key: &str, value: &Value) -> Result<(), String> {
         (Kind::Count(min), _) => wrong(&format!("a whole number, at least {min}")),
         (Kind::OneOf(words), Value::Text(t)) if words.contains(&t.as_str()) => Ok(()),
         (Kind::OneOf(words), _) => wrong(&format!("one of {}", words.join(", "))),
+        (Kind::Text, Value::Text(t)) if key == NOTIFY && !t.trim().is_empty() => check_reference(t),
         (Kind::Text, Value::Text(t)) if !t.trim().is_empty() => Ok(()),
         (Kind::Text, _) => wrong("a word or a command"),
     }
@@ -677,6 +708,19 @@ pub fn parse_value(key: &str, raw: &str) -> Result<Value, String> {
 }
 
 impl World {
+    /// Where `project`'s notices go, as its `notify` setting names it
+    /// (`env:NAME` or `file:PATH`); none when it sends none.
+    pub fn notify_reference(&self, project: &crate::ids::ProjectId) -> Option<String> {
+        self.text_at(&Scope::Project(project.clone()), None, "notify")
+    }
+
+    /// Whether any project sends notices.
+    pub fn notifies(&self) -> bool {
+        self.projects
+            .keys()
+            .any(|p| self.notify_reference(p).is_some())
+    }
+
     /// Refuses a value that names a service this build does not have, or a
     /// model for a runtime it does not have, and says which ones it has.
     pub fn check_choice(&self, key: &str, value: &Value) -> Result<(), String> {
@@ -1485,6 +1529,27 @@ mod level {
     }
 
     #[test]
+    fn notify_takes_a_variable_or_a_file_and_never_repeats_an_address() {
+        for ok in ["env:HOOK", "file:/home/vimes/.config/hook"] {
+            assert_eq!(
+                parse_value("notify", ok),
+                Ok(Value::Text(ok.into())),
+                "{ok}"
+            );
+        }
+        for refused in ["https://hooks.example.com/x", "env:", "file: ", "HOOK"] {
+            let why = parse_value("notify", refused).expect_err(refused);
+            assert!(why.contains("env:NAME or file:PATH"), "{why}");
+            if refused.len() > 6 {
+                assert!(!why.contains(refused), "it repeats the value: {why}");
+            }
+        }
+        let spec = spec("notify").expect("a setting");
+        assert_eq!(spec.levels, &[Level::Project]);
+        assert!(matches!(spec.agents, Agents::MayNot(_)));
+    }
+
+    #[test]
     fn only_a_person_sets_ci_investigate_permission_review_rounds_runner_runtime_setup_and_briefs()
     {
         let mut keys: Vec<&str> = specs()
@@ -1499,6 +1564,7 @@ mod level {
                 "ci",
                 "investigate",
                 "merged_by",
+                "notify",
                 "permission",
                 "review_rounds",
                 "runner",
@@ -1546,6 +1612,7 @@ mod level {
             "investigate",
             "setup",
             "webhook_channel",
+            "notify",
         ];
         for (keys, per_role) in [(&per[..], true), (&every[..], false)] {
             for key in keys {

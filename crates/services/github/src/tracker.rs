@@ -258,6 +258,10 @@ impl Tracker for GitHub {
         Some(format!("https://{}/{project}/issues", self.host))
     }
 
+    fn issue_address(&self, project: &str) -> Option<String> {
+        Some(format!("https://{}/{project}/issues/{{}}", self.host))
+    }
+
     fn closed<'a>(&'a self, project: &'a str, key: &'a str) -> Call<'a, bool> {
         Box::pin(async move {
             // The issues API answers for a pull request's number too, closed once
@@ -604,6 +608,21 @@ mod tests {
         fn writable_issue(&self) -> Option<String> {
             None
         }
+    }
+
+    #[test]
+    fn an_issue_is_on_github_by_its_number() {
+        let fake = Fake::new();
+        let gh = fake.github().host("git.example.com");
+        let template = gh.issue_address("ankh-morpork/watch").expect("a template");
+        assert_eq!(
+            template,
+            "https://git.example.com/ankh-morpork/watch/issues/{}"
+        );
+        assert_eq!(
+            template.replace("{}", "12"),
+            "https://git.example.com/ankh-morpork/watch/issues/12"
+        );
     }
 
     #[test]

@@ -64,6 +64,8 @@ pub struct ProjectConf {
     pub authors: Authors,
     /// The address its webhook deliveries stream from.
     pub webhook_channel: Option<String>,
+    /// Where its notices go: `env:NAME` or `file:PATH`.
+    pub notify: Option<String>,
     /// Its checkouts on other machines.
     pub checkouts: Vec<CheckoutConf>,
     /// This machine's settings for it.
@@ -620,6 +622,7 @@ impl Config {
                 "path",
                 "authors",
                 "webhook_channel",
+                "notify",
                 "settings",
                 "checkout",
             ],
@@ -667,6 +670,10 @@ impl Config {
             webhook_channel: p
                 .get("webhook_channel")
                 .map(|v| word(v, &format!("{at} webhook_channel")))
+                .transpose()?,
+            notify: p
+                .get("notify")
+                .map(|v| word(v, &format!("{at} notify")))
                 .transpose()?,
             checkouts,
             settings: p.get("settings").and_then(toml::Value::as_table).cloned(),
@@ -1121,8 +1128,14 @@ impl Config {
             }
             if let Some(channel) = &p.webhook_channel {
                 out.insert(
-                    (scope, None, "webhook_channel".into()),
+                    (scope.clone(), None, "webhook_channel".into()),
                     value_of("webhook_channel", &toml::Value::String(channel.clone()))?,
+                );
+            }
+            if let Some(reference) = &p.notify {
+                out.insert(
+                    (scope.clone(), None, "notify".into()),
+                    value_of("notify", &toml::Value::String(reference.clone()))?,
                 );
             }
         }

@@ -72,6 +72,7 @@ which is the one in effect.
 | `setup` | the project file, `[checkout] setup` | no | project | none | the part that readies a folder, which runs it in each worktree, or the main folder, before an author starts there (`docs/configuration.md`, "Where authors work") |
 | `brief` | the project file, `[briefs] ROLE`: the text of the file it names | yes | project | none | each role's brief, under the project's name |
 | `webhook_channel` | the machine file, `[[project]] webhook_channel` | no | project | none: the project is read every `sync_every` and `ci_every` | the tracker and code-host parts, which read the project when a delivery on the channel says something changed, and not on `sync_every` or `ci_every` while it is connected (`docs/configuration.md`, "A webhook channel") |
+| `notify` | the machine file, `[[project]] notify` | no | project | none: the project sends no notices | the notify part, which posts one text for each of the project's stage changes and decisions, and for each problem line, to the address the variable (`env:NAME`) or file (`file:PATH`) holds, read at each post (`docs/configuration.md`, "Notices to a webhook") |
 
 `temet-work settings` lists the same keys. A setting with no value and no built-in value,
 such as `setup`, is left out of the listing.
@@ -94,7 +95,9 @@ setting out when there is none. `temet-work unset` removes it, such as
 `temet-work unset radar#44 sync_every`. A refiner's `set` or plan that names
 `investigate` is refused because only a person sets it. `webhook_channel`, `setup` and
 `brief` are read for a project alone, since each belongs to one repository, and only a
-person sets them.
+person sets them. So is `notify`, which takes `env:NAME` or `file:PATH` and refuses a literal
+address without repeating it: `temet-work set watch notify env:WATCH_HOOK`, or
+`temet-work set watch notify file:/home/vimes/.config/temet-work/watch-hook`.
 
 ## What each runtime takes
 
@@ -379,6 +382,7 @@ not recorded:
 | `setup` | it is a command run in every checkout before its author starts |
 | `brief` | it is text written into every later brief of that role |
 | `webhook_channel` | it decides who carries the repository's events, and whether the project is read on a timer |
+| `notify` | it decides where what happens to the project's issues is sent, outside the daemon's machine |
 
 The project file is a person's too: `temet-work ready` refuses an author's pull request that
 changes a file under `.temet-work/`, and the merge refuses one that a commit pushed after the

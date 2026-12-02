@@ -48,7 +48,7 @@ const UI_WORDS: [&str; 7] = [
 ];
 
 /// Part names that are everyday words elsewhere: only their crate path counts.
-const WORDS: [&str; 4] = ["store", "tracker", "runner", "harness"];
+const WORDS: [&str; 5] = ["store", "tracker", "runner", "harness", "notify"];
 
 #[derive(PartialEq)]
 enum Kind {
@@ -488,9 +488,13 @@ fn the_app_depends_on_the_core_only() {
                 .and_then(toml::Value::as_str)
                 .unwrap_or(name);
             let path = spec.get("path").and_then(toml::Value::as_str);
-            let ours = members.iter().any(|m| m == package)
-                || package.starts_with(&format!("{APP}-"))
-                || path.is_some();
+            // A crate from the registry is not ours, whatever its name: the
+            // app's `notify` is the file watcher, not the notify part.
+            let registry = spec.is_str() || (path.is_none() && spec.get("version").is_some());
+            let ours = !registry
+                && (members.iter().any(|m| m == package)
+                    || package.starts_with(&format!("{APP}-"))
+                    || path.is_some());
             if ours && !allowed.iter().any(|a| a == package) {
                 found.push(format!("[{table}] {name}"));
             }

@@ -255,14 +255,16 @@ fn every_setting_is_accepted_in_one_file_and_refused_in_the_other_naming_its_fil
             settings::Kind::Flag => "true".to_string(),
             settings::Kind::Count(min) => (min + 1).to_string(),
             settings::Kind::OneOf(words) => format!("\"{}\"", words[0]),
+            // A notice's address is named by a variable or a file.
+            settings::Kind::Text if spec.key == "notify" => "\"env:HOOK\"".to_string(),
             settings::Kind::Text => "\"x\"".to_string(),
         };
         let key = files::home(spec.key);
         let machine = match spec.key {
             // The project-level only key of the machine file lives on [[project]].
-            "webhook_channel" => Config::parse(&ROTA.replace(
+            "webhook_channel" | "notify" => Config::parse(&ROTA.replace(
                 "authors = 2\n",
-                &format!("authors = 2\nwebhook_channel = {value}\n"),
+                &format!("authors = 2\n{} = {value}\n", spec.key),
             )),
             k => Config::parse(&rota(&format!("{k} = {value}"))),
         };
