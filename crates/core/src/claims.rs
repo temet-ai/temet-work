@@ -43,15 +43,19 @@ pub struct Claims {
 
 impl Claims {
     /// Whether this daemon writes the events and rows of `stream`: it holds
-    /// it, or it is an issue no other daemon holds of a project it holds.
+    /// it, or no other daemon does and it holds what covers it. The holder of
+    /// the global stream covers a project no daemon holds, as a new one its
+    /// configuration adds, and a project's holder covers its issues no daemon
+    /// holds, as a new one its tracker brings, until the claimer takes them.
     pub fn writes(&self, stream: &Stream) -> bool {
+        let free = |s: &Stream| !self.others.contains_key(s);
+        let project = |p: &ProjectId| {
+            self.projects.contains(p) || (self.global && free(&Stream::Project(p.clone())))
+        };
         match stream {
             Stream::Global => self.global,
-            Stream::Project(p) => self.projects.contains(p),
-            Stream::Issue(i) => {
-                self.issues.contains(i)
-                    || (!self.others.contains_key(stream) && self.projects.contains(&i.project))
-            }
+            Stream::Project(p) => project(p),
+            Stream::Issue(i) => self.issues.contains(i) || (free(stream) && project(&i.project)),
         }
     }
 

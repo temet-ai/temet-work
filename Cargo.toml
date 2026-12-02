@@ -139,7 +139,7 @@ jsonl = { workspace = true, optional = true }
 postgres = { workspace = true, optional = true }
 # waitid, to stop a child that runs too long while another thread waits on it.
 # uname, for the machine's name, which names the daemon in its database.
-rustix = { workspace = true, features = ["process", "system"] }
+rustix = { workspace = true, features = ["process", "system", "time"] }
 
 # inotify, to read the configuration again when it is saved.
 [target.'cfg(target_os = "linux")'.dependencies]

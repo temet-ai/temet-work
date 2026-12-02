@@ -13,7 +13,7 @@ pub mod history;
 pub mod tests;
 
 pub use contract::{Call, Pruned, Retention, Store, StoreError};
-pub use fake::Fake;
+pub use fake::{Fake, LEASE_MS};
 /// The core, for a store service, which depends on this part only: its
 /// events, the world it replays and the objects it keeps.
 pub use temet_work_core as core;

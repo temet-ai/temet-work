@@ -157,10 +157,14 @@ fn a_stream_gained_is_written_whole_in_the_next_batch() {
 
 #[test]
 fn two_daemons_never_give_out_one_id() {
-    let mut ankh = World::default();
-    ankh.claims = Some(holding("ankh", &[], &[]));
-    let mut lancre = World::default();
-    lancre.claims = Some(holding("lancre", &[], &[]));
+    let ankh = World {
+        claims: Some(holding("ankh", &[], &[])),
+        ..World::default()
+    };
+    let lancre = World {
+        claims: Some(holding("lancre", &[], &[])),
+        ..World::default()
+    };
     assert_eq!(ankh.agent_id(Role::Author, 3), agent("author-ankh-3"));
     assert_ne!(
         ankh.agent_id(Role::Author, 3),

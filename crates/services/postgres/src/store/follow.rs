@@ -91,7 +91,9 @@ impl State {
                 let (page, below) = self.store.page(self.cursor, &self.kinds, PAGE).await?;
                 self.fresh = false;
                 self.owed.retain(|x| *x >= below);
-                if !page.events.is_empty() {
+                // An event this build cannot read stops the follower in front
+                // of it: the page says so, and the cursor stays before it.
+                if !page.events.is_empty() || page.unread.is_some() {
                     self.cursor = page.next;
                     self.wait = Duration::from_millis(50);
                     if page.more {

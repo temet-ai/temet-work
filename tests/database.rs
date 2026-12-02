@@ -136,8 +136,8 @@ fn a_daemon_starts_from_ten_thousand_imported_events_without_reading_them() {
     let n = log(&file, synced(10_000));
     assert_eq!(n, 10_000);
     db.import(&dir, &file);
-    // The reads of events go through pg_snapshot_xmin; a start sends none.
-    let reads = db.calls_like("%pg_snapshot_xmin%");
+    // The reads of events go from a cursor; a start sends none.
+    let reads = db.calls_like("%(xid, position) >%");
     let started = Instant::now();
     let project = "[[project]]\nid = \"ankh\"\nrepo = \"github:ankh-morpork/watch\"\n\
                    path = \"/srv/ankh\"\n";
@@ -145,7 +145,7 @@ fn a_daemon_starts_from_ten_thousand_imported_events_without_reading_them() {
     let took = started.elapsed();
     assert!(out.status.success(), "{out:?}");
     assert_eq!(
-        db.calls_like("%pg_snapshot_xmin%"),
+        db.calls_like("%(xid, position) >%"),
         reads,
         "the start read events"
     );

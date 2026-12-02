@@ -61,6 +61,13 @@ pub enum Input {
     },
     /// The socket stopped listening.
     Closed,
+    /// The claims the daemon holds in the store it shares, as the writer's
+    /// claimer last renewed and took them ([`crate::claimer`]).
+    #[cfg(feature = "store")]
+    Claims(temet_work_core::Claims),
+    /// Events other daemons committed to the store it shares.
+    #[cfg(feature = "store")]
+    Followed(store::contract::Page),
 }
 
 /// Where the loop lists a configuration file it refused on a reload.
@@ -76,6 +83,10 @@ struct Watched {
     path: PathBuf,
     applied: String,
 }
+
+/// How often, at least, a loop that shares its store looks at its renewals.
+#[cfg(feature = "store")]
+const PAUSE_CHECK_MS: u64 = 1_000;
 
 /// How many inputs wait in the inbox before their senders wait too.
 const INBOX: usize = 1024;
@@ -141,6 +152,10 @@ pub struct Daemon {
     /// Whether each save is held to this machine ([`true_here`]): outside the
     /// test sandbox, or when a test asks ([`Daemon::check_here`]).
     check_here: bool,
+    /// The store it shares with other daemons, when it does
+    /// ([`Daemon::share`]).
+    #[cfg(feature = "store")]
+    shared: Option<crate::shared::Shared>,
 }
 
 /// The time now, in milliseconds since the Unix epoch.
@@ -191,7 +206,18 @@ impl Daemon {
             clock,
             config: None,
             check_here: crate::check::checks_here(),
+            #[cfg(feature = "store")]
+            shared: None,
         }
+    }
+
+    /// Works a store shared with other daemons: decides only under the
+    /// claims `shared` holds, which the writer's claimer keeps up, and
+    /// applies what the other daemons commit.
+    #[cfg(feature = "store")]
+    pub fn share(&mut self, shared: crate::shared::Shared) {
+        self.host.set_claims(Some(shared.claims().clone()));
+        self.shared = Some(shared);
     }
 
     /// Holds each save of the configuration to this machine, or not, whatever
@@ -337,9 +363,15 @@ impl Daemon {
                 starter: self.starter.clone(),
                 views: Arc::clone(&self.views),
                 dead: None,
+                #[cfg(feature = "store")]
+                claimer: self.shared.as_mut().and_then(|s| s.take_claimer()),
             }
             .run(),
         );
+        #[cfg(feature = "store")]
+        if let Some(shared) = &self.shared {
+            self.follow(shared.from())?;
+        }
         let mut replies: Vec<(Pending, Reply)> = Vec::new();
         let ended = self.serve(&to_writer, &mut replies).await;
         if let Ok(Flushed { batch, .. }) = self.host.flush((self.clock)()) {
@@ -351,6 +383,35 @@ impl Daemon {
         drop(to_writer);
         let _ = writer.await;
         ended.map(|never| match never {})
+    }
+
+    /// Reads the events other daemons commit from `from` on, away from the
+    /// loop, and hands each page to it ([`Input::Followed`]). A page that
+    /// stops at an event this build cannot read is the last.
+    #[cfg(feature = "store")]
+    fn follow(&self, from: store::contract::Cursor) -> Result<(), String> {
+        let mut follower = self.keep.follow(from)?;
+        let tx = self.tx.clone();
+        tokio::spawn(async move {
+            loop {
+                match follower.next().await {
+                    Ok(page) => {
+                        let last = page.unread.is_some();
+                        if tx.send(Input::Followed(page)).await.is_err() || last {
+                            return;
+                        }
+                    }
+                    Err(e) => {
+                        eprintln!(
+                            "temet-workd: reading what other daemons commit failed, and is \
+                             tried again in a second: {e}"
+                        );
+                        tokio::time::sleep(Duration::from_secs(1)).await;
+                    }
+                }
+            }
+        });
+        Ok(())
     }
 
     /// Hands a batch, with what waits on it, to the writer.
@@ -382,11 +443,19 @@ impl Daemon {
         replies: &mut Vec<(Pending, Reply)>,
     ) -> Result<std::convert::Infallible, String> {
         loop {
+            #[cfg(feature = "store")]
+            if let Some(shared) = &mut self.shared {
+                shared.check_pause(&mut self.host);
+            }
             let Flushed {
                 jobs,
                 next_ms,
                 batch,
             } = self.host.flush((self.clock)())?;
+            #[cfg(feature = "store")]
+            if let Some(shared) = &self.shared {
+                shared.want(self.host.world());
+            }
             let view = self.view_line();
             self.send(to_writer, batch, replies, jobs, view);
             self.print_problems();
@@ -409,6 +478,17 @@ impl Daemon {
                 world.number_at(&global, None, "keep_agent_changes"),
                 world.number_at(&global, None, "keep_writes"),
             );
+            // Sharing a store, the loop looks at its renewals at least this
+            // often, so it pauses in time while nothing comes in.
+            #[cfg(feature = "store")]
+            let next_ms = match &self.shared {
+                Some(_) => Some(
+                    next_ms
+                        .unwrap_or(u64::MAX)
+                        .min((self.clock)() + PAUSE_CHECK_MS),
+                ),
+                None => next_ms,
+            };
             let first = match next_ms {
                 Some(at) => {
                     let wait = Duration::from_millis(at.saturating_sub((self.clock)()).max(1));
@@ -468,6 +548,10 @@ impl Daemon {
                 format!("a commit failed ({why}), and loading the store again failed: {e}")
             })?
             .ok_or_else(|| format!("a commit failed ({why}), and there is no store to load"))?;
+        #[cfg(feature = "store")]
+        if let Some(shared) = &mut self.shared {
+            shared.loaded(&loaded.after);
+        }
         let world = World::from_loaded(loaded, self.host.world().catalog.clone());
         let jobs = self.host.reload(world);
         self.host.rows_left_in_store();
@@ -502,6 +586,15 @@ impl Daemon {
                 if pending.peer == temet_work_core::Peer::Person {
                     self.host.set_problem(PERSON_TOKEN_PROBLEM, None);
                 }
+                #[cfg(feature = "store")]
+                if let Some(why) = self
+                    .shared
+                    .as_ref()
+                    .and_then(|s| s.refusal(self.host.world(), &pending.request.command))
+                {
+                    self.answered(pending, Answered::Now(Reply::Refused { why }), replies);
+                    return Ok(());
+                }
                 let answered = socket::answer_or_defer(
                     &mut self.host,
                     now_ms,
@@ -530,6 +623,18 @@ impl Daemon {
                 return Err(format!("a failed commit was not recovered from: {why}"));
             }
             Input::Closed => return Err("the socket stopped listening".into()),
+            #[cfg(feature = "store")]
+            Input::Claims(claims) => {
+                if let Some(shared) = &mut self.shared {
+                    shared.claimed(&mut self.host, claims);
+                }
+            }
+            #[cfg(feature = "store")]
+            Input::Followed(page) => {
+                if let Some(shared) = &mut self.shared {
+                    shared.followed(&mut self.host, page);
+                }
+            }
         }
         Ok(())
     }

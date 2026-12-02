@@ -1,0 +1,305 @@
+//! Two daemons on one store (#312): each takes its share of the open issues
+//! and starts agents only for its own, each applies the other's events once,
+//! and their worlds agree; one whose renewals stop pauses, one that meets an
+//! event its build cannot read pauses that project, and a claim another
+//! daemon took over keeps the old holder's commits out.
+#![cfg(feature = "store")]
+
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
+
+use store::contract::Cursor;
+use store::{Fake, Store};
+use temet_work::claimer::{Claimer, PAUSE_AFTER_MS, WATCH_LAPSE_MS, Wants};
+use temet_work::shared::Shared;
+use temet_work_core::event::Event;
+use temet_work_core::ids::{AgentId, GroupId, IssueId, MachineId, ProjectId};
+use temet_work_core::model::Role;
+use temet_work_core::work::block_on;
+use temet_work_core::{Host, Stream, World};
+
+static CLOCK: AtomicU64 = AtomicU64::new(1_000_000);
+
+fn clock() -> u64 {
+    CLOCK.load(Ordering::SeqCst)
+}
+
+const NOW: u64 = 1_700_000_000_000;
+
+fn watch() -> ProjectId {
+    ProjectId::new("watch")
+}
+
+fn issue(key: &str) -> IssueId {
+    IssueId::new("watch", key)
+}
+
+/// The night watch with two new issues, each waiting for a refiner.
+fn setup() -> Vec<Event> {
+    let synced = |key: &str, order| Event::IssueSynced {
+        issue: issue(key),
+        title: format!("Gaspode's lamp {key}"),
+        milestone: None,
+        depends_on: vec![],
+        order,
+        closed: false,
+    };
+    vec![
+        Event::ProjectAdded {
+            project: watch(),
+            tracker: "fake".into(),
+            name: "ankh-morpork/watch".into(),
+            code_host: Some("fake".into()),
+            repo: None,
+        },
+        Event::GroupCreated {
+            group: GroupId::new("watch"),
+            name: "Night watch".into(),
+            projects: vec![watch()],
+            areas: Vec::new(),
+            milestones: Vec::new(),
+            refining_at_once: 2,
+            model: None,
+            queue_low: None,
+            investigate_every: None,
+            does: None,
+            agents: Default::default(),
+        },
+        synced("1", 1),
+        synced("2", 2),
+    ]
+}
+
+fn refiner(id: &str, key: &str) -> Event {
+    Event::AgentStarted {
+        agent: AgentId::new(id),
+        group: GroupId::new("watch"),
+        role: Role::Refiner,
+        issue: Some(issue(key)),
+        machine: MachineId::new("morpork"),
+        folder: None,
+        secret_digest: None,
+        runtime: None,
+        model: None,
+        session_id: None,
+    }
+}
+
+/// A daemon over `store`: its host, loaded from the store, and the loop's
+/// side of the shared store, with the claims its claimer took for `wants`.
+struct Daemon {
+    store: Arc<dyn Store>,
+    host: Host,
+    shared: Shared,
+    claimer: Claimer,
+}
+
+impl Daemon {
+    fn start(store: Fake, wants: impl Fn(&World) -> Wants) -> Self {
+        let store: Arc<dyn Store> = Arc::new(store);
+        let loaded = block_on(store.load()).expect("a load");
+        let after = loaded.after.clone();
+        let world = World::from_loaded(loaded, Default::default());
+        let mut claimer = Claimer::new(Arc::clone(&store), clock);
+        let claims = block_on(claimer.turn(&wants(&world))).expect("claims");
+        let mut host = Host::new(world, Vec::new());
+        host.set_claims(Some(claims.clone()));
+        // The test turns the claimer itself, as the writer does.
+        let mut shared = Shared::new(claimer, claims, after, host.world());
+        let (claimer, _wants) = shared.take_claimer().expect("the claimer");
+        Self {
+            store,
+            host,
+            shared,
+            claimer,
+        }
+    }
+
+    fn commit(&mut self) -> Result<(), String> {
+        let batch = self.host.take_batch();
+        block_on(self.store.commit(vec![batch])).map_err(|e| e.0)
+    }
+
+    /// Reads and applies what was committed after `from`.
+    fn follow(&mut self, from: Cursor) {
+        let page = block_on(self.store.events_after(from, Vec::new(), 1_000)).expect("a read");
+        self.shared.followed(&mut self.host, page);
+    }
+
+    fn turn(&mut self) {
+        let claims = block_on(self.claimer.turn(&Wants::of(self.host.world()))).expect("a turn");
+        self.shared.claimed(&mut self.host, claims);
+        self.shared.check_pause(&mut self.host);
+    }
+
+    /// The starts the daemon decided on: with no part to do them, each is
+    /// listed as a problem.
+    fn starts(&mut self) -> Vec<String> {
+        let listed: Vec<String> = self
+            .host
+            .problems()
+            .keys()
+            .filter(|k| k.starts_with("start a"))
+            .cloned()
+            .collect();
+        for k in listed {
+            self.host.set_problem(&k, None);
+        }
+        self.host.recover(NOW).expect("recover");
+        self.host
+            .problems()
+            .keys()
+            .filter(|k| k.starts_with("start a"))
+            .cloned()
+            .collect()
+    }
+}
+
+/// A world's objects, but for what counts the events in the order this
+/// daemon applied them: the count itself, the time of the last one, and the
+/// count at which each agent started. Each daemon applies the other's events
+/// after its own, so these differ; each is written by one daemon only.
+fn comparable(world: &World) -> temet_work_core::Loaded {
+    use temet_work_core::{Object, ObjectKey};
+    let mut objects = world.objects();
+    objects.objects.remove(&ObjectKey::Applied);
+    objects.objects.remove(&ObjectKey::AsOf);
+    for o in objects.objects.values_mut() {
+        if let Object::Agent(a) = o {
+            a.started = 0;
+        }
+    }
+    objects
+}
+
+/// A store holding [`setup`], committed by a lone daemon.
+fn store() -> Fake {
+    let fake = Fake::default();
+    let mut lone = Host::new(World::default(), Vec::new());
+    for e in setup() {
+        lone.handle(NOW, e).expect("an event");
+    }
+    block_on(fake.commit(vec![lone.take_batch()])).expect("a commit");
+    fake
+}
+
+/// Vimes starts first and takes the first issue only; Carrot then takes its
+/// share, the second.
+fn two(fake: &Fake) -> (Daemon, Daemon) {
+    let vimes = Daemon::start(fake.daemon("vimes"), |w| Wants {
+        open: vec![issue("1")],
+        ..Wants::of(w)
+    });
+    let carrot = Daemon::start(fake.daemon("carrot"), Wants::of);
+    (vimes, carrot)
+}
+
+#[test]
+fn two_daemons_each_work_their_own_issues_and_apply_each_others_events_once() {
+    let fake = store();
+    let (mut vimes, mut carrot) = two(&fake);
+    assert!(vimes.shared.claims().global);
+    assert_eq!(vimes.starts(), ["start a refiner on watch#1"]);
+    assert_eq!(carrot.starts(), ["start a refiner on watch#2"]);
+
+    // Each starts its refiner, commits, and reads the other's commit.
+    let from = Cursor {
+        xid: 2,
+        position: 0,
+    };
+    vimes
+        .host
+        .handle(NOW + 1, refiner("refiner-vimes-1", "1"))
+        .unwrap();
+    vimes.commit().expect("vimes commits its own issue");
+    carrot
+        .host
+        .handle(NOW + 2, refiner("refiner-carrot-1", "2"))
+        .unwrap();
+    carrot.commit().expect("carrot commits its own issue");
+    vimes.follow(from);
+    carrot.follow(from);
+    assert_eq!(
+        comparable(vimes.host.world()),
+        comparable(carrot.host.world()),
+        "the two worlds agree"
+    );
+    // A page read again applies nothing twice.
+    let before = vimes.host.world().clone();
+    vimes.follow(from);
+    assert_eq!(vimes.host.world(), &before);
+    // Vimes writes the global rows carrot's event changed, as their holder,
+    // and no row of carrot's issue; the store holds each agent once.
+    let batch = vimes.host.take_batch();
+    assert!(
+        batch.owners.iter().all(|s| *s == Stream::Global),
+        "{:?}",
+        batch.owners
+    );
+    assert!(!batch.changes.is_empty());
+    let loaded = World::from_loaded(block_on(fake.load()).unwrap(), Default::default());
+    assert!(loaded.agents.contains_key(&AgentId::new("refiner-vimes-1")));
+    assert!(
+        loaded
+            .agents
+            .contains_key(&AgentId::new("refiner-carrot-1"))
+    );
+}
+
+#[test]
+fn a_daemon_whose_renewals_stop_pauses_and_goes_on_after_the_next() {
+    let fake = store();
+    let (mut vimes, _carrot) = two(&fake);
+    CLOCK.fetch_add(PAUSE_AFTER_MS, Ordering::SeqCst);
+    vimes.shared.check_pause(&mut vimes.host);
+    assert_eq!(vimes.starts().len(), 1, "at 20 s it still works");
+    CLOCK.fetch_add(1, Ordering::SeqCst);
+    vimes.shared.check_pause(&mut vimes.host);
+    assert_eq!(vimes.starts(), Vec::<String>::new());
+    assert!(vimes.host.problems().contains_key("claims"));
+    vimes.turn();
+    assert_eq!(vimes.starts(), ["start a refiner on watch#1"]);
+    assert!(!vimes.host.problems().contains_key("claims"));
+}
+
+#[test]
+fn an_event_this_build_cannot_read_pauses_its_project_and_is_not_passed() {
+    let fake = store();
+    let (mut vimes, _carrot) = two(&fake);
+    let from = Cursor::default();
+    fake.write_unread(&Stream::Issue(issue("2")), "Boiled");
+    let page = block_on(vimes.store.events_after(from, Vec::new(), 1_000)).unwrap();
+    let stopped_at = page.next;
+    assert!(page.unread.is_some());
+    vimes.shared.followed(&mut vimes.host, page);
+    assert_eq!(vimes.starts(), Vec::<String>::new());
+    assert!(vimes.host.problems()["unread events"].contains("Boiled"));
+    let again = block_on(vimes.store.events_after(stopped_at, Vec::new(), 1_000)).unwrap();
+    assert!(
+        again.events.is_empty() && again.unread.is_some(),
+        "the reader stays in front of it"
+    );
+}
+
+#[test]
+fn a_claim_moves_after_thirty_seconds_lapsed_and_the_old_holder_writes_nothing() {
+    let fake = store();
+    let (mut vimes, mut carrot) = two(&fake);
+    // Vimes stops renewing; carrot watches its claims lapse for 30 s.
+    fake.advance(store::LEASE_MS + 1);
+    carrot.turn();
+    CLOCK.fetch_add(WATCH_LAPSE_MS, Ordering::SeqCst);
+    carrot.turn();
+    assert!(carrot.shared.claims().issues.contains(&issue("1")));
+    assert!(carrot.shared.claims().global);
+    assert_eq!(carrot.starts().len(), 2, "carrot works both issues now");
+    vimes
+        .host
+        .handle(NOW + 1, refiner("refiner-vimes-1", "1"))
+        .unwrap();
+    let refused = vimes.commit().expect_err("the old holder's commit");
+    assert!(
+        refused.contains("watch#1") || refused.contains("global"),
+        "{refused}"
+    );
+}

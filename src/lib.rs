@@ -3,6 +3,8 @@
 //! to each part it serves inside that part's block. `tests/parts.rs` checks all three.
 
 pub mod check;
+#[cfg(feature = "store")]
+pub mod claimer;
 pub mod cli;
 pub mod config;
 pub mod daemon;
@@ -13,6 +15,8 @@ pub mod mcp;
 #[cfg(feature = "mike")]
 pub mod mike_notes;
 pub mod onboard;
+#[cfg(feature = "store")]
+pub mod shared;
 pub mod socket;
 pub mod token;
 pub mod watch;
@@ -279,9 +283,20 @@ pub fn keep(path: &Path, catalog: Catalog) -> Result<Keep, String> {
 /// already holds what `parts` offer. Readers and worktrees go beside `path`,
 /// the state folder's log file, whether or not the log is the store.
 pub fn start_on(keep: &Keep, path: &Path, parts: Vec<Box<dyn Part>>) -> Result<Host, String> {
+    start_after(keep, path, parts).map(|(host, _)| host)
+}
+
+/// [`start_on`], with where the load left the events, from which a daemon
+/// that shares its store reads what other daemons commit.
+pub fn start_after(
+    keep: &Keep,
+    path: &Path,
+    parts: Vec<Box<dyn Part>>,
+) -> Result<(Host, temet_work_core::AfterLoad), String> {
     let catalog = temet_work_core::host::catalog(&parts);
     let loaded = temet_work_core::work::block_on(keep.load())?;
     let from_store = loaded.is_some();
+    let after = loaded.as_ref().map(|l| l.after.clone()).unwrap_or_default();
     let mut world = match loaded {
         Some(loaded) => World::from_loaded(loaded, catalog),
         None => World {
@@ -295,7 +310,7 @@ pub fn start_on(keep: &Keep, path: &Path, parts: Vec<Box<dyn Part>>) -> Result<H
     if from_store {
         host.rows_left_in_store();
     }
-    Ok(host)
+    Ok((host, after))
 }
 
 /// No store: a build without one keeps nothing between runs.

@@ -181,8 +181,23 @@ fn run() -> Result<(), String> {
     // folder, next to where the log was.
     let parts = temet_work::parts_with(Some(&log_path));
     let keep = runtime.block_on(store_for(&parsed, &config_path))?;
-    let host = temet_work::start_on(&keep, &log_path, parts)?;
-    runtime.block_on(claim(&keep, host.world()))?;
+    let (mut host, after) = temet_work::start_after(&keep, &log_path, parts)?;
+    // A daemon on a database shares it with any other: it decides only
+    // under the claims it takes now, before its configuration's events, so a
+    // daemon without the global claim applies none of them. `--once` runs as
+    // a lone daemon.
+    #[cfg(feature = "store")]
+    let shared = if once {
+        None
+    } else {
+        runtime.block_on(share(&keep, host.world(), after))?
+    };
+    #[cfg(feature = "store")]
+    if let Some(s) = &shared {
+        host.set_claims(Some(s.claims().clone()));
+    }
+    #[cfg(not(feature = "store"))]
+    let _ = after;
     // The daemon's work waits for the log to be synced and runs away from the
     // loop, the work the startup events lead to as well; `--once` runs it in
     // place, to its end.
@@ -270,6 +285,10 @@ fn run() -> Result<(), String> {
     };
     drop(entered);
     let mut daemon = Daemon::new(host, keep, now_ms);
+    #[cfg(feature = "store")]
+    if let Some(shared) = shared {
+        daemon.share(shared);
+    }
     // The file is read again each time it is saved, and what changed applied.
     if let Err(e) = daemon.watch_config(config_path.clone(), text) {
         eprintln!(
@@ -387,31 +406,45 @@ async fn store_for(_: &Config, _: &std::path::Path) -> Result<temet_work::Keep, 
     Ok(temet_work::Keep::nothing())
 }
 
-/// Takes the claims of what this daemon works on: the whole store's, each
-/// project's and each open issue's, which it renews from then on. Another
-/// daemon holding the whole store's stops the start; one holding a project or
-/// an issue is named.
-async fn claim(keep: &temet_work::Keep, world: &temet_work_core::World) -> Result<(), String> {
-    use temet_work_core::Stream;
-    if !keep.claim(Stream::Global).await? {
-        return Err(
-            "another daemon holds this database's claim on the whole store, and one daemon \
-             works it at a time: stop that daemon, or wait 30 s after it stopped"
-                .into(),
+/// The claims of a daemon whose store other daemons may share: the global
+/// stream and its projects when no daemon holds them, and its share of the
+/// open issues no daemon holds ([`temet_work::claimer`]), which it keeps up
+/// from then on. None for a store one daemon keeps alone.
+#[cfg(feature = "store")]
+async fn share(
+    keep: &temet_work::Keep,
+    world: &temet_work_core::World,
+    after: temet_work_core::AfterLoad,
+) -> Result<Option<temet_work::shared::Shared>, String> {
+    use temet_work::claimer::{Claimer, Wants, boot_ms};
+    let Some(store) = keep.handle() else {
+        return Ok(None);
+    };
+    if store.daemon().is_empty() {
+        return Ok(None);
+    }
+    let mut claimer = Claimer::new(store, boot_ms);
+    let claims = claimer.turn(&Wants::of(world)).await?;
+    if !claims.global {
+        let holder = claims
+            .others
+            .get(&temet_work_core::Stream::Global)
+            .map_or("another daemon", String::as_str);
+        eprintln!(
+            "temet-workd: {holder} holds this store's global claim, so this daemon applies none \
+             of its machine file's settings, groups, projects or folders and starts no \
+             investigation; it works the projects and issues it holds"
         );
     }
-    let open = world
-        .issues
-        .values()
-        .filter(|i| i.stage != temet_work_core::model::Stage::Done)
-        .map(|i| Stream::Issue(i.id.clone()));
-    let projects = world.projects.keys().map(|p| Stream::Project(p.clone()));
-    for on in projects.chain(open) {
-        if !keep.claim(on.clone()).await? {
-            eprintln!("temet-workd: another daemon holds the claim on {on}");
-        }
-    }
-    Ok(())
+    eprintln!(
+        "temet-workd: working as {} on {} project(s) and {} open issue(s) of this store",
+        claims.daemon,
+        claims.projects.len(),
+        claims.issues.len()
+    );
+    Ok(Some(temet_work::shared::Shared::new(
+        claimer, claims, after, world,
+    )))
 }
 
 fn main() -> ExitCode {

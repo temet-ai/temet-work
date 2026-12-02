@@ -138,6 +138,24 @@ impl Keep {
         Box::pin(async { Ok(Vec::new()) })
     }
 
+    /// The store, for the claimer of a daemon that shares it.
+    #[cfg(feature = "store")]
+    pub fn handle(&self) -> Option<Arc<dyn store::Store>> {
+        self.store.clone()
+    }
+
+    /// A reader of the events committed after `after`.
+    #[cfg(feature = "store")]
+    pub fn follow(
+        &self,
+        after: store::contract::Cursor,
+    ) -> Result<Box<dyn store::contract::Follower>, String> {
+        match &self.store {
+            Some(store) => store.follow(after, Vec::new()).map_err(|e| e.to_string()),
+            None => Err("there is no store to follow".into()),
+        }
+    }
+
     /// Takes the claim on `on`: whether this daemon holds it now.
     pub fn claim(&self, on: temet_work_core::Stream) -> Kept<bool> {
         #[cfg(feature = "store")]
@@ -154,14 +172,14 @@ impl Keep {
         Box::pin(async { Ok(true) })
     }
 
-    /// What the writer does between commits, on its timer: renews the claims,
-    /// every fifth minute samples what the statements cost, and once a day
+    /// What the writer does between commits, on its timer: renews the claims
+    /// unless a claimer does (`renew`), every fifth minute samples what the statements cost, and once a day
     /// prunes what the retention windows no longer keep. Each failure is said
     /// on standard error and waits for the next turn.
-    async fn upkeep(&self, turn: u64, last_prune_ms: &mut Option<u64>) {
+    async fn upkeep(&self, turn: u64, last_prune_ms: &mut Option<u64>, renew: bool) {
         #[cfg(feature = "store")]
         if let Some(store) = self.store.clone() {
-            if let Err(e) = store.renew().await {
+            if renew && let Err(e) = store.renew().await {
                 eprintln!("temet-workd: renewing the daemon's claims failed: {e}");
             }
             if turn.is_multiple_of(SAMPLE_EVERY)
@@ -191,7 +209,7 @@ impl Keep {
                 }
             }
         }
-        let _ = (turn, last_prune_ms);
+        let _ = (turn, last_prune_ms, renew);
     }
 
     /// Everything kept, or none when nothing is.
@@ -314,6 +332,13 @@ pub struct Writer {
     /// The newest generation whose commit failed, with why: its batches, and
     /// older ones, are dropped.
     pub(crate) dead: Option<(u64, String)>,
+    /// The claimer of a daemon that shares its store, with what the loop
+    /// says it could claim: it renews and takes claims on the timer.
+    #[cfg(feature = "store")]
+    pub(crate) claimer: Option<(
+        crate::claimer::Claimer,
+        watch::Receiver<crate::claimer::Wants>,
+    )>,
 }
 
 impl Writer {
@@ -333,7 +358,8 @@ impl Writer {
                 },
                 _ = timer.tick() => {
                     turn += 1;
-                    self.keep.upkeep(turn, &mut last_prune_ms).await;
+                    let renew = !self.claim().await;
+                    self.keep.upkeep(turn, &mut last_prune_ms, renew).await;
                     continue;
                 }
             };
@@ -396,6 +422,25 @@ impl Writer {
                 }
             }
         }
+    }
+
+    /// One turn of the claimer, whose claims go to the loop: whether there is
+    /// a claimer, which renews in place of [`Keep::upkeep`]. A turn that
+    /// fails is said and waits for the next; the loop pauses itself when the
+    /// renewals stop.
+    async fn claim(&mut self) -> bool {
+        #[cfg(feature = "store")]
+        if let Some((claimer, wants)) = &mut self.claimer {
+            let now = wants.borrow().clone();
+            match claimer.turn(&now).await {
+                Ok(claims) => {
+                    let _ = self.starter.inbox.send(Input::Claims(claims)).await;
+                }
+                Err(e) => eprintln!("temet-workd: renewing and taking claims failed: {e}"),
+            }
+            return true;
+        }
+        false
     }
 
     /// Publishes a kept batch's view, sends its replies and starts its work.
