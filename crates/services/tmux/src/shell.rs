@@ -353,8 +353,9 @@ mod tests {
 
     #[test]
     fn a_recording_replays_in_order_with_its_placeholders_and_refuses_another_call() {
-        // mike-keep: rust-temp-dir a test's own folder for a recording of `echo` output, which holds no secret
-        let dir = std::env::temp_dir().join(format!("tmux-shell-{}", std::process::id()));
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../target/tmp")
+            .join(format!("tmux-shell-{}", std::process::id()));
         std::fs::create_dir_all(&dir).expect("dir");
         let file = dir.join("rec.jsonl");
         let places = vec![("scripts".to_string(), dir.clone())];
