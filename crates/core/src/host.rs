@@ -16,7 +16,7 @@
 //! its end, as it is decided: for tests and one-shot runs. The daemon calls
 //! [`Host::defer`].
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use crate::Part;
 use crate::effect::Effect;
@@ -317,6 +317,12 @@ pub fn catalog(parts: &[Box<dyn Part>]) -> BTreeMap<String, crate::settings::Cho
         .collect()
 }
 
+/// What [`Host::perform`] answers when no part in the build carries `effect`
+/// out, so a caller can tell that from a part's refusal.
+pub fn no_part(effect: &Effect) -> String {
+    format!("no part in this build can {}", effect.describe())
+}
+
 /// Whether the problem under `key` is one the host writes for a stopped agent
 /// ([`stopped`]).
 pub(crate) fn of_a_stopped_agent(key: &str) -> bool {
@@ -504,10 +510,7 @@ impl Host {
                 Ok(Performed::Now(Ok(events)))
             }
             Outcome::Failed(why) => Ok(Performed::Now(Err(why))),
-            Outcome::NotMine => Ok(Performed::Now(Err(format!(
-                "no part in this build can {}",
-                effect.describe()
-            )))),
+            Outcome::NotMine => Ok(Performed::Now(Err(no_part(effect)))),
             later @ Outcome::Later { .. } => {
                 self.tickets += 1;
                 let ticket = Ticket(self.tickets);
@@ -574,12 +577,27 @@ impl Host {
         self.investigations(now_ms, true)?;
         let missing = self.world.missing();
         self.problems.retain(|k, _| !k.starts_with(GAVE_UP));
+        // A failed switch back or worktree removal is listed while the loop
+        // still asks for it: one no longer owed, as a removal whose project or
+        // machine has left the configuration, says nothing more.
+        let asked: BTreeSet<String> = missing
+            .start
+            .iter()
+            .filter(|e| matches!(e, Effect::SwitchBack { .. } | Effect::RemoveWorktree { .. }))
+            .map(Effect::describe)
+            .collect();
+        self.problems
+            .retain(|k, _| !crate::effect::of_folder_work(k) || asked.contains(k));
         for line in missing.given_up {
             self.problems.insert(
                 format!("{GAVE_UP}{line}"),
                 "a person has to look at it".into(),
             );
         }
+        // A project's own file that was not applied, until one is.
+        self.problems
+            .retain(|k, _| !crate::files::of_a_project_file(k));
+        self.problems.extend(self.world.project_file_problems());
         self.run(
             now_ms,
             missing.start.into_iter().rev().map(Step::Effect).collect(),

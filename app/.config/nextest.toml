@@ -1,0 +1,14 @@
+# The desktop app's own: the same budgets as the main workspace's
+# (.config/nextest.toml), without its overrides, which name the main workspace's
+# packages and test binaries; nextest refuses a filter that names one a
+# workspace does not have.
+[profile.default]
+slow-timeout = { period = "2s", terminate-after = 10 }
+fail-fast = false
+
+[profile.ci]
+slow-timeout = { period = "2s", terminate-after = 10 }
+fail-fast = false
+
+[profile.ci.junit]
+path = "junit.xml"

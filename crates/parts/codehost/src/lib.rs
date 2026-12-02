@@ -170,8 +170,16 @@ pub trait CodeHost: Send + Sync {
     fn pull<'a>(&'a self, repo: &'a str, number: &'a str, ci: bool) -> Call<'a, Pull>;
 
     /// Merges the pull request `number` the way `how` says: `squash`, `merge` or
-    /// `rebase`.
-    fn merge<'a>(&'a self, repo: &'a str, number: &'a str, how: &'a str) -> Call<'a, ()>;
+    /// `rebase`. With `head`, only while the pull request's head is still that
+    /// commit, the one whose change the part read: a push that reached the
+    /// branch after that read merges nothing, and the call fails.
+    fn merge<'a>(
+        &'a self,
+        repo: &'a str,
+        number: &'a str,
+        how: &'a str,
+        head: Option<&'a str>,
+    ) -> Call<'a, ()>;
 
     /// The CI of the repository's default branch at the commit the merged pull
     /// request `number` made; `None` when there is no run for it. An error when
@@ -234,7 +242,13 @@ pub trait BlockingCodeHost: Send {
     fn pull(&mut self, repo: &str, number: &str, ci: bool) -> Result<Pull, CodeHostError>;
 
     /// See [`CodeHost::merge`].
-    fn merge(&mut self, repo: &str, number: &str, how: &str) -> Result<(), CodeHostError>;
+    fn merge(
+        &mut self,
+        repo: &str,
+        number: &str,
+        how: &str,
+        head: Option<&str>,
+    ) -> Result<(), CodeHostError>;
 
     /// See [`CodeHost::main_pipeline`].
     fn main_pipeline(&mut self, repo: &str, number: &str) -> Result<Checks, CodeHostError>;
@@ -270,8 +284,14 @@ impl<T: BlockingCodeHost + ?Sized> BlockingCodeHost for Box<T> {
     fn pull(&mut self, repo: &str, number: &str, ci: bool) -> Result<Pull, CodeHostError> {
         (**self).pull(repo, number, ci)
     }
-    fn merge(&mut self, repo: &str, number: &str, how: &str) -> Result<(), CodeHostError> {
-        (**self).merge(repo, number, how)
+    fn merge(
+        &mut self,
+        repo: &str,
+        number: &str,
+        how: &str,
+        head: Option<&str>,
+    ) -> Result<(), CodeHostError> {
+        (**self).merge(repo, number, how, head)
     }
     fn main_pipeline(&mut self, repo: &str, number: &str) -> Result<Checks, CodeHostError> {
         (**self).main_pipeline(repo, number)
@@ -303,8 +323,14 @@ impl<T: BlockingCodeHost + ?Sized> BlockingCodeHost for &mut T {
     fn pull(&mut self, repo: &str, number: &str, ci: bool) -> Result<Pull, CodeHostError> {
         (**self).pull(repo, number, ci)
     }
-    fn merge(&mut self, repo: &str, number: &str, how: &str) -> Result<(), CodeHostError> {
-        (**self).merge(repo, number, how)
+    fn merge(
+        &mut self,
+        repo: &str,
+        number: &str,
+        how: &str,
+        head: Option<&str>,
+    ) -> Result<(), CodeHostError> {
+        (**self).merge(repo, number, how, head)
     }
     fn main_pipeline(&mut self, repo: &str, number: &str) -> Result<Checks, CodeHostError> {
         (**self).main_pipeline(repo, number)
@@ -365,8 +391,14 @@ impl<T: BlockingCodeHost> CodeHost for Blocked<T> {
         Box::pin(async move { self.now(|h| h.pull(repo, number, ci)) })
     }
 
-    fn merge<'a>(&'a self, repo: &'a str, number: &'a str, how: &'a str) -> Call<'a, ()> {
-        Box::pin(async move { self.now(|h| h.merge(repo, number, how)) })
+    fn merge<'a>(
+        &'a self,
+        repo: &'a str,
+        number: &'a str,
+        how: &'a str,
+        head: Option<&'a str>,
+    ) -> Call<'a, ()> {
+        Box::pin(async move { self.now(|h| h.merge(repo, number, how, head)) })
     }
 
     fn main_pipeline<'a>(&'a self, repo: &'a str, number: &'a str) -> Call<'a, Checks> {
@@ -425,6 +457,9 @@ pub struct FakeCodeHost {
     pub merged_repos: std::sync::Arc<std::sync::Mutex<Vec<String>>>,
     /// The pull request number of each merge, in order.
     pub merged_numbers: std::sync::Arc<std::sync::Mutex<Vec<String>>>,
+    /// The head each merge was asked to hold to, in order: `None` when it
+    /// named none.
+    pub merged_at: std::sync::Arc<std::sync::Mutex<Vec<Option<String>>>>,
     /// Where git clones each repository from, by repository; one not named
     /// here has no clone address.
     pub clones: BTreeMap<String, String>,
@@ -496,6 +531,7 @@ impl FakeCodeHost {
             mains: Default::default(),
             merged_repos: Default::default(),
             merged_numbers: Default::default(),
+            merged_at: Default::default(),
             clones: BTreeMap::new(),
             runs: Vec::new(),
             reads: Arc::default(),
@@ -557,7 +593,13 @@ impl BlockingCodeHost for FakeCodeHost {
         Ok(pull)
     }
 
-    fn merge(&mut self, repo: &str, number: &str, how: &str) -> Result<(), CodeHostError> {
+    fn merge(
+        &mut self,
+        repo: &str,
+        number: &str,
+        how: &str,
+        head: Option<&str>,
+    ) -> Result<(), CodeHostError> {
         let (_, pull) = self
             .pulls
             .iter_mut()
@@ -566,6 +608,16 @@ impl BlockingCodeHost for FakeCodeHost {
         if pull.state != PullState::Open {
             return Err(CodeHostError::Other(format!(
                 "pull request {number} is not open"
+            )));
+        }
+        // As GitHub's merge with a `sha`: a head that moved merges nothing.
+        if let Some(head) = head
+            && !pull.head.is_empty()
+            && pull.head != head
+        {
+            return Err(CodeHostError::Other(format!(
+                "Head branch was modified: {} is not {head}",
+                pull.head
             )));
         }
         pull.state = PullState::Merged;
@@ -577,6 +629,9 @@ impl BlockingCodeHost for FakeCodeHost {
         }
         if let Ok(mut numbers) = self.merged_numbers.lock() {
             numbers.push(number.to_string());
+        }
+        if let Ok(mut at) = self.merged_at.lock() {
+            at.push(head.map(str::to_string));
         }
         Ok(())
     }
@@ -782,7 +837,7 @@ pub mod contract {
             )?;
         }
         if let Some(n) = harness.mergeable() {
-            block_on(host.merge(&repo, &n, "squash")).map_err(|e| format!("merge: {e}"))?;
+            block_on(host.merge(&repo, &n, "squash", None)).map_err(|e| format!("merge: {e}"))?;
             let after = block_on(host.pull(&repo, &n, false))
                 .map_err(|e| format!("pull after merge: {e}"))?;
             ensure(
@@ -792,7 +847,7 @@ pub mod contract {
             block_on(host.main_pipeline(&repo, &n))
                 .map_err(|e| format!("main pipeline after merge: {e}"))?;
             ensure(
-                block_on(host.merge(&repo, &n, "squash")).is_err(),
+                block_on(host.merge(&repo, &n, "squash", None)).is_err(),
                 "merging twice is an error",
             )?;
         }
@@ -832,6 +887,15 @@ pub const MERGE_RETRY_AFTER: Duration = Duration::from_secs(60);
 /// merge, and its CI no longer counts. It merges an issue's pull requests when
 /// the loop asks, one repository at a time in the plan's order, each after the
 /// previous one's main pipeline passed.
+///
+/// With a folder for copies, it also reads each project's own file
+/// (`.temet-work/config.toml`) and the brief files it names at the head of the
+/// default branch, and reports each new head's ([`Event::ProjectFileRead`]);
+/// and it checks what an author names ready ([`Effect::CheckReady`]), refusing
+/// a pull request whose change touches `.temet-work/`, and reads each pull
+/// request's change again just before it merges, at the head it merges,
+/// sending it back to its author ([`Event::MergeRefused`]) when a commit that
+/// touches `.temet-work/` reached it after the ready.
 #[derive(Default)]
 pub struct CodeHosts {
     adapters: Vec<Adapter>,
@@ -898,6 +962,141 @@ pub struct CodeHosts {
     refused: BTreeMap<ProjectId, String>,
     /// The wake each service's channel is given.
     wake: Wake,
+    /// The read of each project's own file at its default branch's head, by
+    /// project.
+    files: BTreeMap<ProjectId, Watched>,
+}
+
+/// The read of one project's own file (`.temet-work/config.toml`) and its
+/// brief files at the head of its default branch: at start, every
+/// `sync_every` while its channel is not connected or the last read failed,
+/// at once after a push to its default branch, and once after its channel
+/// connects again.
+#[derive(Default)]
+struct Watched {
+    /// When the last read started, on the daemon's clock; none before the
+    /// first.
+    at_ms: Option<u64>,
+    /// Whether a read runs now.
+    reading: bool,
+    /// Whether a delivery since the last read started says a push moved the
+    /// default branch, so it is read at once.
+    pushed: bool,
+    /// Whether the channel connected again since, so a push may have been
+    /// missed: it is read once, `sync_every` after the last read at the
+    /// earliest.
+    owed: bool,
+    /// Why the last read failed, until one works.
+    error: Option<String>,
+}
+
+/// What a read of a project's own file found.
+struct FileRead {
+    project: ProjectId,
+    read: Result<read::ProjectFileAt, String>,
+}
+
+/// A pull request ready names, or one about to merge, with the files its
+/// change adds, edits or removes under `.temet-work/` and the commit at its
+/// head they were read at.
+struct Touched {
+    project: ProjectId,
+    name: String,
+    number: String,
+    head: String,
+    files: Vec<(String, read::Touch)>,
+}
+
+/// What reading the change of each pull request an author named ready found,
+/// with the event the ready leads to.
+struct ReadyChecked {
+    event: Event,
+    found: Result<Vec<Touched>, String>,
+}
+
+/// The folder of a project's configuration in its repository, which only a
+/// person changes.
+const CONFIG_FOLDER: &str = ".temet-work";
+
+/// `items` as a list in words: `a`, `a and b`, `a, b and c`.
+fn listed(items: &[String]) -> String {
+    match items {
+        [] => String::new(),
+        [one] => one.clone(),
+        [rest @ .., last] => format!("{} and {last}", rest.join(", ")),
+    }
+}
+
+/// Why a ready whose pull requests change files under `.temet-work/` is
+/// refused, naming each file and what the change does to it.
+fn config_refusal(touching: &[&Touched]) -> String {
+    let clauses: Vec<String> = touching
+        .iter()
+        .map(|t| {
+            let files: Vec<String> = t
+                .files
+                .iter()
+                .map(|(path, touch)| format!("{} {path}", touch.word()))
+                .collect();
+            format!(
+                "pull request {} in {} ({}) {}",
+                t.number,
+                t.project,
+                t.name,
+                listed(&files)
+            )
+        })
+        .collect();
+    let files: usize = touching.iter().map(|t| t.files.len()).sum();
+    let (them, pulls) = match (files, touching.len()) {
+        (1, _) => ("that change", "the pull request"),
+        (_, 1) => ("those changes", "the pull request"),
+        _ => ("those changes", "the pull requests"),
+    };
+    format!(
+        "{}; only a person changes the project's configuration under {CONFIG_FOLDER}/, so take \
+         {them} out of {pulls} and run ready again",
+        clauses.join("; ")
+    )
+}
+
+/// Reads the files each of `wanted` changes under `.temet-work/`, each from
+/// the copy at its pull request's head, against where its branch left the
+/// default branch.
+fn read_touched(
+    copies: &Arc<Copies>,
+    wanted: Vec<(Route, ProjectId, String)>,
+) -> Result<Vec<Touched>, String> {
+    wanted
+        .into_iter()
+        .map(|(route, project, number)| touched_by(copies, &route, project, number))
+        .collect()
+}
+
+/// Reads the files pull request `number` of `project` changes under
+/// `.temet-work/`, from the copy at its head, fetched first, against where its
+/// branch left the default branch.
+fn touched_by(
+    copies: &Arc<Copies>,
+    route: &Route,
+    project: ProjectId,
+    number: String,
+) -> Result<Touched, String> {
+    let repo = repo_of(route, &project)?;
+    let name = repo.name.clone();
+    let pull = read::Pull {
+        repo,
+        number: number.clone(),
+        head: route.0.pull_ref(&number),
+    };
+    let read::TouchedAt { head, files } = read::touched(Arc::clone(copies), pull, CONFIG_FOLDER)?;
+    Ok(Touched {
+        project,
+        name,
+        number,
+        head,
+        files,
+    })
 }
 
 /// What a repository's channel is followed on: the code host, its name for
@@ -1029,6 +1228,78 @@ struct MergeTried {
     tried: Result<Tried, String>,
 }
 
+/// The merge of one pull request, about to be asked for: its issue,
+/// repository and number, how the `merge` setting says to merge it, and where
+/// it goes.
+#[derive(Clone)]
+struct Merge {
+    issue: IssueId,
+    repo: ProjectId,
+    number: String,
+    how: String,
+    route: Route,
+}
+
+/// What reading the change of a pull request about to merge found, at the
+/// commit its head was at then.
+struct MergeChecked {
+    merge: Merge,
+    found: Result<Touched, String>,
+}
+
+impl Merge {
+    /// Reads the pull request's change from the copy at its head, fetched
+    /// first, away from the loop; the merge is asked for once it is read
+    /// ([`Merge::start`]).
+    fn check(self, copies: Arc<Copies>) -> Outcome {
+        let lost = self.clone();
+        Outcome::later(Work::blocking_or(
+            move || {
+                let found =
+                    touched_by(&copies, &self.route, self.repo.clone(), self.number.clone());
+                MergeChecked { merge: self, found }
+            },
+            move |why| MergeChecked {
+                merge: lost,
+                found: Err(why),
+            },
+        ))
+    }
+
+    /// Asks the code host to merge the pull request once its state allows
+    /// ([`try_merge`]), only at the head `checked` read, when it was read.
+    fn start(self, checked: Option<Result<Touched, String>>) -> Outcome {
+        let Self {
+            issue,
+            repo,
+            number,
+            how,
+            route: (host, _, name),
+        } = self;
+        // A merge whose work panicked is taken as failed and tried again later.
+        let lost = (issue.clone(), repo.clone(), number.clone());
+        let blocks = host.blocks();
+        Outcome::later(work(
+            blocks,
+            async move {
+                let tried = try_merge(host.as_ref(), &name, &number, &how, checked).await;
+                MergeTried {
+                    issue,
+                    repo,
+                    number,
+                    tried,
+                }
+            },
+            move |why| MergeTried {
+                issue: lost.0,
+                repo: lost.1,
+                number: lost.2,
+                tried: Err(why),
+            },
+        ))
+    }
+}
+
 /// Why the next repository does not merge yet.
 enum Wait {
     /// It passed: the next one merges.
@@ -1108,16 +1379,50 @@ fn millis(d: Duration) -> u64 {
 /// Merges pull request `number` of `name` on `host`, `how` the `merge` setting
 /// says, once its state allows: it reads the pull request first, without its
 /// CI, which has passed already.
+///
+/// `checked` is its change as read from the copy just before, when the part
+/// keeps copies. An open pull request whose change adds, edits or removes a
+/// file under `.temet-work/` is refused, as a ready is, since a commit can
+/// reach its branch after the last ready. One whose head the code host names
+/// another commit than the one read merges nothing: the head moved, and the
+/// next try reads its change again. Read just before the merge is asked for,
+/// that leaves only the time between this read and the merge for a push to
+/// land unread.
 async fn try_merge(
     host: &dyn CodeHost,
     name: &str,
     number: &str,
     how: &str,
+    checked: Option<Result<Touched, String>>,
 ) -> Result<Tried, String> {
+    // The commit whose change was read: the merge goes through only while the
+    // pull request's head is still that one.
+    let mut read_at = None;
     let pull = host
         .pull(name, number, false)
         .await
         .map_err(|e| e.to_string())?;
+    if pull.state == PullState::Open
+        && !pull.conflicting
+        && !pull.draft
+        && let Some(checked) = checked
+    {
+        let touched = checked.map_err(|e| {
+            format!("pull request {number}'s change could not be read to check it: {e}")
+        })?;
+        if !touched.files.is_empty() {
+            return Ok(Tried::Refused(config_refusal(&[&touched])));
+        }
+        read_at = Some(touched.head.clone());
+        if !pull.head.is_empty() && pull.head != touched.head {
+            return Err(format!(
+                "pull request {number}'s head moved from {} to {} while its change was read, so \
+                 nothing merged; its change is read again first",
+                read::short(&touched.head),
+                read::short(&pull.head)
+            ));
+        }
+    }
     Ok(match pull.state {
         // Merged already, by a person or an earlier try.
         PullState::Merged => Tried::Merged,
@@ -1132,7 +1437,7 @@ async fn try_merge(
             "pull request {number} is a draft: mark it ready for review with \
              `gh pr ready {number} -R {name}`"
         )),
-        PullState::Open => match host.merge(name, number, how).await {
+        PullState::Open => match host.merge(name, number, how, read_at.as_deref()).await {
             Ok(()) => Tried::Merged,
             Err(e)
                 if ["not mergeable", "merge conflict", "conflicts"]
@@ -1244,6 +1549,13 @@ impl CodeHosts {
                         main.woken = true;
                     }
                 }
+            }
+            // The project's own file: read at once after a push to its default
+            // branch, and once after a connect, for a push that came while it
+            // was down. One not read yet is read at the next ask anyway.
+            if let Some(file) = self.files.get_mut(id) {
+                file.pushed |= h.base_moved;
+                file.owed |= reconnected && h.connected;
             }
             let every = self.every_of(world, id);
             let catch_up = match self.owed.get(id) {
@@ -1870,33 +2182,25 @@ impl CodeHosts {
         let how = world
             .setting_text(issue, None, "merge")
             .unwrap_or_else(|| "squash".into());
-        let (host, _, name) = match self.host_for(world, &repo) {
+        let route = match self.host_for(world, &repo) {
             Ok(found) => found,
             Err(e) => return Outcome::Failed(e),
         };
         self.merging.insert(issue.clone());
-        let issue = issue.clone();
-        // A merge whose work panicked is taken as failed and tried again later.
-        let lost = (issue.clone(), repo.clone(), number.clone());
-        let blocks = host.blocks();
-        Outcome::later(work(
-            blocks,
-            async move {
-                let tried = try_merge(host.as_ref(), &name, &number, &how).await;
-                MergeTried {
-                    issue,
-                    repo,
-                    number,
-                    tried,
-                }
-            },
-            move |why| MergeTried {
-                issue: lost.0,
-                repo: lost.1,
-                number: lost.2,
-                tried: Err(why),
-            },
-        ))
+        let merge = Merge {
+            issue: issue.clone(),
+            repo,
+            number,
+            how,
+            route,
+        };
+        // Its change is read first, at the head about to merge: a commit can
+        // reach its branch after the last ready. A part with no copies reads
+        // no change, as at ready.
+        match self.copies.clone() {
+            Some(copies) => merge.check(copies),
+            None => merge.start(None),
+        }
     }
 
     /// Takes in what a try to merge found.
@@ -1940,6 +2244,196 @@ impl CodeHosts {
                 Outcome::Failed(e)
             }
         }
+    }
+
+    /// Starts a read of each project's own file whose time has come, from the
+    /// copy at the head of its default branch, away from the loop, and says
+    /// when the next one is due. Only projects whose code host is in this
+    /// build are read, and only by a part that keeps copies.
+    fn read_files(&mut self, world: &World, now_ms: u64) -> (Vec<Work>, Option<u64>) {
+        let Some(copies) = self.copies.clone() else {
+            return (Vec::new(), None);
+        };
+        let projects: Vec<(ProjectId, Route)> = world
+            .projects
+            .values()
+            .filter(|p| !p.leaving)
+            .filter_map(|p| Some((p.id.clone(), self.host_for(world, &p.id).ok()?)))
+            .collect();
+        self.files
+            .retain(|id, _| projects.iter().any(|(p, _)| p == id));
+        let (mut work, mut next_ms) = (Vec::new(), None::<u64>);
+        for (project, route) in projects {
+            let every = world
+                .source_number(&project, "sync_every")
+                .saturating_mul(1000)
+                .max(1);
+            let connected = self.connected.contains(&project);
+            let file = self.files.entry(project.clone()).or_default();
+            if file.reading {
+                continue;
+            }
+            let at = match file.at_ms {
+                None => now_ms,
+                Some(_) if file.pushed => now_ms,
+                Some(last) if file.error.is_some() || file.owed || !connected => last + every,
+                // Connected and read: a push says when the head moves.
+                Some(_) => continue,
+            };
+            if now_ms < at {
+                next_ms = Some(next_ms.map_or(at, |n| n.min(at)));
+                continue;
+            }
+            file.reading = true;
+            file.pushed = false;
+            file.owed = false;
+            file.at_ms = Some(now_ms);
+            // Reported only when the head is not the commit the world read last.
+            let last = world
+                .project_files
+                .get(&project)
+                .map(|s| s.commit.clone())
+                .filter(|c| !c.is_empty());
+            let copies = Arc::clone(&copies);
+            let lost = project.clone();
+            work.push(Work::blocking_or(
+                move || {
+                    let read = repo_of(&route, &project)
+                        .and_then(|repo| read::project_file(copies, repo, last));
+                    FileRead { project, read }
+                },
+                move |why| FileRead {
+                    project: lost,
+                    read: Err(why),
+                },
+            ));
+        }
+        (work, next_ms)
+    }
+
+    /// Takes in what a read of a project's own file found: the file and its
+    /// briefs at the new head, reported once for each commit the world has not
+    /// read; or why it failed, listed until a read works.
+    fn file_read(&mut self, world: &World, read: FileRead) -> Outcome {
+        let FileRead { project, read } = read;
+        let Some(file) = self.files.get_mut(&project) else {
+            return Outcome::done();
+        };
+        file.reading = false;
+        let at = match read {
+            Ok(at) => at,
+            Err(e) => {
+                file.error = Some(e);
+                return Outcome::done();
+            }
+        };
+        file.error = None;
+        let held = world.project_files.get(&project).map(|s| s.commit.as_str());
+        match at.file {
+            Some(found) if held != Some(at.commit.as_str()) => Outcome::Done {
+                events: vec![Event::ProjectFileRead {
+                    project,
+                    commit: at.commit,
+                    text: found.text,
+                    briefs: found.briefs,
+                }],
+                effects: Vec::new(),
+            },
+            _ => Outcome::done(),
+        }
+    }
+
+    /// Checks what an author named ready before it counts: reads the change of
+    /// each pull request the issue has open once it does (those it names, and
+    /// those on record that have not merged, whose branch may have moved since
+    /// they were named), as `change` does, and refuses it when any adds, edits
+    /// or removes a file under `.temet-work/`. A part that keeps no copies
+    /// reads no change, and leaves the check to another part.
+    fn check_ready(&mut self, world: &World, event: &Event) -> Outcome {
+        let Event::PullRequestReady {
+            issue, pull, pulls, ..
+        } = event
+        else {
+            return Outcome::NotMine;
+        };
+        let Ok(copies) = self.shared_copies() else {
+            return Outcome::NotMine;
+        };
+        let Some(i) = world.issues.get(issue) else {
+            return Outcome::Failed(format!("there is no issue {issue}"));
+        };
+        let mut open: BTreeMap<ProjectId, String> = i
+            .pulls
+            .iter()
+            .filter(|(repo, _)| !i.merged.contains(*repo))
+            .map(|(repo, number)| (repo.clone(), number.clone()))
+            .collect();
+        // An older log's single pull request is the first repository's.
+        if let Some(number) = pull
+            && let Some(first) = world.repos_of(i).into_iter().next()
+        {
+            open.insert(first, number.clone());
+        }
+        open.extend(pulls.iter().map(|(r, n)| (r.clone(), n.clone())));
+        if open.is_empty() {
+            return Outcome::Done {
+                events: vec![event.clone()],
+                effects: Vec::new(),
+            };
+        }
+        let mut wanted = Vec::new();
+        for (project, number) in open {
+            match self.host_for(world, &project) {
+                Ok(route) => wanted.push((route, project, number)),
+                Err(e) => return Outcome::Failed(format!("{issue}: {e}")),
+            }
+        }
+        let (event, lost) = (event.clone(), event.clone());
+        Outcome::later(Work::blocking_or(
+            move || {
+                let found = read_touched(&copies, wanted);
+                ReadyChecked { event, found }
+            },
+            move |why| ReadyChecked {
+                event: lost,
+                found: Err(why),
+            },
+        ))
+    }
+}
+
+/// Takes in what reading a ready's pull requests found: the event it leads
+/// to, when none changes a file under `.temet-work/` and the issue is still
+/// being worked on; else why it is refused.
+fn ready_checked(world: &World, checked: ReadyChecked) -> Outcome {
+    let ReadyChecked { event, found } = checked;
+    let Event::PullRequestReady { issue, .. } = &event else {
+        return Outcome::done();
+    };
+    let found = match found {
+        Ok(found) => found,
+        Err(e) => {
+            return Outcome::Failed(format!(
+                "{issue}: its pull requests' change could not be read to check it: {e}; run \
+                 ready again"
+            ));
+        }
+    };
+    let touching: Vec<&Touched> = found.iter().filter(|t| !t.files.is_empty()).collect();
+    if !touching.is_empty() {
+        return Outcome::Failed(config_refusal(&touching));
+    }
+    // The issue may have moved on while the change was read.
+    match world.issues.get(issue).map(|i| i.stage) {
+        Some(Stage::Working | Stage::Fixing { .. }) => Outcome::Done {
+            events: vec![event],
+            effects: Vec::new(),
+        },
+        Some(now) => Outcome::Failed(format!(
+            "{issue} is {}, not being worked on",
+            temet_work_core::text::stage(now)
+        )),
+        None => Outcome::Failed(format!("there is no issue {issue}")),
     }
 }
 
@@ -2088,6 +2582,9 @@ impl Part for CodeHosts {
                 },
             ));
         }
+        // Each project's own file, at its default branch's head.
+        let (files, file_next) = self.read_files(world, now_ms);
+        work.extend(files);
         // A failed merge and a main pipeline's answer matter only while their
         // issue merges: once it has moved on they are forgotten.
         let merging = |id: &IssueId| {
@@ -2150,6 +2647,7 @@ impl Part for CodeHosts {
             .chain(retries)
             .chain(rereads)
             .chain(owed)
+            .chain(file_next)
             .min();
         Due {
             events,
@@ -2180,6 +2678,13 @@ impl Part for CodeHosts {
                 }))
                 .chain(self.refused.iter().map(|(repo, why)| {
                     format!("{repo}: a delivery on its channel was refused: {why}")
+                }))
+                .chain(self.files.iter().filter_map(|(project, file)| {
+                    let why = file.error.as_ref()?;
+                    Some(format!(
+                        "{project}: its {} at the default branch's head could not be read: {why}",
+                        temet_work_core::files::File::Project.path()
+                    ))
                 }))
                 .collect();
         (!problems.is_empty()).then(|| problems.join("; "))
@@ -2230,16 +2735,48 @@ impl Part for CodeHosts {
             }
             Err(note) => note,
         };
-        match note.downcast::<MergeTried>() {
+        let note = match note.downcast::<MergeChecked>() {
+            Ok(checked) => {
+                let MergeChecked { merge, found } = *checked;
+                // The read was a fetch: a person may have held the daemon or
+                // moved the issue back while it ran, and a merge cannot be
+                // taken back. It is asked for, at the head read, only while the
+                // issue still merges and is not paused ([`World::paused`]), as
+                // the loop offers it; else nothing merges and the loop asks
+                // again once it may.
+                let still = world
+                    .issues
+                    .get(&merge.issue)
+                    .is_some_and(|i| i.stage == Stage::Merging && !world.paused(i));
+                if !still {
+                    self.merging.remove(&merge.issue);
+                    return Outcome::done();
+                }
+                return merge.start(Some(found));
+            }
+            Err(note) => note,
+        };
+        let note = match note.downcast::<MergeTried>() {
             Ok(tried) => {
                 self.merging.remove(&tried.issue);
-                self.merge_tried(*tried, now_ms)
+                return self.merge_tried(*tried, now_ms);
             }
+            Err(note) => note,
+        };
+        let note = match note.downcast::<FileRead>() {
+            Ok(read) => return self.file_read(world, *read),
+            Err(note) => note,
+        };
+        match note.downcast::<ReadyChecked>() {
+            Ok(checked) => ready_checked(world, *checked),
             Err(_) => Outcome::done(),
         }
     }
 
     fn carry_out(&mut self, effect: &Effect, world: &World, now_ms: u64) -> Outcome {
+        if let Effect::CheckReady { event } = effect {
+            return self.check_ready(world, event);
+        }
         let Effect::Merge { issue } = effect else {
             return Outcome::NotMine;
         };
@@ -2446,7 +2983,13 @@ mod tests {
                 Ok(p)
             })
         }
-        fn merge<'a>(&'a self, _: &'a str, _: &'a str, _: &'a str) -> Call<'a, ()> {
+        fn merge<'a>(
+            &'a self,
+            _: &'a str,
+            _: &'a str,
+            _: &'a str,
+            _: Option<&'a str>,
+        ) -> Call<'a, ()> {
             Box::pin(std::future::ready(Ok(())))
         }
         fn main_pipeline<'a>(&'a self, _: &'a str, _: &'a str) -> Call<'a, Checks> {

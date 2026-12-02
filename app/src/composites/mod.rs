@@ -8,3 +8,4 @@ pub mod decisions;
 pub mod issues;
 pub mod milestones;
 pub mod navigation;
+pub mod projects;

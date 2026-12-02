@@ -173,7 +173,7 @@ fn tools() -> Vec<Tool> {
         },
         Tool {
             name: "ready",
-            description: "The author's pull requests are open and every check of the plan holds. Their numbers are needed the first time: pull for an issue that changes one repository, pulls (repository to number) for each repository of one that changes several. The first ready after a review's block takes replies, one for each of the block's points, in their order; any other ready takes none.",
+            description: "The author's pull requests are open and every check of the plan holds. Their numbers are needed the first time: pull for an issue that changes one repository, pulls (repository to number) for each repository of one that changes several. The first ready after a review's block takes replies, one for each of the block's points, in their order; any other ready takes none. A ready whose pull requests add, edit or remove a file under .temet-work/ is refused, naming each file: only a person changes the project's configuration.",
             acts: true,
             schema: json!({"type": "object", "properties": {"issue": issue_field(), "pull": {"type": "string"}, "pulls": {"type": "object", "additionalProperties": {"type": "string"}}, "replies": {"type": "array", "items": {"type": "string"}, "description": "One entry for each point of the block this ready answers, in the points' order: what you did about it, or why you did not."}}, "required": ["issue"]}),
         },

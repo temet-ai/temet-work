@@ -1,190 +1,495 @@
-//! The daemon's configuration: which projects it works on and where their
-//! issues come from, the work folders agents use, and the groups of agents.
-//! It is TOML, read at start and again each time it is saved ([`prepare`]);
-//! `docs/configuration.md` has an example.
+//! The machine file, `~/.config/temet-work/config.toml`: what is true of this
+//! machine (`docs/configuration.md`). Where each project's checkout is and how
+//! many authors work in it, the agents that can run here, the groups that divide
+//! the work and the areas, and this machine's settings of how agents are run.
+//! What is true of a project on any machine is in its own repository, in
+//! `.temet-work/config.toml`, which the code-host part reads
+//! ([`temet_work_core::files`]). Every key of both files, with what it does, is in
+//! [`temet_work_core::files::KEYS`].
 //!
-//! The configuration becomes events, so the log records when a project, folder
-//! or group was added, changed or removed. One the file no longer lists leaves
-//! once its work is done (`docs/configuration.md`). Settings (`docs/settings.md`)
-//! become `SettingSet` events recorded as made by the file: the tables
-//! `[settings]`, `[project.settings]`, `[area.settings]` and `[[milestone]]`, and a
-//! value that is no longer in the file is unset again, unless a person or an
-//! agent has set it since.
+//! The file is read at start and again each time it is saved ([`prepare`]), and
+//! becomes events, so the log records when a project, folder or group was added,
+//! changed or removed; one the file no longer lists leaves once its work is done.
+//! Settings become `SettingSet` events recorded as made by the file, and a value
+//! the file no longer gives is unset again, unless a person or an agent has set
+//! it since. A file in the shape before #271 stops the start with one message
+//! naming each old key and what replaced it (decision 123).
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
-use serde::Deserialize;
-use temet_work_core::command::PERSON;
+use temet_work_core::files::{self, Authors, File};
 use temet_work_core::ids::{FolderId, GroupId, MachineId, MilestoneId, ProjectId};
-use temet_work_core::model::{INVESTIGATE_EVERY, Role};
+use temet_work_core::model::{AgentSpec, FolderKind, INVESTIGATE_EVERY, Role, Step};
 use temet_work_core::settings::{self, FILE, Key, Scope, Value};
 use temet_work_core::world::LOCAL;
 use temet_work_core::{Event, Host, World};
 
-/// The configuration file.
-#[derive(Debug, Default, Deserialize)]
-#[serde(deny_unknown_fields)]
+/// The machine file.
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct Config {
-    /// This machine as other machines reach it over SSH (`omit`, or a name from
-    /// their `~/.ssh/config`). Needed when a `[[folder]]` is on another machine.
-    #[serde(default)]
+    /// This machine as other machines reach it over SSH. Needed when a checkout
+    /// is on another machine.
     pub daemon_host: Option<String>,
     /// Projects.
-    #[serde(default, rename = "project")]
     pub projects: Vec<ProjectConf>,
     /// Areas: projects that work together.
-    #[serde(default, rename = "area")]
     pub areas: Vec<AreaConf>,
-    /// Work folders.
-    #[serde(default, rename = "folder")]
-    pub folders: Vec<FolderConf>,
+    /// Agents: a runtime, a model and an effort each.
+    pub agents: Vec<AgentConf>,
     /// Groups.
-    #[serde(default, rename = "group")]
     pub groups: Vec<GroupConf>,
-    /// Milestones with settings of their own.
-    #[serde(default, rename = "milestone")]
+    /// Milestones with this machine's settings of their own.
     pub milestones: Vec<MilestoneConf>,
     /// The global settings; a table per role holds that role's.
     pub settings: Option<toml::Table>,
 }
 
-/// One `[[milestone]]`: settings for the issues of one milestone of a project or
-/// an area.
-#[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct MilestoneConf {
-    /// The project or area whose tracker names the milestone.
-    pub of: String,
-    /// The milestone's name, as its tracker has it.
-    pub name: String,
-    /// Its settings.
-    #[serde(default)]
-    pub settings: toml::Table,
-}
-
-/// One `[[project]]`.
-#[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
+/// One `[[project]]`: a repository and where its checkouts are.
+#[derive(Clone, Debug, PartialEq)]
 pub struct ProjectConf {
-    /// A short id, used in issue ids (`radar#44`).
+    /// A short id, used in issue ids (`rota#12`).
     pub id: String,
-    /// The tracker service that holds its issues (`github`); left out when its
-    /// area's tracker holds them.
-    #[serde(default)]
-    pub tracker: Option<String>,
-    /// The tracker's name for it (`owner/repo`).
+    /// The code-host service that holds the repository (`github`).
+    pub host: String,
+    /// The code host's name for it (`ankh-morpork/rota`).
     pub name: String,
-    /// The code-host service that holds its pull requests; the tracker when
-    /// left out.
-    pub code_host: Option<String>,
-    /// The code host's name for the repository; `name` when left out.
-    pub repo: Option<String>,
-    /// No longer read: temet-work does not deploy. An older file may hold it,
-    /// so it still loads ([`Config::ignored`]).
-    pub deploy: Option<String>,
-    /// No longer read, as `deploy`.
-    pub verify: Option<String>,
-    /// No longer read, as `deploy`.
-    pub run_in: Option<String>,
-    /// Whether its pull requests run CI; `false` leaves the plan's checks to the
-    /// reviewer. True when left out. Read as the project's `ci` setting.
-    pub ci: Option<bool>,
-    /// Its settings; a table per role holds that role's.
+    /// The person's own checkout on this machine.
+    pub path: String,
+    /// How it is worked on this machine.
+    pub authors: Authors,
+    /// The address its webhook deliveries stream from.
+    pub webhook_channel: Option<String>,
+    /// Its checkouts on other machines.
+    pub checkouts: Vec<CheckoutConf>,
+    /// This machine's settings for it.
     pub settings: Option<toml::Table>,
 }
 
-/// One `[[folder]]`: a checkout agents work in.
-#[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct FolderConf {
+/// One `[[project.checkout]]`: a checkout on another machine herdr-core knows
+/// (decision 122).
+#[derive(Clone, Debug, PartialEq)]
+pub struct CheckoutConf {
+    /// The machine.
+    pub machine: String,
+    /// The checkout there.
+    pub path: String,
+    /// How it is worked there.
+    pub authors: Authors,
+}
+
+/// One `[[area]]`: projects that work together. `docs/areas.md` says why.
+#[derive(Clone, Debug, PartialEq)]
+pub struct AreaConf {
+    /// A short id, shared with projects.
+    pub id: String,
+    /// Its name as shown; the id when left out.
+    pub name: Option<String>,
+    /// The projects in it.
+    pub projects: Vec<String>,
+    /// The tracker service that holds its own issues.
+    pub tracker: Option<String>,
+    /// The tracker's name for that project.
+    pub tracker_project: Option<String>,
+    /// This machine's settings for it.
+    pub settings: Option<toml::Table>,
+}
+
+/// One `[[milestone]]`: this machine's settings for one milestone's issues.
+#[derive(Clone, Debug, PartialEq)]
+pub struct MilestoneConf {
+    /// The project or area whose tracker names the milestone.
+    pub of: String,
+    /// The milestone's name.
+    pub name: String,
+    /// Its settings.
+    pub settings: toml::Table,
+}
+
+/// One `[[agent]]`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AgentConf {
+    /// Its id.
+    pub id: String,
+    /// The runtime that runs it.
+    pub runtime: String,
+    /// The model.
+    pub model: String,
+    /// The effort; none for a runtime that takes none.
+    pub effort: Option<String>,
+}
+
+/// One `[[group]]`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct GroupConf {
     /// A short id.
     pub id: String,
-    /// The project it is a checkout of.
-    pub project: String,
-    /// The machine it is on; `local` when left out.
-    #[serde(default = "local")]
-    pub machine: String,
-    /// Where it is on that machine.
-    pub path: String,
+    /// Its name as shown; the id when left out.
+    pub name: Option<String>,
+    /// The projects it takes issues from.
+    pub projects: Vec<String>,
+    /// The areas it takes issues from.
+    pub areas: Vec<String>,
+    /// The milestones it works through, first to last; every issue when empty.
+    pub milestones: Vec<String>,
+    /// The stages it does, in [`Step::ALL`]'s order.
+    pub does: Vec<Step>,
+    /// How many issues it refines at once.
+    pub refining_at_once: usize,
+    /// Below how many issues in its queue it starts an investigator.
+    pub queue_low: Option<usize>,
+    /// Minutes from the end of its last investigation before another may start.
+    pub investigate_every: Option<u64>,
+    /// The agent each role it runs is started as.
+    pub agent: Option<String>,
+    /// The agent of one role, which wins over `agent`.
+    pub agents: BTreeMap<Role, String>,
 }
 
 /// What the file says a setting is, by where, for which role and which setting.
 type Wanted = BTreeMap<Key, Value>;
 
-/// Reads a `[settings]`-style table at `scope`: scalars are the settings for every
-/// role, a table named for a role holds that role's, of the settings read per role.
-/// In either, a table `model` holds a model for each runtime it names.
-fn read_settings(table: &toml::Table, scope: &Scope, out: &mut Wanted) -> Result<(), String> {
-    let at = |scope: &Scope| match scope {
-        Scope::Global => "[settings]".to_string(),
-        other => format!("the settings of {other}"),
-    };
-    let mut read = |role: Option<Role>, key: &str, value: &toml::Value| {
-        // TOML cannot hold `model = "x"` and `model.y` in one table, so a
-        // runtime's model is an entry of a `model` table: the key `model.y`.
-        let entries = match value {
-            toml::Value::Table(models) if key == "model" => models
-                .iter()
-                .map(|(runtime, model)| (format!("model.{runtime}"), model))
-                .collect(),
-            _ => vec![(key.to_string(), value)],
-        };
-        for (key, value) in entries {
-            let value = value_of(&key, value).map_err(|e| format!("{}: {e}", at(scope)))?;
-            out.insert((scope.clone(), role, key), value);
+/// One work folder the file gives: a worktree, or a checkout worked in itself.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FolderSpec {
+    /// Its id: `rota/2`, `rota/main`, `rota@mac/1`.
+    pub id: String,
+    /// Its project.
+    pub project: String,
+    /// Its machine.
+    pub machine: String,
+    /// Where it is there.
+    pub path: String,
+    /// What kind it is.
+    pub kind: FolderKind,
+}
+
+/// The daemon's worktrees folder when the world names none:
+/// `$XDG_STATE_HOME/temet-work/worktrees`, else under `~/.local/state`.
+pub fn default_worktrees() -> PathBuf {
+    std::env::var_os("XDG_STATE_HOME")
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from)
+        .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".local/state")))
+        .unwrap_or_default()
+        .join("temet-work")
+        .join("worktrees")
+}
+
+/// This machine's file: `$XDG_CONFIG_HOME/temet-work/config.toml`, else under
+/// `~/.config`.
+pub fn default_config() -> PathBuf {
+    std::env::var_os("XDG_CONFIG_HOME")
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from)
+        .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".config")))
+        .unwrap_or_default()
+        .join("temet-work")
+        .join("config.toml")
+}
+
+/// The machine file this process reads: the one the daemon was started with
+/// ([`set_machine_file`]), else this machine's ([`default_config`]).
+pub fn machine_file() -> PathBuf {
+    MACHINE_FILE.get().cloned().unwrap_or_else(default_config)
+}
+
+/// Names the machine file the daemon was started with, once at start, so the
+/// window's Add project writes to it.
+pub fn set_machine_file(path: PathBuf) {
+    let _ = MACHINE_FILE.set(path);
+}
+
+static MACHINE_FILE: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+
+/// The worktrees folder of `world`, or the default.
+pub fn worktrees_of(world: &World) -> PathBuf {
+    world.worktrees.clone().unwrap_or_else(default_worktrees)
+}
+
+/// The keys a file in the shape before #271 holds, each with what replaced it.
+/// Empty for a file in the new shape.
+pub fn old_shape(table: &toml::Table) -> Vec<String> {
+    let mut out = Vec::new();
+    if let Some(toml::Value::Array(folders)) = table.get("folder") {
+        let ids: Vec<&str> = folders
+            .iter()
+            .filter_map(|f| f.get("id").and_then(toml::Value::as_str))
+            .collect();
+        out.push(format!(
+            "[[folder]] ({}): each [[project]] says how many authors work at once with \
+             authors = N, each in a git worktree temet-work makes of its path, or \
+             authors = \"main\" for one author in path itself",
+            ids.join(", ")
+        ));
+    }
+    let entries = |name: &str| -> Vec<&toml::Table> {
+        match table.get(name) {
+            Some(toml::Value::Array(a)) => a.iter().filter_map(toml::Value::as_table).collect(),
+            _ => Vec::new(),
         }
+    };
+    for p in entries("project") {
+        let id = p.get("id").and_then(toml::Value::as_str).unwrap_or("?");
+        let name = p.get("name").and_then(toml::Value::as_str);
+        let host = p
+            .get("code_host")
+            .or_else(|| p.get("tracker"))
+            .and_then(toml::Value::as_str)
+            .unwrap_or("github");
+        let repo = p.get("repo").and_then(toml::Value::as_str);
+        match (name, repo) {
+            (Some(name), None) => out.push(format!(
+                "[[project]] {id} name: repo = \"{host}:{name}\", the code host and its name for \
+                 the repository, and path, the person's own checkout"
+            )),
+            // The old docs' Jira and GitLab examples: name for the tracker, repo
+            // for the code host's name.
+            (Some(_), Some(repo)) if !repo.contains(':') => out.push(format!(
+                "[[project]] {id} name and repo = \"{repo}\": repo = \"{host}:{repo}\", the code \
+                 host and its name together; the tracker's name for the project is \
+                 [project] tracker_project in its own .temet-work/config.toml"
+            )),
+            (Some(_), Some(_)) => out.push(format!(
+                "[[project]] {id} name: gone; repo names the repository, and the tracker's name \
+                 for the project is [project] tracker_project in its own .temet-work/config.toml"
+            )),
+            (None, _) => {}
+        }
+        if p.contains_key("tracker") {
+            out.push(format!(
+                "[[project]] {id} tracker: [project] tracker in the project's own \
+                 .temet-work/config.toml; the code host's own tracker when left out"
+            ));
+        }
+        if p.contains_key("code_host") {
+            out.push(format!(
+                "[[project]] {id} code_host: the host is the first part of repo"
+            ));
+        }
+        if p.contains_key("ci") {
+            out.push(format!(
+                "[[project]] {id} ci: [checks] ci in the project's own .temet-work/config.toml"
+            ));
+        }
+        for gone in ["deploy", "verify", "run_in"] {
+            if p.contains_key(gone) {
+                out.push(format!(
+                    "[[project]] {id} {gone}: gone; temet-work runs no command after a merge, and \
+                     the project's own CI deploys"
+                ));
+            }
+        }
+    }
+    // Settings tables that held what an [[agent]] or a project's own file
+    // holds now: [settings], a project's, an area's and a milestone's.
+    let mut tables: Vec<(String, &toml::Table)> = Vec::new();
+    if let Some(t) = table.get("settings").and_then(toml::Value::as_table) {
+        tables.push(("[settings]".into(), t));
+    }
+    for (name, of) in [("project", "id"), ("area", "id"), ("milestone", "name")] {
+        for e in entries(name) {
+            let who = e.get(of).and_then(toml::Value::as_str).unwrap_or("?");
+            if let Some(t) = e.get("settings").and_then(toml::Value::as_table) {
+                tables.push((format!("[{name}.settings] of {who}"), t));
+            }
+        }
+    }
+    for (at, t) in tables {
+        let mut keys: Vec<(String, &str)> = Vec::new();
+        for (key, value) in t {
+            match value.as_table() {
+                Some(inner) if key != "model" => {
+                    keys.extend(inner.keys().map(|k| (format!("{key}.{k}"), k.as_str())));
+                }
+                _ => keys.push((key.clone(), key.as_str())),
+            }
+        }
+        for (written, key) in keys {
+            match key {
+                "runtime" | "model" | "effort" => out.push(format!(
+                    "{written} in {at}: an [[agent]] with id, runtime, model and effort, which a \
+                     group names with agent or agents; a person or a plan sets one for one issue"
+                )),
+                k => {
+                    if let Some(why) = files::misplaced(k, File::Machine) {
+                        out.push(format!("{written} in {at}: {why}"));
+                    }
+                }
+            }
+        }
+    }
+    for g in entries("group") {
+        let id = g.get("id").and_then(toml::Value::as_str).unwrap_or("?");
+        if !g.contains_key("does") {
+            out.push(format!(
+                "[[group]] {id} has no does: name the stages it runs, such as does = [\"refine\", \
+                 \"author\", \"review\", \"arbitrate\"]"
+            ));
+        }
+        if let Some(model) = g.get("model").and_then(toml::Value::as_str) {
+            out.push(format!(
+                "[[group]] {id} model = \"{model}\": an [[agent]] with id, runtime, model and \
+                 effort, which the group names with agent = \"<its id>\""
+            ));
+        }
+    }
+    out
+}
+
+/// A list of words.
+fn words(v: &toml::Value, at: &str) -> Result<Vec<String>, String> {
+    let toml::Value::Array(items) = v else {
+        return Err(format!("{at} is a list of words in quotes"));
+    };
+    items
+        .iter()
+        .map(|i| match i {
+            toml::Value::String(s) if !s.trim().is_empty() => Ok(s.clone()),
+            _ => Err(format!("{at} is a list of words in quotes")),
+        })
+        .collect()
+}
+
+/// Whether `id` is a plain name: ASCII letters, digits, `-`, `_` and `.`,
+/// starting with a letter or a digit, so it is one folder's name and never
+/// `.`, `..` or a path.
+pub fn plain_name(id: &str) -> bool {
+    id.chars().next().is_some_and(|c| c.is_ascii_alphanumeric())
+        && id
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
+}
+
+/// A word.
+fn word(v: &toml::Value, at: &str) -> Result<String, String> {
+    match v {
+        toml::Value::String(s) if !s.trim().is_empty() => Ok(s.clone()),
+        _ => Err(format!("{at} takes a word in quotes")),
+    }
+}
+
+/// A whole number.
+fn count(v: &toml::Value, at: &str) -> Result<u64, String> {
+    v.as_integer()
+        .and_then(|n| u64::try_from(n).ok())
+        .ok_or_else(|| format!("{at} takes a whole number"))
+}
+
+/// `authors` as written: a count or "main".
+fn authors(v: &toml::Value, at: &str) -> Result<Authors, String> {
+    match v {
+        toml::Value::Integer(n) => Authors::parse(&n.to_string()).map_err(|e| format!("{at}: {e}")),
+        toml::Value::String(s) => Authors::parse(s).map_err(|e| format!("{at}: {e}")),
+        _ => Err(format!(
+            "{at}: authors is a count of at least 1, or \"main\""
+        )),
+    }
+}
+
+/// The entries of the array of tables `name` in `table`.
+fn entries<'a>(table: &'a toml::Table, name: &str) -> Result<Vec<&'a toml::Table>, String> {
+    match table.get(name) {
+        None => Ok(Vec::new()),
+        Some(toml::Value::Array(items)) => items
+            .iter()
+            .map(|i| {
+                i.as_table()
+                    .ok_or_else(|| format!("[[{name}]] is a list of tables"))
+            })
+            .collect(),
+        Some(_) => Err(format!("{name} is a list of [[{name}]] tables")),
+    }
+}
+
+/// Refuses a key of `entry`, an entry of `table`, that `known` does not list.
+fn only(entry: &toml::Table, table: &str, known: &[&str], at: &str) -> Result<(), String> {
+    match entry.keys().find(|k| !known.contains(&k.as_str())) {
+        Some(k) => Err(format!("{at}: {}", files::unknown(File::Machine, table, k))),
+        None => Ok(()),
+    }
+}
+
+/// The id of an entry of `table`.
+fn id_of(entry: &toml::Table, table: &str) -> Result<String, String> {
+    entry
+        .get("id")
+        .ok_or_else(|| format!("a [[{table}]] has no id"))
+        .and_then(|v| word(v, &format!("a [[{table}]]'s id")))
+}
+
+/// A key `key` of `entry` that must be there, with its comment when it is not.
+fn needed(entry: &toml::Table, table: &str, key: &str, at: &str) -> Result<String, String> {
+    entry
+        .get(key)
+        .ok_or_else(|| {
+            format!(
+                "{at} has no {key}: {}",
+                files::comment(File::Machine, table, key)
+            )
+        })
+        .and_then(|v| word(v, &format!("{at} {key}")))
+}
+
+/// Reads the settings table `table` of the file at `scope`: scalars are the
+/// settings for every role, a table named for a role holds that role's. A
+/// setting whose home is the project file, or that no file holds, is refused
+/// naming where it belongs.
+fn read_settings(table: &toml::Table, scope: &Scope, out: &mut Wanted) -> Result<(), String> {
+    let mut read = |role: Option<Role>, key: &str, value: &toml::Value| {
+        let at = table_name(scope, role);
+        let name = key.split('.').next().unwrap_or(key);
+        if let Some(why) = files::misplaced(name, File::Machine) {
+            return Err(format!("{at}: {why}"));
+        }
+        settings::spec(key).map_err(|e| format!("{at}: {e}"))?;
+        settings::check_level(key, scope.level()).map_err(|e| format!("{at}: {e}"))?;
+        if role.is_some() {
+            settings::check_role(key, "role table").map_err(|e| format!("{at}: {e}"))?;
+        }
+        let value = value_of(key, value).map_err(|e| format!("{at}: {e}"))?;
+        out.insert((scope.clone(), role, key.to_string()), value);
         Ok::<(), String>(())
     };
-    // A setting at a level that never reads it is refused under the level's own
-    // table, whether it is in that table or in a role's. A key that is no setting
-    // is refused where it is read.
-    let level_reads = |key: &str| match settings::spec(key) {
-        Ok(_) => settings::check_level(key, scope.level())
-            .map_err(|e| format!("{}: {e}", table_name(scope, None, ""))),
-        Err(_) => Ok(()),
-    };
     for (key, value) in table {
-        // An older file's deploy, verify or run_in: no longer read.
-        if settings::retired(key) {
-            continue;
-        }
-        if let toml::Value::Table(inner) = value
-            && key != "model"
-        {
+        if let toml::Value::Table(inner) = value {
             let role = Role::parse(key).map_err(|_| {
                 format!(
-                    "{}: {key} is not a setting, and is not a role either; \
-                     the roles are refiner, author, reviewer, arbiter, investigator",
-                    at(scope)
+                    "{}: {key} is not a setting, and is not a role either; the roles are \
+                     refiner, author, reviewer, arbiter, investigator",
+                    table_name(scope, None)
                 )
             })?;
-            let role_table = table_name(scope, Some(role), "");
-            for (key, value) in inner.iter().filter(|(k, _)| !settings::retired(k)) {
-                level_reads(key)?;
-                settings::check_role(key, "role table")
-                    .map_err(|e| format!("{role_table}: {e}"))?;
+            for (key, value) in inner {
                 read(Some(role), key, value)?;
             }
             continue;
         }
-        level_reads(key)?;
         read(None, key, value)?;
     }
     Ok(())
 }
 
-/// The table of the file that holds `scope`'s settings for `role` (none: for
-/// every role), with `sub` (`.model`) after it, as an error names it.
-fn table_name(scope: &Scope, role: Option<Role>, sub: &str) -> String {
+/// The table of the file that holds `scope`'s settings for `role`, as an error
+/// names it.
+fn table_name(scope: &Scope, role: Option<Role>) -> String {
     let role = role.map_or_else(String::new, |r| format!(".{}", r.name()));
     match scope {
-        Scope::Global => format!("[settings{role}{sub}]"),
-        Scope::Project(id) => format!("[project.settings{role}{sub}] of {id}"),
-        Scope::Area(id) => format!("[area.settings{role}{sub}] of {id}"),
+        Scope::Global => format!("[settings{role}]"),
+        Scope::Project(id) => format!("[project.settings{role}] of {id}"),
+        Scope::Area(id) => format!("[area.settings{role}] of {id}"),
         Scope::Milestone { .. } | Scope::Task(_) => {
-            format!("[milestone.settings{role}{sub}] of {scope}")
+            format!("[milestone.settings{role}] of {scope}")
         }
+    }
+}
+
+/// `items` in words: `a`, `a and b`, `a, b and c`.
+fn and_list(items: &[String]) -> String {
+    match items {
+        [] => "roles".to_string(),
+        [one] => one.clone(),
+        [rest @ .., last] => format!("{} and {last}", rest.join(", ")),
     }
 }
 
@@ -203,91 +508,293 @@ fn value_of(key: &str, value: &toml::Value) -> Result<Value, String> {
     Ok(value)
 }
 
-/// One `[[area]]`: projects that work together. `docs/areas.md` says why.
-#[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct AreaConf {
-    /// A short id, shared with projects, used in its own issues' ids (`guild#GLD-12`).
-    pub id: String,
-    /// Its name as shown; the id when left out.
-    pub name: Option<String>,
-    /// The projects in it.
-    pub projects: Vec<String>,
-    /// The tracker service that holds its own issues, when one tracker project
-    /// serves all its projects (`jira`).
-    pub tracker: Option<String>,
-    /// The tracker's name for that project (`GLD`).
-    pub tracker_project: Option<String>,
-    /// Its settings; a table per role holds that role's.
-    pub settings: Option<toml::Table>,
-}
-
-/// One `[[group]]`.
-#[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct GroupConf {
-    /// A short id.
-    pub id: String,
-    /// Its name as shown; the id when left out.
-    pub name: Option<String>,
-    /// The projects it works on.
-    #[serde(default)]
-    pub projects: Vec<String>,
-    /// The areas it works on: each area's own issues and its projects'.
-    #[serde(default)]
-    pub areas: Vec<String>,
-    /// The milestones it works through, first to last; every issue of its
-    /// projects when left out.
-    #[serde(default)]
-    pub milestones: Vec<String>,
-    /// How many issues it refines at once; 1 when left out.
-    #[serde(default = "one")]
-    pub refining_at_once: usize,
-    /// The model its agents run (`haiku`, `sonnet`); the runtime's default when
-    /// left out. Read as the `model` setting of the projects and areas it works on.
-    pub model: Option<String>,
-    /// Below how many issues in its work queue it starts an investigator; twice
-    /// the work folders of its projects (2 with none) when left out, and 0 for
-    /// never.
-    pub queue_low: Option<usize>,
-    /// Minutes from the end of its last investigation before another may start;
-    /// 120 when left out.
-    pub investigate_every: Option<u64>,
-}
-
-fn local() -> String {
-    LOCAL.to_string()
-}
-
-fn one() -> usize {
-    1
-}
-
 impl Config {
-    /// Reads a configuration and checks that what it names exists.
+    /// Reads a machine file and checks what it can without the world or the
+    /// disk: what it names exists, no key is in the wrong file, and every group
+    /// says what it does with an agent for each role.
     pub fn parse(text: &str) -> Result<Self, String> {
-        let config: Self = toml::from_str(text).map_err(|e| e.to_string())?;
+        let table: toml::Table = text
+            .parse()
+            .map_err(|e: toml::de::Error| e.to_string().trim().replace('\n', " "))?;
+        let old = old_shape(&table);
+        if !old.is_empty() {
+            return Err(format!(
+                "this file is in the shape before temet-work#271, which this build no longer \
+                 reads; docs/configuration.md shows the new one. Replace:\n- {}",
+                old.join("\n- ")
+            ));
+        }
+        let mut config = Self::default();
+        for (key, value) in &table {
+            match key.as_str() {
+                "daemon_host" => config.daemon_host = Some(word(value, "daemon_host")?),
+                "settings" => {
+                    config.settings = Some(
+                        value
+                            .as_table()
+                            .ok_or("[settings] is a table of settings")?
+                            .clone(),
+                    );
+                }
+                "project" | "area" | "milestone" | "agent" | "group" => {}
+                other => return Err(files::unknown(File::Machine, "", other)),
+            }
+        }
+        for p in entries(&table, "project")? {
+            config.projects.push(Self::project(p)?);
+        }
+        for a in entries(&table, "area")? {
+            config.areas.push(Self::area(a)?);
+        }
+        for m in entries(&table, "milestone")? {
+            only(
+                m,
+                "milestone",
+                &["of", "name", "settings"],
+                "a [[milestone]]",
+            )?;
+            config.milestones.push(MilestoneConf {
+                of: needed(m, "milestone", "of", "a [[milestone]]")?,
+                name: m
+                    .get("name")
+                    .map(|v| word(v, "a [[milestone]]'s name"))
+                    .transpose()?
+                    .unwrap_or_default(),
+                settings: m
+                    .get("settings")
+                    .and_then(toml::Value::as_table)
+                    .cloned()
+                    .unwrap_or_default(),
+            });
+        }
+        for a in entries(&table, "agent")? {
+            let id = id_of(a, "agent")?;
+            let at = format!("[[agent]] {id}");
+            only(a, "agent", &["id", "runtime", "model", "effort"], &at)?;
+            config.agents.push(AgentConf {
+                runtime: needed(a, "agent", "runtime", &at)?,
+                model: needed(a, "agent", "model", &at)?,
+                effort: a
+                    .get("effort")
+                    .map(|v| word(v, &format!("{at} effort")))
+                    .transpose()?,
+                id,
+            });
+        }
+        for g in entries(&table, "group")? {
+            config.groups.push(Self::group(g)?);
+        }
         config.check()?;
         Ok(config)
+    }
+
+    fn project(p: &toml::Table) -> Result<ProjectConf, String> {
+        let id = id_of(p, "project")?;
+        let at = format!("[[project]] {id}");
+        only(
+            p,
+            "project",
+            &[
+                "id",
+                "repo",
+                "path",
+                "authors",
+                "webhook_channel",
+                "settings",
+                "checkout",
+            ],
+            &at,
+        )?;
+        let repo = needed(p, "project", "repo", &at)?;
+        let Some((host, name)) = repo
+            .split_once(':')
+            .filter(|(h, n)| !h.is_empty() && !n.is_empty())
+        else {
+            return Err(format!(
+                "{at} repo is the code host and its name for the repository, such as \
+                 github:ankh-morpork/rota, not {repo}"
+            ));
+        };
+        let mut checkouts = Vec::new();
+        for c in entries(p, "checkout")? {
+            let cat = format!("{at}, a [[project.checkout]]");
+            only(c, "project.checkout", &["machine", "path", "authors"], &cat)?;
+            let machine = needed(c, "project.checkout", "machine", &cat)?;
+            if machine == LOCAL {
+                return Err(format!(
+                    "{cat}: machine {LOCAL} is this one, whose checkout is the project's path"
+                ));
+            }
+            checkouts.push(CheckoutConf {
+                path: needed(c, "project.checkout", "path", &cat)?,
+                authors: c
+                    .get("authors")
+                    .map(|v| authors(v, &format!("{cat} on {machine}")))
+                    .transpose()?
+                    .unwrap_or(Authors::Worktrees(1)),
+                machine,
+            });
+        }
+        Ok(ProjectConf {
+            host: host.to_string(),
+            name: name.to_string(),
+            path: needed(p, "project", "path", &at)?,
+            authors: p
+                .get("authors")
+                .map(|v| authors(v, &at))
+                .transpose()?
+                .unwrap_or(Authors::Worktrees(1)),
+            webhook_channel: p
+                .get("webhook_channel")
+                .map(|v| word(v, &format!("{at} webhook_channel")))
+                .transpose()?,
+            checkouts,
+            settings: p.get("settings").and_then(toml::Value::as_table).cloned(),
+            id,
+        })
+    }
+
+    fn area(a: &toml::Table) -> Result<AreaConf, String> {
+        let id = id_of(a, "area")?;
+        let at = format!("[[area]] {id}");
+        only(
+            a,
+            "area",
+            &[
+                "id",
+                "name",
+                "projects",
+                "tracker",
+                "tracker_project",
+                "settings",
+            ],
+            &at,
+        )?;
+        let text = |key: &str| {
+            a.get(key)
+                .map(|v| word(v, &format!("{at} {key}")))
+                .transpose()
+        };
+        Ok(AreaConf {
+            name: text("name")?,
+            projects: a
+                .get("projects")
+                .map(|v| words(v, &format!("{at} projects")))
+                .transpose()?
+                .unwrap_or_default(),
+            tracker: text("tracker")?,
+            tracker_project: text("tracker_project")?,
+            settings: a.get("settings").and_then(toml::Value::as_table).cloned(),
+            id,
+        })
+    }
+
+    fn group(g: &toml::Table) -> Result<GroupConf, String> {
+        let id = id_of(g, "group")?;
+        let at = format!("[[group]] {id}");
+        only(
+            g,
+            "group",
+            &[
+                "id",
+                "name",
+                "projects",
+                "areas",
+                "milestones",
+                "does",
+                "refining_at_once",
+                "queue_low",
+                "investigate_every",
+                "agent",
+                "agents",
+            ],
+            &at,
+        )?;
+        let list = |key: &str| {
+            g.get(key)
+                .map(|v| words(v, &format!("{at} {key}")))
+                .transpose()
+                .map(Option::unwrap_or_default)
+        };
+        let does = list("does")?
+            .iter()
+            .map(|s| Step::parse(s).map_err(|e| format!("{at} does: {e}")))
+            .collect::<Result<Vec<Step>, String>>()?;
+        if does.is_empty() {
+            return Err(format!(
+                "{at} does nothing: name its stages, from refine, author, review, arbitrate and \
+                 investigate"
+            ));
+        }
+        let mut agents = BTreeMap::new();
+        if let Some(v) = g.get("agents") {
+            let t = v.as_table().ok_or_else(|| {
+                format!("{at} agents is a table of roles, such as {{ author = \"coder\" }}")
+            })?;
+            for (role, agent) in t {
+                let role = Role::parse(role).map_err(|e| format!("{at} agents: {e}"))?;
+                agents.insert(role, word(agent, &format!("{at} agents.{}", role.name()))?);
+            }
+        }
+        let number = |key: &str| {
+            g.get(key)
+                .map(|v| count(v, &format!("{at} {key}")))
+                .transpose()
+        };
+        Ok(GroupConf {
+            name: g
+                .get("name")
+                .map(|v| word(v, &format!("{at} name")))
+                .transpose()?,
+            projects: list("projects")?,
+            areas: list("areas")?,
+            milestones: list("milestones")?,
+            does: Step::ALL.into_iter().filter(|s| does.contains(s)).collect(),
+            refining_at_once: number("refining_at_once")?
+                .map_or(1, |n| usize::try_from(n).unwrap_or(usize::MAX).max(1)),
+            queue_low: number("queue_low")?.map(|n| usize::try_from(n).unwrap_or(usize::MAX)),
+            investigate_every: number("investigate_every")?,
+            agent: g
+                .get("agent")
+                .map(|v| word(v, &format!("{at} agent")))
+                .transpose()?,
+            agents,
+            id,
+        })
     }
 
     fn check(&self) -> Result<(), String> {
         let mut projects = BTreeSet::new();
         for p in &self.projects {
+            // Its worktrees are `<worktrees>/<id>/<n>`: an id with a slash,
+            // `..` or a leading `/` would put them, and their removal,
+            // outside that folder.
+            if !plain_name(&p.id) {
+                return Err(format!(
+                    "project id \"{}\" is not a plain name: it names the folder of its worktrees, \
+                     so it takes letters, digits, -, _ and ., and starts with a letter or digit",
+                    p.id
+                ));
+            }
             if !projects.insert(p.id.as_str()) {
                 return Err(format!("project {} is listed twice", p.id));
             }
-        }
-        let mut folders = BTreeSet::new();
-        for f in &self.folders {
-            if !folders.insert(f.id.as_str()) {
-                return Err(format!("folder {} is listed twice", f.id));
+            for path in std::iter::once(&p.path).chain(p.checkouts.iter().map(|c| &c.path)) {
+                if !Path::new(path).is_absolute() {
+                    return Err(format!(
+                        "project {}: {path} is not a whole path; a checkout's path starts at /",
+                        p.id
+                    ));
+                }
             }
-            if !projects.contains(f.project.as_str()) {
-                return Err(format!(
-                    "folder {} names project {}, which is not listed",
-                    f.id, f.project
-                ));
+            let mut machines = BTreeSet::new();
+            for c in &p.checkouts {
+                if !machines.insert(c.machine.as_str()) {
+                    return Err(format!(
+                        "project {} lists two checkouts on {}",
+                        p.id, c.machine
+                    ));
+                }
             }
         }
         let mut areas = BTreeSet::new();
@@ -317,21 +824,7 @@ impl Config {
                 ));
             }
         }
-        for p in &self.projects {
-            let area_tracks = self
-                .areas
-                .iter()
-                .any(|a| a.tracker.is_some() && a.projects.contains(&p.id));
-            if p.tracker.is_none() && !area_tracks {
-                return Err(format!(
-                    "project {} names no tracker, and no area tracks its issues",
-                    p.id
-                ));
-            }
-            if p.tracker.is_none() && p.code_host.is_none() {
-                return Err(format!("project {} names no code_host", p.id));
-            }
-        }
+        let mut seen = BTreeSet::new();
         for m in &self.milestones {
             if !projects.contains(m.of.as_str()) && !areas.contains(m.of.as_str()) {
                 return Err(format!(
@@ -342,13 +835,31 @@ impl Config {
             if m.name.trim().is_empty() {
                 return Err(format!("a milestone of {} has no name", m.of));
             }
+            if !seen.insert((&m.of, &m.name)) {
+                return Err(format!("milestone {}:{} is listed twice", m.of, m.name));
+            }
+        }
+        let mut agents = BTreeSet::new();
+        for a in &self.agents {
+            if !agents.insert(a.id.as_str()) {
+                return Err(format!("agent {} is listed twice", a.id));
+            }
         }
         let mut groups = BTreeSet::new();
         for g in &self.groups {
+            if !groups.insert(g.id.as_str()) {
+                return Err(format!("group {} is listed twice", g.id));
+            }
             if g.investigate_every == Some(0) {
                 return Err(format!(
                     "group {} has investigate_every 0: it takes at least 1 minute, so a group with \
                      nothing left to plan does not investigate in a loop",
+                    g.id
+                ));
+            }
+            if let Some(p) = g.projects.iter().find(|p| !projects.contains(p.as_str())) {
+                return Err(format!(
+                    "group {} names project {p}, which is not listed",
                     g.id
                 ));
             }
@@ -358,94 +869,153 @@ impl Config {
                     g.id
                 ));
             }
-            if !groups.insert(g.id.as_str()) {
-                return Err(format!("group {} is listed twice", g.id));
+            // An unknown agent is named with the roles it would run as: its own
+            // role in agents, or every role agent stands for.
+            let mut runs: BTreeMap<&str, Vec<String>> = BTreeMap::new();
+            for step in &g.does {
+                let role = step.role();
+                if let Some(id) = g.agents.get(&role).or(g.agent.as_ref()) {
+                    runs.entry(id.as_str())
+                        .or_default()
+                        .push(format!("{}s", role.name()));
+                }
             }
-            if let Some(p) = g.projects.iter().find(|p| !projects.contains(p.as_str())) {
+            for named in g.agent.iter().chain(g.agents.values()) {
+                if !agents.contains(named.as_str()) {
+                    let roles = runs.get(named.as_str()).cloned().unwrap_or_default();
+                    return Err(format!(
+                        "group {}'s {} run as agent {named}, which no [[agent]] is",
+                        g.id,
+                        and_list(&roles)
+                    ));
+                }
+            }
+            for step in &g.does {
+                let role = step.role();
+                if g.agents.get(&role).or(g.agent.as_ref()).is_none() {
+                    return Err(format!(
+                        "group {} does {} with no agent for its {}s: name one with agent = \
+                         \"<id>\", or agents = {{ {} = \"<id>\" }}",
+                        g.id,
+                        step.name(),
+                        role.name(),
+                        role.name()
+                    ));
+                }
+            }
+            if let Some(role) = g.agents.keys().find(|r| !g.does.contains(&Step::of(**r))) {
                 return Err(format!(
-                    "group {} names project {p}, which is not listed",
-                    g.id
+                    "group {} names an agent for its {}s, but does not {}",
+                    g.id,
+                    role.name(),
+                    Step::of(*role).name()
                 ));
             }
         }
-        self.group_models()?;
+        self.check_overlap()?;
         self.wanted()?;
         Ok(())
     }
 
-    /// A group's old `model`, as the plain `model` of each project and area it
-    /// works on. It is kept apart from the tables' settings because it binds
-    /// differently ([`Config::bound`]).
-    fn group_models(&self) -> Result<Wanted, String> {
-        let mut out = Wanted::new();
-        let mut from_group: BTreeMap<Scope, (String, String)> = BTreeMap::new();
-        for g in &self.groups {
-            let Some(model) = &g.model else { continue };
-            let scopes = g
-                .projects
-                .iter()
-                .map(|p| Scope::Project(ProjectId::new(p)))
-                .chain(g.areas.iter().map(|a| Scope::Area(ProjectId::new(a))));
-            for scope in scopes {
-                if let Some((other, was)) = from_group.get(&scope)
-                    && was != model
-                {
+    /// Refuses two groups that do one stage for the same project and
+    /// milestone: only one group's agent can run it.
+    fn check_overlap(&self) -> Result<(), String> {
+        let covered = |g: &GroupConf| -> BTreeSet<String> {
+            let mut out: BTreeSet<String> = g.projects.iter().cloned().collect();
+            for a in &g.areas {
+                out.insert(a.clone());
+                if let Some(area) = self.areas.iter().find(|x| &x.id == a) {
+                    out.extend(area.projects.iter().cloned());
+                }
+            }
+            out
+        };
+        for (i, a) in self.groups.iter().enumerate() {
+            for b in &self.groups[i + 1..] {
+                let shared: Vec<String> = covered(a).intersection(&covered(b)).cloned().collect();
+                if shared.is_empty() {
+                    continue;
+                }
+                let milestones: Option<Vec<&String>> =
+                    match (a.milestones.is_empty(), b.milestones.is_empty()) {
+                        (true, true) => Some(Vec::new()),
+                        (true, false) => Some(b.milestones.iter().collect()),
+                        (false, true) => Some(a.milestones.iter().collect()),
+                        (false, false) => {
+                            let both: Vec<&String> = a
+                                .milestones
+                                .iter()
+                                .filter(|m| b.milestones.contains(m))
+                                .collect();
+                            (!both.is_empty()).then_some(both)
+                        }
+                    };
+                let Some(milestones) = milestones else {
+                    continue;
+                };
+                if let Some(step) = a.does.iter().find(|s| b.does.contains(s)) {
+                    let which = if milestones.is_empty() {
+                        "issues".to_string()
+                    } else {
+                        let m: Vec<&str> = milestones.iter().map(|m| m.as_str()).collect();
+                        format!("{} issues", m.join(", "))
+                    };
                     return Err(format!(
-                        "groups {other} and {} give {scope} different models ({was}, {model}); \
-                         set model on {scope} instead",
-                        g.id
+                        "groups {} and {} both {} {}'s {which}, but only one group's agent can \
+                         run a stage: take {} out of one's does, or give them other projects or \
+                         milestones",
+                        a.id,
+                        b.id,
+                        step.name(),
+                        shared.join(", "),
+                        step.name()
                     ));
                 }
-                from_group.insert(scope.clone(), (g.id.clone(), model.clone()));
-                out.insert(
-                    (scope, None, "model".into()),
-                    value_of("model", &toml::Value::String(model.clone()))?,
-                );
             }
         }
-        Ok(out)
+        Ok(())
     }
 
-    /// The keys the file holds that are no longer read, since temet-work does
-    /// not deploy: `deploy`, `verify` and `run_in`, each with where it is. The
-    /// file still loads; the daemon names them in one line at start.
-    pub fn ignored(&self) -> Vec<String> {
+    /// The work folders the file gives, with the daemon's worktrees folder at
+    /// `root`: for `authors = N` on a machine, N worktrees `<root>/<project>/<n>`
+    /// of its checkout there, and for `authors = "main"`, the checkout itself.
+    pub fn folders(&self, root: &Path) -> Vec<FolderSpec> {
         let mut out = Vec::new();
         for p in &self.projects {
-            for (key, set) in [
-                ("deploy", p.deploy.is_some()),
-                ("verify", p.verify.is_some()),
-                ("run_in", p.run_in.is_some()),
-            ] {
-                if set {
-                    out.push(format!("{key} of project {}", p.id));
-                }
-            }
-        }
-        let mut tables: Vec<(Scope, &toml::Table)> = Vec::new();
-        tables.extend(self.settings.iter().map(|t| (Scope::Global, t)));
-        for p in &self.projects {
-            let scope = Scope::Project(ProjectId::new(&p.id));
-            tables.extend(p.settings.iter().map(|t| (scope.clone(), t)));
-        }
-        for a in &self.areas {
-            let scope = Scope::Area(ProjectId::new(&a.id));
-            tables.extend(a.settings.iter().map(|t| (scope.clone(), t)));
-        }
-        for m in &self.milestones {
-            let scope = Scope::Milestone {
-                of: ProjectId::new(&m.of),
-                name: m.name.clone(),
-            };
-            tables.push((scope, &m.settings));
-        }
-        for (scope, table) in tables {
-            for (key, value) in table {
-                if settings::retired(key) {
-                    out.push(format!("{key} in {}", table_name(&scope, None, "")));
-                } else if let (toml::Value::Table(inner), Ok(role)) = (value, Role::parse(key)) {
-                    for key in inner.keys().filter(|k| settings::retired(k)) {
-                        out.push(format!("{key} in {}", table_name(&scope, Some(role), "")));
+            let here = (LOCAL.to_string(), p.path.clone(), p.authors, String::new());
+            let there = p.checkouts.iter().map(|c| {
+                (
+                    c.machine.clone(),
+                    c.path.clone(),
+                    c.authors,
+                    format!("@{}", c.machine),
+                )
+            });
+            for (machine, path, authors, at) in std::iter::once(here).chain(there) {
+                match authors {
+                    Authors::Main => out.push(FolderSpec {
+                        id: format!("{}{at}/main", p.id),
+                        project: p.id.clone(),
+                        machine,
+                        path,
+                        kind: FolderKind::Main,
+                    }),
+                    Authors::Worktrees(n) => {
+                        for k in 1..=n {
+                            out.push(FolderSpec {
+                                id: format!("{}{at}/{k}", p.id),
+                                project: p.id.clone(),
+                                machine: machine.clone(),
+                                path: root
+                                    .join(&p.id)
+                                    .join(k.to_string())
+                                    .to_string_lossy()
+                                    .into_owned(),
+                                kind: FolderKind::Worktree {
+                                    checkout: path.clone(),
+                                },
+                            });
+                        }
                     }
                 }
             }
@@ -453,23 +1023,87 @@ impl Config {
         out
     }
 
-    /// Every setting the file's tables give, with a project's old key `ci` read
-    /// as a setting on the project. A table written out wins over an old key at
-    /// the same place.
-    fn wanted(&self) -> Result<Wanted, String> {
-        let mut out = Wanted::new();
+    /// Refuses checkouts that would have two authors share a path: two on one
+    /// machine with one path, one inside another's, or one inside the
+    /// worktrees folder `root`. Each refusal names both entries or the path.
+    pub fn check_paths(&self, root: &Path) -> Result<(), String> {
+        let all = self.paths_refused(root);
+        if all.is_empty() {
+            Ok(())
+        } else {
+            Err(all.join("; "))
+        }
+    }
+
+    /// Each refusal [`Config::check_paths`] makes, all of them.
+    pub fn paths_refused(&self, root: &Path) -> Vec<String> {
+        let mut out = Vec::new();
+        let mut by_machine: BTreeMap<&str, Vec<(String, &str)>> = BTreeMap::new();
         for p in &self.projects {
-            let scope = Scope::Project(ProjectId::new(&p.id));
-            if let Some(v) = p.ci.filter(|ci| !ci).map(toml::Value::Boolean) {
-                out.insert((scope.clone(), None, "ci".into()), value_of("ci", &v)?);
+            by_machine
+                .entry(LOCAL)
+                .or_default()
+                .push((format!("project {}", p.id), p.path.as_str()));
+            for c in &p.checkouts {
+                by_machine.entry(c.machine.as_str()).or_default().push((
+                    format!("project {}'s checkout on {}", p.id, c.machine),
+                    c.path.as_str(),
+                ));
             }
         }
+        for (machine, list) in &by_machine {
+            let place = if *machine == LOCAL {
+                "this machine".to_string()
+            } else {
+                (*machine).to_string()
+            };
+            for (i, (a, pa)) in list.iter().enumerate() {
+                let pa = Path::new(pa);
+                if pa.starts_with(root) || root.starts_with(pa) {
+                    out.push(format!(
+                        "{a}: {} and {}, the folder temet-work makes and removes worktrees in on \
+                         {place}, must not lie one inside the other",
+                        pa.display(),
+                        root.display()
+                    ));
+                }
+                for (b, pb) in &list[i + 1..] {
+                    let pb = Path::new(pb);
+                    if pa == pb {
+                        out.push(format!(
+                            "{a} and {b} share the path {} on {place}: two authors would work in \
+                             one folder",
+                            pa.display()
+                        ));
+                    } else if pa.starts_with(pb) || pb.starts_with(pa) {
+                        let (inner, outer) = if pa.starts_with(pb) { (a, b) } else { (b, a) };
+                        out.push(format!(
+                            "{inner}'s path lies inside {outer}'s on {place}: an author in one \
+                             would change the other"
+                        ));
+                    }
+                }
+            }
+        }
+        out
+    }
+
+    /// Every setting the file's tables give.
+    fn wanted(&self) -> Result<Wanted, String> {
+        let mut out = Wanted::new();
         if let Some(t) = &self.settings {
             read_settings(t, &Scope::Global, &mut out)?;
         }
         for p in &self.projects {
+            let scope = Scope::Project(ProjectId::new(&p.id));
             if let Some(t) = &p.settings {
-                read_settings(t, &Scope::Project(ProjectId::new(&p.id)), &mut out)?;
+                read_settings(t, &scope, &mut out)?;
+            }
+            if let Some(channel) = &p.webhook_channel {
+                out.insert(
+                    (scope, None, "webhook_channel".into()),
+                    value_of("webhook_channel", &toml::Value::String(channel.clone()))?,
+                );
             }
         }
         for a in &self.areas {
@@ -477,11 +1111,7 @@ impl Config {
                 read_settings(t, &Scope::Area(ProjectId::new(&a.id)), &mut out)?;
             }
         }
-        let mut seen = BTreeSet::new();
         for m in &self.milestones {
-            if !seen.insert((&m.of, &m.name)) {
-                return Err(format!("milestone {}:{} is listed twice", m.of, m.name));
-            }
             let scope = Scope::Milestone {
                 of: ProjectId::new(&m.of),
                 name: m.name.clone(),
@@ -491,125 +1121,97 @@ impl Config {
         Ok(out)
     }
 
-    /// The file's settings with each plain `model` bound as it is written: to
-    /// `model.<runtime>` of the file's global runtime (its `[settings]` runtime,
-    /// else the build's default in `world`'s catalog). A table's plain `model` is
-    /// refused where the file gives that scope and role another runtime; a
-    /// group's old `model` never is, since it predates models per runtime. Only
-    /// the file is read, never the live settings: a person's later `set global
-    /// runtime` must not turn the file's model into another runtime's on the
-    /// next start. A table's own model wins over a group's at the same place.
-    fn bound(&self, world: &World) -> Result<Wanted, String> {
-        let file = self.file_runtimes(world)?;
-        let (plain, mut out): (Wanted, Wanted) = self
-            .wanted()?
-            .into_iter()
-            .partition(|((_, _, key), _)| key == "model");
-        for ((scope, role, key), value) in plain {
-            let bound = file.model_key(&scope, role, &key).map_err(|e| {
-                format!(
-                    "{}: {e}, an entry of {}",
-                    table_name(&scope, role, ""),
-                    table_name(&scope, role, ".model")
-                )
-            })?;
-            out.entry((scope, role, bound)).or_insert(value);
-        }
-        for ((scope, role, key), value) in self.group_models()? {
-            out.entry((scope, role, file.bound_key(&key)))
-                .or_insert(value);
-        }
-        Ok(out)
+    /// The agent each role of `g` is started as.
+    pub fn agents_of(&self, g: &GroupConf) -> BTreeMap<Role, AgentSpec> {
+        g.does
+            .iter()
+            .map(|s| s.role())
+            .filter_map(|role| {
+                let id = g.agents.get(&role).or(g.agent.as_ref())?;
+                let a = self.agents.iter().find(|a| &a.id == id)?;
+                Some((
+                    role,
+                    AgentSpec {
+                        id: a.id.clone(),
+                        runtime: a.runtime.clone(),
+                        model: a.model.clone(),
+                        effort: a.effort.clone(),
+                    },
+                ))
+            })
+            .collect()
     }
 
-    /// A world that holds only `world`'s catalog, the file's areas and the
-    /// runtimes the file gives.
-    fn file_runtimes(&self, world: &World) -> Result<World, String> {
-        let mut file = World {
-            catalog: world.catalog.clone(),
-            ..World::default()
-        };
-        for a in &self.areas {
-            file.apply(&Event::AreaDefined {
-                area: ProjectId::new(&a.id),
-                name: a.id.clone(),
-                projects: a.projects.iter().map(ProjectId::new).collect(),
-                tracker: String::new(),
-                tracker_name: String::new(),
-            });
+    /// Why this build cannot run with the file: a setting that names a runner
+    /// it lacks, an agent whose runtime it lacks, or a model, effort or
+    /// permission an agent's runtime does not take (its harness says which).
+    /// Every reason, one after another.
+    pub fn check_build(&self, world: &World) -> Result<(), String> {
+        let all = self.build_refused(world);
+        if all.is_empty() {
+            Ok(())
+        } else {
+            Err(all.join("; "))
         }
-        for ((scope, role, key), value) in self.wanted()? {
-            if key == "runtime" {
-                file.apply(&Event::SettingSet {
-                    scope,
-                    role,
-                    key,
-                    value,
-                    by: FILE.into(),
-                });
+    }
+
+    /// Each refusal [`Config::check_build`] makes, all of them.
+    pub fn build_refused(&self, world: &World) -> Vec<String> {
+        let wanted = match self.wanted() {
+            Ok(w) => w,
+            Err(e) => return vec![e],
+        };
+        let mut out: Vec<String> = wanted
+            .iter()
+            .filter_map(|((scope, _, key), value)| {
+                world
+                    .check_choice(key, value)
+                    .err()
+                    .map(|e| format!("the settings of {scope}: {e}"))
+            })
+            .collect();
+        if let Some(c) = world.catalog.get("runtime") {
+            out.extend(self.agents.iter().flat_map(|a| agent_refused(a, c)));
+            out.extend(self.permissions_refused(&wanted, c));
+        }
+        out
+    }
+
+    /// Each `permission` the file sets that the runtime of an agent it reaches
+    /// does not take.
+    fn permissions_refused(&self, wanted: &Wanted, runtimes: &settings::Choice) -> Vec<String> {
+        let mut out = Vec::new();
+        for ((scope, role, key), value) in wanted {
+            if key != "permission" {
+                continue;
+            }
+            for g in &self.groups {
+                for (r, a) in self.agents_of(g) {
+                    if role.is_some_and(|role| role != r) {
+                        continue;
+                    }
+                    let Some(takes) = runtimes.takes.get(&a.runtime) else {
+                        continue;
+                    };
+                    if let Err(e) = takes.check_permission(&a.runtime, &value.to_string()) {
+                        out.push(format!(
+                            "{}: group {}'s {}s run agent {}: {e}",
+                            table_name(scope, *role),
+                            g.id,
+                            r.name(),
+                            a.id
+                        ));
+                    }
+                }
             }
         }
-        Ok(file)
+        out
     }
 
-    /// Why this build cannot run with the file's settings: one that names a
-    /// runtime or runner it does not have, or gives such a runtime a model, or a
-    /// plain model in a table whose scope and role run a runtime other than the
-    /// global one, by the file or by a person's command ([`Config::check_live`]).
-    pub fn check_build(&self, world: &World) -> Result<(), String> {
-        for ((scope, _, key), value) in self.bound(world)? {
-            world
-                .check_choice(&key, &value)
-                .map_err(|e| format!("the settings of {scope}: {e}"))?;
-        }
-        self.check_live(world)
-    }
-
-    /// A plain `model` of the file's tables against the runtimes `world` holds
-    /// once this file's events are applied, as the start will leave them, so a
-    /// runtime only an earlier file set no longer counts. It is refused where
-    /// its scope and role run neither the runtime it is bound to nor the live
-    /// global runtime ([`World::runtime_unlike_model`]). A group's old `model`
-    /// is never refused ([`Config::bound`]).
-    fn check_live(&self, world: &World) -> Result<(), String> {
-        let Some(bound) = self.file_runtimes(world)?.global_runtime() else {
-            return Ok(());
-        };
-        let bound = bound.to_string();
-        let (live, _) = world.clone().replay_onto(&self.events(world));
-        for (scope, role, _) in self.wanted()?.keys().filter(|(_, _, k)| k == "model") {
-            let Some(here) = live.runtime_unlike_model(scope, *role, &bound) else {
-                continue;
-            };
-            let runs = here.value;
-            let who = match here.by.as_deref() {
-                Some(PERSON) => "a person",
-                Some(by) => by,
-                None => "the build",
-            };
-            let whose = role.map_or_else(
-                || "every role's".to_string(),
-                |r| format!("the {}s'", r.name()),
-            );
-            let at = match here.scope {
-                Some(Scope::Global) | None => "globally".to_string(),
-                Some(other) => format!("at {other}"),
-            };
-            return Err(format!(
-                "{}: {who} set {whose} runtime to {runs} {at}, and a plain model in the file \
-                 is the file's global runtime's ({bound}): name the runtime, as model.{runs}, \
-                 an entry of {}",
-                table_name(scope, *role, ""),
-                table_name(scope, *role, ".model")
-            ));
-        }
-        Ok(())
-    }
-
-    /// The events that bring `world` in line with this configuration: one for
-    /// each project, folder or group that is new or changed, or that `world`
-    /// holds and the file no longer lists. The removals come first: a group, then
-    /// a folder, then a project, each in the order the world holds them. One
+    /// The events that bring `world` in line with this file: one for each
+    /// project, folder or group that is new or changed, or that `world` holds
+    /// and the file no longer lists. The removals come first: a group, then a
+    /// folder, then a project, each in the order the world holds them. One
     /// already leaving is not removed again, and one leaving that the file lists
     /// again is added again.
     pub fn events(&self, world: &World) -> Vec<Event> {
@@ -624,9 +1226,10 @@ impl Config {
                 });
             }
         }
-        let folders: BTreeSet<&str> = self.folders.iter().map(|f| f.id.as_str()).collect();
+        let folders = self.folders(&worktrees_of(world));
+        let ids: BTreeSet<&str> = folders.iter().map(|f| f.id.as_str()).collect();
         for f in world.folders.values() {
-            if !f.leaving && !folders.contains(f.id.0.as_str()) {
+            if !f.leaving && !ids.contains(f.id.0.as_str()) {
                 out.push(Event::FolderRemoved {
                     folder: f.id.clone(),
                 });
@@ -642,14 +1245,21 @@ impl Config {
         }
         for p in &self.projects {
             let id = ProjectId::new(&p.id);
-            let tracker = p.tracker.clone().unwrap_or_default();
-            let code_host = p.code_host.clone().unwrap_or_else(|| tracker.clone());
-            let repo = p.repo.clone().unwrap_or_else(|| p.name.clone());
+            // A project in an area whose tracker holds its issues has none of
+            // its own; else its code host's tracker, until its own file names one.
+            let area_tracks = self
+                .areas
+                .iter()
+                .any(|a| a.tracker.is_some() && a.projects.contains(&p.id));
+            let tracker = if area_tracks {
+                String::new()
+            } else {
+                p.host.clone()
+            };
             let same = world.projects.get(&id).is_some_and(|w| {
-                w.tracker == tracker
-                    && w.name == p.name
-                    && w.code_host == code_host
-                    && w.repo == repo
+                w.listed == (tracker.clone(), p.name.clone())
+                    && w.code_host == p.host
+                    && w.repo == p.name
                     && !w.leaving
             });
             if !same {
@@ -657,8 +1267,8 @@ impl Config {
                     project: id,
                     tracker,
                     name: p.name.clone(),
-                    code_host: Some(code_host),
-                    repo: Some(repo),
+                    code_host: Some(p.host.clone()),
+                    repo: Some(p.name.clone()),
                 });
             }
         }
@@ -684,12 +1294,13 @@ impl Config {
                 });
             }
         }
-        for f in &self.folders {
+        for f in &folders {
             let id = FolderId::new(&f.id);
             let same = world.folders.get(&id).is_some_and(|w| {
                 w.project.0 == f.project
                     && w.machine.0 == f.machine
                     && w.path == f.path
+                    && w.kind == f.kind
                     && !w.leaving
             });
             if !same {
@@ -698,13 +1309,12 @@ impl Config {
                     project: ProjectId::new(&f.project),
                     machine: MachineId::new(&f.machine),
                     path: f.path.clone(),
+                    kind: f.kind.clone(),
                 });
             }
         }
         // Before the groups, so what a group takes on already has its settings.
-        // Settings the file cannot bind (`check_build` refuses them) change
-        // nothing, rather than unset what the file set before.
-        if let Ok(wanted) = self.bound(world) {
+        if let Ok(wanted) = self.wanted() {
             for (key, value) in &wanted {
                 let current = world.settings.get(key);
                 // Not over a value a person or an agent has set since.
@@ -745,15 +1355,17 @@ impl Config {
             let projects: Vec<ProjectId> = g.projects.iter().map(ProjectId::new).collect();
             let areas: Vec<ProjectId> = g.areas.iter().map(ProjectId::new).collect();
             let milestones: Vec<MilestoneId> = g.milestones.iter().map(MilestoneId::new).collect();
-            let refining_at_once = g.refining_at_once.max(1);
+            let agents = self.agents_of(g);
             let same = world.groups.get(&id).is_some_and(|w| {
                 w.name == name
                     && w.projects == projects
                     && w.areas == areas
                     && w.milestones == milestones
-                    && w.refining_at_once == refining_at_once
+                    && w.refining_at_once == g.refining_at_once
                     && w.queue_low == g.queue_low
                     && w.investigate_every == g.investigate_every.unwrap_or(INVESTIGATE_EVERY)
+                    && w.does == g.does
+                    && w.agents == agents
                     && !w.leaving
             });
             if !same {
@@ -763,10 +1375,12 @@ impl Config {
                     projects,
                     areas,
                     milestones,
-                    refining_at_once,
+                    refining_at_once: g.refining_at_once,
                     model: None,
                     queue_low: g.queue_low,
                     investigate_every: g.investigate_every,
+                    does: Some(g.does.clone()),
+                    agents,
                 });
             }
         }
@@ -774,50 +1388,117 @@ impl Config {
     }
 }
 
-/// A configuration file checked whole against the world, with the events that
-/// bring the world in line with it ([`prepare`]).
+/// Refuses an agent whose runtime the build lacks, or whose model or effort
+/// that runtime does not take; gemini takes no effort, and one names the
+/// runtimes that take one.
+pub fn check_agent(a: &AgentConf, runtimes: &settings::Choice) -> Result<(), String> {
+    let all = agent_refused(a, runtimes);
+    if all.is_empty() {
+        Ok(())
+    } else {
+        Err(all.join("; "))
+    }
+}
+
+/// Each refusal [`check_agent`] makes of `a`, all of them: a model and an
+/// effort its runtime does not take are both named in the one run.
+pub fn agent_refused(a: &AgentConf, runtimes: &settings::Choice) -> Vec<String> {
+    let at = format!("agent {}", a.id);
+    if !runtimes.allowed.contains(&a.runtime) {
+        return vec![format!(
+            "{at}: runtime \"{}\" is not in this build; this build has: {}",
+            a.runtime,
+            runtimes.allowed.join(", ")
+        )];
+    }
+    let Some(takes) = runtimes.takes.get(&a.runtime) else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    if let Err(e) = takes.check_model(&a.runtime, &a.model) {
+        out.push(format!("{at}: {e}"));
+    }
+    let effort = match (&a.effort, takes.efforts.is_empty()) {
+        (Some(_), true) => {
+            let taking: Vec<&str> = runtimes
+                .takes
+                .iter()
+                .filter(|(_, t)| !t.efforts.is_empty())
+                .map(|(r, _)| r.as_str())
+                .collect();
+            Err(format!(
+                "{at}: {} takes no effort; the runtimes that take one are {}",
+                a.runtime,
+                taking.join(", ")
+            ))
+        }
+        (Some(e), false) => takes
+            .check_effort(&a.runtime, e)
+            .map_err(|e| format!("{at}: {e}")),
+        (None, false) => Err(format!(
+            "{at} has no effort: {} takes {}",
+            a.runtime,
+            takes.efforts.join(", ")
+        )),
+        (None, true) => Ok(()),
+    };
+    out.extend(effort.err());
+    out
+}
+
+/// The runtime, model and effort settings a person or an older file set before
+/// #271 anywhere but one issue, which the groups' agents replace and which are
+/// no longer read: each with where it is. The daemon names them once at start.
+pub fn replaced(world: &World) -> Vec<String> {
+    world
+        .settings
+        .iter()
+        .filter(|((scope, _, key), _)| {
+            let name = key.split('.').next().unwrap_or(key);
+            matches!(name, "runtime" | "model" | "effort") && !matches!(scope, Scope::Task(_))
+        })
+        .map(|((scope, role, key), e)| {
+            let role = role.map_or_else(String::new, |r| format!(" for {}s", r.name()));
+            format!("{key} = {} at {scope}{role}, set by {}", e.value, e.by)
+        })
+        .collect()
+}
+
+/// A machine file checked whole against the world, with the events that bring
+/// the world in line with it ([`prepare`]).
 #[derive(Debug)]
 pub struct Prepared {
     config: Config,
     events: Vec<Event>,
 }
 
-/// The configuration `text`, the file at `path`, checked whole against `world`:
+/// The machine file `text`, the file at `path`, checked whole against `world`:
 /// the daemon's start and each save of the file. It is refused when it does not
-/// parse, names what this build lacks ([`Config::check_build`]), or leaves a
-/// world that cannot start ([`World::unready`]). Nothing is applied here, so a
-/// file refused changes nothing.
+/// parse, is in the old shape, has two authors share a path, names what this
+/// build lacks ([`Config::check_build`]), or leaves a world that cannot start
+/// ([`World::unready`]). Nothing is applied here, so a file refused changes
+/// nothing.
 pub fn prepare(world: &World, path: &Path, text: &str) -> Result<Prepared, String> {
-    let config = Config::parse(text).map_err(|e| format!("{}: {e}", path.display()))?;
-    config
-        .check_build(world)
-        .map_err(|e| format!("{}: {e}", path.display()))?;
+    let at = |e: String| format!("{}: {e}", path.display());
+    let config = Config::parse(text).map_err(at)?;
+    config.check_paths(&worktrees_of(world)).map_err(at)?;
+    config.check_build(world).map_err(at)?;
     let events = config.events(world);
     let (after, _) = world.clone().replay_onto(&events);
     let unready = after.unready();
     if !unready.is_empty() {
-        return Err(format!("{}: {}", path.display(), unready.join("; ")));
+        return Err(at(unready.join("; ")));
     }
     Ok(Prepared { config, events })
 }
 
 impl Prepared {
-    /// Brings `host` in line with the file at `path`: its `daemon_host`, then
-    /// its events, and a line on standard error naming the keys it holds that
-    /// are no longer read ([`Config::ignored`]). The only error is an event that
-    /// cannot be logged.
-    pub fn apply(self, host: &mut Host, path: &Path, now_ms: u64) -> Result<(), String> {
+    /// Brings `host` in line with the file: its `daemon_host`, then its events.
+    /// The only error is an event that cannot be logged.
+    pub fn apply(self, host: &mut Host, _path: &Path, now_ms: u64) -> Result<(), String> {
         host.set_daemon_host(self.config.daemon_host.clone());
         for event in self.events {
             host.handle(now_ms, event)?;
-        }
-        let ignored = self.config.ignored();
-        if !ignored.is_empty() {
-            eprintln!(
-                "temet-workd: {}: {}: no longer read: temet-work does not deploy",
-                path.display(),
-                ignored.join(", ")
-            );
         }
         Ok(())
     }
@@ -826,1247 +1507,13 @@ impl Prepared {
     pub fn events(&self) -> &[Event] {
         &self.events
     }
+
+    /// The file it was read from.
+    pub fn config(&self) -> &Config {
+        &self.config
+    }
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    const EXAMPLE: &str = r#"
-[[project]]
-id = "ankh"
-tracker = "fake"
-name = "city/ankh"
-ci = false
-
-[[folder]]
-id = "ankh-1"
-project = "ankh"
-path = "/srv/ankh/1"
-
-[[group]]
-id = "watch"
-name = "Night watch"
-projects = ["ankh"]
-milestones = ["Clocks"]
-"#;
-
-    #[test]
-    fn reads_the_daemon_host() {
-        let c = Config::parse("daemon_host = \"omit\"\n").expect("config");
-        assert_eq!(c.daemon_host.as_deref(), Some("omit"));
-        assert_eq!(Config::parse("").expect("config").daemon_host, None);
-    }
-
-    #[test]
-    fn becomes_events_once() {
-        let config = Config::parse(EXAMPLE).expect("parse");
-        let events = config.events(&World::default());
-        assert_eq!(events.len(), 4);
-        assert!(matches!(&events[1], Event::FolderAdded { machine, .. } if machine.0 == LOCAL));
-        assert!(matches!(
-            &events[2],
-            Event::SettingSet { key, value: Value::Flag(false), by, .. }
-                if key == "ci" && by == FILE
-        ));
-        let (world, _) = World::replay(&events);
-        assert_eq!(config.events(&world), vec![], "nothing new the second time");
-    }
-
-    #[test]
-    fn a_changed_group_is_sent_again() {
-        let (world, _) = World::replay(
-            &Config::parse(EXAMPLE)
-                .expect("parse")
-                .events(&World::default()),
-        );
-        let changed =
-            Config::parse(&EXAMPLE.replace("milestones = [\"Clocks\"]", "refining_at_once = 2"))
-                .expect("parse");
-        let events = changed.events(&world);
-        assert!(matches!(
-            events.as_slice(),
-            [Event::GroupCreated {
-                refining_at_once: 2,
-                ..
-            }]
-        ));
-    }
-
-    #[test]
-    fn a_group_reads_queue_low_and_investigate_every_or_leaves_them_to_the_defaults() {
-        let group = |config: &Config| {
-            let (world, _) = World::replay(&config.events(&World::default()));
-            world.groups[&GroupId::new("watch")].clone()
-        };
-        let plain = Config::parse(EXAMPLE).expect("parse");
-        let g = group(&plain);
-        assert_eq!((g.queue_low, g.investigate_every), (None, 120));
-        let set = Config::parse(&EXAMPLE.replace(
-            "milestones = [\"Clocks\"]",
-            "milestones = [\"Clocks\"]\nqueue_low = 5\ninvestigate_every = 30",
-        ))
-        .expect("parse");
-        let g = group(&set);
-        assert_eq!((g.queue_low, g.investigate_every), (Some(5), 30));
-        // A change of either is sent again; the same values are not.
-        let (world, _) = World::replay(&plain.events(&World::default()));
-        assert!(matches!(
-            set.events(&world).as_slice(),
-            [Event::GroupCreated {
-                queue_low: Some(5),
-                investigate_every: Some(30),
-                ..
-            }]
-        ));
-        let (world, _) = World::replay(&set.events(&World::default()));
-        assert_eq!(set.events(&world), vec![]);
-        let never = EXAMPLE.replace("milestones = [\"Clocks\"]", "investigate_every = 0");
-        let why = Config::parse(&never).expect_err("0 minutes");
-        assert!(why.contains("investigate_every 0"), "{why}");
-    }
-
-    const AREA: &str = r#"
-[[project]]
-id = "ui"
-name = "group/ui"
-code_host = "fake"
-
-[[project]]
-id = "api"
-name = "group/api"
-code_host = "fake"
-
-[[area]]
-id = "guild"
-name = "Thieves' Guild"
-projects = ["ui", "api"]
-tracker = "fake"
-tracker_project = "GLD"
-
-[[group]]
-id = "watch"
-areas = ["guild"]
-"#;
-
-    #[test]
-    fn an_area_with_its_own_tracker_serves_projects_that_name_none() {
-        let config = Config::parse(AREA).expect("parse");
-        let events = config.events(&World::default());
-        assert!(events.iter().any(
-            |e| matches!(e, Event::AreaDefined { tracker_name, .. } if tracker_name == "GLD")
-        ));
-        assert!(
-            events
-                .iter()
-                .any(|e| matches!(e, Event::GroupCreated { areas, .. } if areas.len() == 1))
-        );
-        let (world, _) = World::replay(&events);
-        assert_eq!(config.events(&world), vec![], "nothing new the second time");
-        let untracked = AREA.replace("tracker = \"fake\"\ntracker_project = \"GLD\"\n", "");
-        assert!(Config::parse(&untracked).is_err_and(|e| e.contains("names no tracker")));
-    }
-
-    #[test]
-    fn refuses_what_names_an_unlisted_project_or_an_unknown_key() {
-        let bad = EXAMPLE.replace("project = \"ankh\"", "project = \"klatch\"");
-        assert!(Config::parse(&bad).is_err_and(|e| e.contains("klatch")));
-        assert!(
-            Config::parse("[[project]]\nid = \"a\"\ntracker = \"x\"\nname = \"y\"\ncolour = 1")
-                .is_err()
-        );
-    }
-
-    /// Today's configuration file, as the daemon read it before settings.
-    const TODAY: &str = r#"
-[[project]]
-id = "radar"
-tracker = "github"
-name = "temet-ai/radar"
-deploy = "make deploy"
-verify = "make smoke"
-run_in = "/home/me/src/radar-deploy"
-ci = false
-
-[[folder]]
-id = "radar-1"
-project = "radar"
-path = "/home/me/src/radar-1"
-
-[[group]]
-id = "group-1"
-name = "Group 1"
-projects = ["radar"]
-milestones = ["Sign-in rework"]
-refining_at_once = 1
-model = "haiku"
-"#;
-
-    fn world_of(text: &str) -> World {
-        let config = Config::parse(text).expect("parse");
-        let (world, _) = World::replay(&config.events(&World::default()));
-        assert_eq!(config.events(&world), vec![], "nothing new the second time");
-        world
-    }
-
-    #[test]
-    fn todays_file_loads_unchanged_its_deploy_keys_are_ignored_and_its_other_old_keys_are_settings()
-    {
-        let w = world_of(TODAY);
-        let issue = temet_work_core::ids::IssueId::new("radar", "44");
-        let text = |key| w.setting_text(&issue, None, key);
-        // Before the issue is synced the chain still starts at the project.
-        let at = |key| w.resolve(&Scope::Project(ProjectId::new("radar")), None, key);
-        for key in ["deploy", "verify", "run_in"] {
-            assert_eq!(text(key), None, "{key}");
-        }
-        assert_eq!(
-            Config::parse(TODAY).expect("parse").ignored(),
-            [
-                "deploy of project radar",
-                "verify of project radar",
-                "run_in of project radar"
-            ]
-        );
-        assert_eq!(at("ci").map(|r| r.value), Some(Value::Flag(false)));
-        assert_eq!(
-            at("model").map(|r| r.value),
-            Some(Value::Text("haiku".into()))
-        );
-        assert_eq!(
-            at("model").map(|r| r.level),
-            Some(temet_work_core::settings::Level::Project)
-        );
-        assert!(w.settings.values().all(|e| e.by == FILE));
-        // The group is as it was.
-        assert_eq!(w.groups[&GroupId::new("group-1")].milestones.len(), 1);
-    }
-
-    /// Every table the settings add.
-    const NEW: &str = r#"
-[settings]
-runtime = "alpha"
-model = "sonnet"
-review_rounds = 4
-
-[settings.reviewer]
-runtime = "beta"
-
-[[project]]
-id = "radar"
-tracker = "github"
-name = "temet-ai/radar"
-
-[project.settings]
-model = "haiku"
-ci = false
-
-[project.settings.author]
-permission = "plan"
-
-[[project]]
-id = "ledger"
-name = "temet-ai/ledger"
-code_host = "github"
-
-[[area]]
-id = "guild"
-projects = ["radar", "ledger"]
-tracker = "jira"
-tracker_project = "GLD"
-
-[area.settings]
-merge = "rebase"
-
-[[milestone]]
-of = "radar"
-name = "Sign-in rework"
-
-[milestone.settings]
-model = "opus"
-
-[[milestone]]
-of = "guild"
-name = "Heist"
-
-[milestone.settings]
-starts = 1
-"#;
-
-    #[test]
-    fn every_new_table_becomes_a_setting_event_by_the_file() {
-        let config = Config::parse(NEW).expect("parse");
-        let events = config.events(&World::default());
-        let sets: Vec<&Event> = events
-            .iter()
-            .filter(|e| matches!(e, Event::SettingSet { .. }))
-            .collect();
-        assert_eq!(sets.len(), 10, "{sets:?}");
-        assert!(
-            sets.iter()
-                .all(|e| matches!(e, Event::SettingSet { by, .. } if by == FILE))
-        );
-        let w = world_of(NEW);
-        let get = |scope: Scope, role: Option<Role>, key: &str| {
-            w.settings
-                .get(&(scope, role, key.to_string()))
-                .map(|e| e.value.clone())
-        };
-        let radar = || Scope::Project(ProjectId::new("radar"));
-        // [settings] names alpha, so its plain model is alpha's.
-        assert_eq!(
-            get(Scope::Global, None, "model.alpha"),
-            Some(Value::Text("sonnet".into()))
-        );
-        assert_eq!(
-            get(Scope::Global, None, "review_rounds"),
-            Some(Value::Number(4))
-        );
-        assert_eq!(
-            get(Scope::Global, Some(Role::Reviewer), "runtime"),
-            Some(Value::Text("beta".into()))
-        );
-        assert_eq!(get(radar(), None, "ci"), Some(Value::Flag(false)));
-        assert_eq!(
-            get(radar(), Some(Role::Author), "permission"),
-            Some(Value::Text("plan".into()))
-        );
-        assert_eq!(
-            get(Scope::Area(ProjectId::new("guild")), None, "merge"),
-            Some(Value::Text("rebase".into()))
-        );
-        assert_eq!(
-            get(
-                Scope::Milestone {
-                    of: ProjectId::new("radar"),
-                    name: "Sign-in rework".into()
-                },
-                None,
-                "model.alpha"
-            ),
-            Some(Value::Text("opus".into()))
-        );
-        assert_eq!(
-            get(
-                Scope::Milestone {
-                    of: ProjectId::new("guild"),
-                    name: "Heist".into()
-                },
-                None,
-                "starts"
-            ),
-            Some(Value::Number(1))
-        );
-    }
-
-    #[test]
-    fn a_machine_is_read_from_every_settings_table() {
-        let text =
-            NEW.replace(
-                "review_rounds = 4\n",
-                "review_rounds = 4\nmachine = \"local\"\n",
-            )
-            .replace(
-                "[settings.reviewer]\n",
-                "[settings.author]\nmachine = \"mac\"\n\n[settings.reviewer]\n",
-            )
-            .replace("ci = false\n", "ci = false\nmachine = \"infra\"\n")
-            .replace(
-                "model = \"opus\"\n",
-                "model = \"opus\"\nmachine = \"mac\"\n",
-            ) + "\n[milestone.settings.reviewer]\nmachine = \"deus\"\n";
-        let w = world_of(&text);
-        let get = |scope: Scope, role: Option<Role>| {
-            w.settings
-                .get(&(scope, role, "machine".to_string()))
-                .map(|e| e.value.to_string())
-        };
-        let milestone = |of: &str, name: &str| Scope::Milestone {
-            of: ProjectId::new(of),
-            name: name.into(),
-        };
-        let radar = Scope::Project(ProjectId::new("radar"));
-        assert_eq!(get(Scope::Global, None).as_deref(), Some("local"));
-        assert_eq!(
-            get(Scope::Global, Some(Role::Author)).as_deref(),
-            Some("mac")
-        );
-        assert_eq!(get(radar, None).as_deref(), Some("infra"));
-        assert_eq!(
-            get(milestone("radar", "Sign-in rework"), None).as_deref(),
-            Some("mac")
-        );
-        assert_eq!(
-            get(milestone("guild", "Heist"), Some(Role::Reviewer)).as_deref(),
-            Some("deus")
-        );
-        let empty = format!("[settings]\nmachine = \"\"\n{TODAY}");
-        assert!(Config::parse(&empty).is_err_and(|e| e.contains("machine")));
-    }
-
-    #[test]
-    fn a_model_table_gives_each_runtime_its_model_at_every_level_and_role() {
-        let text = r#"
-[settings.model]
-alpha = "sonnet"
-beta = "gpt-x"
-
-[settings.reviewer.model]
-beta = "gpt-y"
-
-[[project]]
-id = "ankh"
-tracker = "fake"
-name = "city/ankh"
-
-[project.settings.model]
-alpha = "haiku"
-
-[project.settings.author.model]
-beta = "gpt-z"
-
-[[area]]
-id = "guild"
-projects = ["ankh"]
-
-[area.settings.model]
-alpha = "guild's"
-
-[[milestone]]
-of = "ankh"
-name = "Clocks"
-
-[milestone.settings.model]
-alpha = "opus"
-
-[milestone.settings.arbiter]
-model = { beta = "gpt-w" }
-"#;
-        let w = world_of(text);
-        let ankh = || Scope::Project(ProjectId::new("ankh"));
-        let milestone = || Scope::Milestone {
-            of: ProjectId::new("ankh"),
-            name: "Clocks".into(),
-        };
-        let want = [
-            (Scope::Global, None, "model.alpha", "sonnet"),
-            (Scope::Global, None, "model.beta", "gpt-x"),
-            (Scope::Global, Some(Role::Reviewer), "model.beta", "gpt-y"),
-            (ankh(), None, "model.alpha", "haiku"),
-            (ankh(), Some(Role::Author), "model.beta", "gpt-z"),
-            (
-                Scope::Area(ProjectId::new("guild")),
-                None,
-                "model.alpha",
-                "guild's",
-            ),
-            (milestone(), None, "model.alpha", "opus"),
-            (milestone(), Some(Role::Arbiter), "model.beta", "gpt-w"),
-        ];
-        assert_eq!(w.settings.len(), want.len(), "{:?}", w.settings);
-        for (scope, role, key, value) in want {
-            let entry = &w.settings[&(scope, role, key.to_string())];
-            assert_eq!(
-                (entry.value.to_string().as_str(), entry.by.as_str()),
-                (value, FILE)
-            );
-        }
-        for (bad, named) in [
-            ("[settings.model]\nalpha = 4\n", "model.alpha"),
-            (
-                "[settings.model.reviewer]\nalpha = \"x\"\n",
-                "model.reviewer",
-            ),
-            ("[settings.model]\nalpha = \"\"\n", "model.alpha"),
-        ] {
-            let why = Config::parse(bad).expect_err(bad);
-            assert!(why.contains(named), "{why}");
-        }
-    }
-
-    #[test]
-    fn a_model_for_a_runtime_the_build_lacks_stops_the_start_naming_it() {
-        use temet_work_core::settings::Choice;
-        let mut world = World::default();
-        world.catalog.insert(
-            "runtime".into(),
-            Choice {
-                key: "runtime".into(),
-                allowed: vec!["alpha".into(), "beta".into()],
-                default: Some("alpha".into()),
-            },
-        );
-        for table in ["[settings.model]", "[settings.reviewer.model]"] {
-            let text = format!("{table}\nnonesuch = \"x\"\n{TODAY}");
-            let config = Config::parse(&text).expect("the file is well formed");
-            let err = config.check_build(&world).expect_err("refused");
-            assert!(
-                err.contains("model.nonesuch") && err.contains("alpha, beta"),
-                "{err}"
-            );
-        }
-        let had = format!("[settings.model]\nbeta = \"x\"\n{TODAY}");
-        let config = Config::parse(&had).expect("parse");
-        assert!(config.check_build(&world).is_ok());
-    }
-
-    /// A world in a build with the stand-in runtimes alpha, its default, and beta.
-    fn two_runtimes() -> World {
-        let mut world = World::default();
-        world.catalog.insert(
-            "runtime".into(),
-            temet_work_core::settings::Choice {
-                key: "runtime".into(),
-                allowed: vec!["alpha".into(), "beta".into()],
-                default: Some("alpha".into()),
-            },
-        );
-        world
-    }
-
-    /// The model in the brief of `group`'s `role` on a new issue `project#44` of
-    /// the milestone Sign-in rework.
-    fn brief_model(world: &World, group: &str, project: &str, role: Role) -> Option<String> {
-        let issue = temet_work_core::ids::IssueId::new(project, "44");
-        let mut w = world.clone();
-        w.apply(&Event::IssueSynced {
-            issue: issue.clone(),
-            title: "Sign in".into(),
-            milestone: Some(MilestoneId::new("Sign-in rework")),
-            depends_on: vec![],
-            order: 1,
-            closed: false,
-        });
-        w.launch(&GroupId::new(group), role, &issue, None)
-            .expect("known")
-            .brief
-            .model
-    }
-
-    /// A person's change of `scope`'s runtime for `role`.
-    fn persons_runtime(scope: Scope, role: Option<Role>, runtime: &str) -> Event {
-        Event::SettingSet {
-            scope,
-            role,
-            key: "runtime".into(),
-            value: Value::Text(runtime.into()),
-            by: temet_work_core::command::PERSON.into(),
-        }
-    }
-
-    #[test]
-    fn a_plain_model_where_the_file_gives_another_runtime_stops_the_start_naming_it() {
-        let world = two_runtimes();
-        let reviewers_beta = "[settings.reviewer]\nruntime = \"beta\"\n";
-        for text in [
-            // The issue's example, with the stand-ins.
-            format!("{reviewers_beta}model = \"gpt-x\"\n{TODAY}"),
-            format!(
-                "{reviewers_beta}{TODAY}\n[[project]]\nid = \"ledger\"\ntracker = \"github\"\n\
-                 name = \"temet-ai/ledger\"\n\n[project.settings.reviewer]\nmodel = \"gpt-x\"\n"
-            ),
-        ] {
-            let config = Config::parse(&text).expect("the file is well formed");
-            let err = config.check_build(&world).expect_err("refused");
-            assert!(err.contains("model.beta"), "{err}");
-            assert!(err.contains("model]"), "names the model table: {err}");
-        }
-        // Named for its runtime, the model loads and reaches the beta reviewer.
-        let text =
-            format!("{reviewers_beta}\n[settings.reviewer.model]\nbeta = \"gpt-x\"\n{TODAY}");
-        let config = Config::parse(&text).expect("parse");
-        assert!(config.check_build(&world).is_ok());
-        let (w, _) = two_runtimes().replay_onto(&config.events(&world));
-        let brief = |role| brief_model(&w, "group-1", "radar", role);
-        assert_eq!(brief(Role::Reviewer).as_deref(), Some("gpt-x"));
-        // The group's old model is alpha's, the build's default.
-        assert_eq!(brief(Role::Author).as_deref(), Some("haiku"));
-    }
-
-    #[test]
-    fn a_plain_model_where_a_person_gave_another_runtime_stops_the_start_naming_it() {
-        let ledger = Scope::Project(ProjectId::new("ledger"));
-        for (person, text, table) in [
-            (
-                Scope::Global,
-                format!("[settings.reviewer]\nmodel = \"gpt-x\"\n{TODAY}"),
-                "[settings.reviewer.model]",
-            ),
-            (
-                ledger.clone(),
-                format!(
-                    "{TODAY}\n[[project]]\nid = \"ledger\"\ntracker = \"github\"\n\
-                     name = \"temet-ai/ledger\"\n\n[project.settings.reviewer]\nmodel = \"gpt-x\"\n"
-                ),
-                "[project.settings.reviewer.model] of ledger",
-            ),
-        ] {
-            let config = Config::parse(&text).expect("the file is well formed");
-            assert!(config.check_build(&two_runtimes()).is_ok(), "{table}");
-            // `temet-work set global --role reviewer runtime beta`, or `set ledger`.
-            let (world, _) = two_runtimes().replay_onto(&[persons_runtime(
-                person,
-                Some(Role::Reviewer),
-                "beta",
-            )]);
-            let err = config.check_build(&world).expect_err("refused");
-            assert!(
-                err.contains("model.beta")
-                    && err.contains(table)
-                    && err.contains("a person set the reviewers' runtime to beta"),
-                "{err}"
-            );
-        }
-        // Named for its runtime, the model loads and reaches the beta reviewer.
-        let (world, _) = two_runtimes().replay_onto(&[persons_runtime(
-            Scope::Global,
-            Some(Role::Reviewer),
-            "beta",
-        )]);
-        let text = format!("[settings.reviewer.model]\nbeta = \"gpt-x\"\n{TODAY}");
-        let config = Config::parse(&text).expect("parse");
-        assert!(config.check_build(&world).is_ok());
-        let (w, _) = world.clone().replay_onto(&config.events(&world));
-        assert_eq!(
-            brief_model(&w, "group-1", "radar", Role::Reviewer).as_deref(),
-            Some("gpt-x")
-        );
-    }
-
-    /// `TODAY` without its group's `model`, so a global model reaches radar's
-    /// agents.
-    fn today_without_a_group_model() -> String {
-        TODAY.replace("model = \"haiku\"\n", "")
-    }
-
-    #[test]
-    fn a_runtime_only_an_earlier_file_set_does_not_stop_the_start() {
-        let today = today_without_a_group_model();
-        let earlier = Config::parse(&format!("[settings.reviewer]\nruntime = \"beta\"\n{today}"))
-            .expect("parse");
-        let (world, _) = two_runtimes().replay_onto(&earlier.events(&two_runtimes()));
-        let reviewers = |w: &World| w.text_at(&Scope::Global, Some(Role::Reviewer), "runtime");
-        assert_eq!(reviewers(&world).as_deref(), Some("beta"));
-        let now = Config::parse(&format!("[settings.reviewer]\nmodel = \"gpt-x\"\n{today}"))
-            .expect("parse");
-        now.check_build(&world)
-            .expect("the earlier file's runtime is unset");
-        let (w, _) = world.clone().replay_onto(&now.events(&world));
-        assert_eq!(reviewers(&w).as_deref(), Some("alpha"));
-        assert_eq!(
-            w.settings[&(Scope::Global, Some(Role::Reviewer), "model.alpha".into())].value,
-            Value::Text("gpt-x".into())
-        );
-        assert_eq!(
-            brief_model(&w, "group-1", "radar", Role::Reviewer).as_deref(),
-            Some("gpt-x")
-        );
-    }
-
-    #[test]
-    fn a_groups_old_model_over_a_project_on_another_runtime_starts_bound_to_the_global_one() {
-        let text = r#"
-[[project]]
-id = "ledger"
-tracker = "github"
-name = "temet-ai/ledger"
-
-[project.settings]
-runtime = "beta"
-
-[[folder]]
-id = "ledger-1"
-project = "ledger"
-path = "/home/me/src/ledger-1"
-
-[[group]]
-id = "group-2"
-projects = ["ledger"]
-milestones = ["Sign-in rework"]
-model = "sonnet"
-"#;
-        let ledger = || Scope::Project(ProjectId::new("ledger"));
-        let by_person = || {
-            two_runtimes()
-                .replay_onto(&[persons_runtime(ledger(), None, "beta")])
-                .0
-        };
-        // The file's runtime, the person's and the file's, and the person's alone.
-        let without_runtime = text.replace("[project.settings]\nruntime = \"beta\"\n", "");
-        for (text, world) in [
-            (text.to_string(), two_runtimes()),
-            (text.to_string(), by_person()),
-            (without_runtime, by_person()),
-        ] {
-            let config = Config::parse(&text).expect("parse");
-            config.check_build(&world).expect("starts");
-            let (w, _) = world.clone().replay_onto(&config.events(&world));
-            assert_eq!(
-                w.settings[&(ledger(), None, "model.alpha".into())].value,
-                Value::Text("sonnet".into())
-            );
-            assert_eq!(
-                w.text_at(&ledger(), Some(Role::Author), "runtime")
-                    .as_deref(),
-                Some("beta")
-            );
-            assert_eq!(brief_model(&w, "group-2", "ledger", Role::Author), None);
-        }
-    }
-
-    #[test]
-    fn a_plain_model_in_the_file_is_bound_by_the_file_alone() {
-        let alpha = format!(
-            "[settings]\nmodel = \"sonnet\"\n\n[settings.reviewer]\nmodel = \"opus\"\n{}",
-            today_without_a_group_model()
-        );
-        let config = Config::parse(&alpha).expect("parse");
-        let (mut w, _) = two_runtimes().replay_onto(&config.events(&two_runtimes()));
-        let global = |key: &str| (Scope::Global, None, key.to_string());
-        let reviewers = |key: &str| (Scope::Global, Some(Role::Reviewer), key.to_string());
-        assert_eq!(
-            w.settings[&global("model.alpha")].value,
-            Value::Text("sonnet".into())
-        );
-        // A person moves the global runtime, and the daemon restarts on the same
-        // file: it starts, and the file's models stay alpha's.
-        w.apply(&persons_runtime(Scope::Global, None, "beta"));
-        config
-            .check_build(&w)
-            .expect("a moved global runtime starts");
-        assert_eq!(config.events(&w), vec![], "no model.beta, nothing unset");
-        assert!(w.settings.contains_key(&global("model.alpha")));
-        assert!(!w.settings.contains_key(&global("model.beta")));
-        assert_eq!(
-            w.settings[&reviewers("model.alpha")].value,
-            Value::Text("opus".into())
-        );
-        // The person puts the reviewers back on alpha: they read the file's opus.
-        let mut back = w.clone();
-        back.apply(&persons_runtime(
-            Scope::Global,
-            Some(Role::Reviewer),
-            "alpha",
-        ));
-        config.check_build(&back).expect("reviewers on alpha start");
-        assert_eq!(
-            brief_model(&back, "group-1", "radar", Role::Reviewer).as_deref(),
-            Some("opus")
-        );
-        // The file's own runtime becomes beta: the model is rebound.
-        let beta =
-            Config::parse(&alpha.replace("[settings]\n", "[settings]\nruntime = \"beta\"\n"))
-                .expect("parse");
-        let events = beta.events(&w);
-        assert!(
-            events.contains(&Event::SettingSet {
-                scope: Scope::Global,
-                role: None,
-                key: "model.beta".into(),
-                value: Value::Text("sonnet".into()),
-                by: FILE.into(),
-            }),
-            "{events:?}"
-        );
-        assert!(
-            events.contains(&Event::SettingUnset {
-                scope: Scope::Global,
-                role: None,
-                key: "model.alpha".into(),
-                by: FILE.into(),
-            }),
-            "{events:?}"
-        );
-        for event in &events {
-            w.apply(event);
-        }
-        assert_eq!(
-            w.settings[&global("model.beta")].value,
-            Value::Text("sonnet".into())
-        );
-        assert!(!w.settings.contains_key(&global("model.alpha")));
-    }
-
-    /// The first TOML block under `heading` in `docs/configuration.md`.
-    fn documented(heading: &str) -> &'static str {
-        include_str!("../docs/configuration.md")
-            .split_once(&format!("\n## {heading}\n"))
-            .and_then(|(_, after)| after.split_once("```toml\n"))
-            .and_then(|(_, block)| block.split_once("```"))
-            .map(|(block, _)| block)
-            .expect("the section has a toml block")
-    }
-
-    #[test]
-    fn the_documented_examples_load() {
-        Config::parse(documented("Example")).expect("the example");
-        let mut w = world_of(documented("Sending work to one machine"));
-        let issue = temet_work_core::ids::IssueId::new("radar", "44");
-        w.apply(&Event::IssueSynced {
-            issue: issue.clone(),
-            title: "Sign in".into(),
-            milestone: Some(MilestoneId::new("Slack sign-in rework")),
-            depends_on: vec![],
-            order: 1,
-            closed: false,
-        });
-        let machine = |role| w.machine_for(&issue, role).map(|m| m.0);
-        assert_eq!(machine(Role::Author).as_deref(), Some("mac"));
-        assert_eq!(machine(Role::Reviewer).as_deref(), Some("local"));
-    }
-
-    #[test]
-    fn a_table_written_out_wins_over_an_old_key_and_a_changed_file_changes_the_setting() {
-        let text = TODAY.replace(
-            "ci = false\n",
-            "ci = false\n\n[project.settings]\nreview_rounds = 2\nmodel = \"opus\"\n",
-        );
-        let w = world_of(&text);
-        let at = |key| w.resolve(&Scope::Project(ProjectId::new("radar")), None, key);
-        assert_eq!(at("review_rounds").map(|r| r.value), Some(Value::Number(2)));
-        assert_eq!(
-            at("model").map(|r| r.value),
-            Some(Value::Text("opus".into()))
-        );
-        // The file changes: the value is set again; a table taken out leaves the old
-        // key's value, here the group's model.
-        let again = Config::parse(
-            &text
-                .replace("review_rounds = 2", "review_rounds = 5")
-                .replace("model = \"opus\"\n", ""),
-        )
-        .expect("parse");
-        let events = again.events(&w);
-        assert!(events.iter().any(|e| matches!(
-            e,
-            Event::SettingSet { key, value: Value::Number(5), .. } if key == "review_rounds"
-        )));
-        assert!(events.iter().any(|e| matches!(
-            e,
-            Event::SettingSet { key, value: Value::Text(v), .. } if key == "model" && v == "haiku"
-        )));
-        // A key taken out with nothing under it is unset.
-        let bare = Config::parse(&text.replace("review_rounds = 2\n", "")).expect("parse");
-        assert!(bare.events(&w).iter().any(|e| matches!(
-            e,
-            Event::SettingUnset { key, by, .. } if key == "review_rounds" && by == FILE
-        )));
-    }
-
-    #[test]
-    fn deploy_verify_and_run_in_in_a_settings_table_load_and_are_named_as_ignored() {
-        let text = format!(
-            "{TODAY}\n[settings]\nrun_in = \"/srv\"\nreview_rounds = 4\n\n\
-             [settings.author]\nverify = \"make smoke\"\n\n\
-             [[milestone]]\nof = \"radar\"\nname = \"Sign-in rework\"\n\
-             [milestone.settings]\ndeploy = \"make deploy\"\n"
-        );
-        let config = Config::parse(&text).expect("an older file loads");
-        assert_eq!(
-            config.ignored(),
-            [
-                "deploy of project radar",
-                "verify of project radar",
-                "run_in of project radar",
-                "verify in [settings.author]",
-                "run_in in [settings]",
-                "deploy in [milestone.settings] of radar:Sign-in rework",
-            ]
-        );
-        let w = world_of(&text);
-        assert!(
-            !w.settings.keys().any(|(_, _, key)| settings::retired(key)),
-            "{:?}",
-            w.settings.keys()
-        );
-        assert_eq!(
-            w.resolve(&Scope::Global, None, "review_rounds")
-                .map(|r| r.value),
-            Some(Value::Number(4))
-        );
-        assert_eq!(
-            Config::parse(EXAMPLE).expect("parse").ignored(),
-            Vec::<String>::new()
-        );
-    }
-
-    #[test]
-    fn what_a_person_set_is_not_overwritten_by_the_file_on_the_next_read() {
-        let config = Config::parse(NEW).expect("parse");
-        let (mut w, _) = World::replay(&config.events(&World::default()));
-        w.apply(&Event::SettingSet {
-            scope: Scope::Global,
-            role: None,
-            key: "model".into(),
-            value: Value::Text("fable".into()),
-            by: "person".into(),
-        });
-        assert_eq!(config.events(&w), vec![]);
-        assert_eq!(
-            w.settings[&(Scope::Global, None, "model.alpha".to_string())].value,
-            Value::Text("fable".into())
-        );
-    }
-
-    #[test]
-    fn a_key_the_daemon_does_not_know_is_an_error_naming_the_key() {
-        for (where_, text) in [
-            ("[settings]\ncolour = \"red\"\n", "colour"),
-            ("[settings.reviewer]\nreview_roundz = 2\n", "review_roundz"),
-            ("[settings.janitor]\nmodel = \"x\"\n", "janitor"),
-        ] {
-            let err = Config::parse(&format!("{where_}{TODAY}")).expect_err(text);
-            assert!(err.contains(text), "{err}");
-        }
-        let in_project = TODAY.replace("ci = false", "ci = false\n[project.settings]\nflavour = 1");
-        assert!(Config::parse(&in_project).is_err_and(|e| e.contains("flavour")));
-        let milestone = format!(
-            "{TODAY}\n[[milestone]]\nof = \"radar\"\nname = \"M\"\n[milestone.settings]\nspeed = 3\n"
-        );
-        assert!(Config::parse(&milestone).is_err_and(|e| e.contains("speed")));
-        let unlisted = format!("{TODAY}\n[[milestone]]\nof = \"nowhere\"\nname = \"M\"\n");
-        assert!(Config::parse(&unlisted).is_err_and(|e| e.contains("nowhere")));
-    }
-
-    #[test]
-    fn a_role_table_refuses_a_setting_not_read_per_role() {
-        let area = "[[area]]\nid = \"guild\"\nprojects = [\"radar\"]\n";
-        let milestone = "[[milestone]]\nof = \"radar\"\nname = \"M\"\n";
-        for (table, text) in [
-            (
-                "[settings.reviewer]",
-                format!("[settings]\n[settings.reviewer]\nci = false\n{TODAY}"),
-            ),
-            (
-                "[project.settings.reviewer]",
-                TODAY.replace(
-                    "ci = false\n",
-                    "ci = false\n[project.settings.reviewer]\nci = false\n",
-                ),
-            ),
-            (
-                "[area.settings.reviewer]",
-                format!("{TODAY}\n{area}[area.settings.reviewer]\nci = false\n"),
-            ),
-            (
-                "[milestone.settings.reviewer]",
-                format!("{TODAY}\n{milestone}[milestone.settings.reviewer]\nci = false\n"),
-            ),
-        ] {
-            let why = Config::parse(&text).expect_err(table);
-            assert!(
-                why.starts_with(table)
-                    && why.contains("ci is the same for every role, so it takes no role table"),
-                "{why}"
-            );
-        }
-        Config::parse(&format!("[settings.reviewer]\nmodel = \"opus\"\n{TODAY}"))
-            .expect("the model is read per role");
-    }
-
-    #[test]
-    fn a_milestone_table_refuses_a_setting_no_milestone_reads() {
-        let milestone = "[[milestone]]\nof = \"radar\"\nname = \"Clocks\"\n";
-        let area = "[[area]]\nid = \"guild\"\nprojects = [\"radar\"]\n";
-        for (key, line) in [
-            ("sync_every", "sync_every = 7"),
-            ("investigate", "investigate = \"the clock tower\""),
-        ] {
-            for table in ["[milestone.settings]", "[milestone.settings.reviewer]"] {
-                let text = format!("{TODAY}\n{milestone}{table}\n{line}\n");
-                let why = Config::parse(&text).expect_err(table);
-                assert_eq!(
-                    why,
-                    format!(
-                        "[milestone.settings] of radar:Clocks: {key} is not read at the \
-                         milestone level, so a value there would have no effect; the levels \
-                         that read it are: project, area, global"
-                    )
-                );
-            }
-            // The same key at each level of the file that reads it.
-            let global = format!("[settings]\n{line}\n{TODAY}");
-            let project = TODAY.replace(
-                "ci = false\n",
-                &format!("ci = false\n[project.settings]\n{line}\n"),
-            );
-            let in_area = format!("{TODAY}\n{area}[area.settings]\n{line}\n");
-            for (scope, text) in [
-                (Scope::Global, global),
-                (Scope::Project(ProjectId::new("radar")), project),
-                (Scope::Area(ProjectId::new("guild")), in_area),
-            ] {
-                let config = Config::parse(&text).expect("a level that reads it");
-                let events = config.events(&World::default());
-                assert!(
-                    events.iter().any(|e| matches!(
-                        e,
-                        Event::SettingSet { scope: at, key: k, by, .. }
-                            if *at == scope && k == key && by == FILE
-                    )),
-                    "{key} at {scope}: {events:?}"
-                );
-            }
-        }
-    }
-
-    #[test]
-    fn a_value_of_the_wrong_kind_is_an_error_and_so_is_a_model_two_groups_disagree_on() {
-        let bad = format!("[settings]\nreview_rounds = \"many\"\n{TODAY}");
-        assert!(
-            Config::parse(&bad)
-                .is_err_and(|e| e.contains("review_rounds") && e.contains("whole number"))
-        );
-        let two = format!(
-            "{TODAY}\n[[group]]\nid = \"group-2\"\nprojects = [\"radar\"]\nmodel = \"opus\"\n"
-        );
-        assert!(Config::parse(&two).is_err_and(|e| e.contains("group-1") && e.contains("group-2")));
-    }
-
-    #[test]
-    fn a_configuration_with_an_unknown_permission_mode_is_refused() {
-        for table in ["[settings]", "[settings.author]"] {
-            let text = format!("{table}\npermission = \"yolo\"\n{TODAY}");
-            let why = Config::parse(&text).expect_err("refused");
-            assert!(
-                why.contains(
-                    "permission takes one of default, acceptEdits, plan, auto, dontAsk, \
-                     bypassPermissions, not yolo"
-                ),
-                "{why}"
-            );
-        }
-    }
-
-    #[test]
-    fn a_runtime_this_build_lacks_stops_the_start_listing_the_ones_it_has() {
-        use temet_work_core::settings::Choice;
-        let text = format!("[settings]\nruntime = \"nonesuch\"\n{TODAY}");
-        let config = Config::parse(&text).expect("the file is well formed");
-        let mut world = World::default();
-        world.catalog.insert(
-            "runtime".into(),
-            Choice {
-                key: "runtime".into(),
-                allowed: vec!["alpha".into(), "beta".into()],
-                default: Some("alpha".into()),
-            },
-        );
-        let err = config.check_build(&world).expect_err("refused");
-        assert!(
-            err.contains("nonesuch") && err.contains("alpha, beta"),
-            "{err}"
-        );
-        assert!(
-            Config::parse(TODAY)
-                .expect("parse")
-                .check_build(&world)
-                .is_ok()
-        );
-    }
-
-    /// [`EXAMPLE`] with a second project, its folder and a group on it.
-    fn bigger() -> String {
-        format!(
-            "{EXAMPLE}
-[[project]]
-id = \"klatch\"
-tracker = \"fake\"
-name = \"desert/klatch\"
-
-[[folder]]
-id = \"klatch-1\"
-project = \"klatch\"
-path = \"/srv/klatch/1\"
-
-[[group]]
-id = \"desert\"
-projects = [\"klatch\"]
-"
-        )
-    }
-
-    #[test]
-    fn what_the_file_no_longer_lists_is_removed_once_and_added_again_while_leaving() {
-        let big = Config::parse(&bigger()).expect("parse");
-        let (world, _) = World::replay(&big.events(&World::default()));
-        let small = Config::parse(EXAMPLE).expect("parse");
-        let events = small.events(&world);
-        assert_eq!(
-            events,
-            [
-                Event::GroupRemoved {
-                    group: GroupId::new("desert")
-                },
-                Event::FolderRemoved {
-                    folder: FolderId::new("klatch-1")
-                },
-                Event::ProjectRemoved {
-                    project: ProjectId::new("klatch")
-                },
-            ]
-        );
-        let (mut after, _) = world.replay_onto(&events);
-        assert_eq!(small.events(&after), vec![], "nothing new the second time");
-        // Held by an issue, the folder is still leaving: listed again, it is
-        // added again.
-        let klatch_1 = FolderId::new("klatch-1");
-        after.folders.insert(
-            klatch_1.clone(),
-            temet_work_core::model::Folder {
-                id: klatch_1.clone(),
-                project: ProjectId::new("klatch"),
-                machine: MachineId::new(LOCAL),
-                path: "/srv/klatch/1".into(),
-                holder: None,
-                leaving: true,
-            },
-        );
-        assert!(big.events(&after).contains(&Event::FolderAdded {
-            folder: klatch_1,
-            project: ProjectId::new("klatch"),
-            machine: MachineId::new(LOCAL),
-            path: "/srv/klatch/1".into(),
-        }));
-    }
-
-    #[test]
-    fn a_removed_projects_settings_from_the_file_stay_until_it_goes() {
-        let ci_off = bigger().replace(
-            "name = \"desert/klatch\"\n",
-            "name = \"desert/klatch\"\nci = false\n",
-        );
-        let big = Config::parse(&ci_off).expect("parse");
-        let (world, _) = World::replay(&big.events(&World::default()));
-        let ci = (
-            Scope::Project(ProjectId::new("klatch")),
-            None,
-            "ci".to_string(),
-        );
-        assert!(world.settings.contains_key(&ci));
-        let small = Config::parse(EXAMPLE).expect("parse");
-        let events = small.events(&world);
-        assert!(events.contains(&Event::ProjectRemoved {
-            project: ProjectId::new("klatch")
-        }));
-        assert!(
-            !events
-                .iter()
-                .any(|e| matches!(e, Event::SettingUnset { scope, .. } if *scope == ci.0)),
-            "{events:?}"
-        );
-        // With nothing in its loop it goes at once, and its settings with it.
-        let (after, _) = world.replay_onto(&events);
-        assert!(!after.projects.contains_key(&ProjectId::new("klatch")));
-        assert!(!after.settings.contains_key(&ci));
-        assert_eq!(small.events(&after), vec![]);
-    }
-
-    /// A part that offers runners and names no default one, so a world with no
-    /// global runner cannot start.
-    struct Runners;
-
-    impl temet_work_core::Part for Runners {
-        fn id(&self) -> &'static str {
-            "runners"
-        }
-        fn choices(&self) -> Vec<settings::Choice> {
-            vec![settings::Choice {
-                key: "runner".into(),
-                allowed: vec!["clacks".into()],
-                default: None,
-            }]
-        }
-    }
-
-    fn host() -> Host {
-        Host::new(
-            World::default(),
-            vec![Box::new(Runners)],
-            Box::new(temet_work_core::host::Memory::default()),
-        )
-    }
-
-    const RUNNER: &str = "[settings]\nrunner = \"clacks\"\n";
-
-    /// The start's and a save's path: [`prepare`], then [`Prepared::apply`].
-    fn apply(host: &mut Host, path: &Path, text: &str, now_ms: u64) -> Result<(), String> {
-        prepare(host.world(), path, text)?.apply(host, path, now_ms)
-    }
-
-    #[test]
-    fn apply_sets_the_daemon_host_and_a_file_without_one_takes_it_away() {
-        let path = Path::new("config.toml");
-        let mut host = host();
-        let text = format!("daemon_host = \"omit\"\n{RUNNER}{EXAMPLE}");
-        apply(&mut host, path, &text, 0).expect("applied");
-        assert_eq!(host.world().daemon_host.as_deref(), Some("omit"));
-        apply(&mut host, path, &format!("{RUNNER}{EXAMPLE}"), 0).expect("applied");
-        assert_eq!(host.world().daemon_host, None);
-    }
-
-    #[test]
-    fn apply_handles_a_folder_the_file_dropped() {
-        let path = Path::new("config.toml");
-        let mut host = host();
-        let text = format!("{RUNNER}{}", bigger());
-        apply(&mut host, path, &text, 0).expect("applied");
-        assert!(
-            host.world()
-                .folders
-                .contains_key(&FolderId::new("klatch-1"))
-        );
-        let text = format!("{RUNNER}{EXAMPLE}");
-        apply(&mut host, path, &text, 0).expect("applied");
-        assert!(
-            !host
-                .world()
-                .folders
-                .contains_key(&FolderId::new("klatch-1"))
-        );
-        assert!(
-            !host
-                .world()
-                .projects
-                .contains_key(&ProjectId::new("klatch"))
-        );
-    }
-
-    #[test]
-    fn apply_refuses_a_key_it_does_not_know_and_changes_nothing() {
-        let path = Path::new("config.toml");
-        let mut host = host();
-        apply(&mut host, path, &format!("{RUNNER}{EXAMPLE}"), 0).expect("applied");
-        let applied = host.world().applied;
-        let text = format!("{RUNNER}{}\nnight_shift = true\n", bigger());
-        let why = apply(&mut host, path, &text, 0).expect_err("refused");
-        assert!(
-            why.starts_with("config.toml: ") && why.contains("night_shift"),
-            "{why}"
-        );
-        assert_eq!(host.world().applied, applied);
-    }
-
-    #[test]
-    fn apply_refuses_a_file_that_leaves_the_build_unable_to_start_and_applies_none_of_it() {
-        let path = Path::new("config.toml");
-        let mut host = host();
-        apply(&mut host, path, &format!("{RUNNER}{EXAMPLE}"), 0).expect("applied");
-        let applied = host.world().applied;
-        // It passes the build's check, but unsets the only runner.
-        let text = bigger();
-        Config::parse(&text)
-            .expect("parse")
-            .check_build(host.world())
-            .expect("the build can run it");
-        let why = apply(&mut host, path, &text, 0).expect_err("refused");
-        assert!(why.contains("no default runner"), "{why}");
-        assert_eq!(host.world().applied, applied, "none of its events");
-        assert!(
-            !host
-                .world()
-                .projects
-                .contains_key(&ProjectId::new("klatch"))
-        );
-    }
-}
+#[path = "config_tests.rs"]
+mod tests;

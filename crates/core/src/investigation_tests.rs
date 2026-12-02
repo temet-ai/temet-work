@@ -35,6 +35,8 @@ fn group(milestones: &[&str], queue_low: Option<usize>, investigate_every: Optio
         model: None,
         queue_low,
         investigate_every,
+        does: None,
+        agents: Default::default(),
     }
 }
 
@@ -44,6 +46,7 @@ fn folder(id: &str, project: &str) -> Event {
         project: ProjectId::new(project),
         machine: MachineId::new("morpork"),
         path: format!("/srv/{project}/{id}"),
+        kind: Default::default(),
     }
 }
 
@@ -234,6 +237,8 @@ fn out_of_scope_by_project_or_area_leaves_the_queue() {
         model: None,
         queue_low: None,
         investigate_every: None,
+        does: None,
+        agents: Default::default(),
     };
     let mut w = World::replay(&[
         project("ankh", "city/ankh"),
@@ -408,7 +413,9 @@ fn ready_issues_on_an_out_of_scope_dependency_leave_the_queue() {
         })
         .collect();
     assert!(
-        status.contains(&format!("Waiting\n{lines}Agents\n")),
+        status.contains(&format!(
+            "Waiting\n{lines}  ankh#100 waits: no group refines ankh's Later issues\nAgents\n"
+        )),
         "{status}"
     );
 }
@@ -481,6 +488,8 @@ fn a_dependency_in_a_milestone_another_group_takes_keeps_it_out_too() {
         model: None,
         queue_low: None,
         investigate_every: None,
+        does: None,
+        agents: Default::default(),
     });
     let later = ankh_issue("100");
     w.apply(&sync_on(&later, Some("Later"), &[]));
@@ -528,11 +537,13 @@ fn done_dependencies_keep_a_ready_issue_in_the_queue() {
     assert_eq!(queued(&w), 3);
     assert_eq!(waits(&w), waiting);
     let status = status(&w);
+    // ankh#100 in Later says why it stays new: no group refines Later.
     assert!(
         status.contains(
             "Waiting\n  \
              ankh#1 waiting on ankh#7, not done (working)\n  \
-             ankh#3 waiting on ankh#999, never synced\n\
+             ankh#3 waiting on ankh#999, never synced\n  \
+             ankh#100 waits: no group refines ankh's Later issues\n\
              Agents\n"
         ),
         "{status}"
@@ -590,7 +601,9 @@ fn closing_the_dependency_or_dropping_the_line_counts_the_issue_again() {
 
     for w in [closed, dropped] {
         assert_eq!(waits(&w), []);
-        assert!(!status(&w).contains("Waiting"), "{}", status(&w));
+        // No ready issue waits to start; at most ankh#100 waits on a group
+        // that refines Later.
+        assert_eq!(named(&status(&w)), BTreeSet::new(), "{}", status(&w));
     }
 }
 
@@ -608,7 +621,8 @@ fn an_out_of_scope_dependency_through_another_issue_leaves_the_queue() {
             "Waiting\n  \
              ankh#1 waiting on ankh#100 through ankh#5, out of scope \
              (Later is not a milestone of watch)\n  \
-             ankh#5 waiting on ankh#100, out of scope (Later is not a milestone of watch)\n\
+             ankh#5 waiting on ankh#100, out of scope (Later is not a milestone of watch)\n  \
+             ankh#100 waits: no group refines ankh's Later issues\n\
              Agents\n"
         ),
         "{chained}"
@@ -672,6 +686,8 @@ fn named(status: &str) -> BTreeSet<String> {
         .map(|(section, _)| section)
         .unwrap_or_default()
         .lines()
+        // Not the lines of issues whose next stage no group does.
+        .filter(|l| !l.contains(" waits: ") && !l.contains(" wait: "))
         .filter_map(|l| l.split_whitespace().next())
         .map(str::to_string)
         .collect()
@@ -847,6 +863,8 @@ fn a_ready_issue_out_of_scope_says_so_under_waiting() {
         model: None,
         queue_low: Some(8),
         investigate_every: None,
+        does: None,
+        agents: Default::default(),
     });
     let moved = status(&w);
     assert!(
@@ -865,6 +883,8 @@ fn a_ready_issue_out_of_scope_says_so_under_waiting() {
         model: None,
         queue_low: None,
         investigate_every: None,
+        does: None,
+        agents: Default::default(),
     });
     assert_eq!(
         w.issues[&ankh_issue("3")].group,
@@ -892,6 +912,8 @@ fn every_ready_issue_starts_once_a_folder_is_free_or_says_why() {
             model: None,
             queue_low: Some(8),
             investigate_every: None,
+            does: None,
+            agents: Default::default(),
         },
     ]);
     let lancre = IssueId::new("lancre", "71");
@@ -1017,6 +1039,8 @@ fn queue_low_defaults_to_twice_the_groups_work_folders() {
         model: None,
         queue_low: None,
         investigate_every: None,
+        does: None,
+        agents: Default::default(),
     });
     assert_eq!(area.queue_low(&g(&area)), 8);
     let set = World::replay(&[project("ankh", "city/ankh"), group(&[], Some(5), None)]).0;
@@ -1350,6 +1374,8 @@ fn two_groups_short_at_once_get_investigators_of_their_own() {
         model: None,
         queue_low: None,
         investigate_every: None,
+        does: None,
+        agents: Default::default(),
     });
     let started = tick(&mut w, 0);
     let ids: Vec<(&str, &str)> = started
@@ -1623,6 +1649,8 @@ fn the_brief_lists_a_persons_closes_in_the_groups_areas() {
         model: None,
         queue_low: None,
         investigate_every: None,
+        does: None,
+        agents: Default::default(),
     });
     // Listed whatever its milestone: these have none.
     close_by_person(&mut w, "guild", "2", "Count the purses", 1);

@@ -316,6 +316,8 @@ fn a_person_stop_of_an_investigator_ends_its_investigation_and_the_next_waits() 
             model: None,
             queue_low: None,
             investigate_every: Some(30),
+            does: None,
+            agents: Default::default(),
         },
     ])
     .0;

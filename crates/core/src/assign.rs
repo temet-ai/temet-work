@@ -362,7 +362,10 @@ impl World {
             self.source_name(&i.id),
             &self.area_repos(&i.id),
             &self.pulled(i),
-            &self.kept_rules(),
+            &brief::Rules {
+                own: &self.brief_notes(&self.repos_of(i), a.role),
+                kept: &self.kept_rules(),
+            },
         ))
     }
 }

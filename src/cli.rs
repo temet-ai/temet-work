@@ -92,6 +92,21 @@ temet-work mcp [--allow read|act]           the same views and commands as MCP t
                                             read (the default) offers status, issue, closed,
                                             screen, settings, change, show, search and ci
 temet-work parts                            the parts in this build
+temet-work add FOLDER|REPOSITORY [--path P] [--id ID] [--authors N|main] [--group G]
+           [--does STAGES] [--agent A] [--runtime R] [--model M] [--effort E] [--print]
+           [--config FILE]
+                                            a person's: adds a project from what its repository
+                                            says, asking for the rest at a terminal; opens a pull
+                                            request adding its .temet-work/config.toml when it has
+                                            none, and writes its entry in the machine file;
+                                            --print writes nothing and prints both files
+temet-work new REPOSITORY --path P [...]     a person's: creates the repository with its
+                                            .temet-work/config.toml as the first commit, then
+                                            adds it as add does
+temet-work check [--config FILE]            reads the machine file and each project's own file,
+                                            starts nothing, and prints each project, agent and
+                                            group as it would run; exits 1 naming each value not
+                                            true of this machine
 temet-work --version                        the version and the build id
 
 GROUP is a group's id, as status lists it.

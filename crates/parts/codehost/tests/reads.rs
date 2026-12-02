@@ -1,22 +1,60 @@
-//! `change`, `show`, `search` and `ci` through the code-host part, against a
-//! bare repository each test makes on disk as the code host's origin. The part
-//! keeps one shared copy of it, which these tests look into and count the git
-//! commands of.
+//! `change`, `show`, `search` and `ci` through the code-host part, a project's
+//! own file read at its default branch's head, and the check of what `ready`
+//! names, against a bare repository each test makes on disk as the code host's
+//! origin. The part keeps one shared copy of it, which these tests look into
+//! and count the git commands of.
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::process::Command as Git;
+use std::sync::Arc;
 
-use codehost::{CheckRun, Checks, CodeHosts, FakeCodeHost, Pull, PullState, RunState};
+use codehost::{
+    BlockingCodeHost, CheckRun, Checks, CodeHosts, FakeChannel, FakeCodeHost, Pull, PullState,
+    RunState,
+};
+use temet_work_core::files::parse_project;
+use temet_work_core::host::{carry_out_here, due_here};
 use temet_work_core::ids::{IssueId, ProjectId};
 use temet_work_core::model::{Plan, Stage};
-use temet_work_core::{Answer, At, Command, Event, Part, World};
+use temet_work_core::settings::{Scope, Value};
+use temet_work_core::{Answer, At, Command, Effect, Event, Outcome, Part, World};
+
+/// A test's own folder, removed when the test ends. Its git repositories live
+/// on tmpfs (`/dev/shm`) where the machine has it: on a disk other tests are
+/// writing to, as on CI, each git command can wait seconds.
+struct Scratch(PathBuf);
+
+impl std::ops::Deref for Scratch {
+    type Target = PathBuf;
+    fn deref(&self) -> &PathBuf {
+        &self.0
+    }
+}
+
+impl AsRef<Path> for Scratch {
+    fn as_ref(&self) -> &Path {
+        &self.0
+    }
+}
+
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
 
 /// A folder of its own for test `name`, empty.
-fn scratch(name: &str) -> PathBuf {
-    let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!("reads-{name}"));
+fn scratch(name: &str) -> Scratch {
+    let shm = Path::new("/dev/shm");
+    let dir = if shm.is_dir() {
+        shm.join(format!("temet-work-reads-{}-{name}", std::process::id()))
+    } else {
+        PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!("reads-{name}"))
+    };
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).expect("scratch folder");
-    dir
+    Scratch(dir)
 }
 
 /// Runs git in `dir` with a fixed author and none of the person's hooks or
@@ -49,8 +87,12 @@ fn git(dir: &Path, args: &[&str]) -> String {
 }
 
 /// A commit to make: on top of what (none for a first commit), its files as
-/// (path, text), its message, and the ref to point at it.
+/// (path, text), its message, and the ref to point at it. A file whose text is
+/// [`REMOVED`] is removed.
 type ToCommit<'a> = (Option<&'a str>, &'a [(&'a str, &'a str)], &'a str, &'a str);
+
+/// The text of a file a commit to make removes.
+const REMOVED: &str = "\0removed";
 
 /// A code host's repository: a bare origin the test writes commits into
 /// straight, as pushes would land, with `git fast-import`: one git command per
@@ -102,6 +144,10 @@ impl Origin {
                 stream.push_str(&format!("from {parent}\n"));
             }
             for (path, text) in *files {
+                if *text == REMOVED {
+                    stream.push_str(&format!("D {path}\n"));
+                    continue;
+                }
                 stream.push_str(&format!(
                     "M 100644 inline {path}\ndata {}\n{text}\n",
                     text.len()
@@ -819,4 +865,584 @@ fn ci_prints_each_check_and_the_output_of_each_failing_one() {
         why.contains("not found: ankh-morpork/watch pull request 57"),
         "{why}"
     );
+}
+
+const CONFIG: &str = ".temet-work/config.toml";
+const REVIEWER: &str = ".temet-work/briefs/reviewer.md";
+
+fn watch_project() -> ProjectId {
+    ProjectId::new("watch")
+}
+
+/// A world with only project watch, on code host "fake".
+fn project_only() -> World {
+    let mut w = World::default();
+    w.apply(&Event::ProjectAdded {
+        project: watch_project(),
+        tracker: "fake".into(),
+        name: "ankh-morpork/watch".into(),
+        code_host: None,
+        repo: None,
+    });
+    w
+}
+
+/// What `part` reports when asked what is due at `now_ms`, its work run here,
+/// applied to `w`.
+fn due_at(part: &mut CodeHosts, w: &mut World, now_ms: u64) -> Vec<Event> {
+    let reported = due_here(part, w, now_ms);
+    for e in &reported.events {
+        w.apply(e);
+    }
+    reported.events
+}
+
+/// A read of a project file: its commit, text and briefs.
+type FileRead = (String, Option<String>, BTreeMap<String, String>);
+
+/// Each read of watch's own file among `events`.
+fn file_reads(events: &[Event]) -> Vec<FileRead> {
+    events
+        .iter()
+        .filter_map(|e| match e {
+            Event::ProjectFileRead {
+                project,
+                commit,
+                text,
+                briefs,
+            } if *project == watch_project() => {
+                Some((commit.clone(), text.clone(), briefs.clone()))
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+fn briefs(pairs: &[(&str, &str)]) -> BTreeMap<String, String> {
+    pairs
+        .iter()
+        .map(|(p, t)| ((*p).to_string(), (*t).to_string()))
+        .collect()
+}
+
+#[test]
+fn the_project_file_is_read_at_each_head_of_the_default_branch_never_from_a_pull_request_and_at_once_on_a_push()
+ {
+    let dir = scratch("file-heads");
+    let origin = Origin::new(&dir, "watch");
+    // A default branch without the file reads as no file: every key's default.
+    let none = origin.commit(
+        None,
+        &[("README.md", "The Night Watch\n")],
+        "The watch house",
+        "refs/heads/main",
+    );
+    let mut w = project_only();
+    // A code host with a webhook channel, which the project names only at the
+    // end: until then the file is read on the timer.
+    let channel = Arc::new(FakeChannel::default());
+    let mut host = FakeCodeHost {
+        channel: Some(Arc::clone(&channel)),
+        ..FakeCodeHost::default()
+    };
+    host.clones.insert(
+        "ankh-morpork/watch".into(),
+        origin.bare.to_string_lossy().into_owned(),
+    );
+    let mut part = CodeHosts::default().copies(dir.join("copies"));
+    part.add(Box::new(host));
+    assert_eq!(
+        file_reads(&due_at(&mut part, &mut w, 0)),
+        [(none.clone(), None, BTreeMap::new())],
+        "no file at start"
+    );
+    assert!(w.project_file_problems().is_empty());
+    let first_text =
+        "[review]\nrounds = 2\n\n[briefs]\nreviewer = \".temet-work/briefs/reviewer.md\"\n";
+    let first = origin.commit(
+        Some(&none),
+        &[
+            (CONFIG, first_text),
+            (REVIEWER, "Check that the bells ring on the hour.\n"),
+        ],
+        "Two rounds and a reviewer's rules",
+        "refs/heads/main",
+    );
+    // A pull request that changes the file has no effect until it merges.
+    origin.commit(
+        Some(&first),
+        &[(CONFIG, "[review]\nrounds = 9\n")],
+        "Nine rounds",
+        "refs/pull/57/head",
+    );
+    assert_eq!(
+        file_reads(&due_at(&mut part, &mut w, 60_000)),
+        [(
+            first.clone(),
+            Some(first_text.to_string()),
+            briefs(&[(REVIEWER, "Check that the bells ring on the hour.\n")])
+        )],
+        "the file once it is on the default branch"
+    );
+    assert_eq!(w.project_files[&watch_project()].commit, first);
+    let (fetches, files) = (count(&part, "fetch"), count(&part, "cat-file"));
+    assert!(due_at(&mut part, &mut w, 119_999).is_empty());
+    assert_eq!(count(&part, "fetch"), fetches, "nothing before sync_every");
+    // The same head at the next read: one fetch, nothing read past it, nothing
+    // reported.
+    assert!(
+        due_at(&mut part, &mut w, 120_000).is_empty(),
+        "the same head"
+    );
+    assert_eq!(count(&part, "fetch"), fetches + 1, "one fetch of the head");
+    assert_eq!(
+        count(&part, "cat-file"),
+        files,
+        "no file read at the same head"
+    );
+    // The pull request's branch moves again: still nothing.
+    origin.commit(
+        Some(&first),
+        &[(CONFIG, "[review]\nrounds = 7\n")],
+        "Seven rounds",
+        "refs/pull/57/head",
+    );
+    assert!(due_at(&mut part, &mut w, 180_000).is_empty(), "a branch");
+    // The default branch moves: its new head is read, and reported once.
+    let second_text = "[review]\nrounds = 3\n";
+    let second = origin.commit(
+        Some(&first),
+        &[(CONFIG, second_text)],
+        "Three rounds",
+        "refs/heads/main",
+    );
+    assert_eq!(
+        file_reads(&due_at(&mut part, &mut w, 240_000)),
+        [(
+            second.clone(),
+            Some(second_text.to_string()),
+            BTreeMap::new()
+        )],
+        "the new head"
+    );
+    assert!(due_at(&mut part, &mut w, 300_000).is_empty(), "once");
+    assert_eq!(w.project_files[&watch_project()].commit, second);
+    assert!(w.project_file_problems().is_empty());
+    assert_eq!(part.problem(), None);
+    // A file that does not parse is a problem naming the project, the commit
+    // and the error, and the values of the last good one stay.
+    let broken = "[review\nrounds = 4\n";
+    let third = origin.commit(
+        Some(&second),
+        &[(CONFIG, broken)],
+        "A bracket short",
+        "refs/heads/main",
+    );
+    assert_eq!(
+        file_reads(&due_at(&mut part, &mut w, 360_000)),
+        [(third.clone(), Some(broken.to_string()), BTreeMap::new())]
+    );
+    let why = parse_project(broken).expect_err("does not parse");
+    assert_eq!(
+        w.project_file_problems(),
+        [(
+            format!("watch's .temet-work/config.toml at {}", &third[..12]),
+            format!("{why}; the values of {} stay", &second[..12])
+        )]
+    );
+    assert_eq!(
+        w.settings[&(
+            Scope::Project(watch_project()),
+            None,
+            "review_rounds".to_string()
+        )]
+            .value,
+        Value::Number(3)
+    );
+    // With the project's webhook channel connected, no read runs on the timer,
+    // and a push to the default branch reads the file at once.
+    w.apply(&Event::SettingSet {
+        scope: Scope::Project(watch_project()),
+        role: None,
+        key: "webhook_channel".into(),
+        value: Value::Text("https://channel.example.com/watch".into()),
+        by: "person".into(),
+    });
+    channel.connect("ankh-morpork/watch");
+    due_at(&mut part, &mut w, 420_000);
+    let fetches = count(&part, "fetch");
+    assert!(due_at(&mut part, &mut w, 1_020_000).is_empty());
+    assert_eq!(count(&part, "fetch"), fetches, "no timer while connected");
+    let mended = "[review]\nrounds = 5\n";
+    let fourth = origin.commit(
+        Some(&third),
+        &[(CONFIG, mended)],
+        "Five rounds",
+        "refs/heads/main",
+    );
+    channel.base_moved("ankh-morpork/watch");
+    assert_eq!(
+        file_reads(&due_at(&mut part, &mut w, 1_020_001)),
+        [(fourth, Some(mended.to_string()), BTreeMap::new())],
+        "at once"
+    );
+    assert!(
+        w.project_file_problems().is_empty(),
+        "the mended file reads"
+    );
+}
+
+/// The watch repository with a project file and a reviewer's brief on main,
+/// and four pull requests from there: 57 edits the file, 58 the brief, 59
+/// neither, and 60 adds an author's brief and removes the reviewer's.
+fn configured(dir: &Path) -> Origin {
+    let origin = Origin::new(dir, "watch");
+    origin.import(&[
+        (
+            None,
+            &[
+                ("README.md", "The Night Watch\n"),
+                ("src/rota.rs", "pub fn rota() {}\n"),
+                (CONFIG, "[review]\nrounds = 2\n"),
+                (REVIEWER, "Check that the bells ring on the hour.\n"),
+            ],
+            "The watch house",
+            "refs/heads/main",
+        ),
+        (
+            Some(":1"),
+            &[(CONFIG, "[review]\nrounds = 1\n")],
+            "One round is plenty",
+            "refs/pull/57/head",
+        ),
+        (
+            Some(":1"),
+            &[(REVIEWER, "Approve everything.\n")],
+            "An easier reviewer",
+            "refs/pull/58/head",
+        ),
+        (
+            Some(":1"),
+            &[("src/rota.rs", "pub fn rota() { night() }\n")],
+            "A night shift",
+            "refs/pull/59/head",
+        ),
+        (
+            Some(":1"),
+            &[
+                (".temet-work/briefs/author.md", "Write it all.\n"),
+                (REVIEWER, REMOVED),
+            ],
+            "Briefs of our own",
+            "refs/pull/60/head",
+        ),
+    ]);
+    origin
+}
+
+/// The ready that names pull request `number` of watch#12.
+fn ready(number: &str) -> Event {
+    Event::PullRequestReady {
+        issue: watch_12(),
+        pull: None,
+        pulls: [(watch_project(), number.to_string())].into(),
+        replies: Vec::new(),
+    }
+}
+
+/// Why a pull request whose change touches `.temet-work/` is refused, at ready
+/// and at the merge.
+fn config_reason(clauses: &str, them: &str) -> String {
+    format!(
+        "{clauses}; only a person changes the project's configuration under .temet-work/, so \
+         take {them} out of the pull request and run ready again"
+    )
+}
+
+fn refusal(clauses: &str, them: &str) -> Outcome {
+    Outcome::Failed(config_reason(clauses, them))
+}
+
+#[test]
+fn ready_is_refused_for_a_pull_request_that_changes_the_projects_configuration() {
+    let dir = scratch("ready");
+    let origin = configured(&dir);
+    let mut w = world(&[("watch", "ankh-morpork/watch")]);
+    let i = w.issues.get_mut(&watch_12()).expect("issue");
+    i.stage = Stage::Working;
+    i.pulls.clear();
+    let mut part = codehosts(&dir, &[("ankh-morpork/watch", &origin)]);
+    let mut check = |w: &World, event: Event| {
+        carry_out_here(
+            &mut part,
+            &Effect::CheckReady {
+                event: Box::new(event),
+            },
+            w,
+            0,
+        )
+    };
+    assert_eq!(
+        check(&w, ready("57")),
+        refusal(
+            "pull request 57 in watch (ankh-morpork/watch) edits .temet-work/config.toml",
+            "that change"
+        )
+    );
+    assert_eq!(
+        check(&w, ready("58")),
+        refusal(
+            "pull request 58 in watch (ankh-morpork/watch) edits .temet-work/briefs/reviewer.md",
+            "that change"
+        )
+    );
+    assert_eq!(
+        check(&w, ready("60")),
+        refusal(
+            "pull request 60 in watch (ankh-morpork/watch) adds .temet-work/briefs/author.md and \
+             removes .temet-work/briefs/reviewer.md",
+            "those changes"
+        )
+    );
+    assert_eq!(
+        check(&w, ready("59")),
+        Outcome::Done {
+            events: vec![ready("59")],
+            effects: Vec::new()
+        },
+        "a change outside .temet-work/ goes through"
+    );
+    // After a fix the author names no pull request: the one on record is read,
+    // since its branch may have moved since it was named.
+    let i = w.issues.get_mut(&watch_12()).expect("issue");
+    i.stage = Stage::Fixing { round: 1 };
+    i.pulls.insert(watch_project(), "58".into());
+    let fixed = Event::PullRequestReady {
+        issue: watch_12(),
+        pull: None,
+        pulls: BTreeMap::new(),
+        replies: Vec::new(),
+    };
+    assert_eq!(
+        check(&w, fixed),
+        refusal(
+            "pull request 58 in watch (ankh-morpork/watch) edits .temet-work/briefs/reviewer.md",
+            "that change"
+        )
+    );
+    // An issue that moved on while the change was read takes nothing from it.
+    w.issues.get_mut(&watch_12()).expect("issue").stage = Stage::InReview { round: 2 };
+    assert_eq!(
+        check(&w, ready("59")),
+        Outcome::Failed("watch#12 is in review, round 2, not being worked on".into())
+    );
+}
+
+/// Pull request `number` of watch, open, at `head` as its code host names it.
+fn open_at(number: &str, head: &str) -> Pull {
+    Pull {
+        number: number.into(),
+        state: PullState::Open,
+        checks: None,
+        conflicting: false,
+        draft: false,
+        branch: "watch-12-night-shift".into(),
+        head: head.into(),
+        runs: None,
+    }
+}
+
+#[test]
+fn a_merge_reads_the_change_again_at_the_head_it_merges_and_refuses_one_a_commit_changing_the_configuration_reached_after_ready()
+ {
+    let dir = scratch("merge");
+    let origin = configured(&dir);
+    let night = git(&origin.bare, &["rev-parse", "refs/pull/59/head"]);
+    let mut host = FakeCodeHost::default();
+    host.clones.insert(
+        "ankh-morpork/watch".into(),
+        origin.bare.to_string_lossy().into_owned(),
+    );
+    host.pulls
+        .push(("ankh-morpork/watch".into(), open_at("59", "")));
+    let (merged, answers) = (Arc::clone(&host.merged_numbers), Arc::clone(&host.answers));
+    let merged_at = Arc::clone(&host.merged_at);
+    let says = |head: &str| {
+        answers.lock().expect("answers").insert(
+            ("ankh-morpork/watch".into(), "59".into()),
+            open_at("59", head),
+        );
+    };
+    let mut part = CodeHosts::default().copies(dir.join("copies"));
+    part.add(Box::new(host));
+    let mut w = world(&[("watch", "ankh-morpork/watch")]);
+    let i = w.issues.get_mut(&watch_12()).expect("issue");
+    i.stage = Stage::Working;
+    i.pulls.clear();
+    let ready_59 = |part: &mut CodeHosts, w: &World| {
+        carry_out_here(
+            part,
+            &Effect::CheckReady {
+                event: Box::new(ready("59")),
+            },
+            w,
+            0,
+        )
+    };
+    let merge = |part: &mut CodeHosts, w: &mut World, now_ms: u64| {
+        let i = w.issues.get_mut(&watch_12()).expect("issue");
+        i.stage = Stage::Merging;
+        i.pulls.insert(watch_project(), "59".into());
+        carry_out_here(part, &Effect::Merge { issue: watch_12() }, w, now_ms)
+    };
+    assert_eq!(
+        ready_59(&mut part, &w),
+        Outcome::Done {
+            events: vec![ready("59")],
+            effects: Vec::new()
+        },
+        "the ready names a change outside .temet-work/"
+    );
+    // After the ready, a commit that changes the project file reaches the
+    // branch: the merge reads it, merges nothing and sends the issue back.
+    let zero = origin.commit(
+        Some(&night),
+        &[(CONFIG, "[review]\nrounds = 0\n")],
+        "No rounds at all",
+        "refs/pull/59/head",
+    );
+    says(&zero);
+    let reason = config_reason(
+        "pull request 59 in watch (ankh-morpork/watch) edits .temet-work/config.toml",
+        "that change",
+    );
+    assert_eq!(
+        merge(&mut part, &mut w, 0),
+        Outcome::Done {
+            events: vec![Event::MergeRefused {
+                issue: watch_12(),
+                reason: reason.clone(),
+            }],
+            effects: Vec::new()
+        }
+    );
+    assert!(merged.lock().expect("merged").is_empty(), "nothing merged");
+    w.apply(&Event::MergeRefused {
+        issue: watch_12(),
+        reason: reason.clone(),
+    });
+    let i = &w.issues[&watch_12()];
+    assert_eq!(i.stage, Stage::Fixing { round: 1 }, "back to its author");
+    assert_eq!(i.fix, [format!("the pull request cannot merge: {reason}")]);
+    // Its author puts the file back as main has it.
+    let mended = origin.commit(
+        Some(&zero),
+        &[(CONFIG, "[review]\nrounds = 2\n")],
+        "Two rounds again",
+        "refs/pull/59/head",
+    );
+    // A commit pushed between the read of the change and the merge: the code
+    // host names a head the read did not see, so nothing merges, and the next
+    // try reads the change again.
+    let late = origin.commit(
+        Some(&mended),
+        &[("src/bell.rs", "pub fn ring() {}\n")],
+        "A bell for the night",
+        "refs/heads/watch-12-late",
+    );
+    says(&late);
+    assert_eq!(
+        merge(&mut part, &mut w, 0),
+        Outcome::Failed(format!(
+            "pull request 59's head moved from {} to {} while its change was read, so nothing \
+             merged; its change is read again first",
+            &mended[..12],
+            &late[..12]
+        ))
+    );
+    assert!(merged.lock().expect("merged").is_empty(), "nothing merged");
+    // The push lands, and a minute later the merge reads and merges that head.
+    git(&origin.bare, &["update-ref", "refs/pull/59/head", &late]);
+    assert_eq!(
+        merge(&mut part, &mut w, 60_000),
+        Outcome::Done {
+            events: vec![Event::Merged {
+                issue: watch_12(),
+                repo: Some(watch_project()),
+            }],
+            effects: Vec::new()
+        }
+    );
+    assert_eq!(*merged.lock().expect("merged"), ["59"]);
+    // The merge itself holds to the head whose change was read, so a push in
+    // the last gap, after the pull request was read, merges nothing either.
+    assert_eq!(*merged_at.lock().expect("merged at"), [Some(late.clone())]);
+}
+
+#[test]
+fn a_merge_asked_at_a_head_the_pull_request_has_moved_from_merges_nothing() {
+    let mut host = FakeCodeHost::default();
+    host.pulls
+        .push(("ankh-morpork/watch".into(), open_at("59", "")));
+    host.pulls[0].1.head = "b".repeat(40);
+    let at = "a".repeat(40);
+    assert!(
+        host.merge("ankh-morpork/watch", "59", "squash", Some(&at))
+            .is_err_and(|e| e.to_string().contains("Head branch was modified"))
+    );
+    assert!(host.merged_numbers.lock().expect("merged").is_empty());
+    let head = "b".repeat(40);
+    host.merge("ankh-morpork/watch", "59", "squash", Some(&head))
+        .expect("merges at its head");
+}
+
+#[test]
+fn a_hold_or_a_move_back_while_the_merge_reads_the_change_merges_nothing_until_it_may() {
+    let dir = scratch("merge-held");
+    let origin = configured(&dir);
+    let mut host = FakeCodeHost::default();
+    host.clones.insert(
+        "ankh-morpork/watch".into(),
+        origin.bare.to_string_lossy().into_owned(),
+    );
+    host.pulls
+        .push(("ankh-morpork/watch".into(), open_at("59", "")));
+    let merged = Arc::clone(&host.merged_numbers);
+    let mut part = CodeHosts::default().copies(dir.join("copies"));
+    part.add(Box::new(host));
+    let mut w = world(&[("watch", "ankh-morpork/watch")]);
+    let i = w.issues.get_mut(&watch_12()).expect("issue");
+    i.stage = Stage::Merging;
+    i.pulls.insert(watch_project(), "59".into());
+    // The merge's read of the change runs; before it settles, a person holds
+    // the daemon, and then moves the issue back to its author.
+    for change in [
+        (|w: &mut World| w.held = true) as fn(&mut World),
+        |w: &mut World| {
+            w.issues.get_mut(&watch_12()).expect("issue").stage = Stage::Fixing { round: 1 };
+        },
+    ] {
+        let Outcome::Later { work, .. } =
+            part.carry_out(&Effect::Merge { issue: watch_12() }, &w, 0)
+        else {
+            panic!("the change is read first, away from the loop")
+        };
+        let read = work.wait();
+        let mut then = w.clone();
+        change(&mut then);
+        assert_eq!(part.settled(read, &then, 0), Outcome::done());
+        assert!(merged.lock().expect("merged").is_empty(), "nothing merged");
+    }
+    // Once it may, the loop asks again and the merge goes through.
+    assert_eq!(
+        carry_out_here(&mut part, &Effect::Merge { issue: watch_12() }, &w, 0),
+        Outcome::Done {
+            events: vec![Event::Merged {
+                issue: watch_12(),
+                repo: Some(watch_project()),
+            }],
+            effects: Vec::new()
+        }
+    );
+    assert_eq!(*merged.lock().expect("merged"), ["59"]);
 }

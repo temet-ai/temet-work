@@ -261,7 +261,13 @@ impl BlockingCodeHost for GitLab {
         })
     }
 
-    fn merge(&mut self, repo: &str, number: &str, how: &str) -> Result<(), CodeHostError> {
+    fn merge(
+        &mut self,
+        repo: &str,
+        number: &str,
+        how: &str,
+        head: Option<&str>,
+    ) -> Result<(), CodeHostError> {
         let flag = match how {
             "squash" => Some("--squash"),
             "merge" => None,
@@ -284,6 +290,11 @@ impl BlockingCodeHost for GitLab {
             "--auto-merge=false",
         ];
         args.extend(flag);
+        // With `--sha`, GitLab merges only while the source branch's head is
+        // that commit.
+        if let Some(head) = head {
+            args.extend(["--sha", head]);
+        }
         self.run(&args).map(|_| ())
     }
 
@@ -743,7 +754,7 @@ mod tests {
         ] {
             let seen = Seen::default();
             let mut host = GitLab::with(Box::new(Spy(seen.clone(), Ok(String::new()))));
-            host.merge(REPO, "7", how).expect("merges");
+            host.merge(REPO, "7", how, None).expect("merges");
             let mut want = vec![
                 "mr",
                 "merge",
@@ -756,9 +767,18 @@ mod tests {
             want.extend(extra);
             assert_eq!(*seen.lock().expect("lock"), vec![want], "{how}");
         }
+        // At a head, the merge holds GitLab to it.
+        let seen = Seen::default();
+        let mut host = GitLab::with(Box::new(Spy(seen.clone(), Ok(String::new()))));
+        host.merge(REPO, "7", "squash", Some("c0ffee"))
+            .expect("merges");
+        assert_eq!(
+            seen.lock().expect("lock")[0][7..],
+            ["--squash", "--sha", "c0ffee"]
+        );
         let mut host = GitLab::with(Box::new(Recorded));
         assert!(
-            host.merge(REPO, "7", "fast-forward")
+            host.merge(REPO, "7", "fast-forward", None)
                 .is_err_and(|e| e.to_string().contains("squash, merge or rebase"))
         );
     }

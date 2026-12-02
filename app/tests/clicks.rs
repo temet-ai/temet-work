@@ -3,7 +3,8 @@
 //! scroll, a Waits for key, the pane over the board, and a long check's plus and minus; and on
 //! parts drawn on their own: a DecisionRow's overturn confirm and RefineDialog; the pane's
 //! actions menu moving an issue and assigning or unassigning an agent, and Refine with what its
-//! Save and "Save and send to refiner" send. Run with
+//! Save and "Save and send to refiner" send; Add project's screens, the order its questions are
+//! drawn in and what Read, Next and Add send. Run with
 //! `cargo test --features shots --test clicks`.
 
 use std::cell::RefCell;
@@ -33,11 +34,14 @@ use temet_work_app::composites::issues::refine_dialog::{RefineCheck, RefineDialo
 use temet_work_app::composites::navigation::group_list::{
     GroupList, GroupListAgent, GroupListGroup,
 };
+use temet_work_app::composites::projects::add_project_dialog::{AddEvent, AddScreen};
 use temet_work_app::pages::project::{Grouping, Project, ViewMode};
 use temet_work_app::{assets, sample, theme};
 use temet_work_core::Command;
+use temet_work_core::files::{AddAnswers, QUESTIONS, RepoSays};
 use temet_work_core::ids::{AgentId, IssueId};
 use temet_work_core::model::Check;
+use temet_work_core::model::Step;
 use temet_work_core::view::StageWord;
 
 /// The page in a test window, drawn.
@@ -1607,4 +1611,149 @@ fn under_reduced_motion_a_dropped_card_is_in_its_new_place_at_once() {
     let card = vcx.debug_bounds("card-clacks#215").expect("the moved card");
     let cell = vcx.debug_bounds("cell-0.4-ready").expect("the ready cell");
     assert_eq!(card.left(), cell.left(), "no travel: it is in its cell");
+}
+
+/// What the daemon answers `read_repo` with for `github:ankh-morpork/rota` with no checkout
+/// here: its name, nothing read from it, and the machine file's groups and agent. The view lists
+/// grand-trunk and not pseudopolis-yard.
+fn rota_says() -> RepoSays {
+    RepoSays {
+        repo: "github:ankh-morpork/rota".into(),
+        id: "rota".into(),
+        tracker: "github".into(),
+        groups: vec!["grand-trunk".into(), "pseudopolis-yard".into()],
+        agents: vec!["steady".into()],
+        ..RepoSays::default()
+    }
+}
+
+/// Hands Add project a press or an edit, as the dialog does, and draws.
+fn add(vcx: &mut VisualTestContext, page: &Entity<Project>, event: AddEvent) {
+    vcx.update(|_, cx| page.update(cx, |p, cx| p.add_event(&event, cx)));
+    draw(vcx);
+}
+
+#[test]
+fn add_project_asks_the_cores_questions_in_its_order_and_sends_what_add_runs() {
+    let (page, vcx) = page();
+    let sent: Rc<RefCell<Vec<Command>>> = Rc::default();
+    let into = sent.clone();
+    vcx.update(|_, cx| {
+        page.update(cx, |p, _| {
+            p.set_sender(move |command, _| {
+                let answer = match &command {
+                    Command::ReadRepo { .. } => {
+                        serde_json::to_string(&rota_says()).expect("RepoSays as JSON")
+                    }
+                    Command::AddProject { print: true, .. } => {
+                        "# .temet-work/config.toml of the repository\n[checks]\nci = true\n".into()
+                    }
+                    _ => "added project rota to /home/vimes/.config/temet-work/config.toml".into(),
+                };
+                into.borrow_mut().push(command);
+                gpui::Task::ready(Ok(answer))
+            })
+        })
+    });
+    click(vcx, "add-project");
+    assert!(vcx.read_entity(&page, |p, _| p.adding().is_some()));
+    add(
+        vcx,
+        &page,
+        AddEvent::Source("github:ankh-morpork/rota".into()),
+    );
+    click(vcx, "add-read");
+    assert_eq!(
+        sent.borrow().last(),
+        Some(&Command::ReadRepo {
+            source: "github:ankh-morpork/rota".into(),
+            path: None,
+        })
+    );
+    assert!(drawn(vcx, "add-says"), "what the repository says is listed");
+    click(vcx, "add-next");
+    assert_eq!(
+        vcx.read_entity(&page, |p, _| p.adding().map(|d| d.screen)),
+        Some(AddScreen::Questions)
+    );
+    // The machine file's groups, as `read_repo` gives them, are offered under the group's field.
+    assert!(drawn(vcx, "option-grand-trunk"));
+    assert!(drawn(vcx, "option-pseudopolis-yard"));
+    // A group the machine file does not list is a new one, asked its stages and agent; an agent
+    // it lists is asked no runtime, model or effort, as `add` asks them.
+    add(vcx, &page, AddEvent::Answer("group", "night-watch".into()));
+    add(vcx, &page, AddEvent::Answer("agent", "steady".into()));
+    assert!(drawn(vcx, "add-field-agent"));
+    for flag in ["add-field-runtime", "add-field-model", "add-field-effort"] {
+        assert!(!drawn(vcx, flag), "{flag} is not asked for steady");
+    }
+    // A new agent is: every question is asked, each under the one before it, in the core's
+    // order.
+    add(vcx, &page, AddEvent::Answer("agent", "deep".into()));
+    let tops: Vec<_> = QUESTIONS
+        .iter()
+        .map(|q| {
+            let field: &'static str = Box::leak(format!("add-field-{}", q.flag).into_boxed_str());
+            vcx.debug_bounds(field)
+                .unwrap_or_else(|| panic!("{} is asked", q.flag))
+                .top()
+        })
+        .collect();
+    assert!(
+        tops.windows(2).all(|w| w[0] < w[1]),
+        "the fields are drawn in the order of files::QUESTIONS: {tops:?}"
+    );
+    for (flag, text) in [
+        ("path", "/home/vimes/src/rota"),
+        ("authors", "3"),
+        ("does", "refine"),
+        ("runtime", "claude"),
+        ("model", "opus"),
+    ] {
+        add(vcx, &page, AddEvent::Answer(flag, text.into()));
+    }
+    // Next waits for the effort, as add refuses a claude agent without one.
+    click(vcx, "add-next");
+    assert!(
+        !matches!(sent.borrow().last(), Some(Command::AddProject { .. })),
+        "nothing is sent without the effort"
+    );
+    add(vcx, &page, AddEvent::Answer("effort", "high".into()));
+    click(vcx, "add-next");
+    let answers = AddAnswers {
+        source: "github:ankh-morpork/rota".into(),
+        path: Some("/home/vimes/src/rota".into()),
+        id: None,
+        authors: Some("3".into()),
+        group: Some("night-watch".into()),
+        does: vec![Step::Refine],
+        agent: Some("deep".into()),
+        runtime: Some("claude".into()),
+        model: Some("opus".into()),
+        effort: Some("high".into()),
+    };
+    assert_eq!(
+        sent.borrow().last(),
+        Some(&Command::AddProject {
+            answers: answers.clone(),
+            print: true,
+        })
+    );
+    assert_eq!(
+        vcx.read_entity(&page, |p, _| p.adding().map(|d| d.screen)),
+        Some(AddScreen::Files)
+    );
+    assert!(!drawn(vcx, "add-done"));
+    click(vcx, "add-add");
+    assert_eq!(
+        sent.borrow().last(),
+        Some(&Command::AddProject {
+            answers,
+            print: false,
+        })
+    );
+    assert!(drawn(vcx, "add-done"), "what Add did shows in the dialog");
+    assert_eq!(sent.borrow().len(), 3);
+    last_click(vcx, "add-close");
+    assert!(vcx.read_entity(&page, |p, _| p.adding().is_none()));
 }

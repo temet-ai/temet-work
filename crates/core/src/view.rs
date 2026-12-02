@@ -157,6 +157,11 @@ pub struct Group {
     /// are finishing; left out while it is listed.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub leaving: bool,
+    /// The stages it does, in the order an issue meets them (`refine`,
+    /// `author`, `review`, `arbitrate`, `investigate`): every one for a group
+    /// from an older log. Empty in a view from a daemon that does not send it.
+    #[serde(default)]
+    pub does: Vec<String>,
 }
 
 /// An issue that is not done.
@@ -222,6 +227,11 @@ pub struct Issue {
     /// ([`World::assignment`]); empty from a daemon that does not send it.
     #[serde(default)]
     pub assignable: Vec<AgentId>,
+    /// Why it never moves on while no group does its next stage, as
+    /// [`World::waits`] says it: "no group authors rota's Next issues". Null
+    /// while a group does, and in a view from a daemon that does not send it.
+    #[serde(default)]
+    pub waits: Option<String>,
 }
 
 /// One of the checks a person holds an issue to.
@@ -744,6 +754,7 @@ fn group(g: &model::Group) -> Group {
         milestones: g.milestones.clone(),
         refining_at_once: g.refining_at_once,
         leaving: g.leaving,
+        does: g.does.iter().map(|s| s.name().to_string()).collect(),
     }
 }
 
@@ -823,6 +834,7 @@ fn issue(world: &World, i: &model::Issue) -> Issue {
             .stopped_by(&i.id)
             .and_then(|a| world.person_stopped(a))
             .flatten(),
+        waits: world.waits(i),
     }
 }
 
@@ -906,6 +918,51 @@ mod tests {
 
     /// When the errored agent's limit resets.
     const RESETS_MS: u64 = 1_795_784_700_123;
+
+    #[test]
+    fn a_group_shows_the_stages_it_does_and_an_issue_why_no_group_moves_it_on() {
+        let w = crate::text::stages::split();
+        let view = View::new(&w, &BTreeMap::new());
+        let does: Vec<(&str, Vec<&str>)> = view
+            .groups
+            .iter()
+            .map(|g| (g.id.0.as_str(), g.does.iter().map(String::as_str).collect()))
+            .collect();
+        assert_eq!(
+            does,
+            [
+                ("makers", vec!["author"]),
+                ("planning", vec!["refine"]),
+                ("research", vec!["investigate"]),
+            ]
+        );
+        let waits = |key: &str| {
+            view.issues
+                .iter()
+                .find(|i| i.id == key)
+                .and_then(|i| i.waits.clone())
+        };
+        assert_eq!(
+            waits("rota#12").as_deref(),
+            Some("no group reviews rota's Next issues")
+        );
+        assert_eq!(
+            waits("rota#20").as_deref(),
+            Some("no group refines rota's Later issues")
+        );
+        assert_eq!(waits("rota#30"), None, "planning refines it");
+        // A view from a daemon that sends neither still parses.
+        let mut json = serde_json::to_value(&view).expect("serializes");
+        for g in json["groups"].as_array_mut().expect("groups") {
+            g.as_object_mut().expect("a group").remove("does");
+        }
+        for i in json["issues"].as_array_mut().expect("issues") {
+            i.as_object_mut().expect("an issue").remove("waits");
+        }
+        let older: View = serde_json::from_value(json).expect("parses");
+        assert!(older.groups.iter().all(|g| g.does.is_empty()));
+        assert!(older.issues.iter().all(|i| i.waits.is_none()));
+    }
     /// The reset time another agent was last continued after.
     const CONTINUED_MS: u64 = 1_795_700_000_456;
     /// The runtime the test's agents run, and the model most of them were
@@ -1073,6 +1130,7 @@ mod tests {
                 project: ProjectId::new("watch"),
                 machine: MachineId::new("pseudopolis"),
                 path: FOLDER_PATH.into(),
+                kind: Default::default(),
             },
             listed("watch", "The Clacks", Some("2026-12-12")),
             listed("watch", "Snuff", None),
@@ -1093,6 +1151,8 @@ mod tests {
                 model: None,
                 queue_low: None,
                 investigate_every: None,
+                does: None,
+                agents: Default::default(),
             },
             synced("watch", "1", "Count the spoons", vec![]),
             synced("watch", "2", "Light the lamps", vec![]),
@@ -1827,6 +1887,8 @@ mod tests {
                 model: None,
                 queue_low: None,
                 investigate_every: None,
+                does: None,
+                agents: Default::default(),
             },
             Event::AgentStarted {
                 agent: AgentId::new("refiner-1"),
@@ -2090,6 +2152,7 @@ mod tests {
                 project: ProjectId::new("watch"),
                 machine: MachineId::new("pseudopolis"),
                 path: FOLDER_PATH.into(),
+                kind: Default::default(),
             },
             Event::GroupCreated {
                 group: GroupId::new("night-watch"),
@@ -2101,6 +2164,8 @@ mod tests {
                 model: None,
                 queue_low: None,
                 investigate_every: None,
+                does: None,
+                agents: Default::default(),
             },
             synced("watch", "4", "Ring the bells", vec![]),
             started("refiner-1", Role::Refiner),
@@ -2277,6 +2342,7 @@ mod tests {
                 project: ProjectId::new("watch"),
                 machine: MachineId::new("pseudopolis"),
                 path: path.into(),
+                kind: Default::default(),
             });
         }
         w.apply(&Event::AgentChanged {

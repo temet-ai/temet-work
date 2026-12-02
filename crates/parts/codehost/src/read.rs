@@ -1,9 +1,12 @@
-//! What `temet-work change`, `show`, `search` and `ci` print. The first three
-//! read the part's shared copy of a repository ([`crate::copy`]) and run away
-//! from the daemon's loop; `ci` asks the service.
+//! What `temet-work change`, `show`, `search` and `ci` print, a project's own
+//! file at its default branch's head, and the files a pull request changes
+//! under a folder. All but `ci` read the part's shared copy of a repository
+//! ([`crate::copy`]) and run away from the daemon's loop; `ci` asks the service.
 
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
+use temet_work_core::files::{File, parse_project};
 use temet_work_core::ids::ProjectId;
 
 use crate::copy::{Copies, Copy, Point};
@@ -52,7 +55,7 @@ pub struct Pull {
 }
 
 /// The first 12 characters of a commit id.
-fn short(id: &str) -> &str {
+pub(crate) fn short(id: &str) -> &str {
     id.get(..12).unwrap_or(id)
 }
 
@@ -145,6 +148,165 @@ pub fn change(copies: Arc<Copies>, pulls: Vec<Pull>, by_commit: bool) -> Result<
         out.push_str(&part);
     }
     Ok(out)
+}
+
+/// The text of the file at `path` at `commit`; none when the commit has no
+/// file there, as when the path is missing or names a folder.
+fn file_at(copy: &Copy<'_>, commit: &str, path: &str) -> Result<Option<String>, String> {
+    let object = format!("{commit}:{}", tidy(path));
+    let kind = copy.read_with_code(&["cat-file", "-t", &object])?;
+    if kind.code != Some(0) || text(kind.out).trim() != "blob" {
+        return Ok(None);
+    }
+    copy.read(&["cat-file", "blob", &object])
+        .map(|b| Some(text(b)))
+}
+
+/// A project's own file and the brief files it names, as read at one commit.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ProjectFile {
+    /// The file's text; none when the commit has no such file.
+    pub text: Option<String>,
+    /// The text of each brief file it names that is at the commit, by its
+    /// path as the file writes it.
+    pub briefs: BTreeMap<String, String>,
+}
+
+/// What a read of a project's own file at its default branch's head found.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ProjectFileAt {
+    /// The commit at the head of the default branch.
+    pub commit: String,
+    /// The files, when that commit is not the one read before; none when it
+    /// is, since nothing past the head is read then.
+    pub file: Option<ProjectFile>,
+}
+
+/// Reads `repo`'s own file (`.temet-work/config.toml`) at the head of its
+/// default branch, with each brief file it names, unless that head is still
+/// `last`, the commit read before: one fetch of the head and, only when it
+/// moved, a read of each file at the new head. A file that does not parse
+/// names no brief file, so none is read; the loop says why it was not applied.
+pub fn project_file(
+    copies: Arc<Copies>,
+    repo: Repo,
+    last: Option<String>,
+) -> Result<ProjectFileAt, String> {
+    let what = repo.what();
+    repo.with(&copies, |copy| {
+        let commit = copy.resolve(&Point::Default, &what)?;
+        if last.as_deref() == Some(commit.as_str()) {
+            return Ok(ProjectFileAt { commit, file: None });
+        }
+        let text = file_at(copy, &commit, File::Project.path())?;
+        let mut briefs = BTreeMap::new();
+        if let Some(Ok(parsed)) = text.as_deref().map(parse_project) {
+            for path in parsed.briefs.values() {
+                if briefs.contains_key(path) {
+                    continue;
+                }
+                if let Some(brief) = file_at(copy, &commit, path)? {
+                    briefs.insert(path.clone(), brief);
+                }
+            }
+        }
+        Ok(ProjectFileAt {
+            commit,
+            file: Some(ProjectFile { text, briefs }),
+        })
+    })
+}
+
+/// What a change does to one file.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Touch {
+    /// It adds the file.
+    Adds,
+    /// It edits it, or changes its kind or mode.
+    Edits,
+    /// It removes it.
+    Removes,
+}
+
+impl Touch {
+    /// The verb, as a refusal names it.
+    pub fn word(self) -> &'static str {
+        match self {
+            Self::Adds => "adds",
+            Self::Edits => "edits",
+            Self::Removes => "removes",
+        }
+    }
+}
+
+/// Whether `path`, from the repository's top, is `folder` or under it.
+fn under(path: &str, folder: &str) -> bool {
+    path == folder
+        || path
+            .strip_prefix(folder)
+            .is_some_and(|rest| rest.starts_with('/'))
+}
+
+/// What a pull request's change does under a folder, as read at one commit.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TouchedAt {
+    /// The commit at the pull request's head when it was read.
+    pub head: String,
+    /// Each file under the folder that the change adds, edits or removes.
+    pub files: Vec<(String, Touch)>,
+}
+
+/// Each file under `folder`, a folder at the repository's top, that the pull
+/// request's change adds, edits or removes, from where its branch left the
+/// default branch to its head, as `change` reads it, with the commit at that
+/// head. A file moved out of the folder is one it removes, and one moved in
+/// one it adds.
+pub fn touched(copies: Arc<Copies>, pull: Pull, folder: &str) -> Result<TouchedAt, String> {
+    let what = pull.repo.what();
+    pull.repo.with(&copies, |copy| {
+        let head = copy.resolve(
+            &Point::Pull {
+                number: pull.number.clone(),
+                head: pull.head.clone(),
+            },
+            &what,
+        )?;
+        let main = copy.resolve(&Point::Default, &what)?;
+        let base = text(copy.read(&["merge-base", &main, &head]).map_err(|e| {
+            format!(
+                "pull request {} of {what} shares no history with its default branch: {e}",
+                pull.number
+            )
+        })?)
+        .trim()
+        .to_string();
+        let listed = text(copy.read(&[
+            "diff",
+            "--name-status",
+            "--no-renames",
+            "--no-ext-diff",
+            "-z",
+            &base,
+            &head,
+            "--",
+            folder,
+        ])?);
+        // Each entry is its status, then its path, each ended by a NUL.
+        let mut fields = listed.split('\0');
+        let mut found = Vec::new();
+        while let (Some(status), Some(path)) = (fields.next(), fields.next()) {
+            if !under(path, folder) {
+                continue;
+            }
+            let touch = match status.chars().next() {
+                Some('A') => Touch::Adds,
+                Some('D') => Touch::Removes,
+                _ => Touch::Edits,
+            };
+            found.push((path.to_string(), touch));
+        }
+        Ok(TouchedAt { head, files: found })
+    })
 }
 
 /// The path as a tree path: no slash at either end, and `.` for the top.

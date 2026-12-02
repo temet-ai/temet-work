@@ -61,10 +61,13 @@ use temet_work_app::composites::navigation::group_list::{
 use temet_work_app::composites::navigation::side_nav::{
     SideNav, SideNavAgent, SideNavArea, SideNavGroup, SideNavProject,
 };
+use temet_work_app::composites::projects::add_project_dialog::{AddDraft, AddScreen, Answers};
 use temet_work_app::daemon::Problem;
 use temet_work_app::pages::project::{Grouping, Project, ViewMode};
 use temet_work_app::{launch, sample, theme, view_map};
 use temet_work_core::View;
+use temet_work_core::files::{self, RepoSays};
+use temet_work_core::model::Step;
 
 /// The view fixture the live shots draw: Discworld data from the core's tests.
 const FIXTURE: &str = include_str!("../../crates/core/tests/fixtures/view.json");
@@ -84,6 +87,8 @@ struct PageStory {
     grouping: Grouping,
     selected: Option<&'static str>,
     tab: Option<IssueTab>,
+    /// Add project, open on the screen this gives.
+    adding: Option<fn() -> AddDraft>,
 }
 
 const fn story(id: &'static str) -> PageStory {
@@ -94,6 +99,16 @@ const fn story(id: &'static str) -> PageStory {
         grouping: Grouping::Milestone,
         selected: Some("clacks#212"),
         tab: None,
+        adding: None,
+    }
+}
+
+/// An Add project shot: the page with its pane closed, and the dialog over it.
+const fn adding(id: &'static str, draft: fn() -> AddDraft) -> PageStory {
+    PageStory {
+        selected: None,
+        adding: Some(draft),
+        ..story(id)
     }
 }
 
@@ -136,7 +151,245 @@ const PAGES: &[PageStory] = &[
         tab: Some(IssueTab::Plan),
         ..story("plan-checks")
     },
+    adding("add-project-source", add_source),
+    adding("add-project-read", add_read),
+    adding("add-project-read-repository", add_read_repository),
+    adding("add-project-questions", add_questions),
+    adding(
+        "add-project-questions-existing-agent",
+        add_questions_existing_agent,
+    ),
+    adding(
+        "add-project-questions-existing-group",
+        add_questions_existing,
+    ),
+    adding("add-project-questions-refused", add_questions_refused),
+    adding("add-project-files", add_files),
+    adding("add-project-added", add_added),
+    adding("add-project-refused", add_refused),
 ];
+
+/// The repository the Add project shots add, a Python project with CI and no project file, and
+/// the person's checkout of it.
+const ROTA: &str = "github:ankh-morpork/rota";
+const FOLDER: &str = "/home/vimes/src/rota";
+
+/// What `read_repo` gives for the checkout at `FOLDER`, with the group and agent of the machine
+/// file the sample's daemon holds ([`printed`]).
+fn rota_in_folder() -> RepoSays {
+    RepoSays {
+        repo: ROTA.into(),
+        id: "rota".into(),
+        tracker: "github".into(),
+        ci: true,
+        setup: Some("uv sync".into()),
+        lock_file: Some("uv.lock".into()),
+        has_file: false,
+        path: Some(FOLDER.into()),
+        groups: vec!["grand-trunk".into()],
+        agents: vec!["steady".into()],
+        no_effort: vec!["gemini".into()],
+    }
+}
+
+/// What `read_repo` gives for `ROTA` with no checkout here: its name alone, nothing read, and
+/// the machine file's group and agent.
+fn rota_unread() -> RepoSays {
+    RepoSays {
+        repo: ROTA.into(),
+        id: "rota".into(),
+        tracker: "github".into(),
+        groups: vec!["grand-trunk".into()],
+        agents: vec!["steady".into()],
+        ..RepoSays::default()
+    }
+}
+
+fn answered(pairs: &[(&'static str, &str)]) -> Answers {
+    pairs
+        .iter()
+        .map(|(flag, text)| (*flag, SharedString::from(text.to_string())))
+        .collect()
+}
+
+/// Add project as it opens.
+fn add_source() -> AddDraft {
+    AddDraft::default()
+}
+
+/// The folder read: what its checkout says.
+fn add_read() -> AddDraft {
+    AddDraft {
+        source: FOLDER.into(),
+        read: Some((FOLDER.into(), rota_in_folder())),
+        answers: answered(&[("id", "rota")]),
+        ..AddDraft::default()
+    }
+}
+
+/// The repository read with no checkout here.
+fn add_read_repository() -> AddDraft {
+    AddDraft {
+        source: ROTA.into(),
+        read: Some((ROTA.into(), rota_unread())),
+        answers: answered(&[("id", "rota")]),
+        ..AddDraft::default()
+    }
+}
+
+/// The questions for the repository with no checkout here, joining a new group with a new
+/// agent: every question, the effort left out.
+fn add_questions() -> AddDraft {
+    AddDraft {
+        screen: AddScreen::Questions,
+        answers: answered(&[
+            ("path", FOLDER),
+            ("id", "rota"),
+            ("authors", "3"),
+            ("group", "night-watch"),
+            ("does", "refine, author, review"),
+            ("agent", "deep"),
+            ("runtime", "claude"),
+            ("model", "opus"),
+        ]),
+        ..add_read_repository()
+    }
+}
+
+/// The questions for the repository with no checkout here, joining a new group whose agent the
+/// machine file lists: no runtime, model or effort.
+fn add_questions_existing_agent() -> AddDraft {
+    AddDraft {
+        screen: AddScreen::Questions,
+        answers: answered(&[
+            ("path", FOLDER),
+            ("authors", "3"),
+            ("group", "night-watch"),
+            ("does", "refine, author, review"),
+            ("agent", "steady"),
+        ]),
+        ..add_read_repository()
+    }
+}
+
+/// The questions for the folder joining a group the machine file lists, with an answer add
+/// would refuse.
+fn add_questions_existing() -> AddDraft {
+    AddDraft {
+        screen: AddScreen::Questions,
+        answers: answered(&[("id", "rota"), ("authors", "0"), ("group", "grand-trunk")]),
+        ..add_read()
+    }
+}
+
+/// Next refused: the machine file lists the id answered, and its field is marked.
+fn add_questions_refused() -> AddDraft {
+    AddDraft {
+        screen: AddScreen::Questions,
+        answers: answered(&[("id", "clacks"), ("authors", "3"), ("group", "grand-trunk")]),
+        not_done: Some(
+            "/home/vimes/.config/temet-work/config.toml lists project clacks already; give \
+             another with --id"
+                .into(),
+        ),
+        ..add_read()
+    }
+}
+
+/// Both files as `temet-work add --print` prints them for the folder joining a new group: the
+/// machine file as the sample's daemon would hold it (clacks, its group grand-trunk and that
+/// group's agent), then rota, its agent and its group, as `add` appends them. Every entry is
+/// written by the core's own writers.
+fn printed() -> String {
+    let clacks = files::write_machine_project(&files::MachineProject {
+        id: "clacks".into(),
+        repo: "github:grand-trunk/clacks".into(),
+        path: "/home/vimes/src/clacks".into(),
+        authors: files::Authors::Worktrees(2),
+    });
+    let steady = files::write_agent(&files::NewAgent {
+        id: "steady".into(),
+        runtime: "claude".into(),
+        model: "sonnet".into(),
+        effort: Some("medium".into()),
+    });
+    let trunk = files::write_group(&files::NewGroup {
+        id: "grand-trunk".into(),
+        projects: vec!["clacks".into()],
+        does: vec![Step::Refine, Step::Author, Step::Review, Step::Arbitrate],
+        agent: "steady".into(),
+    });
+    let rota = files::write_machine_project(&files::MachineProject {
+        id: "rota".into(),
+        repo: ROTA.into(),
+        path: FOLDER.into(),
+        authors: files::Authors::Worktrees(3),
+    });
+    let deep = files::write_agent(&files::NewAgent {
+        id: "deep".into(),
+        runtime: "claude".into(),
+        model: "opus".into(),
+        effort: Some("high".into()),
+    });
+    let watch = files::write_group(&files::NewGroup {
+        id: "night-watch".into(),
+        projects: vec!["rota".into()],
+        does: vec![Step::Refine, Step::Author, Step::Review],
+        agent: "deep".into(),
+    });
+    let project = files::write_project(&files::ProjectAnswers {
+        tracker: None,
+        ci: true,
+        setup: Some("uv sync".into()),
+    });
+    format!(
+        "# {} of the repository\n{project}\n# {}\n{clacks}\n{steady}\n{trunk}\n{rota}\n{deep}\n{watch}",
+        files::File::Project.path(),
+        files::File::Machine.path(),
+    )
+}
+
+/// The last screen: both files as Add would write them.
+fn add_files() -> AddDraft {
+    AddDraft {
+        screen: AddScreen::Files,
+        files: Some(printed().into()),
+        answers: answered(&[
+            ("id", "rota"),
+            ("authors", "3"),
+            ("group", "night-watch"),
+            ("does", "refine, author, review"),
+            ("agent", "deep"),
+            ("runtime", "claude"),
+            ("model", "opus"),
+            ("effort", "high"),
+        ]),
+        ..add_read()
+    }
+}
+
+/// Add done: what the daemon did, over the files it wrote. The checkout was there, so nothing
+/// was cloned.
+fn add_added() -> AddDraft {
+    AddDraft {
+        done: Some(
+            "opened https://github.example.com/ankh-morpork/rota/pull/1, adding \
+             .temet-work/config.toml; it applies once it merges\n\
+             added project rota to /home/vimes/.config/temet-work/config.toml"
+                .into(),
+        ),
+        ..add_files()
+    }
+}
+
+/// Add refused: the push of the project file's branch failed, worded as `add` words it; the
+/// files stay.
+fn add_refused() -> AddDraft {
+    AddDraft {
+        not_done: Some("git -C failed: fatal: Could not read from remote repository.".into()),
+        ..add_files()
+    }
+}
 
 /// What a `live-` or `real-` shot draws.
 #[derive(Clone, Copy, PartialEq)]
@@ -258,6 +511,7 @@ fn main() -> gpui::Result<()> {
                     if let Some(tab) = page_story.tab {
                         page.set_tab(tab);
                     }
+                    page.set_adding(page_story.adding.map(|draft| draft()));
                     page
                 });
                 cx.new(|cx| Root::new(page, window, cx))

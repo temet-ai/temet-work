@@ -114,7 +114,9 @@ jobs:
       - name: Clippy
         run: cargo clippy --all-targets --locked -- -D warnings
       - name: Tests
-        run: cargo nextest run --locked --profile ci --config-file ../.config/nextest.toml
+        # The app's own nextest file (app/.config/nextest.toml): the shared one names
+        # the main workspace's test binaries, which this workspace does not have.
+        run: cargo nextest run --locked --profile ci
       - name: Test time budget
         run: ../scripts/test-budget target/nextest/ci/junit.xml --seconds 10
 

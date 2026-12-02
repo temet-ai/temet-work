@@ -42,7 +42,7 @@ without the app gets the list of commands that `temet-work help` prints.
 | `temet-work search PROJECT PATTERN [--at ISSUE\|COMMIT]` | anyone: each line of the repository's files at that point that matches PATTERN, as `path:line:text` | any |
 | `temet-work ci ISSUE` | anyone: each check of the issue's pull requests with its state, and the output of each failing one | any |
 | `temet-work plan ISSUE FILE` | only the refiner working on ISSUE, with the plan as YAML; `-` reads it from standard input | refining |
-| `temet-work ready ISSUE PULL`, or `ready ISSUE REPO=PULL ...`, with `--reply TEXT` for each point of the block it answers | only the author working on ISSUE, once the pull requests are open and the plan's checks hold; `PULL` is a number, needed the first time, and again in a repository where a person closed the pull request on record without merging, since a read in review or the merge then drops it; an issue that changes several repositories names each as `REPO=PULL`. The first ready after a block (from the review, or from an arbiter's fix ruling, where the replies answer the reviewer's last block) carries one `--reply` for each of the block's points, in their order: what the author did about it, or why not. A ready without exactly one reply for each point is refused, and the refusal lists the points and the form to use; any other ready takes no `--reply`. Each reply is kept on its point and shown with it by `temet-work issue` and `status --json`. A ready that starts a review round sets each of the plan's checks to running, since the author reports that every check holds; after a person's overturn has waived the review, the checks keep their state. A ready naming a pull request not on record, as after one is closed, ends that waiver and asks for the review again | working, or fixing |
+| `temet-work ready ISSUE PULL`, or `ready ISSUE REPO=PULL ...`, with `--reply TEXT` for each point of the block it answers | only the author working on ISSUE, once the pull requests are open and the plan's checks hold; `PULL` is a number, needed the first time, and again in a repository where a person closed the pull request on record without merging, since a read in review or the merge then drops it; an issue that changes several repositories names each as `REPO=PULL`. The first ready after a block (from the review, or from an arbiter's fix ruling, where the replies answer the reviewer's last block) carries one `--reply` for each of the block's points, in their order: what the author did about it, or why not. A ready without exactly one reply for each point is refused, and the refusal lists the points and the form to use; any other ready takes no `--reply`. Each reply is kept on its point and shown with it by `temet-work issue` and `status --json`. A ready that starts a review round sets each of the plan's checks to running, since the author reports that every check holds; after a person's overturn has waived the review, the checks keep their state. A ready naming a pull request not on record, as after one is closed, ends that waiver and asks for the review again. Before it counts, the daemon reads the change of each pull request the issue has open once it does (those it names, and those on record that have not merged) from the code host's copy, as `change` does, and refuses the ready when any adds, edits or removes a file under `.temet-work/`, naming each such file: only a person changes a project's configuration. The daemon answers other requests while it reads (`docs/configuration.md`, "The project file") | working, or fixing |
 | `temet-work review ISSUE approve` | only the reviewer working on ISSUE. Every check of the plan is marked passed, and every point of the round before resolved; `--failed` and `--open` are refused | in review |
 | `temet-work review ISSUE block POINT... [--failed N ...] [--open N ...]` | only the reviewer working on ISSUE, one argument per thing to fix. `--failed N`, once for each check that does not hold, counts from 1 in the plan's order; every check left unnamed is marked passed. After round 1, `--open N`, once for each point of the round before that is still not dealt with, counts from 1 in that round's order: the point stays open and joins this block's points, so the author fixes it again and the next round judges it again. Every point left unnamed is resolved, and a block may consist of kept points alone. A block takes at most 300 points, new and kept together: the author replies to each, and its brief lists one `--reply` for each. A block with more is refused. The reviewer's brief and each next-round message number the checks and the round before's points this way, each point with the author's reply. A number the plan or the round before does not have is refused, and so is `--open` in round 1 | in review |
 | `temet-work rule ISSUE approve REASON` | the arbiter working on ISSUE, or a person | with the arbiter |
@@ -61,9 +61,12 @@ without the app gets the list of commands that `temet-work help` prints.
 | `temet-work unassign ISSUE AGENT` | a person only: takes AGENT, of any role but the investigator, off ISSUE and stops its session at once; ISSUE gets a fresh agent of that role once it has ended, if its stage still needs one (see "Assigning an agent") | any, paused too |
 | `temet-work file PROJECT TITLE BODY [--milestone M]` | only the investigator of a group whose investigation is running, for a project or area its group takes issues from; `BODY` `-` reads it from standard input. The reply names the new issue and how a "Depends on" line names it | no issue: while the group's investigation runs. The milestone is the last in the group's list when none is named; one the group does not take is refused, and a group with no milestones files with none. A title an open issue of that project already has is refused, and so is the title of an issue a person closed in that project (one the loop did not close after its merge, with none of its pull requests merged); the reply names the issue |
 | `temet-work investigated GROUP` | only the investigator of GROUP whose investigation is running: the investigation ends and the investigator's session is stopped | no issue: while GROUP's investigation runs |
-| `temet-work set TARGET [--role ROLE] KEY VALUE` | a person; a refiner for the task level of the issue it refines, except `runtime`, `runner`, `permission`, `review_rounds`, `ci` and `investigate`, which only a person sets; a refiner's `model` is recorded for the author, and refused for another role. `--role` is for the settings that take a role (`docs/settings.md`, Roles) | any for a person; refining for a refiner |
+| `temet-work set TARGET [--role ROLE] KEY VALUE` | a person; a refiner for the task level of the issue it refines, except `runtime`, `runner`, `permission`, `review_rounds`, `ci`, `investigate`, `setup`, `brief` and `webhook_channel`, which only a person sets; a refiner's `model` and `effort` are recorded for the author, and refused for another role. `runtime`, `model` and `effort` are taken for one issue only, since otherwise they come from the groups' agents. `--role` is for the settings that take a role (`docs/settings.md`, Roles) | any for a person; refining for a refiner |
 | `temet-work unset TARGET [--role ROLE] KEY` | the same, `--role` included | any for a person; refining for a refiner |
 | `temet-work settings TARGET [--role ROLE]` | anyone | any |
+| `temet-work add FOLDER\|REPOSITORY [--path PATH] [--id ID] [--authors N\|main] [--group GROUP] [--does STAGES] [--agent AGENT] [--runtime RUNTIME] [--model MODEL] [--effort EFFORT] [--print] [--config FILE]` | a person: adds a project whose repository exists. It reads what the repository says, asks for the rest, opens a pull request adding `.temet-work/config.toml` when the default branch has none, and writes the project's entry into the machine file (see "Adding a project"). It needs no daemon | no issue |
+| `temet-work new REPOSITORY [the flags of add]` | a person: makes the repository on the code host, commits `.temet-work/config.toml` in a new checkout as the repository's first commit and pushes it, and writes the machine entry (see "Adding a project"). It needs no daemon | no issue |
+| `temet-work check [--config FILE]` | anyone: reads the machine file and each project's own file, starts nothing, prints what would run, and names each value that is not true of this machine; exits 1 when it names one, and 2 on a wrong command line or a file it cannot read (see "Adding a project"). It needs no daemon | no issue |
 
 ## Who may run a step
 
@@ -327,6 +330,142 @@ nothing. Asks for one pull request at the same moment share one call, and on Git
 output of a failed job's steps is read once and kept while the daemon runs, so a `ci`
 answered from held checks whose logs are kept asks GitHub nothing.
 
+The same copy gives each project its own file, `.temet-work/config.toml`, read at the head
+of its default branch with the brief files it names: when the daemon starts, every
+`sync_every` while the project's webhook channel is not connected or the last read failed,
+at once when the channel delivers a push to the default branch, and once after the channel
+connects again. A read whose head is the commit read before fetches that head and reads
+nothing more. A pull request that changes the file has no effect until it merges, and an
+author's `ready` for one is refused (above).
+
+## Adding a project
+
+`temet-work add`, `temet-work new` and `temet-work check` run on your machine and need no
+daemon. `add` and `new` write the two files `docs/configuration.md` describes: the project
+file in the repository, and the project's entry in the machine file. `check` reads them. A
+running daemon applies the machine file when it is saved. Each of the three takes
+`--config FILE` for a machine file other than this machine's.
+
+### temet-work add
+
+```
+temet-work add FOLDER|REPOSITORY [--path PATH] [--id ID] [--authors N|main] [--group GROUP]
+    [--does STAGES] [--agent AGENT] [--runtime RUNTIME] [--model MODEL] [--effort EFFORT]
+    [--print] [--config FILE]
+```
+
+The project is given as its checkout on this machine (`temet-work add /home/vimes/src/rota`)
+or as its repository on the code host (`temet-work add github:ankh-morpork/rota`, or a clone
+address). `add` reads from the checkout, at the head of the default branch after a fetch:
+
+| What | Where it reads it | What it writes |
+|---|---|---|
+| The code host and the repository's name | the checkout's `origin` remote: `github` for a host whose name holds github, `gitlab` for one whose name holds gitlab | `repo` in the machine file |
+| The tracker | the code host's own tracker | nothing: `[project] tracker` left out |
+| Whether the project has CI | a `.yml` or `.yaml` file under `.github/workflows/`, or a `.gitlab-ci.yml` | `[checks] ci`, `true` or `false` |
+| The setup command | the first lock file of the table below that the repository has | `[checkout] setup` |
+| Whether the project file exists | `.temet-work/config.toml` at the head of the default branch | the pull request below, when it does not |
+
+| Lock file | `setup` |
+|---|---|
+| `uv.lock` | `uv sync` |
+| `poetry.lock` | `poetry install` |
+| `pnpm-lock.yaml` | `pnpm install --frozen-lockfile` |
+| `package-lock.json` | `npm ci` |
+| `yarn.lock` | `yarn install --frozen-lockfile` |
+| `Cargo.lock` | none: `cargo` fetches what it needs as it builds |
+
+Given a repository whose checkout is not on this machine, `add` clones it to the path the
+answers name, then reads it there.
+
+It asks only what the repository and the flags do not answer, in this order. Each question
+shows, as its help, the comment of the key its answer goes in, and offers the default in the
+last column:
+
+| Flag | Question | The answer goes in | Offered |
+|---|---|---|---|
+| `--path` | Where is its checkout on this machine? | `[[project]] path`; asked only when the project is given as a repository | none |
+| `--authors` | How many authors work at once, or "main" for one in the checkout itself? | `[[project]] authors` | `1` |
+| `--group` | Which group takes its issues: an existing group's id, or a new one's? | the `projects` of that `[[group]]`, or a new `[[group]]` | the machine file's first group |
+| `--does` | What stages does the new group run? | `[[group]] does`; for a new group only. The flag takes the stages in one value, separated by commas or spaces | `refine, author, review, arbitrate` |
+| `--agent` | Which agent do its roles run as: an existing agent's id, or a new one's? | `[[group]] agent`; for a new group only | the machine file's first agent |
+| `--runtime` | Which runtime runs the new agent? | `[[agent]] runtime`; for a new agent only | `claude` |
+| `--model` | Which model does it run? | `[[agent]] model`; for a new agent only | none |
+| `--effort` | How hard does it think? | `[[agent]] effort`; for a new agent whose runtime takes one, asked after the model. A runtime that takes none (gemini) is asked nothing, and its agent has no effort; `none` is refused for one that takes an effort | `high`, or the runtime's first effort when it takes no `high` |
+
+`--id` gives the project's id. Left out, it is the last part of the repository's name, in
+lower case, and `add` does not ask for it. A machine file that lists that id already is
+refused, asking for another with `--id`.
+
+Without a terminal, as when an agent or a script runs it, `add` asks nothing. A question no
+flag answers refuses it, naming each flag it lacks, as `refused: there is no terminal to ask
+at, so give the flags: --path, --authors`, and it exits 1.
+
+When the default branch has no `.temet-work/config.toml`, `add` writes one with each key's
+comment, commits it on the branch `temet-work/config` in a worktree it makes inside the
+checkout's git folder and removes afterwards, pushes the branch, and opens a pull request,
+`Add temet-work's project file`, through `gh` or `glab`. The pull request belongs to no
+issue, so the loop never merges it: you review and merge it. Until it merges, the project
+runs with every key's default. `add` then writes the machine file whole, with the project's
+`[[project]]` entry and, when the answers name new ones, the new `[[group]]` and `[[agent]]`.
+It prints a line for each step: the clone, the pull request's address, and the project added
+to the machine file.
+
+`--print` writes nothing, makes no checkout and opens no pull request. It prints the project
+file it would propose, under `# .temet-work/config.toml of the repository`, and the machine
+file as it would leave it, under `# ~/.config/temet-work/config.toml`. Given a repository
+with no checkout here, it reads a shallow copy of the default branch's head, made beside the
+machine file and removed after, so the project file it prints says what the repository says,
+as `add` will: its CI and its setup.
+
+### temet-work new
+
+```
+temet-work new REPOSITORY [the flags of add]
+```
+
+`new` is for a project that has no repository yet. `REPOSITORY` is in the form `repo` takes,
+such as `github:ankh-morpork/rota`. `new` asks the questions `add` asks, and `--path` must
+name a folder that is not there yet. It then makes the repository on the code host with `gh`
+or `glab`, writes `.temet-work/config.toml` in a new checkout at that path, with `ci = false`
+and no setup, commits it on `main` as the repository's first commit and pushes it, since an
+empty repository has no branch a pull request could merge into. Last, it writes the machine
+entry as `add` does.
+
+### temet-work check
+
+```
+temet-work check [--config FILE]
+```
+
+`check` reads the machine file, this machine's or `FILE`, and each project's
+`.temet-work/config.toml` at the head of its default branch, after a fetch in the project's
+checkout. Starting nothing, it prints each project with its checkouts, authors and setup,
+each agent with the program and arguments it would start, and each group with its stages,
+milestones and agents:
+
+```text
+/home/vimes/.config/temet-work/config.toml: Projects
+  rota: github:ankh-morpork/rota
+    /home/vimes/src/rota on this machine: 3 authors, each in a worktree of it under /home/vimes/.local/state/temet-work/worktrees/rota
+    its .temet-work/config.toml at 54bd538beac7: tracker github, ci true, merge squash, setup uv sync, briefs none
+Agents
+  deep: claude opus high: claude --permission-mode auto --model opus --effort high '<the agent'\''s brief>'
+  coder: codex gpt-5-codex medium: codex --approve-for-me --model gpt-5-codex -c model_reasoning_effort=medium '<the agent'\''s brief>'
+Groups
+  watch: does refine, author, review, arbitrate for rota; milestones Next; 1 refining at once; refiner deep, author coder, reviewer deep, arbiter deep
+Every value is true of this machine.
+```
+
+Then it names each value that is not true of this machine, under `Not true of this
+machine:`, one line each: a checkout that is missing or is not a checkout of the project's
+repository, a runtime whose program does not run here, a model, effort or permission its
+runtime does not take, checkouts that would have two authors share a path, and a project
+file that does not read. It exits 1 when it names one, and 0 when every value is true. It
+exits 2, naming the reason, on a wrong command line or a machine file it cannot read. The
+daemon refuses a machine file with any of these at start and on each save, except the
+project file: one that does not read is listed as a problem, and its last good values stay.
+
 ## Holding the daemon
 
 `temet-work hold` holds the daemon until a person runs `temet-work resume`, and
@@ -489,16 +628,21 @@ when it changed, the person's checks when given, and whether it was sent.
   arbiter each find them in their brief (see "What a brief holds").
 - A refine that changes nothing and sends nothing logs nothing, and the reply says so.
 
-`--send` hands the issue to a refiner at once, whatever the group's `refining_at_once`:
+`--send` hands the issue to a refiner at once, whatever the group's `refining_at_once`. The
+refiner comes from the group that holds the issue when that group refines, and otherwise
+from the group that refines the issue's project and milestone, which then holds it while it
+is refined:
 
-- A new issue is taken for refining by the first group whose scope covers it.
+- A new issue is taken for refining by the group that refines it, not by a group whose
+  scope covers it but whose `does` leaves out `refine`.
 - A ready issue goes back to refining. Its plan stays until the new plan replaces it, and
   the refiner's brief lists that plan's checks as the plan it replaces.
 - On an issue whose refiner is still writing the plan, that refiner is stopped and a fresh
   one starts with the new brief. A plan the stopped refiner sends is refused.
 - An issue that is working, being fixed, in review or with the arbiter goes back to
   refining. Its author, reviewer and arbiter are stopped at once. Once the new plan is in,
-  the issue is ready and gets a new author as any ready issue does.
+  the issue is ready and gets a new author as any ready issue does, from the group that
+  authors it.
 
 At any stage a send takes the issue back as a move does (see "Moving an issue"): every
 agent on it is stopped and its step is over for good, its work folders are released and
@@ -506,16 +650,19 @@ given to no author, this issue's next one included, until its author has ended, 
 pull requests are dropped from the record and left open on the code host, with its points
 to fix, approval, check results, waived review and review rounds, so the next change
 starts at round 1. The reply names each pull request left open, to close there if no
-longer wanted. Unlike a move to new, the issue keeps its group and its plan, each check
-waiting, until the new plan replaces it. The send is logged as a move to refining, so
+longer wanted. Unlike a move to new, the issue keeps its plan, each check waiting, until
+the new plan replaces it, and its group when that group refines. The send is logged as a move to refining, so
 neither the end of an agent from before it nor that of an earlier agent counts toward
 `starts`. A send is refused, with the
 reason, while the daemon is held (resume it, or save without send); on an issue that is
 merging or done, or that has a pull request merged, since a merge
 is not undone and a done issue is worked again by reopening it in its tracker; on a new
-issue no group's scope covers, or one that has left its group's scope; and when its refiner
-has no folder on the machine its `machine` setting names. A refine without `--send` on such
-an issue still saves its title and checks.
+issue no group's scope covers, or one that has left the scope of its group when that group
+refines; on an issue no group refines, before anything is taken back, in the words of the
+line it would wait with (`ankh#1 is not sent to a refiner: no group refines ankh's Next
+issues, so none would plan it`); and when its refiner has no folder on the machine its
+`machine` setting names. A refine without `--send` on such an issue still saves its title
+and checks.
 
 ## Assigning an agent
 
@@ -721,4 +868,5 @@ nothing when the files say nothing about the session, and exits 0 either way; a 
 build lacks exits 1 with the reason on standard error. The daemon runs it once a minute on
 each live agent's machine through herdr-core, and shows what it prints in the view
 (`docs/findings/session-usage.md`).
-`docs/configuration.md` says how to set up a work folder on another machine.
+`docs/configuration.md`, "A checkout on another machine", says how to set up a checkout on
+another machine.

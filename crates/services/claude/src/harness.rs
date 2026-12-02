@@ -1,11 +1,13 @@
-//! Claude Code sessions: `claude --permission-mode auto [--model M]
+//! Claude Code sessions: `claude --permission-mode auto [--model M] [--effort E]
 //! [--session-id ID] TASK` starts an interactive session with the task as its
 //! first prompt. The part gives each agent a fresh session id, which names its
 //! transcript, so [`Claude::usage`] reads the agent's context and usage from it
-//! ([`usage`]).
+//! ([`usage`]). The effort is one of `low`, `medium`, `high`, `xhigh` and `max`
+//! (decision 124).
 //!
 //! The permission mode is the brief's `permission` setting, `auto` unless one is
-//! set. Agents run unattended, so they run in auto mode: Claude Code's own check
+//! set; each `permission` value is one of Claude Code's modes and is passed as
+//! it is. Agents run unattended, so they run in auto mode: Claude Code's own check
 //! approves what is safe and refuses what is not, where the default mode would stop
 //! at a prompt nobody answers. A live run on the sandbox stopped at the first
 //! shell loop and the first MCP tool without it.
@@ -28,9 +30,28 @@
 
 use std::path::Path;
 
-use ::harness::{Brief, Harness, Program, Reading, Session};
+use ::harness::{Brief, Harness, Program, Reading, Session, Takes};
 
 pub mod usage;
+
+/// The models Claude Code takes: its aliases, and full model names.
+pub const MODELS: [&str; 7] = [
+    "opus", "sonnet", "haiku", "fable", "opusplan", "default", "claude-*",
+];
+
+/// The efforts `--effort` takes.
+pub const EFFORTS: [&str; 5] = ["low", "medium", "high", "xhigh", "max"];
+
+/// The `permission` values it takes: each is one of Claude Code's permission
+/// modes, passed as `--permission-mode`.
+pub const PERMISSIONS: [&str; 6] = [
+    "default",
+    "acceptEdits",
+    "plan",
+    "auto",
+    "dontAsk",
+    "bypassPermissions",
+];
 
 /// The Claude Code service.
 #[derive(Default)]
@@ -45,6 +66,14 @@ impl Harness for Claude {
         true
     }
 
+    fn takes(&self) -> Takes {
+        Takes {
+            models: MODELS.map(String::from).to_vec(),
+            efforts: EFFORTS.map(String::from).to_vec(),
+            permissions: PERMISSIONS.map(String::from).to_vec(),
+        }
+    }
+
     fn program(&self, brief: &Brief) -> Program {
         let mut argv = vec![
             "claude".to_string(),
@@ -54,6 +83,10 @@ impl Harness for Claude {
         if let Some(model) = &brief.model {
             argv.push("--model".into());
             argv.push(model.clone());
+        }
+        if let Some(effort) = &brief.effort {
+            argv.push("--effort".into());
+            argv.push(effort.clone());
         }
         if let Some(id) = &brief.session_id {
             argv.push("--session-id".into());
@@ -252,35 +285,82 @@ mod tests {
         );
     }
 
-    #[test]
-    fn the_brief_permission_is_the_permission_mode() {
+    fn brief() -> Brief {
         use ::harness::{IssueId, Role};
-        let brief = Brief {
+        Brief {
             role: Role::Author,
             issue: Some(IssueId::new("a", "1")),
             task: "do it".into(),
+            runtime: None,
             model: None,
-            permission: "plan".into(),
+            effort: None,
+            permission: "auto".into(),
             folder: None,
             session_id: None,
+        }
+    }
+
+    #[test]
+    fn the_brief_permission_is_the_permission_mode() {
+        for permission in PERMISSIONS {
+            let brief = Brief {
+                permission: permission.into(),
+                ..brief()
+            };
+            assert_eq!(
+                Claude.program(&brief).argv,
+                ["claude", "--permission-mode", permission, "do it"]
+            );
+        }
+    }
+
+    #[test]
+    fn the_effort_reaches_the_argv_as_effort() {
+        let brief = Brief {
+            model: Some("opus".into()),
+            effort: Some("xhigh".into()),
+            ..brief()
         };
         assert_eq!(
             Claude.program(&brief).argv,
-            ["claude", "--permission-mode", "plan", "do it"]
+            [
+                "claude",
+                "--permission-mode",
+                "auto",
+                "--model",
+                "opus",
+                "--effort",
+                "xhigh",
+                "do it"
+            ]
         );
+        assert_eq!(Claude.takes().efforts, EFFORTS);
+    }
+
+    #[test]
+    fn it_takes_its_aliases_and_claude_models_and_refuses_others() {
+        let takes = Claude.takes();
+        for model in ["opus", "fable", "opusplan", "claude-sonnet-4-6"] {
+            assert_eq!(takes.check_model("claude", model), Ok(()), "{model}");
+        }
+        assert_eq!(
+            takes.check_model("claude", "gpt-5-codex"),
+            Err(
+                "gpt-5-codex is not a model claude takes; it takes opus, sonnet, haiku, fable, \
+                 opusplan, default, claude-*"
+                    .into()
+            )
+        );
+        assert!(takes.check_effort("claude", "minimal").is_err());
+        assert_eq!(takes.check_permission("claude", "dontAsk"), Ok(()));
     }
 
     #[test]
     fn the_session_id_the_brief_names_reaches_the_argv() {
-        use ::harness::{IssueId, Role};
         let brief = Brief {
-            role: Role::Author,
-            issue: Some(IssueId::new("a", "1")),
-            task: "do it".into(),
             model: Some("opus".into()),
-            permission: "auto".into(),
-            folder: None,
             session_id: Some("1b4e28ba-2fa1-41d2-883f-0016d3cca427".into()),
+            ..brief()
         };
         assert_eq!(
             Claude.program(&brief).argv,

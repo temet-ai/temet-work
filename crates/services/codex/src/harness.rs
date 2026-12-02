@@ -1,34 +1,98 @@
-//! Codex sessions: `codex --approve-for-me [--model M] TASK` starts an
-//! interactive session with the task as its first prompt.
+//! Codex sessions: `codex --approve-for-me [--model M] [-c
+//! model_reasoning_effort=E] TASK` starts an interactive session with the task
+//! as its first prompt. The effort is one of `minimal`, `low`, `medium`, `high`
+//! and `xhigh` (decision 124).
 //!
-//! Agents run unattended, as Claude's do under auto mode. `--approve-for-me`
-//! keeps Codex's workspace-write sandbox and routes approval requests through its
-//! automatic review, so an agent never stops at a prompt nobody answers and is
-//! still not unsandboxed (`--dangerously-bypass-approvals-and-sandbox` would be).
-//! The brief's `permission` setting is Claude's permission mode and is not used here.
+//! Agents run unattended, as Claude's do under auto mode. For `permission`
+//! `auto`, the default, `--approve-for-me` keeps Codex's workspace-write sandbox
+//! and routes approval requests through its automatic review, so an agent never
+//! stops at a prompt nobody answers and is still not unsandboxed. The other
+//! `permission` values map to Codex's sandbox and approval policy
+//! ([`Codex::permission`]); `docs/settings.md` lists them.
 //!
-//! It is not the default runtime: a setting names it, such as `runtime = "codex"`
-//! for reviewers. Like the other runtimes it passes on the daemon's proxy
-//! variables and code-host sign-in (`::harness::PASSED_ON`). Codex's own
+//! It is not the default runtime: a group's agent names it, such as `runtime =
+//! "codex"` for reviewers. Like the other runtimes it passes on the daemon's
+//! proxy variables and code-host sign-in (`::harness::PASSED_ON`). Codex's own
 //! sign-in stays in `~/.codex` and is not copied.
 //!
 //! [`Codex::usage`] reads an agent's context and usage from its session's
 //! rollout file ([`usage`]).
 
-use ::harness::{Brief, Harness, Program, Reading, Session};
+use ::harness::{Brief, Harness, Program, Reading, Session, Takes};
 
 pub mod usage;
+
+/// The models Codex takes, as patterns.
+pub const MODELS: [&str; 5] = ["gpt-*", "o1*", "o3*", "o4*", "codex-*"];
+
+/// The efforts `model_reasoning_effort` takes.
+pub const EFFORTS: [&str; 5] = ["minimal", "low", "medium", "high", "xhigh"];
+
+/// Each `permission` value and the flags it starts Codex with.
+pub const PERMISSIONS: [(&str, &[&str]); 6] = [
+    // Codex's own configuration decides, as Claude Code's default mode does.
+    ("default", &[]),
+    // Edits in the workspace go ahead; anything else is asked about.
+    (
+        "acceptEdits",
+        &[
+            "--sandbox",
+            "workspace-write",
+            "--ask-for-approval",
+            "on-request",
+        ],
+    ),
+    // Reads only, and never asks: what needs a write fails and the model is told.
+    (
+        "plan",
+        &["--sandbox", "read-only", "--ask-for-approval", "never"],
+    ),
+    ("auto", &["--approve-for-me"]),
+    // What the sandbox does not allow fails and the model is told; nothing is asked.
+    (
+        "dontAsk",
+        &[
+            "--sandbox",
+            "workspace-write",
+            "--ask-for-approval",
+            "never",
+        ],
+    ),
+    (
+        "bypassPermissions",
+        &["--dangerously-bypass-approvals-and-sandbox"],
+    ),
+];
 
 /// The Codex service.
 #[derive(Default)]
 pub struct Codex;
 
 impl Codex {
+    /// The flags `permission` starts Codex with; `auto`'s for any other value,
+    /// which the `permission` setting does not allow.
+    pub fn permission(permission: &str) -> &'static [&'static str] {
+        PERMISSIONS
+            .iter()
+            .find(|(p, _)| *p == permission)
+            .or_else(|| PERMISSIONS.iter().find(|(p, _)| *p == "auto"))
+            .map_or(&[], |(_, flags)| *flags)
+    }
+
     fn argv(brief: &Brief) -> Vec<String> {
-        let mut argv = vec!["codex".to_string(), "--approve-for-me".to_string()];
+        let mut argv = vec!["codex".to_string()];
+        argv.extend(
+            Self::permission(&brief.permission)
+                .iter()
+                .map(|f| f.to_string()),
+        );
         if let Some(model) = &brief.model {
             argv.push("--model".into());
             argv.push(model.clone());
+        }
+        if let Some(effort) = &brief.effort {
+            argv.push("-c".into());
+            argv.push(format!("model_reasoning_effort={effort}"));
         }
         argv.push(brief.task.clone());
         argv
@@ -38,6 +102,14 @@ impl Codex {
 impl Harness for Codex {
     fn id(&self) -> &'static str {
         "codex"
+    }
+
+    fn takes(&self) -> Takes {
+        Takes {
+            models: MODELS.map(String::from).to_vec(),
+            efforts: EFFORTS.map(String::from).to_vec(),
+            permissions: PERMISSIONS.iter().map(|(p, _)| p.to_string()).collect(),
+        }
     }
 
     fn program(&self, brief: &Brief) -> Program {
@@ -72,7 +144,9 @@ mod tests {
             role: Role::Author,
             issue: Some(IssueId::new("a", "1")),
             task: "do it".into(),
+            runtime: None,
             model: None,
+            effort: None,
             permission: "auto".into(),
             folder: None,
             session_id: None,
@@ -96,6 +170,111 @@ mod tests {
             Codex.program(&brief).argv,
             ["codex", "--approve-for-me", "--model", "gpt-x", "do it"]
         );
+    }
+
+    #[test]
+    fn the_effort_reaches_the_argv_as_model_reasoning_effort() {
+        let brief = Brief {
+            model: Some("gpt-5-codex".into()),
+            effort: Some("minimal".into()),
+            ..brief()
+        };
+        assert_eq!(
+            Codex.program(&brief).argv,
+            [
+                "codex",
+                "--approve-for-me",
+                "--model",
+                "gpt-5-codex",
+                "-c",
+                "model_reasoning_effort=minimal",
+                "do it"
+            ]
+        );
+        let takes = Codex.takes();
+        assert_eq!(takes.efforts, EFFORTS);
+        assert_eq!(
+            takes.check_effort("codex", "max"),
+            Err(
+                "max is not an effort codex takes; it takes minimal, low, medium, high, xhigh"
+                    .into()
+            )
+        );
+    }
+
+    #[test]
+    fn each_permission_maps_to_a_sandbox_and_an_approval_policy() {
+        let argv = |permission: &str| {
+            Codex
+                .program(&Brief {
+                    permission: permission.into(),
+                    ..brief()
+                })
+                .argv
+        };
+        assert_eq!(argv("default"), ["codex", "do it"]);
+        assert_eq!(
+            argv("acceptEdits"),
+            [
+                "codex",
+                "--sandbox",
+                "workspace-write",
+                "--ask-for-approval",
+                "on-request",
+                "do it"
+            ]
+        );
+        assert_eq!(
+            argv("plan"),
+            [
+                "codex",
+                "--sandbox",
+                "read-only",
+                "--ask-for-approval",
+                "never",
+                "do it"
+            ]
+        );
+        assert_eq!(argv("auto"), ["codex", "--approve-for-me", "do it"]);
+        assert_eq!(
+            argv("dontAsk"),
+            [
+                "codex",
+                "--sandbox",
+                "workspace-write",
+                "--ask-for-approval",
+                "never",
+                "do it"
+            ]
+        );
+        assert_eq!(
+            argv("bypassPermissions"),
+            [
+                "codex",
+                "--dangerously-bypass-approvals-and-sandbox",
+                "do it"
+            ]
+        );
+        assert_eq!(
+            Codex.takes().permissions,
+            [
+                "default",
+                "acceptEdits",
+                "plan",
+                "auto",
+                "dontAsk",
+                "bypassPermissions"
+            ]
+        );
+    }
+
+    #[test]
+    fn it_takes_openai_models_and_refuses_others() {
+        let takes = Codex.takes();
+        for model in ["gpt-5-codex", "o3", "o4-mini", "codex-mini-latest"] {
+            assert_eq!(takes.check_model("codex", model), Ok(()), "{model}");
+        }
+        assert!(takes.check_model("codex", "opus").is_err());
     }
 
     #[test]

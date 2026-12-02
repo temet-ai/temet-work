@@ -4,7 +4,7 @@
 use crate::ids::{
     AgentId, DecisionId, FolderId, GroupId, IssueId, MachineId, MilestoneId, ProjectId, RuleId,
 };
-use crate::model::{AgentState, Channel, Decision, Plan, Role, Rule};
+use crate::model::{AgentSpec, AgentState, Channel, Decision, FolderKind, Plan, Role, Rule, Step};
 use crate::sender::Digest;
 use crate::settings::{Scope, Value};
 
@@ -33,14 +33,78 @@ pub enum Event {
         machine: MachineId,
         /// Where it is on that machine.
         path: String,
+        /// What kind of checkout it is; a hand-made clone in older logs.
+        #[serde(default, skip_serializing_if = "FolderKind::is_clone")]
+        kind: FolderKind,
+    },
+    /// A worktree or main folder was made ready for an issue's author: a
+    /// worktree fetched, put at the default branch's head with nothing
+    /// uncommitted and set up, a main folder found clean on its default branch
+    /// and set up. Its author may start there.
+    FolderPrepared {
+        /// The folder.
+        folder: FolderId,
+        /// The issue it was prepared for.
+        issue: IssueId,
+    },
+    /// The code host's copy of a project's repository was read at the head of
+    /// its default branch: its `.temet-work/config.toml` and the brief files it
+    /// names. The file's values replace those of the last good file; a file
+    /// that does not parse leaves them in place and is listed as a problem.
+    ProjectFileRead {
+        /// The project.
+        project: ProjectId,
+        /// The commit at the head of the default branch it was read at.
+        commit: String,
+        /// The file's text; none when that commit has no such file, so every
+        /// key takes its default.
+        #[serde(default)]
+        text: Option<String>,
+        /// The text of each brief file the file names that is at that commit,
+        /// by its path in the repository.
+        #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+        briefs: std::collections::BTreeMap<String, String>,
     },
     /// The configuration no longer lists a work folder. No new author starts in
     /// it; an issue that holds it keeps it until it lets it go, and then it goes.
-    /// The checkout on disk is left alone. A [`Event::FolderAdded`] for it puts it
-    /// back.
+    /// A clone or main folder on disk is left alone; a worktree is removed, and
+    /// the folder goes once that is reported ([`Event::WorktreeRemoved`]). A
+    /// [`Event::FolderAdded`] for it puts it back.
     FolderRemoved {
         /// The folder.
         folder: FolderId,
+    },
+    /// The worktree of a work folder the configuration no longer listed was
+    /// removed from its checkout ([`crate::Effect::RemoveWorktree`]). Until
+    /// this is in, the loop asks for the removal after each batch and places no
+    /// author in the folder, even when the configuration lists it again; then
+    /// the folder goes, or, listed again, is free and is made anew for its next
+    /// author.
+    WorktreeRemoved {
+        /// The folder.
+        folder: FolderId,
+    },
+    /// The removal of a work folder's worktree was given up: it failed while
+    /// the configuration lists no work folder on its machine
+    /// ([`crate::World::machine_listed`]), which may be retired, so it would
+    /// fail for good. The folder goes as after [`Event::WorktreeRemoved`];
+    /// whatever is left on that machine's disk stays. (One whose project leaves
+    /// the configuration is not asked for again either, without this event.)
+    WorktreeLeft {
+        /// The folder.
+        folder: FolderId,
+    },
+    /// The switch back of the main folder at `path` on `machine` ran to its end
+    /// ([`crate::Effect::SwitchBack`]): the folder is on its default branch, or
+    /// something there is uncommitted and it was left where it was. Either way
+    /// the one step temet-work takes in a person's checkout is over, and the
+    /// folder is free for the next issue. Until this is in, the loop asks for
+    /// the switch back after each batch and places no author there.
+    SwitchBackFinished {
+        /// The machine it is on.
+        machine: MachineId,
+        /// Where it is.
+        path: String,
     },
     /// The configuration no longer lists a project. Its issues are no longer
     /// synced or taken for refining; those an agent works on finish, and then it
@@ -165,6 +229,12 @@ pub enum Event {
         /// start; 120 when left out, as in older logs.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         investigate_every: Option<u64>,
+        /// The stages it does; none in older logs, whose groups do every one.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        does: Option<Vec<Step>>,
+        /// The agent each of its roles is started as; none in older logs.
+        #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+        agents: std::collections::BTreeMap<Role, AgentSpec>,
     },
     /// The tracker reported an issue, new or changed.
     IssueSynced {
@@ -537,12 +607,13 @@ pub enum Event {
         /// The closed pull request's number.
         number: String,
     },
-    /// The code host would not merge the pull request as it stands, such as for a
-    /// conflict with the target branch.
+    /// The pull request cannot merge as it stands, such as for a conflict with
+    /// the target branch, or a change to the project's own configuration that
+    /// reached it after the ready.
     MergeRefused {
         /// The issue.
         issue: IssueId,
-        /// Why, as the code host said it.
+        /// Why, as the code host or the part that checked the change said it.
         reason: String,
     },
 }

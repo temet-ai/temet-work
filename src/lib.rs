@@ -2,10 +2,12 @@
 //! one optional dependency and one `#[cfg]` block here; a service adds itself
 //! to each part it serves inside that part's block. `tests/parts.rs` checks all three.
 
+pub mod check;
 pub mod cli;
 pub mod config;
 pub mod daemon;
 pub mod mcp;
+pub mod onboard;
 pub mod peer;
 pub mod socket;
 pub mod watch;
@@ -75,6 +77,20 @@ pub fn parts_with(log: Option<&Path>) -> Vec<Box<dyn Part>> {
     parts
 }
 
+/// What this build's runtimes offer, from the harness part alone: the
+/// `runtime` choice with what each runtime takes. `temet-work add` checks a new
+/// agent against it without making the other parts.
+pub fn runtimes() -> Catalog {
+    #[cfg(feature = "harness")]
+    {
+        temet_work_core::host::catalog(&[Box::new(harnesses()) as Box<dyn Part>])
+    }
+    #[cfg(not(feature = "harness"))]
+    {
+        Catalog::new()
+    }
+}
+
 /// The harness part, with each harness compiled into this build.
 #[cfg(feature = "harness")]
 fn harnesses() -> harness::Harnesses {
@@ -84,6 +100,10 @@ fn harnesses() -> harness::Harnesses {
     part.add(Box::new(claude::harness::Claude));
     #[cfg(feature = "harness-codex")]
     part.add(Box::new(codex::harness::Codex));
+    #[cfg(feature = "harness-gemini")]
+    part.add(Box::new(gemini::harness::Gemini));
+    #[cfg(feature = "harness-opencode")]
+    part.add(Box::new(opencode::harness::Opencode));
     part
 }
 
@@ -102,6 +122,28 @@ pub fn trust_folder(runtime: &str, folder: &Path) -> Result<(), String> {
         Err(format!(
             "no runtime \"{runtime}\" in this build: it was built without runtimes"
         ))
+    }
+}
+
+/// The program the runtime `brief` names (the build's default when it names
+/// none) would start for it, as `temet-work check` prints it.
+#[cfg_attr(not(feature = "harness"), allow(unused_variables))]
+pub fn agent_program(
+    brief: &temet_work_core::launch::Brief,
+) -> Result<temet_work_core::launch::Program, String> {
+    #[cfg(feature = "harness")]
+    {
+        let part = harnesses();
+        let id = brief
+            .runtime
+            .clone()
+            .or_else(|| part.default_id().map(String::from))
+            .ok_or("this build has no default runtime")?;
+        part.program(&id, brief)
+    }
+    #[cfg(not(feature = "harness"))]
+    {
+        Err("this build has no runtimes".into())
     }
 }
 
@@ -154,6 +196,7 @@ pub fn agent_usage(runtime: &str, session: &AgentSession) -> Result<Option<Strin
 pub fn start(path: &Path, parts: Vec<Box<dyn Part>>) -> Result<Host, String> {
     let (journal, mut world) = journal(path, temet_work_core::host::catalog(&parts))?;
     world.readers = Some(path.with_file_name("readers"));
+    world.worktrees = Some(path.with_file_name("worktrees"));
     Ok(Host::new(world, parts, journal))
 }
 

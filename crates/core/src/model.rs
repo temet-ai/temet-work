@@ -565,6 +565,130 @@ pub struct Group {
     /// are finishing ([`crate::event::Event::GroupRemoved`]).
     #[serde(default)]
     pub leaving: bool,
+    /// The stages it does, in [`Step::ALL`]'s order; every one for a group from
+    /// an older log, made before groups named theirs.
+    #[serde(default = "every_step")]
+    pub does: Vec<Step>,
+    /// The agent each role it runs is started as, from the machine file's
+    /// `[[agent]]`s; empty for a group from an older log, whose agents run what
+    /// the settings and the build's default say.
+    #[serde(default)]
+    pub agents: std::collections::BTreeMap<Role, AgentSpec>,
+}
+
+impl Group {
+    /// Whether it does `step`.
+    pub fn does(&self, step: Step) -> bool {
+        self.does.contains(&step)
+    }
+}
+
+/// Every step, for a group from an older log.
+pub fn every_step() -> Vec<Step> {
+    Step::ALL.to_vec()
+}
+
+/// A stage of the work a group may do. A group does only the ones it names:
+/// it takes an issue for that stage and starts the agent of its role.
+#[derive(
+    Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, serde::Serialize, serde::Deserialize,
+)]
+#[serde(rename_all = "snake_case")]
+pub enum Step {
+    /// Takes new issues and writes their plans: a refiner.
+    Refine,
+    /// Changes the code of a ready issue and opens its pull requests: an author.
+    Author,
+    /// Reviews the pull requests: a reviewer.
+    Review,
+    /// Rules when review rounds run out: an arbiter.
+    Arbitrate,
+    /// Reads the projects and files issues when the queue runs short: an
+    /// investigator.
+    Investigate,
+}
+
+impl Step {
+    /// Every step, in the order an issue meets them.
+    pub const ALL: [Step; 5] = [
+        Self::Refine,
+        Self::Author,
+        Self::Review,
+        Self::Arbitrate,
+        Self::Investigate,
+    ];
+
+    /// Reads a step from its word.
+    pub fn parse(s: &str) -> Result<Self, String> {
+        Self::ALL
+            .into_iter()
+            .find(|t| t.name() == s)
+            .ok_or_else(|| {
+                format!(
+                    "no stage {s}; the stages are refine, author, review, arbitrate, investigate"
+                )
+            })
+    }
+
+    /// The step in one word, as `does` names it.
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Refine => "refine",
+            Self::Author => "author",
+            Self::Review => "review",
+            Self::Arbitrate => "arbitrate",
+            Self::Investigate => "investigate",
+        }
+    }
+
+    /// The step as a verb after a group, as in "no group authors rota's issues".
+    pub fn verb(self) -> &'static str {
+        match self {
+            Self::Refine => "refines",
+            Self::Author => "authors",
+            Self::Review => "reviews",
+            Self::Arbitrate => "arbitrates",
+            Self::Investigate => "investigates",
+        }
+    }
+
+    /// The role of the agent it starts.
+    pub fn role(self) -> Role {
+        match self {
+            Self::Refine => Role::Refiner,
+            Self::Author => Role::Author,
+            Self::Review => Role::Reviewer,
+            Self::Arbitrate => Role::Arbiter,
+            Self::Investigate => Role::Investigator,
+        }
+    }
+
+    /// The step an agent of `role` does.
+    pub fn of(role: Role) -> Self {
+        match role {
+            Role::Refiner => Self::Refine,
+            Role::Author => Self::Author,
+            Role::Reviewer => Self::Review,
+            Role::Arbiter => Self::Arbitrate,
+            Role::Investigator => Self::Investigate,
+        }
+    }
+}
+
+/// An agent a group's role is started as: a runtime, its model and the effort
+/// it thinks with, as one `[[agent]]` of the machine file names them.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, serde::Serialize, serde::Deserialize)]
+pub struct AgentSpec {
+    /// Its id in the machine file (`deep`).
+    pub id: String,
+    /// The runtime that runs it, by its id in the build.
+    pub runtime: String,
+    /// The model, as the runtime names it.
+    pub model: String,
+    /// How hard it thinks, as the runtime names it; none for a runtime that
+    /// takes no effort.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub effort: Option<String>,
 }
 
 /// How many minutes a group waits after an investigation ends before it starts
@@ -618,6 +742,79 @@ pub struct Folder {
     /// or agent holds it ([`crate::event::Event::FolderRemoved`]).
     #[serde(default)]
     pub leaving: bool,
+    /// What kind of checkout it is, which says whether temet-work prepares it
+    /// before an author starts there.
+    #[serde(default)]
+    pub kind: FolderKind,
+    /// The issue it was last prepared for ([`crate::event::Event::FolderPrepared`]);
+    /// none once it is let go. An author starts in a worktree or a main folder
+    /// only once it is prepared for the author's issue.
+    #[serde(default)]
+    pub prepared: Option<IssueId>,
+    /// The worktree removal asked for once it left the configuration and
+    /// nothing held it, until its part reports it done
+    /// ([`crate::event::Event::WorktreeRemoved`]). Meanwhile no author is
+    /// given it, nor its path under another name, even when the
+    /// configuration lists it again.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub removing: Option<Removal>,
+    /// The issue whose merge, or close in its tracker, owes this main folder
+    /// its switch back to the default branch: it was prepared for that issue.
+    /// The switch back is asked for once no agent that held the folder runs
+    /// ([`crate::World::in_use`]), and owed until its part reports it ran
+    /// ([`crate::event::Event::SwitchBackFinished`]). Meanwhile no author is
+    /// given the folder, nor its path under another name.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub switch_back: Option<IssueId>,
+}
+
+impl Folder {
+    /// Whether an author of `issue` may start in it: a hand-made clone always
+    /// may, a worktree or main folder once it is prepared for that issue.
+    pub fn ready_for(&self, issue: &IssueId) -> bool {
+        self.kind == FolderKind::Clone || self.prepared.as_ref() == Some(issue)
+    }
+}
+
+/// A worktree being removed, as it was when its removal was asked for: a
+/// configuration that lists its folder again elsewhere changes the folder, not
+/// what is removed.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct Removal {
+    /// The machine it is on.
+    pub machine: MachineId,
+    /// The person's checkout it is a worktree of.
+    pub checkout: String,
+    /// Where it is.
+    pub path: String,
+}
+
+/// What kind of checkout a work folder is.
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FolderKind {
+    /// A clone a person made and listed by path, from an older configuration:
+    /// an author is given it as it is.
+    #[default]
+    Clone,
+    /// A git worktree of the person's checkout at `checkout`, on the folder's
+    /// machine, which temet-work makes, puts at the default branch's head with
+    /// nothing uncommitted and sets up before each issue's author, and removes.
+    Worktree {
+        /// The person's checkout it is a worktree of.
+        checkout: String,
+    },
+    /// The person's own checkout, worked in by one author: one starts only
+    /// while it is clean and on the default branch, and temet-work changes
+    /// nothing in it but switching it back to that branch after a merge.
+    Main,
+}
+
+impl FolderKind {
+    /// Whether it is the default, so an event leaves it out.
+    pub fn is_clone(&self) -> bool {
+        *self == Self::Clone
+    }
 }
 
 /// An area: repositories that work together, and the tracker its own issues come
@@ -655,6 +852,11 @@ pub struct Project {
     /// works on are finishing ([`crate::event::Event::ProjectRemoved`]).
     #[serde(default)]
     pub leaving: bool,
+    /// The tracker and the tracker's name for it as the machine file lists the
+    /// project, which its own file's `[project] tracker` replaces while it
+    /// names one.
+    #[serde(default)]
+    pub listed: (String, String),
 }
 
 /// The state of a project's channel: where its tracker or code host pushes

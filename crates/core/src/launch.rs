@@ -53,8 +53,17 @@ pub struct Brief {
     pub issue: Option<IssueId>,
     /// Its task, in full: what to do, what done means, what to read first.
     pub task: String,
-    /// The model to run, when a setting names one.
+    /// The runtime it runs, by its id: the task's `runtime` setting, else its
+    /// group's agent for its role; none for the build's default, as for a group
+    /// from an older log that names no agents.
+    #[serde(default)]
+    pub runtime: Option<String>,
+    /// The model to run, when a setting or its group's agent names one.
     pub model: Option<String>,
+    /// How hard it thinks, as its runtime names it: the task's `effort`
+    /// setting, else its group's agent's; none for the runtime's own default.
+    #[serde(default)]
+    pub effort: Option<String>,
     /// How the runtime asks about what the agent may do (`permission`).
     pub permission: String,
     /// The folder it works in.

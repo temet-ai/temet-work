@@ -44,6 +44,8 @@ jira = { path = "crates/services/jira", default-features = false }
 herdr = { path = "crates/services/herdr", default-features = false }
 claude = { path = "crates/services/claude", default-features = false }
 codex = { path = "crates/services/codex", default-features = false }
+gemini = { path = "crates/services/gemini", default-features = false }
+opencode = { path = "crates/services/opencode", default-features = false }
 
 [workspace.lints.rust]
 unsafe_code = "forbid"
@@ -66,7 +68,7 @@ publish.workspace = true
 # (`github::tracker`). `cargo run --no-default-features --features tracker`
 # builds one part alone; scripts/check-mixes builds every mix that matters.
 [features]
-default = ["tracker", "runner", "harness", "codehost", "store", "mike", "tracker-github", "tracker-jira", "runner-herdr", "harness-claude", "harness-codex", "codehost-github", "codehost-gitlab"]
+default = ["tracker", "runner", "harness", "codehost", "store", "mike", "tracker-github", "tracker-jira", "runner-herdr", "harness-claude", "harness-codex", "harness-gemini", "harness-opencode", "codehost-github", "codehost-gitlab"]
 tracker = ["dep:tracker"]
 runner = ["dep:runner"]
 harness = ["dep:harness"]
@@ -78,6 +80,8 @@ tracker-jira = ["tracker", "jira/tracker"]
 runner-herdr = ["runner", "herdr/runner"]
 harness-claude = ["harness", "claude/harness"]
 harness-codex = ["harness", "codex/harness"]
+harness-gemini = ["harness", "gemini/harness"]
+harness-opencode = ["harness", "opencode/harness"]
 codehost-github = ["codehost", "github/codehost"]
 codehost-gitlab = ["codehost", "gitlab/codehost"]
 
@@ -103,6 +107,8 @@ jira = { workspace = true, optional = true }
 herdr = { workspace = true, optional = true }
 claude = { workspace = true, optional = true }
 codex = { workspace = true, optional = true }
+gemini = { workspace = true, optional = true }
+opencode = { workspace = true, optional = true }
 
 # SO_PEERCRED, to read who sent a request on the daemon's socket; inotify, to
 # read the configuration again when it is saved.

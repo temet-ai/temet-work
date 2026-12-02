@@ -6,7 +6,7 @@ use std::fmt::Write;
 
 use crate::IssueText;
 use crate::ids::GroupId;
-use crate::model::{AgentState, Issue, PointState, Review, Stage};
+use crate::model::{AgentState, Issue, PointState, Review, Stage, Step};
 use crate::placement::{Hold, StartWait, Unlisted, Why};
 use crate::world::World;
 
@@ -204,18 +204,33 @@ pub fn text(world: &World, problems: &BTreeMap<String, String>) -> String {
             None => String::new(),
         };
         let leaving = if g.leaving { "; leaving" } else { "" };
+        // What it does, and the counts only those stages read.
+        let does: Vec<&str> = g.does.iter().map(|s| s.name()).collect();
+        let refines = if g.does(Step::Refine) {
+            format!("; refines {} at a time", g.refining_at_once)
+        } else {
+            String::new()
+        };
+        let queue = if g.does(Step::Investigate) {
+            format!(
+                "; {} in its queue, investigates below {}",
+                world.queue(g),
+                world.queue_low(g)
+            )
+        } else {
+            String::new()
+        };
         let _ = writeln!(
             out,
-            "  {} ({}): {}; {scope}; refines {} at a time; {} in its queue, investigates below {}{investigation}{leaving}",
+            "  {} ({}): {}; {scope}; does {}{refines}{queue}{investigation}{leaving}",
             g.id,
             g.name,
             projects.join(", "),
-            g.refining_at_once,
-            world.queue(g),
-            world.queue_low(g),
+            does.join(", "),
         );
     }
     leaving(&mut out, world);
+    switching_back(&mut out, world);
     let _ = writeln!(out, "Issues");
     let mut done = 0;
     for i in world.issues.values() {
@@ -371,7 +386,8 @@ pub fn closed(world: &World, group: &GroupId) -> Option<String> {
 }
 
 /// The work folders the configuration no longer lists that an issue or an
-/// agent still holds, each with what holds it; nothing when there are none.
+/// agent still holds, each with what holds it, and those whose worktree is
+/// being removed, listed again or not; nothing when there are none.
 fn leaving(out: &mut String, world: &World) {
     let in_use: BTreeMap<_, _> = world
         .agents
@@ -382,14 +398,18 @@ fn leaving(out: &mut String, world: &World) {
     let lines: Vec<String> = world
         .folders
         .values()
-        .filter(|f| f.leaving)
+        .filter(|f| f.leaving || f.removing.is_some())
         .map(|f| {
             let by = match (&f.holder, in_use.get(&f.id)) {
-                (Some(issue), _) => format!("held by {issue}"),
-                (None, Some(agent)) => format!("in use by {agent}"),
-                (None, None) => "free".to_string(),
+                _ if f.removing.is_some() && !f.leaving => {
+                    "listed again, free once its worktree is removed".to_string()
+                }
+                _ if f.removing.is_some() => "leaving, its worktree being removed".to_string(),
+                (Some(issue), _) => format!("leaving, held by {issue}"),
+                (None, Some(agent)) => format!("leaving, in use by {agent}"),
+                (None, None) => "leaving, free".to_string(),
             };
-            format!("  folder {} ({}): leaving, {by}", f.id, f.project)
+            format!("  folder {} ({}): {by}", f.id, f.project)
         })
         .collect();
     if lines.is_empty() {
@@ -401,9 +421,43 @@ fn leaving(out: &mut String, world: &World) {
     }
 }
 
+/// The main folders whose switch back an issue's merge or close owes, each with
+/// what it waits on; nothing when there are none. No author is given one until
+/// its switch back has run.
+fn switching_back(out: &mut String, world: &World) {
+    let in_use: BTreeMap<_, _> = world
+        .agents
+        .values()
+        .filter(|a| a.state != AgentState::Ended)
+        .flat_map(|a| a.held.iter().map(move |f| (f, &a.id)))
+        .collect();
+    let lines: Vec<String> = world
+        .folders
+        .values()
+        .filter_map(|f| {
+            let issue = f.switch_back.as_ref()?;
+            let what = match in_use.get(&f.id) {
+                Some(agent) => format!(
+                    "switches back to its default branch after {issue} once {agent} has ended"
+                ),
+                None => format!("switching back to its default branch after {issue}"),
+            };
+            Some(format!("  folder {} ({}): {what}", f.id, f.project))
+        })
+        .collect();
+    if lines.is_empty() {
+        return;
+    }
+    let _ = writeln!(out, "Switching back");
+    for line in lines {
+        let _ = writeln!(out, "{line}");
+    }
+}
+
 /// The ready issues whose authors wait for a work folder on the machine a setting
 /// names, then the ready ones that would not start once a folder is free, with
-/// each reason; no section when there are neither.
+/// each reason, then the issues whose next stage no group does; no section when
+/// there are none.
 fn waiting(out: &mut String, world: &World) {
     let machines = world.machine_waits();
     let starts: Vec<StartWait> = world
@@ -413,7 +467,14 @@ fn waiting(out: &mut String, world: &World) {
         .filter_map(|i| Some((world.groups.get(i.group.as_ref()?)?, i)))
         .flat_map(|(group, i)| world.start_waits(group, i))
         .collect();
-    if machines.is_empty() && starts.is_empty() {
+    // An issue listed already says why it waits.
+    let listed: Vec<&crate::ids::IssueId> = machines
+        .iter()
+        .map(|w| &w.issue)
+        .chain(starts.iter().map(|w| &w.issue))
+        .collect();
+    let stages = stage_waits(world, &listed);
+    if machines.is_empty() && starts.is_empty() && stages.is_empty() {
         return;
     }
     let _ = writeln!(out, "Waiting");
@@ -429,6 +490,84 @@ fn waiting(out: &mut String, world: &World) {
     }
     for w in starts {
         let _ = writeln!(out, "  {} {}", w.issue, start_wait(&w));
+    }
+    for line in stages {
+        let _ = writeln!(out, "  {line}");
+    }
+}
+
+/// A line for each issue whose next stage no group does, with why
+/// ([`World::waits`]): `rota#12 waits: no group authors rota's Next issues`. New
+/// issues no group refines share one line for their project and milestone,
+/// which names the first two, so a milestone no group takes is one line. An
+/// issue in `listed` is left out: its line there says why it waits.
+fn stage_waits(world: &World, listed: &[&crate::ids::IssueId]) -> Vec<String> {
+    let mut lines = Vec::new();
+    let mut new: BTreeMap<String, Vec<&crate::ids::IssueId>> = BTreeMap::new();
+    for i in world.issues.values().filter(|i| !listed.contains(&&i.id)) {
+        let Some(why) = world.waits(i) else {
+            continue;
+        };
+        if i.stage == Stage::New {
+            new.entry(why).or_default().push(&i.id);
+        } else {
+            lines.push(format!("{} waits: {why}", i.id));
+        }
+    }
+    for (why, ids) in new {
+        lines.push(match ids.as_slice() {
+            [one] => format!("{one} waits: {why}"),
+            [a, b] => format!("{a} and {b} wait: {why}"),
+            [a, b, rest @ ..] => format!("{a}, {b} and {} more wait: {why}", rest.len()),
+            [] => continue,
+        });
+    }
+    lines
+}
+
+/// Who `issue`'s agent of `step` is: the agent the group that does the step
+/// names, with the runtime, model and effort it runs on this issue, each marked
+/// when the issue's own setting gives it; or why none starts.
+fn role_line(world: &World, i: &Issue, step: Step) -> String {
+    let role = step.role();
+    let Some(group) = world.stage_group(i, step) else {
+        return format!("{}: {}", role.name(), World::none_does(i, step));
+    };
+    let chosen = world.chosen(&group, role, Some(&i.id));
+    let agent = chosen.agent.as_ref();
+    // A value the group's agent does not give is the issue's own.
+    let own = |value: &str, agents: Option<&str>| {
+        if agents == Some(value) {
+            value.to_string()
+        } else {
+            format!("{value} for this issue")
+        }
+    };
+    let mut what = vec![match &chosen.runtime {
+        Some(r) => own(r, agent.map(|a| a.runtime.as_str())),
+        None => match world
+            .catalog
+            .get("runtime")
+            .and_then(|c| c.default.as_ref())
+        {
+            Some(r) => format!("{r}, the build's default"),
+            None => "the build's default runtime".to_string(),
+        },
+    }];
+    what.push(match &chosen.model {
+        Some(m) => own(m, agent.map(|a| a.model.as_str())),
+        None => "its runtime's default model".to_string(),
+    });
+    if let Some(e) = &chosen.effort {
+        what.push(format!(
+            "effort {}",
+            own(e, agent.and_then(|a| a.effort.as_deref()))
+        ));
+    }
+    let what = what.join(", ");
+    match agent {
+        Some(a) => format!("{}: {} of group {group}: {what}", role.name(), a.id),
+        None => format!("{}: group {group} names no agent: {what}", role.name()),
     }
 }
 
@@ -654,6 +793,9 @@ pub fn issue(
     let mut out = String::new();
     let _ = writeln!(out, "{}  {}", i.id, i.title);
     let _ = writeln!(out, "Stage: {}", issue_stage(world, i));
+    if let Some(why) = world.waits(i) {
+        let _ = writeln!(out, "Waits: {why}");
+    }
     if let Some(stopped) = issue_stopped(world, i) {
         let _ = writeln!(out, "Stopped: {stopped}");
     }
@@ -747,6 +889,13 @@ pub fn issue(
             a.role.name(),
             agent_state(&a.state)
         );
+    }
+    // Who each stage's agent is, until the issue is past its agents.
+    if !matches!(i.stage, Stage::Merging | Stage::Done) {
+        let _ = writeln!(out, "Roles:");
+        for step in [Step::Refine, Step::Author, Step::Review, Step::Arbitrate] {
+            let _ = writeln!(out, "  {}", role_line(world, i, step));
+        }
     }
     let role = crate::settings::role_at(i.stage);
     let for_role = role.map_or_else(String::new, |r| format!(" for the {}", r.name()));
@@ -867,6 +1016,7 @@ mod settings {
                 key: "runtime".into(),
                 allowed: vec!["alpha".into(), "beta".into()],
                 default: Some("alpha".into()),
+                takes: Default::default(),
             },
         );
         let id = IssueId::new("radar", "44");
@@ -912,9 +1062,11 @@ mod settings {
     fn lists_each_setting_in_effect_with_the_level_that_set_it() {
         let w = world();
         let target = Target::parse("radar#44");
+        // The global runtime a file set before groups named agents is not read:
+        // with no group's agent, the author runs the build's default.
         let want = "\
 radar#44, author
-  runtime        alpha   global
+  runtime        alpha   built in
   model          opus    task, set by refiner-3
   permission     auto    built in
   review_rounds  3       built in
@@ -980,8 +1132,8 @@ radar#44, author
         w.put(
             &radar,
             Some(Role::Reviewer),
-            "model.alpha",
-            &text_of("haiku"),
+            "machine",
+            &text_of("klatch"),
             crate::settings::FILE,
         );
         w.issues.get_mut(&id).expect("synced").stage = Stage::InReview { round: 1 };
@@ -999,7 +1151,8 @@ radar#44, author
             w.setting_number(&id, None, "review_rounds")
         );
         assert_eq!(w.setting_number(&id, None, "review_rounds"), 2);
-        assert_eq!(row(&listed, "model").as_deref(), Some("haiku project"));
+        // A setting read per role is listed with the role's value.
+        assert_eq!(row(&listed, "machine").as_deref(), Some("klatch project"));
     }
 
     fn text_of(value: &str) -> Value {
@@ -1090,6 +1243,7 @@ radar#44, author
                 project: ProjectId::new("radar"),
                 machine: MachineId::new("mac"),
                 path: "/srv/radar".into(),
+                kind: Default::default(),
             },
             Event::GroupCreated {
                 group: GroupId::new("watch"),
@@ -1101,6 +1255,8 @@ radar#44, author
                 model: None,
                 queue_low: None,
                 investigate_every: None,
+                does: None,
+                agents: Default::default(),
             },
             // radar#1 takes the Mac folder, radar#2 waits for it, radar#3 for radar#2.
             synced("1", vec![]),
@@ -1117,7 +1273,7 @@ radar#44, author
 Projects
   radar: city/radar in t
 Groups
-  watch (Night watch): radar; every milestone; refines 3 at a time; 1 in its queue, investigates below 2
+  watch (Night watch): radar; every milestone; does refine, author, review, arbitrate, investigate; refines 3 at a time; 1 in its queue, investigates below 2
 Issues
   radar#1  working  Issue 1
   radar#2  ready  Issue 2
@@ -1178,42 +1334,37 @@ Problems
                 by: "person".into(),
             });
         };
+        // A global model from before groups named agents: no longer read.
         set(&mut w, Scope::Global, None, "model", "sonnet");
-        set(
-            &mut w,
-            Scope::Global,
-            Some(Role::Reviewer),
-            "runtime",
-            "beta",
-        );
+        let task = || Scope::Task(IssueId::new("radar", "44"));
+        set(&mut w, task(), Some(Role::Reviewer), "runtime", "beta");
         let listed = |w: &World, role| settings(w, &target, Some(role)).expect("known");
         let author = listed(&w, Role::Author);
         assert!(
             author.contains("  model          opus    task, set by refiner-3\n"),
             "{author}"
         );
+        assert!(!author.contains("sonnet"), "{author}");
         let reviewer = listed(&w, Role::Reviewer);
-        assert!(reviewer.contains("  runtime        beta    global, set by person\n"));
+        assert!(
+            reviewer.contains("  runtime        beta    task, set by person\n"),
+            "{reviewer}"
+        );
         assert!(
             !reviewer.contains("  model "),
             "no model reaches a beta reviewer: {reviewer}"
         );
-        set(
-            &mut w,
-            Scope::Global,
-            Some(Role::Reviewer),
-            "model.beta",
-            "gpt-x",
-        );
+        set(&mut w, task(), Some(Role::Reviewer), "model.beta", "gpt-x");
         let reviewer = listed(&w, Role::Reviewer);
         assert!(
-            reviewer.contains("  model          gpt-x   global, set by person\n"),
+            reviewer.contains("  model          gpt-x   task, set by person\n"),
             "{reviewer}"
         );
         assert_eq!(listed(&w, Role::Author), author);
+        // The status lists each value kept, read or not, so a person can unset it.
         let status = text(&w, &BTreeMap::new());
         assert!(
-            status.contains("  global, reviewer: model.beta = gpt-x, set by person\n"),
+            status.contains("  radar#44, reviewer: model.beta = gpt-x, set by person\n"),
             "{status}"
         );
         assert!(
@@ -1404,6 +1555,8 @@ Problems
             model: None,
             queue_low: Some(3),
             investigate_every: None,
+            does: None,
+            agents: Default::default(),
         };
         let started = |group: &str, agent: &str, at_ms| {
             [
@@ -1451,10 +1604,12 @@ Problems
         assert!(
             all.contains(
                 "Groups\n  \
-                 guard (GUARD): radar; every milestone; refines 1 at a time; 1 in its queue, \
-                 investigates below 3; last investigated 2026-11-27 13:05 UTC, filed 2 issues\n  \
-                 watch (WATCH): radar; every milestone; refines 1 at a time; 0 in its queue, \
-                 investigates below 3; investigating: investigator-2\n"
+                 guard (GUARD): radar; every milestone; does refine, author, review, arbitrate, \
+                 investigate; refines 1 at a time; 1 in its queue, investigates below 3; last \
+                 investigated 2026-11-27 13:05 UTC, filed 2 issues\n  \
+                 watch (WATCH): radar; every milestone; does refine, author, review, arbitrate, \
+                 investigate; refines 1 at a time; 0 in its queue, investigates below 3; \
+                 investigating: investigator-2\n"
             ),
             "{all}"
         );
@@ -1483,6 +1638,8 @@ Problems
             model: None,
             queue_low: Some(8),
             investigate_every: None,
+            does: None,
+            agents: Default::default(),
         });
         let sync = |key: u64, milestone: &str| Event::IssueSynced {
             issue: IssueId::new("ankh", key.to_string()),
@@ -1506,8 +1663,8 @@ Problems
         let all = text(&w, &BTreeMap::new());
         assert!(
             all.contains(
-                "\n  watch (Night watch): ankh; First; refines 1 at a time; 2 in its queue, \
-                 investigates below 8\n"
+                "\n  watch (Night watch): ankh; First; does refine, author, review, arbitrate, \
+                 investigate; refines 1 at a time; 2 in its queue, investigates below 8\n"
             ),
             "{all}"
         );
@@ -1532,6 +1689,7 @@ Problems
             project: ankh.clone(),
             machine: MachineId::new("morpork"),
             path: "/srv/ankh/f1".into(),
+            kind: Default::default(),
         });
         w.apply(&Event::GroupCreated {
             group: GroupId::new("watch"),
@@ -1543,6 +1701,8 @@ Problems
             model: None,
             queue_low: None,
             investigate_every: None,
+            does: None,
+            agents: Default::default(),
         });
         // ankh#2 waits for a folder on a machine that has none.
         w.apply(&Event::SettingSet {
@@ -1586,7 +1746,9 @@ Problems
                  ankh#2 waiting for a work folder on mac (ankh has no work folder there)\n  \
                  ankh#1 waiting on ankh#100, out of scope (Later is not a milestone of watch)\n  \
                  ankh#1 waiting on klatch#3, out of scope (no group covers it)\n  \
-                 ankh#4 waiting on ankh#2, not done (ready)\n\
+                 ankh#4 waiting on ankh#2, not done (ready)\n  \
+                 ankh#100 waits: no group refines ankh's Later issues\n  \
+                 klatch#3 waits: no group refines klatch's issues with no milestone\n\
                  Agents\n"
             ),
             "{all}"
@@ -1642,6 +1804,8 @@ mod closed_issues {
             model: None,
             queue_low: None,
             investigate_every: None,
+            does: None,
+            agents: Default::default(),
         };
         let events = [
             project("ankh"),
@@ -1781,6 +1945,7 @@ mod review_rounds {
                 project: ProjectId::new("watch"),
                 machine: MachineId::new("pseudopolis"),
                 path: "/srv/pseudopolis-yard/watch".into(),
+                kind: Default::default(),
             },
             Event::GroupCreated {
                 group: group.clone(),
@@ -1792,6 +1957,8 @@ mod review_rounds {
                 model: None,
                 queue_low: None,
                 investigate_every: None,
+                does: None,
+                agents: Default::default(),
             },
             Event::IssueSynced {
                 issue: watch12(),
@@ -2370,5 +2537,220 @@ mod person_stops {
             "{status}"
         );
         assert!(status.contains("; stopped by a person at "), "{status}");
+    }
+}
+
+#[cfg(test)]
+pub(crate) mod stages {
+    use super::*;
+    use crate::event::Event;
+    use crate::ids::{FolderId, IssueId, MachineId, MilestoneId, ProjectId};
+    use crate::model::{AgentSpec, FolderKind, Role, Step};
+    use crate::settings::{Choice, Scope, Value};
+
+    fn rota(key: &str) -> IssueId {
+        IssueId::new("rota", key)
+    }
+
+    fn agent(id: &str, runtime: &str, model: &str, effort: &str) -> AgentSpec {
+        AgentSpec {
+            id: id.into(),
+            runtime: runtime.into(),
+            model: model.into(),
+            effort: Some(effort.into()),
+        }
+    }
+
+    /// Group `id` over rota's milestone Next, doing `does` with `agents`.
+    fn group(id: &str, does: &[Step], agents: &[(Role, AgentSpec)]) -> Event {
+        Event::GroupCreated {
+            group: GroupId::new(id),
+            name: format!("The {id}"),
+            projects: vec![ProjectId::new("rota")],
+            areas: Vec::new(),
+            milestones: vec![MilestoneId::new("Next")],
+            refining_at_once: 2,
+            model: None,
+            queue_low: Some(5),
+            investigate_every: None,
+            does: Some(does.to_vec()),
+            agents: agents.iter().cloned().collect(),
+        }
+    }
+
+    fn sync(key: &str, milestone: Option<&str>) -> Event {
+        Event::IssueSynced {
+            issue: rota(key),
+            title: format!("Light lamp {key}"),
+            milestone: milestone.map(MilestoneId::new),
+            depends_on: vec![],
+            order: key.parse().unwrap_or_default(),
+            closed: false,
+        }
+    }
+
+    /// rota, with a group that plans its Next issues, one that only authors
+    /// them and one that researches; no group reviews or arbitrates. rota#12 is
+    /// in review, so it waits for a reviewer; rota#30 is being refined; four
+    /// issues are in Later, two in Someday and one in no milestone, which no
+    /// group takes.
+    pub(crate) fn split() -> World {
+        let deep = agent("deep", "alpha", "opus", "high");
+        let coder = agent("coder", "beta", "gpt-x", "medium");
+        let mut events = vec![
+            Event::ProjectAdded {
+                project: ProjectId::new("rota"),
+                tracker: "fake".into(),
+                name: "ankh-morpork/rota".into(),
+                code_host: None,
+                repo: None,
+            },
+            group("planning", &[Step::Refine], &[(Role::Refiner, deep)]),
+            group("makers", &[Step::Author], &[(Role::Author, coder)]),
+            group("research", &[Step::Investigate], &[]),
+            Event::FolderAdded {
+                folder: FolderId::new("f1"),
+                project: ProjectId::new("rota"),
+                machine: MachineId::new("morpork"),
+                path: "/srv/rota/f1".into(),
+                kind: FolderKind::Clone,
+            },
+            sync("12", Some("Next")),
+            Event::PlanWritten {
+                issue: rota("12"),
+                plan: Default::default(),
+            },
+            Event::PullRequestReady {
+                issue: rota("12"),
+                pull: Some("7".into()),
+                pulls: Default::default(),
+                replies: Vec::new(),
+            },
+            sync("30", Some("Next")),
+            sync("40", None),
+            sync("50", Some("Someday")),
+            sync("51", Some("Someday")),
+        ];
+        events.extend(["20", "21", "22", "23"].map(|k| sync(k, Some("Later"))));
+        World::replay(&events).0
+    }
+
+    #[test]
+    fn the_status_lists_each_groups_stages_and_one_line_for_each_issue_or_milestone_that_waits() {
+        let w = split();
+        assert_eq!(w.issues[&rota("12")].stage, Stage::InReview { round: 1 });
+        assert_eq!(w.issues[&rota("30")].stage, Stage::Refining);
+        let all = text(&w, &BTreeMap::new());
+        // What each does, with the counts only those stages read.
+        assert!(
+            all.contains(
+                "Groups\n  \
+                 makers (The makers): rota; Next; does author\n  \
+                 planning (The planning): rota; Next; does refine; refines 2 at a time\n  \
+                 research (The research): rota; Next; does investigate; 2 in its queue, \
+                 investigates below 5\n"
+            ),
+            "{all}"
+        );
+        // One line for the issue in review, and one for each milestone, or none,
+        // whose new issues no group refines.
+        assert!(
+            all.contains(
+                "Waiting\n  \
+                 rota#12 waits: no group reviews rota's Next issues\n  \
+                 rota#20, rota#21 and 2 more wait: no group refines rota's Later issues\n  \
+                 rota#50 and rota#51 wait: no group refines rota's Someday issues\n  \
+                 rota#40 waits: no group refines rota's issues with no milestone\n\
+                 Agents\n"
+            ),
+            "{all}"
+        );
+        assert!(!all.contains("rota#30 wait"), "{all}");
+    }
+
+    #[test]
+    fn the_issue_says_why_it_waits_and_names_each_roles_agent_and_the_group_that_named_it() {
+        let mut w = split();
+        let unread = Err("not read here".into());
+        let shown = issue(&w, &rota("12"), &unread).expect("known");
+        assert!(
+            shown.starts_with(
+                "rota#12  Light lamp 12\n\
+                 Stage: in review, round 1\n\
+                 Waits: no group reviews rota's Next issues\n"
+            ),
+            "{shown}"
+        );
+        let roles = "Roles:\n  \
+                     refiner: deep of group planning: alpha, opus, effort high\n  \
+                     author: coder of group makers: beta, gpt-x, effort medium\n  \
+                     reviewer: no group reviews rota's Next issues\n  \
+                     arbiter: no group arbitrates rota's Next issues\n";
+        assert!(shown.contains(roles), "{shown}");
+        // A value set for the issue is marked as its own.
+        w.apply(&Event::SettingSet {
+            scope: Scope::Task(rota("12")),
+            role: Some(Role::Author),
+            key: "model.beta".into(),
+            value: Value::Text("gpt-y".into()),
+            by: "person".into(),
+        });
+        let shown = issue(&w, &rota("12"), &unread).expect("known");
+        assert!(
+            shown.contains(
+                "  author: coder of group makers: beta, gpt-y for this issue, effort medium\n"
+            ),
+            "{shown}"
+        );
+        // A refining issue waits on nothing, and a group from an older log names
+        // no agent: the build's default runs.
+        let shown = issue(&w, &rota("30"), &unread).expect("known");
+        assert!(!shown.contains("Waits:"), "{shown}");
+        let mut old = World::replay(&[
+            Event::ProjectAdded {
+                project: ProjectId::new("rota"),
+                tracker: "fake".into(),
+                name: "ankh-morpork/rota".into(),
+                code_host: None,
+                repo: None,
+            },
+            Event::GroupCreated {
+                group: GroupId::new("watch"),
+                name: "Night watch".into(),
+                projects: vec![ProjectId::new("rota")],
+                areas: Vec::new(),
+                milestones: Vec::new(),
+                refining_at_once: 1,
+                model: None,
+                queue_low: None,
+                investigate_every: None,
+                does: None,
+                agents: Default::default(),
+            },
+            sync("12", Some("Next")),
+        ])
+        .0;
+        old.catalog.insert(
+            "runtime".into(),
+            Choice {
+                key: "runtime".into(),
+                allowed: vec!["alpha".into()],
+                default: Some("alpha".into()),
+                takes: Default::default(),
+            },
+        );
+        let shown = issue(&old, &rota("12"), &unread).expect("known");
+        assert!(
+            shown.contains(
+                "  refiner: group watch names no agent: alpha, the build's default, its runtime's \
+                 default model\n"
+            ),
+            "{shown}"
+        );
+        // Merged, it is past its agents.
+        let mut done = old;
+        done.issues.get_mut(&rota("12")).expect("synced").stage = Stage::Done;
+        let shown = issue(&done, &rota("12"), &unread).expect("known");
+        assert!(!shown.contains("Roles:"), "{shown}");
     }
 }

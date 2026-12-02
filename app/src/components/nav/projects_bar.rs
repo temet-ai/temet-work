@@ -1,15 +1,24 @@
-//! ProjectsBar: "Projects" over the navigation column's list, small and muted.
+//! ProjectsBar: "Projects" over the navigation column's list, small and muted, and at its end what
+//! it holds, such as the Add project button.
 
-use gpui::{App, IntoElement, ParentElement, RenderOnce, Styled, Window, div};
+use gpui::{AnyElement, App, IntoElement, ParentElement, RenderOnce, Styled, Window, div};
 
 use crate::theme::{colour, size, space, text};
 
 #[derive(IntoElement, Default)]
-pub struct ProjectsBar;
+pub struct ProjectsBar {
+    children: Vec<AnyElement>,
+}
 
 impl ProjectsBar {
     pub fn new() -> Self {
-        Self
+        Self::default()
+    }
+}
+
+impl ParentElement for ProjectsBar {
+    fn extend(&mut self, elements: impl IntoIterator<Item = AnyElement>) {
+        self.children.extend(elements);
     }
 }
 
@@ -25,5 +34,6 @@ impl RenderOnce for ProjectsBar {
             .text_color(colour::muted(cx))
             .text_size(text::tiny(cx))
             .child("Projects")
+            .children(self.children)
     }
 }

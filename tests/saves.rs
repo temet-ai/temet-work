@@ -1,0 +1,230 @@
+//! A save of the machine file while the daemon runs, through its watch and its
+//! loop: a file in the shape before #271, and one naming a value that is not
+//! true of this machine, are each refused and listed as a problem, and the last
+//! good file's values stay (decision 123, plan checks 21 and 23).
+
+use std::io::{BufRead, BufReader, Write};
+use std::os::unix::net::UnixStream;
+use std::path::{Path, PathBuf};
+use std::process::Command as Run;
+use std::time::{Duration, Instant};
+
+use temet_work::daemon::{Daemon, now_ms};
+use temet_work::socket::{self, Reply};
+use temet_work_core::host::Memory;
+use temet_work_core::{Command, Host, Request, View, World};
+
+/// A test's own folder, removed when the test ends: on tmpfs (`/dev/shm`)
+/// where the machine has it, as git waits on a busy disk.
+struct Dir(PathBuf);
+
+impl std::ops::Deref for Dir {
+    type Target = PathBuf;
+    fn deref(&self) -> &PathBuf {
+        &self.0
+    }
+}
+
+impl Drop for Dir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+fn dir(name: &str) -> Dir {
+    let shm = Path::new("/dev/shm");
+    let dir = if shm.is_dir() {
+        shm.join(format!("temet-work-saves-{}-{name}", std::process::id()))
+    } else {
+        PathBuf::from(env!("CARGO_TARGET_TMPDIR"))
+            .join("saves")
+            .join(name)
+    };
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("test folder");
+    Dir(dir)
+}
+
+/// A checkout of `ankh-morpork/watch` at `at`: a git folder whose origin is the
+/// code host's address.
+fn checkout(at: &Path) {
+    for args in [
+        vec!["init", "--quiet", at.to_str().unwrap()],
+        vec![
+            "-C",
+            at.to_str().unwrap(),
+            "remote",
+            "add",
+            "origin",
+            "https://github.com/ankh-morpork/watch.git",
+        ],
+    ] {
+        assert!(Run::new("git").args(&args).status().expect("git").success());
+    }
+}
+
+/// The machine file with the project `watch` at `path`.
+fn file(path: &Path) -> String {
+    format!(
+        "[[project]]\nid = \"watch\"\nrepo = \"github:ankh-morpork/watch\"\npath = \"{}\"\n",
+        path.display()
+    )
+}
+
+/// The daemon on `config`, held to this machine, answering at `at`.
+fn start(at: &Path, config: &Path, text: &str) {
+    let mut host = Host::new(
+        World {
+            worktrees: Some(config.with_file_name("worktrees")),
+            ..World::default()
+        },
+        Vec::new(),
+        Box::new(Memory::default()),
+    );
+    temet_work::config::prepare(host.world(), config, text)
+        .expect("the good file")
+        .apply(&mut host, config, now_ms())
+        .expect("applied");
+    let mut daemon = Daemon::new(host, now_ms);
+    daemon.check_here(true);
+    daemon
+        .watch_config(config.to_path_buf(), text.to_string())
+        .expect("watched");
+    let listener = socket::bind(at).expect("bind");
+    daemon.take_requests(socket::listen_on_with(listener, daemon.views()));
+    std::thread::spawn(move || {
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(2)
+            .enable_time()
+            .build()
+            .expect("runtime");
+        let _ = runtime.block_on(daemon.run());
+    });
+}
+
+/// The views the daemon at `at` sends, from now on.
+fn follow(at: &Path) -> BufReader<UnixStream> {
+    let stream = UnixStream::connect(at).expect("connect");
+    let mut writer = stream.try_clone().expect("clone");
+    let line = serde_json::to_string(&Request::new(None, Command::Watch)).expect("json");
+    writeln!(writer, "{line}").expect("send");
+    BufReader::new(stream)
+}
+
+/// The first view within 5 s whose problems hold `said`.
+fn view_saying(follower: &mut BufReader<UnixStream>, said: &str) -> View {
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        let wait = deadline.saturating_duration_since(Instant::now());
+        assert!(!wait.is_zero(), "no view said {said}");
+        follower
+            .get_ref()
+            .set_read_timeout(Some(wait))
+            .expect("timeout");
+        let mut line = String::new();
+        if follower.read_line(&mut line).unwrap_or(0) == 0 {
+            continue;
+        }
+        if let Ok(Reply::View { view }) = serde_json::from_str::<Reply>(&line)
+            && view.problems.values().any(|p| p.contains(said))
+        {
+            return view;
+        }
+    }
+}
+
+#[test]
+fn a_saved_old_file_or_one_untrue_here_is_refused_and_the_last_good_one_stays() {
+    let dir = dir("refused");
+    let watch = dir.join("watch");
+    checkout(&watch);
+    let config = dir.join("config.toml");
+    let good = file(&watch);
+    std::fs::write(&config, &good).expect("write");
+    let at = dir.join("d.sock");
+    start(&at, &config, &good);
+    let mut follower = follow(&at);
+    // A file in the old shape.
+    std::fs::write(
+        &config,
+        "[[project]]\nid = \"watch\"\ntracker = \"github\"\nname = \"ankh-morpork/watch\"\n",
+    )
+    .expect("write");
+    let view = view_saying(&mut follower, "before temet-work#271");
+    let said: Vec<&String> = view.problems.values().collect();
+    assert!(
+        said.iter()
+            .any(|p| p.contains("the daemon keeps the file it last read")),
+        "{said:?}"
+    );
+    assert!(
+        view.projects.iter().any(|p| p.id.0 == "watch"),
+        "the good file's project stays"
+    );
+    // A file whose checkout is not there.
+    std::fs::write(&config, file(&dir.join("gone"))).expect("write");
+    let view = view_saying(&mut follower, "not true of this machine");
+    assert!(
+        view.problems
+            .values()
+            .any(|p| p.contains("gone is not there")),
+        "{:?}",
+        view.problems
+    );
+    assert!(view.projects.iter().any(|p| p.id.0 == "watch"));
+}
+
+#[test]
+fn the_start_refuses_a_value_untrue_here_naming_each() {
+    let dir = dir("start");
+    let config = dir.join("config.toml");
+    std::fs::write(
+        &config,
+        format!(
+            "{}\n[[project]]\nid = \"klatch\"\nrepo = \"github:klatch/klatch\"\npath = \"{}\"\n",
+            file(&dir.join("gone")),
+            dir.join("also-gone").display()
+        ),
+    )
+    .expect("write");
+    let out = Run::new(env!("CARGO_BIN_EXE_temet-workd"))
+        .args(["--once", "--config"])
+        .arg(&config)
+        .arg("--log")
+        .arg(dir.join("events.jsonl"))
+        .env("TEMET_WORK_SANDBOX", "1")
+        .env(temet_work::check::CHECK_HERE, "1")
+        .output()
+        .expect("runs");
+    assert!(!out.status.success(), "{out:?}");
+    let said = String::from_utf8_lossy(&out.stderr);
+    assert!(said.contains("not true of this machine"), "{said}");
+    assert!(
+        said.contains("gone is not there") && said.contains("also-gone is not there"),
+        "both named: {said}"
+    );
+    assert!(!dir.join("events.jsonl").exists(), "nothing is logged");
+}
+
+#[test]
+fn check_exits_1_naming_what_is_untrue_0_when_nothing_is_and_2_on_a_wrong_line() {
+    let dir = dir("check");
+    let config = dir.join("config.toml");
+    let check = |args: &[&str]| {
+        Run::new(env!("CARGO_BIN_EXE_temet-work"))
+            .args(args)
+            .env("TEMET_WORK_SANDBOX", "1")
+            .output()
+            .expect("runs")
+    };
+    let conf = config.to_str().unwrap();
+    std::fs::write(&config, file(&dir.join("gone"))).expect("write");
+    let out = check(&["check", "--config", conf]);
+    assert_eq!(out.status.code(), Some(1), "{out:?}");
+    assert!(String::from_utf8_lossy(&out.stdout).contains("gone is not there"));
+    std::fs::write(&config, "").expect("write");
+    let out = check(&["check", "--config", conf]);
+    assert_eq!(out.status.code(), Some(0), "{out:?}");
+    assert!(String::from_utf8_lossy(&out.stdout).contains("Every value is true of this machine."));
+    assert_eq!(check(&["check", "--settings"]).status.code(), Some(2));
+}

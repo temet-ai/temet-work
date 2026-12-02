@@ -304,7 +304,11 @@ pub struct SideNav {
     on_collapsed_change: Option<OnCollapsed>,
     on_move_project: Option<OnMoveProject>,
     on_move_area: Option<OnMoveArea>,
+    on_add_project: Option<OnAdd>,
 }
+
+/// Called by the Add project button.
+type OnAdd = Rc<dyn Fn(&mut Window, &mut App)>;
 
 impl SideNav {
     pub fn new(areas: Vec<SideNavArea>) -> Self {
@@ -324,6 +328,7 @@ impl SideNav {
             on_collapsed_change: None,
             on_move_project: None,
             on_move_area: None,
+            on_add_project: None,
         }
     }
 
@@ -432,6 +437,13 @@ impl SideNav {
         handler: impl Fn(&SharedString, Option<&SharedString>, &mut Window, &mut App) + 'static,
     ) -> Self {
         self.on_move_area = Some(Rc::new(handler));
+        self
+    }
+
+    /// Called by the Add project button at the end of the Projects bar. Without it there is no
+    /// button.
+    pub fn on_add_project(mut self, handler: impl Fn(&mut Window, &mut App) + 'static) -> Self {
+        self.on_add_project = Some(Rc::new(handler));
         self
     }
 }
@@ -709,7 +721,16 @@ impl RenderOnce for SideNav {
             .gap(space::s4(cx))
             .min_w_0()
             .children(head)
-            .child(ProjectsBar::new())
+            .child(
+                ProjectsBar::new().children(self.on_add_project.clone().map(|handler| {
+                    Button::new("add-project")
+                        .variant(Variant::Minimal)
+                        .size(Size::Small)
+                        .icon(IconName::Add)
+                        .tooltip("Add project")
+                        .on_click(move |_, window, cx| handler(window, cx))
+                })),
+            )
             .children(areas)
             .children(loose)
             .into_any_element()

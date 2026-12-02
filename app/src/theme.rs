@@ -1087,6 +1087,11 @@ pub mod size {
     pub fn dialog_wide(cx: &App) -> Pixels {
         size_of(active(cx).tm_dialog_wide)
     }
+    /// A dialog as wide as a configuration file's longest line with its comment, such as
+    /// AddProjectDialog (`--tm-dialog-widest`).
+    pub fn dialog_widest(cx: &App) -> Pixels {
+        size_of(active(cx).tm_dialog_widest)
+    }
     /// The room a dialog leaves above and below it: `.bp6-dialog { margin:
     /// calc(var(--bp-surface-spacing) * 8) 0 }`.
     pub fn dialog_margin(cx: &App) -> Pixels {

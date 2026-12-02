@@ -24,6 +24,8 @@ fn main() -> ExitCode {
         Some("mcp") => return mcp(&args[1..]),
         Some("relay") => return relay(&args[1..]),
         Some("trust-folder") => return trust_folder(&args[1..]),
+        Some("check") => return check(&args[1..]),
+        Some(which @ ("add" | "new")) => return onboard(which, &args[1..]),
         Some("agent-usage") => return agent_usage(&args[1..]),
         Some("--version") => {
             return output(&format!(
@@ -109,6 +111,103 @@ fn main() -> ExitCode {
         Err(e) => {
             eprintln!("{e}");
             ExitCode::from(2)
+        }
+    }
+}
+
+/// `temet-work check [--config FILE]`: reads the machine file (this machine's
+/// by default) and each project's own file, starts nothing, and prints what
+/// would run; exits 1 when it names a value that is not true of this machine
+/// (`temet_work::check`).
+fn check(args: &[String]) -> ExitCode {
+    let path = match args {
+        [] => temet_work::config::default_config(),
+        [flag, file] if flag == "--config" => std::path::PathBuf::from(file),
+        _ => {
+            eprintln!("usage: temet-work check [--config FILE]");
+            return ExitCode::from(2);
+        }
+    };
+    let text = match std::fs::read_to_string(&path) {
+        Ok(t) => t,
+        Err(e) => {
+            eprintln!("{}: {e}", path.display());
+            return ExitCode::from(2);
+        }
+    };
+    let world = temet_work_core::World {
+        catalog: temet_work_core::host::catalog(&temet_work::parts()),
+        worktrees: Some(temet_work::config::default_worktrees()),
+        ..temet_work_core::World::default()
+    };
+    let report = temet_work::check::check(
+        &text,
+        &world,
+        &temet_work::check::Local,
+        &temet_work::agent_program,
+    );
+    print!("{}: {}", path.display(), report.text);
+    if report.untrue.is_empty() {
+        ExitCode::SUCCESS
+    } else {
+        ExitCode::from(1)
+    }
+}
+
+/// `temet-work add <folder or repository>` and `temet-work new <repository>`:
+/// a project's two files from what the repository says and what a person
+/// answers, at a terminal or as flags (`temet_work::onboard`).
+fn onboard(which: &str, args: &[String]) -> ExitCode {
+    use std::io::IsTerminal;
+    // `--config FILE`: another machine file than this machine's.
+    let mut path = temet_work::config::default_config();
+    let mut rest = Vec::new();
+    let mut it = args.iter();
+    while let Some(arg) = it.next() {
+        if arg == "--config" {
+            match it.next() {
+                Some(file) => path = std::path::PathBuf::from(file),
+                None => {
+                    eprintln!("--config needs a file");
+                    return ExitCode::from(2);
+                }
+            }
+        } else {
+            rest.push(arg.clone());
+        }
+    }
+    let (answers, print) = match temet_work::onboard::answers(&rest) {
+        Ok(a) => a,
+        Err(e) => {
+            eprintln!(
+                "{e}
+usage: temet-work {which} <folder or repository> [--flag value]... [--print]"
+            );
+            return ExitCode::from(2);
+        }
+    };
+    let machine = match std::fs::read_to_string(&path) {
+        Ok(t) => t,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
+        Err(e) => {
+            eprintln!("{}: {e}", path.display());
+            return ExitCode::from(2);
+        }
+    };
+    let mut terminal = temet_work::onboard::Terminal;
+    let ask: Option<&mut dyn temet_work::onboard::Ask> =
+        std::io::stdin().is_terminal().then_some(&mut terminal);
+    let host = temet_work::onboard::Cli;
+    let done = if which == "add" {
+        temet_work::onboard::add(answers, &path, &machine, &host, ask, print)
+    } else {
+        temet_work::onboard::new(answers, &path, &machine, &host, ask, print)
+    };
+    match done {
+        Ok(added) => output(&temet_work::onboard::printed(&added, print)),
+        Err(e) => {
+            eprintln!("refused: {e}");
+            ExitCode::from(1)
         }
     }
 }

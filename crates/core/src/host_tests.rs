@@ -122,6 +122,7 @@ fn setup(refining_at_once: usize) -> Vec<Event> {
             project: ProjectId::new("ankh"),
             machine: MachineId::new("morpork"),
             path: "/srv/ankh/f1".into(),
+            kind: Default::default(),
         },
         Event::GroupCreated {
             group: GroupId::new("watch"),
@@ -133,6 +134,8 @@ fn setup(refining_at_once: usize) -> Vec<Event> {
             model: None,
             queue_low: None,
             investigate_every: None,
+            does: None,
+            agents: Default::default(),
         },
     ]
 }
@@ -990,4 +993,113 @@ fn flush_names_the_earliest_time_a_part_asked_for() {
         None,
         "nothing due: no clock"
     );
+}
+
+#[test]
+fn a_project_file_that_was_not_applied_is_listed_until_one_is() {
+    let mut h = host(Vec::new(), Shared::default());
+    let read = |commit: &str, text: &str| Event::ProjectFileRead {
+        project: ProjectId::new("ankh"),
+        commit: commit.into(),
+        text: Some(text.into()),
+        briefs: Default::default(),
+    };
+    h.handle(1, read("bad2222222222222", "[checks\n"))
+        .expect("logged");
+    h.advance(2).expect("advanced");
+    let key = "ankh's .temet-work/config.toml at bad222222222";
+    let line = h.problems().get(key).cloned().expect("listed");
+    assert!(line.ends_with("; every key keeps its default"), "{line}");
+    // Status and the view list it under Problems, as they list a given-up issue.
+    let status = crate::text::text(h.world(), h.problems());
+    assert!(
+        status.contains(&format!("Problems\n  {key}: {line}\n")),
+        "{status}"
+    );
+    let view = crate::view::View::new(h.world(), h.problems());
+    assert_eq!(view.problems.get(key), Some(&line));
+    // A later file that does not parse either takes its place, at its commit.
+    h.handle(3, read("bad3333333333333", "[merge]\nhow = \"fast\"\n"))
+        .expect("logged");
+    h.advance(4).expect("advanced");
+    let listed: Vec<&String> = h
+        .problems()
+        .keys()
+        .filter(|k| crate::files::of_a_project_file(k))
+        .collect();
+    assert_eq!(listed, ["ankh's .temet-work/config.toml at bad333333333"]);
+    // A file that is applied takes the line away.
+    h.handle(5, read("c0ffee55555555", "[checks]\nci = false\n"))
+        .expect("logged");
+    h.advance(6).expect("advanced");
+    assert!(
+        !h.problems()
+            .keys()
+            .any(|k| crate::files::of_a_project_file(k)),
+        "{:?}",
+        h.problems()
+    );
+}
+
+/// A part whose every worktree removal fails, as on a machine that cannot be
+/// reached.
+struct Unremovable;
+
+impl Part for Unremovable {
+    fn id(&self) -> &'static str {
+        "unremovable"
+    }
+    fn carry_out(&mut self, effect: &Effect, _world: &World, _now_ms: u64) -> Outcome {
+        match effect {
+            Effect::RemoveWorktree { .. } => Outcome::Failed("morpork cannot be reached".into()),
+            _ => Outcome::NotMine,
+        }
+    }
+}
+
+#[test]
+fn a_failed_removal_is_listed_while_it_is_asked_for_and_goes_once_its_project_leaves() {
+    let mut h = host(vec![Box::new(Unremovable)], Shared::default());
+    let removal = Effect::RemoveWorktree {
+        folder: FolderId::new("ankh/2"),
+        project: ProjectId::new("ankh"),
+        machine: MachineId::new("morpork"),
+        checkout: "/srv/ankh".into(),
+        path: "/srv/worktrees/ankh/2".into(),
+    };
+    h.handle(
+        0,
+        Event::FolderAdded {
+            folder: FolderId::new("ankh/2"),
+            project: ProjectId::new("ankh"),
+            machine: MachineId::new("morpork"),
+            path: "/srv/worktrees/ankh/2".into(),
+            kind: crate::model::FolderKind::Worktree {
+                checkout: "/srv/ankh".into(),
+            },
+        },
+    )
+    .expect("added");
+    h.handle(
+        1,
+        Event::FolderRemoved {
+            folder: FolderId::new("ankh/2"),
+        },
+    )
+    .expect("removed");
+    let line = |h: &Host| h.problems().get(&removal.describe()).cloned();
+    let failed = Some("morpork cannot be reached".to_string());
+    assert_eq!(line(&h), failed);
+    h.advance(2).expect("tick");
+    assert_eq!(line(&h), failed, "asked again, and failed again");
+
+    h.handle(
+        3,
+        Event::ProjectRemoved {
+            project: ProjectId::new("ankh"),
+        },
+    )
+    .expect("project removed");
+    h.advance(4).expect("tick");
+    assert_eq!(line(&h), None, "{:?}", h.problems());
 }

@@ -259,17 +259,21 @@ fn two_followers_share_the_one_view_built_for_the_change() {
 fn a_saved_configuration_reaches_a_follower_without_a_restart() {
     let at = path("config");
     let file = at.with_extension("toml");
-    let one = "[[project]]\nid = \"ankh\"\ntracker = \"fake\"\nname = \"city/ankh\"\n\n\
-               [[group]]\nid = \"watch\"\nprojects = [\"ankh\"]\nqueue_low = 0\n";
-    std::fs::write(&file, one).expect("write");
+    let group = "[[group]]\nid = \"watch\"\nprojects = [\"ankh\"]\n\
+                 does = [\"refine\"]\nagent = \"clerk\"\n";
+    let one = format!(
+        "[[project]]\nid = \"ankh\"\nrepo = \"fake:city/ankh\"\npath = \"/srv/ankh\"\n\n\
+         [[agent]]\nid = \"clerk\"\nruntime = \"fake\"\nmodel = \"hex\"\n\n{group}"
+    );
+    std::fs::write(&file, &one).expect("write");
     let mut host = Host::new(World::default(), Vec::new(), Box::new(Memory::default()));
-    temet_work::config::prepare(host.world(), &file, one)
+    temet_work::config::prepare(host.world(), &file, &one)
         .expect("prepared")
         .apply(&mut host, &file, now_ms())
         .expect("applied");
     let mut daemon = Daemon::new(host, now_ms);
     daemon
-        .watch_config(file.clone(), one.into())
+        .watch_config(file.clone(), one.clone())
         .expect("watched");
     let listener = socket::bind(&at).expect("bind");
     daemon.take_requests(socket::listen_on_with(listener, daemon.views()));
@@ -282,11 +286,8 @@ fn a_saved_configuration_reaches_a_follower_without_a_restart() {
     });
     let mut follower = watch(&at);
     // The group goes from the file, and so from the view: it has nothing in
-    // the loop, and with queue_low 0 it started no investigation.
-    let two = one.replace(
-        "[[group]]\nid = \"watch\"\nprojects = [\"ankh\"]\nqueue_low = 0\n",
-        "",
-    );
+    // the loop, and as it only refines it started no investigation.
+    let two = one.replace(group, "");
     std::fs::write(&file, two).expect("write");
     // The watch's first read may land while the file is half written, and its
     // view say so first; the save's own read follows it.

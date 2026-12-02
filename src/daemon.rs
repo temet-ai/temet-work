@@ -106,6 +106,9 @@ pub struct Daemon {
     clock: fn() -> u64,
     /// The configuration file, once [`Daemon::watch_config`] names it.
     config: Option<Watched>,
+    /// Whether each save is held to this machine ([`true_here`]): outside the
+    /// test sandbox, or when a test asks ([`Daemon::check_here`]).
+    check_here: bool,
 }
 
 /// The time now, in milliseconds since the Unix epoch.
@@ -148,7 +151,14 @@ impl Daemon {
             blocking: Arc::new(Semaphore::new(BLOCKING)),
             clock,
             config: None,
+            check_here: crate::check::checks_here(),
         }
+    }
+
+    /// Holds each save of the configuration to this machine, or not, whatever
+    /// the sandbox says: for a test of the refusal.
+    pub fn check_here(&mut self, on: bool) {
+        self.check_here = on;
     }
 
     /// Applies the configuration at `path` again each time it is saved, from
@@ -160,10 +170,12 @@ impl Daemon {
     pub fn watch_config(&mut self, path: PathBuf, applied: String) -> std::io::Result<()> {
         let tx = self.tx.clone();
         let file = path.clone();
+        let check_here = self.check_here;
         crate::watch::watch(&path, move |heard| {
             let read = match heard {
                 Ok(()) => std::fs::read_to_string(&file)
-                    .map_err(|e| format!("{}: cannot read it: {e}", file.display())),
+                    .map_err(|e| format!("{}: cannot read it: {e}", file.display()))
+                    .and_then(|text| true_here(&file, text, check_here)),
                 Err(why) => Err(format!(
                     "{}: the daemon stopped watching it, so a save is not applied until it \
                      starts again: {why}",
@@ -455,35 +467,76 @@ fn answer(pending: Pending, reply: Reply) {
     pending.answer(reply);
 }
 
+/// `text`, the machine file at `file`, when every value in it is true of this
+/// machine; else why not, as `temet-work check` names it. Run where the file is
+/// read, away from the loop, since it asks git and each runtime's program.
+fn true_here(file: &std::path::Path, text: String, check_here: bool) -> Result<String, String> {
+    if !check_here {
+        return Ok(text);
+    }
+    let Ok(config) = crate::config::Config::parse(&text) else {
+        // The loop's own check says why it does not parse.
+        return Ok(text);
+    };
+    let untrue = crate::check::untrue(&config, &crate::check::Local, &crate::agent_program);
+    if untrue.is_empty() {
+        Ok(text)
+    } else {
+        Err(format!(
+            "{}: not true of this machine: {}",
+            file.display(),
+            untrue.join("; ")
+        ))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use temet_work_core::World;
     use temet_work_core::host::Memory;
     use temet_work_core::ids::{FolderId, GroupId};
+    use temet_work_core::model::FolderKind;
 
+    /// One project worked in one worktree, and a group that refines it. The
+    /// group comes last.
     const WATCH: &str = r#"
 [[project]]
 id = "ankh"
-tracker = "fake"
-name = "city/ankh"
+repo = "fake:city/ankh"
+path = "/srv/ankh"
 
-[[folder]]
-id = "ankh-1"
-project = "ankh"
-path = "/srv/ankh/1"
+[[agent]]
+id = "clerk"
+runtime = "fake"
+model = "hex"
 
 [[group]]
 id = "watch"
 projects = ["ankh"]
+does = ["refine"]
+agent = "clerk"
 "#;
+
+    /// [`WATCH`] without its group.
+    fn without_group() -> String {
+        WATCH
+            .split("[[group]]")
+            .next()
+            .expect("the file before its group")
+            .to_string()
+    }
 
     const PATH: &str = "config.toml";
 
     /// A loop over `text`, applied.
     fn daemon(text: &str) -> Daemon {
         let path = PathBuf::from(PATH);
-        let mut host = Host::new(World::default(), Vec::new(), Box::new(Memory::default()));
+        let world = World {
+            worktrees: Some("/srv/worktrees".into()),
+            ..World::default()
+        };
+        let mut host = Host::new(world, Vec::new(), Box::new(Memory::default()));
         crate::config::prepare(host.world(), &path, text)
             .expect("prepared")
             .apply(&mut host, &path, 0)
@@ -505,8 +558,7 @@ projects = ["ankh"]
     fn a_saved_file_is_applied() {
         let mut d = daemon(WATCH);
         assert!(d.host.world().groups.contains_key(&GroupId::new("watch")));
-        let without_group = WATCH.replace("[[group]]\nid = \"watch\"\nprojects = [\"ankh\"]\n", "");
-        saved(&mut d, Ok(&without_group));
+        saved(&mut d, Ok(&without_group()));
         assert!(!d.host.world().groups.contains_key(&GroupId::new("watch")));
     }
 
@@ -537,20 +589,23 @@ projects = ["ankh"]
             "{problem}"
         );
         assert_eq!(d.host.world().applied, applied, "nothing applied");
-        let good = WATCH.replace("path = \"/srv/ankh/1\"", "path = \"/srv/ankh/one\"");
+        let good = WATCH.replace("path = \"/srv/ankh\"", "path = \"/srv/ankh-morpork\"");
         saved(&mut d, Ok(&good));
         assert_eq!(d.host.problems().get(CONFIG_PROBLEM), None);
         assert_eq!(
-            d.host.world().folders[&FolderId::new("ankh-1")].path,
-            "/srv/ankh/one"
+            d.host.world().folders[&FolderId::new("ankh/1")].kind,
+            FolderKind::Worktree {
+                checkout: "/srv/ankh-morpork".into()
+            }
         );
     }
 
     #[test]
     fn the_same_text_again_applies_nothing() {
         let mut d = daemon(WATCH);
-        let more = format!(
-            "{WATCH}\n[[folder]]\nid = \"ankh-2\"\nproject = \"ankh\"\npath = \"/srv/ankh/2\"\n"
+        let more = WATCH.replace(
+            "path = \"/srv/ankh\"\n",
+            "path = \"/srv/ankh\"\nauthors = 2\n",
         );
         saved(&mut d, Ok(&more));
         let applied = d.host.world().applied;
@@ -558,7 +613,7 @@ projects = ["ankh"]
             d.host
                 .world()
                 .folders
-                .contains_key(&FolderId::new("ankh-2"))
+                .contains_key(&FolderId::new("ankh/2"))
         );
         // An editor's save says so more than once.
         saved(&mut d, Ok(&more));
@@ -586,7 +641,7 @@ projects = ["ankh"]
             d.host
                 .world()
                 .folders
-                .contains_key(&FolderId::new("ankh-1"))
+                .contains_key(&FolderId::new("ankh/1"))
         );
     }
 

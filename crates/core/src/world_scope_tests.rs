@@ -22,6 +22,8 @@ fn watch(projects: &[&str], areas: &[&str], milestones: &[&str]) -> Event {
         model: None,
         queue_low: None,
         investigate_every: None,
+        does: None,
+        agents: Default::default(),
     }
 }
 
@@ -304,6 +306,8 @@ fn a_merge_under_way_finishes_and_closes_after_its_issue_leaves_scope() {
         model: None,
         queue_low: None,
         investigate_every: None,
+        does: None,
+        agents: Default::default(),
     };
     assert_eq!(w.apply(&narrowed), vec![]);
     assert!(w.out_of_scope(&w.issues[&gld()]));
@@ -329,6 +333,8 @@ fn a_ready_issue_moved_into_another_groups_milestones_is_taken_by_that_group() {
         model: None,
         queue_low: None,
         investigate_every: None,
+        does: None,
+        agents: Default::default(),
     };
     let (mut w, _) = World::replay(&[
         group(&["m1"], 1),

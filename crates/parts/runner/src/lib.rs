@@ -16,12 +16,13 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
+use std::time::Duration;
 
 use temet_work_core::brief;
-use temet_work_core::ids::{AgentId, IssueId};
+use temet_work_core::ids::{AgentId, FolderId, IssueId, MachineId, ProjectId};
 use temet_work_core::launch::{AGENT_VAR, Launch, SECRET_VAR};
-use temet_work_core::model::{AgentState, Reading, Role};
+use temet_work_core::model::{AgentState, FolderKind, Reading, Role};
 use temet_work_core::sender::Digest;
 use temet_work_core::settings::{Choice, Scope};
 use temet_work_core::world::LOCAL;
@@ -33,6 +34,7 @@ pub use temet_work_core::work::Wake;
 
 pub mod contract;
 pub mod fake;
+pub mod prepare;
 pub mod reset;
 
 /// What the daemon types into an agent whose limit has reset.
@@ -56,6 +58,13 @@ pub const STOP_AGAIN_MS: u64 = 60_000;
 /// for before then is refused with the reason the last one failed, so a runner
 /// that cannot be reached is not asked again at every batch.
 pub const START_AGAIN_MS: u64 = 60_000;
+
+/// How long the runner part waits after a work folder's preparation for an
+/// issue failed, or found a main folder not clean on its default branch,
+/// before it prepares that folder for that issue again: a minute. The loop
+/// asks after every batch; an ask before then is answered with the last
+/// reason. Starts of terminals on the folder's machine are not held back.
+pub const PREPARE_AGAIN_MS: u64 = 60_000;
 
 /// How long after a send that failed, such as one to an agent in a turn or at
 /// a prompt, the message is tried again if the agent's terminal has not
@@ -224,6 +233,21 @@ pub trait Runner: Send + Sync {
         Err(RunnerError::NotBuilt(
             "running a program to its end without a terminal".into(),
         ))
+    }
+
+    /// Runs `program` as [`Runner::exec`] does, giving it up to `limit` to
+    /// finish: for a program that may take longer than the runner's own limit
+    /// on `exec`, such as a worktree's fetch and the project's setup
+    /// ([`prepare::WITHIN`]). A runner whose `exec` has no limit of its own
+    /// runs it with `exec`.
+    fn exec_within(
+        &self,
+        machine: Option<&str>,
+        program: &Program,
+        limit: Duration,
+    ) -> Result<String, RunnerError> {
+        let _ = limit;
+        self.exec(machine, program)
     }
 
     /// Types `text` and presses Enter. With `only_if_idle`, a terminal in a turn
@@ -503,6 +527,34 @@ enum Called {
         agent: String,
         result: Result<String, RunnerError>,
     },
+    /// A work folder's preparation for an issue.
+    Prepared(Prepared),
+    /// A main folder's switch back to its default branch: what its program
+    /// printed, or why it could not run.
+    SwitchedBack {
+        machine: MachineId,
+        path: String,
+        result: Result<String, RunnerError>,
+    },
+    /// A worktree's removal: what its program printed, or why it could not run.
+    Removed {
+        folder: FolderId,
+        machine: MachineId,
+        path: String,
+        result: Result<String, RunnerError>,
+    },
+}
+
+/// A work folder's preparation for an issue that came back: the verdict of
+/// its git program, and of the setup after it when that one was done, or why
+/// one of them could not run. `None` when a program printed no verdict.
+#[derive(Clone)]
+struct Prepared {
+    folder: FolderId,
+    issue: IssueId,
+    machine: MachineId,
+    path: String,
+    result: Result<Option<prepare::Said>, RunnerError>,
 }
 
 /// A stop of an agent's terminal that came back.
@@ -644,6 +696,41 @@ pub struct Runners {
     read_at: BTreeMap<String, u64>,
     /// The agents whose session a read's work is reading.
     usage_reads: BTreeSet<String>,
+    /// The work folders whose preparation is running. A folder is prepared
+    /// once at a time: the loop asks again after every batch.
+    preparing: BTreeSet<FolderId>,
+    /// The last preparation of each folder for each issue that failed, or
+    /// found a main folder not clean on its default branch. That folder is
+    /// prepared for that issue again once [`PREPARE_AGAIN_MS`] has passed;
+    /// an ask before then, or while the next try runs, is answered with its
+    /// reason.
+    unprepared: BTreeMap<(FolderId, IssueId), Failure>,
+    /// A lock for each person's checkout on each machine, held while a
+    /// program adds, fetches into or removes one of its worktrees: two such
+    /// programs at once would each need a ref the other holds locked, as
+    /// `refs/remotes/origin/main` in a fetch, and git refuses the second.
+    checkouts: BTreeMap<(MachineId, String), Arc<Mutex<()>>>,
+    /// Main folders a switch back after a merge left where they were, by
+    /// machine and path, with why. Each is listed under Problems until the
+    /// folder is next found clean on its default branch, by a switch back or
+    /// a preparation.
+    not_switched: BTreeMap<(MachineId, String), String>,
+    /// The main folders whose switch back is running, by machine and path. A
+    /// folder is switched back once at a time: the loop asks again after every
+    /// batch until the switch back is reported finished.
+    switching: BTreeSet<(MachineId, String)>,
+    /// The last switch back of each main folder that failed, by machine and
+    /// path. It is tried again once [`PREPARE_AGAIN_MS`] has passed; an ask
+    /// before then, or while the next try runs, is answered with its reason.
+    unswitched: BTreeMap<(MachineId, String), Failure>,
+    /// The work folders whose worktree's removal is running. A worktree is
+    /// removed once at a time: the loop asks again after every batch until
+    /// its removal is reported done.
+    removing: BTreeSet<FolderId>,
+    /// The last removal of each folder's worktree that failed. It is tried
+    /// again once [`PREPARE_AGAIN_MS`] has passed; an ask before then, or
+    /// while the next try runs, is answered with its reason.
+    unremoved: BTreeMap<FolderId, Failure>,
 }
 
 /// The folder of the daemon's own programs, read once when the part is made:
@@ -1990,6 +2077,402 @@ impl Runners {
         }
     }
 
+    /// Work that calls `run` with the runner at `runner` and `machine` (none
+    /// for this one), holding the lock of the person's checkout at `checkout`
+    /// on that machine when one is given, and brings back what `run` returns,
+    /// or `lost` with why the work panicked.
+    fn git_work<T: std::any::Any + Send>(
+        &mut self,
+        runner: usize,
+        machine: &MachineId,
+        checkout: Option<&str>,
+        run: impl FnOnce(&dyn Runner, Option<&str>) -> T + Send + 'static,
+        lost: impl FnOnce(RunnerError) -> T + Send + 'static,
+    ) -> Work {
+        let lock = checkout.map(|c| {
+            Arc::clone(
+                self.checkouts
+                    .entry((machine.clone(), c.to_string()))
+                    .or_default(),
+            )
+        });
+        let held = Arc::clone(&self.adapters[runner].runner);
+        let on = (machine.0 != LOCAL).then(|| machine.0.clone());
+        Work::blocking_or(
+            move || {
+                let _one_at_a_time = lock
+                    .as_ref()
+                    .map(|l| l.lock().unwrap_or_else(PoisonError::into_inner));
+                run(held.as_ref(), on.as_deref())
+            },
+            move |why| lost(panicked(why)),
+        )
+    }
+
+    /// Makes `folder` ready for `issue`'s author ([`Effect::Prepare`]), on its
+    /// machine, in work: a worktree is made when missing, fetched and put at
+    /// its default branch's head, detached, with nothing uncommitted; a main
+    /// folder is checked to be clean on its default branch and is not
+    /// changed. Then the project's `setup` runs there. While the folder's
+    /// preparation runs, or within [`PREPARE_AGAIN_MS`] of one for this issue
+    /// that failed, it is answered with that one's reason and nothing runs.
+    fn prepare(
+        &mut self,
+        world: &World,
+        issue: &IssueId,
+        folder: &FolderId,
+        now_ms: u64,
+    ) -> Outcome {
+        let last = self.unprepared.get(&(folder.clone(), issue.clone()));
+        if self.preparing.contains(folder) {
+            return last.map_or_else(Outcome::done, |f| Outcome::Failed(f.why.clone()));
+        }
+        if let Some(f) = last
+            && now_ms < f.at_ms.saturating_add(PREPARE_AGAIN_MS)
+        {
+            return Outcome::Failed(f.why.clone());
+        }
+        let Some(f) = world.folders.get(folder) else {
+            return Outcome::Failed(format!("no work folder {folder} is known"));
+        };
+        let (git, checkout) = match &f.kind {
+            // A hand-made clone is given to its author as it is.
+            FolderKind::Clone => return Outcome::done(),
+            FolderKind::Worktree { checkout } => (
+                prepare::worktree(checkout, &f.path, &worktrees_of(world)),
+                Some(checkout.as_str()),
+            ),
+            FolderKind::Main => (prepare::main_folder(&f.path), None),
+        };
+        let setup = world
+            .text_at(&Scope::Project(f.project.clone()), None, "setup")
+            .filter(|s| !s.trim().is_empty())
+            .map(|s| prepare::setup(&f.path, &s));
+        let runner = match self.pick(world, &Scope::Task(issue.clone()), Role::Author) {
+            Ok(i) => i,
+            Err(e) => return Outcome::Failed(e),
+        };
+        self.preparing.insert(folder.clone());
+        let machine = f.machine.clone();
+        let done = Prepared {
+            folder: folder.clone(),
+            issue: issue.clone(),
+            machine: machine.clone(),
+            path: f.path.clone(),
+            result: Ok(None),
+        };
+        let lost = done.clone();
+        let work = self.git_work(
+            runner,
+            &machine,
+            checkout,
+            move |held, on| {
+                let git = held.exec_within(on, &git, prepare::WITHIN);
+                let result = match git.map(|out| prepare::said(&out)) {
+                    Ok(Some(prepare::Said::Done)) => match &setup {
+                        Some(setup) => held
+                            .exec_within(on, setup, prepare::WITHIN)
+                            .map(|out| prepare::said(&out)),
+                        None => Ok(Some(prepare::Said::Done)),
+                    },
+                    other => other,
+                };
+                Called::Prepared(Prepared { result, ..done })
+            },
+            move |e| {
+                Called::Prepared(Prepared {
+                    result: Err(e),
+                    ..lost
+                })
+            },
+        );
+        Outcome::later(work)
+    }
+
+    /// Takes in a preparation that came back: the folder is reported prepared
+    /// for the issue, or the reason it is not is kept for
+    /// [`PREPARE_AGAIN_MS`] and the effect fails with it, listed under
+    /// Problems.
+    fn after_prepare(&mut self, prepared: Prepared, now_ms: u64) -> Outcome {
+        let Prepared {
+            folder,
+            issue,
+            machine,
+            path,
+            result,
+        } = prepared;
+        self.preparing.remove(&folder);
+        let place = place(&machine);
+        let why = match result {
+            Ok(Some(prepare::Said::Done)) => {
+                eprintln!("prepared: {folder} ({path}{place}) for {issue}");
+                self.unprepared.remove(&(folder.clone(), issue.clone()));
+                self.not_switched.remove(&(machine, path));
+                return Outcome::Done {
+                    events: vec![Event::FolderPrepared { folder, issue }],
+                    effects: Vec::new(),
+                };
+            }
+            Ok(Some(prepare::Said::Waits {
+                default,
+                branch,
+                uncommitted,
+            })) => {
+                // Back on its default branch: a switch back's line is out of
+                // date, and this one says what the folder still waits on.
+                if branch.as_deref() == Some(default.as_str()) {
+                    self.not_switched.remove(&(machine.clone(), path.clone()));
+                }
+                format!(
+                    "{issue} waits: {}",
+                    prepare::waits_why(&path, &place, &default, branch.as_deref(), uncommitted)
+                )
+            }
+            Ok(Some(prepare::Said::Failed { what, last })) => {
+                prepare::failed_why(&what, &place, &last)
+            }
+            Ok(None) => format!("cannot prepare {path}{place}: its program printed no verdict"),
+            Err(e) => format!("cannot prepare {path}{place}: {e}"),
+        };
+        eprintln!("not prepared: {folder} for {issue}: {why}");
+        self.unprepared.insert(
+            (folder, issue),
+            Failure {
+                at_ms: now_ms,
+                why: why.clone(),
+            },
+        );
+        Outcome::Failed(why)
+    }
+
+    /// Switches the main folder at `path` on `machine` back to its default
+    /// branch after its issue merged ([`Effect::SwitchBack`]), in work, when
+    /// nothing there is uncommitted. While its switch back runs, or within
+    /// [`PREPARE_AGAIN_MS`] of one that failed, it is answered with that one's
+    /// reason and nothing runs.
+    fn switch_back(
+        &mut self,
+        world: &World,
+        machine: &MachineId,
+        path: &str,
+        now_ms: u64,
+    ) -> Outcome {
+        let key = (machine.clone(), path.to_string());
+        let last = self.unswitched.get(&key);
+        if self.switching.contains(&key) {
+            return last.map_or_else(Outcome::done, |f| Outcome::Failed(f.why.clone()));
+        }
+        if let Some(f) = last
+            && now_ms < f.at_ms.saturating_add(PREPARE_AGAIN_MS)
+        {
+            return Outcome::Failed(f.why.clone());
+        }
+        let scope = world
+            .folders
+            .values()
+            .find(|f| f.machine == *machine && f.path == path)
+            .map_or(Scope::Global, |f| Scope::Project(f.project.clone()));
+        let runner = match self.pick(world, &scope, Role::Author) {
+            Ok(i) => i,
+            Err(e) => return Outcome::Failed(e),
+        };
+        self.switching.insert(key);
+        let program = prepare::switch_back(path);
+        let (m, p) = (machine.clone(), path.to_string());
+        let (lost_m, lost_p) = (machine.clone(), path.to_string());
+        Outcome::later(self.git_work(
+            runner,
+            machine,
+            None,
+            move |held, on| Called::SwitchedBack {
+                machine: m,
+                path: p,
+                result: held.exec_within(on, &program, prepare::WITHIN),
+            },
+            move |e| Called::SwitchedBack {
+                machine: lost_m,
+                path: lost_p,
+                result: Err(e),
+            },
+        ))
+    }
+
+    /// Takes in a switch back that came back. One that ran to its end is
+    /// reported finished ([`Event::SwitchBackFinished`]), whether it switched
+    /// the folder or left it where it was because something there is
+    /// uncommitted; one that left it is listed under Problems, with why, until
+    /// the folder is next found clean on its default branch. One that failed
+    /// is not reported: its reason is kept for [`PREPARE_AGAIN_MS`] and the
+    /// effect fails with it, listed under Problems.
+    fn after_switch_back(
+        &mut self,
+        machine: MachineId,
+        path: String,
+        result: Result<String, RunnerError>,
+        now_ms: u64,
+    ) -> Outcome {
+        let key = (machine.clone(), path.clone());
+        self.switching.remove(&key);
+        let place = place(&machine);
+        let not = |why: String| {
+            format!("{path}{place} was not switched back to its default branch: {why}")
+        };
+        let finished = Outcome::Done {
+            events: vec![Event::SwitchBackFinished {
+                machine: machine.clone(),
+                path: path.clone(),
+            }],
+            effects: Vec::new(),
+        };
+        let why = match result.map(|out| prepare::said(&out)) {
+            Ok(Some(prepare::Said::Done)) => {
+                eprintln!("switched back: {path}{place}");
+                self.not_switched.remove(&key);
+                self.unswitched.remove(&key);
+                return finished;
+            }
+            Ok(Some(prepare::Said::Waits {
+                default,
+                branch,
+                uncommitted,
+            })) => {
+                let files = if uncommitted == 1 { "file" } else { "files" };
+                let on = branch.map_or_else(
+                    || "no branch (HEAD detached)".to_string(),
+                    |b| format!("branch {b}"),
+                );
+                let why = format!(
+                    "{path}{place} stays on {on}, not {default}: it has {uncommitted} \
+                     uncommitted {files}, and only a clean folder is switched back"
+                );
+                eprintln!("not switched back: {why}");
+                self.not_switched.insert(key.clone(), why);
+                self.unswitched.remove(&key);
+                return finished;
+            }
+            Ok(Some(prepare::Said::Failed { what, last })) => {
+                not(prepare::failed_why(&what, &place, &last))
+            }
+            Ok(None) => not("its program printed no verdict".into()),
+            Err(e) => not(e.to_string()),
+        };
+        eprintln!("not switched back: {why}");
+        self.unswitched.insert(
+            key,
+            Failure {
+                at_ms: now_ms,
+                why: why.clone(),
+            },
+        );
+        Outcome::Failed(why)
+    }
+
+    /// Removes the worktree of `folder` at `path` of the checkout at
+    /// `checkout` on `machine` ([`Effect::RemoveWorktree`]), in work,
+    /// whatever it holds, and prunes the checkout's list of worktrees. While
+    /// its removal runs, or within [`PREPARE_AGAIN_MS`] of one that failed,
+    /// it is answered with that one's reason and nothing runs.
+    #[allow(clippy::too_many_arguments)]
+    fn remove_worktree(
+        &mut self,
+        world: &World,
+        folder: &FolderId,
+        project: &ProjectId,
+        machine: &MachineId,
+        checkout: &str,
+        path: &str,
+        now_ms: u64,
+    ) -> Outcome {
+        let last = self.unremoved.get(folder);
+        if self.removing.contains(folder) {
+            return last.map_or_else(Outcome::done, |f| Outcome::Failed(f.why.clone()));
+        }
+        if let Some(f) = last
+            && now_ms < f.at_ms.saturating_add(PREPARE_AGAIN_MS)
+        {
+            return Outcome::Failed(f.why.clone());
+        }
+        let runner = match self.pick(world, &Scope::Project(project.clone()), Role::Author) {
+            Ok(i) => i,
+            Err(e) => return Outcome::Failed(e),
+        };
+        self.removing.insert(folder.clone());
+        let program = prepare::remove_worktree(checkout, path, &worktrees_of(world));
+        let (f, m, p) = (folder.clone(), machine.clone(), path.to_string());
+        let (lost_f, lost_m, lost_p) = (folder.clone(), machine.clone(), path.to_string());
+        Outcome::later(self.git_work(
+            runner,
+            machine,
+            Some(checkout),
+            move |held, on| Called::Removed {
+                folder: f,
+                machine: m,
+                path: p,
+                result: held.exec_within(on, &program, prepare::WITHIN),
+            },
+            move |e| Called::Removed {
+                folder: lost_f,
+                machine: lost_m,
+                path: lost_p,
+                result: Err(e),
+            },
+        ))
+    }
+
+    /// Takes in a removal that came back: the worktree is reported removed
+    /// ([`Event::WorktreeRemoved`]), or the reason it is not is kept for
+    /// [`PREPARE_AGAIN_MS`] and the effect fails with it, listed under
+    /// Problems. One that failed while the configuration lists no work folder
+    /// on its machine, which may be retired, would fail for good: it is
+    /// reported given up ([`Event::WorktreeLeft`]) and not tried again.
+    fn after_remove(
+        &mut self,
+        world: &World,
+        folder: FolderId,
+        machine: &MachineId,
+        path: &str,
+        result: Result<String, RunnerError>,
+        now_ms: u64,
+    ) -> Outcome {
+        self.removing.remove(&folder);
+        let place = place(machine);
+        let why = match result.map(|out| prepare::said(&out)) {
+            Ok(Some(prepare::Said::Done)) => {
+                eprintln!("removed: the worktree {path}{place}");
+                self.unremoved.remove(&folder);
+                return Outcome::Done {
+                    events: vec![Event::WorktreeRemoved { folder }],
+                    effects: Vec::new(),
+                };
+            }
+            Ok(Some(prepare::Said::Failed { what, last })) => {
+                prepare::failed_why(&what, &place, &last)
+            }
+            Ok(_) => format!("cannot remove {path}{place}: its program printed no verdict"),
+            Err(e) => format!("cannot remove {path}{place}: {e}"),
+        };
+        if !world.machine_listed(machine) {
+            eprintln!(
+                "given up: the worktree {path}{place}, as the configuration lists no work \
+                 folder on {machine}: {why}"
+            );
+            self.unremoved.remove(&folder);
+            return Outcome::Done {
+                events: vec![Event::WorktreeLeft { folder }],
+                effects: Vec::new(),
+            };
+        }
+        eprintln!("not removed: {why}");
+        self.unremoved.insert(
+            folder,
+            Failure {
+                at_ms: now_ms,
+                why: why.clone(),
+            },
+        );
+        Outcome::Failed(why)
+    }
+
     /// What an agent's terminal shows now, read here: for tests, which have
     /// no loop to keep free.
     #[cfg(test)]
@@ -2104,6 +2587,15 @@ fn daemon_env(
 /// The variable that tells `temet-work` how to reach the daemon.
 const DAEMON_VAR: &str = "TEMET_WORK_DAEMON";
 
+/// ` on MACHINE` after a path on another machine; nothing on this one.
+fn place(machine: &MachineId) -> String {
+    if machine.0 == LOCAL {
+        String::new()
+    } else {
+        format!(" on {}", machine.0)
+    }
+}
+
 /// The SHA-256 digest of a secret, the form the log and the core keep.
 pub fn digest(secret: &str) -> Digest {
     use sha2::Digest as _;
@@ -2137,6 +2629,7 @@ impl Part for Runners {
             key: "runner".into(),
             allowed: self.ids().into_iter().map(String::from).collect(),
             default: self.default_id().map(String::from),
+            takes: Default::default(),
         }]
     }
 
@@ -2169,6 +2662,7 @@ impl Part for Runners {
             .filter_map(|a| a.feed.problem())
             .chain(self.stop_problems())
             .chain(self.starting_problems())
+            .chain(self.not_switched.values().cloned())
             .collect();
         (!problems.is_empty()).then(|| problems.join("; "))
     }
@@ -2398,6 +2892,40 @@ impl Part for Runners {
         for at in self.send_again.values() {
             next.at(*at);
         }
+        // A folder's next preparation for an issue whose last one failed: the
+        // loop asks for it again in the batch this wakes. A reason is kept
+        // while its issue holds the folder, so an ask while the next try runs
+        // is answered with it.
+        self.unprepared.retain(|(f, i), fail| {
+            now_ms < fail.at_ms.saturating_add(PREPARE_AGAIN_MS)
+                || world
+                    .folders
+                    .get(f)
+                    .is_some_and(|f| f.holder.as_ref() == Some(i))
+        });
+        for fail in self.unprepared.values() {
+            next.at(fail.at_ms.saturating_add(PREPARE_AGAIN_MS));
+        }
+        // A worktree's next removal after one that failed, the same way: its
+        // reason is kept while the loop still asks for the removal.
+        self.unremoved.retain(|f, fail| {
+            now_ms < fail.at_ms.saturating_add(PREPARE_AGAIN_MS)
+                || world.folders.get(f).is_some_and(|f| f.removing.is_some())
+        });
+        for fail in self.unremoved.values() {
+            next.at(fail.at_ms.saturating_add(PREPARE_AGAIN_MS));
+        }
+        // A main folder's next switch back after one that failed, the same way.
+        self.unswitched.retain(|(m, p), fail| {
+            now_ms < fail.at_ms.saturating_add(PREPARE_AGAIN_MS)
+                || world
+                    .folders
+                    .values()
+                    .any(|f| f.switch_back.is_some() && f.machine == *m && f.path == *p)
+        });
+        for fail in self.unswitched.values() {
+            next.at(fail.at_ms.saturating_add(PREPARE_AGAIN_MS));
+        }
         let live = |agent: &String| {
             let id = AgentId::new(agent.clone());
             seen.get(&id) != Some(&AgentState::Ended)
@@ -2477,6 +3005,18 @@ impl Part for Runners {
                 }
                 Outcome::done()
             }
+            Called::Prepared(prepared) => self.after_prepare(prepared, now_ms),
+            Called::SwitchedBack {
+                machine,
+                path,
+                result,
+            } => self.after_switch_back(machine, path, result, now_ms),
+            Called::Removed {
+                folder,
+                machine,
+                path,
+                result,
+            } => self.after_remove(world, folder, &machine, &path, result, now_ms),
         }
     }
 
@@ -2487,8 +3027,17 @@ impl Part for Runners {
             .collect()
     }
 
-    fn carry_out(&mut self, effect: &Effect, world: &World, _now_ms: u64) -> Outcome {
+    fn carry_out(&mut self, effect: &Effect, world: &World, now_ms: u64) -> Outcome {
         match effect {
+            Effect::Prepare { issue, folder } => self.prepare(world, issue, folder, now_ms),
+            Effect::SwitchBack { machine, path } => self.switch_back(world, machine, path, now_ms),
+            Effect::RemoveWorktree {
+                folder,
+                project,
+                machine,
+                checkout,
+                path,
+            } => self.remove_worktree(world, folder, project, machine, checkout, path, now_ms),
             Effect::Run {
                 launch,
                 runtime,
@@ -2533,7 +3082,8 @@ impl Part for Runners {
                 // since replaced, which the reviewer must not act on: this one
                 // takes its place. A reminder stays, and so does the same
                 // message, waiting or being sent.
-                let text = brief::next_round(i, *round, &world.pulled(i));
+                let notes = world.brief_notes(&world.repos_of(i), Role::Reviewer);
+                let text = brief::next_round(i, *round, &world.pulled(i), &notes);
                 self.outbox
                     .retain(|m| !(m.agent == reviewer.id.0 && m.tells && m.text != text));
                 self.queue(Message {
@@ -2559,6 +3109,16 @@ impl Part for Runners {
     }
 }
 
+/// The daemon's worktrees folder as the scripts take it: the one path under
+/// which they remove a folder, the same on every machine (decision 126). Empty
+/// when the world names none, and then they remove no folder.
+fn worktrees_of(world: &World) -> String {
+    world
+        .worktrees
+        .as_ref()
+        .map(|w| w.to_string_lossy().into_owned())
+        .unwrap_or_default()
+}
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2586,6 +3146,7 @@ mod tests {
             project: ProjectId::new("ankh"),
             machine: MachineId::new(LOCAL),
             path: ".".into(),
+            kind: Default::default(),
         });
         w.apply(&Event::IssueSynced {
             issue: IssueId::new("ankh", "1"),
@@ -2802,7 +3363,7 @@ mod tests {
             );
             let screen = part.screen(&reviewer.0).expect("screen");
             let i = &w.issues[&IssueId::new("ankh", "1")];
-            let text = brief::next_round(i, round, &w.pulled(i));
+            let text = brief::next_round(i, round, &w.pulled(i), &[]);
             assert!(screen.contains(&text), "{screen}");
             assert!(
                 screen.contains("- ankh (ankh-morpork/clock): pull request 7\n"),
@@ -2859,7 +3420,7 @@ mod tests {
         }
         let waiting: Vec<&str> = part.outbox.iter().map(|m| m.text.as_str()).collect();
         let i = &w.issues[&IssueId::new("ankh", "1")];
-        assert_eq!(waiting, [brief::next_round(i, 1, &w.pulled(i))]);
+        assert_eq!(waiting, [brief::next_round(i, 1, &w.pulled(i), &[])]);
         assert!(waiting[0].contains("pull request 8\n"), "{}", waiting[0]);
     }
 
@@ -2985,11 +3546,13 @@ mod tests {
     /// reviewer-1 on ankh#1 in terminal t1, reviewer-2 on ankh#2 in t2.
     fn two_in_review(part: &mut Runners) -> World {
         let mut w = world();
+        // A path of its own: no two issues ever hold one path.
         w.apply(&Event::FolderAdded {
             folder: FolderId::new("f2"),
             project: ProjectId::new("ankh"),
             machine: MachineId::new(LOCAL),
-            path: ".".into(),
+            path: "/srv/ankh/f2".into(),
+            kind: Default::default(),
         });
         w.apply(&Event::GroupCreated {
             group: GroupId::new("watch"),
@@ -3001,6 +3564,8 @@ mod tests {
             model: None,
             queue_low: None,
             investigate_every: None,
+            does: None,
+            agents: Default::default(),
         });
         w.apply(&Event::IssueSynced {
             issue: IssueId::new("ankh", "2"),
@@ -3113,7 +3678,8 @@ mod tests {
         let text = w.moved_brief(&moved).expect("a brief");
         assert!(screen.ends_with(&text), "{screen}");
         assert!(text.starts_with("A person moved you from ankh#1 to ankh#2"));
-        assert!(w.events(Some(&moved), &approve).is_ok(), "taken after it");
+        let taken = w.events(Some(&moved), &approve);
+        assert!(taken.is_ok(), "taken after it: {taken:?}");
         // Delivered once: the loop asks for no brief again.
         assert!(!w.missing().start.contains(&brief));
     }
@@ -3156,7 +3722,7 @@ mod tests {
             .screen(&t2)
             .expect("screen");
         let i = &w.issues[&IssueId::new("ankh", "2")];
-        let text = brief::next_round(i, 1, &w.pulled(i));
+        let text = brief::next_round(i, 1, &w.pulled(i), &[]);
         assert_eq!(screen.matches(&text).count(), 1, "the first only: {screen}");
     }
 
@@ -3335,6 +3901,8 @@ mod tests {
                 model: None,
                 queue_low: None,
                 investigate_every: None,
+                does: None,
+                agents: Default::default(),
             },
             // One reminder, a minute apart, read at the group's first project.
             Event::SettingSet {
@@ -3650,6 +4218,7 @@ mod tests {
             project: ProjectId::new("ankh"),
             machine: MachineId::new(machine),
             path: "/work".into(),
+            kind: Default::default(),
         });
         let fake = FakeRunner::default();
         let starts = fake.starts();
@@ -3701,6 +4270,7 @@ mod tests {
             project: ProjectId::new("ankh"),
             machine: MachineId::new(machine),
             path: "/work".into(),
+            kind: Default::default(),
         });
         let launch = w
             .launch(
@@ -3874,6 +4444,7 @@ mod tests {
             project: ProjectId::new("ankh"),
             machine: MachineId::new("lancre"),
             path: "/srv/lancre/ankh".into(),
+            kind: Default::default(),
         });
         let launch = w
             .launch(
@@ -5190,6 +5761,7 @@ mod tests {
             project: ProjectId::new("ankh"),
             machine: MachineId::new(LOCAL),
             path: "./f2".into(),
+            kind: Default::default(),
         });
         let (mut part, handle) = shared();
         let author = run(&mut part, &mut w, &["claude"]);
@@ -6357,12 +6929,15 @@ mod tests {
                 model: None,
                 queue_low: None,
                 investigate_every: None,
+                does: None,
+                agents: Default::default(),
             },
             Event::FolderAdded {
                 folder: FolderId::new("f1"),
                 project: ProjectId::new("ankh"),
                 machine: MachineId::new(LOCAL),
                 path: ".".into(),
+                kind: Default::default(),
             },
             Event::IssueSynced {
                 issue: IssueId::new("ankh", "1"),
@@ -6971,6 +7546,7 @@ mod tests {
                 project: ProjectId::new("ankh"),
                 machine: MachineId::new(LOCAL),
                 path: ".".into(),
+                kind: Default::default(),
             },
         ];
         events.extend(keys.iter().map(|key| Event::IssueSynced {
@@ -6991,6 +7567,8 @@ mod tests {
             model: None,
             queue_low: None,
             investigate_every: None,
+            does: None,
+            agents: Default::default(),
         });
         events
     }

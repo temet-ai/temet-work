@@ -15,6 +15,10 @@
 //! stop`, and the agent's row in SideNav says what became of it. Refine opens RefineDialog, whose
 //! Save sends `temet-work refine` and shows a refusal in the dialog. An overturn waits for #238's
 //! command, so the page passes DecisionRow no handler.
+//!
+//! The Projects bar's Add project opens AddProjectDialog: Read sends `read_repo`, the questions'
+//! Next sends `add_project` with `print`, and Add sends `add_project`, each answer or refusal
+//! shown in the dialog.
 
 use std::collections::HashMap;
 use std::rc::Rc;
@@ -57,6 +61,9 @@ use crate::composites::navigation::group_list::{GroupList, GroupListGroup};
 use crate::composites::navigation::page_header::{PageFact, PageHeader};
 use crate::composites::navigation::side_nav::{
     SideNav, SideNavAgent, SideNavArea, SideNavPlace, SideNavProject, move_area, move_project,
+};
+use crate::composites::projects::add_project_dialog::{
+    self, AddDraft, AddEvent, AddProjectDialog, AddScreen, AddSending,
 };
 
 /// What the Project page shows, in the shape of its parts' props.
@@ -353,6 +360,9 @@ pub fn refine_command(
 /// What a Save says when the window shows sample data, with no daemon to send to.
 pub const NO_DAEMON: &str = "no daemon to send the refine to: the window shows sample data";
 
+/// What any other command says when the window shows sample data.
+pub const SAMPLE_DATA: &str = "no daemon to send it to: the window shows sample data";
+
 /// An issue's RefineDialog while it is open: what it opened with and what is being sent. The
 /// dialog keeps the person's edit itself.
 pub struct Refining {
@@ -447,6 +457,8 @@ pub struct Project {
     actions_focus: Option<FocusHandle>,
     /// The RefineDialog, while it is open.
     refining: Option<Refining>,
+    /// AddProjectDialog's screen, answers and what it sent, while it is open.
+    adding: Option<AddDraft>,
     /// The issue the pane held before the one it holds now, which closes while the new one opens.
     previous: Option<SharedString>,
     /// The tab the previous issue's pane was on, which it closes on.
@@ -498,6 +510,7 @@ impl Project {
             sender: None,
             actions_focus: None,
             refining: None,
+            adding: None,
             previous: None,
             previous_tab: None,
             left_at: None,
@@ -949,9 +962,7 @@ impl Project {
             None => why,
         };
         let Some(sender) = self.sender.clone() else {
-            self.sent(Err(prefix(
-                "no daemon to send it to: the window shows sample data".into(),
-            )));
+            self.sent(Err(prefix(SAMPLE_DATA.into())));
             return;
         };
         let task = sender(command, cx);
@@ -1207,6 +1218,162 @@ impl Project {
         }
     }
 
+    /// Opens AddProjectDialog on its first screen, empty.
+    pub fn open_add(&mut self) {
+        self.adding = Some(AddDraft::default());
+    }
+
+    /// AddProjectDialog's screen, answers and what it sent, while it is open.
+    pub fn adding(&self) -> Option<&AddDraft> {
+        self.adding.as_ref()
+    }
+
+    /// Shows AddProjectDialog as `draft` has it, or closes it with none: for drawing a screen
+    /// without a daemon.
+    pub fn set_adding(&mut self, draft: Option<AddDraft>) {
+        self.adding = draft;
+    }
+
+    /// Acts on a press or an edit in AddProjectDialog. Read sends `read_repo` for the source as
+    /// typed; Next moves from the source to the questions once the source is read, and from the
+    /// questions sends `add_project` with `print` once every needed answer reads; Add sends
+    /// `add_project`. Back keeps the answers. Nothing is sent, and the dialog does not close,
+    /// while an answer is awaited.
+    pub fn add_event(&mut self, event: &AddEvent, cx: &mut Context<Self>) {
+        let Some(d) = &mut self.adding else {
+            return;
+        };
+        let busy = d.sending.is_some();
+        let send = match event {
+            AddEvent::Source(text) => {
+                d.source = text.clone();
+                None
+            }
+            AddEvent::Answer(flag, text) => {
+                d.answers.insert(*flag, text.clone());
+                None
+            }
+            _ if busy => None,
+            AddEvent::Close => {
+                self.adding = None;
+                None
+            }
+            AddEvent::Back => {
+                d.not_done = None;
+                d.screen = match d.screen {
+                    AddScreen::Files => {
+                        d.files = None;
+                        AddScreen::Questions
+                    }
+                    _ => AddScreen::Source,
+                };
+                None
+            }
+            AddEvent::Read => {
+                let source = d.source.trim().to_string();
+                (!source.is_empty())
+                    .then_some((AddSending::Read, Command::ReadRepo { source, path: None }))
+            }
+            AddEvent::Next if d.screen == AddScreen::Source => {
+                if d.says().is_some() {
+                    d.screen = AddScreen::Questions;
+                    d.not_done = None;
+                }
+                None
+            }
+            AddEvent::Next if d.screen == AddScreen::Questions => {
+                let says = d.says().cloned().unwrap_or_default();
+                let asked = add_project_dialog::asked(&says, &d.answers);
+                add_project_dialog::answers(&d.source, &asked, &d.answers).map(|answers| {
+                    (
+                        AddSending::Print,
+                        Command::AddProject {
+                            answers,
+                            print: true,
+                        },
+                    )
+                })
+            }
+            AddEvent::Add if d.files.is_some() && d.done.is_none() => {
+                let says = d.says().cloned().unwrap_or_default();
+                let asked = add_project_dialog::asked(&says, &d.answers);
+                add_project_dialog::answers(&d.source, &asked, &d.answers).map(|answers| {
+                    (
+                        AddSending::Add,
+                        Command::AddProject {
+                            answers,
+                            print: false,
+                        },
+                    )
+                })
+            }
+            AddEvent::Next | AddEvent::Add => None,
+        };
+        if let Some((sending, command)) = send {
+            self.add_send(sending, command, cx);
+        }
+    }
+
+    /// Sends what AddProjectDialog asked for with the page's sender; its button is busy until the
+    /// answer.
+    fn add_send(&mut self, sending: AddSending, command: Command, cx: &mut Context<Self>) {
+        let Some(d) = &mut self.adding else {
+            return;
+        };
+        let Some(sender) = self.sender.clone() else {
+            d.not_done = Some(SAMPLE_DATA.into());
+            return;
+        };
+        d.sending = Some(sending);
+        d.not_done = None;
+        let task = sender(command, cx);
+        cx.spawn(async move |page, cx| {
+            let answer = task.await;
+            page.update(cx, |page, cx| {
+                page.add_answered(sending, answer);
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// The daemon's answer to what AddProjectDialog sent. A read lists what the repository says
+    /// and fills the id it gives, unless the person typed another; the print shows both files on
+    /// the last screen; Add's answer shows what it did. A refusal shows in the dialog.
+    fn add_answered(&mut self, sending: AddSending, answer: Result<String, String>) {
+        let Some(d) = &mut self.adding else {
+            return;
+        };
+        d.sending = None;
+        let text = match answer {
+            Ok(text) => text,
+            Err(why) => {
+                // A refusal of Add that names a question goes back to it, marked.
+                if sending == AddSending::Add && !add_project_dialog::named(&why).is_empty() {
+                    d.screen = AddScreen::Questions;
+                    d.files = None;
+                }
+                d.not_done = Some(why.into());
+                return;
+            }
+        };
+        match sending {
+            AddSending::Read => {
+                match serde_json::from_str::<temet_work_core::files::RepoSays>(&text) {
+                    // Its id is the repository's, as `temet-work add` takes it.
+                    Ok(says) => d.read = Some((d.source.trim().to_string().into(), says)),
+                    Err(e) => d.not_done = Some(format!("can't read the reply: {e}").into()),
+                }
+            }
+            AddSending::Print => {
+                d.files = Some(text.into());
+                d.screen = AddScreen::Files;
+            }
+            AddSending::Add => d.done = Some(text.into()),
+        }
+    }
+
     /// The issue open in the pane, with its milestone's row, when the view lists it.
     fn shown(&self) -> Option<&IssueSummary> {
         self.summary(self.selected.as_ref()?)
@@ -1393,6 +1560,21 @@ impl Project {
         }
         StatusBar::new().start(start)
     }
+
+    /// AddProjectDialog, while it is open.
+    fn add_dialog(&self, page: &gpui::WeakEntity<Project>) -> Option<AddProjectDialog> {
+        let draft = self.adding.clone()?;
+        let page = page.clone();
+        Some(AddProjectDialog::new(draft).is_open(true).on_event(
+            move |event: &AddEvent, _: &mut Window, cx: &mut App| {
+                page.update(cx, |p, cx| {
+                    p.add_event(event, cx);
+                    cx.notify();
+                })
+                .ok();
+            },
+        ))
+    }
 }
 
 impl Render for Project {
@@ -1470,11 +1652,28 @@ impl Render for Project {
             })
             .collect();
         let status = self.status_bar(&page);
+        let open_add = {
+            let page = page.clone();
+            move |_: &mut Window, cx: &mut App| {
+                page.update(cx, |p, cx| {
+                    p.open_add();
+                    cx.notify();
+                })
+                .ok();
+            }
+        };
+        let add = self.add_dialog(&page);
         if self.blank {
             return self
-                .shell(SideNav::new(Vec::new()).product("temet-work"), &page)
+                .shell(
+                    SideNav::new(Vec::new())
+                        .product("temet-work")
+                        .on_add_project(open_add),
+                    &page,
+                )
                 .status(status)
                 .children(notice)
+                .children(add)
                 .into_any_element();
         }
 
@@ -1493,6 +1692,7 @@ impl Render for Project {
                 .here(self.shown().is_none())
                 .draggable_agents(true)
                 .collapsed(self.nav_collapsed)
+                .on_add_project(open_add)
                 .on_select(move |id: &SharedString, _: &mut Window, cx: &mut App| {
                     choose
                         .update(cx, |p, cx| {
@@ -1856,6 +2056,10 @@ impl Render for Project {
                 },
             )
         });
-        shell.children(refine).child(toaster).into_any_element()
+        shell
+            .children(refine)
+            .children(add)
+            .child(toaster)
+            .into_any_element()
     }
 }

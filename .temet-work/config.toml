@@ -1,0 +1,19 @@
+# How temet-work works on temet-work itself, true on any machine (docs/configuration.md).
+# Every key may be left out. Only a person changes this folder: `ready` refuses a pull
+# request that does (decision 121).
+
+[project]
+tracker = "github"  # the tracker that holds its issues, by its id in this build; the code host's own tracker when left out
+
+[checks]
+ci = true  # true: the project's own CI decides whether a pull request may merge; false: it has none, and the reviewer runs the plan's checks
+
+[merge]
+how = "squash"  # how a pull request merges: squash, merge or rebase
+
+[briefs]
+refiner = ".temet-work/briefs/refiner.md"  # a file in the repository whose text is added to this role's brief
+author = ".temet-work/briefs/author.md"  # a file in the repository whose text is added to this role's brief
+reviewer = ".temet-work/briefs/reviewer.md"  # a file in the repository whose text is added to this role's brief
+arbiter = ".temet-work/briefs/arbiter.md"  # a file in the repository whose text is added to this role's brief
+investigator = ".temet-work/briefs/investigator.md"  # a file in the repository whose text is added to this role's brief

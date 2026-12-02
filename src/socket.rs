@@ -764,9 +764,35 @@ pub fn answer_or_defer(
     peer: &Peer,
 ) -> Result<Answered, String> {
     let refused = |why| Ok(Answered::Now(Reply::Refused { why }));
+    // The window's Add project: run as `temet-work add` runs, away from the
+    // loop, since it reads a repository and may clone, push and write the
+    // machine file (`crate::onboard`).
+    if matches!(
+        request.command,
+        temet_work_core::Command::ReadRepo { .. } | temet_work_core::Command::AddProject { .. }
+    ) {
+        if let Err(why) = host
+            .world()
+            .admit(&sender_of(request, peer), &request.command)
+        {
+            return refused(why);
+        }
+        if let Err(why) = host.world().events(request.by.as_ref(), &request.command) {
+            return refused(why);
+        }
+        let command = request.command.clone();
+        return Ok(Answered::Later(Box::new(
+            move || match crate::onboard::answer(&command, &crate::onboard::Cli) {
+                Ok(text) => Reply::Done { text },
+                Err(why) => Reply::Refused { why },
+            },
+        )));
+    }
     let waits = matches!(
         request.command,
-        temet_work_core::Command::File { .. } | temet_work_core::Command::Refine { .. }
+        temet_work_core::Command::File { .. }
+            | temet_work_core::Command::Refine { .. }
+            | temet_work_core::Command::Ready { .. }
     );
     if waits {
         if let Err(why) = host
@@ -777,6 +803,7 @@ pub fn answer_or_defer(
         }
         return match &request.command {
             temet_work_core::Command::File { .. } => file(host, now_ms, request),
+            temet_work_core::Command::Ready { .. } => ready(host, now_ms, request, peer),
             _ => refine(host, now_ms, request),
         };
     }
@@ -937,17 +964,74 @@ fn answer_here(
                 }
                 _ => (),
             };
-            let text = request
-                .command
-                .issue()
-                .and_then(|i| host.world().issues.get(i))
-                .map_or_else(
-                    || "done".to_string(),
-                    |i| format!("{} is {}", i.id, temet_work_core::text::stage(i.stage)),
-                );
-            Ok(Reply::Done { text })
+            Ok(Reply::Done {
+                text: stage_reply(host.world(), &request.command),
+            })
         }
     }
+}
+
+/// The reply to a command that moved an issue: the stage it is at now.
+fn stage_reply(world: &temet_work_core::World, command: &temet_work_core::Command) -> String {
+    command
+        .issue()
+        .and_then(|i| world.issues.get(i))
+        .map_or_else(
+            || "done".to_string(),
+            |i| format!("{} is {}", i.id, temet_work_core::text::stage(i.stage)),
+        )
+}
+
+/// Carries out an author's ready. The world's check gives the events; the
+/// pull request ready among them waits on the part that reads pull requests
+/// ([`temet_work_core::Effect::CheckReady`]), which refuses one whose change
+/// adds, edits or removes a file under `.temet-work/` and otherwise logs it,
+/// and the rest are logged after it. In a build where no part carries the
+/// check, such as one without the code host, the events are logged as before.
+/// The reply on success is the issue's stage.
+fn ready(host: &mut Host, now_ms: u64, request: &Request, peer: &Peer) -> Result<Answered, String> {
+    use temet_work_core::{Effect, Event};
+    let events = match host.world().events(request.by.as_ref(), &request.command) {
+        Ok(events) => events,
+        Err(why) => return Ok(Answered::Now(Reply::Refused { why })),
+    };
+    let Some(at) = events
+        .iter()
+        .position(|e| matches!(e, Event::PullRequestReady { .. }))
+    else {
+        return answer_here(host, now_ms, request, peer).map(Answered::Now);
+    };
+    let check = Effect::CheckReady {
+        event: Box::new(events[at].clone()),
+    };
+    // What the host answers when no part carries the check out
+    // (`Host::perform`).
+    let no_part = temet_work_core::host::no_part(&check);
+    let performed = host.perform(now_ms, &check)?;
+    let command = request.command.clone();
+    after(
+        host,
+        now_ms,
+        performed,
+        Box::new(move |host, now_ms, result| {
+            let rest: Vec<Event> = match result {
+                // The part logged the pull request ready.
+                Ok(_) => events
+                    .into_iter()
+                    .enumerate()
+                    .filter_map(|(i, e)| (i != at).then_some(e))
+                    .collect(),
+                Err(why) if why == no_part => events,
+                Err(why) => return Ok(Answered::Now(Reply::Refused { why })),
+            };
+            for event in rest {
+                host.handle(now_ms, event)?;
+            }
+            Ok(Answered::Now(Reply::Done {
+                text: stage_reply(host.world(), &command),
+            }))
+        }),
+    )
 }
 
 /// The reply to a person's stop of `agent`, once the daemon has asked for it:
@@ -1398,6 +1482,8 @@ mod tests {
                 model: None,
                 queue_low: None,
                 investigate_every: None,
+                does: None,
+                agents: Default::default(),
             },
             sync(false),
             sync(true),
@@ -1763,5 +1849,230 @@ mod tests {
             Ok(("omit/run/user/1000/temet-work/daemon.sock".into(), None))
         );
         assert_eq!(target(Some("ssh://omit/")), Ok(("omit".into(), None)));
+    }
+
+    fn watch_12() -> temet_work_core::ids::IssueId {
+        temet_work_core::ids::IssueId::new("watch", "12")
+    }
+
+    /// watch#12 being worked on by author-1, in group night of project watch
+    /// on the fake code host.
+    fn working() -> temet_work_core::World {
+        use temet_work_core::ids::{AgentId, GroupId, MachineId, ProjectId};
+        use temet_work_core::model::{Role, Stage};
+        use temet_work_core::{Event, World};
+
+        let watch = ProjectId::new("watch");
+        let (mut world, _) = World::replay(&[
+            Event::ProjectAdded {
+                project: watch.clone(),
+                tracker: "fake".into(),
+                name: "ankh-morpork/watch".into(),
+                code_host: None,
+                repo: None,
+            },
+            Event::GroupCreated {
+                group: GroupId::new("night"),
+                name: "Night watch".into(),
+                projects: vec![watch],
+                areas: Vec::new(),
+                milestones: Vec::new(),
+                refining_at_once: 1,
+                model: None,
+                queue_low: None,
+                investigate_every: None,
+                does: None,
+                agents: Default::default(),
+            },
+            Event::IssueSynced {
+                issue: watch_12(),
+                title: "A night shift on the rota".into(),
+                milestone: None,
+                depends_on: Vec::new(),
+                order: 1,
+                closed: false,
+            },
+            Event::AgentStarted {
+                agent: AgentId::new("author-1"),
+                group: GroupId::new("night"),
+                role: Role::Author,
+                issue: Some(watch_12()),
+                machine: MachineId::new("morpork"),
+                folder: None,
+                secret_digest: None,
+                runtime: None,
+                model: None,
+                session_id: None,
+            },
+        ]);
+        world.issues.get_mut(&watch_12()).expect("issue").stage = Stage::Working;
+        world
+    }
+
+    /// author-1's ready for watch#12 naming pull request `number`.
+    fn ready_of(number: &str) -> Request {
+        Request::new(
+            Some(temet_work_core::ids::AgentId::new("author-1")),
+            temet_work_core::Command::Ready {
+                issue: watch_12(),
+                pull: Some(number.into()),
+                pulls: Default::default(),
+                replies: Vec::new(),
+            },
+        )
+    }
+
+    #[test]
+    fn ready_in_a_build_without_the_code_host_counts_as_before() {
+        use temet_work_core::host::Memory;
+        use temet_work_core::model::Stage;
+
+        let mut host = Host::new(working(), Vec::new(), Box::new(Memory::default()));
+        let reply = answer(&mut host, 1, &ready_of("57"), &Peer::Unchecked).expect("logged");
+        assert_eq!(
+            reply,
+            Reply::Done {
+                text: "watch#12 is in review, round 1".into()
+            }
+        );
+        let issue = &host.world().issues[&watch_12()];
+        assert_eq!(issue.stage, Stage::InReview { round: 1 });
+        assert_eq!(
+            issue
+                .pulls
+                .get(&temet_work_core::ids::ProjectId::new("watch")),
+            Some(&"57".to_string())
+        );
+    }
+
+    /// Runs git in `dir` with a fixed author and none of the person's hooks
+    /// or signing.
+    #[cfg(feature = "codehost")]
+    fn git(dir: &Path, args: &[&str]) {
+        let out = Command::new("git")
+            .arg("-C")
+            .arg(dir)
+            .args([
+                "-c",
+                "user.name=Sam Vimes",
+                "-c",
+                "user.email=vimes@example.com",
+                "-c",
+                "commit.gpgsign=false",
+                "-c",
+                "core.hooksPath=/dev/null",
+            ])
+            .args(args)
+            .output()
+            .expect("git runs");
+        assert!(
+            out.status.success(),
+            "git {args:?}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+
+    /// The watch repository in `dir`: main with a project file and the rota,
+    /// and two pull requests from it, 57 editing the project file and 59 the
+    /// rota.
+    #[cfg(feature = "codehost")]
+    fn watch_origin(dir: &Path) -> PathBuf {
+        let repo = dir.join("watch");
+        std::fs::create_dir_all(repo.join(".temet-work")).expect("repo");
+        std::fs::create_dir_all(repo.join("src")).expect("src");
+        let write = |path: &str, text: &str| std::fs::write(repo.join(path), text).expect("write");
+        git(&repo, &["init", "--quiet", "-b", "main"]);
+        write(".temet-work/config.toml", "[review]\nrounds = 2\n");
+        write("src/rota.rs", "pub fn rota() {}\n");
+        git(&repo, &["add", "."]);
+        git(&repo, &["commit", "--quiet", "-m", "The watch house"]);
+        for (number, path, text) in [
+            ("57", ".temet-work/config.toml", "[review]\nrounds = 1\n"),
+            ("59", "src/rota.rs", "pub fn rota() { night() }\n"),
+        ] {
+            git(&repo, &["checkout", "--quiet", "--detach", "main"]);
+            write(path, text);
+            git(&repo, &["commit", "--quiet", "-am", "A change"]);
+            git(
+                &repo,
+                &["update-ref", &format!("refs/pull/{number}/head"), "HEAD"],
+            );
+        }
+        git(&repo, &["checkout", "--quiet", "main"]);
+        repo
+    }
+
+    /// Answers `request` as the daemon does: a command that waits on a part's
+    /// work is answered once the work the host hands out has run and been
+    /// settled.
+    #[cfg(feature = "codehost")]
+    fn as_the_daemon(host: &mut Host, request: &Request) -> Reply {
+        let mut answered = answer_or_defer(host, 1, request, &Peer::Unchecked).expect("logged");
+        loop {
+            let Answered::Waiting { ticket, then } = answered else {
+                return answered.wait();
+            };
+            let result = loop {
+                let jobs = host.flush(1).expect("flushed").jobs;
+                assert!(!jobs.is_empty(), "nothing to wait on");
+                let mut got = None;
+                for job in jobs {
+                    for (t, result) in host.settle(1, job.run()).expect("settled") {
+                        if t == ticket {
+                            got = Some(result);
+                        }
+                    }
+                }
+                if let Some(result) = got {
+                    break result;
+                }
+            };
+            answered = then(host, 1, result).expect("logged");
+        }
+    }
+
+    #[test]
+    #[cfg(feature = "codehost")]
+    fn ready_waits_on_the_code_host_which_refuses_a_change_to_the_projects_configuration() {
+        use temet_work_core::host::Memory;
+        use temet_work_core::model::Stage;
+
+        // On tmpfs where the machine has it, as git waits on a busy disk;
+        // else under this checkout's build folder, never the shared temp
+        // folder.
+        let shm = Path::new("/dev/shm");
+        let dir = if shm.is_dir() {
+            shm.join(format!("temet-work-ready-{}", std::process::id()))
+        } else {
+            Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join(format!("target/tmp/ready-{}", std::process::id()))
+        };
+        let _ = std::fs::remove_dir_all(&dir);
+        let origin = watch_origin(&dir);
+        let mut fake = codehost::FakeCodeHost::default();
+        fake.clones
+            .insert("ankh-morpork/watch".into(), origin.display().to_string());
+        let mut part = codehost::CodeHosts::default().copies(dir.join("copies"));
+        part.add(Box::new(fake));
+        let mut host =
+            Host::new(working(), vec![Box::new(part)], Box::new(Memory::default())).defer();
+        assert_eq!(
+            as_the_daemon(&mut host, &ready_of("57")),
+            Reply::Refused {
+                why:
+                    "pull request 57 in watch (ankh-morpork/watch) edits .temet-work/config.toml; \
+                      only a person changes the project's configuration under .temet-work/, so \
+                      take that change out of the pull request and run ready again"
+                        .into()
+            }
+        );
+        assert_eq!(host.world().issues[&watch_12()].stage, Stage::Working);
+        assert_eq!(
+            as_the_daemon(&mut host, &ready_of("59")),
+            Reply::Done {
+                text: "watch#12 is in review, round 1".into()
+            }
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
