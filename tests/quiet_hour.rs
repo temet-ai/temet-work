@@ -172,8 +172,9 @@ fn an_hour_with_nothing_changed_makes_no_full_read_after_the_first() {
         repo: Some("ankh-morpork/watch".into()),
     });
     let twelve = IssueId::new("watch", "12");
-    // An hour on the default `sync_every` of a minute and `ci_every` of 30 s.
-    for second in 0..=3600 {
+    // An hour on the default `sync_every` of a minute and `ci_every` of 30 s,
+    // asked every 5 s: a step both divide, so each read falls due on one.
+    for second in (0..=3600).step_by(5) {
         let at = second * 1000;
         now.store(at, Ordering::SeqCst);
         due(&mut trackers, &mut w, at);
@@ -470,7 +471,8 @@ impl Rig {
 #[test]
 fn with_the_channel_connected_an_hour_with_nothing_changed_makes_no_request() {
     let mut rig = Rig::new();
-    for second in 1..=3600 {
+    // Every 5 s, a step `sync_every` and `ci_every` both divide.
+    for second in (5..=3600).step_by(5) {
         rig.due(second * 1000);
     }
     assert_eq!(rig.since(0), [], "no request after the first round");
@@ -710,7 +712,8 @@ fn a_merge_waiting_on_main_with_the_channel_connected_reads_it_again_only_when_a
             "{outcome:?}"
         );
     };
-    for second in 1..=3600 {
+    // Every 5 s, a step `sync_every` and `ci_every` both divide.
+    for second in (5..=3600).step_by(5) {
         offer(&mut rig, second * 1000);
     }
     assert_eq!(
