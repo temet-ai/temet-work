@@ -108,13 +108,34 @@ fn time(ms: u64, kind: &str) -> String {
 fn tag(word: StageWord) -> (&'static str, &'static str) {
     match word {
         StageWord::New => (include_str!("../../app/assets/icons/16/inbox.svg"), "new"),
-        StageWord::Refining => (include_str!("../../app/assets/icons/16/edit.svg"), "refining"),
-        StageWord::Ready => (include_str!("../../app/assets/icons/16/clipboard.svg"), "ready"),
-        StageWord::Working => (include_str!("../../app/assets/icons/16/code.svg"), "working"),
-        StageWord::InReview => (include_str!("../../app/assets/icons/16/eye-open.svg"), "in review"),
-        StageWord::Fixing => (include_str!("../../app/assets/icons/16/wrench.svg"), "fixing"),
-        StageWord::Arbitration => (include_str!("../../app/assets/icons/16/take-action.svg"), "with arbiter"),
-        StageWord::Merging => (include_str!("../../app/assets/icons/16/git-merge.svg"), "merging"),
+        StageWord::Refining => (
+            include_str!("../../app/assets/icons/16/edit.svg"),
+            "refining",
+        ),
+        StageWord::Ready => (
+            include_str!("../../app/assets/icons/16/clipboard.svg"),
+            "ready",
+        ),
+        StageWord::Working => (
+            include_str!("../../app/assets/icons/16/code.svg"),
+            "working",
+        ),
+        StageWord::InReview => (
+            include_str!("../../app/assets/icons/16/eye-open.svg"),
+            "in review",
+        ),
+        StageWord::Fixing => (
+            include_str!("../../app/assets/icons/16/wrench.svg"),
+            "fixing",
+        ),
+        StageWord::Arbitration => (
+            include_str!("../../app/assets/icons/16/take-action.svg"),
+            "with arbiter",
+        ),
+        StageWord::Merging => (
+            include_str!("../../app/assets/icons/16/git-merge.svg"),
+            "merging",
+        ),
         StageWord::Done => (include_str!("../../app/assets/icons/16/tick.svg"), "done"),
         StageWord::Unknown => ("", "unknown"),
     }
@@ -126,7 +147,8 @@ fn stage(word: StageWord) -> String {
     format!(
         "<span class=\"stage stage-{}\">{}{text}</span>",
         word.name(),
-        icon.trim().replacen("<svg ", "<svg aria-hidden=\"true\" ", 1)
+        icon.trim()
+            .replacen("<svg ", "<svg aria-hidden=\"true\" ", 1)
     )
 }
 
@@ -195,9 +217,10 @@ fn waiting(project: &str, w: &Waiting) -> Option<String> {
                 &link(&format!("PR {repo}#{number}"), pull_url.as_deref()),
             ),
         ),
-        Waiting::Problem { issue: Some(issue), url } => {
-            line(&link(issue, url.as_deref()), &field("Problem", DETAILS))
-        }
+        Waiting::Problem {
+            issue: Some(issue),
+            url,
+        } => line(&link(issue, url.as_deref()), &field("Problem", DETAILS)),
         Waiting::Problem { issue: None, .. } => line(
             &format!("<span>{}</span>", escape(project)),
             &field("Problem", DETAILS),
@@ -233,7 +256,10 @@ pub fn body(view: Option<&PublicView>) -> String {
             .map_or_else(String::new, |t| format!("since {} · ", time(t, "at")));
         lines.push(line(
             "<span>temet-work</span>",
-            &field("Held", &format!("{since}takes no new work until a person resumes it")),
+            &field(
+                "Held",
+                &format!("{since}takes no new work until a person resumes it"),
+            ),
         ));
     }
     if view.daemon_problems > 0 {
@@ -282,9 +308,7 @@ pub fn body(view: Option<&PublicView>) -> String {
         if !p.open.is_empty() {
             let _ = writeln!(out, "<h3>Open</h3>\n<ul class=\"rows open\">");
             for i in &p.open {
-                let changed = i
-                    .updated_ms
-                    .map_or_else(String::new, |t| time(t, "at"));
+                let changed = i.updated_ms.map_or_else(String::new, |t| time(t, "at"));
                 let _ = writeln!(
                     out,
                     "<li><span class=\"cell\">{}<span class=\"pulls\">{}</span></span>{}<span class=\"when\">{changed}</span></li>",
@@ -304,7 +328,10 @@ pub fn body(view: Option<&PublicView>) -> String {
             let _ = writeln!(out, "</ul>");
         }
         if !p.done.is_empty() {
-            let _ = writeln!(out, "<h3>Done in the last 14 days</h3>\n<ul class=\"rows done\">");
+            let _ = writeln!(
+                out,
+                "<h3>Done in the last 14 days</h3>\n<ul class=\"rows done\">"
+            );
             for d in &p.done {
                 let ago = match d.days_ago {
                     0 => "less than a day ago".to_string(),

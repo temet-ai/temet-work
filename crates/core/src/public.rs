@@ -217,8 +217,8 @@ impl PublicView {
             .map(|id| (id.clone(), project(world, id)))
             .collect();
         let place = |projects: &mut BTreeMap<ProjectId, PublicProject>,
-                         id: &ProjectId,
-                         waiting: Waiting| {
+                     id: &ProjectId,
+                     waiting: Waiting| {
             projects
                 .entry(id.clone())
                 .or_insert_with(|| project(world, id))
@@ -289,7 +289,11 @@ impl PublicView {
             }
         }
         for (issue, agent) in &world.stopped_issues {
-            if world.issues.get(issue).is_none_or(|i| i.stage == Stage::Done) {
+            if world
+                .issues
+                .get(issue)
+                .is_none_or(|i| i.stage == Stage::Done)
+            {
                 continue;
             }
             let waiting = Waiting::Stopped {

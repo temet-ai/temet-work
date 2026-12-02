@@ -218,7 +218,10 @@ fn the_page_opens_with_its_token_in_a_header() {
     }
     let page = get(r.at, "/", Some(TOKEN));
     assert!(page.body.contains("Wind the clock"), "{}", page.body);
-    let head = send(r.at, &format!("HEAD / HTTP/1.1\r\nAuthorization: Bearer {TOKEN}\r\n\r\n"));
+    let head = send(
+        r.at,
+        &format!("HEAD / HTTP/1.1\r\nAuthorization: Bearer {TOKEN}\r\n\r\n"),
+    );
     assert_eq!((head.status, head.body.as_str()), (200, ""));
 }
 
@@ -462,7 +465,14 @@ fn the_pages_token_runs_no_command_however_it_is_put() {
     assert!(!before.held);
     assert_eq!(stage_of(&before, "2"), StageWord::Working);
     let paths = [
-        "/", "/events", "/view.json", "/page.js", "/page.css", "/command", "/hold", "/move",
+        "/",
+        "/events",
+        "/view.json",
+        "/page.js",
+        "/page.css",
+        "/command",
+        "/hold",
+        "/move",
     ];
     let auth = format!("Authorization: Bearer {TOKEN}");
     for command in &all {
@@ -507,8 +517,16 @@ fn the_pages_token_runs_no_command_however_it_is_put() {
     assert_eq!(stage_of(&after, "2"), StageWord::Working);
     assert_eq!(stage_of(&after, "1"), StageWord::New);
     assert_eq!(
-        after.projects[0].open.iter().map(|i| &i.title).collect::<Vec<_>>(),
-        before.projects[0].open.iter().map(|i| &i.title).collect::<Vec<_>>()
+        after.projects[0]
+            .open
+            .iter()
+            .map(|i| &i.title)
+            .collect::<Vec<_>>(),
+        before.projects[0]
+            .open
+            .iter()
+            .map(|i| &i.title)
+            .collect::<Vec<_>>()
     );
     assert!(after.projects[0].waiting.is_empty(), "{after:?}");
 }
@@ -519,8 +537,10 @@ struct Stream(BufReader<TcpStream>);
 impl Stream {
     fn open(at: SocketAddr) -> Self {
         let mut s = TcpStream::connect(at).expect("connect");
-        s.write_all(format!("GET /events HTTP/1.1\r\nAuthorization: Bearer {TOKEN}\r\n\r\n").as_bytes())
-            .expect("send");
+        s.write_all(
+            format!("GET /events HTTP/1.1\r\nAuthorization: Bearer {TOKEN}\r\n\r\n").as_bytes(),
+        )
+        .expect("send");
         let mut reader = BufReader::new(s);
         let mut line = String::new();
         reader.read_line(&mut line).expect("status");
@@ -564,11 +584,17 @@ impl Stream {
 fn the_stream_sends_the_page_again_when_an_issue_moves_and_not_when_nothing_changed() {
     let r = start();
     let mut stream = Stream::open(r.at);
-    let first = stream.next(Duration::from_secs(5)).expect("the page at once");
+    let first = stream
+        .next(Duration::from_secs(5))
+        .expect("the page at once");
     assert!(first.contains("stage-working"), "{first}");
     // An event that changes nothing on the page sends nothing.
     r.news(Event::Resumed);
-    assert_eq!(stream.next(Duration::from_millis(300)), None, "the same page");
+    assert_eq!(
+        stream.next(Duration::from_millis(300)),
+        None,
+        "the same page"
+    );
     let began = Instant::now();
     r.news(Event::PullRequestReady {
         issue: IssueId::new("watch", "2"),
@@ -584,7 +610,9 @@ fn the_stream_sends_the_page_again_when_an_issue_moves_and_not_when_nothing_chan
     assert!(second.contains("watch#41"), "{second}");
     // A stream opened later is sent the page as it is now, first.
     let mut later = Stream::open(r.at);
-    let now = later.next(Duration::from_secs(5)).expect("the page at once");
+    let now = later
+        .next(Duration::from_secs(5))
+        .expect("the page at once");
     assert_eq!(now, second);
 }
 
@@ -595,7 +623,11 @@ fn the_page_made_from_a_recorded_view_shows_each_issues_stage_and_pull_requests(
     for p in &view.projects {
         for i in &p.open {
             assert!(page.contains(&web::escape(&i.title)), "{}", i.title);
-            assert!(page.contains(&format!("stage-{}", i.stage.name())), "{}", i.id);
+            assert!(
+                page.contains(&format!("stage-{}", i.stage.name())),
+                "{}",
+                i.id
+            );
             for pull in &i.pulls {
                 assert!(page.contains(&format!("{}#{}", pull.repo, pull.number)));
             }
@@ -682,7 +714,10 @@ fn the_pages_text_holds_only_the_projections_fields() {
                     }
                 }
                 Waiting::Merge {
-                    issue, repo, number, ..
+                    issue,
+                    repo,
+                    number,
+                    ..
                 } => {
                     allow(issue);
                     allow(&format!("{repo}#{number}"));
@@ -711,7 +746,11 @@ fn the_pages_text_holds_only_the_projections_fields() {
         .into_iter()
         .filter(|w| !allowed.contains(w))
         .collect();
-    assert_eq!(extra, Vec::<String>::new(), "words the projection does not hold");
+    assert_eq!(
+        extra,
+        Vec::<String>::new(),
+        "words the projection does not hold"
+    );
 }
 
 #[test]
@@ -782,7 +821,11 @@ fn web_token_makes_a_file_only_its_user_reads_and_replaces_it_only_when_asked() 
     let made = web_token(&dir, &[]);
     assert!(made.status.success(), "{made:?}");
     let printed = String::from_utf8_lossy(&made.stdout);
-    assert_eq!(printed.trim(), file.display().to_string(), "the path, not the token");
+    assert_eq!(
+        printed.trim(),
+        file.display().to_string(),
+        "the path, not the token"
+    );
     let mode = std::fs::metadata(&file).expect("made").permissions().mode();
     assert_eq!(mode & 0o777, 0o600);
     let token = std::fs::read_to_string(&file).expect("read");
@@ -794,7 +837,11 @@ fn web_token_makes_a_file_only_its_user_reads_and_replaces_it_only_when_asked() 
     assert_eq!(std::fs::read_to_string(&file).expect("read"), token, "kept");
     let new = web_token(&dir, &["--new"]);
     assert!(new.status.success(), "{new:?}");
-    assert_ne!(std::fs::read_to_string(&file).expect("read"), token, "replaced");
+    assert_ne!(
+        std::fs::read_to_string(&file).expect("read"),
+        token,
+        "replaced"
+    );
     assert_eq!(web::read_token(&file).map(|t| t.len()), Ok(64));
 }
 
@@ -853,7 +900,9 @@ fn listening(pid: u32) -> Vec<String> {
         .filter_map(|e| std::fs::read_link(e.path()).ok())
         .filter_map(|l| {
             let l = l.to_string_lossy().into_owned();
-            l.strip_prefix("socket:[")?.strip_suffix(']').map(String::from)
+            l.strip_prefix("socket:[")?
+                .strip_suffix(']')
+                .map(String::from)
         })
         .collect();
     ["/proc/net/tcp", "/proc/net/tcp6"]
@@ -917,7 +966,14 @@ fn a_daemon_without_web_opens_no_port_and_one_with_it_serves_the_page_and_refuse
     let refused = get(at, "/view.json", Some(&tcp_token));
     let _ = serving.kill();
     let _ = serving.wait();
-    assert_eq!(ports.len(), 2, "the page's port and the TCP transport's: {ports:?}");
+    assert_eq!(
+        ports.len(),
+        2,
+        "the page's port and the TCP transport's: {ports:?}"
+    );
     assert_eq!(page.status, 200, "{}", page.head);
-    assert_eq!(refused.status, 401, "the TCP transport's token is not the page's");
+    assert_eq!(
+        refused.status, 401,
+        "the TCP transport's token is not the page's"
+    );
 }

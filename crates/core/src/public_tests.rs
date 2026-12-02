@@ -123,7 +123,10 @@ fn log() -> Vec<(u64, Event)> {
     for (key, title) in titles {
         log.push((next(), synced("watch", key, title, false)));
     }
-    log.push((next(), synced("unseen", "1", "Catalogue the library", false)));
+    log.push((
+        next(),
+        synced("unseen", "1", "Catalogue the library", false),
+    ));
     log.push((
         next(),
         Event::AgentStarted {
@@ -169,10 +172,7 @@ fn log() -> Vec<(u64, Event)> {
         Event::PlanWritten {
             issue: watch("4"),
             plan: Plan {
-                checks: vec![Check::new(
-                    format!("{MARK}-check"),
-                    format!("{MARK}-proof"),
-                )],
+                checks: vec![Check::new(format!("{MARK}-check"), format!("{MARK}-proof"))],
                 repos: vec![ProjectId::new("watch"), ProjectId::new("unseen")],
                 ..Plan::default()
             },
@@ -223,7 +223,10 @@ fn log() -> Vec<(u64, Event)> {
         AS_OF - 15 * day,
         synced("watch", "10", "Walk the wall", true),
     ));
-    log.push((AS_OF - 13 * day, synced("watch", "9", "Polish the badge", true)));
+    log.push((
+        AS_OF - 13 * day,
+        synced("watch", "9", "Polish the badge", true),
+    ));
     log.push((AS_OF - day - 3_600_000, Event::Held));
     log.push((AS_OF, synced("unseen", "1", "Catalogue the library", false)));
     log
@@ -476,8 +479,17 @@ fn an_approved_pull_request_a_person_merges_waits_on_them() {
             number,
         }]
     );
-    let watch_page = view.projects.iter().find(|p| p.id.0 == "watch").expect("watch");
-    assert!(watch_page.waiting.iter().any(|x| matches!(x, Waiting::Merge { issue, .. } if issue == "watch#4")));
+    let watch_page = view
+        .projects
+        .iter()
+        .find(|p| p.id.0 == "watch")
+        .expect("watch");
+    assert!(
+        watch_page
+            .waiting
+            .iter()
+            .any(|x| matches!(x, Waiting::Merge { issue, .. } if issue == "watch#4"))
+    );
 }
 
 #[test]

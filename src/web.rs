@@ -130,7 +130,9 @@ pub fn read_token(path: &Path) -> Result<String, String> {
     use std::os::unix::fs::MetadataExt;
     let shown = path.display();
     let meta = std::fs::metadata(path).map_err(|e| {
-        format!("the web page's token file {shown} cannot be read ({e}); temet-work web-token makes it")
+        format!(
+            "the web page's token file {shown} cannot be read ({e}); temet-work web-token makes it"
+        )
     })?;
     if meta.mode() & 0o077 != 0 {
         return Err(format!(
@@ -173,12 +175,13 @@ pub fn serve(listener: TcpListener, token: String, views: Views) -> std::io::Res
                     continue;
                 }
                 let (token, views, done) = (Arc::clone(&token), views.clone(), Arc::clone(&open));
-                let spawned = std::thread::Builder::new()
-                    .name("web-client".into())
-                    .spawn(move || {
-                        answer(stream, &token, views);
-                        done.fetch_sub(1, Ordering::SeqCst);
-                    });
+                let spawned =
+                    std::thread::Builder::new()
+                        .name("web-client".into())
+                        .spawn(move || {
+                            answer(stream, &token, views);
+                            done.fetch_sub(1, Ordering::SeqCst);
+                        });
                 if spawned.is_err() {
                     open.fetch_sub(1, Ordering::SeqCst);
                 }
@@ -231,9 +234,7 @@ fn parse(text: &str) -> Head {
         };
         let value = value.trim();
         if name.eq_ignore_ascii_case("authorization") {
-            head.bearer = value
-                .strip_prefix("Bearer ")
-                .map(|t| t.trim().to_string());
+            head.bearer = value.strip_prefix("Bearer ").map(|t| t.trim().to_string());
         } else if name.eq_ignore_ascii_case("cookie") {
             head.cookie = value
                 .split(';')
@@ -257,7 +258,14 @@ fn same(given: &str, token: &str) -> bool {
 }
 
 /// Writes an answer with no body, or with `body` unless the request was a HEAD.
-fn respond(stream: &mut TcpStream, status: &str, extra: &str, kind: &str, body: &[u8], head_only: bool) {
+fn respond(
+    stream: &mut TcpStream,
+    status: &str,
+    extra: &str,
+    kind: &str,
+    body: &[u8],
+    head_only: bool,
+) {
     let mut out = format!(
         "HTTP/1.1 {status}\r\n{HEADERS}{extra}Content-Type: {kind}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
         body.len()
@@ -283,12 +291,26 @@ fn answer(mut stream: TcpStream, token: &str, views: Views) {
     let carried = head.bearer.as_deref().or(head.cookie.as_deref());
     let plain = "text/plain; charset=utf-8";
     if !carried.is_some_and(|t| same(t, token)) && !from_query.is_some_and(|t| same(t, token)) {
-        respond(&mut stream, "401 Unauthorized", "WWW-Authenticate: Bearer\r\n", plain, b"", false);
+        respond(
+            &mut stream,
+            "401 Unauthorized",
+            "WWW-Authenticate: Bearer\r\n",
+            plain,
+            b"",
+            false,
+        );
         return;
     }
     let head_only = head.method == "HEAD";
     if head.method != "GET" && !head_only {
-        respond(&mut stream, "405 Method Not Allowed", "Allow: GET, HEAD\r\n", plain, b"", false);
+        respond(
+            &mut stream,
+            "405 Method Not Allowed",
+            "Allow: GET, HEAD\r\n",
+            plain,
+            b"",
+            false,
+        );
         return;
     }
     let font = FONTS.iter().find(|(path, _)| *path == head.path);
@@ -315,15 +337,43 @@ fn answer(mut stream: TcpStream, token: &str, views: Views) {
     match head.path.as_str() {
         "/" => {
             let page = page(view.as_deref());
-            respond(&mut stream, "200 OK", "", "text/html; charset=utf-8", page.as_bytes(), head_only);
+            respond(
+                &mut stream,
+                "200 OK",
+                "",
+                "text/html; charset=utf-8",
+                page.as_bytes(),
+                head_only,
+            );
         }
         "/view.json" => {
             let json = serde_json::to_string(&view.as_deref().cloned().unwrap_or_default())
                 .unwrap_or_default();
-            respond(&mut stream, "200 OK", "", "application/json", json.as_bytes(), head_only);
+            respond(
+                &mut stream,
+                "200 OK",
+                "",
+                "application/json",
+                json.as_bytes(),
+                head_only,
+            );
         }
-        "/page.js" => respond(&mut stream, "200 OK", "", "text/javascript; charset=utf-8", SCRIPT.as_bytes(), head_only),
-        "/page.css" => respond(&mut stream, "200 OK", "", "text/css; charset=utf-8", STYLE.as_bytes(), head_only),
+        "/page.js" => respond(
+            &mut stream,
+            "200 OK",
+            "",
+            "text/javascript; charset=utf-8",
+            SCRIPT.as_bytes(),
+            head_only,
+        ),
+        "/page.css" => respond(
+            &mut stream,
+            "200 OK",
+            "",
+            "text/css; charset=utf-8",
+            STYLE.as_bytes(),
+            head_only,
+        ),
         _ if font.is_some() => {
             let bytes = font.map_or(&[][..], |(_, b)| *b);
             respond(&mut stream, "200 OK", "", "font/ttf", bytes, head_only);
