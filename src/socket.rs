@@ -2037,9 +2037,16 @@ mod tests {
         use temet_work_core::host::Memory;
         use temet_work_core::model::Stage;
 
-        // Under this checkout's build folder, never the shared temp folder.
-        let dir = Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join(format!("target/tmp/ready-{}", std::process::id()));
+        // On tmpfs where the machine has it, as git waits on a busy disk;
+        // else under this checkout's build folder, never the shared temp
+        // folder.
+        let shm = Path::new("/dev/shm");
+        let dir = if shm.is_dir() {
+            shm.join(format!("temet-work-ready-{}", std::process::id()))
+        } else {
+            Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join(format!("target/tmp/ready-{}", std::process::id()))
+        };
         let _ = std::fs::remove_dir_all(&dir);
         let origin = watch_origin(&dir);
         let mut fake = codehost::FakeCodeHost::default();

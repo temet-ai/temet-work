@@ -3811,11 +3811,37 @@ mod reads {
         Host::new(w, vec![Box::new(part)], Box::new(Memory::default()))
     }
 
-    fn scratch(name: &str) -> PathBuf {
-        let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!("daemon-reads-{name}"));
+    /// A test's own folder, removed when the test ends. Its git repositories
+    /// live on tmpfs (`/dev/shm`) where the machine has it: on a disk other
+    /// tests are writing to, as on CI, each git command can wait seconds.
+    struct Scratch(PathBuf);
+
+    impl std::ops::Deref for Scratch {
+        type Target = PathBuf;
+        fn deref(&self) -> &PathBuf {
+            &self.0
+        }
+    }
+
+    impl Drop for Scratch {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn scratch(name: &str) -> Scratch {
+        let shm = Path::new("/dev/shm");
+        let dir = if shm.is_dir() {
+            shm.join(format!(
+                "temet-work-daemon-reads-{}-{name}",
+                std::process::id()
+            ))
+        } else {
+            PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!("daemon-reads-{name}"))
+        };
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).expect("scratch");
-        dir
+        Scratch(dir)
     }
 
     /// Answers `n` requests from `requests` as the daemon does: a read of code

@@ -14,13 +14,35 @@ use temet_work::socket::{self, Reply};
 use temet_work_core::host::Memory;
 use temet_work_core::{Command, Host, Request, View, World};
 
-fn dir(name: &str) -> PathBuf {
-    let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR"))
-        .join("saves")
-        .join(name);
+/// A test's own folder, removed when the test ends: on tmpfs (`/dev/shm`)
+/// where the machine has it, as git waits on a busy disk.
+struct Dir(PathBuf);
+
+impl std::ops::Deref for Dir {
+    type Target = PathBuf;
+    fn deref(&self) -> &PathBuf {
+        &self.0
+    }
+}
+
+impl Drop for Dir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+fn dir(name: &str) -> Dir {
+    let shm = Path::new("/dev/shm");
+    let dir = if shm.is_dir() {
+        shm.join(format!("temet-work-saves-{}-{name}", std::process::id()))
+    } else {
+        PathBuf::from(env!("CARGO_TARGET_TMPDIR"))
+            .join("saves")
+            .join(name)
+    };
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).expect("test folder");
-    dir
+    Dir(dir)
 }
 
 /// A checkout of `ankh-morpork/watch` at `at`: a git folder whose origin is the
