@@ -1,0 +1,810 @@
+//! The daemon over TCP (`listen` in the machine file,
+//! `TEMET_WORK_DAEMON=tcp://HOST:PORT`), on loopback listeners: the token
+//! checked before any request, the build check, a TCP sender taken as relayed,
+//! the command line with its token from the file or the variable, and the same
+//! answers as the socket's for every command.
+
+use std::io::{Read, Write};
+use std::net::{SocketAddr, TcpListener, TcpStream};
+use std::os::unix::fs::{MetadataExt, PermissionsExt};
+use std::path::{Path, PathBuf};
+use std::sync::mpsc::Receiver;
+use std::time::{Duration, Instant};
+
+use temet_work::socket::{self, Local, Pending, Reply, Tcp, Transport};
+use temet_work::token::TOKEN_VAR;
+use temet_work_core::event::Verdict;
+use temet_work_core::ids::{DecisionId, GroupId, ProjectId, RuleId};
+use temet_work_core::model::Plan;
+use temet_work_core::settings::Target;
+use temet_work_core::view::StageWord;
+
+use super::*;
+
+/// A folder of the test's own under the target folder, emptied first.
+fn scratch(name: &str) -> PathBuf {
+    let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!("tcp-{name}"));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("a folder");
+    dir
+}
+
+/// A token file made as `temet-work token` makes it, with `dir` as its
+/// `XDG_CONFIG_HOME`, and the token it holds.
+fn token_in(dir: &Path) -> (PathBuf, String) {
+    let path = dir.join("temet-work/token");
+    temet_work::token::make(&path, false).expect("made");
+    let token = temet_work::token::read(&path).expect("read");
+    (path, token)
+}
+
+/// A listener on 127.0.0.1, at a port the kernel picks, for the token file at
+/// `token`, with the hello wait `within`: its address and its requests.
+fn loopback_within(token: &Path, within: Duration) -> (SocketAddr, Receiver<Pending>) {
+    let mut tcp =
+        socket::listen_tcp("127.0.0.1:0".parse().expect("an address"), token).expect("it listens");
+    tcp.hello_within = within;
+    let at = tcp.listener.local_addr().expect("bound");
+    (at, socket::listen_tcp_on(tcp, temet_work::BUILD))
+}
+
+fn loopback(token: &Path) -> (SocketAddr, Receiver<Pending>) {
+    loopback_within(token, socket::HELLO_WITHIN)
+}
+
+/// A hello line from the machine lancre.
+fn hello(token: &str, build: Option<&str>) -> String {
+    let mut hello = serde_json::json!({ "token": token, "host": "lancre" });
+    if let Some(build) = build {
+        hello["build"] = build.into();
+    }
+    format!("{hello}\n")
+}
+
+const STATUS: &str = "{\"by\":null,\"command\":{\"command\":\"status\"}}\n";
+
+/// Writes `lines` on a new connection to `at` and reads until the daemon
+/// closes it: what it sent back, or how the read failed.
+fn sent_back(at: SocketAddr, lines: &str) -> Result<Vec<u8>, std::io::ErrorKind> {
+    let mut stream = TcpStream::connect(at).expect("it connects");
+    stream
+        .set_read_timeout(Some(Duration::from_secs(5)))
+        .expect("a timeout");
+    stream.write_all(lines.as_bytes()).expect("written");
+    let mut back = Vec::new();
+    stream
+        .read_to_end(&mut back)
+        .map(|_| back)
+        .map_err(|e| e.kind())
+}
+
+/// The reply line the daemon sent back, read as a reply.
+fn reply_in(back: &[u8]) -> Reply {
+    serde_json::from_slice(back).unwrap_or_else(|e| {
+        panic!("{e}: {}", String::from_utf8_lossy(back));
+    })
+}
+
+/// Sends `request` through `transport` from a thread of its own, answers what
+/// arrives on `requests` from `host`, and gives the reply the client read.
+fn through<T: Transport + Send + 'static>(
+    transport: T,
+    request: &Request,
+    requests: &Receiver<Pending>,
+    host: &mut Host,
+) -> Result<Reply, String> {
+    let request = request.clone();
+    let client = std::thread::spawn(move || transport.send(&request));
+    let pending = requests
+        .recv_timeout(Duration::from_secs(5))
+        .expect("a request");
+    let reply = socket::answer(host, 1, &pending.request, &pending.peer).expect("answered");
+    pending.answer(reply);
+    client.join().expect("the client")
+}
+
+fn tcp(at: SocketAddr, token: &str) -> Tcp {
+    Tcp {
+        address: at.to_string(),
+        token: Some(token.to_string()),
+        deadline: socket::SSH_DEADLINE,
+    }
+}
+
+#[test]
+fn a_connection_without_the_right_token_first_is_closed_with_nothing_sent_or_delivered() {
+    let dir = scratch("refused");
+    let (path, token) = token_in(&dir);
+    let (at, requests) = loopback(&path);
+    let build = temet_work::BUILD;
+    let wrong = "0".repeat(64);
+    for (case, lines) in [
+        ("a wrong token", hello(&wrong, Some(build))),
+        ("an empty token", hello("", Some(build))),
+        (
+            "no token",
+            format!(
+                "{}\n",
+                serde_json::json!({ "build": build, "host": "lancre" })
+            ),
+        ),
+        ("a request first", STATUS.to_string()),
+        ("a hello that is not JSON", format!("token {token}\n")),
+        (
+            "a hello with a request in it",
+            format!(
+                "{}\n",
+                serde_json::json!({ "token": token, "build": build, "command": {"command": "status"} })
+            ),
+        ),
+    ] {
+        assert_eq!(sent_back(at, &lines), Ok(Vec::new()), "{case}");
+    }
+    // A wrong token followed by a request: the request goes nowhere, and
+    // nothing comes back, at most a reset for the line left unread.
+    let back = sent_back(at, &format!("{}{STATUS}", hello(&wrong, Some(build))));
+    assert!(
+        matches!(&back, Ok(b) if b.is_empty()) || back == Err(std::io::ErrorKind::ConnectionReset),
+        "{back:?}"
+    );
+    // A first line longer than the cap, even one holding the right token.
+    let long = format!(
+        "{{\"token\":\"{token}\",\"host\":\"{}\"}}\n{STATUS}",
+        "a".repeat(socket::HELLO_LIMIT)
+    );
+    let back = sent_back(at, &long);
+    assert!(
+        matches!(&back, Ok(b) if b.is_empty()) || back == Err(std::io::ErrorKind::ConnectionReset),
+        "{back:?}"
+    );
+    assert!(requests.try_recv().is_err(), "a request reached the loop");
+}
+
+#[test]
+fn a_connection_that_sends_no_first_line_in_time_is_closed_with_nothing_sent() {
+    let dir = scratch("silent");
+    let (path, _) = token_in(&dir);
+    let (at, requests) = loopback_within(&path, Duration::from_millis(100));
+    let started = Instant::now();
+    let mut stream = TcpStream::connect(at).expect("it connects");
+    stream
+        .set_read_timeout(Some(Duration::from_secs(5)))
+        .expect("a timeout");
+    let mut back = Vec::new();
+    assert_eq!(stream.read_to_end(&mut back).map_err(|e| e.kind()), Ok(0));
+    assert!(
+        started.elapsed() < Duration::from_secs(2),
+        "{:?}",
+        started.elapsed()
+    );
+    assert!(requests.try_recv().is_err());
+}
+
+#[test]
+fn listening_is_refused_in_one_line_naming_a_missing_token_file_an_open_one_or_a_taken_address() {
+    let dir = scratch("start");
+    let any: SocketAddr = "127.0.0.1:0".parse().expect("an address");
+    let missing = dir.join("temet-work/token");
+    let e = socket::listen_tcp(any, &missing).err().expect("refused");
+    assert!(
+        e.contains(&missing.display().to_string()) && e.contains("run temet-work token"),
+        "{e}"
+    );
+    let (path, _) = token_in(&dir);
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).expect("chmod");
+    let open = socket::listen_tcp(any, &path).err().expect("refused");
+    assert!(
+        open.contains(&path.display().to_string()) && open.contains("0644"),
+        "{open}"
+    );
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).expect("chmod");
+    let held = TcpListener::bind(any).expect("bound");
+    let taken = held.local_addr().expect("its address");
+    let busy = socket::listen_tcp(taken, &path).err().expect("refused");
+    assert!(
+        busy.starts_with(&format!("cannot listen on {taken}")),
+        "{busy}"
+    );
+    for line in [e, open, busy] {
+        assert!(!line.contains('\n'), "one line: {line}");
+    }
+}
+
+#[test]
+fn a_right_token_at_another_build_gets_the_relays_refusal_and_nothing_reaches_the_loop() {
+    let dir = scratch("build");
+    let (path, token) = token_in(&dir);
+    let (at, requests) = loopback(&path);
+    let back = sent_back(at, &format!("{}{STATUS}", hello(&token, Some("other"))));
+    assert_eq!(
+        reply_in(&back.expect("an answer")),
+        Reply::Refused {
+            why: other_build_refusal()
+        }
+    );
+    let back = sent_back(at, &format!("{}{STATUS}", hello(&token, None)));
+    assert_eq!(
+        reply_in(&back.expect("an answer")),
+        Reply::Refused {
+            why: format!(
+                "temet-work on lancre is build unknown, the daemon is build {}: update it",
+                temet_work::BUILD
+            )
+        }
+    );
+    // A wrong token learns nothing, not even the daemon's build.
+    let back = sent_back(at, &hello(&"0".repeat(64), Some("other")));
+    assert_eq!(back, Ok(Vec::new()));
+    assert!(requests.try_recv().is_err(), "a request reached the loop");
+}
+
+#[test]
+fn a_tcp_sender_is_unchecked_and_its_requests_relayed_whatever_they_say() {
+    let dir = scratch("relayed");
+    let (path, token) = token_in(&dir);
+    let (at, requests) = loopback(&path);
+    let (mut host, starts) = host();
+    host.advance(0).expect("advance");
+
+    let hold = "{\"by\":null,\"command\":{\"command\":\"hold\"},\"relayed\":false}\n";
+    let lines = format!("{}{hold}", hello(&token, Some(temet_work::BUILD)));
+    // The daemon keeps the connection open for the next request, so the
+    // client reads the one line it answers with.
+    let client = std::thread::spawn(move || {
+        use std::io::BufRead;
+        let mut stream = TcpStream::connect(at).expect("it connects");
+        stream.write_all(lines.as_bytes()).expect("written");
+        let mut line = String::new();
+        std::io::BufReader::new(stream)
+            .read_line(&mut line)
+            .expect("an answer");
+        line
+    });
+    let pending = requests
+        .recv_timeout(Duration::from_secs(5))
+        .expect("a request");
+    assert_eq!(pending.peer, Peer::Unchecked);
+    assert!(pending.request.relayed);
+    let reply = socket::answer(&mut host, 1, &pending.request, &pending.peer).expect("answered");
+    pending.answer(reply);
+    let refused = reply_in(client.join().expect("the client").as_bytes());
+    assert!(
+        matches!(&refused, Reply::Refused { why }
+            if why.starts_with("hold names no agent and came through temet-work relay")),
+        "{refused:?}"
+    );
+    assert!(!host.world().held);
+
+    let status = from(&starts, Some("refiner-1"), Command::Status);
+    let read = through(tcp(at, &token), &status, &requests, &mut host);
+    assert!(
+        matches!(&read, Ok(Reply::Done { text }) if text.contains("refiner-1 on ankh#1")),
+        "{read:?}"
+    );
+    let chose = from(
+        &starts,
+        Some("refiner-1"),
+        Command::Choose {
+            issue: IssueId::new("ankh", "1"),
+            question: "Which bell strikes noon?".into(),
+            options: vec!["the big one".into(), "the small one".into()],
+            took: "the big one".into(),
+            why: "it is heard across the river".into(),
+            cost: Some("low".into()),
+        },
+    );
+    let chosen = through(tcp(at, &token), &chose, &requests, &mut host);
+    assert_eq!(
+        chosen,
+        Ok(Reply::Done {
+            text: "decision 1 is recorded".into()
+        })
+    );
+    let forged = Request {
+        secret: Some("not-the-secret".into()),
+        ..status
+    };
+    let refused = through(tcp(at, &token), &forged, &requests, &mut host);
+    assert!(
+        matches!(&refused, Ok(Reply::Refused { why })
+            if why.contains("names refiner-1 but its secret is wrong")),
+        "{refused:?}"
+    );
+}
+
+/// `temet-work ARGS` over TCP to `at`, with `xdg` as its `XDG_CONFIG_HOME`,
+/// as a person, and with the token in [`TOKEN_VAR`] when given.
+fn cli(at: SocketAddr, xdg: &Path, token: Option<&str>, args: &[&str]) -> std::process::Child {
+    let mut command = std::process::Command::new(env!("CARGO_BIN_EXE_temet-work"));
+    command
+        .args(args)
+        .env("TEMET_WORK_DAEMON", format!("tcp://{at}"))
+        .env("XDG_CONFIG_HOME", xdg)
+        .env_remove(TOKEN_VAR)
+        .env_remove("TEMET_WORK_AGENT")
+        .env_remove(SECRET_VAR)
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped());
+    if let Some(token) = token {
+        command.env(TOKEN_VAR, token);
+    }
+    command.spawn().expect("it runs")
+}
+
+#[test]
+fn the_command_line_runs_status_over_tcp_with_the_token_from_its_file_or_its_variable() {
+    let dir = scratch("cli");
+    let (path, token) = token_in(&dir);
+    let (at, requests) = loopback(&path);
+    let (mut host, _) = host();
+    host.advance(0).expect("advance");
+    // Another machine's file holds another token: the variable wins over it.
+    let other = scratch("cli-other");
+    token_in(&other);
+    for (xdg, variable) in [(&dir, None), (&other, Some(token.as_str()))] {
+        let child = cli(at, xdg, variable, &["status"]);
+        let pending = requests
+            .recv_timeout(Duration::from_secs(5))
+            .expect("a request");
+        assert_eq!(pending.request.command, Command::Status);
+        let reply =
+            socket::answer(&mut host, 1, &pending.request, &pending.peer).expect("answered");
+        pending.answer(reply);
+        let out = child.wait_with_output().expect("it ends");
+        assert_eq!(out.status.code(), Some(0), "{out:?}");
+        assert!(
+            String::from_utf8_lossy(&out.stdout).contains("ankh#1"),
+            "{out:?}"
+        );
+        assert!(out.stderr.is_empty(), "{out:?}");
+    }
+
+    let out = cli(at, &dir, Some(&"0".repeat(64)), &["status"])
+        .wait_with_output()
+        .expect("it ends");
+    assert_eq!(out.status.code(), Some(2), "{out:?}");
+    assert!(out.stdout.is_empty(), "{out:?}");
+    assert_eq!(
+        String::from_utf8_lossy(&out.stderr),
+        format!(
+            "tcp://{at}: the daemon closed the connection without answering: check that the token \
+             (TEMET_WORK_TOKEN, or the token file) is the one in the daemon's token file\n"
+        )
+    );
+
+    // No token anywhere: said before anything connects.
+    let none = scratch("cli-none");
+    let silent = TcpListener::bind("127.0.0.1:0").expect("bound");
+    silent.set_nonblocking(true).expect("non-blocking");
+    let quiet = silent.local_addr().expect("its address");
+    let out = cli(quiet, &none, None, &["status"])
+        .wait_with_output()
+        .expect("it ends");
+    assert_eq!(out.status.code(), Some(2), "{out:?}");
+    assert!(out.stdout.is_empty(), "{out:?}");
+    let said = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        said.starts_with(&format!(
+            "tcp://{quiet}: no token to reach the daemon over TCP: set TEMET_WORK_TOKEN"
+        )) && said.lines().count() == 1,
+        "{said}"
+    );
+    assert_eq!(
+        silent.accept().map(|_| ()).map_err(|e| e.kind()),
+        Err(std::io::ErrorKind::WouldBlock),
+        "the client connected"
+    );
+    assert!(requests.try_recv().is_err(), "a request reached the loop");
+}
+
+#[test]
+fn temet_work_token_makes_a_file_only_its_user_reads_refuses_a_second_and_new_replaces_it() {
+    let dir = scratch("token-cli");
+    let path = dir.join("temet-work/token");
+    let token = |args: &[&str]| {
+        std::process::Command::new(env!("CARGO_BIN_EXE_temet-work"))
+            .arg("token")
+            .args(args)
+            .env("XDG_CONFIG_HOME", &dir)
+            .output()
+            .expect("it runs")
+    };
+    let mode = || std::fs::metadata(&path).expect("there").mode() & 0o777;
+    let out = token(&[]);
+    assert_eq!(out.status.code(), Some(0), "{out:?}");
+    let first = std::fs::read_to_string(&path).expect("written");
+    let said = String::from_utf8_lossy(&out.stdout);
+    assert!(said.contains(&path.display().to_string()), "{said}");
+    assert!(
+        !said.contains(first.trim()),
+        "the token was printed: {said}"
+    );
+    assert_eq!(mode(), 0o600);
+    assert_eq!(first.trim().len(), 64);
+    assert!(
+        first.trim().chars().all(|c| c.is_ascii_hexdigit()),
+        "{first}"
+    );
+
+    let out = token(&[]);
+    assert_eq!(out.status.code(), Some(1), "{out:?}");
+    assert!(
+        String::from_utf8_lossy(&out.stderr).contains("--new"),
+        "{out:?}"
+    );
+    assert_eq!(std::fs::read_to_string(&path).expect("kept"), first);
+
+    let out = token(&["--new"]);
+    assert_eq!(out.status.code(), Some(0), "{out:?}");
+    assert_ne!(std::fs::read_to_string(&path).expect("written"), first);
+    assert_eq!(mode(), 0o600);
+
+    // A file others can read is refused by the client, naming it.
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).expect("chmod");
+    let nobody = TcpListener::bind("127.0.0.1:0").expect("bound");
+    let at = nobody.local_addr().expect("its address");
+    let out = cli(at, &dir, None, &["status"])
+        .wait_with_output()
+        .expect("it ends");
+    assert_eq!(out.status.code(), Some(2), "{out:?}");
+    let said = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        said.contains(&path.display().to_string()) && said.contains("0644"),
+        "{said}"
+    );
+}
+
+/// The number of each variant of [`Command`]. A variant added to the core
+/// fails to compile here until it has a number, and then fails
+/// [`one_of_each`]'s count until it has an example there.
+fn variant(command: &Command) -> usize {
+    match command {
+        Command::ReadRepo { .. } => 0,
+        Command::AddProject { .. } => 1,
+        Command::Status => 2,
+        Command::View => 3,
+        Command::Watch => 4,
+        Command::Issue { .. } => 5,
+        Command::Closed { .. } => 6,
+        Command::Screen { .. } => 7,
+        Command::Change { .. } => 8,
+        Command::Show { .. } => 9,
+        Command::Search { .. } => 10,
+        Command::Ci { .. } => 11,
+        Command::Plan { .. } => 12,
+        Command::Ready { .. } => 13,
+        Command::Review { .. } => 14,
+        Command::Set { .. } => 15,
+        Command::Unset { .. } => 16,
+        Command::Settings { .. } => 17,
+        Command::Rule { .. } => 18,
+        Command::Choose { .. } => 19,
+        Command::Overturn { .. } => 20,
+        Command::Proposal { .. } => 21,
+        Command::File { .. } => 22,
+        Command::Investigated { .. } => 23,
+        Command::Refine { .. } => 24,
+        Command::Hold => 25,
+        Command::Resume => 26,
+        Command::Move { .. } => 27,
+        Command::Stop { .. } => 28,
+        Command::Start { .. } => 29,
+        Command::Assign { .. } => 30,
+        Command::Unassign { .. } => 31,
+    }
+}
+
+/// How many variants [`variant`] numbers.
+const VARIANTS: usize = 32;
+
+/// One command of each variant, in [`variant`]'s order. Each is one that a
+/// second sending answers as the first did: a read, or a change refiner-1 may
+/// not make or that is incomplete, so the replies through two transports can be
+/// compared.
+fn one_of_each() -> Vec<Command> {
+    let ankh_1 = IssueId::new("ankh", "1");
+    let ankh = ProjectId::new("ankh");
+    let watch = GroupId::new("watch");
+    let refiner = AgentId::new("refiner-1");
+    let all = vec![
+        Command::ReadRepo {
+            source: "fake:city/ankh".into(),
+            path: None,
+        },
+        Command::AddProject {
+            answers: temet_work_core::files::AddAnswers::default(),
+            print: true,
+        },
+        Command::Status,
+        Command::View,
+        Command::Watch,
+        Command::Issue {
+            issue: ankh_1.clone(),
+        },
+        Command::Closed {
+            group: watch.clone(),
+        },
+        Command::Screen {
+            agent: refiner.clone(),
+        },
+        Command::Change {
+            issue: ankh_1.clone(),
+            project: None,
+            by_commit: false,
+        },
+        Command::Show {
+            project: ankh.clone(),
+            path: "README.md".into(),
+            at: None,
+        },
+        Command::Search {
+            project: ankh.clone(),
+            pattern: "clock".into(),
+            at: None,
+        },
+        Command::Ci {
+            issue: ankh_1.clone(),
+        },
+        // An issue refiner-1 does not refine.
+        Command::Plan {
+            issue: IssueId::new("ankh", "2"),
+            plan: Plan::default(),
+        },
+        Command::Ready {
+            issue: ankh_1.clone(),
+            pull: Some("1".into()),
+            pulls: Default::default(),
+            replies: vec![],
+        },
+        Command::Review {
+            issue: ankh_1.clone(),
+            verdict: Verdict::Approve,
+            failed: vec![],
+            open: vec![],
+        },
+        Command::Set {
+            target: Target::Global,
+            role: None,
+            key: "sync_every".into(),
+            value: "30".into(),
+        },
+        Command::Unset {
+            target: Target::Global,
+            role: None,
+            key: "sync_every".into(),
+        },
+        Command::Settings {
+            target: Target::Global,
+            role: None,
+        },
+        Command::Rule {
+            issue: ankh_1.clone(),
+            approve: true,
+            reason: "it keeps time".into(),
+        },
+        // Incomplete: one option and no cost.
+        Command::Choose {
+            issue: ankh_1.clone(),
+            question: "Which bell strikes noon?".into(),
+            options: vec!["the big one".into()],
+            took: "the big one".into(),
+            why: String::new(),
+            cost: None,
+        },
+        Command::Overturn {
+            decision: DecisionId(1),
+            option: 2,
+            reason: "the small one is louder".into(),
+        },
+        Command::Proposal {
+            rule: RuleId(1),
+            keep: true,
+        },
+        Command::File {
+            project: ankh.clone(),
+            title: "Mend the bell".into(),
+            body: String::new(),
+            milestone: None,
+        },
+        Command::Investigated {
+            group: watch.clone(),
+        },
+        Command::Refine {
+            issue: ankh_1.clone(),
+            title: None,
+            checks: None,
+            send: false,
+        },
+        Command::Hold,
+        Command::Resume,
+        Command::Move {
+            issue: ankh_1.clone(),
+            stage: StageWord::New,
+        },
+        Command::Stop {
+            agent: refiner.clone(),
+        },
+        Command::Start {
+            issue: ankh_1.clone(),
+        },
+        Command::Assign {
+            issue: ankh_1.clone(),
+            agent: refiner.clone(),
+        },
+        Command::Unassign {
+            issue: ankh_1,
+            agent: refiner,
+        },
+    ];
+    assert_eq!(
+        all.iter().map(variant).collect::<Vec<_>>(),
+        (0..VARIANTS).collect::<Vec<_>>(),
+        "one example of each variant, in order"
+    );
+    all
+}
+
+#[test]
+fn the_same_request_gets_equal_replies_through_the_socket_and_through_tcp() {
+    let dir = scratch("equal");
+    let (path, token) = token_in(&dir);
+    let (at, over_tcp) = loopback(&path);
+    let sock = dir.join("d.sock");
+    let local = socket::listen(&sock).expect("listen");
+    let (mut host, starts) = host();
+    host.advance(0).expect("advance");
+
+    let mut compared = Vec::new();
+    for command in one_of_each() {
+        let name = command.name();
+        // As refiner-1, with its secret.
+        let named = from(&starts, Some("refiner-1"), command.clone());
+        let by_socket = through(Local { path: sock.clone() }, &named, &local, &mut host);
+        let by_tcp = through(tcp(at, &token), &named, &over_tcp, &mut host);
+        assert_eq!(by_socket, by_tcp, "{name} as refiner-1");
+        // As no agent, marked as relayed: a change is refused both ways.
+        let unnamed = Request {
+            relayed: true,
+            ..Request::new(None, command.clone())
+        };
+        let by_socket = through(Local { path: sock.clone() }, &unnamed, &local, &mut host);
+        let by_tcp = through(tcp(at, &token), &unnamed, &over_tcp, &mut host);
+        assert_eq!(by_socket, by_tcp, "{name} from no agent, relayed");
+        if command.changes() {
+            assert!(
+                matches!(&by_tcp, Ok(Reply::Refused { why })
+                    if why.contains("came through temet-work relay")),
+                "{name}: {by_tcp:?}"
+            );
+        }
+        compared.push((name, by_tcp));
+    }
+    // The reads were answered, not all refused.
+    for read in ["status", "view", "watch", "issue", "settings"] {
+        assert!(
+            compared.iter().any(|(name, reply)| *name == read
+                && !matches!(reply, Ok(Reply::Refused { .. }) | Err(_))),
+            "{read}: {compared:?}"
+        );
+    }
+    // An unnamed change sent unmarked over TCP is refused all the same.
+    let hold = Request::new(None, Command::Hold);
+    let refused = through(tcp(at, &token), &hold, &over_tcp, &mut host);
+    assert!(
+        matches!(&refused, Ok(Reply::Refused { why }) if why.contains("came through temet-work relay")),
+        "{refused:?}"
+    );
+    assert!(!host.world().held);
+}
+
+/// The TCP ports the process `pid` listens on, from `/proc`.
+fn listening_ports(pid: u32) -> Vec<u16> {
+    let sockets: std::collections::BTreeSet<String> = std::fs::read_dir(format!("/proc/{pid}/fd"))
+        .expect("its files")
+        .flatten()
+        .filter_map(|fd| std::fs::read_link(fd.path()).ok())
+        .filter_map(|to| {
+            to.to_str()?
+                .strip_prefix("socket:[")?
+                .strip_suffix(']')
+                .map(String::from)
+        })
+        .collect();
+    let mut ports = Vec::new();
+    for table in ["tcp", "tcp6"] {
+        let text = std::fs::read_to_string(format!("/proc/{pid}/net/{table}")).unwrap_or_default();
+        for line in text.lines().skip(1) {
+            let fields: Vec<&str> = line.split_whitespace().collect();
+            // local_address is HEXIP:HEXPORT, st 0A is LISTEN, the inode is field 9.
+            if fields.len() > 9 && fields[3] == "0A" && sockets.contains(fields[9]) {
+                let port = fields[1].rsplit(':').next().expect("a port");
+                ports.push(u16::from_str_radix(port, 16).expect("hex"));
+            }
+        }
+    }
+    ports
+}
+
+/// A `temet-workd` on an empty machine file but `extra`, with its log and
+/// socket in `dir` and `dir` as its `XDG_CONFIG_HOME`.
+fn second_daemon(dir: &Path, extra: &str) -> std::process::Child {
+    std::fs::write(dir.join("config.toml"), extra).expect("a config");
+    std::process::Command::new(env!("CARGO_BIN_EXE_temet-workd"))
+        .arg("--config")
+        .arg(dir.join("config.toml"))
+        .arg("--log")
+        .arg(dir.join("events.jsonl"))
+        .env("TEMET_WORK_SOCKET", dir.join("d.sock"))
+        .env("XDG_CONFIG_HOME", dir)
+        .env("TEMET_WORK_SANDBOX", "1")
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .expect("the daemon runs")
+}
+
+/// Waits until `dir`'s daemon answers on its socket.
+fn answering(dir: &Path, daemon: &mut std::process::Child) {
+    let until = Instant::now() + Duration::from_secs(10);
+    while std::os::unix::net::UnixStream::connect(dir.join("d.sock")).is_err() {
+        if let Ok(Some(_)) = daemon.try_wait() {
+            let mut said = String::new();
+            let _ = daemon
+                .stderr
+                .take()
+                .map(|mut e| e.read_to_string(&mut said));
+            panic!("the daemon ended: {said}");
+        }
+        assert!(Instant::now() < until, "the daemon did not answer");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+#[test]
+fn a_daemon_without_listen_opens_no_tcp_port_and_one_with_it_answers_there() {
+    let dir = scratch("daemon-none");
+    let mut daemon = second_daemon(&dir, "");
+    answering(&dir, &mut daemon);
+    let ports = listening_ports(daemon.id());
+    let _ = daemon.kill();
+    let _ = daemon.wait();
+    assert_eq!(ports, Vec::<u16>::new());
+
+    // A port that was free a moment ago.
+    let port = TcpListener::bind("127.0.0.1:0")
+        .and_then(|l| l.local_addr())
+        .expect("a port")
+        .port();
+    let dir = scratch("daemon-listen");
+    token_in(&dir);
+    let mut daemon = second_daemon(&dir, &format!("listen = \"127.0.0.1:{port}\"\n"));
+    answering(&dir, &mut daemon);
+    let ports = listening_ports(daemon.id());
+    let at: SocketAddr = format!("127.0.0.1:{port}").parse().expect("an address");
+    let out = cli(at, &dir, None, &["status"])
+        .wait_with_output()
+        .expect("it ends");
+    let _ = daemon.kill();
+    let _ = daemon.wait();
+    assert_eq!(ports, vec![port]);
+    assert_eq!(out.status.code(), Some(0), "{out:?}");
+}
+
+#[test]
+fn a_daemon_with_listen_and_no_token_file_does_not_start_and_says_to_run_temet_work_token() {
+    let dir = scratch("daemon-no-token");
+    let out = {
+        let daemon = second_daemon(&dir, "listen = \"127.0.0.1:0\"\n");
+        daemon.wait_with_output().expect("it ends")
+    };
+    assert!(!out.status.success(), "{out:?}");
+    let said = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(said.lines().count(), 1, "{said}");
+    assert!(
+        said.starts_with(
+            "temet-workd: listen is set to 127.0.0.1:0, but there is no token file at"
+        ) && said.contains("run temet-work token"),
+        "{said}"
+    );
+    assert!(!dir.join("events.jsonl").exists(), "nothing is logged");
+}

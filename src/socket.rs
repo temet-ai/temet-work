@@ -1,7 +1,10 @@
 //! The daemon's socket: one JSON line per request and one per reply, over a
-//! Unix socket. The command line uses it; the app and the MCP server will.
+//! Unix socket, and over TCP when the machine file sets `listen`, after a first
+//! line that carries the token ([`Hello`]). The command line uses it; the app
+//! and the MCP server will.
 
 use std::io::{BufRead, BufReader, Read, Write};
+use std::net::{TcpListener, TcpStream, ToSocketAddrs};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitStatus, Stdio};
@@ -115,14 +118,234 @@ fn listen_on_as(
     views: Option<crate::daemon::Views>,
 ) -> Receiver<Pending> {
     let (tx, rx) = mpsc::channel();
-    let build: Arc<str> = build.into();
+    accept_local(listener, build.into(), tx, views);
+    rx
+}
+
+/// [`listen_on_with`], and on `tcp` too when given: both hand their requests to
+/// the one channel returned, so both answer the same loop.
+pub fn listen_on_both(
+    listener: UnixListener,
+    tcp: Option<Listening>,
+    views: crate::daemon::Views,
+) -> Receiver<Pending> {
+    let (tx, rx) = mpsc::channel();
+    if let Some(tcp) = tcp {
+        accept_tcp(tcp, crate::BUILD.into(), tx.clone(), Some(views.clone()));
+    }
+    accept_local(listener, crate::BUILD.into(), tx, Some(views));
+    rx
+}
+
+/// Serves each connection to `listener` on a thread of its own.
+fn accept_local(
+    listener: UnixListener,
+    build: Arc<str>,
+    tx: Sender<Pending>,
+    views: Option<crate::daemon::Views>,
+) {
     std::thread::spawn(move || {
         for stream in listener.incoming().flatten() {
             let (tx, build, views) = (tx.clone(), Arc::clone(&build), views.clone());
-            std::thread::spawn(move || serve(stream, &build, &tx, views));
+            std::thread::spawn(move || {
+                // Who sent it, read once: the process at the other end of a
+                // connection stays the same.
+                let peer = crate::peer::of(&stream);
+                let Ok(read) = stream.try_clone() else { return };
+                serve(
+                    BufReader::new(read),
+                    stream,
+                    &peer,
+                    false,
+                    &build,
+                    &tx,
+                    views,
+                );
+            });
         }
     });
+}
+
+/// The longest the first line of a TCP connection may be, in bytes: a hello
+/// holds a 64-digit token, a build and a machine name.
+pub const HELLO_LIMIT: usize = 4096;
+
+/// How long a TCP connection has to send its first line before it is closed.
+pub const HELLO_WITHIN: Duration = Duration::from_secs(10);
+
+/// The first line of every TCP connection, before any request: the token from
+/// the daemon's token file ([`crate::token`]), and what the client says about
+/// itself for the build check, as the relay's `--build` and `--host` do. A line
+/// with any other field, a request among them, is not a hello.
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Hello {
+    /// The token.
+    pub token: String,
+    /// The client's [`crate::BUILD`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub build: Option<String>,
+    /// The client's machine name.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub host: Option<String>,
+}
+
+/// A TCP listener the daemon has bound, and the token file each of its
+/// connections is checked against.
+pub struct Listening {
+    /// The listener.
+    pub listener: TcpListener,
+    /// The token file, read again for each connection, so a token made anew
+    /// with `temet-work token --new` counts from the next connection.
+    pub token: PathBuf,
+    /// How long a connection has to send its hello; [`HELLO_WITHIN`].
+    pub hello_within: Duration,
+}
+
+/// Binds `address` (`listen` in the machine file) for clients holding the token
+/// in the file at `token`. Refused, in one line naming the cause, when the token
+/// file is missing or open to others ([`crate::token::read`]), or when the
+/// address cannot be bound.
+pub fn listen_tcp(address: std::net::SocketAddr, token: &Path) -> Result<Listening, String> {
+    crate::token::read(token).map_err(|e| format!("listen is set to {address}, but {e}"))?;
+    let listener = TcpListener::bind(address)
+        .map_err(|e| format!("cannot listen on {address}, as listen says: {e}"))?;
+    Ok(Listening {
+        listener,
+        token: token.to_path_buf(),
+        hello_within: HELLO_WITHIN,
+    })
+}
+
+/// Hands each request a TCP connection to `tcp` sends, after its hello, to the
+/// returned channel, answering the build question with `build`: for a test.
+pub fn listen_tcp_on(tcp: Listening, build: &str) -> Receiver<Pending> {
+    let (tx, rx) = mpsc::channel();
+    accept_tcp(tcp, build.into(), tx, None);
     rx
+}
+
+/// Serves each connection to `tcp` on a thread of its own.
+fn accept_tcp(
+    tcp: Listening,
+    build: Arc<str>,
+    tx: Sender<Pending>,
+    views: Option<crate::daemon::Views>,
+) {
+    let Listening {
+        listener,
+        token,
+        hello_within,
+    } = tcp;
+    let token: Arc<Path> = token.into();
+    std::thread::spawn(move || {
+        for stream in listener.incoming().flatten() {
+            let (tx, build, views, token) = (
+                tx.clone(),
+                Arc::clone(&build),
+                views.clone(),
+                Arc::clone(&token),
+            );
+            std::thread::spawn(move || {
+                serve_tcp(stream, &token, hello_within, &build, &tx, views);
+            });
+        }
+    });
+}
+
+/// One TCP connection: its first line must be a [`Hello`] with the token, read
+/// within `within` ([`HELLO_WITHIN`]) and [`HELLO_LIMIT`]. Anything else (no line in time,
+/// a longer one, one that is not a hello, a wrong token) closes the connection
+/// with nothing sent and nothing passed to the loop. After the right token, a
+/// client at another build gets the relay's refusal and nothing more. The
+/// daemon cannot read who sent the rest ([`Peer::Unchecked`]), and takes every
+/// request on the connection as relayed, whatever it says.
+fn serve_tcp(
+    stream: TcpStream,
+    token: &Path,
+    within: Duration,
+    build: &str,
+    tx: &Sender<Pending>,
+    views: Option<crate::daemon::Views>,
+) {
+    let Ok(read) = stream.try_clone() else { return };
+    let mut reader = BufReader::new(read);
+    let Some(line) = first_line(&mut reader, within, HELLO_LIMIT) else {
+        return;
+    };
+    let Ok(hello) = serde_json::from_str::<Hello>(&line) else {
+        return;
+    };
+    let expected = match crate::token::read(token) {
+        Ok(expected) => expected,
+        Err(e) => {
+            eprintln!("temet-workd: a TCP connection was closed unanswered: {e}");
+            return;
+        }
+    };
+    // Digests of equal length, so the comparison says nothing of the token.
+    if crate::peer::digest(&hello.token) != crate::peer::digest(&expected) {
+        return;
+    }
+    if stream.set_read_timeout(None).is_err() {
+        return;
+    }
+    if hello.build.as_deref() != Some(build) {
+        let why = other_build(hello.host.as_deref(), hello.build.as_deref(), build);
+        // The request it answers is read first, so the reply is not lost to a
+        // connection closed with a line unread; it goes nowhere.
+        let _ = first_line(&mut reader, within, usize::MAX);
+        if let Ok(text) = serde_json::to_string(&Reply::Refused { why }) {
+            let mut writer = stream;
+            let _ = writeln!(writer, "{text}");
+        }
+        return;
+    }
+    serve(reader, stream, &Peer::Unchecked, true, build, tx, views);
+}
+
+/// The first line `reader` sends within `within`, without its newline: `None`
+/// when it sends none in time, closes first, or sends more than `limit` bytes
+/// before a newline.
+fn first_line(reader: &mut BufReader<TcpStream>, within: Duration, limit: usize) -> Option<String> {
+    let until = Instant::now() + within;
+    let mut line = Vec::new();
+    loop {
+        let left = until
+            .checked_duration_since(Instant::now())
+            .filter(|d| !d.is_zero())?;
+        reader.get_ref().set_read_timeout(Some(left)).ok()?;
+        let buf = match reader.fill_buf() {
+            Ok(buf) => buf,
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(_) => return None,
+        };
+        if buf.is_empty() {
+            return None;
+        }
+        let (taken, ended) = match buf.iter().position(|b| *b == b'\n') {
+            Some(i) => (i, true),
+            None => (buf.len(), false),
+        };
+        if line.len() + taken > limit {
+            return None;
+        }
+        line.extend_from_slice(&buf[..taken]);
+        reader.consume(if ended { taken + 1 } else { taken });
+        if ended {
+            return String::from_utf8(line).ok();
+        }
+    }
+}
+
+/// The refusal a client at another build gets, over SSH from the relay and
+/// over TCP from the daemon: `host` and `build` are what the client said.
+fn other_build(host: Option<&str>, build: Option<&str>, daemon: &str) -> String {
+    format!(
+        "temet-work on {} is build {}, the daemon is build {daemon}: update it",
+        host.unwrap_or("the other machine"),
+        build.unwrap_or("unknown"),
+    )
 }
 
 /// Writes each view the daemon builds after `views` subscribed to `writer`,
@@ -132,7 +355,7 @@ fn listen_on_as(
 /// follower that reads slowly misses the views built meanwhile and gets the
 /// latest.
 fn follow(
-    writer: &mut UnixStream,
+    writer: &mut impl Write,
     mut views: tokio::sync::watch::Receiver<Option<Arc<str>>>,
     sent: String,
 ) {
@@ -150,18 +373,18 @@ fn follow(
     }
 }
 
+/// Answers each request line `lines` sends on `writer`, as sent by `peer`;
+/// `relayed` marks every request as relayed, whatever it says.
 fn serve(
-    stream: UnixStream,
+    lines: impl BufRead,
+    mut writer: impl Write,
+    peer: &Peer,
+    relayed: bool,
     build: &str,
     tx: &Sender<Pending>,
     views: Option<crate::daemon::Views>,
 ) {
-    // Who sent it, read once: the process at the other end of a connection
-    // stays the same.
-    let peer = crate::peer::of(&stream);
-    let Ok(read) = stream.try_clone() else { return };
-    let mut writer = stream;
-    for line in BufReader::new(read).lines() {
+    for line in lines.lines() {
         let Ok(line) = line else { return };
         let mut following = None;
         let reply = match serde_json::from_str::<Request>(&line) {
@@ -171,7 +394,8 @@ fn serve(
                     why: format!("not a request: {e}"),
                 },
             },
-            Ok(request) => {
+            Ok(mut request) => {
+                request.relayed |= relayed;
                 // A follower subscribes before its request reaches the loop, so no
                 // view built after its first reply is missed.
                 if request.command == temet_work_core::Command::Watch {
@@ -209,14 +433,16 @@ fn serve(
 }
 
 /// The variable that picks how a request reaches the daemon: unset or empty is
-/// the local socket, `ssh://[USER@]HOST[:PORT][/SOCKET/PATH]` is SSH.
+/// the local socket, `ssh://[USER@]HOST[:PORT][/SOCKET/PATH]` is SSH, and
+/// `tcp://HOST:PORT` is TCP with the token.
 pub const DAEMON_VAR: &str = "TEMET_WORK_DAEMON";
 
 /// How a request gets to the daemon and its reply back. The command line and the
 /// MCP server send through this and nothing else, so another way to reach the
-/// daemon (TCP with a token, say) needs no change in them.
+/// daemon needs no change in them.
 pub trait Transport {
-    /// Where it goes, for tests and messages: `local:PATH`, or the ssh target and port.
+    /// Where it goes, for tests and messages: `local:PATH`, the ssh target and
+    /// port, or `tcp://HOST:PORT`.
     fn describe(&self) -> (String, Option<String>);
 
     /// Sends one request and returns the daemon's reply. An `Err` is a failure to
@@ -452,6 +678,142 @@ impl Transport for Ssh {
 /// The exit code of `temet-work relay` when no daemon answers on its machine.
 pub const RELAY_NO_DAEMON: i32 = 4;
 
+/// How long a TCP client waits for its connection to be taken, as ssh's
+/// `ConnectTimeout` ([`SSH_CONNECT_TIMEOUT_S`]).
+pub const TCP_CONNECT_TIMEOUT: Duration = Duration::from_secs(SSH_CONNECT_TIMEOUT_S as u64);
+
+/// The daemon on another machine, reached over TCP at the address its machine
+/// file's `listen` names. Each request goes on a connection of its own, after a
+/// [`Hello`] with the token, this client's [`crate::BUILD`] and its machine
+/// name. The connect is limited to [`TCP_CONNECT_TIMEOUT`] and the whole hop to
+/// `deadline`, as over SSH. The token proves who the client is and nothing more:
+/// the traffic is not encrypted.
+pub struct Tcp {
+    /// `HOST:PORT`, as written after `tcp://`; an IPv6 address in brackets.
+    pub address: String,
+    /// The token; `None` reads it when a request is sent, from
+    /// [`crate::token::TOKEN_VAR`] or else the token file ([`crate::token::for_client`]).
+    pub token: Option<String>,
+    /// How long the whole hop may take; [`SSH_DEADLINE`].
+    pub deadline: Duration,
+}
+
+impl Tcp {
+    fn hop(&self, what: &str) -> String {
+        format!("tcp://{}: {what}", self.address)
+    }
+}
+
+impl Transport for Tcp {
+    fn describe(&self) -> (String, Option<String>) {
+        (format!("tcp://{}", self.address), None)
+    }
+
+    fn send(&self, request: &Request) -> Result<Reply, String> {
+        let token = match &self.token {
+            Some(token) => token.clone(),
+            None => crate::token::for_client().map_err(|e| self.hop(&e))?,
+        };
+        let until = Instant::now() + self.deadline;
+        let addresses = self
+            .address
+            .to_socket_addrs()
+            .map_err(|e| self.hop(&format!("could not connect: {e}")))?;
+        let mut stream = None;
+        let mut failed = None;
+        for address in addresses {
+            match TcpStream::connect_timeout(&address, TCP_CONNECT_TIMEOUT) {
+                Ok(s) => {
+                    stream = Some(s);
+                    break;
+                }
+                Err(e) => failed = Some(e),
+            }
+        }
+        let mut stream = stream.ok_or_else(|| {
+            self.hop(&format!(
+                "could not connect: {}",
+                failed.map_or_else(|| "the name has no address".into(), |e| e.to_string())
+            ))
+        })?;
+        let left = until
+            .saturating_duration_since(Instant::now())
+            .max(Duration::from_millis(1));
+        stream
+            .set_read_timeout(Some(left))
+            .and_then(|()| stream.set_write_timeout(Some(left)))
+            .map_err(|e| self.hop(&e.to_string()))?;
+        let hello = Hello {
+            token,
+            build: Some(crate::BUILD.to_string()),
+            host: machine_name(),
+        };
+        let lines = format!(
+            "{}\n{}\n",
+            serde_json::to_string(&hello).map_err(|e| e.to_string())?,
+            serde_json::to_string(request).map_err(|e| e.to_string())?
+        );
+        let closed = || {
+            self.hop(
+                "the daemon closed the connection without answering: check that the token \
+                 (TEMET_WORK_TOKEN, or the token file) is the one in the daemon's token file",
+            )
+        };
+        let failed = |e: std::io::Error| match e.kind() {
+            std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut => {
+                let limit = self.deadline.as_secs_f64();
+                self.hop(&format!("no answer within {limit} s"))
+            }
+            std::io::ErrorKind::ConnectionReset
+            | std::io::ErrorKind::ConnectionAborted
+            | std::io::ErrorKind::BrokenPipe
+            | std::io::ErrorKind::UnexpectedEof => closed(),
+            _ => self.hop(&e.to_string()),
+        };
+        // A daemon that refuses the hello closes at once, so a write can fail
+        // where the read would only have found the end.
+        stream.write_all(lines.as_bytes()).map_err(failed)?;
+        let mut reply = String::new();
+        let read = BufReader::new(&stream)
+            .read_line(&mut reply)
+            .map_err(failed)?;
+        if read == 0 {
+            return Err(closed());
+        }
+        serde_json::from_str(&reply).map_err(|e| format!("the daemon's reply is not readable: {e}"))
+    }
+}
+
+/// `HOST:PORT` from what follows `tcp://`, or `None` when it is not one: no
+/// path, a host that is not empty, and a port from 1 to 65535. An IPv6
+/// address goes in brackets, `[::1]:7420`.
+fn tcp_address(rest: &str) -> Option<String> {
+    if rest.contains('/') {
+        return None;
+    }
+    let (host, port) = match rest.strip_prefix('[') {
+        Some(inside) => {
+            let (host, port) = inside.split_once("]:")?;
+            (host, port)
+        }
+        None => {
+            let (host, port) = rest.rsplit_once(':')?;
+            if host.contains(':') {
+                return None;
+            }
+            (host, port)
+        }
+    };
+    let plain = |c: char| c.is_ascii_alphanumeric() || ".-_:%".contains(c);
+    if host.is_empty() || !host.chars().all(plain) || host.starts_with('-') {
+        return None;
+    }
+    match port.parse::<u16>() {
+        Ok(p) if p > 0 && port.chars().all(|c| c.is_ascii_digit()) => Some(rest.to_string()),
+        _ => None,
+    }
+}
+
 /// Picks the transport from the value of `TEMET_WORK_DAEMON` (`None` or empty:
 /// the local socket at `socket`).
 pub fn transport_for(value: Option<&str>, socket: PathBuf) -> Result<Box<dyn Transport>, String> {
@@ -460,9 +822,17 @@ pub fn transport_for(value: Option<&str>, socket: PathBuf) -> Result<Box<dyn Tra
     };
     let refused = || {
         format!(
-            "{DAEMON_VAR}={value} is not understood: leave it unset for the local socket, or write ssh://[USER@]HOST[:PORT], optionally followed by the daemon's socket path there, as ssh://HOST/run/user/1000/temet-work/daemon.sock"
+            "{DAEMON_VAR}={value} is not understood: leave it unset for the local socket, write ssh://[USER@]HOST[:PORT], optionally followed by the daemon's socket path there, as ssh://HOST/run/user/1000/temet-work/daemon.sock, or write tcp://HOST:PORT for the address the daemon's listen names, as tcp://100.64.0.2:7420 or tcp://[::1]:7420"
         )
     };
+    if let Some(rest) = value.strip_prefix("tcp://") {
+        let address = tcp_address(rest).ok_or_else(refused)?;
+        return Ok(Box::new(Tcp {
+            address,
+            token: None,
+            deadline: SSH_DEADLINE,
+        }));
+    }
     let rest = value.strip_prefix("ssh://").ok_or_else(refused)?;
     // `HOST/ABSOLUTE/SOCKET/PATH`: the path names the daemon's socket there.
     let (rest, socket) = match rest.find('/') {
@@ -561,11 +931,7 @@ pub fn relay(
         Ok(Reply::Done { text: build }) if caller.build == Some(shell_word(&build).as_str()) => {
             None
         }
-        Ok(Reply::Done { text: build }) => Some(format!(
-            "temet-work on {} is build {}, the daemon is build {build}: update it",
-            caller.host.unwrap_or("the other machine"),
-            caller.build.unwrap_or("unknown"),
-        )),
+        Ok(Reply::Done { text: build }) => Some(other_build(caller.host, caller.build, &build)),
         _ => Some(format!(
             "the daemon at {} does not say its build: it was started from an older temet-work; restart it",
             path.display()
@@ -1835,10 +2201,51 @@ mod tests {
     }
 
     #[test]
+    fn tcp_takes_a_host_and_a_port_and_an_ipv6_address_in_brackets() {
+        assert_eq!(
+            target(Some("tcp://100.64.0.2:7420")),
+            Ok(("tcp://100.64.0.2:7420".into(), None))
+        );
+        assert_eq!(
+            target(Some("tcp://[::1]:7420")),
+            Ok(("tcp://[::1]:7420".into(), None))
+        );
+        assert_eq!(
+            target(Some("tcp://hex.example.com:7420")),
+            Ok(("tcp://hex.example.com:7420".into(), None))
+        );
+    }
+
+    #[test]
+    fn tcp_without_a_port_or_a_host_or_with_a_path_is_refused_naming_the_forms() {
+        for bad in [
+            "tcp://100.64.0.2",
+            "tcp://100.64.0.2:",
+            "tcp://:7420",
+            "tcp://[]:7420",
+            "tcp://100.64.0.2:7420/run/s.sock",
+            "tcp://100.64.0.2:7420/",
+            "tcp://100.64.0.2:port",
+            "tcp://100.64.0.2:0",
+            "tcp://100.64.0.2:70000",
+            "tcp://::1:7420",
+            "tcp://",
+        ] {
+            let e = target(Some(bad)).expect_err(bad);
+            assert!(
+                e.contains("TEMET_WORK_DAEMON") && e.contains("tcp://HOST:PORT"),
+                "{bad}: {e}"
+            );
+        }
+    }
+
+    #[test]
     fn any_other_scheme_is_refused_naming_the_variable_and_the_forms() {
         let e = target(Some("http://x")).expect_err("refused");
         assert!(
-            e.contains("TEMET_WORK_DAEMON") && e.contains("ssh://HOST"),
+            e.contains("TEMET_WORK_DAEMON")
+                && e.contains("ssh://HOST")
+                && e.contains("tcp://HOST:PORT"),
             "{e}"
         );
         assert!(target(Some("ssh://")).is_err());

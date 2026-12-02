@@ -731,16 +731,23 @@ fn a_merge_waiting_on_main_with_the_channel_connected_reads_it_again_only_when_a
         "workflow_run": { "head_branch": "main", "pull_requests": [] },
         "repository": repository(),
     });
-    rig.say
-        .send(Say::Data(delivery("workflow_run", &body, SECRET)))
-        .expect("say");
-    // One wake for each service that follows the channel.
-    for _ in 0..2 {
-        rig.wakes
-            .recv_timeout(Duration::from_secs(5))
-            .expect("a wake from the delivery");
-    }
-    for second in 3601..=3700 {
+    // Offered after each wake until the delivery's read is made. Counting one
+    // wake per service is not enough: a wake left from the connect may be
+    // taken for one, and the offers made before the code host saw the delivery.
+    let delivered = |rig: &mut Rig, at: u64| {
+        rig.say
+            .send(Say::Data(delivery("workflow_run", &body, SECRET)))
+            .expect("say");
+        let before = rig.since(0).len();
+        while rig.since(0).len() == before {
+            rig.wakes
+                .recv_timeout(Duration::from_secs(5))
+                .expect("a wake from the delivery");
+            offer(rig, at);
+        }
+    };
+    delivered(&mut rig, 3_601_000);
+    for second in 3602..=3700 {
         offer(&mut rig, second * 1000);
     }
     assert_eq!(
@@ -759,15 +766,7 @@ fn a_merge_waiting_on_main_with_the_channel_connected_reads_it_again_only_when_a
     // back within ci_every of that read, so no timed read falls in the gap. The
     // delivery saying main's pipeline finished may have come in it, so the
     // reconnect reads main again, once.
-    rig.say
-        .send(Say::Data(delivery("workflow_run", &body, SECRET)))
-        .expect("say");
-    for _ in 0..2 {
-        rig.wakes
-            .recv_timeout(Duration::from_secs(5))
-            .expect("a wake from the delivery");
-    }
-    offer(&mut rig, 3_701_000);
+    delivered(&mut rig, 3_701_000);
     rig.say.send(Say::Drop).expect("say");
     rig.until(3_702_000, |r| r.connected() == Some(Channel::Lost));
     rig.say.send(Say::Open).expect("say");
