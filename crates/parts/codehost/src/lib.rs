@@ -2736,9 +2736,22 @@ impl Part for CodeHosts {
             Err(note) => note,
         };
         let note = match note.downcast::<MergeChecked>() {
-            // Still merging: the merge is asked for now, at the head read.
             Ok(checked) => {
                 let MergeChecked { merge, found } = *checked;
+                // The read was a fetch: a person may have held the daemon or
+                // moved the issue back while it ran, and a merge cannot be
+                // taken back. It is asked for, at the head read, only while the
+                // issue still merges and is not paused ([`World::paused`]), as
+                // the loop offers it; else nothing merges and the loop asks
+                // again once it may.
+                let still = world
+                    .issues
+                    .get(&merge.issue)
+                    .is_some_and(|i| i.stage == Stage::Merging && !world.paused(i));
+                if !still {
+                    self.merging.remove(&merge.issue);
+                    return Outcome::done();
+                }
                 return merge.start(Some(found));
             }
             Err(note) => note,

@@ -1366,3 +1366,54 @@ fn a_merge_asked_at_a_head_the_pull_request_has_moved_from_merges_nothing() {
     host.merge("ankh-morpork/watch", "59", "squash", Some(&head))
         .expect("merges at its head");
 }
+
+#[test]
+fn a_hold_or_a_move_back_while_the_merge_reads_the_change_merges_nothing_until_it_may() {
+    let dir = scratch("merge-held");
+    let origin = configured(&dir);
+    let mut host = FakeCodeHost::default();
+    host.clones.insert(
+        "ankh-morpork/watch".into(),
+        origin.bare.to_string_lossy().into_owned(),
+    );
+    host.pulls
+        .push(("ankh-morpork/watch".into(), open_at("59", "")));
+    let merged = Arc::clone(&host.merged_numbers);
+    let mut part = CodeHosts::default().copies(dir.join("copies"));
+    part.add(Box::new(host));
+    let mut w = world(&[("watch", "ankh-morpork/watch")]);
+    let i = w.issues.get_mut(&watch_12()).expect("issue");
+    i.stage = Stage::Merging;
+    i.pulls.insert(watch_project(), "59".into());
+    // The merge's read of the change runs; before it settles, a person holds
+    // the daemon, and then moves the issue back to its author.
+    for change in [
+        (|w: &mut World| w.held = true) as fn(&mut World),
+        |w: &mut World| {
+            w.issues.get_mut(&watch_12()).expect("issue").stage = Stage::Fixing { round: 1 };
+        },
+    ] {
+        let Outcome::Later { work, .. } =
+            part.carry_out(&Effect::Merge { issue: watch_12() }, &w, 0)
+        else {
+            panic!("the change is read first, away from the loop")
+        };
+        let read = work.wait();
+        let mut then = w.clone();
+        change(&mut then);
+        assert_eq!(part.settled(read, &then, 0), Outcome::done());
+        assert!(merged.lock().expect("merged").is_empty(), "nothing merged");
+    }
+    // Once it may, the loop asks again and the merge goes through.
+    assert_eq!(
+        carry_out_here(&mut part, &Effect::Merge { issue: watch_12() }, &w, 0),
+        Outcome::Done {
+            events: vec![Event::Merged {
+                issue: watch_12(),
+                repo: Some(watch_project()),
+            }],
+            effects: Vec::new()
+        }
+    );
+    assert_eq!(*merged.lock().expect("merged"), ["59"]);
+}
