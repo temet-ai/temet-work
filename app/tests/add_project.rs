@@ -23,6 +23,7 @@ fn rota(path: Option<&str>) -> RepoSays {
         path: path.map(Into::into),
         groups: vec!["watch".into(), "planning".into()],
         agents: vec!["steady".into()],
+        no_effort: vec!["gemini".into()],
     }
 }
 
@@ -94,8 +95,8 @@ fn a_new_group_naming_an_agent_the_machine_file_lists_is_asked_no_runtime_model_
         flags(&asked(&says, &typed)),
         ["path", "authors", "group", "does", "agent"]
     );
-    // A new agent is asked all three, and Next waits for its runtime and model, as `add`
-    // refuses a new agent without them; the effort may be left out.
+    // A new agent is asked all three, and Next waits for its runtime, model and effort, as
+    // `add` refuses a new agent on a runtime that takes an effort without any of them.
     typed.insert("agent", "deep".into());
     let shown = asked(&says, &typed);
     assert_eq!(
@@ -104,14 +105,33 @@ fn a_new_group_naming_an_agent_the_machine_file_lists_is_asked_no_runtime_model_
             "path", "authors", "group", "does", "agent", "runtime", "model", "effort"
         ]
     );
-    typed.remove("effort");
     let sent = answers(source, &shown, &typed).expect("every needed answer");
     assert_eq!(
-        (sent.runtime.as_deref(), sent.model.as_deref(), sent.effort),
-        (Some("claude"), Some("opus"), None)
+        (
+            sent.runtime.as_deref(),
+            sent.model.as_deref(),
+            sent.effort.as_deref()
+        ),
+        (Some("claude"), Some("opus"), Some("high"))
     );
-    typed.remove("model");
-    assert_eq!(answers(source, &shown, &typed), None);
+    for needed in ["runtime", "model", "effort"] {
+        let mut lacking = typed.clone();
+        lacking.remove(needed);
+        assert_eq!(answers(source, &shown, &lacking), None, "{needed}");
+    }
+    // A runtime that takes no effort is asked none, and sends none.
+    typed.insert("runtime", "gemini".into());
+    typed.insert("model", "gemini-2.5-pro".into());
+    typed.remove("effort");
+    let shown = asked(&says, &typed);
+    assert_eq!(
+        flags(&shown),
+        [
+            "path", "authors", "group", "does", "agent", "runtime", "model"
+        ]
+    );
+    let sent = answers(source, &shown, &typed).expect("every needed answer");
+    assert_eq!(sent.effort, None);
 }
 
 #[test]
@@ -156,6 +176,7 @@ fn next_waits_for_each_needed_answer_and_sends_only_what_was_asked() {
         ("agent", "deep"),
         ("runtime", "claude"),
         ("model", "opus"),
+        ("effort", "high"),
     ]);
     let source = "github:ankh-morpork/rota";
     let shown = asked(&says, &typed);
@@ -172,7 +193,7 @@ fn next_waits_for_each_needed_answer_and_sends_only_what_was_asked() {
             agent: Some("deep".into()),
             runtime: Some("claude".into()),
             model: Some("opus".into()),
-            effort: None,
+            effort: Some("high".into()),
         })
     );
     // Joining a group the machine file lists sends no stages or agent, though they were typed.

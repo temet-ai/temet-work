@@ -1712,6 +1712,13 @@ fn add_project_asks_the_cores_questions_in_its_order_and_sends_what_add_runs() {
     ] {
         add(vcx, &page, AddEvent::Answer(flag, text.into()));
     }
+    // Next waits for the effort, as add refuses a claude agent without one.
+    click(vcx, "add-next");
+    assert!(
+        !matches!(sent.borrow().last(), Some(Command::AddProject { .. })),
+        "nothing is sent without the effort"
+    );
+    add(vcx, &page, AddEvent::Answer("effort", "high".into()));
     click(vcx, "add-next");
     let answers = AddAnswers {
         source: "github:ankh-morpork/rota".into(),
@@ -1723,7 +1730,7 @@ fn add_project_asks_the_cores_questions_in_its_order_and_sends_what_add_runs() {
         agent: Some("deep".into()),
         runtime: Some("claude".into()),
         model: Some("opus".into()),
-        effort: None,
+        effort: Some("high".into()),
     };
     assert_eq!(
         sent.borrow().last(),

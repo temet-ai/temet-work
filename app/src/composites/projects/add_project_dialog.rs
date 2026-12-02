@@ -111,17 +111,12 @@ pub enum AddEvent {
     Close,
 }
 
-/// The questions an answer is needed for before Next, when they are asked, as `add` needs them:
-/// only the effort may be left out.
-const NEEDED: [&str; 7] = [
-    "path", "authors", "group", "does", "agent", "runtime", "model",
-];
-
 /// The questions of [`QUESTIONS`] the Questions screen asks, in that order, as `temet-work add`
 /// asks them: `path` only when the repository has no checkout here (`says.path`); `does` and
 /// `agent` only for a new group, one the machine file does not list (`says.groups`); `runtime`,
 /// `model` and `effort` only when that group's agent is new too, one the machine file does not
-/// list (`says.agents`). A question this list does not name is asked.
+/// list (`says.agents`), and `effort` only when the runtime answered takes one (not in
+/// `says.no_effort`). A question this list does not name is asked.
 pub fn asked(says: &RepoSays, answers: &Answers) -> Vec<&'static Question> {
     let new = |flag: &str, listed: &[String]| {
         let id = answers.get(flag).map_or("", |a| a.trim());
@@ -129,12 +124,15 @@ pub fn asked(says: &RepoSays, answers: &Answers) -> Vec<&'static Question> {
     };
     let new_group = new("group", &says.groups);
     let new_agent = new_group && new("agent", &says.agents);
+    let runtime = answers.get("runtime").map_or("", |a| a.trim());
+    let takes_effort = !says.no_effort.iter().any(|r| r == runtime);
     QUESTIONS
         .iter()
         .filter(|q| match q.flag {
             "path" => says.path.is_none(),
             "does" | "agent" => new_group,
-            "runtime" | "model" | "effort" => new_agent,
+            "runtime" | "model" => new_agent,
+            "effort" => new_agent && takes_effort,
             _ => true,
         })
         .collect()
@@ -204,8 +202,8 @@ pub fn named(why: &str) -> Vec<&'static str> {
 }
 
 /// What Next and Add send for the source `source`: the answers to the questions `asked`, once
-/// each that needs one has an answer that reads ([`NEEDED`], [`problem`]); a question not asked
-/// sends nothing.
+/// each has an answer that reads ([`problem`]), as `add` refuses one without (a new agent's
+/// effort too, when [`asked`] asks it); a question not asked sends nothing.
 pub fn answers(source: &str, asked: &[&'static Question], given: &Answers) -> Option<AddAnswers> {
     let mut a = AddAnswers {
         source: source.trim().to_string(),
@@ -217,10 +215,7 @@ pub fn answers(source: &str, asked: &[&'static Question], given: &Answers) -> Op
     for q in asked {
         let text = given.get(q.flag).map_or("", |t| t.trim());
         if text.is_empty() {
-            if NEEDED.contains(&q.flag) {
-                return None;
-            }
-            continue;
+            return None;
         }
         if problem(q.flag, text).is_some() {
             return None;

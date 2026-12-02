@@ -625,9 +625,18 @@ fn a_new_agent_the_build_would_refuse_is_refused_before_anything_is_written() {
         "--model",
         "sonnet",
     ];
+    // A new agent on a runtime that takes an effort needs one, as the other
+    // answers: without a terminal its flag is named.
     let why = add(&dir, answers(&rota, &flags), &host, false).expect_err("no effort");
     assert!(
-        why.contains("agent wide has no effort: claude takes"),
+        why.ends_with("there is no terminal to ask at, so give the flag: --effort"),
+        "{why}"
+    );
+    // One the runtime does not take is refused by the build's own check.
+    let flags = [&flags[..], &["--effort", "minimal"]].concat();
+    let why = add(&dir, answers(&rota, &flags), &host, false).expect_err("not claude's");
+    assert!(
+        why.contains("agent wide: minimal is not an effort claude takes"),
         "{why}"
     );
     assert_eq!(
@@ -635,6 +644,29 @@ fn a_new_agent_the_build_would_refuse_is_refused_before_anything_is_written() {
         MACHINE
     );
     assert!(host.opened.borrow().is_empty());
+    // A runtime that takes no effort is not asked one.
+    let gemini = [
+        "--authors",
+        "1",
+        "--group",
+        "guards",
+        "--does",
+        "refine",
+        "--agent",
+        "wide",
+        "--runtime",
+        "gemini",
+        "--model",
+        "gemini-2.5-pro",
+    ];
+    let added = add(&dir, answers(&rota, &gemini), &host, true).expect("printed");
+    let wide = added
+        .machine_file
+        .split("[[agent]]")
+        .find(|a| a.contains("id = \"wide\""))
+        .expect("the new agent");
+    assert!(wide.contains("runtime = \"gemini\""), "{wide}");
+    assert!(!wide.contains("effort = "), "{wide}");
 }
 
 #[test]
@@ -773,4 +805,42 @@ fn new_asks_what_add_asks_in_order_at_a_terminal_and_refuses_naming_the_flags_wi
         assert_eq!(*help, files::comment(q.file, q.table, q.key));
     }
     assert!(added.machine_file.contains("id = \"bell-ringers\""));
+}
+
+#[test]
+fn the_daemons_read_repo_answer_carries_the_machine_files_group_and_agent_ids() {
+    let dir = folder("read-repo");
+    let rota = fixture(&dir, "rota", &[("uv.lock", "")]);
+    let machine = dir.join("config.toml");
+    let text = format!(
+        "{MACHINE}\n[[agent]]\nid = \"steady\"\nruntime = \"claude\"\nmodel = \"sonnet\"\n\
+         effort = \"medium\"\n\n[[group]]\nid = \"day\"\nprojects = [\"watch\"]\n\
+         milestones = [\"Later\"]\ndoes = [\"investigate\"]\nagent = \"steady\"\n"
+    );
+    std::fs::write(&machine, &text).unwrap();
+    temet_work::config::set_machine_file(machine);
+    let said = onboard::answer(
+        &temet_work_core::Command::ReadRepo {
+            source: rota.to_string_lossy().into_owned(),
+            path: None,
+        },
+        &Fake::default(),
+    )
+    .expect("read");
+    let says: files::RepoSays = serde_json::from_str(&said).expect("json");
+    assert_eq!(
+        says.groups,
+        ["night", "day"],
+        "the window's Existing groups"
+    );
+    assert_eq!(
+        says.agents,
+        ["deep", "steady"],
+        "the agents it asks nothing about"
+    );
+    assert_eq!(
+        says.setup.as_deref(),
+        Some("uv sync"),
+        "and what the repository says"
+    );
 }

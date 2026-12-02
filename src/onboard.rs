@@ -207,6 +207,7 @@ pub fn says(repo: &str, paths: &[String]) -> RepoSays {
         path: None,
         groups: Vec::new(),
         agents: Vec::new(),
+        no_effort: Vec::new(),
     }
 }
 
@@ -377,6 +378,12 @@ fn missing(a: &AddAnswers, says: &RepoSays, machine: &Config) -> Vec<&'static st
                             out.push(flag);
                         }
                     }
+                    // A new agent needs an effort when its runtime takes one,
+                    // or when its runtime is not given yet, as check_agent
+                    // refuses one without.
+                    if a.effort.is_none() && a.runtime.as_deref().is_none_or(takes_effort) {
+                        out.push("effort");
+                    }
                 }
                 Some(_) => {}
             }
@@ -420,6 +427,7 @@ fn complete(
             "agent" => ask.ask(q, machine.agents.first().map(|g| g.id.as_str()))?,
             "runtime" => ask.ask(q, Some("claude"))?,
             "model" => ask.ask(q, None)?,
+            "effort" => ask.ask(q, Some(&offered_effort(a.runtime.as_deref())))?,
             _ => ask.ask(q, None)?,
         };
         match *first {
@@ -435,14 +443,10 @@ fn complete(
             }
             "agent" => a.agent = Some(answer),
             "runtime" => a.runtime = Some(answer),
-            "model" => {
-                a.model = Some(answer);
-                if a.effort.is_none() {
-                    let offered = offered_effort(a.runtime.as_deref());
-                    let e = ask.ask(question("effort"), Some(&offered))?;
-                    a.effort = (e != "none").then_some(e);
-                }
-            }
+            "model" => a.model = Some(answer),
+            // An effort the runtime does not take, such as none, is refused
+            // with the efforts it takes (check_agent).
+            "effort" => a.effort = Some(answer),
             _ => {}
         }
     }
@@ -546,6 +550,16 @@ fn build() -> temet_work_core::World {
         catalog: CATALOG.get_or_init(crate::runtimes).clone(),
         ..temet_work_core::World::default()
     }
+}
+
+/// Whether `runtime` takes an effort, as this build's harness says; a runtime
+/// the build lacks counts as taking one, and is refused by its own check.
+fn takes_effort(runtime: &str) -> bool {
+    build()
+        .catalog
+        .get("runtime")
+        .and_then(|c| c.takes.get(runtime))
+        .is_none_or(|t| !t.efforts.is_empty())
 }
 
 /// The effort a new agent on `runtime` is offered at a terminal: high when the
@@ -842,6 +856,17 @@ pub fn answer(command: &temet_work_core::Command, host: &dyn Host) -> Result<Str
             let says = RepoSays {
                 groups: listed.groups.iter().map(|g| g.id.clone()).collect(),
                 agents: listed.agents.iter().map(|a| a.id.clone()).collect(),
+                no_effort: build()
+                    .catalog
+                    .get("runtime")
+                    .map(|c| {
+                        c.allowed
+                            .iter()
+                            .filter(|r| !takes_effort(r))
+                            .cloned()
+                            .collect()
+                    })
+                    .unwrap_or_default(),
                 ..read(source, path.as_deref())?
             };
             serde_json::to_string(&says).map_err(|e| e.to_string())

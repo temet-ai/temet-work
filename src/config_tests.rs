@@ -417,6 +417,16 @@ fn an_effort_or_model_the_agents_runtime_does_not_take_is_refused_naming_what_it
         let why = config.check_build(&world).expect_err(said);
         assert!(why.contains(said), "{said}: {why}");
     }
+    // A model and an effort its runtime does not take are both named in the
+    // one run, not the effort a run later.
+    let config = Config::parse(&agent("codex", "opus", Some("max"))).expect("well formed");
+    assert_eq!(
+        config.build_refused(&world),
+        [
+            "agent deep: opus is not a model codex takes; it takes gpt-*",
+            "agent deep: max is not an effort codex takes; it takes minimal, low, medium, high, xhigh",
+        ]
+    );
     for text in [
         agent("gemini", "gemini-2.5-pro", None),
         agent("opencode", "openrouter/google/gemini-2.5-pro", Some("high")),

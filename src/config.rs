@@ -1151,7 +1151,7 @@ impl Config {
             })
             .collect();
         if let Some(c) = world.catalog.get("runtime") {
-            out.extend(self.agents.iter().filter_map(|a| check_agent(a, c).err()));
+            out.extend(self.agents.iter().flat_map(|a| agent_refused(a, c)));
             out.extend(self.permissions_refused(&wanted, c));
         }
         out
@@ -1372,21 +1372,33 @@ impl Config {
 /// that runtime does not take; gemini takes no effort, and one names the
 /// runtimes that take one.
 pub fn check_agent(a: &AgentConf, runtimes: &settings::Choice) -> Result<(), String> {
+    let all = agent_refused(a, runtimes);
+    if all.is_empty() {
+        Ok(())
+    } else {
+        Err(all.join("; "))
+    }
+}
+
+/// Each refusal [`check_agent`] makes of `a`, all of them: a model and an
+/// effort its runtime does not take are both named in the one run.
+pub fn agent_refused(a: &AgentConf, runtimes: &settings::Choice) -> Vec<String> {
     let at = format!("agent {}", a.id);
     if !runtimes.allowed.contains(&a.runtime) {
-        return Err(format!(
+        return vec![format!(
             "{at}: runtime \"{}\" is not in this build; this build has: {}",
             a.runtime,
             runtimes.allowed.join(", ")
-        ));
+        )];
     }
     let Some(takes) = runtimes.takes.get(&a.runtime) else {
-        return Ok(());
+        return Vec::new();
     };
-    takes
-        .check_model(&a.runtime, &a.model)
-        .map_err(|e| format!("{at}: {e}"))?;
-    match (&a.effort, takes.efforts.is_empty()) {
+    let mut out = Vec::new();
+    if let Err(e) = takes.check_model(&a.runtime, &a.model) {
+        out.push(format!("{at}: {e}"));
+    }
+    let effort = match (&a.effort, takes.efforts.is_empty()) {
         (Some(_), true) => {
             let taking: Vec<&str> = runtimes
                 .takes
@@ -1409,7 +1421,9 @@ pub fn check_agent(a: &AgentConf, runtimes: &settings::Choice) -> Result<(), Str
             takes.efforts.join(", ")
         )),
         (None, true) => Ok(()),
-    }
+    };
+    out.extend(effort.err());
+    out
 }
 
 /// The runtime, model and effort settings a person or an older file set before

@@ -1057,6 +1057,11 @@ pub struct RepoSays {
     /// needs no runtime, model or effort; filled in by the daemon's `read_repo`.
     #[serde(default)]
     pub agents: Vec<String>,
+    /// The runtimes of this build that take no effort: a new agent on one is
+    /// asked none, and one on any other runtime needs one; filled in by the
+    /// daemon's `read_repo`.
+    #[serde(default)]
+    pub no_effort: Vec<String>,
 }
 
 /// The answers to [`QUESTIONS`], each also a flag of `temet-work add`.

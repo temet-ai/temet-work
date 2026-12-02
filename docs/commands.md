@@ -66,7 +66,7 @@ without the app gets the list of commands that `temet-work help` prints.
 | `temet-work settings TARGET [--role ROLE]` | anyone | any |
 | `temet-work add FOLDER\|REPOSITORY [--path PATH] [--id ID] [--authors N\|main] [--group GROUP] [--does STAGES] [--agent AGENT] [--runtime RUNTIME] [--model MODEL] [--effort EFFORT] [--print] [--config FILE]` | a person: adds a project whose repository exists. It reads what the repository says, asks for the rest, opens a pull request adding `.temet-work/config.toml` when the default branch has none, and writes the project's entry into the machine file (see "Adding a project"). It needs no daemon | no issue |
 | `temet-work new REPOSITORY [the flags of add]` | a person: makes the repository on the code host, commits `.temet-work/config.toml` in a new checkout as the repository's first commit and pushes it, and writes the machine entry (see "Adding a project"). It needs no daemon | no issue |
-| `temet-work check [--config FILE]` | anyone: reads the machine file and each project's own file, starts nothing, prints what would run, and names each value that is not true of this machine; exits 1 when it names one (see "Adding a project"). It needs no daemon | no issue |
+| `temet-work check [--config FILE]` | anyone: reads the machine file and each project's own file, starts nothing, prints what would run, and names each value that is not true of this machine; exits 1 when it names one, and 2 on a wrong command line or a file it cannot read (see "Adding a project"). It needs no daemon | no issue |
 
 ## Who may run a step
 
@@ -391,7 +391,7 @@ last column:
 | `--agent` | Which agent do its roles run as: an existing agent's id, or a new one's? | `[[group]] agent`; for a new group only | the machine file's first agent |
 | `--runtime` | Which runtime runs the new agent? | `[[agent]] runtime`; for a new agent only | `claude` |
 | `--model` | Which model does it run? | `[[agent]] model`; for a new agent only | none |
-| `--effort` | How hard does it think? | `[[agent]] effort`; asked after the model, and left out when the answer is `none` | `none` |
+| `--effort` | How hard does it think? | `[[agent]] effort`; for a new agent whose runtime takes one, asked after the model. A runtime that takes none (gemini) is asked nothing, and its agent has no effort; `none` is refused for one that takes an effort | `high`, or the runtime's first effort when it takes no `high` |
 
 `--id` gives the project's id. Left out, it is the last part of the repository's name, in
 lower case, and `add` does not ask for it. A machine file that lists that id already is
@@ -414,8 +414,9 @@ to the machine file.
 `--print` writes nothing, clones nothing and opens no pull request. It prints the project
 file it would propose, under `# .temet-work/config.toml of the repository`, and the machine
 file as it would leave it, under `# ~/.config/temet-work/config.toml`. Given a repository
-with no checkout here, it has nothing to read, so the project file it prints has `ci =
-false` and no setup.
+with no checkout here, it reads a shallow copy of the default branch's head, made beside the
+machine file and removed after, so the project file it prints says what the repository says,
+as `add` will: its CI and its setup.
 
 ### temet-work new
 
@@ -460,7 +461,8 @@ Then it names each value that is not true of this machine, under `Not true of th
 machine:`, one line each: a checkout that is missing or is not a checkout of the project's
 repository, a runtime whose program does not run here, a model, effort or permission its
 runtime does not take, checkouts that would have two authors share a path, and a project
-file that does not read. It exits 1 when it names one, and 0 when every value is true. The
+file that does not read. It exits 1 when it names one, and 0 when every value is true. It
+exits 2, naming the reason, on a wrong command line or a machine file it cannot read. The
 daemon refuses a machine file with any of these at start and on each save, except the
 project file: one that does not read is listed as a problem, and its last good values stay.
 

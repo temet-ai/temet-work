@@ -188,6 +188,7 @@ fn rota_in_folder() -> RepoSays {
         path: Some(FOLDER.into()),
         groups: vec!["grand-trunk".into()],
         agents: vec!["steady".into()],
+        no_effort: vec!["gemini".into()],
     }
 }
 
