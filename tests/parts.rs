@@ -210,7 +210,7 @@ fn lines_naming(k: &Krate, words: &[&str], whole: bool) -> Vec<String> {
         for (n, (line, lower)) in text.lines().zip(lowered.lines()).enumerate() {
             for w in words {
                 if if whole {
-                    has_word(&lower, w)
+                    has_word(lower, w)
                 } else {
                     lower.contains(w)
                 } {
