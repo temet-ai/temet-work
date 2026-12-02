@@ -1546,6 +1546,7 @@ fn listening(pid: u32) -> Vec<String> {
 }
 
 /// Waits until the daemon at `dir` answers on its socket.
+#[cfg(target_os = "linux")]
 fn answering(dir: &std::path::Path, child: &mut std::process::Child) {
     let began = Instant::now();
     while !dir.join("daemon.sock").exists() {
