@@ -1400,6 +1400,59 @@ Machines
   mac  41.2 GB free, no limit
 ```
 
+## Agents in tmux
+
+Agents run in herdr-core terminals unless the `runner` setting names another runner. With
+`runner = "tmux"` they run in tmux sessions on the daemon's own machine instead. It is read
+at every level of the settings chain, as `docs/settings.md` says, so it can move every agent,
+one project's, one milestone's, or, set by a person with `temet-work set rota#12 runner tmux`,
+one issue's:
+
+```toml
+# ~/.config/temet-work/config.toml
+[settings]
+runner = "tmux"  # where an agent's terminal runs, by the runner's id in this build
+```
+
+The daemon runs its agents on a tmux server of its own, `tmux -L temet-work-XXXXXXXX -f
+/dev/null`, where the eight hex digits are a hash of the event log's path, so a second daemon
+started with its own `--log` has a server of its own, and the same daemon started again finds
+its sessions again. `-f /dev/null` keeps the server from reading your `~/.tmux.conf`, so a
+session attached to it shows tmux's defaults. Each session is named for its agent and a
+number, such as `author-3-1733170000001`. To watch one, list the server's sessions and
+attach:
+
+```sh
+ls ${TMPDIR:-/tmp}/tmux-$(id -u)/            # the daemon's socket is the temet-work-… one
+tmux -L temet-work-XXXXXXXX ls
+tmux -L temet-work-XXXXXXXX attach -t author-3-1733170000001
+```
+
+tmux runs agents on this machine only. An agent that the `machine` setting sends to another
+machine fails to start, with a line under Problems saying it needs a runner that reaches that
+machine, such as herdr.
+
+tmux does not report whether a program is working, so the runner reads each session's screen
+once a second. A turn shows Claude Code's or Codex's "esc to interrupt"; a prompt shows its
+question, such as "Do you want to proceed?"; between turns the input line shows. A screen
+with none of these is unknown: the agent's state shows `unknown` in `temet-work status` and the
+desktop app, never working, and nothing is typed into it, since it may be a prompt the runner
+does not know. An unknown agent is neither reminded nor stopped, and after three times
+`remind_after` (thirty minutes by default) it is listed under Problems with the command that
+shows its screen. The same holds for a herdr agent that was working when herdr-core restarted,
+until herdr-core reports its state again. tmux cannot tell a program lost to a signal or a
+reboot from one that ended, so an agent whose session is gone has ended, and a usage-limit
+error is not read from a tmux screen.
+
+The program and its environment, the agent's secret among them, reach the session through a
+script of mode 0600 in `tmux/` beside the event log, which the session's `sh` removes as it
+reads it. No tmux command line holds them.
+
+Under systemd, a tmux server the daemon started is in the daemon's control group, and
+`systemctl --user restart temet-workd` ends it with every agent in it. To keep the agents
+across a restart, add `KillMode=process` under `[Service]` in the daemon's unit, so systemd
+stops only the daemon itself.
+
 ## Running the daemon
 
 `temet-workd` works in batches: it takes in whatever has come (a request, an agent's new
