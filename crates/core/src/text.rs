@@ -490,7 +490,12 @@ fn waiting(out: &mut String, world: &World) {
         .issues
         .values()
         .filter(|i| !world.paused(i))
-        .filter_map(|i| Some((i, world.slot_short(i)?)))
+        .filter_map(|i| {
+            Some((
+                i,
+                world.slot_short(i).or_else(|| world.author_slot_wait(i))?,
+            ))
+        })
         .collect();
     // An issue listed already says why it waits.
     let listed: Vec<&crate::ids::IssueId> = machines

@@ -208,9 +208,18 @@ fn three_ready_on_local(limit: Option<Event>) -> (World, Vec<Effect>) {
 fn a_full_machine_starts_the_third_author_only_when_one_of_the_first_two_releases() {
     let (mut w, effects) = three_ready_on_local(Some(slots(LOCAL, Some(2))));
     assert_eq!(authors(&effects), vec![issue("1"), issue("2")]);
-    assert_eq!(stage(&w, "3"), Stage::Ready, "a folder is free, a slot is not");
+    assert_eq!(
+        stage(&w, "3"),
+        Stage::Ready,
+        "a folder is free, a slot is not"
+    );
     assert_eq!(w.slots_in_use(&machine(LOCAL)), 2);
     assert!(!authors(&w.missing().start).contains(&issue("3")));
+    let status = crate::text::text(&w, &BTreeMap::new());
+    assert!(
+        status.contains("Waiting\n  ankh#3 waiting for a build slot on local (author)\n"),
+        "{status}"
+    );
     // Closing the first in its tracker releases its folder and its slot, and
     // the same event starts the third.
     let effects = w.apply(&closed("1", 1));

@@ -196,6 +196,26 @@ impl World {
             .then_some(machine)
     }
 
+    /// The machine a ready issue's author waits for a build slot on: a folder
+    /// it could be given is free, and only the slots keep it from starting. It
+    /// is the machine its `machine` setting names, or, when none is set, the
+    /// machine of the free folder it would take with no slots.
+    pub fn author_slot_wait(&self, issue: &Issue) -> Option<MachineId> {
+        if self.paused(issue)
+            || self.stopped_issues.contains_key(&issue.id)
+            || !self.waits_for_author(issue)
+            || self.author_folders(issue).is_some()
+        {
+            return None;
+        }
+        let repos = self.repos_of(issue);
+        let free = match self.machine_for(&issue.id, Role::Author) {
+            Some(machine) => self.free_folders(&repos, |f| f.machine == machine)?,
+            None => self.free_folders(&repos, |_| true)?,
+        };
+        self.folders.get(free.first()?).map(|f| f.machine.clone())
+    }
+
     /// Gives up and gives out build slots: an issue whose slot is not on the
     /// machine it wants one on now gives it up, one that wants it where it holds
     /// it keeps it, and then the issues that want one and hold none get one
@@ -209,7 +229,11 @@ impl World {
             .slot_holders
             .iter()
             .filter(|(id, m)| {
-                self.issues.get(*id).and_then(|i| self.slot_wanted(i)).as_ref() != Some(*m)
+                self.issues
+                    .get(*id)
+                    .and_then(|i| self.slot_wanted(i))
+                    .as_ref()
+                    != Some(*m)
             })
             .map(|(id, _)| id.clone())
             .collect();
@@ -226,7 +250,10 @@ impl World {
             i.group
                 .as_ref()
                 .and_then(|g| self.groups.get(g))
-                .map_or_else(|| (usize::MAX, i.order, i.id.key.clone()), |g| Self::rank(g, i))
+                .map_or_else(
+                    || (usize::MAX, i.order, i.id.key.clone()),
+                    |g| Self::rank(g, i),
+                )
         });
         let waiting: Vec<(IssueId, MachineId)> = waiting
             .into_iter()
