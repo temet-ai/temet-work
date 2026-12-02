@@ -41,6 +41,10 @@ use sqlx::{Connection, Row};
 /// How long a claim lasts unless renewed, in seconds.
 pub const LEASE_SECS: f64 = 30.0;
 
+/// How the kinds of the parts' kept answers start in `facts`, apart from the
+/// world's own facts.
+const KEPT: &str = "kept ";
+
 /// The most claims one listing gives: far more than the open issues and
 /// projects of any one store.
 const CLAIMS_LISTED: i64 = 10_000;
@@ -450,7 +454,23 @@ fn commit_query(
         put.4.push(body);
         put.5.push(*ev);
     }
+    // The parts' kept answers go in `facts` under their kind, after `kept `.
     let mut del = (vec![], vec![], vec![], vec![]);
+    for f in batches.iter().flat_map(|b| &b.facts) {
+        let Some(body) = &f.body else {
+            del.0.push("facts".to_string());
+            del.1.push(format!("{KEPT}{}", f.kind));
+            del.2.push(f.key.clone());
+            del.3.push(None);
+            continue;
+        };
+        put.0.push("facts".to_string());
+        put.1.push(format!("{KEPT}{}", f.kind));
+        put.2.push(f.key.clone());
+        put.3.push(None);
+        put.4.push(body.clone());
+        put.5.push(0);
+    }
     for key in &p.removed {
         let at = rows::place(key);
         del.0.push(at.table.to_string());
@@ -532,6 +552,16 @@ fn objects_of(rows: Vec<PgRow>, what: &str) -> Result<Loaded, StoreError> {
                 .after
                 .seqs
                 .insert(stream_of(&key)?, u64::try_from(n.unwrap_or(0)).unwrap_or(0));
+            continue;
+        }
+        if table == "facts"
+            && let Some(kind) = kind.strip_prefix(KEPT)
+        {
+            loaded.after.facts.push(store::core::Fact {
+                kind: kind.to_string(),
+                key,
+                body: Some(body),
+            });
             continue;
         }
         if table == "after" {

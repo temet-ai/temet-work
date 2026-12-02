@@ -232,4 +232,32 @@ pub trait Part: Send {
     fn delivers_notices(&self) -> bool {
         false
     }
+
+    /// What the part keeps of its services' last answers that a daemon taking
+    /// its work over, or starting again, should start from: a tracker's issue
+    /// texts with their ETags, so its first requests are conditional. Each
+    /// call gives those kept or dropped since the last; a daemon that shares
+    /// its store keeps them in the store's facts ([`crate::Batch::facts`]) and
+    /// gives them back at start ([`crate::Host::seed`]). None for a part that
+    /// keeps nothing.
+    fn kept(&mut self) -> Vec<Fact> {
+        Vec::new()
+    }
+
+    /// Starts the part from `facts`, the kept answers of every part, as the
+    /// store gave them back; a part takes those of its own kinds.
+    fn seed(&mut self, facts: &[Fact]) {
+        let _ = facts;
+    }
+}
+
+/// One kept answer of a part's service ([`Part::kept`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Fact {
+    /// What it is, naming its part and service, as `tracker fake`.
+    pub kind: String,
+    /// Which answer, within its kind: a request's address.
+    pub key: String,
+    /// The answer as JSON text, with its ETag; none when the part dropped it.
+    pub body: Option<String>,
 }

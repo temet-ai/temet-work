@@ -31,7 +31,7 @@
 //! While `TEMET_WORK_SANDBOX` is set to anything but empty, as it is in every
 //! test run, [`Api::from_env`] refuses, so nothing reaches GitHub.
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::{BTreeSet, HashMap, VecDeque};
 use std::fmt;
 use std::future::Future;
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
@@ -136,6 +136,8 @@ struct Answer {
 struct Kept {
     answers: HashMap<String, (String, Value, Option<String>)>,
     order: VecDeque<String>,
+    /// The addresses kept or dropped since [`Api::take_kept`] last asked.
+    changed: BTreeSet<String>,
 }
 
 impl Kept {
@@ -145,6 +147,13 @@ impl Kept {
     }
 
     fn keep(&mut self, url: &str, etag: String, value: Value, next: Option<String>) {
+        self.changed.insert(url.to_string());
+        self.put(url, etag, value, next);
+    }
+
+    /// Keeps an answer without marking it changed, dropping the oldest past
+    /// [`KEPT`], each marked.
+    fn put(&mut self, url: &str, etag: String, value: Value, next: Option<String>) {
         if self
             .answers
             .insert(url.to_string(), (etag, value, next))
@@ -155,6 +164,7 @@ impl Kept {
         while self.order.len() > KEPT {
             if let Some(oldest) = self.order.pop_front() {
                 self.answers.remove(&oldest);
+                self.changed.insert(oldest);
             }
         }
     }
@@ -389,6 +399,41 @@ impl Api {
             url = next.filter(|n| n.starts_with(&self.base));
         }
         Ok((items, pages, first_etag))
+    }
+
+    /// The answers kept or dropped since the last call, by address: each kept
+    /// one as JSON text with its ETag and next page, a dropped one as none. A
+    /// daemon keeps them so that, after a restart or on another daemon, the
+    /// first reads are conditional ([`Api::seed`]).
+    pub fn take_kept(&self) -> Vec<(String, Option<String>)> {
+        let mut kept = self.kept.lock().unwrap_or_else(PoisonError::into_inner);
+        let changed = std::mem::take(&mut kept.changed);
+        changed
+            .into_iter()
+            .map(|url| {
+                let body = kept.get(&url).map(|(etag, value, next)| {
+                    serde_json::json!({ "etag": etag, "value": value, "next": next }).to_string()
+                });
+                (url, body)
+            })
+            .collect()
+    }
+
+    /// Keeps the answers [`Api::take_kept`] gave, as another daemon or an
+    /// earlier start read them; one that does not parse is passed over.
+    pub fn seed(&self, answers: &[(String, String)]) {
+        let mut kept = self.kept.lock().unwrap_or_else(PoisonError::into_inner);
+        for (url, body) in answers {
+            let Ok(v) = serde_json::from_str::<Value>(body) else {
+                continue;
+            };
+            let (Some(etag), Some(value)) = (v.get("etag").and_then(Value::as_str), v.get("value"))
+            else {
+                continue;
+            };
+            let next = v.get("next").and_then(Value::as_str).map(str::to_string);
+            kept.put(url, etag.to_string(), value.clone(), next);
+        }
     }
 
     /// The JSON at `url` with its ETag, asked with the ETag of the answer kept

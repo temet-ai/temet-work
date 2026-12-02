@@ -247,12 +247,15 @@ pub struct Batch {
     /// commit checks the claims on as it does its events' streams. Empty for
     /// a lone daemon's batch.
     pub owners: BTreeSet<crate::Stream>,
+    /// The parts' kept answers that changed since the last batch
+    /// ([`crate::Part::kept`]), for a daemon that shares its store.
+    pub facts: Vec<crate::Fact>,
 }
 
 impl Batch {
     /// Whether it holds nothing to keep.
     pub fn is_empty(&self) -> bool {
-        self.events.is_empty() && self.changes.is_empty()
+        self.events.is_empty() && self.changes.is_empty() && self.facts.is_empty()
     }
 
     /// The stream of its `n`th event; global for one the batch has no stream
@@ -538,6 +541,13 @@ impl Host {
     /// it changes that this daemon writes go in the next batch.
     pub fn follow(&mut self, at_ms: u64, event: &Event) {
         let _ = self.world.apply_at(at_ms, event);
+    }
+
+    /// Gives each part the kept answers a store gave back ([`Part::kept`]).
+    pub fn seed(&mut self, facts: &[crate::Fact]) {
+        for part in &mut self.parts {
+            part.seed(facts);
+        }
     }
 
     /// Sets the gigabytes that must stay free on each machine's disk
@@ -1172,11 +1182,19 @@ impl Host {
             owners.extend(changes.put.iter().map(|(k, o)| w.owner(k, Some(o))));
             owners.extend(changes.removed.iter().map(|k| w.owner(k, None)));
         }
+        // Only a store shared with other daemons keeps them: a lone daemon
+        // starts from its own parts' answers again.
+        let facts = if self.world.claims.is_some() {
+            self.parts.iter_mut().flat_map(|p| p.kept()).collect()
+        } else {
+            Vec::new()
+        };
         Batch {
             events: std::mem::take(&mut self.logged),
             streams: std::mem::take(&mut self.streams),
             changes,
             owners,
+            facts,
         }
     }
 

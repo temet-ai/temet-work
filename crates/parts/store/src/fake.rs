@@ -63,6 +63,8 @@ struct Inner {
     objects: Loaded,
     /// Each stream's last number.
     seqs: BTreeMap<Stream, u64>,
+    /// The parts' kept answers, by kind and key.
+    facts: BTreeMap<(String, String), temet_work_core::Fact>,
     /// How many commits have kept something: the fake's transaction numbers.
     xid: u64,
     claims: BTreeMap<Stream, Lease>,
@@ -248,6 +250,7 @@ impl Store for Fake {
         objects.after = temet_work_core::AfterLoad {
             seqs: inner.seqs.clone(),
             xid: inner.xid + 1,
+            facts: inner.facts.values().cloned().collect(),
         };
         drop(inner);
         Box::pin(async move { Ok(objects) })
@@ -347,6 +350,14 @@ impl Store for Fake {
                 let xid = inner.xid;
                 for batch in batches {
                     inner.objects.apply(&batch.changes);
+                    for f in &batch.facts {
+                        let at = (f.kind.clone(), f.key.clone());
+                        if f.body.is_some() {
+                            inner.facts.insert(at, f.clone());
+                        } else {
+                            inner.facts.remove(&at);
+                        }
+                    }
                     for (n, (at_ms, event)) in batch.events.iter().enumerate() {
                         let stream = batch.stream_of(n);
                         let seq = inner.seqs.entry(stream.clone()).or_default();

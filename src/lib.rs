@@ -309,6 +309,9 @@ pub fn start_after(
     let mut host = Host::new(world, parts);
     if from_store {
         host.rows_left_in_store();
+        // The answers a daemon on this store kept with their ETags, so the
+        // first reads are conditional.
+        host.seed(&after.facts);
     }
     Ok((host, after))
 }

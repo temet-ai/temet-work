@@ -221,6 +221,8 @@ pub struct AfterLoad {
     pub seqs: BTreeMap<crate::Stream, u64>,
     /// The first transaction whose events the load may not hold.
     pub xid: u64,
+    /// The parts' kept answers ([`crate::Part::kept`]), to seed them with.
+    pub facts: Vec<crate::Fact>,
 }
 
 /// What a store keeps of a done issue that it did not load: whether it has a

@@ -779,5 +779,35 @@ fn shared(harness: &mut dyn Harness) -> Result<(), String> {
             &format!("a reader passed an event it cannot read: {page:?}"),
         )?;
     }
+
+    // A part's kept answer comes back at the next load, the newest one kept.
+    let fact = |key: &str, body: Option<&str>| temet_work_core::Fact {
+        kind: "tracker github".into(),
+        key: format!("https://api.example.com/repos/ankh-morpork/watch/{key}"),
+        body: body.map(str::to_string),
+    };
+    let kept = [
+        fact("issues", Some(r#"{"etag":"\"1\""}"#)),
+        fact("milestones", Some(r#"{"etag":"\"1\""}"#)),
+        fact("issues", Some(r#"{"etag":"\"2\""}"#)),
+        fact("milestones", None),
+    ];
+    for f in kept {
+        let batch = Batch {
+            facts: vec![f],
+            ..Batch::default()
+        };
+        block_on(holder.commit(vec![batch])).map_err(|e| format!("a commit failed: {e}"))?;
+    }
+    let facts = block_on(b.load())
+        .map_err(|e| format!("a load failed: {e}"))?
+        .after
+        .facts;
+    ensure(
+        facts.len() == 1
+            && facts[0].key == fact("issues", None).key
+            && facts[0].body.as_deref().is_some_and(|b| b.contains('2')),
+        &format!("a load did not give back the newest kept answers, less the dropped: {facts:?}"),
+    )?;
     Ok(())
 }
