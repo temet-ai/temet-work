@@ -8,6 +8,7 @@
 pub mod activity;
 mod assign;
 pub mod brief;
+pub mod claims;
 pub mod command;
 pub mod disk;
 pub mod effect;
@@ -40,6 +41,7 @@ pub mod work;
 pub mod world;
 pub mod write;
 
+pub use claims::Claims;
 pub use command::{At, Command, Request};
 pub use effect::Effect;
 pub use event::{Event, Verdict};

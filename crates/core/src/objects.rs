@@ -418,6 +418,7 @@ impl World {
             usage_programs: _,
             disk_limits: _,
             disk_free: _,
+            claims: _,
             // What the store kept back at the load, which it still holds.
             held_out: _,
             counters: _,

@@ -1,0 +1,239 @@
+//! What this daemon may write and decide when several daemons share one
+//! store. Every daemon applies every event of the projects it works on, its
+//! own and the others', so their worlds agree; each writes the rows of the
+//! streams it holds, and decides only for those: it starts agents, merges and
+//! investigations only under its own claims. Nothing here changes what an
+//! event does to the world, only what comes out of the loop.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use crate::effect::Effect;
+use crate::ids::{IssueId, ProjectId};
+use crate::objects::{Object, ObjectKey};
+use crate::stream::Stream;
+use crate::world::World;
+
+/// The claims this daemon holds, as its store last granted or renewed them,
+/// and what pauses its work. The daemon puts it in the world
+/// ([`crate::Host::set_claims`]); it is not built from events and not kept.
+/// A world without it is a lone daemon's, which writes and decides
+/// everything.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Claims {
+    /// The name this daemon goes by in the store, which the ids of the agents
+    /// it starts carry, so two daemons never give out the same one.
+    pub daemon: String,
+    /// Whether it holds the global stream: settings, groups, rules, folders,
+    /// investigations and outside clients' writes.
+    pub global: bool,
+    /// The projects it holds: their own events, and the issues of theirs that
+    /// no other daemon holds.
+    pub projects: BTreeSet<ProjectId>,
+    /// The issues it holds, which it alone works.
+    pub issues: BTreeSet<IssueId>,
+    /// The streams other daemons hold, with each one's name.
+    pub others: BTreeMap<Stream, String>,
+    /// Why it decides nothing now, when it does not: its claims went
+    /// unrenewed too long, so another daemon may be taking them over.
+    pub paused: Option<String>,
+    /// The projects whose work it has paused, each with why: an event its
+    /// build cannot read, until it is upgraded.
+    pub paused_projects: BTreeMap<ProjectId, String>,
+}
+
+impl Claims {
+    /// Whether this daemon writes the events and rows of `stream`: it holds
+    /// it, or it is an issue no other daemon holds of a project it holds.
+    pub fn writes(&self, stream: &Stream) -> bool {
+        match stream {
+            Stream::Global => self.global,
+            Stream::Project(p) => self.projects.contains(p),
+            Stream::Issue(i) => {
+                self.issues.contains(i)
+                    || (!self.others.contains_key(stream) && self.projects.contains(&i.project))
+            }
+        }
+    }
+
+    /// Whether this daemon decides for `stream` now: it holds it, and neither
+    /// it nor the stream's project is paused. An issue is decided only under
+    /// its own claim, never under its project's alone.
+    pub fn decides(&self, stream: &Stream) -> bool {
+        if self.paused.is_some() {
+            return false;
+        }
+        match stream {
+            Stream::Global => self.global,
+            Stream::Project(p) => {
+                self.projects.contains(p) && !self.paused_projects.contains_key(p)
+            }
+            Stream::Issue(i) => {
+                self.issues.contains(i) && !self.paused_projects.contains_key(&i.project)
+            }
+        }
+    }
+
+    /// Which of 16 slots the decisions this daemon numbers fall in, from its
+    /// name, so two daemons deciding at once never take the same number.
+    fn slot(&self) -> u64 {
+        self.daemon
+            .bytes()
+            .fold(0u64, |h, b| h.wrapping_mul(31).wrapping_add(u64::from(b)))
+            % DECISION_SLOTS
+    }
+}
+
+/// How many daemons' decisions interleave in the numbers.
+const DECISION_SLOTS: u64 = 16;
+
+impl World {
+    /// Whether this daemon writes `stream` ([`Claims::writes`]); a lone
+    /// daemon writes every stream.
+    pub fn writes(&self, stream: &Stream) -> bool {
+        self.claims.as_ref().is_none_or(|c| c.writes(stream))
+    }
+
+    /// Whether this daemon decides for `stream` ([`Claims::decides`]); a lone
+    /// daemon decides for every stream.
+    pub fn decides(&self, stream: &Stream) -> bool {
+        self.claims.as_ref().is_none_or(|c| c.decides(stream))
+    }
+
+    /// Whether this daemon carries `effect` out: one about an issue only under
+    /// that issue's claim, one about a group under the global claim, and
+    /// worktree upkeep under its project's. A notice, a note and a released
+    /// folder follow from this daemon's own events, and always go.
+    pub fn acts_on(&self, effect: &Effect) -> bool {
+        if self.claims.is_none() {
+            return true;
+        }
+        let issue = |i: &IssueId| self.decides(&Stream::Issue(i.clone()));
+        match effect {
+            Effect::StartAgent { issue: i, .. }
+            | Effect::Retitle { issue: i, .. }
+            | Effect::RequestFix { issue: i, .. }
+            | Effect::StartReview { issue: i, .. }
+            | Effect::Merge { issue: i }
+            | Effect::Close { issue: i }
+            | Effect::Brief { issue: i, .. }
+            | Effect::Prepare { issue: i, .. } => issue(i),
+            Effect::CheckReady { event } => self.decides(&self.stream(event)),
+            Effect::StopAgent { agent } => self.decides(&self.agent_stream(agent)),
+            Effect::Investigate { .. } | Effect::File { .. } => self.decides(&Stream::Global),
+            Effect::RemoveWorktree { project, .. } => {
+                self.decides(&Stream::Project(project.clone()))
+            }
+            Effect::SwitchBack { machine, path } => self.decides(
+                &self
+                    .folders
+                    .values()
+                    .find(|f| &f.machine == machine && &f.path == path)
+                    .map_or(Stream::Global, |f| Stream::Project(f.project.clone())),
+            ),
+            // A program to run follows a start this daemon already decided on.
+            Effect::Run { .. }
+            | Effect::ReleaseFolder { .. }
+            | Effect::Notify { .. }
+            | Effect::Noted { .. } => true,
+        }
+    }
+
+    /// The stream of `agent`'s issue, or the global stream for one on none,
+    /// as an investigator, or one the world does not know.
+    fn agent_stream(&self, agent: &crate::ids::AgentId) -> Stream {
+        self.agents
+            .get(agent)
+            .and_then(|a| a.issue.clone())
+            .map_or(Stream::Global, Stream::Issue)
+    }
+
+    /// The stream whose holder writes the row of `key`: an issue's own rows,
+    /// its agents', notes and decisions under the issue; a project's own rows
+    /// and its folders under the project; the rest under the global stream.
+    /// `object` is the row's value, which names the issue of an agent or a
+    /// decision the world may no longer hold.
+    pub fn owner(&self, key: &ObjectKey, object: Option<&Object>) -> Stream {
+        let issue = |i: &IssueId| Stream::Issue(i.clone());
+        let project = |p: &ProjectId| Stream::Project(p.clone());
+        let agent = |a: &crate::ids::AgentId| match object {
+            Some(Object::Agent(x)) => x.issue.as_ref().map_or(Stream::Global, issue),
+            _ => self.agent_stream(a),
+        };
+        match key {
+            ObjectKey::Log
+            | ObjectKey::Held
+            | ObjectKey::HeldSince
+            | ObjectKey::Applied
+            | ObjectKey::Counters
+            | ObjectKey::PlainModels
+            | ObjectKey::AsOf
+            | ObjectKey::Gone(_)
+            | ObjectKey::Area(_)
+            | ObjectKey::Group(_)
+            | ObjectKey::Investigation(_)
+            | ObjectKey::Setting(_)
+            | ObjectKey::Write(_) => Stream::Global,
+            ObjectKey::Project(p)
+            | ObjectKey::ProjectFile(p)
+            | ObjectKey::Milestones(p)
+            | ObjectKey::Channel(p) => project(p),
+            ObjectKey::Issue(i)
+            | ObjectKey::Plan(i)
+            | ObjectKey::Round(i, _)
+            | ObjectKey::StoppedIssue(i) => issue(i),
+            ObjectKey::Agent(a) | ObjectKey::Activity(a) | ObjectKey::PersonStop(a) => agent(a),
+            ObjectKey::Folder(f) => match object {
+                Some(Object::Folder(x)) => project(&x.project),
+                _ => self
+                    .folders
+                    .get(f)
+                    .map_or(Stream::Global, |x| project(&x.project)),
+            },
+            ObjectKey::Decision(d) => match object {
+                Some(Object::Decision(x)) => issue(&x.issue),
+                _ => self
+                    .decisions
+                    .get(d)
+                    .map_or(Stream::Global, |x| issue(&x.issue)),
+            },
+            ObjectKey::Rule(r) => match object {
+                Some(Object::Rule(x)) => issue(&x.issue),
+                _ => self
+                    .rules
+                    .get(r)
+                    .map_or(Stream::Global, |x| issue(&x.issue)),
+            },
+            ObjectKey::Note(n) => match object {
+                Some(Object::Note(x)) => issue(&x.issue),
+                _ => self
+                    .notes
+                    .get(n)
+                    .map_or(Stream::Global, |x| issue(&x.issue)),
+            },
+        }
+    }
+
+    /// The id the next agent of `role` gets as its `n`th: `ROLE-N` for a lone
+    /// daemon, and `ROLE-DAEMON-N` for one that shares its store, so two
+    /// daemons starting agents at once never give out one id twice.
+    pub(crate) fn agent_id(&self, role: crate::model::Role, n: u64) -> crate::ids::AgentId {
+        match &self.claims {
+            Some(c) if !c.daemon.is_empty() => {
+                crate::ids::AgentId::new(format!("{}-{}-{n}", role.name(), c.daemon))
+            }
+            _ => crate::ids::AgentId::new(format!("{}-{n}", role.name())),
+        }
+    }
+
+    /// `n`, or for a daemon that shares its store the first number from `n`
+    /// in its own slot ([`Claims::slot`]).
+    pub(crate) fn decision_number(&self, n: u64) -> u64 {
+        match &self.claims {
+            Some(c) => {
+                let slot = c.slot();
+                n + (slot + DECISION_SLOTS - n % DECISION_SLOTS) % DECISION_SLOTS
+            }
+            None => n,
+        }
+    }
+}

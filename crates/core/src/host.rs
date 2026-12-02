@@ -243,6 +243,10 @@ pub struct Batch {
     pub streams: Vec<crate::Stream>,
     /// The objects the events changed, as they are after the last one.
     pub changes: Changes,
+    /// The streams whose rows `changes` writes ([`World::owner`]), which a
+    /// commit checks the claims on as it does its events' streams. Empty for
+    /// a lone daemon's batch.
+    pub owners: BTreeSet<crate::Stream>,
 }
 
 impl Batch {
@@ -336,6 +340,10 @@ pub struct Host {
     /// The events that reopen one of those issues, and the events on its
     /// stream after them, set aside in order until [`Host::rows_read`].
     parked: Vec<Event>,
+    /// The streams this daemon gained the claim on since the last batch,
+    /// whose rows the next batch writes whole: the daemon that held them
+    /// before may have stopped before it wrote its last changes.
+    gained: BTreeSet<crate::Stream>,
 }
 
 /// What the parts offer for the settings that name a service, by
@@ -417,6 +425,7 @@ impl Host {
             told_problems: None,
             rows_out: BTreeSet::new(),
             parked: Vec::new(),
+            gained: BTreeSet::new(),
         };
         host.notices = host.parts.iter().any(|p| p.delivers_notices());
         host.put_addresses();
@@ -498,6 +507,37 @@ impl Host {
     /// ([`World::daemon_host`]); an empty name is none.
     pub fn set_daemon_host(&mut self, host: Option<String>) {
         self.world.daemon_host = host.filter(|h| !h.is_empty());
+    }
+
+    /// Sets the claims this daemon holds in a store it shares
+    /// ([`World::claims`]); `None` for a lone daemon. The rows of each stream
+    /// it now writes and did not before go whole in the next batch.
+    pub fn set_claims(&mut self, claims: Option<crate::Claims>) {
+        if let Some(now) = &claims {
+            let before = self.world.claims.clone();
+            let gained =
+                |s: &crate::Stream| now.writes(s) && before.as_ref().is_some_and(|b| !b.writes(s));
+            self.gained.extend(
+                now.issues
+                    .iter()
+                    .map(|i| crate::Stream::Issue(i.clone()))
+                    .chain(
+                        now.projects
+                            .iter()
+                            .map(|p| crate::Stream::Project(p.clone())),
+                    )
+                    .chain(std::iter::once(crate::Stream::Global))
+                    .filter(|s| gained(s)),
+            );
+        }
+        self.world.claims = claims;
+    }
+
+    /// Applies `event`, which another daemon committed at `at_ms`, without
+    /// logging it or carrying out what it leads to: that daemon did. The rows
+    /// it changes that this daemon writes go in the next batch.
+    pub fn follow(&mut self, at_ms: u64, event: &Event) {
+        let _ = self.world.apply_at(at_ms, event);
     }
 
     /// Sets the gigabytes that must stay free on each machine's disk
@@ -728,6 +768,11 @@ impl Host {
     /// issues have all merged (`World::trial_events`), so a trial ends in the
     /// batch of its last merge.
     fn investigations(&mut self, now_ms: u64, start: bool) -> Result<(), String> {
+        // Investigations and rule trials are the global stream's: its holder
+        // alone decides.
+        if !self.world.decides(&crate::Stream::Global) {
+            return Ok(());
+        }
         let mut due = self.world.investigation_events(now_ms, start);
         due.extend(self.world.trial_events());
         if due.is_empty() {
@@ -783,6 +828,10 @@ impl Host {
             }
             match step {
                 Step::Event(e) if self.parks(&e) => self.parked.push(e),
+                // Another daemon holds its stream, and writes it from what its
+                // own parts report: this daemon hears it from that one.
+                Step::Event(e) if !self.world.writes(&self.world.stream(&e)) => {}
+                Step::Effect(effect) if !self.world.acts_on(&effect) => {}
                 Step::Event(e) => {
                     self.logged.push((now_ms, e.clone()));
                     let before = self.stages();
@@ -1101,11 +1150,33 @@ impl Host {
     /// objects they changed, found by comparing the world with the copy the
     /// last batch left ([`Snapshot::diff`]). [`Host::flush`] takes it; a host
     /// that does not defer, as in a one-shot run, takes it itself.
+    ///
+    /// A daemon that shares its store keeps only the rows of the streams it
+    /// writes ([`World::writes`]), and the whole of each stream it gained;
+    /// the holder of each other row writes it once it has applied the event.
     pub fn take_batch(&mut self) -> Batch {
+        let mut changes = self.snapshot.diff(&self.world);
+        let mut owners = BTreeSet::new();
+        if self.world.claims.is_some() {
+            let w = &self.world;
+            changes.put.retain(|k, o| w.writes(&w.owner(k, Some(o))));
+            changes.removed.retain(|k| w.writes(&w.owner(k, None)));
+            let gained = std::mem::take(&mut self.gained);
+            if !gained.is_empty() {
+                for (k, o) in w.objects().objects {
+                    if gained.contains(&w.owner(&k, Some(&o))) {
+                        changes.put.entry(k).or_insert(o);
+                    }
+                }
+            }
+            owners.extend(changes.put.iter().map(|(k, o)| w.owner(k, Some(o))));
+            owners.extend(changes.removed.iter().map(|k| w.owner(k, None)));
+        }
         Batch {
             events: std::mem::take(&mut self.logged),
             streams: std::mem::take(&mut self.streams),
-            changes: self.snapshot.diff(&self.world),
+            changes,
+            owners,
         }
     }
 
@@ -1131,6 +1202,7 @@ impl Host {
         world.daemon_host = now.daemon_host.clone();
         world.readings = now.readings.clone();
         world.usage_programs = now.usage_programs.clone();
+        world.claims = now.claims.clone();
         self.snapshot = Snapshot::of(&world);
         self.world = world;
         self.logged.clear();

@@ -1076,3 +1076,7 @@ fn the_move_is_in_the_log_and_a_replay_gives_the_same_world() {
 // The objects tests use these fixtures.
 #[path = "objects_tests.rs"]
 mod objects;
+
+// The claims tests use them too.
+#[path = "claims_tests.rs"]
+mod claims;

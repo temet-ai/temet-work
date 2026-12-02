@@ -82,7 +82,7 @@ impl World {
     /// The number the next decision takes.
     pub fn next_decision(&self) -> u64 {
         let held = self.decisions.keys().next_back().map_or(0, |d| d.0);
-        held.max(self.counters.last_decision) + 1
+        self.decision_number(held.max(self.counters.last_decision) + 1)
     }
 }
 
@@ -238,6 +238,11 @@ pub struct World {
     /// a store holds those of open issues; a done issue's are read from the
     /// store when a command asks.
     pub notes: BTreeMap<String, crate::model::Note>,
+    /// The claims this daemon holds in a store it shares with other daemons
+    /// ([`crate::claims::Claims`]), put in by the daemon; not built from
+    /// events and not kept. `None` for a lone daemon, which writes and
+    /// decides everything.
+    pub claims: Option<crate::claims::Claims>,
 }
 
 /// When each issue last changed: the time of the last event after which its
@@ -2529,7 +2534,7 @@ impl World {
         let chosen = self.chosen(group, role, Some(issue));
         let resume = self.resume_of(issue, role, &machine, folder, &chosen);
         Some(Launch {
-            agent: AgentId::new(format!("{}-{n}", role.name())),
+            agent: self.agent_id(role, n),
             group: group.clone(),
             machine,
             folder: folder.cloned(),
