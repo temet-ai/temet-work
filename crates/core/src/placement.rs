@@ -131,17 +131,132 @@ impl World {
     /// repository it changes, on its `machine` when one is set. With none set it
     /// takes folders no ready issue pinned to a machine could use, and any free
     /// ones when that leaves it without.
+    ///
+    /// The folder of the first repository, where the author builds, must be on
+    /// a machine with a free build slot ([`World::slot_free`]), so an issue with
+    /// no machine set takes a folder on another machine that has room.
     pub(crate) fn author_folders(&self, issue: &Issue) -> Option<Vec<FolderId>> {
         let repos = self.repos_of(issue);
+        let first = repos.first()?.clone();
+        let room = |f: &crate::model::Folder| f.project != first || self.slot_free(&f.machine);
         if let Some(machine) = self.machine_for(&issue.id, Role::Author) {
+            if !self.slot_free(&machine) {
+                return None;
+            }
             return self.free_folders(&repos, |f| f.machine == machine);
         }
-        let any = self.free_folders(&repos, |_| true)?;
+        let any = self.free_folders(&repos, room)?;
         let wanted = self.pinned_wants();
         let spare = self.free_folders(&repos, |f| {
-            !wanted.contains(&(f.project.clone(), f.machine.clone()))
+            room(f) && !wanted.contains(&(f.project.clone(), f.machine.clone()))
         });
         Some(spare.unwrap_or(any))
+    }
+
+    /// The machine `issue` wants a build slot on now, by its stage: the machine
+    /// of its first work folder while its author works or fixes, and the one
+    /// its reviewer runs on while it is in review and not yet approved. None at
+    /// any other stage, once approved, and while a person has stopped one of
+    /// its agents. Refiners, arbiters and investigators only read, and want
+    /// none.
+    pub fn slot_wanted(&self, issue: &Issue) -> Option<MachineId> {
+        if self.stopped_issues.contains_key(&issue.id) {
+            return None;
+        }
+        match issue.stage {
+            Stage::Working | Stage::Fixing { .. } => issue
+                .folder
+                .as_ref()
+                .and_then(|f| self.folders.get(f))
+                .map(|f| f.machine.clone()),
+            Stage::InReview { .. } if !issue.review_ok => {
+                Some(self.reader_place(issue, Role::Reviewer).0)
+            }
+            _ => None,
+        }
+    }
+
+    /// How many issues hold a build slot on `machine`.
+    pub fn slots_in_use(&self, machine: &MachineId) -> usize {
+        self.slot_holders.values().filter(|m| *m == machine).count()
+    }
+
+    /// Whether `machine` has a build slot free: always, when it has no limit.
+    pub fn slot_free(&self, machine: &MachineId) -> bool {
+        self.slots
+            .get(machine)
+            .is_none_or(|n| self.slots_in_use(machine) < *n)
+    }
+
+    /// The machine `issue` waits for a build slot on: it wants one on a
+    /// machine with a limit, and holds none there.
+    pub fn slot_short(&self, issue: &Issue) -> Option<MachineId> {
+        let machine = self.slot_wanted(issue)?;
+        (self.slots.contains_key(&machine) && self.slot_holders.get(&issue.id) != Some(&machine))
+            .then_some(machine)
+    }
+
+    /// Gives up and gives out build slots: an issue whose slot is not on the
+    /// machine it wants one on now gives it up, one that wants it where it holds
+    /// it keeps it, and then the issues that want one and hold none get one
+    /// while their machine has one free, in the order their group takes issues.
+    /// A paused issue is given none, as nothing starts on it. Authors placed on
+    /// ready issues come after ([`World::place`]), so a fix or a review round
+    /// is never starved by new work. Lowering a machine's slots takes none
+    /// away.
+    pub(crate) fn settle_slots(&mut self) {
+        let given_up: Vec<IssueId> = self
+            .slot_holders
+            .iter()
+            .filter(|(id, m)| {
+                self.issues.get(*id).and_then(|i| self.slot_wanted(i)).as_ref() != Some(*m)
+            })
+            .map(|(id, _)| id.clone())
+            .collect();
+        for id in given_up {
+            self.slot_holders.remove(&id);
+        }
+        let mut waiting: Vec<(&Issue, MachineId)> = self
+            .issues
+            .values()
+            .filter(|i| !self.slot_holders.contains_key(&i.id) && !self.paused(i))
+            .filter_map(|i| Some((i, self.slot_wanted(i)?)))
+            .collect();
+        waiting.sort_by_key(|(i, _)| {
+            i.group
+                .as_ref()
+                .and_then(|g| self.groups.get(g))
+                .map_or_else(|| (usize::MAX, i.order, i.id.key.clone()), |g| Self::rank(g, i))
+        });
+        let waiting: Vec<(IssueId, MachineId)> = waiting
+            .into_iter()
+            .map(|(i, m)| (i.id.clone(), m))
+            .collect();
+        for (id, machine) in waiting {
+            if self.slot_free(&machine) {
+                self.slot_holders.insert(id, machine);
+            }
+        }
+    }
+
+    /// Whether `effect` would start or tell an author or a reviewer on an issue
+    /// that waits for a build slot ([`World::slot_short`]). The loop drops it,
+    /// and [`World::missing`] asks again once the issue holds a slot.
+    pub(crate) fn waits_for_slot(&self, effect: &crate::effect::Effect) -> bool {
+        use crate::effect::Effect;
+        let issue = match effect {
+            Effect::StartReview { issue, .. }
+            | Effect::RequestFix { issue, .. }
+            | Effect::StartAgent {
+                issue,
+                role: Role::Author | Role::Reviewer,
+                ..
+            } => issue,
+            _ => return false,
+        };
+        self.issues
+            .get(issue)
+            .is_some_and(|i| self.slot_short(i).is_some())
     }
 
     /// The repository and machine of every folder a ready issue pinned to a

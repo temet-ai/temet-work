@@ -184,8 +184,15 @@ pub fn text(world: &World, problems: &BTreeMap<String, String>) -> String {
         }
     }
     let _ = writeln!(out, "Machines");
-    for m in world.disk_machines() {
-        let _ = writeln!(out, "  {m}  {}", world.disk_line(&m));
+    let mut machines = world.disk_machines();
+    machines.extend(world.slots.keys().cloned());
+    machines.sort();
+    machines.dedup();
+    for m in machines {
+        let slots = world.slots.get(&m).map_or_else(String::new, |n| {
+            format!("; {} of {n} build slots in use", world.slots_in_use(&m))
+        });
+        let _ = writeln!(out, "  {m}  {}{slots}", world.disk_line(&m));
     }
     let _ = writeln!(out, "Groups");
     for g in world.groups.values() {
@@ -479,14 +486,21 @@ fn waiting(out: &mut String, world: &World) {
         .filter_map(|i| Some((world.groups.get(i.group.as_ref()?)?, i)))
         .flat_map(|(group, i)| world.start_waits(group, i))
         .collect();
+    let slots: Vec<(&Issue, crate::ids::MachineId)> = world
+        .issues
+        .values()
+        .filter(|i| !world.paused(i))
+        .filter_map(|i| Some((i, world.slot_short(i)?)))
+        .collect();
     // An issue listed already says why it waits.
     let listed: Vec<&crate::ids::IssueId> = machines
         .iter()
         .map(|w| &w.issue)
         .chain(starts.iter().map(|w| &w.issue))
+        .chain(slots.iter().map(|(i, _)| &i.id))
         .collect();
     let stages = stage_waits(world, &listed);
-    if machines.is_empty() && starts.is_empty() && stages.is_empty() {
+    if machines.is_empty() && starts.is_empty() && stages.is_empty() && slots.is_empty() {
         return;
     }
     let _ = writeln!(out, "Waiting");
@@ -498,6 +512,18 @@ fn waiting(out: &mut String, world: &World) {
             out,
             "  {} waiting for a work folder on {}{none}",
             w.issue, w.machine
+        );
+    }
+    for (i, machine) in slots {
+        let step = match i.stage {
+            Stage::InReview { round } => format!("review round {round}"),
+            Stage::Fixing { .. } => "fix".to_string(),
+            _ => "author".to_string(),
+        };
+        let _ = writeln!(
+            out,
+            "  {} waiting for a build slot on {machine} ({step})",
+            i.id
         );
     }
     for w in starts {

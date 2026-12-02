@@ -550,6 +550,16 @@ pub enum Event {
         /// The issue.
         issue: IssueId,
     },
+    /// The machine file gives `machine` build slots, the most issues whose
+    /// author or reviewer builds there at once, or none when `slots` is `None`
+    /// ([`crate::World::slots`]). It is logged, unlike a disk limit, because a
+    /// slot decides which issue is placed, and a replay must place alike.
+    MachineSet {
+        /// The machine: `local` for the daemon's own, or a checkout's machine.
+        machine: MachineId,
+        /// Its build slots; `None` for no limit.
+        slots: Option<usize>,
+    },
     /// A person moved a running refiner, reviewer or arbiter onto `issue` with
     /// `temet-work assign`. The agent of that role `issue` had is unassigned and
     /// stopped, `from` gets a fresh agent of that role when its stage needs one

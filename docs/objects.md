@@ -23,7 +23,7 @@ its tracker gives. The other objects are not built yet.
 | Setting | a level: global, area, project, milestone or task | A value that says how work is done, such as the runtime, model or review rounds, for every role or one role. The most specific level that sets it wins (`docs/settings.md`). |
 | Group | the app | Sessions working together on a goal: its agents and the issues it has taken, from one or more projects, in the order of the milestones it works on. The daemon coordinates a group; no agent does. Groups run side by side and do not wait on each other. |
 | Agent | a group | One session: its role (refiner, author, reviewer, arbiter, investigator), machine, work folder, terminal and state. The settings give its runtime and model by its issue and role (`docs/settings.md`). |
-| Machine | the app | Where agents run, with its build slots. |
+| Machine | the app | Where agents run, with its build slots: the most issues whose author or reviewer builds there at once, from the machine file's `[[machine]]` `slots`. The core holds each machine's slots and the machine each issue holds one on (`World::slots`, `World::slot_holders`). |
 | Limit | the app | A runtime account's usage windows (Claude 5 hours and 7 days, Codex 5 hours). |
 | Rule | the app or a project | A line in an agent's brief or in the config, with where it came from (a ruling, an overturned decision, a measured change), its state (proposed, kept or dropped; on trial and reverted are not built) and what it is measured by. |
 | Milestone | a project or area | From the tracker. A group's focus is a list of milestones. |

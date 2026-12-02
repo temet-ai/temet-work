@@ -459,6 +459,7 @@ machine = "mac"  # the machine an agent runs on: any with a checkout for an auth
 [[machine]]
 id = "mac"  # a machine: local for this one, or the machine of a [[project.checkout]]
 disk_free_min = 50  # gigabytes that must stay free on the disk of its work folders; below it no new agent starts there; no limit when left out
+slots = 2  # the most issues whose author or reviewer builds there at once; the others wait; no limit when left out
 
 [[agent]]
 id = "deep"  # a short name the groups' roles use
@@ -502,12 +503,14 @@ A project's `[project.settings]` holds this machine's settings for it, the same 
 
 ### Machines
 
-A `[[machine]]` sets a limit on the free space of one machine's work disk. `id` is `local`
-for the daemon's own machine, or the `machine` of a `[[project.checkout]]`; any other name
-is refused, naming the machines the file knows, and so is a machine listed twice.
-`disk_free_min` is the number of gigabytes (10^9 bytes) that must stay free, at least 1.
-A machine with no `[[machine]]`, or without `disk_free_min`, has no limit. "Keeping a disk
-from filling", below, says what the limit does.
+A `[[machine]]` sets a limit on the free space of one machine's work disk, and on how many
+issues build there at once. `id` is `local` for the daemon's own machine, or the `machine` of
+a `[[project.checkout]]`; any other name is refused, naming the machines the file knows, and
+so is a machine listed twice. `disk_free_min` is the number of gigabytes (10^9 bytes) that
+must stay free, at least 1. `slots` is the most issues whose author or reviewer builds there
+at once, a whole number of at least 1. A machine with no `[[machine]]`, or without one of the
+two keys, has no limit of that kind. "Keeping a disk from filling" and "Build slots", below,
+say what each limit does.
 
 ### Settings
 
@@ -1399,6 +1402,60 @@ Machines
   local  12.3 GB free, limit 20 GB; no agent starts there
   mac  41.2 GB free, no limit
 ```
+
+## Build slots
+
+Each author and each reviewer runs the project's build and tests, so four at once can load a
+machine fully, and every test then runs slower for reasons that have nothing to do with the
+change. `slots` caps how many issues build on one machine at once:
+
+```toml
+# ~/.config/temet-work/config.toml
+[[project]]
+id = "rota"  # a short name, used in issue ids such as rota#12
+repo = "github:ankh-morpork/rota"  # the code host and its name for the repository, as host:owner/name
+path = "/home/vimes/src/rota"  # the person's own checkout of the repository on this machine
+authors = 3  # how many authors work at once, each in a git worktree temet-work makes of path; "main" for one author in path itself
+
+[[machine]]
+id = "local"  # a machine: local for this one, or the machine of a [[project.checkout]]
+slots = 2  # the most issues whose author or reviewer builds there at once; the others wait; no limit when left out
+```
+
+Authors and reviewers count, since both run the project's checks. Refiners, arbiters and
+investigators only read, and take no slot. An issue holds one slot, on the machine where the
+agent that builds for it runs:
+
+| The issue is | It holds a slot on |
+|---|---|
+| working, or being fixed | the machine of its work folder, where its author runs |
+| in review, not yet approved | the machine its reviewer runs on, this one unless the `machine` setting names another |
+| at any other stage, approved and waiting for its checks or a person, or with an agent a person stopped | none |
+
+An issue whose reviewer runs on the machine its author built on keeps its one slot through
+every review round and fix. One whose reviewer runs elsewhere gives up its author's slot when
+it enters review, and waits for one where its reviewer runs; it holds no slot while it waits,
+so two machines reviewing each other's issues never wait on each other.
+
+With `rota` at three authors and `slots = 2`, two authors start and the third issue stays
+ready, with its folder free. When one of the first two issues gives its slot up, as when it is
+approved or closed in its tracker, the third starts. A review round or a fix that waits for a
+slot gets one before any new author, in the order the group takes issues. What waits is the
+start of an author or reviewer, or the message that tells a running one its round or its
+fixes; nothing that runs is stopped, and nothing waits on an idle agent whose issue waits for
+a slot, so it is neither reminded nor replaced. `temet-work status` lists each wait under
+Waiting, `rota#44 waiting for a build slot on local (review round 2)`, and each machine's slots
+in use under Machines, `local  41.2 GB free, no limit; 2 of 2 build slots in use`.
+
+Raising `slots` lets the next waiting issues start at once. Lowering it stops nothing: no slot
+is given out there until enough are given back. A machine without `slots` has no limit, and
+every issue builds as soon as it has a folder.
+
+The slots are in the event log (`MachineSet`), because a slot decides which ready issue gets a
+folder, and a replay must place it alike. The daemon logs them before any other change the
+file makes, so a value changed while the daemon was stopped holds from its first placement.
+An older `temet-workd` cannot read a log that holds them; none is logged while no machine has
+`slots`.
 
 ## Agents in tmux
 

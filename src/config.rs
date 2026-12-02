@@ -50,18 +50,22 @@ pub struct Config {
     pub milestones: Vec<MilestoneConf>,
     /// The global settings; a table per role holds that role's.
     pub settings: Option<toml::Table>,
-    /// Machines with a limit on their work disk.
+    /// Machines with a limit on their work disk or their build slots.
     pub machines: Vec<MachineConf>,
 }
 
-/// One `[[machine]]`: this machine (`local`) or another with a checkout, and
-/// the gigabytes that must stay free on the disk of its work folders.
-#[derive(Clone, Debug, PartialEq, Eq)]
+/// One `[[machine]]`: this machine (`local`) or another with a checkout, the
+/// gigabytes that must stay free on the disk of its work folders, and its
+/// build slots.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct MachineConf {
     /// `local`, or the `machine` of a `[[project.checkout]]`.
     pub id: String,
     /// Gigabytes of 10^9 bytes that must stay free; none for no limit.
     pub disk_free_min: Option<u64>,
+    /// The most issues whose author or reviewer builds there at once; none for
+    /// no limit.
+    pub slots: Option<usize>,
 }
 
 impl Config {
@@ -87,7 +91,7 @@ impl Config {
         for m in entries(table, "machine")? {
             let id = id_of(m, "machine")?;
             let at = format!("[[machine]] {id}");
-            only(m, "machine", &["id", "disk_free_min"], &at)?;
+            only(m, "machine", &["id", "disk_free_min", "slots"], &at)?;
             if !known.contains(&id.as_str()) {
                 return Err(format!(
                     "{at}: no checkout is on a machine of that name; a [[machine]] is {}",
@@ -106,9 +110,56 @@ impl Config {
                     "{at} disk_free_min is at least 1 gigabyte; leave it out for no limit"
                 ));
             }
-            out.push(MachineConf { id, disk_free_min });
+            let slots = m
+                .get("slots")
+                .map(|v| count(v, &format!("{at} slots")))
+                .transpose()?;
+            if slots == Some(0) {
+                return Err(format!(
+                    "{at} slots is at least 1; leave it out for no limit"
+                ));
+            }
+            let slots = slots
+                .map(|n| usize::try_from(n).map_err(|_| format!("{at} slots is too large")))
+                .transpose()?;
+            out.push(MachineConf {
+                id,
+                disk_free_min,
+                slots,
+            });
         }
         Ok(out)
+    }
+
+    /// The events that bring the world's build slots in line with the file:
+    /// one for each machine whose slots the file sets otherwise, and one with
+    /// none for each machine the world holds slots for and the file no longer
+    /// gives any.
+    fn slot_events(&self, world: &World) -> Vec<Event> {
+        let given: BTreeMap<MachineId, usize> = self
+            .machines
+            .iter()
+            .filter_map(|m| Some((MachineId::new(&m.id), m.slots?)))
+            .collect();
+        let mut out: Vec<Event> = given
+            .iter()
+            .filter(|(m, n)| world.slots.get(*m) != Some(*n))
+            .map(|(m, n)| Event::MachineSet {
+                machine: m.clone(),
+                slots: Some(*n),
+            })
+            .collect();
+        out.extend(
+            world
+                .slots
+                .keys()
+                .filter(|m| !given.contains_key(*m))
+                .map(|m| Event::MachineSet {
+                    machine: m.clone(),
+                    slots: None,
+                }),
+        );
+        out
     }
 }
 
@@ -1383,7 +1434,10 @@ impl Config {
     /// already leaving is not removed again, and one leaving that the file lists
     /// again is added again.
     pub fn events(&self, world: &World) -> Vec<Event> {
-        let mut out = Vec::new();
+        // The machines' build slots come before anything that could place an
+        // author, so a value changed while the daemon was stopped holds from
+        // the first placement.
+        let mut out = self.slot_events(world);
         // First, so an issue in the loop of a project removed is never out of
         // its group's scope while the group's new list leaves the project out.
         let groups: BTreeSet<&str> = self.groups.iter().map(|g| g.id.as_str()).collect();

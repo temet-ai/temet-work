@@ -416,6 +416,12 @@ pub const KEYS: &[Key] = &[
         "disk_free_min",
         "gigabytes that must stay free on the disk of its work folders; below it no new agent starts there; no limit when left out",
     ),
+    key(
+        Machine,
+        "machine",
+        "slots",
+        "the most issues whose author or reviewer builds there at once; the others wait; no limit when left out",
+    ),
     key(Machine, "group", "id", "a short name"),
     key(
         Machine,

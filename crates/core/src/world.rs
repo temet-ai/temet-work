@@ -178,6 +178,14 @@ pub struct World {
     /// the parts give. It is not built from events and is not logged. Below its
     /// limit a machine starts no new agent ([`World::waits_for_disk`]).
     pub disk_free: BTreeMap<MachineId, crate::model::DiskReading>,
+    /// Each machine's build slots, from the machine file's `[[machine]]`
+    /// ([`Event::MachineSet`]): the most issues whose author or reviewer builds
+    /// there at once. A machine not listed has no limit.
+    pub slots: BTreeMap<MachineId, usize>,
+    /// The machine each issue holds a build slot on, while its author or its
+    /// reviewer builds ([`World::settle_slots`]). Built from events alone, so a
+    /// replay gives out the same slots.
+    pub slot_holders: BTreeMap<IssueId, MachineId>,
 }
 
 /// When each issue last changed: the time of the last event after which its
@@ -1528,14 +1536,29 @@ impl World {
             Event::IssueStartedByPerson { issue } => {
                 self.stopped_issues.remove(issue);
             }
+            // Lowering a machine's slots stops nothing: no slot is given out
+            // there until enough are given back.
+            Event::MachineSet { machine, slots } => match slots {
+                Some(n) => {
+                    self.slots.insert(machine.clone(), *n);
+                }
+                None => {
+                    self.slots.remove(machine);
+                }
+            },
             // Older logs hold these, from when temet-work deployed what merged.
             Event::Retried { .. } | Event::Deployed { .. } | Event::Verified { .. } => {}
         }
+        // The event may have moved an issue to a stage that builds elsewhere,
+        // or ended a step that held a slot: what it starts is judged on the
+        // slots as they are after it.
+        self.settle_slots();
         out.retain(|e| {
             !self.waits_for_scope(e)
                 && !self.waits_for_person(e)
                 && !self.waits_for_unassigned(e)
                 && !self.waits_for_disk(e)
+                && !self.waits_for_slot(e)
         });
         let mut out = self.retarget(out);
         self.follow_scope();
@@ -1550,7 +1573,10 @@ impl World {
         );
         // An issue is taken or placed whatever the disks hold, since they are
         // not in the log and a replay must place it alike; only the start on a
-        // machine short of disk waits, and `missing` asks for it again.
+        // machine short of disk waits, and `missing` asks for it again. The
+        // fixes and review rounds waiting for a build slot take a free one
+        // before a new author does; a placed author holds its slot already.
+        self.settle_slots();
         let placed = self.place();
         out.extend(placed.into_iter().filter(|e| !self.waits_for_disk(e)));
         out
@@ -1889,6 +1915,10 @@ impl World {
         if self.over_for_good(agent) {
             return false;
         }
+        // Its issue waits for a build slot: the wait is not the agent's.
+        if self.slot_short(i).is_some() {
+            return false;
+        }
         match (i.stage, agent.role) {
             (Stage::Refining, Role::Refiner) | (Stage::Working, Role::Author) => true,
             (Stage::Fixing { .. }, Role::Author) => i.told || !self.paused(i),
@@ -2099,7 +2129,10 @@ impl World {
             }
         }
         out.start.retain(|e| {
-            !self.waits_for_person(e) && !self.waits_for_unassigned(e) && !self.waits_for_disk(e)
+            !self.waits_for_person(e)
+                && !self.waits_for_unassigned(e)
+                && !self.waits_for_disk(e)
+                && !self.waits_for_slot(e)
         });
         out.start = self.retarget(std::mem::take(&mut out.start));
         out
@@ -2607,7 +2640,7 @@ impl World {
 
     /// The order a group takes issues in: its milestones first to last, then the
     /// tracker's order, then the key.
-    fn rank(group: &Group, issue: &Issue) -> (usize, u64, String) {
+    pub(crate) fn rank(group: &Group, issue: &Issue) -> (usize, u64, String) {
         let milestone = issue
             .milestone
             .as_ref()
@@ -2900,6 +2933,11 @@ impl World {
                         f.holder = Some(id.clone());
                     }
                 }
+                // The machine of its first folder, where its author builds,
+                // had a free slot ([`World::author_folders`]); it takes it.
+                if let Some(f) = picked.first().and_then(|f| self.folders.get(f)) {
+                    self.slot_holders.insert(id.clone(), f.machine.clone());
+                }
                 if let Some(i) = self.issues.get_mut(&id) {
                     let first = picked.remove(0);
                     i.folder = Some(first.clone());
@@ -2985,3 +3023,7 @@ mod escalation;
 #[cfg(test)]
 #[path = "world_resume_tests.rs"]
 mod resume;
+
+#[cfg(test)]
+#[path = "world_slots_tests.rs"]
+mod slots;
