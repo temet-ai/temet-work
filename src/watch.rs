@@ -2,11 +2,13 @@
 //! macOS), so the daemon reads its configuration again when it changes and never
 //! on a timer.
 //!
-//! The file's folder is watched, not the file: an editor that saves by writing
-//! a new file and renaming it over the old one replaces the file, and a watch
-//! on the file itself would end with it. A file that is a link is followed to
-//! where it points, and that folder is watched too. The watch says once that
-//! it is in place, so a save made before then is read too.
+//! The file's folder is watched: an editor that saves by writing a new file and
+//! renaming it over the old one replaces the file, and a watch on the file
+//! alone would end with it. On macOS the file is watched as well, because
+//! kqueue tells of a write to a folder's files only through the files
+//! themselves. A file that is a link is followed to where it points, and that
+//! folder is watched too. The watch says once that it is in place, so a save
+//! made before then is read too.
 
 use std::path::{Path, PathBuf};
 
@@ -87,7 +89,9 @@ pub fn watch(
 /// itself. A change in a folder that puts another file at the path, as a rename
 /// over it does, is a save, and the new file is held from then on; a write to
 /// the file held is a save too. A save is told once its writes have stopped for
-/// [`QUIET`], so the caller does not read a file half written.
+/// [`QUIET`]. A rename over the file is always read whole. A writer that saves in
+/// place and pauses longer than [`QUIET`] between writes is read part written,
+/// and the caller applies what it read; the next write puts the rest back.
 #[cfg(target_os = "macos")]
 pub fn watch(
     file: &Path,
@@ -225,7 +229,7 @@ pub fn watch(
 
 /// How long a file's writes must have stopped before a save is told, on macOS.
 #[cfg(target_os = "macos")]
-const QUIET: std::time::Duration = std::time::Duration::from_millis(20);
+const QUIET: std::time::Duration = std::time::Duration::from_millis(100);
 
 /// Not watched on a system without inotify or kqueue: the file is read at start
 /// only.
