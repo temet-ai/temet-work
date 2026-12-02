@@ -3728,15 +3728,16 @@ mod reads {
         let (bare, _) = origin(&dir);
         let mut host = host(&dir, &bare);
         let path = dir.join("daemon.sock");
-        let requests = socket::listen(&path).expect("listen");
-        let note = r#"{"by":null,"command":{"command":"note","issue":{"project":"ankh","key":"1"},"id":"0193a1b2-7c3d-4e4f-8a5b-6c7d8e9f0a1b","kind":"finding","text":"The clock strikes thirteen"}}"#;
+        let requests = socket::listen(&path, &super::person_file(&path)).expect("listen");
+        let note = r#"{"by":null,"person":"PERSON","command":{"command":"note","issue":{"project":"ankh","key":"1"},"id":"0193a1b2-7c3d-4e4f-8a5b-6c7d8e9f0a1b","kind":"finding","text":"The clock strikes thirteen"}}"#
+            .replace("PERSON", super::PERSON);
         let notes =
             r#"{"by":null,"command":{"command":"notes","issue":{"project":"ankh","key":"1"}}}"#;
         let applied = host.world().applied;
         let client = {
             let path = path.clone();
             std::thread::spawn(move || {
-                [note, note, notes]
+                [note.as_str(), note.as_str(), notes]
                     .iter()
                     .map(|line| {
                         let mut stream =

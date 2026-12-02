@@ -121,9 +121,10 @@ impl Running {
             by: None,
             secret: None,
             relayed: false,
+            person: None,
             command,
         };
-        let (pending, reply) = Pending::new(request, Peer::Unchecked);
+        let (pending, reply) = Pending::new(request, Peer::Person);
         self.inbox
             .blocking_send(Input::Request(Box::new(pending)))
             .expect("the loop takes it");

@@ -2380,6 +2380,7 @@ mod tests {
             by: None,
             secret: None,
             relayed: false,
+            person: None,
             command: temet_work_core::Command::Note {
                 issue: temet_work_core::ids::IssueId::new("ankh", "1"),
                 id: id.into(),
