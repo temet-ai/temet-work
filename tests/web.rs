@@ -12,15 +12,14 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use temet_work::daemon::{Daemon, now_ms};
+use temet_work::daemon::Daemon;
 use temet_work::web;
-use temet_work_core::host::Memory;
 use temet_work_core::ids::{AgentId, DecisionId, GroupId, IssueId, ProjectId, RuleId};
 use temet_work_core::model::Stage;
 use temet_work_core::public::{PublicView, Waiting};
 use temet_work_core::settings::Target;
 use temet_work_core::view::StageWord;
-use temet_work_core::{Command, Due, Event, Host, Part, Verdict, Wake, World};
+use temet_work_core::{Command, Due, Event, Host, Journal, Part, Verdict, Wake, World};
 
 /// The page's token in these tests.
 const TOKEN: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
@@ -52,11 +51,23 @@ impl Part for News {
     }
 }
 
+/// A journal whose events the test reads.
+struct Shared(Arc<Mutex<Vec<Event>>>);
+
+impl Journal for Shared {
+    fn append(&mut self, _at_ms: u64, event: &Event) -> Result<(), String> {
+        self.0.lock().expect("journal").push(event.clone());
+        Ok(())
+    }
+}
+
 /// The daemon's loop and the page, running.
 struct Running {
     at: SocketAddr,
     seen: Arc<Mutex<Vec<Event>>>,
     wake: Arc<Mutex<Wake>>,
+    /// Every event the loop has applied, in order.
+    journal: Arc<Mutex<Vec<Event>>>,
     /// The loop's full view, which it publishes after the public one: once
     /// this changes, the batch before it has been published to the page.
     full: tokio::sync::watch::Receiver<Option<Arc<str>>>,
@@ -108,21 +119,43 @@ fn synced(key: &str, title: &str) -> Event {
     }
 }
 
-/// Starts the loop over [`world`] and the page's listener on 127.0.0.1:0. The
-/// listener is built from the loop's public view receiver and the token alone:
-/// it is handed nothing that sends to the loop.
-fn start() -> Running {
+/// Writes [`TOKEN`] to a token file of `name`'s own, readable by its user only.
+fn token_file(name: &str) -> PathBuf {
+    use std::os::unix::fs::PermissionsExt;
+    let file = folder(name).join("web-token");
+    std::fs::write(&file, format!("{TOKEN}\n")).expect("a token file");
+    std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o600)).expect("its mode");
+    file
+}
+
+/// Starts the loop over [`world`] and the page's listener on 127.0.0.1:0, as
+/// the daemon serves it, with a token file of `name`'s own.
+fn start(name: &str) -> Running {
+    start_with(web::Serving::new(token_file(name)))
+}
+
+/// Starts the loop over [`world`], on `serving`'s clock, and the page's
+/// listener on 127.0.0.1:0 as `serving` says. The listener is built from the
+/// loop's public view receiver and `serving` alone: it is handed nothing that
+/// sends to the loop.
+fn start_with(serving: web::Serving) -> Running {
     let seen = Arc::new(Mutex::new(Vec::new()));
     let wake = Arc::new(Mutex::new(Wake::none()));
+    let journal = Arc::new(Mutex::new(Vec::new()));
     let part = News {
         seen: Arc::clone(&seen),
         wake: Arc::clone(&wake),
     };
-    let host = Host::new(world(), vec![Box::new(part)], Box::new(Memory::default()));
-    let daemon = Daemon::new(host, now_ms);
+    let host = Host::new(
+        world(),
+        vec![Box::new(part)],
+        Box::new(Shared(Arc::clone(&journal))),
+    );
+    let daemon = Daemon::new(host, serving.clock);
     let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
     let at = listener.local_addr().expect("address");
-    web::serve(listener, TOKEN.into(), daemon.public_views()).expect("serving");
+    let token = web::read_token(&serving.token).expect("the token file");
+    web::serve(listener, serving, daemon.public_views()).expect("serving");
     let full = daemon.views().follow();
     std::thread::spawn(move || {
         let runtime = tokio::runtime::Builder::new_multi_thread()
@@ -135,12 +168,13 @@ fn start() -> Running {
         at,
         seen,
         wake,
+        journal,
         full,
     };
     // The loop's first batch publishes the first view.
     running.news(Event::Resumed);
     let began = Instant::now();
-    while view(&running).projects.is_empty() {
+    while view_with(&running, &token).projects.is_empty() {
         assert!(began.elapsed() < Duration::from_secs(5), "no first view");
         std::thread::sleep(Duration::from_millis(10));
     }
@@ -194,7 +228,12 @@ fn get(at: SocketAddr, path: &str, token: Option<&str>) -> Answer {
 
 /// The public view the page serves as JSON now.
 fn view(running: &Running) -> PublicView {
-    let answer = get(running.at, "/view.json", Some(TOKEN));
+    view_with(running, TOKEN)
+}
+
+/// The public view the page serves as JSON now, asked for with `token`.
+fn view_with(running: &Running, token: &str) -> PublicView {
+    let answer = get(running.at, "/view.json", Some(token));
     assert_eq!(answer.status, 200, "{}", answer.head);
     serde_json::from_str(&answer.body).expect("the public view")
 }
@@ -210,7 +249,7 @@ fn stage_of(view: &PublicView, key: &str) -> StageWord {
 
 #[test]
 fn the_page_opens_with_its_token_in_a_header() {
-    let r = start();
+    let r = start("page-header");
     for path in ["/", "/view.json", "/page.js", "/page.css"] {
         let a = get(r.at, path, Some(TOKEN));
         assert_eq!(a.status, 200, "{path}: {}", a.head);
@@ -236,7 +275,7 @@ fn the_page_opens_with_its_token_in_a_header() {
 
 #[test]
 fn the_token_once_in_the_address_becomes_a_cookie_and_leaves_the_address() {
-    let r = start();
+    let r = start("page-cookie");
     let first = get(r.at, &format!("/?token={TOKEN}"), None);
     assert_eq!(first.status, 303, "{}", first.head);
     assert_eq!(first.header("Location"), Some("/"));
@@ -255,7 +294,7 @@ fn the_token_once_in_the_address_becomes_a_cookie_and_leaves_the_address() {
 
 #[test]
 fn a_request_without_the_pages_token_gets_401_and_nothing_else() {
-    let r = start();
+    let r = start("page-401");
     for token in [None, Some(OTHER), Some("abc"), Some("")] {
         for path in ["/", "/events", "/view.json", "/page.js", "/nowhere"] {
             let a = get(r.at, path, token);
@@ -272,7 +311,7 @@ fn a_request_without_the_pages_token_gets_401_and_nothing_else() {
 
 #[test]
 fn another_method_gets_405_and_another_path_404() {
-    let r = start();
+    let r = start("page-405");
     let post = send(
         r.at,
         &format!("POST / HTTP/1.1\r\nAuthorization: Bearer {TOKEN}\r\nContent-Length: 0\r\n\r\n"),
@@ -484,10 +523,14 @@ fn the_pages_token_runs_no_command_however_it_is_put() {
         (0..all.len()).collect(),
         "one of every command, each once"
     );
-    let r = start();
+    let r = start("page-no-command");
     let before = view(&r);
     assert!(!before.held);
     assert_eq!(stage_of(&before, "2"), StageWord::Working);
+    // What the loop has applied, and its full view, before the requests.
+    let applied = r.journal.lock().expect("journal").clone();
+    let mut full = r.full.clone();
+    full.mark_unchanged();
     let paths = [
         "/",
         "/events",
@@ -540,8 +583,35 @@ fn the_pages_token_runs_no_command_however_it_is_put() {
             });
         }
     });
-    // Nothing reached the loop: the daemon is not held, no stage moved, and
-    // the issue a refine would have retitled keeps its title.
+    // Nothing reached the loop: it applied no event and its full view did
+    // not change.
+    assert!(
+        !full.has_changed().expect("the loop runs"),
+        "the loop's view changed"
+    );
+    assert_eq!(*r.journal.lock().expect("journal"), applied);
+    // And nothing is still on its way: an event sent now is applied, and is
+    // the one event applied since.
+    let mark = Event::SettingSet {
+        scope: temet_work_core::settings::Scope::Global,
+        role: None,
+        key: "sync_every".into(),
+        value: temet_work_core::settings::Value::Number(61),
+        by: "person".into(),
+    };
+    r.news(mark.clone());
+    let began = Instant::now();
+    while !full.has_changed().expect("the loop runs") {
+        assert!(
+            began.elapsed() < Duration::from_secs(5),
+            "the mark is applied"
+        );
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    let since = r.journal.lock().expect("journal")[applied.len()..].to_vec();
+    assert_eq!(since, [mark], "only the mark was applied");
+    // So the daemon is not held, no stage moved, and the issue a refine would
+    // have retitled keeps its title.
     let after = view(&r);
     assert!(!after.held, "the daemon is not held");
     assert_eq!(stage_of(&after, "2"), StageWord::Working);
@@ -566,9 +636,13 @@ struct Stream(BufReader<TcpStream>);
 
 impl Stream {
     fn open(at: SocketAddr) -> Self {
+        Self::open_with(at, TOKEN)
+    }
+
+    fn open_with(at: SocketAddr, token: &str) -> Self {
         let mut s = TcpStream::connect(at).expect("connect");
         s.write_all(
-            format!("GET /events HTTP/1.1\r\nAuthorization: Bearer {TOKEN}\r\n\r\n").as_bytes(),
+            format!("GET /events HTTP/1.1\r\nAuthorization: Bearer {token}\r\n\r\n").as_bytes(),
         )
         .expect("send");
         let mut reader = BufReader::new(s);
@@ -586,12 +660,25 @@ impl Stream {
         Self(reader)
     }
 
-    /// The data of the next event, within `wait`; none when nothing came.
+    /// The data of the next page sent, within `wait`, past any keepalive;
+    /// none when no page came.
     fn next(&mut self, wait: Duration) -> Option<String> {
+        loop {
+            let (name, data) = self.next_event(wait)?;
+            if name == "page" {
+                return Some(data);
+            }
+        }
+    }
+
+    /// The name and data of the next event, within `wait`; none when nothing
+    /// came or the stream ended.
+    fn next_event(&mut self, wait: Duration) -> Option<(String, String)> {
         self.0
             .get_ref()
             .set_read_timeout(Some(wait))
             .expect("timeout");
+        let mut name = String::new();
         let mut data = Vec::new();
         let mut line = String::new();
         loop {
@@ -601,7 +688,10 @@ impl Stream {
                 Ok(_) => {}
             }
             if line == "\n" && !data.is_empty() {
-                return Some(data.join("\n"));
+                return Some((name, data.join("\n")));
+            }
+            if let Some(n) = line.strip_prefix("event: ") {
+                name = n.trim_end().to_string();
             }
             if let Some(d) = line.strip_prefix("data: ") {
                 data.push(d.trim_end_matches('\n').to_string());
@@ -610,9 +700,307 @@ impl Stream {
     }
 }
 
+/// Asks for the view until the page answers, for at most `wait`: whether it
+/// answered.
+fn answers_within(at: SocketAddr, wait: Duration) -> bool {
+    let began = Instant::now();
+    while began.elapsed() < wait {
+        if get(at, "/view.json", Some(TOKEN)).status == 200 {
+            return true;
+        }
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    false
+}
+
+/// [`web::Serving::new`] with a token file of `name`'s own and a keepalive
+/// short enough for a test.
+fn quick(name: &str) -> web::Serving {
+    web::Serving {
+        keepalive: Duration::from_millis(20),
+        ..web::Serving::new(token_file(name))
+    }
+}
+
+#[test]
+fn a_token_made_anew_refuses_the_old_one_at_once_and_ends_its_streams() {
+    let file = folder("page-new-token").join("web-token");
+    web::make_token(&file, false).expect("the first token");
+    let old = web::read_token(&file).expect("the first token");
+    let r = start_with(web::Serving {
+        keepalive: Duration::from_millis(20),
+        ..web::Serving::new(file.clone())
+    });
+    assert_eq!(get(r.at, "/view.json", Some(&old)).status, 200);
+    let mut stream = Stream::open_with(r.at, &old);
+    stream.next(Duration::from_secs(5)).expect("the page");
+    // As `temet-work web-token --new` replaces it (its own test runs it).
+    web::make_token(&file, true).expect("a new token");
+    let new = web::read_token(&file).expect("the new token");
+    assert_ne!(new, old);
+    // The running page takes the new token and refuses the old, at once.
+    assert_eq!(get(r.at, "/view.json", Some(&old)).status, 401);
+    assert_eq!(get(r.at, "/view.json", Some(&new)).status, 200);
+    // The stream opened with the old token ends at its next wake.
+    let began = Instant::now();
+    while stream.next_event(Duration::from_secs(2)).is_some() {
+        assert!(began.elapsed() < Duration::from_secs(2), "the stream ends");
+    }
+    assert!(
+        began.elapsed() < Duration::from_secs(1),
+        "{:?}",
+        began.elapsed()
+    );
+}
+
+#[test]
+fn a_follower_that_left_frees_its_place_at_the_next_keepalive() {
+    let r = start_with(web::Serving {
+        connections: 2,
+        ..quick("page-left")
+    });
+    {
+        let mut first = Stream::open(r.at);
+        first.next(Duration::from_secs(5)).expect("the page");
+        // With nothing changed, a follower is sent a keepalive, named so the
+        // page's script can tell a quiet stream from a dead one.
+        let (name, data) = first
+            .next_event(Duration::from_secs(2))
+            .expect("a keepalive");
+        assert_eq!((name.as_str(), data.as_str()), ("alive", "20"));
+        let mut second = Stream::open(r.at);
+        second.next(Duration::from_secs(5)).expect("the page");
+        // Both places are taken: a request now is closed unanswered.
+        assert_eq!(get(r.at, "/view.json", Some(TOKEN)).status, 0);
+        // Both followers go without a word, and the view does not change.
+    }
+    assert!(
+        answers_within(r.at, Duration::from_secs(1)),
+        "the places of followers that left are freed"
+    );
+}
+
+#[test]
+fn a_client_that_sends_its_head_a_byte_at_a_time_is_cut_off_at_the_deadline() {
+    let r = start_with(web::Serving {
+        connections: 1,
+        head_within: Duration::from_millis(30),
+        ..quick("page-slow-head")
+    });
+    let mut slow = TcpStream::connect(r.at).expect("connect");
+    slow.set_read_timeout(Some(Duration::from_secs(3)))
+        .expect("timeout");
+    let mut writer = slow.try_clone().expect("a writer");
+    let began = Instant::now();
+    // A byte each 5 ms, far inside any wait for one read: 1 s of head.
+    std::thread::spawn(move || {
+        for b in format!("GET / HTTP/1.1\r\nX-Slow: {}", "a".repeat(200)).bytes() {
+            if writer.write_all(&[b]).is_err() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    });
+    let mut answer = Vec::new();
+    let read = slow.read_to_end(&mut answer);
+    assert!(
+        began.elapsed() < Duration::from_millis(500),
+        "cut off after {:?}",
+        began.elapsed()
+    );
+    // It is refused: answered 401, or, when a byte it sent after the close
+    // reached the closed socket first, reset, which drops the 401 unread.
+    let answer = String::from_utf8_lossy(&answer);
+    match read {
+        Ok(_) => assert!(answer.starts_with("HTTP/1.1 401"), "{answer}"),
+        Err(e) => assert_eq!(e.kind(), std::io::ErrorKind::ConnectionReset, "{e}"),
+    }
+    assert!(
+        answers_within(r.at, Duration::from_secs(1)),
+        "its place is freed"
+    );
+}
+
+/// The time the page and the loop of [`an_issue_done_15_days_ago_leaves_an_idle_page`] are at.
+static NOW: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+fn now() -> u64 {
+    NOW.load(std::sync::atomic::Ordering::SeqCst)
+}
+
+#[test]
+fn an_issue_done_15_days_ago_leaves_an_idle_page() {
+    use std::sync::atomic::Ordering;
+    const DAY: u64 = 24 * 60 * 60 * 1000;
+    NOW.store(1_795_000_000_000 + 3_600_000, Ordering::SeqCst);
+    let r = start_with(web::Serving {
+        clock: now,
+        ..quick("page-idle")
+    });
+    r.news(Event::IssueSynced {
+        issue: IssueId::new("watch", "3"),
+        title: "Ring the bells".into(),
+        milestone: None,
+        depends_on: Vec::new(),
+        order: 3,
+        closed: true,
+    });
+    let began = Instant::now();
+    while view(&r).projects[0].done.is_empty() {
+        assert!(began.elapsed() < Duration::from_secs(5), "watch#3 is done");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    let mut stream = Stream::open(r.at);
+    let first = stream.next(Duration::from_secs(5)).expect("the page");
+    assert!(first.contains("Ring the bells"), "{first}");
+    // Fifteen days on, with no event since, the page leaves it out.
+    NOW.store(1_795_000_000_000 + 3_600_000 + 15 * DAY, Ordering::SeqCst);
+    assert_eq!(view(&r).projects[0].done, []);
+    let later = stream
+        .next(Duration::from_secs(2))
+        .expect("the page again, at the next wake");
+    assert!(!later.contains("Ring the bells"), "{later}");
+}
+
+/// A marker each private field of [`private_world`] holds.
+const MARK: &str = "OCTARINE";
+
+/// The work folder's path in [`private_world`], which holds [`MARK`].
+const PATH: &str = "/home/vimes/OCTARINE-yard";
+
+/// [`world`] with a work folder at [`PATH`], an agent, a plan and a decision
+/// whose question and option name the folder's path, each holding [`MARK`].
+fn private_world() -> World {
+    use temet_work_core::ids::{FolderId, MachineId};
+    use temet_work_core::model::{
+        AgentState, Check, Cost, Decision, DecisionKind, Plan, Point, Role,
+    };
+    let events = [
+        Event::FolderAdded {
+            folder: FolderId::new("yard-1"),
+            project: ProjectId::new("watch"),
+            machine: MachineId::new(format!("{MARK}-machine")),
+            path: PATH.into(),
+            kind: Default::default(),
+        },
+        Event::GroupCreated {
+            group: GroupId::new("night-watch"),
+            name: format!("{MARK}-group"),
+            projects: vec![ProjectId::new("watch")],
+            areas: Vec::new(),
+            milestones: Vec::new(),
+            refining_at_once: 1,
+            model: None,
+            queue_low: None,
+            investigate_every: None,
+            does: None,
+            agents: Default::default(),
+        },
+        Event::AgentStarted {
+            agent: AgentId::new("author-2"),
+            group: GroupId::new("night-watch"),
+            role: Role::Author,
+            issue: Some(IssueId::new("watch", "2")),
+            machine: MachineId::new(format!("{MARK}-machine")),
+            folder: Some(FolderId::new("yard-1")),
+            secret_digest: None,
+            runtime: Some(format!("{MARK}-runtime")),
+            model: Some(format!("{MARK}-model")),
+            session_id: Some(format!("{MARK}-session")),
+        },
+        Event::AgentChanged {
+            agent: AgentId::new("author-2"),
+            state: AgentState::Working {
+                doing: format!("editing {PATH}/clock.rs"),
+            },
+            lost: false,
+        },
+        Event::PlanWritten {
+            issue: IssueId::new("watch", "2"),
+            plan: Plan {
+                checks: vec![Check::new(format!("{MARK}-check"), format!("{PATH}/proof"))],
+                ..Plan::default()
+            },
+        },
+        Event::DecisionMade {
+            decision: Decision {
+                id: DecisionId(1),
+                issue: IssueId::new("watch", "2"),
+                by: AgentId::new("author-2"),
+                kind: DecisionKind::Choice,
+                question: format!("Is the clock wound in {PATH}?"),
+                options: vec![format!("wind it in {PATH}/clock"), "leave it".into()],
+                chosen: 0,
+                reason: format!("{MARK}-reason in {PATH}"),
+                overturned_to: None,
+                overturn_reason: String::new(),
+                cost: Some(Cost::Medium),
+                point: Some(Point::Merge),
+            },
+        },
+    ];
+    let (mut w, _) = world().replay_at(
+        events
+            .iter()
+            .enumerate()
+            .map(|(n, e)| (1_795_000_600_000 + n as u64 * 60_000, e)),
+    );
+    w.issues
+        .get_mut(&IssueId::new("watch", "2"))
+        .expect("synced")
+        .fix = vec![format!("{MARK}-fix in {PATH}")];
+    w
+}
+
+#[test]
+fn neither_a_private_field_nor_a_folders_path_reaches_the_json_or_the_page() {
+    let w = private_world();
+    let remove = temet_work_core::Effect::RemoveWorktree {
+        folder: temet_work_core::ids::FolderId::new("yard-1"),
+        project: ProjectId::new("watch"),
+        machine: temet_work_core::ids::MachineId::new("pseudopolis"),
+        checkout: "/home/vimes/watch".into(),
+        path: PATH.into(),
+    };
+    // The keys of problems as the host lists them; their texts never reach
+    // the projection.
+    let problems: Vec<String> = vec![
+        "run author-2".into(),
+        remove.describe(),
+        "tracker".into(),
+        "config".into(),
+    ];
+    let view = PublicView::new(&w, problems.iter());
+    let json = serde_json::to_string(&view).expect("json");
+    let page = web::page(Some(&view));
+    for (what, text) in [("the JSON", &json), ("the page", &page)] {
+        assert!(!text.contains(MARK), "{what}: {text}");
+        assert!(!text.contains(PATH), "{what}: {text}");
+        // The decision is there, with the folder in place of its path.
+        assert!(
+            text.contains("Is the clock wound in folder yard-1?"),
+            "{what}: {text}"
+        );
+        assert!(
+            text.contains("wind it in folder yard-1/clock"),
+            "{what}: {text}"
+        );
+    }
+    // The worktree's problem is the project's, not the daemon's.
+    assert_eq!(view.daemon_problems, 2, "tracker and config");
+    assert!(
+        view.projects[0]
+            .waiting
+            .iter()
+            .any(|w| matches!(w, Waiting::Problem { issue: None, .. })),
+        "{:?}",
+        view.projects[0].waiting
+    );
+}
+
 #[test]
 fn the_stream_sends_the_page_again_when_an_issue_moves_and_not_when_nothing_changed() {
-    let r = start();
+    let r = start("page-stream");
     let mut stream = Stream::open(r.at);
     let first = stream
         .next(Duration::from_secs(5))
@@ -667,19 +1055,63 @@ fn the_stream_sends_the_page_again_when_an_issue_moves_and_not_when_nothing_chan
 fn the_page_made_from_a_recorded_view_shows_each_issues_stage_and_pull_requests() {
     let view: PublicView = serde_json::from_str(FIXTURE).expect("the fixture");
     let page = web::page(Some(&view));
+    // The rows of each project's open list, one line each, by the issue each
+    // is for.
+    let mut rows = std::collections::BTreeMap::new();
+    for list in page.split("<ul class=\"rows open\">").skip(1) {
+        let list = list.split("</ul>").next().expect("the list ends");
+        for row in list.lines().filter(|l| l.starts_with("<li>")) {
+            let id = row
+                .split("<span class=\"id\">")
+                .nth(1)
+                .and_then(|r| r.split("</span>").next())
+                .expect("the row names its issue");
+            assert!(rows.insert(id.to_string(), row).is_none(), "{id} twice");
+        }
+    }
+    let mut open = 0;
     for p in &view.projects {
         for i in &p.open {
-            assert!(page.contains(&web::escape(&i.title)), "{}", i.title);
+            open += 1;
+            let row = rows.get(&web::escape(&i.id)).expect("a row for the issue");
             assert!(
-                page.contains(&format!("stage-{}", i.stage.name())),
-                "{}",
+                row.contains(&format!(
+                    "<span class=\"title\">{}</span>",
+                    web::escape(&i.title)
+                )),
+                "{}: {row}",
+                i.id
+            );
+            assert_eq!(
+                row.matches("class=\"stage ").count(),
+                1,
+                "{}: one stage: {row}",
+                i.id
+            );
+            assert!(
+                row.contains(&format!("stage-{}\"", i.stage.name())),
+                "{}: {row}",
                 i.id
             );
             for pull in &i.pulls {
-                assert!(page.contains(&format!("{}#{}", pull.repo, pull.number)));
+                assert!(
+                    row.contains(&format!("{}#{}", pull.repo, pull.number)),
+                    "{}: {}#{}: {row}",
+                    i.id,
+                    pull.repo,
+                    pull.number
+                );
             }
+            // No other issue's pull request is in its row.
+            assert_eq!(
+                row.matches("<span class=\"pull\">").count(),
+                i.pulls.len(),
+                "{}: {row}",
+                i.id
+            );
         }
     }
+    assert_eq!(rows.len(), open, "a row for each open issue and no more");
     // Waiting on a person comes first.
     let waiting = page.find("Waiting on a person").expect("the section");
     let first_issue = page.find("Count the spoons").expect("an issue");

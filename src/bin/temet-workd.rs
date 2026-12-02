@@ -142,7 +142,10 @@ fn run() -> Result<(), String> {
     // With no `web` it opens no port.
     let web = match parsed.web.filter(|_| !once) {
         Some(at) => {
-            let token = temet_work::web::read_token(&temet_work::web::token_path())?;
+            // Read here only to refuse to start without it: the page reads
+            // it again for each request.
+            let token = temet_work::web::token_path();
+            temet_work::web::read_token(&token)?;
             let listener = std::net::TcpListener::bind(at)
                 .map_err(|e| format!("the web page cannot listen at {at}: {e}"))?;
             Some((listener, token, at))
@@ -242,8 +245,12 @@ fn run() -> Result<(), String> {
         );
     }
     if let Some((web, token, at)) = web {
-        temet_work::web::serve(web, token, daemon.public_views())
-            .map_err(|e| format!("the web page cannot start: {e}"))?;
+        temet_work::web::serve(
+            web,
+            temet_work::web::Serving::new(token),
+            daemon.public_views(),
+        )
+        .map_err(|e| format!("the web page cannot start: {e}"))?;
         eprintln!("temet-workd: the status page is at http://{at}/");
     }
     daemon.take_requests(socket::listen_on_both(listener, tcp, daemon.views()));

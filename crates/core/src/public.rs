@@ -32,9 +32,11 @@ pub const DAY_MS: u64 = 24 * 60 * 60 * 1000;
 /// The page's data.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PublicView {
-    /// The time of the last event the daemon applied with a time, in
-    /// milliseconds since 1970: the done issues' day counts are counted to it.
-    /// Null for a world replayed without times.
+    /// The time the view is counted to, in milliseconds since 1970: the last
+    /// event the daemon applied with a time, as [`PublicView::new`] builds it,
+    /// and the time the page sent it, as [`PublicView::at`] makes it. The done
+    /// issues' day counts are counted to it. Null for a world replayed without
+    /// times.
     #[serde(default)]
     pub as_of_ms: Option<u64>,
     /// Whether a person has held the daemon, so it takes no new work.
@@ -325,6 +327,25 @@ impl PublicView {
             projects: projects.into_values().collect(),
         }
     }
+
+    /// This view as at `now_ms`: the done issues counted to it, and those done
+    /// more than fourteen days before it left out. The daemon builds a view
+    /// only when an event changes the world, so a quiet or held one would
+    /// otherwise keep an issue done long ago; the page serves each view at the
+    /// time it sends it. A `now_ms` before the view's own time changes nothing.
+    pub fn at(&self, now_ms: u64) -> Self {
+        let now_ms = self.as_of_ms.map_or(now_ms, |t| t.max(now_ms));
+        let mut view = self.clone();
+        view.as_of_ms = Some(now_ms);
+        for p in &mut view.projects {
+            p.done
+                .retain(|d| now_ms.saturating_sub(d.done_ms) <= DONE_FOR_MS);
+            for d in &mut p.done {
+                d.days_ago = now_ms.saturating_sub(d.done_ms) / DAY_MS;
+            }
+        }
+        view
+    }
 }
 
 /// A project or area with nothing in it yet.
@@ -366,8 +387,13 @@ fn open(world: &World, i: &model::Issue) -> OpenIssue {
 
 /// `i`, done, when it was done in the fourteen days up to `as_of_ms`. The time
 /// it last changed is when it was done, since nothing changes a done issue
-/// but a reopen, which makes it open again.
+/// but a reopen, which makes it open again. An issue the loop never knew open,
+/// such as a dependency closed before the loop heard of it, was not done here
+/// and is not listed.
 fn done(world: &World, i: &model::Issue, as_of_ms: Option<u64>) -> Option<DoneIssue> {
+    if !i.was_open {
+        return None;
+    }
     let done_ms = world.updated.at(&i.id)?;
     let ago = as_of_ms?.saturating_sub(done_ms);
     (ago <= DONE_FOR_MS).then(|| DoneIssue {
@@ -380,13 +406,16 @@ fn done(world: &World, i: &model::Issue, as_of_ms: Option<u64>) -> Option<DoneIs
 }
 
 /// What a problem's key names, read from its words alone: an issue id, or an
-/// agent on an issue, names that issue; a project's or area's id, its code
-/// host's name for its repository, or one of its work folders names the
-/// project; anything else is the daemon's own.
+/// agent on an issue, names that issue; a project's or area's id, also as a
+/// possessive (`watch's .temet-work/config.toml at COMMIT`), its code host's
+/// name for its repository, or one of its work folders, by id or by path
+/// (`remove the worktree PATH`), names the project; anything else is the
+/// daemon's own.
 pub fn subject(world: &World, key: &str) -> Subject {
     let words: Vec<&str> = key
         .split(|c: char| c.is_whitespace() || c == ',')
         .map(|w| w.trim_matches(|c: char| matches!(c, ':' | '(' | ')' | '"' | '\'' | '.')))
+        .map(|w| w.strip_suffix("'s").unwrap_or(w))
         .filter(|w| !w.is_empty())
         .collect();
     for w in &words {
@@ -410,6 +439,13 @@ pub fn subject(world: &World, key: &str) -> Subject {
             return Subject::Project(p.id.clone());
         }
         if let Some(f) = world.folders.get(&crate::ids::FolderId::new(*w)) {
+            return Subject::Project(f.project.clone());
+        }
+        if let Some(f) = world.folders.values().find(|f| {
+            !f.path.is_empty()
+                && w.strip_prefix(f.path.trim_end_matches('/'))
+                    .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
+        }) {
             return Subject::Project(f.project.clone());
         }
     }

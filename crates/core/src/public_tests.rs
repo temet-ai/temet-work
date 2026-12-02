@@ -35,8 +35,10 @@ fn decided(id: u64, key: &str, chosen: usize) -> Event {
             issue: watch(key),
             by: AgentId::new("author-2"),
             kind: DecisionKind::Choice,
-            question: format!("How is watch#{key} to be done?"),
-            options: vec!["by hand".into(), format!("by golem {MARK}-other")],
+            // The work folder's path stands in the question and an option:
+            // the page shows the folder's id in its place.
+            question: format!("Is watch#{key} to be done in {PATH}?"),
+            options: vec!["by hand".into(), format!("by golem in {PATH}/clock")],
             chosen,
             reason: format!("{MARK}-reason"),
             overturned_to: None,
@@ -389,6 +391,51 @@ fn the_day_count_moves_with_the_time_of_the_last_event() {
 }
 
 #[test]
+fn a_quiet_daemons_view_served_later_drops_what_was_done_more_than_14_days_before() {
+    // Nothing happens after the last event; the page serves the same view
+    // a day, then two days, later.
+    let view = view();
+    let day_on = view.at(AS_OF + DAY_MS);
+    assert_eq!(day_on.as_of_ms, Some(AS_OF + DAY_MS));
+    let done = &project(&day_on, "watch").done;
+    assert_eq!(
+        done.iter()
+            .map(|d| (d.id.as_str(), d.days_ago))
+            .collect::<Vec<_>>(),
+        [("watch#9", 14)]
+    );
+    assert_eq!(project(&view.at(AS_OF + 2 * DAY_MS), "watch").done, []);
+    // A clock behind the view's own time changes nothing.
+    assert_eq!(view.at(AS_OF - DAY_MS), view);
+}
+
+#[test]
+fn a_dependency_first_heard_of_closed_is_not_listed_as_done() {
+    let mut log = log();
+    // As the tracker sends a Depends-on target that was closed before the
+    // loop knew it: no title, no milestone, closed.
+    log.push((
+        AS_OF,
+        Event::IssueSynced {
+            issue: watch("11"),
+            title: String::new(),
+            milestone: None,
+            depends_on: Vec::new(),
+            order: 0,
+            closed: true,
+        },
+    ));
+    let (w, _) = World::default().replay_at(log.iter().map(|(at, e)| (*at, e)));
+    let view = PublicView::new(&w, []);
+    let done: Vec<&str> = project(&view, "watch")
+        .done
+        .iter()
+        .map(|d| d.id.as_str())
+        .collect();
+    assert_eq!(done, ["watch#9"], "only the issue done here");
+}
+
+#[test]
 fn what_waits_on_a_person_is_under_its_project() {
     let view = view();
     let watch = project(&view, "watch");
@@ -399,7 +446,7 @@ fn what_waits_on_a_person_is_under_its_project() {
                 issue: "watch#3".into(),
                 url: Some("https://tracker.example.com/ankh-morpork/watch/issues/3".into()),
                 number: 1,
-                question: "How is watch#3 to be done?".into(),
+                question: "Is watch#3 to be done in folder yard-1?".into(),
                 taken: "by hand".into(),
                 cost: Some(Cost::Medium),
                 overturned: false,
@@ -408,8 +455,8 @@ fn what_waits_on_a_person_is_under_its_project() {
                 issue: "watch#4".into(),
                 url: Some("https://tracker.example.com/ankh-morpork/watch/issues/4".into()),
                 number: 2,
-                question: "How is watch#4 to be done?".into(),
-                taken: format!("by golem {MARK}-other"),
+                question: "Is watch#4 to be done in folder yard-1?".into(),
+                taken: "by golem in folder yard-1/clock".into(),
                 cost: Some(Cost::Medium),
                 overturned: true,
             },
@@ -508,9 +555,48 @@ fn a_problem_is_placed_by_its_key_alone() {
         subject(&w, "ankh-morpork/watch: a delivery"),
         Subject::Project(ProjectId::new("watch"))
     );
+    // The keys as the host lists them: an effect no part carried out, by
+    // its own words, and a project's own file that was not applied.
+    let remove = crate::Effect::RemoveWorktree {
+        folder: FolderId::new("yard-1"),
+        project: ProjectId::new("watch"),
+        machine: MachineId::new("pseudopolis"),
+        checkout: "/home/vimes/watch".into(),
+        path: PATH.into(),
+    };
     assert_eq!(
-        subject(&w, "remove yard-1"),
+        subject(&w, &remove.describe()),
         Subject::Project(ProjectId::new("watch"))
+    );
+    let switch = crate::Effect::SwitchBack {
+        machine: MachineId::new("pseudopolis"),
+        path: format!("{PATH}/"),
+    };
+    assert_eq!(
+        subject(&w, &switch.describe()),
+        Subject::Project(ProjectId::new("watch"))
+    );
+    let mut w = w;
+    w.project_files.insert(
+        ProjectId::new("unseen"),
+        crate::files::ProjectFileState {
+            commit: "bad2222222222222".into(),
+            error: Some("no such key".into()),
+            ..Default::default()
+        },
+    );
+    let lines = w.project_file_problems();
+    assert_eq!(lines.len(), 1, "{lines:?}");
+    assert_eq!(
+        subject(&w, &lines[0].0),
+        Subject::Project(ProjectId::new("unseen")),
+        "{}",
+        lines[0].0
+    );
+    // A path that only starts like the folder's is another folder's.
+    assert_eq!(
+        subject(&w, &format!("remove the worktree {PATH}-old")),
+        Subject::Daemon
     );
     assert_eq!(subject(&w, "tracker"), Subject::Daemon);
 }
@@ -520,15 +606,15 @@ fn nothing_private_reaches_the_projection() {
     let json = serde_json::to_string(&view()).expect("json");
     // The one place the marker may stand is an option a decision took, which
     // the page shows by design; the decisions here take it only on watch#4.
-    let without_taken = json.replace(&format!("by golem {MARK}-other"), "");
-    assert!(!without_taken.contains(MARK), "{json}");
+    assert!(!json.contains(MARK), "{json}");
     assert!(!json.contains(PATH), "{json}");
+    // The path in a decision's question and option is shown as its folder.
+    assert!(json.contains("done in folder yard-1?"), "{json}");
     for word in [
         "author-2",
         "reviewer-3",
         "night-watch",
         "pseudopolis",
-        "yard-1",
         "secret",
         "model",
         "runtime",

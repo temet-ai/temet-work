@@ -10,7 +10,10 @@
 //! projection as JSON, and the page as a server-sent event stream that sends
 //! the page's body again each time it changes.
 //!
-//! The token is its own file ([`token_path`]), made by `temet-work web-token`.
+//! The token is its own file ([`token_path`]), made by `temet-work web-token`,
+//! and read again for each request, so a token made anew with `--new` counts
+//! at once and the old one is refused from then on: an event stream opened
+//! with the old one ends at its next wake.
 //! A request carries it as `Authorization: Bearer TOKEN`, or once as
 //! `?token=TOKEN`, which is answered with a cookie that holds it and a
 //! redirect to the same address without it. Any request without it gets 401,
@@ -25,7 +28,7 @@ use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use temet_work_core::public::PublicView;
 use tokio::sync::watch;
@@ -43,8 +46,46 @@ const HEAD_MAX: usize = 16 * 1024;
 /// this is also the most pages followed at once.
 const CONNECTIONS: usize = 64;
 
-/// How long a client has to send its request, and a write to it may wait.
-const WAIT: Duration = Duration::from_secs(10);
+/// How long a client has to send its whole request head.
+const HEAD_WITHIN: Duration = Duration::from_secs(10);
+
+/// How long a write to a client may wait.
+const WRITE_WITHIN: Duration = Duration::from_secs(10);
+
+/// How often an event stream on which nothing changed is woken: it sends a
+/// keepalive, and ends when the client has gone, the write fails or the token
+/// it was opened with is no longer the page's.
+const KEEPALIVE: Duration = Duration::from_secs(15);
+
+/// How the page is served. [`Serving::new`] gives the daemon's.
+#[derive(Clone, Debug)]
+pub struct Serving {
+    /// The page's token file, read again for each request ([`read_token`]).
+    pub token: PathBuf,
+    /// The most connections answered at once.
+    pub connections: usize,
+    /// How long a client has to send its whole request head.
+    pub head_within: Duration,
+    /// How often an event stream on which nothing changed is woken.
+    pub keepalive: Duration,
+    /// The time now, in milliseconds since 1970: each view is served as at it
+    /// ([`PublicView::at`]).
+    pub clock: fn() -> u64,
+}
+
+impl Serving {
+    /// The page served with the token in the file at `token`, as the daemon
+    /// serves it.
+    pub fn new(token: PathBuf) -> Self {
+        Self {
+            token,
+            connections: CONNECTIONS,
+            head_within: HEAD_WITHIN,
+            keepalive: KEEPALIVE,
+            clock: crate::daemon::now_ms,
+        }
+    }
+}
 
 /// What every answer carries: nothing is kept, no address goes on to another
 /// site, and only the page's own script and style run.
@@ -159,27 +200,28 @@ pub fn read_token(path: &Path) -> Result<String, String> {
 }
 
 /// Answers the page on `listener`, from a thread of its own and one for each
-/// connection, with `token` and the views `views` receives. Nothing it is given
-/// can send to the daemon's loop.
-pub fn serve(listener: TcpListener, token: String, views: Views) -> std::io::Result<()> {
+/// connection, as `serving` says, with the views `views` receives. Nothing it
+/// is given can send to the daemon's loop.
+pub fn serve(listener: TcpListener, serving: Serving, views: Views) -> std::io::Result<()> {
     use std::sync::atomic::{AtomicUsize, Ordering};
-    let token: Arc<str> = token.into();
+    let serving = Arc::new(serving);
     let open = Arc::new(AtomicUsize::new(0));
     std::thread::Builder::new()
         .name("web".into())
         .spawn(move || {
             for stream in listener.incoming().flatten() {
                 // A connection past the limit is closed unanswered.
-                if open.fetch_add(1, Ordering::SeqCst) >= CONNECTIONS {
+                if open.fetch_add(1, Ordering::SeqCst) >= serving.connections {
                     open.fetch_sub(1, Ordering::SeqCst);
                     continue;
                 }
-                let (token, views, done) = (Arc::clone(&token), views.clone(), Arc::clone(&open));
+                let (serving, views, done) =
+                    (Arc::clone(&serving), views.clone(), Arc::clone(&open));
                 let spawned =
                     std::thread::Builder::new()
                         .name("web-client".into())
                         .spawn(move || {
-                            answer(stream, &token, views);
+                            answer(stream, &serving, views);
                             done.fetch_sub(1, Ordering::SeqCst);
                         });
                 if spawned.is_err() {
@@ -200,12 +242,18 @@ struct Head {
     cookie: Option<String>,
 }
 
-/// Reads the first line and headers of a request, up to [`HEAD_MAX`]; what is
-/// not a request reads as one with no method, path or token.
-fn head(stream: &mut TcpStream) -> Head {
+/// Reads the first line and headers of a request, up to [`HEAD_MAX`] and for
+/// at most `within` in all, however slowly the client sends them; what is not
+/// a request by then reads as one with no method, path or token.
+fn head(stream: &mut TcpStream, within: Duration) -> Head {
+    let until = Instant::now() + within;
     let mut buf = Vec::new();
     let mut chunk = [0u8; 1024];
     while !buf.windows(4).any(|w| w == b"\r\n\r\n") && buf.len() < HEAD_MAX {
+        let left = until.saturating_duration_since(Instant::now());
+        if left.is_zero() || stream.set_read_timeout(Some(left)).is_err() {
+            break;
+        }
         match stream.read(&mut chunk) {
             Ok(0) | Err(_) => break,
             Ok(n) => buf.extend_from_slice(&chunk[..n]),
@@ -279,10 +327,12 @@ fn respond(
 }
 
 /// Answers one connection.
-fn answer(mut stream: TcpStream, token: &str, views: Views) {
-    let _ = stream.set_read_timeout(Some(WAIT));
-    let _ = stream.set_write_timeout(Some(WAIT));
-    let head = head(&mut stream);
+fn answer(mut stream: TcpStream, serving: &Serving, views: Views) {
+    let _ = stream.set_write_timeout(Some(WRITE_WITHIN));
+    let head = head(&mut stream, serving.head_within);
+    // The file is read for each request: a token made anew counts at once. A
+    // file that cannot be read, or is open to others, lets nobody in.
+    let token = read_token(&serving.token).unwrap_or_default();
     // The token alone is the one query the page takes.
     let from_query = head
         .query
@@ -290,7 +340,8 @@ fn answer(mut stream: TcpStream, token: &str, views: Views) {
         .filter(|t| !t.contains('&'));
     let carried = head.bearer.as_deref().or(head.cookie.as_deref());
     let plain = "text/plain; charset=utf-8";
-    if !carried.is_some_and(|t| same(t, token)) && !from_query.is_some_and(|t| same(t, token)) {
+    let right = |t: &str| !token.is_empty() && same(t, &token);
+    if !carried.is_some_and(right) && !from_query.is_some_and(right) {
         respond(
             &mut stream,
             "401 Unauthorized",
@@ -333,10 +384,10 @@ fn answer(mut stream: TcpStream, token: &str, views: Views) {
         respond(&mut stream, "303 See Other", &extra, plain, b"", head_only);
         return;
     }
-    let view = views.borrow().clone();
+    let view = views.borrow().as_deref().map(|v| v.at((serving.clock)()));
     match head.path.as_str() {
         "/" => {
-            let page = page(view.as_deref());
+            let page = page(view.as_ref());
             respond(
                 &mut stream,
                 "200 OK",
@@ -347,8 +398,7 @@ fn answer(mut stream: TcpStream, token: &str, views: Views) {
             );
         }
         "/view.json" => {
-            let json = serde_json::to_string(&view.as_deref().cloned().unwrap_or_default())
-                .unwrap_or_default();
+            let json = serde_json::to_string(&view.unwrap_or_default()).unwrap_or_default();
             respond(
                 &mut stream,
                 "200 OK",
@@ -378,45 +428,90 @@ fn answer(mut stream: TcpStream, token: &str, views: Views) {
             let bytes = font.map_or(&[][..], |(_, b)| *b);
             respond(&mut stream, "200 OK", "", "font/ttf", bytes, head_only);
         }
-        _ => stream_page(stream, views, head_only),
+        _ => stream_page(stream, serving, &token, views, head_only),
     }
 }
 
 /// Sends the page's body now, and again each time the view changes it, until
 /// the connection goes. A body the same as the last one sent is not sent
 /// again, and a follower that reads slowly misses the views built meanwhile
-/// and gets the latest.
-fn stream_page(mut stream: TcpStream, mut views: Views, head_only: bool) {
+/// and gets the latest. Between views the stream wakes each
+/// [`Serving::keepalive`]: it sends a keepalive event, so a dead connection is
+/// found by its failed write and the page's script sees a silent one, and it
+/// ends when the client has gone or `token`, the token it was opened with, is
+/// no longer the page's. Each view is sent as at the time it is sent, so an
+/// issue done more than fourteen days ago leaves an idle page too.
+fn stream_page(
+    mut stream: TcpStream,
+    serving: &Serving,
+    token: &str,
+    mut views: Views,
+    head_only: bool,
+) {
     let start = format!(
         "HTTP/1.1 200 OK\r\n{HEADERS}Content-Type: text/event-stream\r\nConnection: keep-alive\r\n\r\n"
     );
     if stream.write_all(start.as_bytes()).is_err() || head_only {
         return;
     }
-    // Long waits between views are normal: only a write may time out.
-    let _ = stream.set_read_timeout(None);
+    let alive = format!("event: alive\ndata: {}\n\n", serving.keepalive.as_millis());
     let mut last = String::new();
+    let mut woken = false;
     loop {
-        if closed(&stream) {
+        if closed(&stream) || !read_token(&serving.token).is_ok_and(|t| same(&t, token)) {
             return;
         }
         let view = views.borrow_and_update().clone();
-        let body = body(view.as_deref());
-        if body != last {
-            if stream.write_all(event(&body).as_bytes()).is_err() || stream.flush().is_err() {
-                return;
-            }
+        let body = body(view.map(|v| v.at((serving.clock)())).as_ref());
+        let sent = if body != last {
+            let out = event(&body);
             last = body;
-        }
-        if temet_work_core::work::block_on(views.changed()).is_err() {
+            out
+        } else if woken {
+            alive.clone()
+        } else {
+            String::new()
+        };
+        if !sent.is_empty()
+            && (stream.write_all(sent.as_bytes()).is_err() || stream.flush().is_err())
+        {
             return;
+        }
+        match within(views.changed(), serving.keepalive) {
+            Some(Err(_)) => return,
+            Some(Ok(())) => woken = false,
+            None => woken = true,
         }
     }
 }
 
-/// Whether the client has closed the connection, found without writing to it:
-/// so a follower that went is let go at the next view, whether or not that
-/// view changes the page.
+/// Runs `future` on this thread for at most `wait`: its output, or none when
+/// it was not ready in time.
+fn within<F: std::future::Future>(future: F, wait: Duration) -> Option<F::Output> {
+    use std::task::{Context, Poll, Wake, Waker};
+    struct Unpark(std::thread::Thread);
+    impl Wake for Unpark {
+        fn wake(self: Arc<Self>) {
+            self.0.unpark();
+        }
+    }
+    let until = Instant::now() + wait;
+    let waker = Waker::from(Arc::new(Unpark(std::thread::current())));
+    let mut cx = Context::from_waker(&waker);
+    let mut future = std::pin::pin!(future);
+    loop {
+        if let Poll::Ready(out) = future.as_mut().poll(&mut cx) {
+            return Some(out);
+        }
+        let left = until.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            return None;
+        }
+        std::thread::park_timeout(left);
+    }
+}
+
+/// Whether the client has closed the connection, found without writing to it.
 fn closed(stream: &TcpStream) -> bool {
     if stream.set_nonblocking(true).is_err() {
         return true;
