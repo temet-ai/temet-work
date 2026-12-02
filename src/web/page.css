@@ -1,0 +1,154 @@
+/* The status page's style: temet-work's own tokens (app/src/theme/tokens.rs)
+   and typeface, dark, and light where the reader's system asks for it. */
+@font-face {
+  font-family: "Archivo";
+  src: url("/archivo-regular.ttf") format("truetype");
+  font-weight: 400;
+  font-display: swap;
+}
+@font-face {
+  font-family: "Archivo";
+  src: url("/archivo-semibold.ttf") format("truetype");
+  font-weight: 600;
+  font-display: swap;
+}
+:root {
+  --page: #14101a;
+  --panel: #1b1622;
+  --line: #3a3146;
+  --row-line: #2e2638;
+  --text: #f7f6f9;
+  --muted: #a8a0b4;
+  --link: #c29bff;
+  --attention: #ff9e4a;
+  --tag: #978da926;
+  --merged: #c29bff;
+  --cut: 8px;
+  color-scheme: dark light;
+}
+@media (prefers-color-scheme: light) {
+  :root {
+    --page: #f7f6f9;
+    --panel: #ffffff;
+    --line: #d6d1dd;
+    --row-line: #ebe8ef;
+    --text: #1b1622;
+    --muted: #5a5068;
+    --link: #5b21b6;
+    --attention: #bf330c;
+    --merged: #5b21b6;
+  }
+}
+* { box-sizing: border-box; }
+html { -webkit-text-size-adjust: 100%; }
+body {
+  margin: 0;
+  background: var(--page);
+  color: var(--text);
+  font: 14px/1.45 "Archivo", system-ui, sans-serif;
+}
+a { color: var(--link); text-decoration: none; }
+a:hover, a:focus-visible { text-decoration: underline; }
+header {
+  display: flex;
+  align-items: baseline;
+  gap: 12px;
+  padding: 12px 24px;
+  border-bottom: 1px solid var(--line);
+}
+h1 { font-size: 20px; font-weight: 600; margin: 0; }
+#live { font-size: 12px; color: var(--muted); }
+#live.stale { color: var(--attention); }
+main { padding: 16px 24px 32px; display: grid; gap: 16px; }
+h2 { font-size: 16px; font-weight: 600; margin: 0 0 8px; }
+h3 {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--muted);
+  margin: 12px 0 4px;
+}
+ul { list-style: none; margin: 0; padding: 0; }
+.note { color: var(--muted); margin: 0; }
+.aside { font-size: 12px; font-weight: 400; margin-left: 12px; }
+
+/* Panels have cut corners at top left and bottom right, the border following
+   the cut (docs/ui.md): the outer box draws the border, the inner the fill. */
+.panel {
+  background: var(--line);
+  padding: 1px;
+  clip-path: polygon(var(--cut) 0, 100% 0, 100% calc(100% - var(--cut)),
+    calc(100% - var(--cut)) 100%, 0 100%, 0 var(--cut));
+}
+.panel > .in {
+  background: var(--panel);
+  padding: 12px 16px;
+  clip-path: polygon(calc(var(--cut) - 0.4px) 0, 100% 0, 100% calc(100% - var(--cut) + 0.4px),
+    calc(100% - var(--cut) + 0.4px) 100%, 0 100%, 0 calc(var(--cut) - 0.4px));
+}
+.waiting { background: var(--attention); }
+.waiting h2 { color: var(--attention); }
+
+/* One shared first column, so the labels line up down the box. */
+.lines { display: grid; grid-template-columns: max-content minmax(0, 1fr); column-gap: 16px; }
+.lines li {
+  display: grid;
+  grid-column: 1 / -1;
+  grid-template-columns: subgrid;
+  align-items: baseline;
+  padding: 6px 0;
+  border-top: 1px solid var(--row-line);
+  overflow-wrap: anywhere;
+}
+.fields { display: flex; flex-wrap: wrap; gap: 2px 16px; min-width: 0; }
+.lines li:first-child { border-top: 0; }
+.field { min-width: 0; }
+.label { color: var(--muted); }
+
+/* Issue and its pull requests, stage, time: the ids of both lists start at
+   the panel's edge, and the times line up at its right. */
+.rows li {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 128px 112px;
+  align-items: center;
+  gap: 4px 16px;
+  padding: 6px 0;
+  border-top: 1px solid var(--row-line);
+}
+.rows li:first-child { border-top: 0; }
+.rows.done li .issue { grid-column: 1 / 3; }
+.cell { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 16px; min-width: 0; }
+.issue { min-width: 0; overflow-wrap: anywhere; }
+.issue .id { color: var(--muted); margin-right: 4px; }
+a.issue .title { color: var(--text); }
+a.issue:hover .title, a.issue:focus-visible .title { color: var(--link); }
+.when { color: var(--muted); font-size: 12px; text-align: right; white-space: nowrap; }
+.stage {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  justify-self: start;
+  padding: 1px 6px;
+  border-radius: 2px;
+  background: var(--tag);
+  font-size: 12px;
+  white-space: nowrap;
+}
+.stage svg { width: 12px; height: 12px; fill: currentColor; flex: none; }
+.pulls { display: flex; flex-wrap: wrap; gap: 2px 12px; font-size: 12px; }
+.pull { white-space: nowrap; }
+.state { color: var(--muted); }
+.state.merged { color: var(--merged); }
+
+@media (max-width: 640px) {
+  header { padding-left: 12px; padding-right: 12px; }
+  main { padding: 12px; gap: 12px; }
+  .panel > .in { padding: 10px 12px; }
+  #live, h3, .when, .pulls, .stage, .aside { font-size: 13px; }
+  .lines { grid-template-columns: minmax(0, 1fr); }
+  .rows li { grid-template-columns: auto minmax(0, 1fr); }
+  .rows li .stage { grid-row: 1; grid-column: 1; }
+  .rows li .when { grid-row: 1; grid-column: 2; }
+  .rows li .cell { grid-row: 2; grid-column: 1 / -1; }
+  .rows.done li { grid-template-columns: minmax(0, 1fr) auto; }
+  .rows.done li .issue { grid-row: 1; grid-column: 1; }
+}

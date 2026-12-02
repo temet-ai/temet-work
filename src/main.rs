@@ -26,6 +26,7 @@ fn main() -> ExitCode {
         Some("token") => return token(&args[1..]),
         Some("trust-folder") => return trust_folder(&args[1..]),
         Some("check") => return check(&args[1..]),
+        Some("web-token") => return web_token(&args[1..]),
         Some(which @ ("add" | "new")) => return onboard(which, &args[1..]),
         Some("agent-usage") => return agent_usage(&args[1..]),
         Some("has-session") => return has_session(&args[1..]),
@@ -131,6 +132,27 @@ fn main() -> ExitCode {
 /// by default) and each project's own file, starts nothing, and prints what
 /// would run; exits 1 when it names a value that is not true of this machine
 /// (`temet_work::check`).
+/// `temet-work web-token [--new]`: makes the status page's token file and
+/// prints its path, never the token.
+fn web_token(args: &[String]) -> ExitCode {
+    let new = match args {
+        [] => false,
+        [flag] if flag == "--new" => true,
+        _ => {
+            eprintln!("usage: temet-work web-token [--new]");
+            return ExitCode::from(2);
+        }
+    };
+    let path = temet_work::web::token_path();
+    match temet_work::web::make_token(&path, new) {
+        Ok(()) => output(&path.display().to_string()),
+        Err(e) => {
+            eprintln!("refused: {e}");
+            ExitCode::from(1)
+        }
+    }
+}
+
 fn check(args: &[String]) -> ExitCode {
     let path = match args {
         [] => temet_work::config::default_config(),

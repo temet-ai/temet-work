@@ -35,6 +35,9 @@ pub struct Config {
     /// clients on other machines that hold its token (`crate::token`). Read
     /// when the daemon starts.
     pub listen: Option<std::net::SocketAddr>,
+    /// Where the read-only status page is served, as an address and port; no
+    /// page and no open port when none. Read at start only.
+    pub web: Option<std::net::SocketAddr>,
     /// Projects.
     pub projects: Vec<ProjectConf>,
     /// Areas: projects that work together.
@@ -613,6 +616,14 @@ impl Config {
             match key.as_str() {
                 "daemon_host" => config.daemon_host = Some(word(value, "daemon_host")?),
                 "listen" => config.listen = Some(listen(value)?),
+                "web" => {
+                    let text = word(value, "web")?;
+                    config.web = Some(text.parse().map_err(|e| {
+                        format!(
+                            "web takes an address and port, such as \"100.64.0.1:8040\", not \"{text}\": {e}"
+                        )
+                    })?);
+                }
                 "settings" => {
                     config.settings = Some(
                         value

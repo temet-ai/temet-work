@@ -85,6 +85,27 @@ fn world_of(text: &str) -> World {
 }
 
 #[test]
+fn reads_where_the_status_page_is_served() {
+    let c = Config::parse("web = \"100.64.0.1:8040\"\n").expect("config");
+    assert_eq!(c.web, Some("100.64.0.1:8040".parse().expect("an address")));
+    let six = Config::parse("web = \"[::1]:8040\"\n").expect("config");
+    assert_eq!(six.web, Some("[::1]:8040".parse().expect("an address")));
+}
+
+#[test]
+fn a_file_without_web_serves_no_page() {
+    assert_eq!(Config::parse("").expect("config").web, None);
+}
+
+#[test]
+fn a_web_that_is_no_address_and_port_is_refused_naming_the_key() {
+    for bad in ["\"100.64.0.1\"", "\"the-shades:8040\"", "\"\"", "8040"] {
+        let e = Config::parse(&format!("web = {bad}\n")).expect_err(bad);
+        assert!(e.starts_with("web "), "{bad}: {e}");
+    }
+}
+
+#[test]
 fn reads_the_daemon_host() {
     let c = Config::parse("daemon_host = \"omit\"\n").expect("config");
     assert_eq!(c.daemon_host.as_deref(), Some("omit"));
