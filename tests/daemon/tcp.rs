@@ -41,8 +41,8 @@ fn token_in(dir: &Path) -> (PathBuf, String) {
 /// A listener on 127.0.0.1, at a port the kernel picks, for the token file at
 /// `token`, with the hello wait `within`: its address and its requests.
 fn loopback_within(token: &Path, within: Duration) -> (SocketAddr, Receiver<Pending>) {
-    let mut tcp = socket::listen_tcp("127.0.0.1:0".parse().expect("an address"), token)
-        .expect("it listens");
+    let mut tcp =
+        socket::listen_tcp("127.0.0.1:0".parse().expect("an address"), token).expect("it listens");
     tcp.hello_within = within;
     let at = tcp.listener.local_addr().expect("bound");
     (at, socket::listen_tcp_on(tcp, temet_work::BUILD))
@@ -123,7 +123,10 @@ fn a_connection_without_the_right_token_first_is_closed_with_nothing_sent_or_del
         ("an empty token", hello("", Some(build))),
         (
             "no token",
-            format!("{}\n", serde_json::json!({ "build": build, "host": "lancre" })),
+            format!(
+                "{}\n",
+                serde_json::json!({ "build": build, "host": "lancre" })
+            ),
         ),
         ("a request first", STATUS.to_string()),
         ("a hello that is not JSON", format!("token {token}\n")),
@@ -141,8 +144,7 @@ fn a_connection_without_the_right_token_first_is_closed_with_nothing_sent_or_del
     // nothing comes back, at most a reset for the line left unread.
     let back = sent_back(at, &format!("{}{STATUS}", hello(&wrong, Some(build))));
     assert!(
-        matches!(&back, Ok(b) if b.is_empty())
-            || back == Err(std::io::ErrorKind::ConnectionReset),
+        matches!(&back, Ok(b) if b.is_empty()) || back == Err(std::io::ErrorKind::ConnectionReset),
         "{back:?}"
     );
     // A first line longer than the cap, even one holding the right token.
@@ -152,8 +154,7 @@ fn a_connection_without_the_right_token_first_is_closed_with_nothing_sent_or_del
     );
     let back = sent_back(at, &long);
     assert!(
-        matches!(&back, Ok(b) if b.is_empty())
-            || back == Err(std::io::ErrorKind::ConnectionReset),
+        matches!(&back, Ok(b) if b.is_empty()) || back == Err(std::io::ErrorKind::ConnectionReset),
         "{back:?}"
     );
     assert!(requests.try_recv().is_err(), "a request reached the loop");
@@ -171,7 +172,11 @@ fn a_connection_that_sends_no_first_line_in_time_is_closed_with_nothing_sent() {
         .expect("a timeout");
     let mut back = Vec::new();
     assert_eq!(stream.read_to_end(&mut back).map_err(|e| e.kind()), Ok(0));
-    assert!(started.elapsed() < Duration::from_secs(2), "{:?}", started.elapsed());
+    assert!(
+        started.elapsed() < Duration::from_secs(2),
+        "{:?}",
+        started.elapsed()
+    );
     assert!(requests.try_recv().is_err());
 }
 
@@ -342,7 +347,8 @@ fn the_command_line_runs_status_over_tcp_with_the_token_from_its_file_or_its_var
             .recv_timeout(Duration::from_secs(5))
             .expect("a request");
         assert_eq!(pending.request.command, Command::Status);
-        let reply = socket::answer(&mut host, 1, &pending.request, &pending.peer).expect("answered");
+        let reply =
+            socket::answer(&mut host, 1, &pending.request, &pending.peer).expect("answered");
         pending.answer(reply);
         let out = child.wait_with_output().expect("it ends");
         assert_eq!(out.status.code(), Some(0), "{out:?}");
@@ -378,8 +384,9 @@ fn the_command_line_runs_status_over_tcp_with_the_token_from_its_file_or_its_var
     assert!(out.stdout.is_empty(), "{out:?}");
     let said = String::from_utf8_lossy(&out.stderr);
     assert!(
-        said.starts_with(&format!("tcp://{quiet}: no token to reach the daemon over TCP: set TEMET_WORK_TOKEN"))
-            && said.lines().count() == 1,
+        said.starts_with(&format!(
+            "tcp://{quiet}: no token to reach the daemon over TCP: set TEMET_WORK_TOKEN"
+        )) && said.lines().count() == 1,
         "{said}"
     );
     assert_eq!(
@@ -408,14 +415,23 @@ fn temet_work_token_makes_a_file_only_its_user_reads_refuses_a_second_and_new_re
     let first = std::fs::read_to_string(&path).expect("written");
     let said = String::from_utf8_lossy(&out.stdout);
     assert!(said.contains(&path.display().to_string()), "{said}");
-    assert!(!said.contains(first.trim()), "the token was printed: {said}");
+    assert!(
+        !said.contains(first.trim()),
+        "the token was printed: {said}"
+    );
     assert_eq!(mode(), 0o600);
     assert_eq!(first.trim().len(), 64);
-    assert!(first.trim().chars().all(|c| c.is_ascii_hexdigit()), "{first}");
+    assert!(
+        first.trim().chars().all(|c| c.is_ascii_hexdigit()),
+        "{first}"
+    );
 
     let out = token(&[]);
     assert_eq!(out.status.code(), Some(1), "{out:?}");
-    assert!(String::from_utf8_lossy(&out.stderr).contains("--new"), "{out:?}");
+    assert!(
+        String::from_utf8_lossy(&out.stderr).contains("--new"),
+        "{out:?}"
+    );
     assert_eq!(std::fs::read_to_string(&path).expect("kept"), first);
 
     let out = token(&["--new"]);
@@ -666,9 +682,8 @@ fn the_same_request_gets_equal_replies_through_the_socket_and_through_tcp() {
     // The reads were answered, not all refused.
     for read in ["status", "view", "watch", "issue", "settings"] {
         assert!(
-            compared
-                .iter()
-                .any(|(name, reply)| *name == read && !matches!(reply, Ok(Reply::Refused { .. }) | Err(_))),
+            compared.iter().any(|(name, reply)| *name == read
+                && !matches!(reply, Ok(Reply::Refused { .. }) | Err(_))),
             "{read}: {compared:?}"
         );
     }
@@ -684,18 +699,17 @@ fn the_same_request_gets_equal_replies_through_the_socket_and_through_tcp() {
 
 /// The TCP ports the process `pid` listens on, from `/proc`.
 fn listening_ports(pid: u32) -> Vec<u16> {
-    let sockets: std::collections::BTreeSet<String> =
-        std::fs::read_dir(format!("/proc/{pid}/fd"))
-            .expect("its files")
-            .flatten()
-            .filter_map(|fd| std::fs::read_link(fd.path()).ok())
-            .filter_map(|to| {
-                to.to_str()?
-                    .strip_prefix("socket:[")?
-                    .strip_suffix(']')
-                    .map(String::from)
-            })
-            .collect();
+    let sockets: std::collections::BTreeSet<String> = std::fs::read_dir(format!("/proc/{pid}/fd"))
+        .expect("its files")
+        .flatten()
+        .filter_map(|fd| std::fs::read_link(fd.path()).ok())
+        .filter_map(|to| {
+            to.to_str()?
+                .strip_prefix("socket:[")?
+                .strip_suffix(']')
+                .map(String::from)
+        })
+        .collect();
     let mut ports = Vec::new();
     for table in ["tcp", "tcp6"] {
         let text = std::fs::read_to_string(format!("/proc/{pid}/net/{table}")).unwrap_or_default();
@@ -735,7 +749,10 @@ fn answering(dir: &Path, daemon: &mut std::process::Child) {
     while std::os::unix::net::UnixStream::connect(dir.join("d.sock")).is_err() {
         if let Ok(Some(_)) = daemon.try_wait() {
             let mut said = String::new();
-            let _ = daemon.stderr.take().map(|mut e| e.read_to_string(&mut said));
+            let _ = daemon
+                .stderr
+                .take()
+                .map(|mut e| e.read_to_string(&mut said));
             panic!("the daemon ended: {said}");
         }
         assert!(Instant::now() < until, "the daemon did not answer");
@@ -784,8 +801,9 @@ fn a_daemon_with_listen_and_no_token_file_does_not_start_and_says_to_run_temet_w
     let said = String::from_utf8_lossy(&out.stderr);
     assert_eq!(said.lines().count(), 1, "{said}");
     assert!(
-        said.starts_with("temet-workd: listen is set to 127.0.0.1:0, but there is no token file at")
-            && said.contains("run temet-work token"),
+        said.starts_with(
+            "temet-workd: listen is set to 127.0.0.1:0, but there is no token file at"
+        ) && said.contains("run temet-work token"),
         "{said}"
     );
     assert!(!dir.join("events.jsonl").exists(), "nothing is logged");

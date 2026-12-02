@@ -108,7 +108,10 @@ fn a_listen_that_is_not_an_address_and_a_port_is_refused_naming_the_key() {
         "listen = 7420",
     ] {
         let e = Config::parse(bad).expect_err(bad);
-        assert!(e.starts_with("listen takes an address and a port"), "{bad}: {e}");
+        assert!(
+            e.starts_with("listen takes an address and a port"),
+            "{bad}: {e}"
+        );
     }
 }
 

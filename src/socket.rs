@@ -152,7 +152,15 @@ fn accept_local(
                 // connection stays the same.
                 let peer = crate::peer::of(&stream);
                 let Ok(read) = stream.try_clone() else { return };
-                serve(BufReader::new(read), stream, &peer, false, &build, &tx, views);
+                serve(
+                    BufReader::new(read),
+                    stream,
+                    &peer,
+                    false,
+                    &build,
+                    &tx,
+                    views,
+                );
             });
         }
     });
@@ -299,11 +307,7 @@ fn serve_tcp(
 /// The first line `reader` sends within `within`, without its newline: `None`
 /// when it sends none in time, closes first, or sends more than `limit` bytes
 /// before a newline.
-fn first_line(
-    reader: &mut BufReader<TcpStream>,
-    within: Duration,
-    limit: usize,
-) -> Option<String> {
+fn first_line(reader: &mut BufReader<TcpStream>, within: Duration, limit: usize) -> Option<String> {
     let until = Instant::now() + within;
     let mut line = Vec::new();
     loop {
@@ -2239,7 +2243,9 @@ mod tests {
     fn any_other_scheme_is_refused_naming_the_variable_and_the_forms() {
         let e = target(Some("http://x")).expect_err("refused");
         assert!(
-            e.contains("TEMET_WORK_DAEMON") && e.contains("ssh://HOST") && e.contains("tcp://HOST:PORT"),
+            e.contains("TEMET_WORK_DAEMON")
+                && e.contains("ssh://HOST")
+                && e.contains("tcp://HOST:PORT"),
             "{e}"
         );
         assert!(target(Some("ssh://")).is_err());

@@ -66,7 +66,10 @@ pub fn read(path: &Path) -> Result<String, String> {
 /// The token a client sends: [`TOKEN_VAR`] when set, else the file at
 /// [`path`]. Refused when there is neither, before anything connects.
 pub fn for_client() -> Result<String, String> {
-    if let Some(token) = std::env::var(TOKEN_VAR).ok().filter(|t| !t.trim().is_empty()) {
+    if let Some(token) = std::env::var(TOKEN_VAR)
+        .ok()
+        .filter(|t| !t.trim().is_empty())
+    {
         return Ok(token.trim().to_string());
     }
     let path = path();
