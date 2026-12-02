@@ -572,6 +572,7 @@ impl From<&AgentState> for StateWord {
             AgentState::Blocked { .. } => Self::Blocked,
             AgentState::Errored { .. } => Self::Errored,
             AgentState::Ended => Self::Ended,
+            AgentState::Unknown => Self::Unknown,
         }
     }
 }
@@ -891,7 +892,7 @@ fn activity(world: &World, state: &AgentState) -> Option<String> {
         AgentState::Working { doing } => doing,
         AgentState::Blocked { reason } => reason,
         AgentState::Errored { line, .. } => line,
-        AgentState::Idle | AgentState::Ended => return None,
+        AgentState::Idle | AgentState::Ended | AgentState::Unknown => return None,
     };
     let line = line.trim();
     (!line.is_empty()).then(|| without_paths(world, line))
@@ -2556,11 +2557,14 @@ mod tests {
                 resets_ms: None,
             },
             AgentState::Ended,
+            AgentState::Unknown,
         ];
         assert_eq!(
             words(states.iter().map(StateWord::from)),
-            ["working", "idle", "blocked", "errored", "ended"]
+            ["working", "idle", "blocked", "errored", "ended", "unknown"]
         );
+        assert_eq!(text::agent_state(&AgentState::Unknown), "unknown");
+        assert_eq!(activity(&World::default(), &AgentState::Unknown), None);
         assert_eq!(
             words([
                 CheckState::Passed,

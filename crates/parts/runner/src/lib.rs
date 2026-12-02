@@ -748,6 +748,10 @@ pub struct Runners {
     /// folder is next found clean on its default branch, by a switch back or
     /// a preparation.
     not_switched: BTreeMap<(MachineId, String), String>,
+    /// A line for each agent whose state its runner has not been able to
+    /// tell for [`STARTING_FOR`] times its `remind_after`, as the last `due`
+    /// found them ([`Runners::unreadable_problems`]).
+    unreadable: Vec<String>,
     /// The main folders whose switch back is running, by machine and path. A
     /// folder is switched back once at a time: the loop asks again after every
     /// batch until the switch back is reported finished.
@@ -1225,6 +1229,53 @@ impl Runners {
                      it with temet-work screen {agent}"
                 ))
             })
+    }
+
+    /// A line for each agent whose state has been unknown
+    /// ([`AgentState::Unknown`]) for [`STARTING_FOR`] times its
+    /// `remind_after` or longer, timed from when its state word last changed
+    /// ([`temet_work_core::activity::Activity::since_ms`]), in agent order.
+    /// Such an agent is neither reminded nor stopped, so a person hears of it
+    /// here: it may be working unseen, or stuck at a prompt its runner does
+    /// not know. This holds for every runner, herdr included, whose agents
+    /// are unknown while herdr-core, after a restart, has no state for them.
+    /// An agent whose change to unknown is not applied yet, or whose state
+    /// began at an event with no time, has no line.
+    fn unreadable_problems(
+        &self,
+        world: &World,
+        seen: &BTreeMap<AgentId, AgentState>,
+        now_ms: u64,
+        next: &mut Next,
+    ) -> Vec<String> {
+        let mut lines = Vec::new();
+        for a in world.agents.values() {
+            let state = seen.get(&a.id).unwrap_or(&a.state);
+            if *state != AgentState::Unknown || a.state != AgentState::Unknown {
+                continue;
+            }
+            let Some(since) = world.activity.since_ms(&a.id) else {
+                continue;
+            };
+            let Some((_, terminal)) = self.terminals.get(&a.id.0) else {
+                continue;
+            };
+            let scope = world.agent_scope(&a.group, a.issue.as_ref());
+            let after_ms = world.number_at(&scope, Some(a.role), "remind_after") * 60_000;
+            let limit = since.saturating_add(after_ms * STARTING_FOR);
+            if now_ms < limit {
+                next.at(limit);
+                continue;
+            }
+            let agent = &a.id.0;
+            lines.push(format!(
+                "{agent}'s terminal {terminal} has shown a state its runner cannot tell for {} \
+                 minutes: it may be working unseen or stuck at a prompt, so it is neither \
+                 reminded nor stopped; read it with temet-work screen {agent}",
+                (now_ms - since) / 60_000
+            ));
+        }
+        lines
     }
 
     /// Forgets the terminal of an agent whose stop worked, or whose runner said
@@ -2851,6 +2902,7 @@ impl Part for Runners {
             .filter_map(|a| a.feed.problem())
             .chain(self.stop_problems())
             .chain(self.starting_problems())
+            .chain(self.unreadable.iter().cloned())
             .chain(self.not_switched.values().cloned())
             .collect();
         (!problems.is_empty()).then(|| problems.join("; "))
@@ -3024,6 +3076,14 @@ impl Part for Runners {
                             }
                         }
                     }
+                    // Its runner cannot tell, as a screen it does not know or
+                    // herdr-core after a restart: an agent seen working is
+                    // shown unknown, so it is never shown working unseen. Any
+                    // other state stays as it was.
+                    Status::Unknown if matches!(before, Some(AgentState::Working { .. })) => {
+                        self.reading.remove(&agent);
+                        AgentState::Unknown
+                    }
                     status => match state_of(status, u.doing.as_deref()) {
                         Some(state) => {
                             // Another state since the error: its read is out of date.
@@ -3094,6 +3154,7 @@ impl Part for Runners {
         work.extend(self.stop_refused_again(world, &seen, now_ms, &mut next));
         work.extend(self.continue_after_reset(world, &seen, now_ms, &mut next));
         work.extend(self.remind(world, &seen, now_ms, &mut next));
+        self.unreadable = self.unreadable_problems(world, &seen, now_ms, &mut next);
         work.extend(self.deliver(world, &seen, None, now_ms));
         work.extend(self.follow(now_ms, &mut next));
         work.extend(self.read_usage(world, &seen, now_ms, &mut next));
@@ -4156,6 +4217,145 @@ mod tests {
             })
             .collect();
         assert_eq!(states.last(), Some(&AgentState::Idle), "{states:?}");
+    }
+
+    /// The states `due` at `now` reports for `agent`, applied to `w` at `now`.
+    fn states_at(part: &mut Runners, w: &mut World, agent: &AgentId, now: u64) -> Vec<AgentState> {
+        let events = due_here(part, w, now).events;
+        for e in &events {
+            w.apply_at(now, e);
+        }
+        events
+            .into_iter()
+            .filter_map(|e| match e {
+                Event::AgentChanged {
+                    agent: a, state, ..
+                } if &a == agent => Some(state),
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn working_now() -> AgentState {
+        AgentState::Working {
+            doing: String::new(),
+        }
+    }
+
+    #[test]
+    fn an_agent_seen_working_whose_runner_cannot_tell_is_unknown() {
+        let mut w = world();
+        let (mut part, handle) = shared();
+        let author = run(&mut part, &mut w, &["cat"]);
+        let t1 = TerminalId("t1".into());
+        states_at(&mut part, &mut w, &author, 0);
+        handle.fake.lock().expect("fake").work(&t1);
+        assert_eq!(
+            states_at(&mut part, &mut w, &author, 1),
+            vec![working_now()]
+        );
+        handle.fake.lock().expect("fake").no_status(&t1);
+        assert_eq!(
+            states_at(&mut part, &mut w, &author, 2),
+            vec![AgentState::Unknown]
+        );
+        assert_eq!(w.agents[&author].state, AgentState::Unknown);
+    }
+
+    #[test]
+    fn an_idle_agent_whose_runner_cannot_tell_stays_idle() {
+        let mut w = world();
+        let (mut part, handle) = shared();
+        let author = run(&mut part, &mut w, &["cat"]);
+        states_at(&mut part, &mut w, &author, 0);
+        handle
+            .fake
+            .lock()
+            .expect("fake")
+            .no_status(&TerminalId("t1".into()));
+        assert_eq!(states_at(&mut part, &mut w, &author, 1), vec![]);
+        assert_eq!(w.agents[&author].state, AgentState::Idle);
+    }
+
+    #[test]
+    fn a_working_agent_whose_runner_reports_unknown_after_a_restart_shows_unknown() {
+        let mut w = world();
+        let (mut part, handle) = shared();
+        let author = run(&mut part, &mut w, &["cat"]);
+        let t1 = TerminalId("t1".into());
+        handle.fake.lock().expect("fake").work(&t1);
+        assert_eq!(
+            states_at(&mut part, &mut w, &author, 0),
+            vec![working_now()]
+        );
+        // The daemon starts again, and herdr-core, restarted too, lists the
+        // terminal with no state for it yet.
+        let mut restarted = Runners::default();
+        restarted.add(Box::new(handle.clone()));
+        let mut labels = BTreeMap::new();
+        labels.insert("agent".to_string(), author.0.clone());
+        let listed = Update {
+            terminal: t1.clone(),
+            labels,
+            status: Status::Unknown,
+            doing: None,
+            turns: None,
+        };
+        *handle.list.lock().expect("list") = Some(vec![listed]);
+        handle.fake.lock().expect("fake").no_status(&t1);
+        assert_eq!(
+            states_at(&mut restarted, &mut w, &author, 1),
+            vec![AgentState::Unknown]
+        );
+    }
+
+    #[test]
+    fn an_agent_unknown_for_three_reminder_periods_is_a_problem_and_is_not_stopped() {
+        let mut w = world();
+        if let Some(i) = w.issues.get_mut(&IssueId::new("ankh", "1")) {
+            i.stage = temet_work_core::model::Stage::Working;
+        }
+        let (mut part, handle) = shared();
+        let author = run(&mut part, &mut w, &["cat"]);
+        let t1 = TerminalId("t1".into());
+        let set = |f: &dyn Fn(&mut FakeRunner)| f(&mut handle.fake.lock().expect("fake"));
+        let unreadable = |part: &Runners| {
+            part.problem()
+                .is_some_and(|p| p.contains("a state its runner cannot tell"))
+        };
+        set(&|f| f.work(&t1));
+        states_at(&mut part, &mut w, &author, 0);
+        set(&|f| f.no_status(&t1));
+        assert_eq!(
+            states_at(&mut part, &mut w, &author, 1_000),
+            vec![AgentState::Unknown]
+        );
+        // Three times the default ten minutes of `remind_after`.
+        let limit = 1_000 + 3 * 600_000;
+        assert_eq!(states_at(&mut part, &mut w, &author, limit - 1), vec![]);
+        assert!(!unreadable(&part), "{:?}", part.problem());
+        assert_eq!(states_at(&mut part, &mut w, &author, limit), vec![]);
+        assert!(unreadable(&part), "{:?}", part.problem());
+        assert_eq!(w.agents[&author].state, AgentState::Unknown);
+        // Working again, then unknown again: the count starts afresh.
+        set(&|f| f.work(&t1));
+        assert_eq!(
+            states_at(&mut part, &mut w, &author, limit + 1),
+            vec![working_now()]
+        );
+        assert!(!unreadable(&part), "{:?}", part.problem());
+        set(&|f| f.no_status(&t1));
+        assert_eq!(
+            states_at(&mut part, &mut w, &author, limit + 2),
+            vec![AgentState::Unknown]
+        );
+        assert_eq!(states_at(&mut part, &mut w, &author, limit + 3), vec![]);
+        assert!(!unreadable(&part), "{:?}", part.problem());
+        assert_eq!(
+            states_at(&mut part, &mut w, &author, limit + 2 + 3 * 600_000),
+            vec![]
+        );
+        assert!(unreadable(&part), "{:?}", part.problem());
     }
 
     #[test]
@@ -7344,16 +7544,24 @@ mod tests {
     }
 
     #[test]
-    fn an_agent_whose_terminal_reports_no_status_yet_keeps_its_state_and_its_terminal() {
+    fn a_working_agent_whose_terminal_reports_no_status_is_unknown_and_keeps_its_terminal() {
         let t1 = TerminalId("t1".into());
         let (mut w, mut part, handle, author) = working_author(0);
-        let before = w.agents[&author].state.clone();
         handle.fake.lock().expect("lock").no_status(&t1);
         for minute in 1..=40 {
             let polled = step(&mut part, &mut w, minute * 60_000);
-            assert_eq!(polled, vec![], "at {minute} min");
+            let expected = if minute == 1 {
+                vec![Event::AgentChanged {
+                    agent: author.clone(),
+                    state: AgentState::Unknown,
+                    lost: false,
+                }]
+            } else {
+                vec![]
+            };
+            assert_eq!(polled, expected, "at {minute} min");
         }
-        assert_eq!(w.agents[&author].state, before);
+        assert_eq!(w.agents[&author].state, AgentState::Unknown);
         assert_eq!(stops(&handle), 0);
         assert!(!starts_an_author(&w), "{:?}", w.missing());
     }
