@@ -396,6 +396,19 @@ pub enum Event {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         open: Option<Vec<usize>>,
     },
+    /// A review round blocked while the issue's running author held at least
+    /// `fresh_at` tokens of context: that author's step is over, and a fresh
+    /// author takes the round with the review's points in its brief. Logged
+    /// just before the [`Event::ReviewFinished`] it answers, since the reading
+    /// it was decided on is not in the log.
+    AuthorRenewed {
+        /// The issue.
+        issue: IssueId,
+        /// The author that is stopped.
+        agent: AgentId,
+        /// The tokens in its context at its latest reading.
+        tokens: u64,
+    },
     /// CI and the plan's checks finished on the current change.
     ChecksFinished {
         /// The issue.

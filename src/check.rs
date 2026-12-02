@@ -141,6 +141,8 @@ fn sample(a: &AgentConf, permission: &str) -> Brief {
         permission: permission.into(),
         folder: None,
         session_id: None,
+        compact_at: None,
+        subagent_model: None,
     }
 }
 

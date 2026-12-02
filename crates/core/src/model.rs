@@ -210,6 +210,12 @@ pub struct Issue {
     /// older logs.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub escalations: Vec<Escalation>,
+    /// When a review round last went to a fresh author because the running one
+    /// held too much context ([`crate::Event::AuthorRenewed`]): how many events
+    /// the loop had applied by then. An author that started before it has its
+    /// step over for good. None before any, and in older logs.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub renewed_at: Option<u64>,
 }
 
 fn is_zero(n: &u8) -> bool {

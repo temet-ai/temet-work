@@ -342,6 +342,12 @@ impl World {
                 permission: self
                     .text_at(&scope, Some(Role::Investigator), "permission")
                     .unwrap_or_default(),
+                compact_at: self.count_at(
+                    &scope,
+                    Some(Role::Investigator),
+                    crate::settings::COMPACT_AT,
+                ),
+                subagent_model: self.text_at(&scope, Some(Role::Investigator), "subagent_model"),
                 ..brief::investigate(
                     &brief::Investigating {
                         group: g,

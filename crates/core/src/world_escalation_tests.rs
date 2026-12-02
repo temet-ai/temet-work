@@ -731,3 +731,231 @@ fn a_replay_of_the_log_gives_the_same_steps_runtime_model_effort_and_text() {
         Some(Some("escalation at round 2 (review block)".into()))
     );
 }
+
+/// ankh#44 worked on by author-1, with `starts` at 1 so an end that counted
+/// would give up, ready for round 1 with reviewer-1 running, and author-1's
+/// latest reading at `tokens` of context (none: no reading).
+fn in_review(tokens: Option<u64>) -> (Run, AgentId) {
+    let mut run = worked(climber(), &[]);
+    let author1 = AgentId::new("author-1");
+    run.apply(Event::SettingSet {
+        scope: Scope::Project(ProjectId::new("ankh")),
+        role: None,
+        key: "starts".into(),
+        value: Value::Number(1),
+        by: "file".into(),
+    });
+    run.apply(Event::PullRequestReady {
+        issue: watch44(),
+        pull: Some("7".into()),
+        pulls: Default::default(),
+        replies: Vec::new(),
+    });
+    run.apply(Event::AgentStarted {
+        agent: AgentId::new("reviewer-1"),
+        group: group(),
+        role: Role::Reviewer,
+        issue: Some(watch44()),
+        machine: MachineId::new("morpork"),
+        folder: None,
+        secret_digest: None,
+        runtime: None,
+        model: None,
+        session_id: None,
+    });
+    if let Some(tokens) = tokens {
+        run.w.readings.insert(
+            author1.clone(),
+            crate::model::Reading {
+                context_tokens: tokens,
+                context_window: Some(1_000_000),
+                total_tokens: tokens * 20,
+                cost_cents: None,
+            },
+        );
+    }
+    (run, author1)
+}
+
+/// reviewer-1's block of round 1 of ankh#44.
+fn review_block(run: &mut Run) -> Vec<Effect> {
+    run.command(
+        "reviewer-1",
+        &Command::Review {
+            issue: watch44(),
+            verdict: Verdict::Block {
+                points: vec!["the clock strikes thirteen only on Tuesdays".into()],
+            },
+            failed: Vec::new(),
+            open: Vec::new(),
+        },
+    )
+    .expect("taken")
+}
+
+fn renewals(run: &Run) -> usize {
+    run.log
+        .iter()
+        .filter(|e| matches!(e, Event::AuthorRenewed { .. }))
+        .count()
+}
+
+#[test]
+fn a_block_goes_to_a_fresh_author_when_the_running_one_holds_fresh_at_tokens() {
+    let (mut run, author1) = in_review(Some(250_000));
+    let effects = review_block(&mut run);
+    // The renewal is logged just before the verdict, with the reading.
+    let n = run.log.len();
+    assert_eq!(
+        run.log[n - 2],
+        Event::AuthorRenewed {
+            issue: watch44(),
+            agent: author1.clone(),
+            tokens: 250_000,
+        }
+    );
+    assert!(matches!(run.log[n - 1], Event::ReviewFinished { .. }));
+    // The running author is stopped, not told the fix.
+    assert!(stops(&effects, &author1), "{effects:?}");
+    assert!(!told_fix(&effects), "{effects:?}");
+    let old = &run.w.agents[&author1];
+    assert!(run.w.over_for_good(old) && !run.w.waiting_on(old));
+    let missing = run.w.missing();
+    assert!(!told_fix(&missing.start), "{missing:?}");
+    let refused = run.w.events(
+        Some(&author1),
+        &Command::Ready {
+            issue: watch44(),
+            pull: Some("7".into()),
+            pulls: BTreeMap::new(),
+            replies: Vec::new(),
+        },
+    );
+    assert!(
+        refused
+            .as_ref()
+            .is_err_and(|e| e.contains("a fresh author takes it from a short brief")),
+        "{refused:?}"
+    );
+    // Its end counts toward no limit, though starts is 1: a fresh author starts
+    // and hears the block's points in its brief.
+    run.end(&author1);
+    let missing = run.w.missing();
+    assert!(missing.given_up.is_empty(), "{missing:?}");
+    assert!(
+        missing.start.iter().any(|e| matches!(
+            e,
+            Effect::StartAgent {
+                role: Role::Author,
+                ..
+            }
+        )),
+        "{missing:?}"
+    );
+    let task = run
+        .w
+        .launch(&group(), Role::Author, &watch44(), None)
+        .expect("known")
+        .brief
+        .task;
+    assert!(
+        task.contains("the clock strikes thirteen only on Tuesdays"),
+        "{task}"
+    );
+    let author2 = run.start_author();
+    assert!(run.w.waiting_on(&run.w.agents[&author2]));
+    assert!(!run.w.over_for_good(&run.w.agents[&author2]));
+    assert!(run.w.issues[&watch44()].told);
+    // A replay of the log, which holds no reading, comes to the same place.
+    let mut replayed = World {
+        catalog: catalog(),
+        ..World::default()
+    };
+    for event in &run.log {
+        replayed.apply(event);
+    }
+    assert_eq!(replayed.issues[&watch44()], run.w.issues[&watch44()]);
+    assert!(replayed.over_for_good(&replayed.agents[&author1]));
+    assert!(!replayed.over_for_good(&replayed.agents[&author2]));
+}
+
+#[test]
+fn a_block_goes_to_the_running_author_below_fresh_at_with_no_reading_or_to_an_arbiter() {
+    for tokens in [Some(150_000), None] {
+        let (mut run, author1) = in_review(tokens);
+        let effects = review_block(&mut run);
+        assert_eq!(renewals(&run), 0, "{tokens:?}");
+        assert!(told_fix(&effects), "{effects:?}");
+        assert!(!stops(&effects, &author1), "{effects:?}");
+        assert!(!run.w.over_for_good(&run.w.agents[&author1]));
+    }
+    // A person's lower fresh_at renews at 150,000.
+    let (mut run, author1) = in_review(Some(150_000));
+    run.apply(Event::SettingSet {
+        scope: Scope::Global,
+        role: None,
+        key: "fresh_at".into(),
+        value: Value::Number(100_000),
+        by: "person".into(),
+    });
+    assert!(stops(&review_block(&mut run), &author1));
+    assert_eq!(renewals(&run), 1);
+    // A block of the last round goes to an arbiter: no author is renewed.
+    let (mut run, _) = in_review(Some(900_000));
+    run.apply(Event::SettingSet {
+        scope: Scope::Task(watch44()),
+        role: None,
+        key: "review_rounds".into(),
+        value: Value::Number(1),
+        by: "person".into(),
+    });
+    review_block(&mut run);
+    assert_eq!(renewals(&run), 0);
+    assert_eq!(
+        run.w.issues[&watch44()].stage,
+        Stage::Arbitration { round: 1 }
+    );
+}
+
+#[test]
+fn the_compaction_size_and_subagent_model_reach_the_roles_they_are_set_for() {
+    let mut run = worked(climber(), &[]);
+    for (key, value) in [
+        ("compact_at", Value::Number(300_000)),
+        ("subagent_model", Value::Text("sonnet".into())),
+    ] {
+        run.apply(Event::SettingSet {
+            scope: Scope::Global,
+            role: Some(Role::Author),
+            key: key.into(),
+            value,
+            by: "file".into(),
+        });
+    }
+    let brief = |role| {
+        run.w
+            .launch(&group(), role, &watch44(), None)
+            .expect("known")
+            .brief
+    };
+    let author = brief(Role::Author);
+    assert_eq!(
+        (author.compact_at, author.subagent_model.as_deref()),
+        (Some(300_000), Some("sonnet"))
+    );
+    let reviewer = brief(Role::Reviewer);
+    assert_eq!((reviewer.compact_at, reviewer.subagent_model), (None, None));
+    // The size is held to the range Claude Code takes.
+    for refused in ["50000", "2000000", "lots"] {
+        let why = crate::settings::parse_value("compact_at", refused).expect_err(refused);
+        assert!(why.contains("from 100000 to 1000000"), "{why}");
+    }
+    assert_eq!(
+        crate::settings::parse_value("compact_at", "1000000"),
+        Ok(Value::Number(1_000_000))
+    );
+    assert_eq!(
+        crate::settings::builtin("fresh_at"),
+        Some(Value::Number(200_000))
+    );
+}

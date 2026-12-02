@@ -150,6 +150,8 @@ mod tests {
             permission: "auto".into(),
             folder: None,
             session_id: None,
+            compact_at: None,
+            subagent_model: None,
         }
     }
 

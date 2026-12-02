@@ -241,6 +241,27 @@ pub const KEYS: &[Key] = &[
         "effort_cap",
         "the highest effort an issue's author is stepped up to when the issue keeps going back to be fixed: high when left out",
     ),
+    setting(
+        Machine,
+        "settings",
+        "compact_at",
+        "compact_at",
+        "tokens of context at which an agent's runtime compacts it, from 100000 to 1000000; Claude Code reads it; the runtime's own when left out",
+    ),
+    setting(
+        Machine,
+        "settings",
+        "subagent_model",
+        "subagent_model",
+        "the model every subagent of an agent runs; Claude Code reads it; the agent's own model when left out",
+    ),
+    setting(
+        Machine,
+        "settings",
+        "fresh_at",
+        "fresh_at",
+        "tokens of context at or over which an author is replaced by a fresh one when a review round blocks: 200000 when left out",
+    ),
     key(
         Machine,
         "project",
