@@ -323,7 +323,7 @@ const PERMISSIONS: &[&str] = &[
 ];
 
 /// Every setting, in the order they are listed.
-pub const SPECS: [Spec; 21] = [
+pub const SPECS: [Spec; 24] = [
     Spec {
         key: "runtime",
         kind: Kind::Text,
@@ -480,6 +480,43 @@ pub const SPECS: [Spec; 21] = [
         levels: EVERY_LEVEL,
     },
     Spec {
+        key: COMPACT_AT,
+        kind: Kind::Count(COMPACT_LEAST),
+        about: "tokens of context at which an agent's runtime compacts it, from 100000 to \
+                1000000, for a runtime that can be told; the runtime's own when none is set",
+        agents: Agents::MayNot(
+            "it decides how much context every later agent on the issue carries into each \
+             request, and so what each request costs",
+        ),
+        per_role: true,
+        levels: EVERY_LEVEL,
+    },
+    Spec {
+        key: "subagent_model",
+        kind: Kind::Text,
+        about: "the model an agent's subagents run, every one of them, as its runtime names it, \
+                for a runtime that can be told; the agent's own model when none is set",
+        agents: Agents::MayNot(
+            "it decides the model, and so the cost, of every subagent of every later agent \
+             on the issue",
+        ),
+        per_role: true,
+        levels: EVERY_LEVEL,
+    },
+    Spec {
+        key: "fresh_at",
+        kind: Kind::Count(1),
+        about: "tokens of context at or over which an author, when a review round blocks, is \
+                stopped and a fresh author takes the round with the issue, the plan, the pull \
+                requests and the review's points in its brief",
+        agents: Agents::MayNot(
+            "it decides whether every later review round on the issue goes to the author \
+             that holds all the earlier ones, and so what each fix costs",
+        ),
+        per_role: false,
+        levels: EVERY_LEVEL,
+    },
+    Spec {
         key: "investigate",
         kind: Kind::Text,
         about: "lines added to the investigator's brief under the project's name, such as \
@@ -538,6 +575,15 @@ pub const EFFORT_CAP: &str = "effort_cap";
 
 /// The setting that names where a project's notices go ([`crate::notice`]).
 pub const NOTIFY: &str = "notify";
+
+/// The setting that says at how many tokens of context an agent's runtime
+/// compacts it.
+pub const COMPACT_AT: &str = "compact_at";
+
+/// The fewest and the most tokens [`COMPACT_AT`] takes: the range the default
+/// runtime takes for its own compaction size.
+const COMPACT_LEAST: u64 = 100_000;
+const COMPACT_MOST: u64 = 1_000_000;
 
 /// Refuses a `notify` value that is not `env:NAME` or `file:PATH`. The message
 /// never repeats the value, since a literal address carries its key.
@@ -641,6 +687,7 @@ pub fn builtin(key: &str) -> Option<Value> {
         "sync_every" => Value::Number(60),
         "ci_every" => Value::Number(30),
         "effort_cap" => Value::Text("high".into()),
+        "fresh_at" => Value::Number(200_000),
         _ => return None,
     })
 }
@@ -652,7 +699,13 @@ pub fn check_value(key: &str, value: &Value) -> Result<(), String> {
     match (spec.kind, value) {
         (Kind::Flag, Value::Flag(_)) => Ok(()),
         (Kind::Flag, _) => wrong("true or false"),
+        (Kind::Count(_), Value::Number(n)) if key == COMPACT_AT && *n > COMPACT_MOST => wrong(
+            &format!("a whole number from {COMPACT_LEAST} to {COMPACT_MOST}"),
+        ),
         (Kind::Count(min), Value::Number(n)) if *n >= min => Ok(()),
+        (Kind::Count(min), _) if key == COMPACT_AT => {
+            wrong(&format!("a whole number from {min} to {COMPACT_MOST}"))
+        }
         (Kind::Count(min), _) => wrong(&format!("a whole number, at least {min}")),
         (Kind::OneOf(words), Value::Text(t)) if words.contains(&t.as_str()) => Ok(()),
         (Kind::OneOf(words), _) => wrong(&format!("one of {}", words.join(", "))),
@@ -1148,6 +1201,21 @@ impl World {
         self.number_at(&Scope::Task(issue.clone()), role, key)
     }
 
+    /// The setting as a whole number, when a level or the built-in values give
+    /// it one.
+    pub fn setting_count(&self, issue: &IssueId, role: Option<Role>, key: &str) -> Option<u64> {
+        self.count_at(&Scope::Task(issue.clone()), role, key)
+    }
+
+    /// The setting over `scope`'s chain as a whole number, when a level or the
+    /// built-in values give it one.
+    pub fn count_at(&self, scope: &Scope, role: Option<Role>, key: &str) -> Option<u64> {
+        match self.resolve(scope, role, key).map(|r| r.value) {
+            Some(Value::Number(n)) => Some(n),
+            _ => None,
+        }
+    }
+
     /// The setting over `scope`'s chain as text, when it has a value.
     pub fn text_at(&self, scope: &Scope, role: Option<Role>, key: &str) -> Option<String> {
         self.resolve(scope, role, key).map(|r| r.value.to_string())
@@ -1626,7 +1694,9 @@ mod level {
             [
                 "brief",
                 "ci",
+                "compact_at",
                 "effort_cap",
+                "fresh_at",
                 "investigate",
                 "merged_by",
                 "notify",
@@ -1635,6 +1705,7 @@ mod level {
                 "runner",
                 "runtime",
                 "setup",
+                "subagent_model",
                 "webhook_channel",
             ]
         );
@@ -1665,6 +1736,8 @@ mod level {
             "remind_after",
             "reminders",
             "starts",
+            "compact_at",
+            "subagent_model",
             "brief",
         ];
         let every = [
@@ -1675,6 +1748,7 @@ mod level {
             "sync_every",
             "ci_every",
             "effort_cap",
+            "fresh_at",
             "investigate",
             "setup",
             "webhook_channel",

@@ -69,6 +69,9 @@ pub trait Harness: Send {
     /// The program that starts an agent with this brief: its task as the first
     /// prompt, the model when the brief names one, and the effort when the
     /// brief names one and this runtime takes efforts ([`Harness::takes`]).
+    /// The size its context compacts at and the model of its subagents are
+    /// passed on when the brief names them and the runtime takes them; a
+    /// runtime that does not leaves them out.
     fn program(&self, brief: &Brief) -> Program;
 
     /// What an agent of this runtime may name: its models, as patterns where
@@ -279,6 +282,8 @@ pub mod contract {
             permission: "auto".into(),
             folder: None,
             session_id: None,
+            compact_at: None,
+            subagent_model: None,
         }
     }
 
@@ -1261,6 +1266,8 @@ mod tests {
             permission: "plan".into(),
             folder: None,
             session_id: None,
+            compact_at: None,
+            subagent_model: None,
         };
         assert_eq!(
             part.program("fake", &brief).map(|p| p.argv),

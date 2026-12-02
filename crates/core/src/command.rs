@@ -501,6 +501,17 @@ impl World {
                 });
             }
         }
+        // A block that sends the issue back to an author holding too much
+        // context goes to a fresh author instead.
+        if let Event::ReviewFinished {
+            issue,
+            round,
+            verdict: Verdict::Block { .. },
+            ..
+        } = &event
+        {
+            out.extend(self.renewal(issue, *round));
+        }
         // An overturn proposes a rule, once for the decision.
         let rule = match &event {
             Event::DecisionOverturned {
@@ -514,6 +525,25 @@ impl World {
         out.push(event);
         out.extend(rule.map(|rule| Event::RuleProposed { rule }));
         Ok(out)
+    }
+
+    /// The fresh author a block of review round `round` of `issue` calls for:
+    /// when the round sends the issue back to its author, not to an arbiter,
+    /// and the running author's latest reading holds at least `fresh_at` tokens
+    /// of context. None with no running author or no reading of it, as for a
+    /// runtime the daemon cannot read. The reading is not in the log, so the
+    /// event carries what was decided from it.
+    fn renewal(&self, issue: &IssueId, round: u8) -> Option<Event> {
+        if u64::from(round) >= self.setting_number(issue, None, "review_rounds") {
+            return None;
+        }
+        let author = self.running(issue, Role::Author)?;
+        let tokens = self.readings.get(&author.id)?.context_tokens;
+        (tokens >= self.setting_number(issue, None, "fresh_at")).then(|| Event::AuthorRenewed {
+            issue: issue.clone(),
+            agent: author.id.clone(),
+            tokens,
+        })
     }
 
     /// The rule an overturn of `decision` to option index `to` proposes, unless the
@@ -760,6 +790,15 @@ impl World {
                 return Err(format!(
                     "{step} for {issue} is no longer {}'s: the issue went back to be fixed \
                      again, and a fresh author takes it at a higher effort or as another agent",
+                    agent.id
+                ));
+            }
+            // A review round went to a fresh author because this one held too
+            // much context.
+            if self.renewed_past(agent) {
+                return Err(format!(
+                    "{step} for {issue} is no longer {}'s: a review round sent the issue back \
+                     while your context was large, and a fresh author takes it from a short brief",
                     agent.id
                 ));
             }
@@ -3577,7 +3616,8 @@ mod plan_settings {
                     why,
                     "review_rounds is the same for every role, so it takes no --role; the \
                      settings that take a role are: runtime, model, effort, runner, machine, \
-                     permission, remind_after, reminders, starts, brief"
+                     permission, remind_after, reminders, starts, compact_at, subagent_model, \
+                     brief"
                 );
             }
         }
@@ -3669,7 +3709,8 @@ mod plan_settings {
         assert!(
             task.contains(
                 "Only a person sets runtime, runner, permission, review_rounds, ci, merged_by, effort_cap, \
-                 investigate, setup, brief, webhook_channel, notify:"
+                 compact_at, subagent_model, fresh_at, investigate, setup, brief, webhook_channel, \
+                 notify:"
             ),
             "{task}"
         );
@@ -3678,6 +3719,13 @@ mod plan_settings {
     #[test]
     fn an_agent_may_not_set_ci() {
         only_a_person_may_set("ci", "false", Value::Flag(false));
+    }
+
+    #[test]
+    fn an_agent_may_not_set_what_an_agents_context_and_subagents_cost() {
+        only_a_person_may_set("compact_at", "300000", Value::Number(300_000));
+        only_a_person_may_set("subagent_model", "sonnet", Value::Text("sonnet".into()));
+        only_a_person_may_set("fresh_at", "150000", Value::Number(150_000));
     }
 
     #[test]

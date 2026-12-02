@@ -25,7 +25,13 @@ const AT_ONCE: Duration = Duration::from_secs(1);
 
 /// A socket path of its own for one test.
 fn path(name: &str) -> PathBuf {
-    let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("event-loop");
+    // macOS holds a socket's path to 104 bytes, which a worktree's build folder
+    // alone can use up; one folder per test process keeps /tmp shared safely.
+    let dir = if cfg!(target_os = "macos") {
+        PathBuf::from(format!("/tmp/temet-work-{}-event-loop", std::process::id()))
+    } else {
+        PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("event-loop")
+    };
     std::fs::create_dir_all(&dir).expect("test folder");
     let p = dir.join(format!("{name}.sock"));
     let _ = std::fs::remove_file(&p);

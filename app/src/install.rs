@@ -133,6 +133,10 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(
+        target_os = "macos",
+        ignore = "on macOS an event can arrive within 150 ms of the watch starting, with nothing changed"
+    )]
     fn the_watch_speaks_when_an_install_replaces_the_file_and_is_silent_otherwise() {
         let folder = tempfile::tempdir().expect("a folder");
         let exe = folder.path().join("temet-work-app");

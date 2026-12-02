@@ -410,9 +410,14 @@ listen = "100.64.0.2:7420"  # an address and port the daemon also listens on for
 permission = "auto"  # what an agent's runtime lets it do without asking: auto, or another mode docs/settings.md lists for each runtime
 sync_every = 60  # seconds between reads of a project's issues
 effort_cap = "high"  # the highest effort an issue's author is stepped up to when the issue keeps going back to be fixed: high when left out
+fresh_at = 200000  # tokens of context at or over which an author is replaced by a fresh one when a review round blocks: 200000 when left out
 
 [settings.reviewer]
 remind_after = 20  # minutes an agent its issue waits on may sit idle before it is reminded
+
+[settings.author]
+compact_at = 300000  # tokens of context at which an agent's runtime compacts it, from 100000 to 1000000, for a runtime that can be told; the runtime's own when left out
+subagent_model = "sonnet"  # the model every subagent of an agent runs, for a runtime that can be told; the agent's own model when left out
 
 [[project]]
 id = "rota"  # a short name, used in issue ids such as rota#12
@@ -493,8 +498,8 @@ A project's `[project.settings]` holds this machine's settings for it, the same 
 ### Settings
 
 `[settings]` holds the settings of how this daemon runs agents, for every project: `runner`,
-`permission`, `machine`, `remind_after`, `reminders`, `starts`, `sync_every`, `ci_every` and
-`effort_cap`.
+`permission`, `machine`, `remind_after`, `reminders`, `starts`, `sync_every`, `ci_every`,
+`effort_cap`, `compact_at`, `subagent_model` and `fresh_at`.
 A table named for a role, such as `[settings.reviewer]`, holds that role's values.
 `[project.settings]`, an area's `[area.settings]` and a `[[milestone]]`'s
 `[milestone.settings]` hold the same keys for that project, area or milestone. `docs/settings.md`
@@ -551,6 +556,17 @@ machine file is refused when `escalate_to` names an agent that is not listed, or
 ladder comes back to an agent already on it. A `permission` is held to the runtime of every
 agent on a role's ladder, not only the first. With no `escalate_to`, the ladder ends at the
 cap. `docs/settings.md`, "Escalation", has every step and what stops one.
+
+An author that keeps one session across every review round re-reads all of them on each
+request. Three settings keep its context small. Under `[settings.author]`,
+`compact_at = 300000` has Claude Code compact an author's context at 300,000 tokens, and
+`subagent_model = "sonnet"` runs every one of its subagents on `sonnet`; both reach Claude
+Code as environment variables, and the other runtimes leave them out. `fresh_at` (200,000
+tokens unless set) decides what happens when a review round blocks: an author whose latest
+reading holds at least that much context is stopped, and a fresh author starts with the
+issue, the plan, the pull requests and the review's points in its brief, instead of having
+the round typed into its long session. `docs/settings.md`, "Keeping an author's context
+small", has the details.
 
 ## Where authors work
 

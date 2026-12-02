@@ -136,4 +136,24 @@ impl World {
                 .and_then(|i| i.escalations.last())
                 .is_some_and(|e| agent.assigned_at.unwrap_or(agent.started) < e.at)
     }
+
+    /// Whether `agent`, an author, held its issue when a review round last went
+    /// to a fresh author because of its context ([`crate::Event::AuthorRenewed`]):
+    /// it started, or a person put it on the issue, before that.
+    pub fn renewed_past(&self, agent: &Agent) -> bool {
+        agent.role == Role::Author
+            && agent
+                .issue
+                .as_ref()
+                .and_then(|id| self.issues.get(id))
+                .and_then(|i| i.renewed_at)
+                .is_some_and(|at| agent.assigned_at.unwrap_or(agent.started) < at)
+    }
+
+    /// Whether a later author replaces `agent`: a step up the ladder
+    /// ([`Self::escalated_past`]) or a fresh author for a review round
+    /// ([`Self::renewed_past`]). It is being stopped, and is told nothing more.
+    pub fn replaced(&self, agent: &Agent) -> bool {
+        self.escalated_past(agent) || self.renewed_past(agent)
+    }
 }

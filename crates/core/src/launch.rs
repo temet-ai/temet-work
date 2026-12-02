@@ -73,6 +73,13 @@ pub struct Brief {
     /// the agent's start logs it.
     #[serde(default)]
     pub session_id: Option<String>,
+    /// The tokens of context at which its runtime compacts it (`compact_at`);
+    /// none for the runtime's own.
+    #[serde(default)]
+    pub compact_at: Option<u64>,
+    /// The model its subagents run (`subagent_model`); none for its own model.
+    #[serde(default)]
+    pub subagent_model: Option<String>,
 }
 
 /// An agent about to start: who it is, where it runs, and its brief. The loop

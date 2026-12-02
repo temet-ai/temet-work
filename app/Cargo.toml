@@ -33,6 +33,12 @@ temet-work-core = { path = "../crates/core" }
 # GPUI's text system and offscreen renderer, for the screenshot tool only (feature `shots`).
 gpui_wgpu = { package = "gpui-pre-wgpu", version = "=0.3.14", optional = true }
 
+# On macOS gpui compiles its Metal shaders as it builds, with Xcode's `metal`, which the
+# Command Line Tools do not have. `runtime_shaders` compiles them when the window opens
+# instead, so the app builds and its tests run on a Mac without Xcode.
+[target.'cfg(target_os = "macos")'.dependencies]
+gpui_apple = { package = "gpui-pre-apple", version = "=0.3.14", features = ["runtime_shaders"] }
+
 [features]
 # `cargo run --example shots --features shots -- DIR`: draws the window offscreen with GPUI's
 # headless renderer and writes PNGs to DIR. It needs no window, Wayland or compositor.

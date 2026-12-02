@@ -93,10 +93,9 @@ impl Harness for Claude {
             argv.push(id.clone());
         }
         argv.push(brief.task.clone());
-        Program {
-            argv,
-            env: ::harness::passed_on_env(),
-        }
+        let mut env = ::harness::passed_on_env();
+        env.extend(own_env(brief));
+        Program { argv, env }
     }
 
     fn takes_session_id(&self) -> bool {
@@ -126,6 +125,29 @@ impl Harness for Claude {
     fn trust_program(&self, folder: &Path) -> Option<Program> {
         Some(::harness::trust_folder_program(self.id(), folder))
     }
+}
+
+/// The variables Claude Code reads for what the brief says beside its
+/// arguments: the size its context compacts at, which wins over the person's
+/// own `autoCompactWindow`, and the model of its subagents. `FORCE` makes that
+/// model hold for every subagent, including those whose definition names a
+/// model of its own, such as the built-in Explore agent.
+fn own_env(brief: &Brief) -> Vec<(String, String)> {
+    let mut env = Vec::new();
+    if let Some(tokens) = brief.compact_at {
+        env.push((
+            "CLAUDE_CODE_AUTO_COMPACT_WINDOW".to_string(),
+            tokens.to_string(),
+        ));
+    }
+    if let Some(model) = &brief.subagent_model {
+        env.push(("CLAUDE_CODE_SUBAGENT_MODEL".to_string(), model.clone()));
+        env.push((
+            "CLAUDE_CODE_SUBAGENT_MODEL_FORCE".to_string(),
+            "1".to_string(),
+        ));
+    }
+    env
 }
 
 /// Marks `folder` trusted in Claude Code's user file `file`. Only that folder's
@@ -297,7 +319,66 @@ mod tests {
             permission: "auto".into(),
             folder: None,
             session_id: None,
+            compact_at: None,
+            subagent_model: None,
         }
+    }
+
+    /// The variables the program sets that Claude Code reads for itself, apart
+    /// from those passed on from the daemon's environment.
+    fn claude_code_env(brief: &Brief) -> Vec<(String, String)> {
+        Claude
+            .program(brief)
+            .env
+            .into_iter()
+            .filter(|(k, _)| k.starts_with("CLAUDE_CODE_"))
+            .collect()
+    }
+
+    #[test]
+    fn the_compaction_size_reaches_claude_code_as_its_window() {
+        let compacting = Brief {
+            compact_at: Some(300_000),
+            ..brief()
+        };
+        assert_eq!(
+            claude_code_env(&compacting),
+            [(
+                "CLAUDE_CODE_AUTO_COMPACT_WINDOW".to_string(),
+                "300000".to_string()
+            )]
+        );
+        assert_eq!(claude_code_env(&brief()), []);
+    }
+
+    #[test]
+    fn the_subagent_model_holds_for_every_subagent() {
+        let brief = Brief {
+            model: Some("opus".into()),
+            subagent_model: Some("sonnet".into()),
+            ..brief()
+        };
+        assert_eq!(
+            claude_code_env(&brief),
+            [
+                (
+                    "CLAUDE_CODE_SUBAGENT_MODEL".to_string(),
+                    "sonnet".to_string()
+                ),
+                (
+                    "CLAUDE_CODE_SUBAGENT_MODEL_FORCE".to_string(),
+                    "1".to_string()
+                ),
+            ]
+        );
+        // The agent itself still runs its own model.
+        assert!(
+            Claude
+                .program(&brief)
+                .argv
+                .windows(2)
+                .any(|w| w == ["--model", "opus"])
+        );
     }
 
     #[test]

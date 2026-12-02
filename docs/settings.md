@@ -69,6 +69,9 @@ which is the one in effect.
 | `sync_every` | the machine file, `[settings] sync_every` | no | project, area, global | 60 s | the tracker part for each project or area |
 | `ci_every` | the machine file, `[settings] ci_every` | no | every level | 30 s | the code-host part for each issue |
 | `effort_cap` | the machine file, `[settings] effort_cap` | no | every level | `high`; a runtime that takes no `high` stops at its highest effort below `max` | the loop, when an issue goes back to be fixed again and its author steps up its effort ("Escalation", below) |
+| `compact_at` | the machine file, `[settings] compact_at`, usually under `[settings.author]` | yes | every level | none: the runtime compacts as its own settings say. It takes 100,000 to 1,000,000 tokens | the `claude` runtime, which starts the agent with `CLAUDE_CODE_AUTO_COMPACT_WINDOW` set to it, so Claude Code compacts the agent's context at that size whatever the person's own `autoCompactWindow` says ("Keeping an author's context small", below); the other runtimes leave it out |
+| `subagent_model` | the machine file, `[settings] subagent_model`, usually under `[settings.author]` | yes | every level | none: the agent's subagents run its own model, or the one their definition names | the `claude` runtime, which starts the agent with `CLAUDE_CODE_SUBAGENT_MODEL` set to it and `CLAUDE_CODE_SUBAGENT_MODEL_FORCE=1`, so every subagent runs that model, including those whose definition names another; the other runtimes leave it out |
+| `fresh_at` | the machine file, `[settings] fresh_at` | no | every level | 200,000 tokens | the loop, when a review round blocks: an author whose latest reading holds at least that much context is stopped, and a fresh author takes the round ("Keeping an author's context small", below) |
 | `investigate` | the project file, `[investigate] focus` | no | project, area, global | none | the investigator's brief, under each project's name: lines a person adds, such as the parts of the code another team owns |
 | `setup` | the project file, `[checkout] setup` | no | project | none | the part that readies a folder, which runs it in each worktree, or the main folder, before an author starts there (`docs/configuration.md`, "Where authors work") |
 | `brief` | the project file, `[briefs] ROLE`: the text of the file it names | yes | project | none | each role's brief, under the project's name |
@@ -240,6 +243,31 @@ no `escalate_to` left, nothing changes: the author fixes the issue as it runs.
 
 Each step is kept with the issue as the loop applies the review, check or ruling that sent
 it back, so a restart, which replays the event log, takes the same steps.
+
+### Keeping an author's context small
+
+An author that holds every review round in one session re-reads all of them on each
+request. temet-work#271's author did that across one night: its requests averaged 522,000
+tokens of context, the largest 966,000, and it cost $225 at list prices, of which its Opus
+subagents were $125. Three settings keep that down, and only a person sets them.
+
+- `compact_at` is the size, in tokens, at which Claude Code compacts the agent's context.
+  `[settings.author] compact_at = 300000` keeps each author request under about 300,000
+  tokens.
+- `subagent_model` is the model every subagent of the agent runs, such as `sonnet` under an
+  `opus` author.
+- `fresh_at` decides what happens when a review round blocks. When the running author's
+  latest reading (the context `temet-work status` shows for it, read once a minute) is at or
+  over `fresh_at`, 200,000 tokens unless a level sets another, the author is stopped instead
+  of being told the fix, and a fresh author starts with the issue, the plan, the pull requests
+  and the review's points in its brief. Below it, or with no reading, as for a runtime the
+  daemon cannot read, the round is typed into the running author as before. A block of the
+  last round goes to an arbiter, and no author is replaced.
+
+The replaced author's end does not count toward `starts`, and nothing it sends for its step
+is taken, as after an escalation step. The reading is not in the event log, so the decision
+is logged as its own event, `AuthorRenewed`, with the author and its tokens, just before the
+review's verdict; a restart replays it and comes to the same place.
 `temet-work status` ends the issue's line with its last step, as `author effort high
 (escalated at round 3: review block)`, `temet-work issue` lists every step under
 `Escalations:` and marks the author's agent or effort that a step set in its `Roles:`, and
@@ -419,7 +447,7 @@ as `temet-work set radar#44 model haiku`: it holds for every role, and the refin
 for the author is dropped. A person's `unset` with no role drops it too, so the author
 takes its agent's model. A value a person set with `--role author` stays.
 
-Nine settings only a person sets, at any level and for any role they take. An agent's
+These settings only a person sets, at any level and for any role they take. An agent's
 plan, `set` or `unset` that names one is refused with the reason, and a refused plan is
 not recorded:
 
@@ -430,6 +458,11 @@ not recorded:
 | `review_rounds` | it decides how many rounds of review an issue gets before the arbiter rules, so fewer rounds weaken its review |
 | `permission` | it decides what every later agent on the issue may do without asking |
 | `ci` | `false` takes the CI gate off the code the issue's own author writes, in every repository the issue changes |
+| `merged_by` | `person` puts a human approver between an agent's change and the default branch, and `daemon` takes that approver away, in every repository the issue changes |
+| `effort_cap` | it decides how hard, and so how dearly, every later author on the issue may be made to think |
+| `compact_at` | it decides how much context every later agent on the issue carries into each request, and so what each request costs |
+| `subagent_model` | it decides the model, and so the cost, of every subagent of every later agent on the issue |
+| `fresh_at` | it decides whether every later review round on the issue goes to the author that holds all the earlier ones, and so what each fix costs |
 | `investigate` | it is text written into every later investigator's brief |
 | `setup` | it is a command run in every checkout before its author starts |
 | `brief` | it is text written into every later brief of that role |

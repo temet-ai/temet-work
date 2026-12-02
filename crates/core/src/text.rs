@@ -1117,6 +1117,7 @@ radar#44, author
   sync_every     60      built in
   ci_every       30      built in
   effort_cap     high    built in
+  fresh_at       200000  built in
 ";
         assert_eq!(
             settings(&w, &target, Some(Role::Author)).expect("a known issue"),

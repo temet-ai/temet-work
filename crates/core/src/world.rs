@@ -650,6 +650,7 @@ impl World {
                     person_checks: Vec::new(),
                     send_backs: 0,
                     escalations: Vec::new(),
+                    renewed_at: None,
                 });
                 entry.title = title.clone();
                 entry.milestone = milestone.clone();
@@ -918,6 +919,12 @@ impl World {
                     }
                 }
             }
+            Event::AuthorRenewed { issue, .. } => {
+                let at = self.applied;
+                if let Some(i) = self.issues.get_mut(issue) {
+                    i.renewed_at = Some(at);
+                }
+            }
             Event::ReviewFinished {
                 issue,
                 round,
@@ -931,6 +938,11 @@ impl World {
                 let reviewer = self.running(issue, Role::Reviewer).map(|a| a.id.clone());
                 let arbiters = self.stop(issue, &[Role::Arbiter]);
                 let failed_again = self.failed_again(issue, *round, "review block", false);
+                // The author the event before replaced with a fresh one.
+                let renewed = self
+                    .running(issue, Role::Author)
+                    .filter(|a| self.renewed_past(a))
+                    .map(|a| a.id.clone());
                 if let Some(i) = self.issues.get_mut(issue)
                     && i.stage == (Stage::InReview { round: *round })
                 {
@@ -958,6 +970,9 @@ impl World {
                         Verdict::Block { points } if u64::from(*round) < rounds => {
                             Self::send_back(i, *round, points.clone(), false, arbiters, &mut out);
                             Self::step_up(i, failed_again, &mut out);
+                            if let Some(agent) = renewed {
+                                Self::stop_instead_of_fix(&i.id, agent, &mut out);
+                            }
                         }
                         Verdict::Block { .. } => {
                             // An issue in review was taken by a group, so it has one.
@@ -1979,7 +1994,7 @@ impl World {
                 // ([`Self::briefs_again`]).
                 // One that runs what a step up the ladder replaced is being
                 // stopped: a fresh one starts once it has ended.
-                if !i.told && !working.awaits_brief() && !self.escalated_past(working) {
+                if !i.told && !working.awaits_brief() && !self.replaced(working) {
                     match i.stage {
                         Stage::Fixing { .. } => out.start.push(Effect::RequestFix {
                             issue: i.id.clone(),
@@ -2127,12 +2142,13 @@ impl World {
                 Role::Refiner => i.plan.is_some(),
                 // Its issue let them go, as at a close before a reopen, and
                 // holds others now, for a later author.
-                // Or a later step up the escalation ladder replaced what it runs.
+                // Or a later step up the escalation ladder replaced what it runs,
+                // or a review round went to a fresh author instead of it.
                 Role::Author => {
                     let holds =
                         |f: &FolderId| i.folder.as_ref() == Some(f) || i.other_folders.contains(f);
                     (i.folder.is_some() && !agent.held.is_empty() && !agent.held.iter().any(holds))
-                        || self.escalated_past(agent)
+                        || self.replaced(agent)
                 }
                 _ => false,
             },
@@ -2216,6 +2232,8 @@ impl World {
                     permission: self
                         .setting_text(issue, Some(role), "permission")
                         .unwrap_or_default(),
+                    compact_at: self.setting_count(issue, Some(role), "compact_at"),
+                    subagent_model: self.setting_text(issue, Some(role), "subagent_model"),
                     ..brief::write(
                         role,
                         i,
@@ -2369,12 +2387,19 @@ impl World {
         };
         i.escalations.push(step);
         if let Some(agent) = author {
-            let told = out
-                .iter()
-                .rposition(|e| matches!(e, Effect::RequestFix { issue, .. } if *issue == i.id));
-            if let Some(n) = told {
-                out[n] = Effect::StopAgent { agent };
-            }
+            Self::stop_instead_of_fix(&i.id, agent, out);
+        }
+    }
+
+    /// Stops `agent`, a running author a fresh one replaces, in place of the
+    /// fix just asked of it: the fresh author hears the fix in its brief. One
+    /// already stopped by the same send-back is left as it is.
+    fn stop_instead_of_fix(issue: &IssueId, agent: AgentId, out: &mut [Effect]) {
+        let told = out
+            .iter()
+            .rposition(|e| matches!(e, Effect::RequestFix { issue: i, .. } if i == issue));
+        if let Some(n) = told {
+            out[n] = Effect::StopAgent { agent };
         }
     }
 

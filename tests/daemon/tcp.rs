@@ -23,7 +23,7 @@ use super::*;
 
 /// A folder of the test's own under the target folder, emptied first.
 fn scratch(name: &str) -> PathBuf {
-    let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!("tcp-{name}"));
+    let dir = crate::test_folder(&format!("tcp-{name}"));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).expect("a folder");
     dir
@@ -711,6 +711,7 @@ fn the_same_request_gets_equal_replies_through_the_socket_and_through_tcp() {
 }
 
 /// The TCP ports the process `pid` listens on, from `/proc`.
+#[cfg(target_os = "linux")]
 fn listening_ports(pid: u32) -> Vec<u16> {
     let sockets: std::collections::BTreeSet<String> = std::fs::read_dir(format!("/proc/{pid}/fd"))
         .expect("its files")
@@ -757,6 +758,7 @@ fn second_daemon(dir: &Path, extra: &str) -> std::process::Child {
 }
 
 /// Waits until `dir`'s daemon answers on its socket.
+#[cfg(target_os = "linux")]
 fn answering(dir: &Path, daemon: &mut std::process::Child) {
     let until = Instant::now() + Duration::from_secs(10);
     while std::os::unix::net::UnixStream::connect(dir.join("d.sock")).is_err() {
@@ -773,6 +775,8 @@ fn answering(dir: &Path, daemon: &mut std::process::Child) {
     }
 }
 
+// It reads the daemon's open ports from `/proc`, which only Linux has.
+#[cfg(target_os = "linux")]
 #[test]
 fn a_daemon_without_listen_opens_no_tcp_port_and_one_with_it_answers_there() {
     let dir = scratch("daemon-none");
