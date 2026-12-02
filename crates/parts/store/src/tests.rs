@@ -786,19 +786,23 @@ fn shared(harness: &mut dyn Harness) -> Result<(), String> {
         key: format!("https://api.example.com/repos/ankh-morpork/watch/{key}"),
         body: body.map(str::to_string),
     };
-    let kept = [
-        fact("issues", Some(r#"{"etag":"\"1\""}"#)),
-        fact("milestones", Some(r#"{"etag":"\"1\""}"#)),
-        fact("issues", Some(r#"{"etag":"\"2\""}"#)),
-        fact("milestones", None),
+    // Each answer is kept, then changed or dropped, in batches committed
+    // together.
+    let batch = |facts| Batch {
+        facts,
+        ..Batch::default()
+    };
+    let kept = vec![
+        batch(vec![
+            fact("issues", Some(r#"{"etag":"\"1\""}"#)),
+            fact("milestones", Some(r#"{"etag":"\"1\""}"#)),
+        ]),
+        batch(vec![
+            fact("issues", Some(r#"{"etag":"\"2\""}"#)),
+            fact("milestones", None),
+        ]),
     ];
-    for f in kept {
-        let batch = Batch {
-            facts: vec![f],
-            ..Batch::default()
-        };
-        block_on(holder.commit(vec![batch])).map_err(|e| format!("a commit failed: {e}"))?;
-    }
+    block_on(holder.commit(kept)).map_err(|e| format!("a commit failed: {e}"))?;
     let facts = block_on(b.load())
         .map_err(|e| format!("a load failed: {e}"))?
         .after

@@ -115,7 +115,14 @@ impl Claimer {
         self.held = kept.into_iter().map(|c| c.on).collect();
         let holders = self.store.claims().await.map_err(|e| e.to_string())?;
         self.take_over(&holders).await?;
-        let listed: BTreeSet<&Stream> = holders.held.iter().map(|h| &h.claim.on).collect();
+        // A claim under this daemon's name that it does not hold, as one its
+        // earlier process held before a restart, is its own to take again.
+        let listed: BTreeSet<&Stream> = holders
+            .held
+            .iter()
+            .filter(|h| h.daemon != self.daemon)
+            .map(|h| &h.claim.on)
+            .collect();
         let free = std::iter::once(Stream::Global)
             .chain(wants.projects.iter().cloned().map(Stream::Project))
             .filter(|on| !listed.contains(on) && !self.held.contains(on))
@@ -296,5 +303,16 @@ mod tests {
         // Vimes renews nothing now, and holds nothing.
         let after = block_on(vimes.turn(&wants(1))).unwrap();
         assert!(!after.global && after.issues.is_empty() && after.projects.is_empty());
+    }
+
+    #[test]
+    fn a_daemon_started_again_under_its_name_takes_its_claims_back_at_once() {
+        let fake = Fake::default();
+        let mut vimes = Claimer::new(Arc::new(fake.daemon("vimes")), clock);
+        let held = block_on(vimes.turn(&wants(2))).unwrap();
+        let mut again = Claimer::new(Arc::new(fake.daemon("vimes")), clock);
+        let back = block_on(again.turn(&wants(2))).unwrap();
+        assert!(back.global && back.others.is_empty());
+        assert_eq!((back.projects, back.issues), (held.projects, held.issues));
     }
 }

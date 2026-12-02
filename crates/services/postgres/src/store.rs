@@ -456,19 +456,25 @@ fn commit_query(
     }
     // The parts' kept answers go in `facts` under their kind, after `kept `.
     let mut del = (vec![], vec![], vec![], vec![]);
+    // One statement may write a row once, so each kept answer goes in its
+    // last version across the batches.
+    let mut facts = std::collections::BTreeMap::new();
     for f in batches.iter().flat_map(|b| &b.facts) {
-        let Some(body) = &f.body else {
+        facts.insert((format!("{KEPT}{}", f.kind), f.key.clone()), f.body.clone());
+    }
+    for ((kind, key), body) in facts {
+        let Some(body) = body else {
             del.0.push("facts".to_string());
-            del.1.push(format!("{KEPT}{}", f.kind));
-            del.2.push(f.key.clone());
+            del.1.push(kind);
+            del.2.push(key);
             del.3.push(None);
             continue;
         };
         put.0.push("facts".to_string());
-        put.1.push(format!("{KEPT}{}", f.kind));
-        put.2.push(f.key.clone());
+        put.1.push(kind);
+        put.2.push(key);
         put.3.push(None);
-        put.4.push(body.clone());
+        put.4.push(body);
         put.5.push(0);
     }
     for key in &p.removed {
