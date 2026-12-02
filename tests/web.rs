@@ -176,7 +176,10 @@ fn start_with(serving: web::Serving) -> Running {
     }
     // The full view goes out once its batch is kept, after the public one.
     while running.full.borrow().is_none() {
-        assert!(began.elapsed() < Duration::from_secs(5), "no first full view");
+        assert!(
+            began.elapsed() < Duration::from_secs(5),
+            "no first full view"
+        );
         std::thread::sleep(Duration::from_millis(5));
     }
     running
@@ -1510,17 +1513,17 @@ fn daemon(db: &Database, dir: &std::path::Path, config: &str) -> std::process::C
     db.on(&mut std::process::Command::new(env!(
         "CARGO_BIN_EXE_temet-workd"
     )))
-        .arg("--config")
-        .arg(&file)
-        .arg("--log")
-        .arg(dir.join("events.jsonl"))
-        .env("XDG_CONFIG_HOME", dir)
-        .env("TEMET_WORK_SOCKET", dir.join("daemon.sock"))
-        .env("TEMET_WORK_SANDBOX", "1")
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::piped())
-        .spawn()
-        .expect("starts")
+    .arg("--config")
+    .arg(&file)
+    .arg("--log")
+    .arg(dir.join("events.jsonl"))
+    .env("XDG_CONFIG_HOME", dir)
+    .env("TEMET_WORK_SOCKET", dir.join("daemon.sock"))
+    .env("TEMET_WORK_SANDBOX", "1")
+    .stdout(std::process::Stdio::null())
+    .stderr(std::process::Stdio::piped())
+    .spawn()
+    .expect("starts")
 }
 
 /// What `temet-workd` on `config` says as it refuses to start.
@@ -1622,7 +1625,11 @@ fn a_daemon_without_web_opens_no_port_and_one_with_it_serves_the_page_and_refuse
     let listen = other.local_addr().expect("address");
     drop((free, other));
     let db = Database::new();
-    let mut serving = daemon(&db, &dir, &format!("web = \"{at}\"\nlisten = \"{listen}\"\n"));
+    let mut serving = daemon(
+        &db,
+        &dir,
+        &format!("web = \"{at}\"\nlisten = \"{listen}\"\n"),
+    );
     answering(&dir, &mut serving);
     let ports = listening(serving.id());
     let page = get(at, "/view.json", Some(&token));
