@@ -535,6 +535,18 @@ pub struct Agent {
     pub not_started: bool,
 }
 
+/// The latest reading of the free space on the disk that holds a machine's work
+/// folders: the smallest free figure over its folders' disks, and when it was
+/// read. The host puts each machine's in the world ([`crate::World::disk_free`]);
+/// none is logged.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct DiskReading {
+    /// The bytes free.
+    pub free_bytes: u64,
+    /// When it was read, in milliseconds since 1970.
+    pub read_ms: u64,
+}
+
 /// The latest reading of an agent's session, from its runtime's own file on the
 /// agent's machine: how full its context is and what it has used. The host puts
 /// each live agent's latest reading in the world ([`crate::World::readings`]);

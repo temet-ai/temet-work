@@ -22,7 +22,7 @@ use std::time::Duration;
 use temet_work_core::brief;
 use temet_work_core::ids::{AgentId, FolderId, IssueId, MachineId, ProjectId};
 use temet_work_core::launch::{AGENT_VAR, Launch, ResumeRun, SECRET_VAR};
-use temet_work_core::model::{AgentState, FolderKind, Reading, Role};
+use temet_work_core::model::{AgentState, DiskReading, FolderKind, Reading, Role};
 use temet_work_core::sender::Digest;
 use temet_work_core::settings::{Choice, Scope};
 use temet_work_core::world::LOCAL;
@@ -33,6 +33,7 @@ pub use temet_work_core::launch::Program;
 pub use temet_work_core::work::Wake;
 
 pub mod contract;
+pub mod disk;
 pub mod fake;
 pub mod prepare;
 pub mod reset;
@@ -86,6 +87,10 @@ pub const FOLLOW_AGAIN_MAX_MS: u64 = 60_000;
 /// there, and a reading moves once per turn, so a minute loses nothing a
 /// person would see and is never asked at every batch.
 pub const READ_USAGE_EVERY_MS: u64 = 60_000;
+
+/// How often the free space on each machine's work disk is read: a disk fills
+/// over minutes, not seconds.
+pub const READ_DISK_EVERY_MS: u64 = 60_000;
 
 /// How many times `remind_after` an idle agent is held as starting before it
 /// is listed under Problems as never reported working: thirty minutes at the
@@ -530,6 +535,13 @@ enum Called {
         agent: String,
         result: Result<String, RunnerError>,
     },
+    /// What the program that reads a machine's work disk printed, asked at
+    /// `read_ms`, or why it could not run.
+    Disk {
+        machine: MachineId,
+        read_ms: u64,
+        result: Result<String, RunnerError>,
+    },
     /// A work folder's preparation for an issue.
     Prepared(Prepared),
     /// A main folder's switch back to its default branch: what its program
@@ -708,6 +720,15 @@ pub struct Runners {
     read_at: BTreeMap<String, u64>,
     /// The agents whose session a read's work is reading.
     usage_reads: BTreeSet<String>,
+    /// The latest reading of the free space on each machine's work disk. A
+    /// read that fails keeps the last one. Not logged.
+    disks: BTreeMap<MachineId, DiskReading>,
+    /// When each machine's disk was last asked to be read, with the limit it
+    /// had then: the next read is asked [`READ_DISK_EVERY_MS`] later, or at
+    /// once when its limit changed.
+    disk_asked: BTreeMap<MachineId, (u64, Option<u64>)>,
+    /// The machines whose disk a read's work is reading.
+    disk_reads: BTreeSet<MachineId>,
     /// The work folders whose preparation is running. A folder is prepared
     /// once at a time: the loop asks again after every batch.
     preparing: BTreeSet<FolderId>,
@@ -1552,6 +1573,75 @@ impl Runners {
             ));
         }
         work
+    }
+
+    /// Starts each read of a machine's work disk that is due: every machine
+    /// the world reads ([`World::disk_machines`]), with or without a limit,
+    /// once [`READ_DISK_EVERY_MS`] has passed since the last was asked for, or
+    /// at once for one never read or whose limit changed. One read per machine
+    /// runs at a time, given [`disk::WITHIN`]. The readings of machines no
+    /// longer read are dropped.
+    fn read_disk(&mut self, world: &World, now_ms: u64, next: &mut Next) -> Vec<Work> {
+        let machines = world.disk_machines();
+        self.disks.retain(|m, _| machines.contains(m));
+        self.disk_asked.retain(|m, _| machines.contains(m));
+        let mut work = Vec::new();
+        for machine in machines {
+            if self.disk_reads.contains(&machine) {
+                continue;
+            }
+            let limit = world.disk_limits.get(&machine).copied();
+            if let Some(&(at, seen)) = self.disk_asked.get(&machine) {
+                let due = at.saturating_add(READ_DISK_EVERY_MS);
+                if seen == limit && now_ms < due {
+                    next.at(due);
+                    continue;
+                }
+            }
+            let paths = world.disk_paths(&machine);
+            if paths.is_empty() {
+                continue;
+            }
+            let Ok(runner) = self.disk_runner(world, &machine) else {
+                continue;
+            };
+            self.disk_asked.insert(machine.clone(), (now_ms, limit));
+            next.at(now_ms.saturating_add(READ_DISK_EVERY_MS));
+            self.disk_reads.insert(machine.clone());
+            let program = disk::program(&paths);
+            let (m, lost) = (machine.clone(), machine.clone());
+            work.push(self.git_work(
+                runner,
+                &machine,
+                None,
+                move |held, on| Called::Disk {
+                    machine: m,
+                    read_ms: now_ms,
+                    result: held.exec_within(on, &program, disk::WITHIN),
+                },
+                move |e| Called::Disk {
+                    machine: lost,
+                    read_ms: now_ms,
+                    result: Err(e),
+                },
+            ));
+        }
+        work
+    }
+
+    /// The runner that reads `machine`'s disk: for a machine with work
+    /// folders, the one that runs the git programs on them, the first project's
+    /// in id order with a folder there (as a worktree's removal picks it); for
+    /// this machine with none, the global one.
+    fn disk_runner(&self, world: &World, machine: &MachineId) -> Result<usize, String> {
+        let scope = world
+            .folders
+            .values()
+            .filter(|f| !f.leaving && &f.machine == machine)
+            .map(|f| f.project.clone())
+            .min()
+            .map_or(Scope::Global, Scope::Project);
+        self.pick(world, &scope, Role::Author)
     }
 
     /// Starts work that opens each runner's feed whose updates are not coming
@@ -3004,6 +3094,7 @@ impl Part for Runners {
         work.extend(self.deliver(world, &seen, None, now_ms));
         work.extend(self.follow(now_ms, &mut next));
         work.extend(self.read_usage(world, &seen, now_ms, &mut next));
+        work.extend(self.read_disk(world, now_ms, &mut next));
         self.start_failed
             .retain(|_, f| now_ms < f.at_ms.saturating_add(START_AGAIN_MS));
         for f in self.start_failed.values() {
@@ -3181,6 +3272,27 @@ impl Part for Runners {
                     effects: Vec::new(),
                 }
             }
+            Called::Disk {
+                machine,
+                read_ms,
+                result,
+            } => {
+                self.disk_reads.remove(&machine);
+                // A read that failed or printed no figure, as on a machine that
+                // cannot be reached, keeps the last reading.
+                if let Some(free_bytes) = result.ok().and_then(|out| disk::free_bytes(&out).ok())
+                    && world.disk_machines().contains(&machine)
+                {
+                    self.disks.insert(
+                        machine,
+                        DiskReading {
+                            free_bytes,
+                            read_ms,
+                        },
+                    );
+                }
+                Outcome::done()
+            }
             Called::Prepared(prepared) => self.after_prepare(prepared, now_ms),
             Called::SwitchedBack {
                 machine,
@@ -3201,6 +3313,10 @@ impl Part for Runners {
             .iter()
             .map(|(a, r)| (AgentId::new(a.clone()), *r))
             .collect()
+    }
+
+    fn disk_free(&self) -> BTreeMap<MachineId, DiskReading> {
+        self.disks.clone()
     }
 
     fn carry_out(&mut self, effect: &Effect, world: &World, now_ms: u64) -> Outcome {
@@ -4760,6 +4876,110 @@ mod tests {
         );
         assert_eq!(part.readings()[&agent].total_tokens, 2);
         assert_eq!(step(&mut part, &mut w, 61_000), [], "once it is known");
+    }
+
+    /// Marks the read of each machine's disk in `w` as running, for a test
+    /// that counts the other work `due` hands out.
+    fn disks_read(part: &mut Runners, w: &World) {
+        part.disk_reads = w.disk_machines().into_iter().collect();
+    }
+
+    /// What `df -Pk` prints, header left out, for a disk with 4,902,208 KiB free.
+    const DF: &str = "/dev/sda1        490691512 485789304   4902208      99% /\n";
+
+    /// The disk reads among `calls`, each as `exec on MACHINE: sh -c ...`.
+    fn disk_reads(calls: &fake::Calls) -> Vec<String> {
+        calls_of(calls)
+            .into_iter()
+            .filter(|c| c.contains(": sh -c "))
+            .collect()
+    }
+
+    /// [`world`], with a second work folder on the Mac and the daemon's
+    /// worktrees folder.
+    fn two_machines() -> World {
+        let mut w = world();
+        w.worktrees = Some("/srv/state/worktrees".into());
+        w.apply(&Event::FolderAdded {
+            folder: FolderId::new("f2"),
+            project: ProjectId::new("ankh"),
+            machine: MachineId::new("mac"),
+            path: "/srv/state/worktrees/ankh/2".into(),
+            kind: Default::default(),
+        });
+        w
+    }
+
+    #[test]
+    fn every_machine_with_a_folder_and_this_one_is_read_once_a_minute_with_or_without_a_limit() {
+        assert_eq!(READ_DISK_EVERY_MS, 60_000);
+        let fake = FakeRunner::default().prints("-c", DF);
+        let calls = fake.calls();
+        let mut part = Runners::default();
+        part.add(Box::new(fake));
+        let w = two_machines();
+        due_here(&mut part, &w, 1_000);
+        let reads = disk_reads(&calls);
+        assert_eq!(reads.len(), 2, "{reads:?}");
+        assert!(reads[0].starts_with("exec on here: sh -c "), "{reads:?}");
+        assert!(
+            reads[0].ends_with(" sh . /srv/state/worktrees"),
+            "{reads:?}"
+        );
+        assert!(reads[1].starts_with("exec on mac: sh -c "), "{reads:?}");
+        assert!(
+            reads[1].ends_with(" sh /srv/state/worktrees/ankh/2 /srv/state/worktrees"),
+            "{reads:?}"
+        );
+        let free = part.disk_free();
+        assert_eq!(free[&MachineId::new(LOCAL)].free_bytes, 4_902_208 * 1024);
+        assert_eq!(free[&MachineId::new("mac")].read_ms, 1_000);
+        due_here(&mut part, &w, 60_999);
+        assert_eq!(disk_reads(&calls).len(), 2, "not before a minute");
+        due_here(&mut part, &w, 61_000);
+        assert_eq!(disk_reads(&calls).len(), 4);
+    }
+
+    #[test]
+    fn a_machine_whose_limit_changes_is_read_at_once() {
+        let fake = FakeRunner::default().prints("-c", DF);
+        let calls = fake.calls();
+        let mut part = Runners::default();
+        part.add(Box::new(fake));
+        let mut w = two_machines();
+        due_here(&mut part, &w, 1_000);
+        w.disk_limits.insert(MachineId::new("mac"), 20);
+        due_here(&mut part, &w, 2_000);
+        let reads = disk_reads(&calls);
+        assert_eq!(reads.len(), 3, "{reads:?}");
+        assert!(reads[2].starts_with("exec on mac: "), "{reads:?}");
+    }
+
+    #[test]
+    fn a_failed_disk_read_keeps_the_last_reading_and_a_machine_that_leaves_drops_it() {
+        let fake = FakeRunner::default().prints("-c", DF);
+        let handle = fake.clone();
+        let mut part = Runners::default();
+        part.add(Box::new(fake));
+        let mut w = two_machines();
+        due_here(&mut part, &w, 1_000);
+        assert_eq!(part.disk_free().len(), 2);
+        let handle = handle.exec_fails(RunnerError::Unreached("no route to the mac".into()));
+        due_here(&mut part, &w, 61_000);
+        let free = part.disk_free();
+        assert_eq!(free.len(), 2, "a failed read keeps the last one");
+        assert_eq!(free[&MachineId::new("mac")].read_ms, 1_000);
+        let _ = handle.exec_works().prints("-c", "df: no such file\n");
+        due_here(&mut part, &w, 121_000);
+        assert_eq!(part.disk_free().len(), 2, "no figure: the last one stays");
+        w.apply(&Event::FolderRemoved {
+            folder: FolderId::new("f2"),
+        });
+        due_here(&mut part, &w, 122_000);
+        assert_eq!(
+            part.disk_free().keys().collect::<Vec<_>>(),
+            [&MachineId::new(LOCAL)]
+        );
     }
 
     /// What `temet-work agent-usage` prints for Sam Vimes's session.
@@ -7830,6 +8050,7 @@ mod tests {
         let mut part = Runners::default();
         part.add(Box::new(watched.clone()));
         let w = world();
+        disks_read(&mut part, &w);
         let first = part.due(&w, 0);
         assert_eq!(first.work.len(), 1);
         assert!(part.due(&w, 1).work.is_empty(), "one try at a time");
@@ -7851,6 +8072,7 @@ mod tests {
         let mut part = Runners::default();
         part.add(Box::new(watched.clone()));
         let w = world();
+        disks_read(&mut part, &w);
         let mut now = 0;
         let mut waits = Vec::new();
         for _ in 0..7 {
@@ -7883,6 +8105,7 @@ mod tests {
     fn a_stop_runs_as_work_and_asking_again_while_it_runs_starts_nothing() {
         let (mut part, handle) = shared();
         let mut w = world();
+        disks_read(&mut part, &w);
         let agent = run(&mut part, &mut w, &["cat"]);
         let stop = Effect::StopAgent {
             agent: agent.clone(),
@@ -8052,7 +8275,11 @@ mod tests {
             1,
             "one sync for the batch"
         );
-        assert_eq!(flushed.jobs.len(), 5, "five starts handed out at once");
+        assert_eq!(
+            flushed.jobs.len(),
+            6,
+            "five starts handed out at once, with the read of this machine's disk"
+        );
         assert!(starts.lock().expect("starts").is_empty(), "none run yet");
         for job in flushed.jobs {
             let finished = job.run();
@@ -8267,6 +8494,7 @@ mod tests {
     fn a_stop_that_comes_back_for_an_agent_that_ended_meanwhile_is_taken_quietly() {
         let (mut part, handle) = shared();
         let mut w = world();
+        disks_read(&mut part, &w);
         let agent = run(&mut part, &mut w, &["cat"]);
         let Outcome::Later { work, .. } = part.carry_out(
             &Effect::StopAgent {
@@ -8475,6 +8703,7 @@ mod tests {
         let mut part = Runners::default();
         part.add(Box::new(runner.clone()));
         let mut w = world();
+        disks_read(&mut part, &w);
         let agent = run(&mut part, &mut w, &["cat"]);
         // The stop panics: it fails, nothing stays stopping, and it is tried
         // again a minute later.
@@ -8579,7 +8808,11 @@ mod tests {
             h.handle(0, e).expect("setup");
         }
         let jobs = h.flush(0).expect("flush").jobs;
-        assert_eq!(jobs.len(), 5);
+        assert_eq!(
+            jobs.len(),
+            6,
+            "five starts and the read of this machine's disk"
+        );
         let running: Vec<_> = jobs
             .into_iter()
             .map(|job| std::thread::spawn(move || job.run()))

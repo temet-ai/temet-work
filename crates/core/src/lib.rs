@@ -9,6 +9,7 @@ pub mod activity;
 mod assign;
 pub mod brief;
 pub mod command;
+pub mod disk;
 pub mod effect;
 pub mod escalate;
 pub mod event;
@@ -195,6 +196,14 @@ pub trait Part: Send {
     /// in, from the programs in [`World::usage_programs`]. The host puts them
     /// in the world after each batch ([`World::readings`]); none is logged.
     fn readings(&self) -> std::collections::BTreeMap<ids::AgentId, model::Reading> {
+        std::collections::BTreeMap::new()
+    }
+
+    /// The latest reading of the free space on the disk that holds each
+    /// machine's work folders ([`World::disk_machines`]), as this part has
+    /// taken them in. The host puts them in the world after each batch
+    /// ([`World::disk_free`]); none is logged.
+    fn disk_free(&self) -> std::collections::BTreeMap<ids::MachineId, model::DiskReading> {
         std::collections::BTreeMap::new()
     }
 

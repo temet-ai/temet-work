@@ -455,6 +455,10 @@ name = "Hogswatch release"  # the milestone, as its tracker names it
 [milestone.settings.author]
 machine = "mac"  # the machine an agent runs on: any with a checkout for an author, and this one for the others, when left out
 
+[[machine]]
+id = "mac"  # a machine: local for this one, or the machine of a [[project.checkout]]
+disk_free_min = 50  # gigabytes that must stay free on the disk of its work folders; below it no new agent starts there; no limit when left out
+
 [[agent]]
 id = "deep"  # a short name the groups' roles use
 runtime = "claude"  # the runtime that runs it, by its id in this build; temet-work parts lists them
@@ -494,6 +498,15 @@ machine".
 
 A project's `[project.settings]` holds this machine's settings for it, the same keys as
 `[settings]`.
+
+### Machines
+
+A `[[machine]]` sets a limit on the free space of one machine's work disk. `id` is `local`
+for the daemon's own machine, or the `machine` of a `[[project.checkout]]`; any other name
+is refused, naming the machines the file knows, and so is a machine listed twice.
+`disk_free_min` is the number of gigabytes (10^9 bytes) that must stay free, at least 1.
+A machine with no `[[machine]]`, or without `disk_free_min`, has no limit. "Keeping a disk
+from filling", below, says what the limit does.
 
 ### Settings
 
@@ -1326,6 +1339,53 @@ another machine is free, and its author starts when a folder on that machine is 
 `temet-work status` lists it as `rota#44 waiting for a work folder on mac`. A `machine`
 without `.author` moves every role: a refiner, reviewer, arbiter or investigator runs on the
 machine it names, in the daemon's folder for its project, and never waits for a folder.
+
+## Keeping a disk from filling
+
+Authors' worktrees and build folders, and readers' checkouts, can fill the disk that holds a
+machine's work folders. A limit stops new agents from starting there before it is full:
+
+```toml
+# ~/.config/temet-work/config.toml
+[[project]]
+id = "rota"  # a short name, used in issue ids such as rota#12
+repo = "github:ankh-morpork/rota"  # the code host and its name for the repository, as host:owner/name
+path = "/home/vimes/src/rota"  # the person's own checkout of the repository on this machine
+authors = 2  # how many authors work at once, each in a git worktree temet-work makes of path; "main" for one author in path itself
+
+[[machine]]
+id = "local"  # a machine: local for this one, or the machine of a [[project.checkout]]
+disk_free_min = 20  # gigabytes that must stay free on the disk of its work folders; below it no new agent starts there; no limit when left out
+```
+
+Once a minute the daemon reads the free space on each machine that has a work folder and on
+its own, with or without a limit, through herdr-core's `machine.exec` there: `df` on each
+work folder of that machine and on the daemon's worktrees and readers' folders. The smallest
+figure counts, since any of those disks filling stops work. A machine whose limit changes is
+read at once. A read that fails, as on a machine that cannot be reached, keeps the last
+figure, and a machine not read yet is not held.
+
+While a machine's free space is below its limit:
+
+- no new agent starts there: no refiner, author, reviewer, arbiter or investigator, and no
+  fresh agent in place of one that ended. No work folder there is prepared, since a
+  worktree's fetch and the project's `setup` write to the disk;
+- the agents already running there go on, and an author there still hears its fixes and a
+  reviewer its next round;
+- an issue is still taken for refining and given a folder as ever, and its agent starts once
+  the machine has room;
+- Problems lists the machine, as `disk on local: 12.3 GB free on the disk of its work
+  folders, below its disk_free_min of 20 GB; no new agent starts there`, with `, read N
+  minutes ago` once the reading is more than five minutes old.
+
+The line goes, and what waited starts, once a reading is back at or above the limit. `temet-work
+status` lists each machine under Machines with its free space and its limit:
+
+```text
+Machines
+  local  12.3 GB free, limit 20 GB; no agent starts there
+  mac  41.2 GB free, no limit
+```
 
 ## Running the daemon
 

@@ -1543,3 +1543,49 @@ fn an_issue_that_starts_waiting_on_a_person_to_merge_gives_one_notice() {
         Some(&(Stage::Merging, Stage::Done))
     );
 }
+
+/// Gives the free space it holds as this machine's disk reading.
+struct Disk(Arc<Mutex<u64>>);
+
+impl Part for Disk {
+    fn id(&self) -> &'static str {
+        "disk"
+    }
+    fn disk_free(&self) -> BTreeMap<MachineId, crate::model::DiskReading> {
+        let free_bytes = *self.0.lock().expect("lock");
+        BTreeMap::from([(
+            MachineId::new(crate::world::LOCAL),
+            crate::model::DiskReading {
+                free_bytes,
+                read_ms: 0,
+            },
+        )])
+    }
+}
+
+#[test]
+fn a_machine_below_its_disk_limit_is_listed_under_problems_until_it_has_room_again() {
+    let free = Arc::new(Mutex::new(5 * crate::disk::GB));
+    let mut h = Host::new(
+        World::default(),
+        vec![Box::new(Disk(Arc::clone(&free)))],
+        Box::new(Memory::default()),
+    );
+    h.set_disk_limits(BTreeMap::from([(MachineId::new("local"), 20)]));
+    h.advance(1).expect("tick");
+    assert_eq!(
+        h.problems().get("disk on local").map(String::as_str),
+        Some(
+            "5.0 GB free on the disk of its work folders, below its disk_free_min of 20 GB; \
+             no new agent starts there"
+        )
+    );
+    *free.lock().expect("lock") = 25 * crate::disk::GB;
+    h.advance(2).expect("tick");
+    assert_eq!(h.problems().get("disk on local"), None);
+    // A machine with no limit is never listed, however full.
+    *free.lock().expect("lock") = 0;
+    h.set_disk_limits(BTreeMap::new());
+    h.advance(3).expect("tick");
+    assert_eq!(h.problems().get("disk on local"), None);
+}
