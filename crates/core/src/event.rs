@@ -319,6 +319,37 @@ pub enum Event {
         /// Why its terminal did not start, as the runner said.
         why: String,
     },
+    /// An agent started in place of one whose program was lost carries on that
+    /// agent's session: its program resumed `session_id` rather than starting
+    /// a fresh one, so it has what the lost one had read and done.
+    SessionResumed {
+        /// The agent.
+        agent: AgentId,
+        /// The agent whose session it carries on.
+        from: AgentId,
+        /// The session's id, which it now runs under.
+        session_id: String,
+    },
+    /// An agent started in place of one whose program was lost was to carry
+    /// on that agent's session, and started fresh instead, for the reason
+    /// given: its runtime resumes none, or the session's file was not found
+    /// on its machine.
+    SessionNotResumed {
+        /// The agent.
+        agent: AgentId,
+        /// The agent whose session it would have carried on.
+        from: AgentId,
+        /// Why not.
+        why: String,
+    },
+    /// The id a running agent's session has was learned after its start, from
+    /// its runtime's own files, for a runtime that cannot be given one.
+    SessionFound {
+        /// The agent.
+        agent: AgentId,
+        /// The id.
+        session_id: String,
+    },
     /// The daemon typed `continue` into an agent whose turn ended on a limit,
     /// once that limit had reset; the agent is working again.
     Continued {

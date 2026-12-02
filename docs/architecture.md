@@ -146,7 +146,31 @@ those three. Such ends count separately, up to three times `starts` (nine by def
 program lost at the same point every run, as to an out-of-memory kill, is not started forever:
 after that many the daemon stops starting that role and lists the issue as a problem with a line
 of its own that says their programs were lost. Like the three, a lost end counts only while the
-issue waited on the agent. The daemon
+issue waited on the agent.
+
+The agent that takes a lost one's place carries on its session when it can, so it keeps what the
+lost one had read, tried and decided (`World::resume_of`). The core decides it, and puts the
+lost agent and its session id on the launch (`Launch::resume`) with a short message saying the
+program was lost and to carry on: the lost agent ended while its issue waited on it, its session
+id is known, the new agent runs on the same machine, in the same work folder (or readers'
+folder) and with the same runtime and model, the stage needs nothing the session has not heard
+(the fixes, a new round, a moved agent's brief), and it is not a resumed agent lost again within
+five minutes of its own start (`RESUME_LOST_WITHIN_MS`). An agent whose terminal never ran is
+passed over, unless it was itself a resume. The harness part turns the launch into the fresh
+program, as always, and, when the runtime resumes sessions, the program that resumes it and the
+check that must pass first (`ResumeRun::Try`): `claude --resume ID --permission-mode P [--model
+M] [--effort E] MESSAGE`, or `codex resume <permission flags> [--model M] [-c
+model_reasoning_effort=E] ID MESSAGE`. Gemini CLI and opencode resume nothing by id, and their
+agents start fresh (`ResumeRun::Skipped`). The runner part runs the check, `temet-work
+has-session RUNTIME FOLDER ID`, on the agent's machine after the trust step, and starts the
+resumed program when it passes and the fresh one when it does not, in the same piece of work; it
+reports `SessionResumed` or `SessionNotResumed` with the reason. A resumed terminal that is gone
+before it has shown any work, as when the runtime finds no such session, is reported as not
+started (`AgentNotStarted`), so the next start is fresh and the end counts toward no limit. A
+resumed agent is a new agent, with its own id and secret, under the lost one's session id; a
+loss of it counts toward the lost limit like any other. Claude Code is given its session id at
+the start; Codex is not, so the runner part logs the id its reader finds in the agent's rollout
+once (`SessionFound`), and a Codex agent lost before that starts fresh. The daemon
 also asks again for a merge that was lost; the code-host part does not repeat a merge
 already done or running. An agent its
 issue waits on that sits idle is reminded after ten minutes and again after twenty, and its session

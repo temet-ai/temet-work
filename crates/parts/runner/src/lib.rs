@@ -21,7 +21,7 @@ use std::time::Duration;
 
 use temet_work_core::brief;
 use temet_work_core::ids::{AgentId, FolderId, IssueId, MachineId, ProjectId};
-use temet_work_core::launch::{AGENT_VAR, Launch, SECRET_VAR};
+use temet_work_core::launch::{AGENT_VAR, Launch, ResumeRun, SECRET_VAR};
 use temet_work_core::model::{AgentState, FolderKind, Reading, Role};
 use temet_work_core::sender::Digest;
 use temet_work_core::settings::{Choice, Scope};
@@ -507,6 +507,9 @@ enum Called {
         runner: usize,
         machine: Option<String>,
         result: Result<TerminalId, NotUp>,
+        /// For a start that was to resume a session: whether it did, or why
+        /// the fresh program started instead.
+        resumed: Option<Result<(), String>>,
     },
     /// A stop of an agent's terminal.
     Stopped(Stopped),
@@ -654,6 +657,15 @@ pub struct Runners {
     refused: BTreeMap<String, Refused>,
     /// The agents whose terminal is starting, by the runner starting it.
     starting: BTreeMap<String, usize>,
+    /// The agents whose start is to resume a lost agent's session: that agent
+    /// and the session's id, until the start comes back.
+    resuming: BTreeMap<String, (AgentId, String)>,
+    /// The agents whose terminal resumed a session and has not yet shown it is
+    /// past starting ([`Runners::begun`]): one that ends before it does, as
+    /// when the runtime finds no such session, is reported as not started, so
+    /// the next start is fresh. In memory only: after a restart such an end is
+    /// an ordinary one.
+    resumed: BTreeSet<String>,
     /// The agents recorded as not started whose start reached the runner and
     /// failed with no answer: a terminal reported for one later is stopped.
     unknown: BTreeSet<String>,
@@ -1586,6 +1598,7 @@ impl Runners {
         runtime: &str,
         program: &Program,
         before: Option<&Program>,
+        resume: Option<&ResumeRun>,
     ) -> Outcome {
         let brief = &launch.brief;
         let scope = world.agent_scope(&launch.group, brief.issue.as_ref());
@@ -1639,29 +1652,61 @@ impl Runners {
             }
         };
         let secret_digest = digest(&secret);
-        program
-            .env
-            .push((AGENT_VAR.to_string(), launch.agent.0.clone()));
-        program.env.push((SECRET_VAR.to_string(), secret));
+        let mut added = vec![
+            (AGENT_VAR.to_string(), launch.agent.0.clone()),
+            (SECRET_VAR.to_string(), secret),
+        ];
         let socket = std::env::var("TEMET_WORK_SOCKET").ok();
-        match daemon_env(
+        let path = match daemon_env(
             remote.as_deref(),
             socket.as_deref(),
             self.programs.0.as_deref(),
         ) {
             Ok(env) => {
-                // The program run first on this machine, which makes and trusts
-                // the folder with `temet-work`, finds the daemon's own command
-                // line as the agent does.
+                // The programs run first on this machine, which make and trust
+                // the folder and check a session with `temet-work`, find the
+                // daemon's own command line as the agent does.
+                let path: Vec<(String, String)> =
+                    env.iter().filter(|(k, _)| k == "PATH").cloned().collect();
                 if let Some(before) = before.as_mut() {
-                    before
-                        .env
-                        .extend(env.iter().filter(|(k, _)| k == "PATH").cloned());
+                    before.env.extend(path.iter().cloned());
                 }
-                program.env.extend(env);
+                added.extend(env);
+                path
             }
             Err(why) => return Outcome::Failed(why),
-        }
+        };
+        program.env.extend(added.iter().cloned());
+        // A resume runs its check, then the program that resumes the session,
+        // which is the agent as the fresh program would be: the same id,
+        // secret and way back to the daemon.
+        let mut not_resumed = None;
+        let resume = match resume {
+            Some(ResumeRun::Try {
+                from,
+                session_id,
+                check,
+                program: resumed,
+            }) => {
+                let mut check = check.clone();
+                check.env.extend(path);
+                let mut resumed = resumed.clone();
+                resumed.env.extend(added);
+                self.resuming
+                    .insert(launch.agent.0.clone(), (from.clone(), session_id.clone()));
+                Some((check, resumed))
+            }
+            Some(ResumeRun::Skipped { from, why }) => {
+                eprintln!("not resumed: {}: {why}", launch.agent);
+                not_resumed = Some(Event::SessionNotResumed {
+                    agent: launch.agent.clone(),
+                    from: from.clone(),
+                    why: why.clone(),
+                });
+                None
+            }
+            None => None,
+        };
         let start = Start {
             program,
             cwd: brief
@@ -1679,12 +1724,14 @@ impl Runners {
         let lost = (agent.clone(), machine.clone());
         let work = Work::blocking_or(
             move || {
-                let result = start_terminal(&held, &agent, &start, before.as_ref());
+                let (result, resumed) =
+                    start_terminal(&held, &agent, &start, before.as_ref(), resume.as_ref());
                 Called::Started {
                     agent,
                     runner: chosen,
                     machine,
                     result,
+                    resumed,
                 }
             },
             // Whether its terminal started is not known.
@@ -1695,22 +1742,24 @@ impl Runners {
                     runner: chosen,
                     machine,
                     result: Err(NotUp { why, sent: true }),
+                    resumed: None,
                 }
             },
         );
+        let started = Event::AgentStarted {
+            agent: launch.agent.clone(),
+            group: launch.group.clone(),
+            role: brief.role,
+            issue: brief.issue.clone(),
+            machine: launch.machine.clone(),
+            folder: launch.folder.clone(),
+            secret_digest: Some(secret_digest),
+            runtime: Some(runtime.to_string()),
+            model: brief.model.clone(),
+            session_id: brief.session_id.clone(),
+        };
         Outcome::Later {
-            events: vec![Event::AgentStarted {
-                agent: launch.agent.clone(),
-                group: launch.group.clone(),
-                role: brief.role,
-                issue: brief.issue.clone(),
-                machine: launch.machine.clone(),
-                folder: launch.folder.clone(),
-                secret_digest: Some(secret_digest),
-                runtime: Some(runtime.to_string()),
-                model: brief.model.clone(),
-                session_id: brief.session_id.clone(),
-            }],
+            events: std::iter::once(started).chain(not_resumed).collect(),
             work,
         }
     }
@@ -2497,13 +2546,17 @@ struct NotUp {
 
 /// Starts `start`'s terminal for `agent` through `held`, after running
 /// `before` to its end on its machine when there is one: the terminal, or why
-/// it did not start. Run in work: both calls may wait on the runner.
+/// it did not start. With `resume`, a check and the program that resumes a
+/// session, the check runs next, and when it succeeds that program starts in
+/// place of `start`'s; the second value says whether it did, or why the fresh
+/// program started. Run in work: each call may wait on the runner.
 fn start_terminal(
     held: &Held,
     agent: &str,
     start: &Start,
     before: Option<&Program>,
-) -> Result<TerminalId, NotUp> {
+    resume: Option<&(Program, Program)>,
+) -> (Result<TerminalId, NotUp>, Option<Result<(), String>>) {
     let place = start.machine.as_deref().unwrap_or("this machine");
     // The folder is trusted on its own machine first; an agent started in a
     // folder that is not would stop at the runtime's prompt.
@@ -2511,14 +2564,57 @@ fn start_terminal(
         if let Err(e) = held.exec(start.machine.as_deref(), before) {
             let why = format!("cannot trust {} on {place}: {e}", start.cwd.display());
             eprintln!("not started: {agent}: {why}");
-            return Err(NotUp { why, sent: false });
+            return (Err(NotUp { why, sent: false }), None);
         }
         eprintln!("trusted: {} on {place}, for {agent}", start.cwd.display());
     }
+    let mut resumed_start = None;
+    let resumed = resume.map(
+        |(check, program)| match held.exec(start.machine.as_deref(), check) {
+            Ok(_) => {
+                resumed_start = Some(Start {
+                    program: program.clone(),
+                    ..start.clone()
+                });
+                Ok(())
+            }
+            Err(e) => {
+                let why = e.to_string();
+                eprintln!("not resumed: {agent}: {why}");
+                Err(why)
+            }
+        },
+    );
+    let how = if resumed_start.is_some() {
+        ", resumed"
+    } else {
+        ""
+    };
+    (
+        start_now(
+            held,
+            agent,
+            resumed_start.as_ref().unwrap_or(start),
+            place,
+            how,
+        ),
+        resumed,
+    )
+}
+
+/// Starts `start`'s terminal for `agent`, on `place`, and says so on standard
+/// error, with `how` after the terminal's id.
+fn start_now(
+    held: &Held,
+    agent: &str,
+    start: &Start,
+    place: &str,
+    how: &str,
+) -> Result<TerminalId, NotUp> {
     match held.start(start) {
         Ok(terminal) => {
             eprintln!(
-                "started: {agent} on {place} in {} (terminal {terminal})",
+                "started: {agent} on {place} in {} (terminal {terminal}){how}",
                 start.cwd.display()
             );
             Ok(terminal)
@@ -2740,11 +2836,32 @@ impl Part for Runners {
                     let killed = self.counts.get(&agent).is_some_and(|c| c.may_have_stopped)
                         || self.refused.get(&agent).is_some_and(|r| r.reached)
                         || self.stopping.contains(&agent);
-                    events.push(Event::AgentChanged {
-                        agent: id,
-                        state: AgentState::Ended,
-                        lost: u.status == Status::Lost && !killed,
-                    });
+                    // A resumed session that ended before it showed any work,
+                    // as when its runtime found no such session, never ran:
+                    // the next start is fresh, and this one counts toward no
+                    // limit.
+                    let at_once = self.resumed.remove(&agent)
+                        && u.status == Status::Gone
+                        && !killed
+                        && self.begun.get(&agent) != Some(&true);
+                    if at_once {
+                        let session = world
+                            .agents
+                            .get(&id)
+                            .and_then(|a| a.session_id.clone())
+                            .unwrap_or_default();
+                        let why = format!(
+                            "the resume of session {session} ended at once; a fresh one starts"
+                        );
+                        eprintln!("not resumed: {agent}: {why}");
+                        events.push(Event::AgentNotStarted { agent: id, why });
+                    } else {
+                        events.push(Event::AgentChanged {
+                            agent: id,
+                            state: AgentState::Ended,
+                            lost: u.status == Status::Lost && !killed,
+                        });
+                    }
                     if !self.stopping.contains(&agent) {
                         stops.insert(agent, (i, u.terminal.clone()));
                     }
@@ -2754,6 +2871,9 @@ impl Part for Runners {
                 let past = matches!(u.status, Status::Working | Status::Error { .. })
                     || u.turns.is_some_and(|n| n > 0);
                 *self.begun.entry(agent.clone()).or_default() |= past;
+                if past {
+                    self.resumed.remove(&agent);
+                }
                 self.terminals
                     .insert(agent.clone(), (i, u.terminal.clone()));
                 let before = seen
@@ -2935,6 +3055,7 @@ impl Part for Runners {
                     .is_some_and(|a| a.state != AgentState::Ended)
         };
         self.begun.retain(|agent, _| live(agent));
+        self.resumed.retain(|agent| live(agent));
         self.heard.retain(|agent, _| live(agent));
         self.send_again.retain(|agent, _| live(agent));
         Due {
@@ -2968,7 +3089,45 @@ impl Part for Runners {
                 runner,
                 machine,
                 result,
-            } => self.after_start(agent, runner, machine, result, world, now_ms),
+                resumed,
+            } => {
+                let resuming = self.resuming.remove(&agent);
+                let up = result.is_ok();
+                let ended = world
+                    .agents
+                    .get(&AgentId::new(agent.clone()))
+                    .is_some_and(|a| a.state == AgentState::Ended);
+                let outcome =
+                    self.after_start(agent.clone(), runner, machine, result, world, now_ms);
+                // A terminal that came up for an agent still running says
+                // whether it resumed the session; one that did not come up, or
+                // came up for an agent that has ended, is stopped or reported
+                // as not started.
+                if let (true, false, Some((from, session_id)), Some(resumed)) =
+                    (up, ended, resuming, resumed)
+                {
+                    let event = match resumed {
+                        Ok(()) => {
+                            self.resumed.insert(agent.clone());
+                            Event::SessionResumed {
+                                agent: AgentId::new(agent),
+                                from,
+                                session_id,
+                            }
+                        }
+                        Err(why) => Event::SessionNotResumed {
+                            agent: AgentId::new(agent),
+                            from,
+                            why: format!("cannot resume its session {session_id}: {why}"),
+                        },
+                    };
+                    return Outcome::Done {
+                        events: vec![event],
+                        effects: Vec::new(),
+                    };
+                }
+                outcome
+            }
             Called::Stopped(stopped) => self.after_stop(stopped, world, now_ms),
             Called::Sent(sent) => self.after_send(sent, world, now_ms),
             Called::Read {
@@ -2979,10 +3138,10 @@ impl Part for Runners {
             } => self.after_read(agent, read, seen_ms, line, world, now_ms),
             Called::Usage { agent, result } => {
                 self.usage_reads.remove(&agent);
-                let live = world
-                    .agents
-                    .get(&AgentId::new(agent.clone()))
-                    .is_some_and(|a| a.state != AgentState::Ended);
+                let id = AgentId::new(agent.clone());
+                let known = world.agents.get(&id);
+                let live = known.is_some_and(|a| a.state != AgentState::Ended);
+                let mut events = Vec::new();
                 match result {
                     // A read that failed, as on a machine that cannot be
                     // reached, keeps the last reading: it is shown, not acted on.
@@ -2990,20 +3149,37 @@ impl Part for Runners {
                     Ok(_) if !live => {
                         self.readings.remove(&agent);
                     }
-                    Ok(out) => match out
-                        .lines()
-                        .find(|l| !l.trim().is_empty())
-                        .and_then(|l| serde_json::from_str::<Reading>(l).ok())
-                    {
-                        Some(reading) => {
-                            self.readings.insert(agent, reading);
+                    Ok(out) => {
+                        let line = out.lines().find(|l| !l.trim().is_empty());
+                        match line.and_then(|l| serde_json::from_str::<Reading>(l).ok()) {
+                            Some(reading) => {
+                                self.readings.insert(agent, reading);
+                            }
+                            None => {
+                                self.readings.remove(&agent);
+                            }
                         }
-                        None => {
-                            self.readings.remove(&agent);
+                        // The session's id, for a runtime that could not be
+                        // given one, is logged once, so a lost program's
+                        // replacement can resume it.
+                        let found = line
+                            .and_then(|l| serde_json::from_str::<serde_json::Value>(l).ok())
+                            .and_then(|v| v.get("session_id")?.as_str().map(String::from))
+                            .filter(|s| !s.is_empty());
+                        if let Some(session_id) = found
+                            && known.is_some_and(|a| a.session_id.is_none())
+                        {
+                            events.push(Event::SessionFound {
+                                agent: id,
+                                session_id,
+                            });
                         }
-                    },
+                    }
                 }
-                Outcome::done()
+                Outcome::Done {
+                    events,
+                    effects: Vec::new(),
+                }
             }
             Called::Prepared(prepared) => self.after_prepare(prepared, now_ms),
             Called::SwitchedBack {
@@ -3043,7 +3219,15 @@ impl Part for Runners {
                 runtime,
                 program,
                 before,
-            } => self.run(world, launch, runtime, program, before.as_ref()),
+                resume,
+            } => self.run(
+                world,
+                launch,
+                runtime,
+                program,
+                before.as_ref(),
+                resume.as_deref(),
+            ),
             Effect::RequestFix { issue, points } => {
                 // With no author running there is nothing to send: the loop starts
                 // one, and it hears the fixes in its brief.
@@ -3181,6 +3365,7 @@ mod tests {
         let run = Effect::Run {
             launch: Box::new(launch),
             before: None,
+            resume: None,
             program: Program {
                 argv: argv.iter().map(|a| a.to_string()).collect(),
                 env: vec![],
@@ -3223,6 +3408,7 @@ mod tests {
                 env: vec![],
             },
             before: None,
+            resume: None,
         };
         let Outcome::Done { events, .. } = carry(&mut part, &run, &w) else {
             panic!("not started");
@@ -3340,6 +3526,7 @@ mod tests {
             let run = Effect::Run {
                 launch: Box::new(launch),
                 before: None,
+                resume: None,
                 program: Program {
                     argv: vec!["cat".into()],
                     env: vec![],
@@ -3402,6 +3589,7 @@ mod tests {
         let run = Effect::Run {
             launch: Box::new(launch),
             before: None,
+            resume: None,
             program: Program {
                 argv: vec![fake::PROMPT_PROGRAM.into()],
                 env: vec![],
@@ -3599,6 +3787,7 @@ mod tests {
             let run = Effect::Run {
                 launch: Box::new(launch),
                 before: None,
+                resume: None,
                 program: Program {
                     argv: vec!["cat".into()],
                     env: vec![],
@@ -3932,6 +4121,7 @@ mod tests {
         let run = Effect::Run {
             launch: Box::new(launch),
             before: None,
+            resume: None,
             program: Program {
                 argv: vec!["cat".into()],
                 env: vec![],
@@ -4001,6 +4191,7 @@ mod tests {
         let run = Effect::Run {
             launch: Box::new(launch),
             before: None,
+            resume: None,
             program: Program {
                 argv: vec!["cat".into()],
                 env: vec![],
@@ -4111,6 +4302,7 @@ mod tests {
         let run = Effect::Run {
             launch: Box::new(launch),
             before: None,
+            resume: None,
             program: Program {
                 argv: vec!["cat".into()],
                 env: vec![],
@@ -4235,6 +4427,7 @@ mod tests {
         let run = Effect::Run {
             launch: Box::new(launch),
             before: None,
+            resume: None,
             program: Program {
                 argv: vec!["cat".into()],
                 env: vec![],
@@ -4283,6 +4476,7 @@ mod tests {
         let run = Effect::Run {
             launch: Box::new(launch),
             before,
+            resume: None,
             program: Program {
                 argv: vec!["cat".into()],
                 env: vec![],
@@ -4333,6 +4527,239 @@ mod tests {
             calls_of(&calls),
             [trust, "start on far", trust, "start on far"]
         );
+    }
+
+    /// The session author-1 ran under before its program was lost.
+    const LOST_SESSION: &str = "1b4e28ba-2fa1-41d2-883f-0016d3cca427";
+
+    /// Asks `part` to start an author on ankh#1 in `f1` in place of author-1,
+    /// whose program was lost, as `resume` says, with `fresh-agent` as the fresh
+    /// program; applies and returns what it reports.
+    fn start_in_place(part: &mut Runners, w: &mut World, resume: ResumeRun) -> Vec<Event> {
+        let launch = w
+            .launch(
+                &GroupId::new("watch"),
+                Role::Author,
+                &IssueId::new("ankh", "1"),
+                Some(&FolderId::new("f1")),
+            )
+            .expect("launch");
+        let run = Effect::Run {
+            launch: Box::new(launch),
+            before: None,
+            resume: Some(Box::new(resume)),
+            program: Program {
+                argv: vec!["fresh-agent".into()],
+                env: vec![],
+            },
+            runtime: "fake".into(),
+        };
+        let Outcome::Done { events, .. } = carry(part, &run, w) else {
+            panic!("not started");
+        };
+        apply(w, &events);
+        events
+    }
+
+    /// A resume of [`LOST_SESSION`] in `f1`.
+    fn resume_lost() -> ResumeRun {
+        ResumeRun::Try {
+            from: AgentId::new("author-1"),
+            session_id: LOST_SESSION.into(),
+            check: Program {
+                argv: ["temet-work", "has-session", "fake", ".", LOST_SESSION]
+                    .map(String::from)
+                    .to_vec(),
+                env: vec![],
+            },
+            program: Program {
+                argv: vec!["resumed-agent".into(), LOST_SESSION.into()],
+                env: vec![],
+            },
+        }
+    }
+
+    #[test]
+    fn a_resume_whose_check_passes_starts_the_resumed_session_as_the_new_agent() {
+        let fake = FakeRunner::default();
+        let (calls, starts) = (fake.calls(), fake.starts());
+        let mut part = Runners::default();
+        part.add(Box::new(fake));
+        let mut w = world();
+        let events = start_in_place(&mut part, &mut w, resume_lost());
+        let [
+            Event::AgentStarted { agent, .. },
+            Event::SessionResumed {
+                agent: resumed,
+                from,
+                session_id,
+            },
+        ] = events.as_slice()
+        else {
+            panic!("{events:?}");
+        };
+        assert_eq!((resumed, from), (agent, &AgentId::new("author-1")));
+        assert_eq!(session_id, LOST_SESSION);
+        assert_eq!(
+            calls_of(&calls),
+            [
+                format!("exec on here: temet-work has-session fake . {LOST_SESSION}"),
+                "start on here".to_string()
+            ]
+        );
+        let started = &starts.lock().expect("starts")[0].program;
+        assert_eq!(started.argv, ["resumed-agent", LOST_SESSION]);
+        assert!(
+            started
+                .env
+                .iter()
+                .any(|(k, v)| k == AGENT_VAR && *v == agent.0),
+            "the resumed session runs as the new agent: {started:?}"
+        );
+        assert!(started.env.iter().any(|(k, _)| k == SECRET_VAR));
+        let a = &w.agents[agent];
+        assert_eq!(a.resumed_from, Some(AgentId::new("author-1")));
+        assert_eq!(a.session_id.as_deref(), Some(LOST_SESSION));
+    }
+
+    #[test]
+    fn a_resume_whose_check_fails_starts_fresh_in_the_same_work_and_says_why() {
+        let fake =
+            FakeRunner::default().exec_fails(RunnerError::Other("no transcript at /x".into()));
+        let starts = fake.starts();
+        let mut part = Runners::default();
+        part.add(Box::new(fake));
+        let mut w = world();
+        let events = start_in_place(&mut part, &mut w, resume_lost());
+        let [
+            Event::AgentStarted { agent, .. },
+            Event::SessionNotResumed { from, why, .. },
+        ] = events.as_slice()
+        else {
+            panic!("{events:?}");
+        };
+        assert_eq!(from, &AgentId::new("author-1"));
+        assert!(
+            why.starts_with(&format!("cannot resume its session {LOST_SESSION}: "))
+                && why.contains("no transcript at /x"),
+            "{why}"
+        );
+        assert_eq!(
+            starts.lock().expect("starts")[0].program.argv,
+            ["fresh-agent"]
+        );
+        assert_eq!(w.agents[agent].resumed_from, None);
+    }
+
+    #[test]
+    fn a_skipped_resume_starts_fresh_and_says_why() {
+        let fake = FakeRunner::default();
+        let (calls, starts) = (fake.calls(), fake.starts());
+        let mut part = Runners::default();
+        part.add(Box::new(fake));
+        let mut w = world();
+        let events = start_in_place(
+            &mut part,
+            &mut w,
+            ResumeRun::Skipped {
+                from: AgentId::new("author-1"),
+                why: "gemini resumes no session".into(),
+            },
+        );
+        assert!(
+            matches!(events.as_slice(), [
+                Event::AgentStarted { .. },
+                Event::SessionNotResumed { why, .. },
+            ] if why == "gemini resumes no session"),
+            "{events:?}"
+        );
+        assert_eq!(calls_of(&calls), ["start on here"], "no check");
+        assert_eq!(
+            starts.lock().expect("starts")[0].program.argv,
+            ["fresh-agent"]
+        );
+    }
+
+    #[test]
+    fn a_resumed_program_that_ends_at_once_is_not_started_and_a_fresh_one_follows() {
+        let t1 = TerminalId("t1".into());
+        let mut fake = FakeRunner::default();
+        fake.miss_launch_turns();
+        let mut handle = fake.clone();
+        let mut part = Runners::default();
+        part.add(Box::new(fake));
+        let mut w = world();
+        let events = start_in_place(&mut part, &mut w, resume_lost());
+        let [
+            Event::AgentStarted { agent, .. },
+            Event::SessionResumed { .. },
+        ] = events.as_slice()
+        else {
+            panic!("{events:?}");
+        };
+        // The runtime finds no such session and exits before any work.
+        handle.end_program(&t1);
+        let ended = step(&mut part, &mut w, 1_000);
+        assert_eq!(
+            ended,
+            [Event::AgentNotStarted {
+                agent: agent.clone(),
+                why: format!(
+                    "the resume of session {LOST_SESSION} ended at once; a fresh one starts"
+                ),
+            }]
+        );
+        let a = &w.agents[agent];
+        assert!(a.not_started && !a.lost_waited_on && !a.ended_waited_on);
+    }
+
+    #[test]
+    fn a_resumed_program_that_worked_and_then_ended_is_an_ordinary_end() {
+        let t1 = TerminalId("t1".into());
+        let fake = FakeRunner::default();
+        let mut handle = fake.clone();
+        let mut part = Runners::default();
+        part.add(Box::new(fake));
+        let mut w = world();
+        let events = start_in_place(&mut part, &mut w, resume_lost());
+        let Event::AgentStarted { agent, .. } = &events[0] else {
+            panic!("{events:?}");
+        };
+        step(&mut part, &mut w, 1_000);
+        handle.end_program(&t1);
+        let ended = step(&mut part, &mut w, 2_000);
+        assert!(
+            ended.contains(&Event::AgentChanged {
+                agent: agent.clone(),
+                state: AgentState::Ended,
+                lost: false,
+            }),
+            "{ended:?}"
+        );
+        assert!(!w.agents[agent].not_started);
+    }
+
+    #[test]
+    fn a_session_id_the_reader_finds_is_logged_once() {
+        let fake = FakeRunner::default().prints(
+            "agent-usage",
+            "{\"context_tokens\":1,\"total_tokens\":2,\"session_id\":\"019ad3c2-5b3c-7d10-9a1e-3f0c2b7a6d55\"}\n",
+        );
+        let mut part = Runners::default();
+        part.add(Box::new(fake));
+        let mut w = world();
+        let agent = run(&mut part, &mut w, &["cat"]);
+        w.usage_programs = [(agent.clone(), usage_program(&agent.0))].into();
+        let found = step(&mut part, &mut w, 1_000);
+        assert_eq!(
+            found,
+            [Event::SessionFound {
+                agent: agent.clone(),
+                session_id: "019ad3c2-5b3c-7d10-9a1e-3f0c2b7a6d55".into(),
+            }]
+        );
+        assert_eq!(part.readings()[&agent].total_tokens, 2);
+        assert_eq!(step(&mut part, &mut w, 61_000), [], "once it is known");
     }
 
     /// What `temet-work agent-usage` prints for Sam Vimes's session.
@@ -4458,6 +4885,7 @@ mod tests {
         let run = Effect::Run {
             launch: Box::new(launch),
             before: None,
+            resume: None,
             program: Program {
                 argv: vec!["cat".into()],
                 env: vec![],
@@ -4703,6 +5131,7 @@ mod tests {
             let run = Effect::Run {
                 launch: Box::new(launch),
                 before: None,
+                resume: None,
                 program: Program {
                     argv: vec!["cat".into()],
                     env: vec![],
@@ -7507,6 +7936,7 @@ mod tests {
                         env: vec![],
                     },
                     before: None,
+                    resume: None,
                 }],
             }
         }
@@ -7686,6 +8116,7 @@ mod tests {
         let again = Effect::Run {
             launch: Box::new(launch),
             before: None,
+            resume: None,
             program: Program {
                 argv: vec!["cat".into()],
                 env: vec![],
@@ -7781,6 +8212,7 @@ mod tests {
         let run = Effect::Run {
             launch: Box::new(launch),
             before: None,
+            resume: None,
             program: Program {
                 argv: vec!["cat".into()],
                 env: vec![],
@@ -7933,6 +8365,7 @@ mod tests {
         Effect::Run {
             launch: Box::new(launch),
             before: None,
+            resume: None,
             program: Program {
                 argv: vec!["claude".into()],
                 env: vec![],

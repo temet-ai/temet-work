@@ -158,6 +158,10 @@ pub enum Effect {
         /// another machine, which first makes the folder for an agent that holds
         /// no work folder. When it fails, the agent does not start.
         before: Option<Program>,
+        /// How to resume the session of a lost agent in its place, when the
+        /// launch names one; `program` is the fresh start, run when the resume
+        /// is skipped or its check fails.
+        resume: Option<Box<crate::launch::ResumeRun>>,
     },
     /// Tell the people the issue's project, or every project, sends notices
     /// to ([`crate::notice`]). A build with no part that delivers them drops it.

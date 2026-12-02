@@ -50,6 +50,19 @@ pub fn home() -> Option<PathBuf> {
         .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".claude")))
 }
 
+/// The folder under `home` that holds the transcripts of sessions run in
+/// `folder`: `projects/` and the folder's path with every character but an
+/// ASCII letter or digit written as `-`, as Claude Code names it
+/// (`/srv/watch` is `projects/-srv-watch`).
+pub fn project_dir(home: &Path, folder: &Path) -> PathBuf {
+    let name: String = folder
+        .to_string_lossy()
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
+        .collect();
+    home.join("projects").join(name)
+}
+
 /// The transcript of session `id` under `home`: `projects/*/<id>.jsonl`, the
 /// one changed last when several folders hold one. None for an id that is not
 /// a UUID's letters, so it can name no other file.

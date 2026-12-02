@@ -96,4 +96,52 @@ pub struct Launch {
     pub folder: Option<crate::ids::FolderId>,
     /// What it is told.
     pub brief: Brief,
+    /// The session of an agent whose program was lost, which this agent is to
+    /// carry on in its place, when the loop chose to resume it
+    /// ([`crate::World::resume_of`]). The brief is whole all the same, so a
+    /// runtime or a check that cannot resume the session starts the agent fresh
+    /// with nothing lost.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resume: Option<Resume>,
+}
+
+/// The session a new agent is to carry on: that of an agent of the same role
+/// on the same issue whose program was lost.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct Resume {
+    /// The agent whose program was lost.
+    pub from: crate::ids::AgentId,
+    /// The id its runtime knows its session by.
+    pub session_id: String,
+    /// What the resumed session is told: that its program was lost and to
+    /// carry on ([`crate::brief::resume_message`]).
+    pub message: String,
+}
+
+/// How the part that runs terminals starts an agent whose launch names a
+/// session to resume ([`Launch::resume`]), as the part that makes programs
+/// worked it out.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub enum ResumeRun {
+    /// Run `check` on the agent's machine first; when it succeeds, start
+    /// `program`, which resumes `session_id`, instead of the fresh program.
+    Try {
+        /// The agent whose session it resumes.
+        from: crate::ids::AgentId,
+        /// The session's id.
+        session_id: String,
+        /// The program that succeeds only when the session's file is where the
+        /// resume will look for it.
+        check: Program,
+        /// The program that resumes the session.
+        program: Program,
+    },
+    /// The session cannot be resumed, for the reason given: the fresh program
+    /// starts.
+    Skipped {
+        /// The agent whose session it would have resumed.
+        from: crate::ids::AgentId,
+        /// Why not.
+        why: String,
+    },
 }

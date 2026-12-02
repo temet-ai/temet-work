@@ -347,6 +347,91 @@ fn replaying_the_log_keeps_whether_an_ended_agent_had_lost_its_program() {
 }
 
 #[test]
+fn replaying_the_log_keeps_a_resumed_session_and_when_it_was_lost() {
+    use temet_work_core::ids::AgentId;
+    use temet_work_core::model::{AgentState, Role};
+    const SESSION: &str = "1b4e28ba-2fa1-41d2-883f-0016d3cca427";
+    const HOUR: u64 = 60 * 60 * 1000;
+    let p = path("agent-resumed");
+    let author = |n: u32, session: &str| Event::AgentStarted {
+        agent: AgentId::new(format!("author-{n}")),
+        group: GroupId::new("watch"),
+        role: Role::Author,
+        issue: Some(IssueId::new("ankh", "1")),
+        machine: MachineId::new("morpork"),
+        folder: Some(FolderId::new("f1")),
+        secret_digest: None,
+        runtime: Some("hex".into()),
+        model: None,
+        session_id: Some(session.into()),
+    };
+    let lost = |n: u32| Event::AgentChanged {
+        agent: AgentId::new(format!("author-{n}")),
+        state: AgentState::Ended,
+        lost: true,
+    };
+    let mut timed: Vec<(u64, Event)> = events().into_iter().map(|e| (0, e)).collect();
+    timed.extend([
+        (0, author(1, SESSION)),
+        (HOUR, lost(1)),
+        (HOUR, author(2, "0f0e0d0c-0b0a-4908-8706-050403020100")),
+        (
+            HOUR,
+            Event::SessionResumed {
+                agent: AgentId::new("author-2"),
+                from: AgentId::new("author-1"),
+                session_id: SESSION.into(),
+            },
+        ),
+        // Lost again two minutes into its resume.
+        (HOUR + 2 * 60 * 1000, lost(2)),
+        (
+            HOUR + 2 * 60 * 1000,
+            Event::SessionNotResumed {
+                agent: AgentId::new("author-3"),
+                from: AgentId::new("author-2"),
+                why: "hex resumes no session".into(),
+            },
+        ),
+    ]);
+    let (mut log, _) = Log::open(&p).expect("open");
+    for (at, e) in &timed {
+        log.append(*at, e).expect("append");
+    }
+    drop(log);
+    let entries = Log::read(&p).expect("read");
+    let replayed = replay(&entries);
+    let applied = World::default()
+        .replay_at(timed.iter().map(|(at, e)| (*at, e)))
+        .0;
+    assert_eq!(replayed.agents, applied.agents);
+    let resumed = &replayed.agents[&AgentId::new("author-2")];
+    assert_eq!(resumed.resumed_from, Some(AgentId::new("author-1")));
+    assert_eq!(resumed.session_id.as_deref(), Some(SESSION));
+    let next = |w: &World| {
+        w.launch(
+            &GroupId::new("watch"),
+            Role::Author,
+            &IssueId::new("ankh", "1"),
+            Some(&FolderId::new("f1")),
+        )
+        .expect("a launch")
+        .resume
+    };
+    let first_loss = replay(&entries[..entries.len() - 4]);
+    assert_eq!(
+        next(&first_loss).map(|r| r.session_id).as_deref(),
+        Some(SESSION),
+        "author-1's loss is resumed"
+    );
+    assert_eq!(
+        next(&replayed),
+        None,
+        "lost within five minutes of its resume, after a restart too"
+    );
+}
+
+#[test]
 fn replaying_the_log_keeps_an_agent_whose_terminal_never_started_ended_and_counted_nowhere() {
     use temet_work_core::ids::AgentId;
     use temet_work_core::model::{AgentState, Role};

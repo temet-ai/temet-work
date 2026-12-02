@@ -17,14 +17,14 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
-use temet_work_core::ids::AgentId;
+use temet_work_core::launch::ResumeRun;
 use temet_work_core::model::AgentState;
 use temet_work_core::settings::Choice;
 use temet_work_core::{Effect, Outcome, Part, World};
 
 /// The core types this contract uses, re-exported so services need no other crate.
-pub use temet_work_core::ids::IssueId;
-pub use temet_work_core::launch::{Brief, Program};
+pub use temet_work_core::ids::{AgentId, IssueId};
+pub use temet_work_core::launch::{Brief, Program, Resume};
 pub use temet_work_core::model::{Reading, Role};
 pub use temet_work_core::settings::Takes;
 
@@ -122,6 +122,72 @@ pub trait Harness: Send {
     fn usage_program(&self, _session: &Session) -> Option<Program> {
         None
     }
+
+    /// The id `session` has in this runtime's own files on this machine, for a
+    /// runtime that cannot be given one at the start, so its next start may
+    /// resume it; `None`, the default, when it is not found or the runtime has
+    /// no way to find it. `temet-work agent-usage` prints it with the reading.
+    fn found_session_id(&self, _session: &Session) -> Option<String> {
+        None
+    }
+
+    /// The program that carries on the session `resume` names, in place of the
+    /// agent whose program was lost, with `brief`'s permission, model and
+    /// effort, and `resume`'s message as its prompt. `None`, the default, for a
+    /// runtime that resumes no session by its id.
+    fn resume_program(&self, _brief: &Brief, _resume: &Resume) -> Option<Program> {
+        None
+    }
+
+    /// Whether the session `id` can be resumed in `folder` on this machine:
+    /// the id has the form this runtime gives its sessions, and the session's
+    /// own file is where a resume in `folder` will look, in the user files
+    /// the agent reads, so a resume never takes another folder's session.
+    /// `temet-work has-session` runs this on the agent's machine
+    /// ([`Harness::has_session_program`]). The default resumes none.
+    fn has_session(&self, _folder: &Path, _id: &str) -> Result<(), String> {
+        Err(format!("{} resumes no session", self.id()))
+    }
+
+    /// The program that runs [`Harness::has_session`] on the agent's machine,
+    /// before a resume starts there. `None`, the default, for a runtime that
+    /// resumes no session.
+    fn has_session_program(&self, _folder: &Path, _id: &str) -> Option<Program> {
+        None
+    }
+}
+
+/// The command line's hidden command that says whether a session can be
+/// resumed in a folder, `temet-work has-session RUNTIME FOLDER ID`, with
+/// `CLAUDE_CONFIG_DIR` from the daemon's environment when it is set, as each
+/// agent gets it, so it looks where the agent writes. It exits 0 when it can,
+/// and 1 with the reason otherwise. A harness that resumes sessions returns
+/// this from [`Harness::has_session_program`].
+pub fn has_session_program(runtime: &str, folder: &Path, id: &str) -> Program {
+    Program {
+        argv: vec![
+            "temet-work".into(),
+            "has-session".into(),
+            runtime.into(),
+            folder.to_string_lossy().into_owned(),
+            id.into(),
+        ],
+        env: passed_on_env()
+            .into_iter()
+            .filter(|(k, _)| k == "CLAUDE_CONFIG_DIR")
+            .collect(),
+    }
+}
+
+/// Whether `id` is a UUID as runtimes write them: 32 hex digits in groups of
+/// 8, 4, 4, 4 and 12, joined by `-`. Such an id can name no other file.
+pub fn is_uuid(id: &str) -> bool {
+    let groups: Vec<&str> = id.split('-').collect();
+    groups.len() == 5
+        && groups
+            .iter()
+            .zip([8, 4, 4, 4, 12])
+            .all(|(g, n)| g.len() == n && g.chars().all(|c| c.is_ascii_hexdigit()))
 }
 
 /// The command line's hidden command that prints the latest reading of an
@@ -287,6 +353,44 @@ pub mod contract {
         }
     }
 
+    /// A runtime that resumes sessions passes the session's id, the message
+    /// and the brief's model to the program that resumes one, and has a check
+    /// that names the folder and the id.
+    fn resumes(runtime: &dyn Harness, folder: &std::path::Path) -> Result<(), String> {
+        let resume = super::Resume {
+            from: temet_work_core::ids::AgentId::new("author-1"),
+            session_id: "contract-session".into(),
+            message: "Carry on with the contract-check test.".into(),
+        };
+        let Some(program) = runtime.resume_program(&brief(Some("contract-model")), &resume) else {
+            return Ok(());
+        };
+        let has = |a: &str| program.argv.iter().any(|x| x == a);
+        if !has("contract-session") {
+            return Err("the session id reaches the program that resumes it".into());
+        }
+        if !program
+            .argv
+            .iter()
+            .any(|a| a.contains("Carry on with the contract"))
+        {
+            return Err("the resume's message reaches the program that resumes it".into());
+        }
+        if !has("contract-model") {
+            return Err("the brief's model reaches the program that resumes a session".into());
+        }
+        match runtime.has_session_program(folder, "contract-session") {
+            Some(check)
+                if check.argv.iter().any(|a| a == "/contract/folder")
+                    && check.argv.iter().any(|a| a == "contract-session") =>
+            {
+                Ok(())
+            }
+            Some(_) => Err("the check of a session to resume names its folder and id".into()),
+            None => Err("a runtime that resumes sessions checks the session first".into()),
+        }
+    }
+
     /// Runs the contract. Returns the first step that failed, in words.
     pub fn check(runtime: &dyn Harness) -> Result<(), String> {
         let program = runtime.program(&brief(None));
@@ -325,6 +429,7 @@ pub mod contract {
                 return Err("the session id the brief names reaches the program".into());
             }
         }
+        resumes(runtime, folder)?;
         let session = super::Session {
             folder: Some(folder.into()),
             started_ms: Some(1_795_000_000_000),
@@ -485,6 +590,23 @@ impl Harnesses {
     /// `temet-work agent-usage` runs this on the agent's machine.
     pub fn usage(&self, id: &str, session: &Session) -> Result<Option<Reading>, String> {
         Ok(self.runtime(id)?.usage(session))
+    }
+
+    /// The id the harness `id` finds for `session` in its own files on this
+    /// machine, for a runtime that cannot be given one; none when the session
+    /// already has one, or none is found.
+    pub fn found_session_id(&self, id: &str, session: &Session) -> Result<Option<String>, String> {
+        if session.session_id.is_some() {
+            return Ok(None);
+        }
+        Ok(self.runtime(id)?.found_session_id(session))
+    }
+
+    /// Whether the harness `id` can resume the session `session_id` in
+    /// `folder` on this machine ([`Harness::has_session`]). `temet-work
+    /// has-session` runs this on the agent's machine.
+    pub fn has_session(&self, id: &str, folder: &Path, session_id: &str) -> Result<(), String> {
+        self.runtime(id)?.has_session(folder, session_id)
     }
 
     /// The program the runtime `id` starts for `brief`, as an agent's start
@@ -715,6 +837,10 @@ impl Part for Harnesses {
             return Outcome::Failed(format!("no runtime \"{id}\" in this build"));
         };
         let program = runtime.program(&launch.brief);
+        let resume = launch
+            .resume
+            .as_ref()
+            .map(|r| Box::new(resume_run(runtime.as_ref(), &launch.brief, r)));
         Outcome::Done {
             events: Vec::new(),
             effects: vec![Effect::Run {
@@ -722,8 +848,35 @@ impl Part for Harnesses {
                 runtime: id.to_string(),
                 program,
                 before,
+                resume,
             }],
         }
+    }
+}
+
+/// How `runtime` resumes the session `resume` names for an agent with `brief`:
+/// the check that its file is there and the program that resumes it, or why it
+/// cannot. A reader's folder and an author's work folder are both known; an
+/// agent with no folder at all has no session file to look for.
+fn resume_run(runtime: &dyn Harness, brief: &Brief, resume: &Resume) -> ResumeRun {
+    let skipped = |why: String| ResumeRun::Skipped {
+        from: resume.from.clone(),
+        why,
+    };
+    let Some(folder) = &brief.folder else {
+        return skipped(format!("{} ran in no folder", resume.from));
+    };
+    match (
+        runtime.resume_program(brief, resume),
+        runtime.has_session_program(folder, &resume.session_id),
+    ) {
+        (Some(program), Some(check)) => ResumeRun::Try {
+            from: resume.from.clone(),
+            session_id: resume.session_id.clone(),
+            check,
+            program,
+        },
+        _ => skipped(format!("{} resumes no session", runtime.id())),
     }
 }
 
@@ -766,6 +919,7 @@ mod tests {
                 runtime,
                 program,
                 before: None,
+                resume: None,
             },
         ] = effects.as_slice()
         else {
@@ -969,6 +1123,183 @@ mod tests {
             Err("the session id the brief names reaches the program".into())
         );
         assert_eq!(contract::check(&Reads), Ok(()));
+    }
+
+    /// A runtime that resumes sessions, as Claude's does: `resumes-agent
+    /// --resume ID [--model M] MESSAGE`, checked by `resumes-check FOLDER ID`.
+    struct Resumes {
+        drops_id: bool,
+    }
+
+    impl Harness for Resumes {
+        fn id(&self) -> &'static str {
+            "resumes"
+        }
+        fn is_default(&self) -> bool {
+            true
+        }
+        fn program(&self, brief: &Brief) -> Program {
+            Reads.program(brief)
+        }
+        fn takes_session_id(&self) -> bool {
+            true
+        }
+        fn resume_program(&self, brief: &Brief, resume: &Resume) -> Option<Program> {
+            let mut argv = vec!["resumes-agent".to_string()];
+            if !self.drops_id {
+                argv.extend(["--resume".to_string(), resume.session_id.clone()]);
+            }
+            if let Some(model) = &brief.model {
+                argv.extend(["--model".to_string(), model.clone()]);
+            }
+            argv.push(resume.message.clone());
+            Some(Program {
+                argv,
+                env: Vec::new(),
+            })
+        }
+        fn has_session_program(&self, folder: &Path, id: &str) -> Option<Program> {
+            Some(Program {
+                argv: vec![
+                    "resumes-check".into(),
+                    folder.to_string_lossy().into_owned(),
+                    id.into(),
+                ],
+                env: Vec::new(),
+            })
+        }
+    }
+
+    #[test]
+    fn the_contract_rejects_a_resume_that_drops_its_session_id() {
+        assert_eq!(
+            contract::check(&Resumes { drops_id: true }),
+            Err("the session id reaches the program that resumes it".into())
+        );
+        assert_eq!(contract::check(&Resumes { drops_id: false }), Ok(()));
+    }
+
+    /// A world where issue ankh#1 has a plan and folder `w1`, and author-1, with
+    /// the session `SESSION`, was lost while it worked there.
+    fn lost_author() -> World {
+        use temet_work_core::Event;
+        use temet_work_core::ids::{FolderId, GroupId, MachineId, ProjectId};
+        let mut world = world_with_issue();
+        for e in [
+            Event::FolderAdded {
+                folder: FolderId::new("w1"),
+                project: ProjectId::new("ankh"),
+                machine: MachineId::new("local"),
+                path: "/srv/ankh/w1".into(),
+                kind: Default::default(),
+            },
+            Event::PlanWritten {
+                issue: IssueId::new("ankh", "1"),
+                plan: Default::default(),
+            },
+            Event::AgentStarted {
+                agent: AgentId::new("author-1"),
+                group: GroupId::new("watch"),
+                role: Role::Author,
+                issue: Some(IssueId::new("ankh", "1")),
+                machine: MachineId::new("local"),
+                folder: Some(FolderId::new("w1")),
+                secret_digest: None,
+                runtime: None,
+                model: None,
+                session_id: Some(SESSION.into()),
+            },
+            Event::AgentChanged {
+                agent: AgentId::new("author-1"),
+                state: AgentState::Ended,
+                lost: true,
+            },
+        ] {
+            world.apply(&e);
+        }
+        // Its issue waited on it when it was lost; how the loop gets there is
+        // the core's to test.
+        let lost = world
+            .agents
+            .get_mut(&AgentId::new("author-1"))
+            .expect("author-1");
+        lost.lost_waited_on = true;
+        world
+    }
+
+    const SESSION: &str = "1b4e28ba-2fa1-41d2-883f-0016d3cca427";
+
+    /// The run effect of the author `part` starts on ankh#1 in `w1`.
+    fn author_run(part: &mut Harnesses, world: &World) -> (Program, Option<ResumeRun>) {
+        let start = Effect::StartAgent {
+            group: temet_work_core::ids::GroupId::new("watch"),
+            role: Role::Author,
+            issue: IssueId::new("ankh", "1"),
+            folder: Some(temet_work_core::ids::FolderId::new("w1")),
+        };
+        let Outcome::Done { effects, .. } = part.carry_out(&start, world, 0) else {
+            panic!("not done");
+        };
+        let [
+            Effect::Run {
+                program, resume, ..
+            },
+        ] = effects.as_slice()
+        else {
+            panic!("{effects:?}");
+        };
+        (program.clone(), resume.as_deref().cloned())
+    }
+
+    #[test]
+    fn a_lost_authors_session_is_resumed_after_a_check_in_its_folder() {
+        let world = lost_author();
+        let mut part = Harnesses::default();
+        part.add(Box::new(Resumes { drops_id: false }));
+        let (fresh, resume) = author_run(&mut part, &world);
+        assert_eq!(fresh.argv[0], "reads-agent", "the fresh program stays");
+        assert!(
+            fresh.argv.iter().all(|a| a != SESSION),
+            "the fresh program has a new id: {:?}",
+            fresh.argv
+        );
+        let Some(ResumeRun::Try {
+            from,
+            session_id,
+            check,
+            program,
+        }) = resume
+        else {
+            panic!("{resume:?}");
+        };
+        assert_eq!(from, AgentId::new("author-1"));
+        assert_eq!(session_id, SESSION);
+        assert_eq!(check.argv, ["resumes-check", "/srv/ankh/w1", SESSION]);
+        assert_eq!(&program.argv[..3], ["resumes-agent", "--resume", SESSION]);
+        assert!(
+            program
+                .argv
+                .last()
+                .is_some_and(|m| m.contains("program was lost")),
+            "{:?}",
+            program.argv
+        );
+    }
+
+    #[test]
+    fn a_runtime_that_resumes_no_session_starts_fresh_and_says_why() {
+        let world = lost_author();
+        let mut part = Harnesses::default();
+        part.add(Box::new(Reads));
+        let (fresh, resume) = author_run(&mut part, &world);
+        assert_eq!(fresh.argv[0], "reads-agent");
+        assert_eq!(
+            resume,
+            Some(ResumeRun::Skipped {
+                from: AgentId::new("author-1"),
+                why: "reads resumes no session".into(),
+            })
+        );
     }
 
     #[test]

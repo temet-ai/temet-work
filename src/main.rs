@@ -28,6 +28,7 @@ fn main() -> ExitCode {
         Some("check") => return check(&args[1..]),
         Some(which @ ("add" | "new")) => return onboard(which, &args[1..]),
         Some("agent-usage") => return agent_usage(&args[1..]),
+        Some("has-session") => return has_session(&args[1..]),
         Some("--version") => {
             return output(&format!(
                 "temet-work {} ({})",
@@ -365,6 +366,24 @@ fn trust_folder(args: &[String]) -> ExitCode {
         return ExitCode::from(2);
     };
     match temet_work::trust_folder(runtime, std::path::Path::new(path)) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(e) => {
+            eprintln!("{e}");
+            ExitCode::from(1)
+        }
+    }
+}
+
+/// `temet-work has-session RUNTIME FOLDER ID` (hidden): exits 0 when the
+/// runtime can resume its session `ID` in `FOLDER` on this machine, and 1 with
+/// the reason on standard error when not. The daemon runs it on an agent's
+/// machine before it resumes a lost agent's session there.
+fn has_session(args: &[String]) -> ExitCode {
+    let [runtime, folder, id] = args else {
+        eprintln!("temet-work has-session RUNTIME FOLDER ID");
+        return ExitCode::from(2);
+    };
+    match temet_work::has_session(runtime, std::path::Path::new(folder), id) {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
             eprintln!("{e}");
