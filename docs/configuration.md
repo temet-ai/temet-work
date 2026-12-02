@@ -196,8 +196,13 @@ folder yourself: while you have changes there, no author starts.
 temet-work never resets, cleans, stashes or switches the folder, with one exception: after
 the issue's pull request merges, or its tracker closes the issue (as when you merge the pull
 request on the code host yourself), it switches the folder back to the default branch when
-nothing there is uncommitted, so the next author can start. The project's `setup`, when it
-has one, runs there before each author, as in a worktree.
+nothing there is uncommitted, so the next author can start. It does so only when the folder
+was made ready for that issue, so a checkout on your own branch whose issue never started is
+not touched, and only once that issue's author has ended, so the branch is never switched
+under an author still at work. Until then no other issue's author is given the folder, and
+`temet-work status` lists it under `Switching back`. A switch back that fails is listed under
+Problems and tried again a minute later. The project's `setup`, when it has one, runs there
+before each author, as in a worktree.
 
 ### Groups that only refine or only research
 
@@ -927,7 +932,16 @@ and main folders the projects' `authors` give, with ids such as `rota/1`, `rota/
   cannot be reached, is listed under Problems and tried again a minute later, and one lost to
   a restart is asked for again. Until the removal is done no author is given the worktree or
   its path, even when the file lists it again, as after lowering `authors` and raising it
-  back; then it is free, and the next author's preparation makes it anew.
+  back; then it is free, and the next author's preparation makes it anew. When the checkout
+  at `path` is gone, or is no git repository any more, the worktree's own folder is deleted,
+  and nothing else. A removal that can never be done is not asked for again: once the file no
+  longer lists the project, the worktree is tried once and the folder goes; and a removal that
+  fails while the file lists no checkout on its machine any more, as when the machine is
+  retired, is given up (`WorktreeLeft` in the log) and the folder goes. What is left on that
+  disk is yours to delete.
+- A main folder whose switch back is still owed when the file no longer lists it, or lists it
+  at another path, is not switched back: the switch back is there so the next author can
+  start, and none will start there.
 - A removed group takes no new issue and starts no investigation. Its issues in the loop
   (refining, ready, or further on) finish, and then it goes. Its new issues stay new.
 - A removed project's issues are no longer synced or taken for refining. Those an agent

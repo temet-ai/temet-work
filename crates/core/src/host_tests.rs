@@ -1040,3 +1040,66 @@ fn a_project_file_that_was_not_applied_is_listed_until_one_is() {
         h.problems()
     );
 }
+
+/// A part whose every worktree removal fails, as on a machine that cannot be
+/// reached.
+struct Unremovable;
+
+impl Part for Unremovable {
+    fn id(&self) -> &'static str {
+        "unremovable"
+    }
+    fn carry_out(&mut self, effect: &Effect, _world: &World, _now_ms: u64) -> Outcome {
+        match effect {
+            Effect::RemoveWorktree { .. } => Outcome::Failed("morpork cannot be reached".into()),
+            _ => Outcome::NotMine,
+        }
+    }
+}
+
+#[test]
+fn a_failed_removal_is_listed_while_it_is_asked_for_and_goes_once_its_project_leaves() {
+    let mut h = host(vec![Box::new(Unremovable)], Shared::default());
+    let removal = Effect::RemoveWorktree {
+        folder: FolderId::new("ankh/2"),
+        project: ProjectId::new("ankh"),
+        machine: MachineId::new("morpork"),
+        checkout: "/srv/ankh".into(),
+        path: "/srv/worktrees/ankh/2".into(),
+    };
+    h.handle(
+        0,
+        Event::FolderAdded {
+            folder: FolderId::new("ankh/2"),
+            project: ProjectId::new("ankh"),
+            machine: MachineId::new("morpork"),
+            path: "/srv/worktrees/ankh/2".into(),
+            kind: crate::model::FolderKind::Worktree {
+                checkout: "/srv/ankh".into(),
+            },
+        },
+    )
+    .expect("added");
+    h.handle(
+        1,
+        Event::FolderRemoved {
+            folder: FolderId::new("ankh/2"),
+        },
+    )
+    .expect("removed");
+    let line = |h: &Host| h.problems().get(&removal.describe()).cloned();
+    let failed = Some("morpork cannot be reached".to_string());
+    assert_eq!(line(&h), failed);
+    h.advance(2).expect("tick");
+    assert_eq!(line(&h), failed, "asked again, and failed again");
+
+    h.handle(
+        3,
+        Event::ProjectRemoved {
+            project: ProjectId::new("ankh"),
+        },
+    )
+    .expect("project removed");
+    h.advance(4).expect("tick");
+    assert_eq!(line(&h), None, "{:?}", h.problems());
+}

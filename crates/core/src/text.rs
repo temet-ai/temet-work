@@ -230,6 +230,7 @@ pub fn text(world: &World, problems: &BTreeMap<String, String>) -> String {
         );
     }
     leaving(&mut out, world);
+    switching_back(&mut out, world);
     let _ = writeln!(out, "Issues");
     let mut done = 0;
     for i in world.issues.values() {
@@ -415,6 +416,39 @@ fn leaving(out: &mut String, world: &World) {
         return;
     }
     let _ = writeln!(out, "Leaving");
+    for line in lines {
+        let _ = writeln!(out, "{line}");
+    }
+}
+
+/// The main folders whose switch back an issue's merge or close owes, each with
+/// what it waits on; nothing when there are none. No author is given one until
+/// its switch back has run.
+fn switching_back(out: &mut String, world: &World) {
+    let in_use: BTreeMap<_, _> = world
+        .agents
+        .values()
+        .filter(|a| a.state != AgentState::Ended)
+        .flat_map(|a| a.held.iter().map(move |f| (f, &a.id)))
+        .collect();
+    let lines: Vec<String> = world
+        .folders
+        .values()
+        .filter_map(|f| {
+            let issue = f.switch_back.as_ref()?;
+            let what = match in_use.get(&f.id) {
+                Some(agent) => format!(
+                    "switches back to its default branch after {issue} once {agent} has ended"
+                ),
+                None => format!("switching back to its default branch after {issue}"),
+            };
+            Some(format!("  folder {} ({}): {what}", f.id, f.project))
+        })
+        .collect();
+    if lines.is_empty() {
+        return;
+    }
+    let _ = writeln!(out, "Switching back");
     for line in lines {
         let _ = writeln!(out, "{line}");
     }

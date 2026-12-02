@@ -715,6 +715,14 @@ pub struct Runners {
     /// folder is next found clean on its default branch, by a switch back or
     /// a preparation.
     not_switched: BTreeMap<(MachineId, String), String>,
+    /// The main folders whose switch back is running, by machine and path. A
+    /// folder is switched back once at a time: the loop asks again after every
+    /// batch until the switch back is reported finished.
+    switching: BTreeSet<(MachineId, String)>,
+    /// The last switch back of each main folder that failed, by machine and
+    /// path. It is tried again once [`PREPARE_AGAIN_MS`] has passed; an ask
+    /// before then, or while the next try runs, is answered with its reason.
+    unswitched: BTreeMap<(MachineId, String), Failure>,
     /// The work folders whose worktree's removal is running. A worktree is
     /// removed once at a time: the loop asks again after every batch until
     /// its removal is reported done.
@@ -2239,8 +2247,26 @@ impl Runners {
 
     /// Switches the main folder at `path` on `machine` back to its default
     /// branch after its issue merged ([`Effect::SwitchBack`]), in work, when
-    /// nothing there is uncommitted.
-    fn switch_back(&mut self, world: &World, machine: &MachineId, path: &str) -> Outcome {
+    /// nothing there is uncommitted. While its switch back runs, or within
+    /// [`PREPARE_AGAIN_MS`] of one that failed, it is answered with that one's
+    /// reason and nothing runs.
+    fn switch_back(
+        &mut self,
+        world: &World,
+        machine: &MachineId,
+        path: &str,
+        now_ms: u64,
+    ) -> Outcome {
+        let key = (machine.clone(), path.to_string());
+        let last = self.unswitched.get(&key);
+        if self.switching.contains(&key) {
+            return last.map_or_else(Outcome::done, |f| Outcome::Failed(f.why.clone()));
+        }
+        if let Some(f) = last
+            && now_ms < f.at_ms.saturating_add(PREPARE_AGAIN_MS)
+        {
+            return Outcome::Failed(f.why.clone());
+        }
         let scope = world
             .folders
             .values()
@@ -2250,6 +2276,7 @@ impl Runners {
             Ok(i) => i,
             Err(e) => return Outcome::Failed(e),
         };
+        self.switching.insert(key);
         let program = prepare::switch_back(path);
         let (m, p) = (machine.clone(), path.to_string());
         let (lost_m, lost_p) = (machine.clone(), path.to_string());
@@ -2270,24 +2297,39 @@ impl Runners {
         ))
     }
 
-    /// Takes in a switch back that came back. One that left the folder where
-    /// it was is listed under Problems, with why, until the folder is next
-    /// found clean on its default branch.
+    /// Takes in a switch back that came back. One that ran to its end is
+    /// reported finished ([`Event::SwitchBackFinished`]), whether it switched
+    /// the folder or left it where it was because something there is
+    /// uncommitted; one that left it is listed under Problems, with why, until
+    /// the folder is next found clean on its default branch. One that failed
+    /// is not reported: its reason is kept for [`PREPARE_AGAIN_MS`] and the
+    /// effect fails with it, listed under Problems.
     fn after_switch_back(
         &mut self,
         machine: MachineId,
         path: String,
         result: Result<String, RunnerError>,
+        now_ms: u64,
     ) -> Outcome {
+        let key = (machine.clone(), path.clone());
+        self.switching.remove(&key);
         let place = place(&machine);
         let not = |why: String| {
             format!("{path}{place} was not switched back to its default branch: {why}")
         };
+        let finished = Outcome::Done {
+            events: vec![Event::SwitchBackFinished {
+                machine: machine.clone(),
+                path: path.clone(),
+            }],
+            effects: Vec::new(),
+        };
         let why = match result.map(|out| prepare::said(&out)) {
             Ok(Some(prepare::Said::Done)) => {
                 eprintln!("switched back: {path}{place}");
-                self.not_switched.remove(&(machine, path));
-                return Outcome::done();
+                self.not_switched.remove(&key);
+                self.unswitched.remove(&key);
+                return finished;
             }
             Ok(Some(prepare::Said::Waits {
                 default,
@@ -2299,10 +2341,14 @@ impl Runners {
                     || "no branch (HEAD detached)".to_string(),
                     |b| format!("branch {b}"),
                 );
-                format!(
+                let why = format!(
                     "{path}{place} stays on {on}, not {default}: it has {uncommitted} \
                      uncommitted {files}, and only a clean folder is switched back"
-                )
+                );
+                eprintln!("not switched back: {why}");
+                self.not_switched.insert(key.clone(), why);
+                self.unswitched.remove(&key);
+                return finished;
             }
             Ok(Some(prepare::Said::Failed { what, last })) => {
                 not(prepare::failed_why(&what, &place, &last))
@@ -2311,8 +2357,14 @@ impl Runners {
             Err(e) => not(e.to_string()),
         };
         eprintln!("not switched back: {why}");
-        self.not_switched.insert((machine, path), why);
-        Outcome::done()
+        self.unswitched.insert(
+            key,
+            Failure {
+                at_ms: now_ms,
+                why: why.clone(),
+            },
+        );
+        Outcome::Failed(why)
     }
 
     /// Removes the worktree of `folder` at `path` of the checkout at
@@ -2370,9 +2422,12 @@ impl Runners {
     /// Takes in a removal that came back: the worktree is reported removed
     /// ([`Event::WorktreeRemoved`]), or the reason it is not is kept for
     /// [`PREPARE_AGAIN_MS`] and the effect fails with it, listed under
-    /// Problems.
+    /// Problems. One that failed while the configuration lists no work folder
+    /// on its machine, which may be retired, would fail for good: it is
+    /// reported given up ([`Event::WorktreeLeft`]) and not tried again.
     fn after_remove(
         &mut self,
+        world: &World,
         folder: FolderId,
         machine: &MachineId,
         path: &str,
@@ -2396,6 +2451,17 @@ impl Runners {
             Ok(_) => format!("cannot remove {path}{place}: its program printed no verdict"),
             Err(e) => format!("cannot remove {path}{place}: {e}"),
         };
+        if !world.machine_listed(machine) {
+            eprintln!(
+                "given up: the worktree {path}{place}, as the configuration lists no work \
+                 folder on {machine}: {why}"
+            );
+            self.unremoved.remove(&folder);
+            return Outcome::Done {
+                events: vec![Event::WorktreeLeft { folder }],
+                effects: Vec::new(),
+            };
+        }
         eprintln!("not removed: {why}");
         self.unremoved.insert(
             folder,
@@ -2849,6 +2915,17 @@ impl Part for Runners {
         for fail in self.unremoved.values() {
             next.at(fail.at_ms.saturating_add(PREPARE_AGAIN_MS));
         }
+        // A main folder's next switch back after one that failed, the same way.
+        self.unswitched.retain(|(m, p), fail| {
+            now_ms < fail.at_ms.saturating_add(PREPARE_AGAIN_MS)
+                || world
+                    .folders
+                    .values()
+                    .any(|f| f.switch_back.is_some() && f.machine == *m && f.path == *p)
+        });
+        for fail in self.unswitched.values() {
+            next.at(fail.at_ms.saturating_add(PREPARE_AGAIN_MS));
+        }
         let live = |agent: &String| {
             let id = AgentId::new(agent.clone());
             seen.get(&id) != Some(&AgentState::Ended)
@@ -2933,13 +3010,13 @@ impl Part for Runners {
                 machine,
                 path,
                 result,
-            } => self.after_switch_back(machine, path, result),
+            } => self.after_switch_back(machine, path, result, now_ms),
             Called::Removed {
                 folder,
                 machine,
                 path,
                 result,
-            } => self.after_remove(folder, &machine, &path, result, now_ms),
+            } => self.after_remove(world, folder, &machine, &path, result, now_ms),
         }
     }
 
@@ -2953,7 +3030,7 @@ impl Part for Runners {
     fn carry_out(&mut self, effect: &Effect, world: &World, now_ms: u64) -> Outcome {
         match effect {
             Effect::Prepare { issue, folder } => self.prepare(world, issue, folder, now_ms),
-            Effect::SwitchBack { machine, path } => self.switch_back(world, machine, path),
+            Effect::SwitchBack { machine, path } => self.switch_back(world, machine, path, now_ms),
             Effect::RemoveWorktree {
                 folder,
                 project,

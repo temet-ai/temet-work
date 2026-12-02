@@ -90,13 +90,16 @@ fn planned(key: &str) -> Event {
 
 /// The daemon in miniature: it applies each event, and reports what the parts
 /// would for what the event led to: an agent started for each start, a folder
-/// prepared for each preparation, an agent ended for each stop. A review with
+/// prepared for each preparation, an agent ended for each stop, a switch back
+/// finished for each switch back. A review with
 /// no reviewer running starts one from the group that reviews the issue, as the
 /// part that starts agents does.
 struct Run {
     w: World,
     /// Each agent started, as the group that started it and its role.
     started: Vec<(GroupId, Role)>,
+    /// Every effect asked for, in order, with those the reports led to.
+    log: Vec<Effect>,
 }
 
 impl Run {
@@ -104,6 +107,7 @@ impl Run {
         let mut run = Self {
             w: World::default(),
             started: Vec::new(),
+            log: Vec::new(),
         };
         for e in events {
             run.apply(e.clone());
@@ -125,6 +129,7 @@ impl Run {
     }
 
     fn carry_out(&mut self, effects: &[Effect], reported: &mut VecDeque<Event>) {
+        self.log.extend_from_slice(effects);
         for effect in effects {
             match effect {
                 Effect::StartAgent {
@@ -156,6 +161,12 @@ impl Run {
                     state: AgentState::Ended,
                     lost: false,
                 }),
+                Effect::SwitchBack { machine, path } => {
+                    reported.push_back(Event::SwitchBackFinished {
+                        machine: machine.clone(),
+                        path: path.clone(),
+                    });
+                }
                 _ => {}
             }
         }
@@ -556,7 +567,11 @@ fn an_author_starts_in_a_worktree_or_main_folder_only_once_it_is_prepared_for_it
             "{kind:?}"
         );
         // An author that ends is replaced at once: the folder is still prepared.
-        let mut run = Run { w, started: vec![] };
+        let mut run = Run {
+            w,
+            started: vec![],
+            log: vec![],
+        };
         let started = run.start(
             &GroupId::new("core"),
             Role::Author,
@@ -606,9 +621,11 @@ fn from_merge_to_done_the_only_effects_are_the_close_the_release_and_a_main_fold
         let merged = run.new_to_merged("12");
         // Apart from stopping the issue's own author and reviewer, which still
         // run: no deploy, no verify, no command after the merge.
-        let (stops, rest): (Vec<&Effect>, Vec<&Effect>) = merged
+        let stops: Vec<Effect> = merged
             .iter()
-            .partition(|e| matches!(e, Effect::StopAgent { .. }));
+            .filter(|e| matches!(e, Effect::StopAgent { .. }))
+            .cloned()
+            .collect();
         let stopped: Vec<Role> = stops
             .iter()
             .filter_map(|e| match e {
@@ -621,19 +638,38 @@ fn from_merge_to_done_the_only_effects_are_the_close_the_release_and_a_main_fold
         let release = Effect::ReleaseFolder {
             folder: FolderId::new("f1"),
         };
+        let want: Vec<Effect> = std::iter::once(close)
+            .chain(stops.iter().cloned())
+            .chain([release])
+            .collect();
+        assert_eq!(merged, want, "{kind:?}");
+        // A main folder prepared for the issue is switched back once, after its
+        // author's end is reported, never beside the stop.
         let back = Effect::SwitchBack {
             machine: MachineId::new("morpork"),
             path: "/srv/rota/f1".into(),
         };
-        let want = if kind == FolderKind::Main {
-            vec![&close, &back, &release]
+        let backs: Vec<usize> = (0..run.log.len()).filter(|i| run.log[*i] == back).collect();
+        if kind == FolderKind::Main {
+            let author_stop = run
+                .log
+                .iter()
+                .position(|e| *e == stops[0])
+                .expect("stopped");
+            assert!(
+                matches!(backs.as_slice(), [b] if *b > author_stop),
+                "{:?}",
+                run.log
+            );
         } else {
-            vec![&close, &release]
-        };
-        assert_eq!(rest, want, "{kind:?}");
-        // The folder is free, and prepared for no issue.
+            assert_eq!(backs, Vec::<usize>::new(), "{kind:?}");
+        }
+        // The folder is free, prepared for no issue, and owes nothing.
         let f = &run.w.folders[&FolderId::new("f1")];
-        assert_eq!((f.holder.clone(), f.prepared.clone()), (None, None));
+        assert_eq!(
+            (f.holder.clone(), f.prepared.clone(), f.switch_back.clone()),
+            (None, None, None)
+        );
         // The tracker's close that follows the loop's own merge changes nothing.
         assert_eq!(run.apply(closed("12")), [], "{kind:?}");
     }
@@ -670,26 +706,31 @@ fn a_close_in_the_tracker_switches_a_main_folder_back_as_the_loops_own_merge_doe
         );
         // A person merges pull request 7 on the code host, and its tracker
         // closes the issue: the loop never merged it.
+        let before = run.log.len();
         let effects = run.apply(closed("12"));
         assert_eq!(run.w.issues[&rota("12")].stage, Stage::Done, "{kind:?}");
-        let rest: Vec<&Effect> = effects
+        let stops: Vec<Effect> = effects
             .iter()
-            .filter(|e| !matches!(e, Effect::StopAgent { .. }))
+            .filter(|e| matches!(e, Effect::StopAgent { .. }))
+            .cloned()
             .collect();
+        assert_eq!(stops.len(), 2, "the author and the reviewer: {effects:?}");
+        let release = Effect::ReleaseFolder {
+            folder: FolderId::new("f1"),
+        };
+        let want: Vec<Effect> = stops.iter().cloned().chain([release]).collect();
+        assert_eq!(effects, want, "{kind:?}");
+        // The switch back follows the author's end, once.
         let back = Effect::SwitchBack {
             machine: MachineId::new("morpork"),
             path: "/srv/rota/f1".into(),
         };
-        let release = Effect::ReleaseFolder {
-            folder: FolderId::new("f1"),
-        };
-        let want = if kind == FolderKind::Main {
-            vec![&back, &release]
-        } else {
-            vec![&release]
-        };
-        assert_eq!(rest, want, "{kind:?}");
+        let backs = run.log[before..].iter().filter(|e| **e == back).count();
+        assert_eq!(backs, usize::from(kind == FolderKind::Main), "{kind:?}");
         let f = &run.w.folders[&FolderId::new("f1")];
-        assert_eq!((f.holder.clone(), f.prepared.clone()), (None, None));
+        assert_eq!(
+            (f.holder.clone(), f.prepared.clone(), f.switch_back.clone()),
+            (None, None, None)
+        );
     }
 }

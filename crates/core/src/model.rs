@@ -758,6 +758,14 @@ pub struct Folder {
     /// configuration lists it again.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub removing: Option<Removal>,
+    /// The issue whose merge, or close in its tracker, owes this main folder
+    /// its switch back to the default branch: it was prepared for that issue.
+    /// The switch back is asked for once no agent that held the folder runs
+    /// ([`crate::World::in_use`]), and owed until its part reports it ran
+    /// ([`crate::event::Event::SwitchBackFinished`]). Meanwhile no author is
+    /// given the folder, nor its path under another name.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub switch_back: Option<IssueId>,
 }
 
 impl Folder {

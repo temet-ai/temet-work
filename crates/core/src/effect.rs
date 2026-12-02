@@ -110,7 +110,10 @@ pub enum Effect {
     /// Switch a main folder back to its default branch, after its issue's pull
     /// request merged or its tracker closed it, when nothing there is
     /// uncommitted, so the next author can start. Nothing else in the folder
-    /// changes.
+    /// changes. Only a folder prepared for that issue is switched back, and only
+    /// once its author has ended. The part that does it reports
+    /// [`crate::Event::SwitchBackFinished`]; until then the loop asks again
+    /// after each batch.
     SwitchBack {
         /// The machine it is on.
         machine: MachineId,
@@ -191,4 +194,11 @@ impl Effect {
     pub fn needs_a_part(&self) -> bool {
         !matches!(self, Self::ReleaseFolder { .. })
     }
+}
+
+/// Whether `key`, a problem's key, describes a switch back or a worktree removal
+/// ([`Effect::describe`]).
+pub(crate) fn of_folder_work(key: &str) -> bool {
+    key.starts_with("remove the worktree ")
+        || (key.starts_with("switch ") && key.ends_with(" back to its default branch"))
 }

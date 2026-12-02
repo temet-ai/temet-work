@@ -16,7 +16,7 @@
 //! its end, as it is decided: for tests and one-shot runs. The daemon calls
 //! [`Host::defer`].
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use crate::Part;
 use crate::effect::Effect;
@@ -577,6 +577,17 @@ impl Host {
         self.investigations(now_ms, true)?;
         let missing = self.world.missing();
         self.problems.retain(|k, _| !k.starts_with(GAVE_UP));
+        // A failed switch back or worktree removal is listed while the loop
+        // still asks for it: one no longer owed, as a removal whose project or
+        // machine has left the configuration, says nothing more.
+        let asked: BTreeSet<String> = missing
+            .start
+            .iter()
+            .filter(|e| matches!(e, Effect::SwitchBack { .. } | Effect::RemoveWorktree { .. }))
+            .map(Effect::describe)
+            .collect();
+        self.problems
+            .retain(|k, _| !crate::effect::of_folder_work(k) || asked.contains(k));
         for line in missing.given_up {
             self.problems.insert(
                 format!("{GAVE_UP}{line}"),

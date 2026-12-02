@@ -225,16 +225,32 @@ needs: its author or reviewer while it is in review, being fixed or merging, its
 is refining, and the investigator of a running investigation. An author holds its issue's work
 folders, one in each repository the issue changes. A merge or a close in the tracker takes them
 from the issue, and no author is placed in one while an agent that held it still runs, since that
-session may still change the folder. Either one also asks to switch a main folder among them back
-to its default branch, so the next issue does not wait on the finished one's branch: a person who
-merges the pull request on the code host closes the issue through the tracker, not the loop's
-merge. A worktree the configuration no longer lists, once no issue holds it and no agent that held
+session may still change the folder. Either one also owes a main folder among them that was
+prepared for the issue (`Folder::switch_back`) a switch back to its default branch, so the next
+issue does not wait on the finished one's branch: a person who merges the pull request on the code
+host closes the issue through the tracker, not the loop's merge. A main folder the issue held but
+never had prepared, as while its preparation waited on the person's own branch, is not switched:
+no author of the issue ran there. The switch back is asked for only once no agent that held the
+folder runs, never in the batch that stops a running author, so the branch is not switched under a
+session that may still edit and push. It stays owed until the runner part reports it ran
+(`Event::SwitchBackFinished`, also when it left a folder with uncommitted files where it was), and
+after each batch the daemon asks for it again; until then no author is given the folder or its
+path. A main folder that leaves the configuration, or moves, before its switch back drops it: the
+switch back is there for a next author, and none will start at that place. A worktree the configuration no longer lists, once no issue holds it and no agent that held
 it runs, is removed from its checkout. The folder stays in the world, leaving, until the runner part reports the
 removal done (`Event::WorktreeRemoved`), and after each batch the daemon asks for the removal again,
 as it does a stop, since the one asked for may have failed or been lost to a restart. Until then no
 author is given the folder or its path, even when the configuration lists it again, so a new
 preparation of that path never races the removal on the checkout's lock; listed again, it is free
-once the removal is in, and its next preparation makes the worktree anew. A refiner, reviewer, arbiter or investigator holds no folder.
+once the removal is in, and its next preparation makes the worktree anew. The removal stops being
+asked for when it can never be done: once the configuration no longer lists the worktree's project
+the folder goes, and a removal that fails while the configuration lists no work folder on its
+machine, which may be retired, is given up by the runner part (`Event::WorktreeLeft`) and the folder
+goes. The runner part decides the second, after a failure, because the configuration names machines
+only through their folders and removes the old ones before it adds the new, so a machine can look
+unlisted for a moment while a file is applied. A worktree whose checkout is gone, or is no git
+repository, is removed as a folder, that path and nothing else. A failed removal or switch back is
+listed under Problems only while it is still asked for. A refiner, reviewer, arbiter or investigator holds no folder.
 It runs in an empty folder of the daemon's for its project, `readers/PROJECT` beside the event log,
 which is made on the agent's machine before it starts. That folder is no checkout, and no author
 is given it. Such an agent never waits for a work folder. An author holds its issue's folders all

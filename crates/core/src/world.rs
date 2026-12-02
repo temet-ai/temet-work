@@ -336,6 +336,7 @@ impl World {
     /// Changes the state for one event and returns what the daemon must do.
     fn change(&mut self, event: &Event) -> Vec<Effect> {
         self.applied += 1;
+        let due_before = self.switch_backs_due();
         let mut out = Vec::new();
         match event {
             Event::FolderAdded {
@@ -358,11 +359,15 @@ impl World {
                         kind: kind.clone(),
                         prepared: None,
                         removing: None,
+                        switch_back: None,
                     });
                 // A folder that moved keeps the issue that holds it; one that
-                // moved or changed kind is prepared again for that issue.
+                // moved or changed kind is prepared again for that issue. Nor
+                // is it switched back: what is at its new place was never
+                // prepared for the issue that owed the switch back.
                 if f.path != *path || f.machine != *machine || f.kind != *kind {
                     f.prepared = None;
+                    f.switch_back = None;
                 }
                 f.project = project.clone();
                 f.machine = machine.clone();
@@ -372,16 +377,25 @@ impl World {
                 // its removal is in, so no preparation races the removal.
                 f.leaving = false;
             }
-            Event::WorktreeRemoved { folder } => {
+            Event::WorktreeRemoved { folder } | Event::WorktreeLeft { folder } => {
                 if let Some(f) = self.folders.get_mut(folder)
                     && f.removing.take().is_some()
                 {
-                    // Gone from disk: it goes too, unless the configuration
-                    // lists it again, and then it is free and made anew.
+                    // Gone from disk, or given up: it goes too, unless the
+                    // configuration lists it again, and then it is free and
+                    // made anew.
                     f.prepared = None;
                     if f.leaving {
                         self.folders.remove(folder);
                     }
+                }
+            }
+            Event::SwitchBackFinished { machine, path } => {
+                for f in self.folders.values_mut().filter(|f| {
+                    f.machine == *machine
+                        && f.path.trim_end_matches('/') == path.trim_end_matches('/')
+                }) {
+                    f.switch_back = None;
                 }
             }
             Event::FolderPrepared { folder, issue } => {
@@ -655,7 +669,7 @@ impl World {
                     );
                     // As after the loop's own merge: a person may have merged
                     // the pull request on the code host, which closed the issue.
-                    out.extend(self.switch_backs(&folders));
+                    self.owe_switch_backs(issue, &folders);
                     self.release(folders, &mut out);
                 }
             }
@@ -1063,7 +1077,7 @@ impl World {
                         out.push(Effect::Close {
                             issue: issue.clone(),
                         });
-                        out.extend(self.switch_backs(&folders));
+                        self.owe_switch_backs(issue, &folders);
                         out.extend(
                             self.stop(issue, &[Role::Author, Role::Reviewer, Role::Arbiter]),
                         );
@@ -1353,6 +1367,14 @@ impl World {
         let mut out = self.retarget(out);
         self.follow_scope();
         out.extend(self.drop_left());
+        // A switch back is asked for at once in the batch the folder's last
+        // agent ends in, or in the one that owes it when none runs.
+        let due = self.switch_backs_due();
+        out.extend(
+            due.difference(&due_before)
+                .filter_map(|f| self.folders.get(f))
+                .map(Self::switch_back),
+        );
         out.extend(self.place());
         out
     }
@@ -1361,7 +1383,8 @@ impl World {
     /// a leaving folder once no issue holds it and no agent that held it runs
     /// ([`World::in_use`]), except a worktree, whose removal it asks for then
     /// and which stays, leaving, until that is reported done
-    /// ([`Event::WorktreeRemoved`]); a leaving group once none of its issues is in the
+    /// ([`Event::WorktreeRemoved`]) or given up ([`Event::WorktreeLeft`]), or its
+    /// project has left the configuration; a leaving group once none of its issues is in the
     /// loop, none of its agents runs and its investigation has ended; a leaving
     /// project once none of its issues is refining or past ready, with its new
     /// and ready issues, which nothing would take, its milestones and the
@@ -1399,6 +1422,23 @@ impl World {
             }
         }
         for id in gone {
+            self.folders.remove(&id);
+        }
+        // A removal is not asked for again once the configuration no longer
+        // lists the worktree's project: it was asked for once, as it became
+        // free, and whatever that left on disk is the person's. The folder
+        // goes; listed again, it is made anew. (One whose machine has left
+        // the configuration goes when the runner part gives it up,
+        // [`Event::WorktreeLeft`]: the configuration names machines only
+        // through their folders, which it removes before it adds the new ones.)
+        let listed = |p: &ProjectId| self.projects.get(p).is_some_and(|p| !p.leaving);
+        let given_up: Vec<FolderId> = self
+            .folders
+            .values()
+            .filter(|f| f.leaving && f.removing.is_some() && !listed(&f.project))
+            .map(|f| f.id.clone())
+            .collect();
+        for id in given_up {
             self.folders.remove(&id);
         }
         let gone: Vec<GroupId> = self
@@ -1480,6 +1520,40 @@ impl World {
         self.folders
             .values()
             .filter_map(|f| f.removing.as_ref().map(|r| Self::removal(f, r)))
+            .collect()
+    }
+
+    /// The main folders whose switch back is owed and may run now: no issue
+    /// holds them and no agent that held them runs ([`Self::in_use`]).
+    fn switch_backs_due(&self) -> BTreeSet<FolderId> {
+        if self.folders.values().all(|f| f.switch_back.is_none()) {
+            return BTreeSet::new();
+        }
+        let in_use = self.in_use();
+        self.folders
+            .values()
+            .filter(|f| f.switch_back.is_some() && f.holder.is_none() && !in_use.contains(&f.id))
+            .map(|f| f.id.clone())
+            .collect()
+    }
+
+    /// The effect that switches `folder` back to its default branch.
+    fn switch_back(folder: &Folder) -> Effect {
+        Effect::SwitchBack {
+            machine: folder.machine.clone(),
+            path: folder.path.clone(),
+        }
+    }
+
+    /// The switch back of each main folder that owes one and may run now
+    /// ([`Self::switch_backs_due`]), in folder order: the one asked for may have
+    /// failed or been lost to a restart. It is asked for while the daemon is
+    /// held too: it starts no work.
+    fn switch_backs_again(&self) -> Vec<Effect> {
+        self.switch_backs_due()
+            .iter()
+            .filter_map(|f| self.folders.get(f))
+            .map(Self::switch_back)
             .collect()
     }
 
@@ -1677,7 +1751,8 @@ impl World {
     /// runs is asked again to stop. So is every agent that runs although its step
     /// is over for good ([`Self::over_for_good`]), first, since its stop may have
     /// failed or been lost to a restart; then each worktree removal not yet
-    /// reported done ([`Self::removals_again`]). After the `starts` setting's number of agents of one role have
+    /// reported done ([`Self::removals_again`]) and each switch back owed that
+    /// may run ([`Self::switch_backs_again`]). After the `starts` setting's number of agents of one role have
     /// ended while one issue waited on them it gives up, and says so. Agents whose programs were
     /// lost do not count toward `starts`; after [`LOST_PER_START`] times `starts` of them it gives
     /// up too, with a line of its own. A paused
@@ -1694,6 +1769,7 @@ impl World {
             ..Missing::default()
         };
         out.start.extend(self.removals_again());
+        out.start.extend(self.switch_backs_again());
         out.start.extend(self.briefs_again());
         out.start.extend(self.missing_investigators());
         for i in self.issues.values().filter(|i| !self.paused(i)) {
@@ -2180,21 +2256,25 @@ impl World {
         }
     }
 
-    /// A switch back to its default branch for each main folder among
-    /// `folders`, which a finished issue let go, so the next author can start
-    /// there: the one step temet-work takes in a person's own checkout. The
-    /// part that does it leaves a folder with anything uncommitted alone and
-    /// says why.
-    fn switch_backs(&self, folders: &[FolderId]) -> Vec<Effect> {
-        folders
-            .iter()
-            .filter_map(|f| self.folders.get(f))
-            .filter(|f| f.kind == FolderKind::Main)
-            .map(|f| Effect::SwitchBack {
-                machine: f.machine.clone(),
-                path: f.path.clone(),
-            })
-            .collect()
+    /// Owes a switch back to its default branch to each main folder among
+    /// `folders` that was prepared for `issue`, which has finished and lets them
+    /// go, so the next author can start there: the one step temet-work takes in
+    /// a person's own checkout. A main folder `issue` held but never had
+    /// prepared is the person's as it was: no author of `issue` ran there. The
+    /// switch back is asked for once no agent that held the folder runs, so it
+    /// never switches the branch under a running author
+    /// ([`Self::switch_backs_due`]). The part that does it leaves a folder with
+    /// anything uncommitted alone and says why. Call it before
+    /// [`Self::release`], which forgets what a folder was prepared for.
+    fn owe_switch_backs(&mut self, issue: &IssueId, folders: &[FolderId]) {
+        for id in folders {
+            if let Some(f) = self.folders.get_mut(id)
+                && f.kind == FolderKind::Main
+                && f.prepared.as_ref() == Some(issue)
+            {
+                f.switch_back = Some(issue.clone());
+            }
+        }
     }
 
     /// Frees work folders for the next issue.
@@ -2342,8 +2422,9 @@ impl World {
     /// first repository's folder. `None` when no such machine has them all, so two
     /// issues cannot each hold half of what the other needs. A folder no issue
     /// holds is not free while an agent that held it runs ([`Self::in_use`]), nor
-    /// while its worktree is being removed ([`Folder::removing`]), and one the
-    /// configuration no longer lists is never free.
+    /// while its worktree is being removed ([`Folder::removing`]) or its switch
+    /// back is owed ([`Folder::switch_back`]), and one the configuration no
+    /// longer lists is never free.
     pub(crate) fn free_folders(
         &self,
         repos: &[ProjectId],
@@ -2351,16 +2432,17 @@ impl World {
     ) -> Option<Vec<FolderId>> {
         let (first, others) = repos.split_first()?;
         let in_use = self.in_use();
-        // A place an issue holds, that an agent which held it still uses, or
-        // whose worktree is being removed, is free under no folder's name: two
-        // entries for one path on one machine, as a configuration that moved a
-        // worktree may leave, never give it to two authors, nor to one while
-        // the removal may still delete it.
+        // A place an issue holds, that an agent which held it still uses,
+        // whose worktree is being removed, or whose switch back is owed, is
+        // free under no folder's name: two entries for one path on one
+        // machine, as a configuration that moved a worktree may leave, never
+        // give it to two authors, nor to one while the removal may still
+        // delete it or the switch back change its branch.
         let place = |f: &Folder| (f.machine.clone(), f.path.trim_end_matches('/').to_string());
         let taken: BTreeSet<(MachineId, String)> = self
             .folders
             .values()
-            .filter(|f| f.holder.is_some() || in_use.contains(&f.id))
+            .filter(|f| f.holder.is_some() || in_use.contains(&f.id) || f.switch_back.is_some())
             .map(place)
             .chain(self.folders.values().filter_map(|f| {
                 f.removing
@@ -2373,6 +2455,7 @@ impl World {
                 f.holder.is_none()
                     && !f.leaving
                     && f.removing.is_none()
+                    && f.switch_back.is_none()
                     && !in_use.contains(&f.id)
                     && !taken.contains(&place(f))
                     && may(f)
@@ -2387,6 +2470,16 @@ impl World {
                 }))
                 .collect()
         })
+    }
+
+    /// Whether the configuration lists a work folder on `machine`, which is
+    /// how it names the machines it uses; this machine always counts.
+    pub fn machine_listed(&self, machine: &MachineId) -> bool {
+        machine.0 == LOCAL
+            || self
+                .folders
+                .values()
+                .any(|f| !f.leaving && f.machine == *machine)
     }
 
     /// The work folders held by an agent that has not ended: an author's stop
@@ -2563,3 +2656,7 @@ mod removal;
 #[cfg(test)]
 #[path = "world_stages_tests.rs"]
 mod stages_run;
+
+#[cfg(test)]
+#[path = "world_switch_back_tests.rs"]
+mod switch_back;

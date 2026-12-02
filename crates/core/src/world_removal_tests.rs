@@ -722,3 +722,96 @@ fn lowering_then_raising_authors_before_the_removal_is_in_places_no_author_there
     );
     assert_eq!(w.folders[&FolderId::new("ankh/9")].holder, None);
 }
+
+#[test]
+fn a_removal_is_not_asked_for_again_once_its_project_leaves_the_configuration() {
+    let mut log = vec![project(), group(&["ankh"]), worktree(1), worktree(2)];
+    let (mut w, _) = World::replay(&log);
+    log.push(lowered(2));
+    assert_eq!(w.apply(&lowered(2)), [remove_worktree(2)]);
+    // The project leaves the file: its folders first, then itself. Each
+    // worktree is asked for once, as it becomes free.
+    log.push(lowered(1));
+    assert_eq!(w.apply(&lowered(1)), [remove_worktree(1)]);
+    assert_eq!(
+        worktree_removals(&w.missing().start),
+        [&remove_worktree(1), &remove_worktree(2)]
+    );
+    let gone = Event::ProjectRemoved { project: ankh() };
+    log.push(gone.clone());
+    assert_eq!(w.apply(&gone), []);
+    // Then never again: the folders go, and nothing is listed as leaving.
+    assert!(w.folders.is_empty(), "{:?}", w.folders);
+    assert!(worktree_removals(&w.missing().start).is_empty());
+    assert!(!status(&w).contains("Leaving"), "{}", status(&w));
+    let (replayed, _) = World::replay(&log);
+    assert_eq!(replayed, w);
+    // A late report changes nothing.
+    assert_eq!(w.apply(&removed(1)), []);
+}
+
+/// Worktree `n` of ankh's checkout at `/Users/vimes/ankh` on the machine mac.
+fn worktree_on_mac(n: u32) -> Event {
+    Event::FolderAdded {
+        folder: FolderId::new(format!("ankh@mac/{n}")),
+        project: ankh(),
+        machine: MachineId::new("mac"),
+        path: format!("/Users/vimes/state/worktrees/ankh/{n}"),
+        kind: crate::model::FolderKind::Worktree {
+            checkout: "/Users/vimes/ankh".into(),
+        },
+    }
+}
+
+fn remove_on_mac(n: u32) -> Effect {
+    Effect::RemoveWorktree {
+        folder: FolderId::new(format!("ankh@mac/{n}")),
+        project: ankh(),
+        machine: MachineId::new("mac"),
+        checkout: "/Users/vimes/ankh".into(),
+        path: format!("/Users/vimes/state/worktrees/ankh/{n}"),
+    }
+}
+
+#[test]
+fn a_removal_on_a_machine_the_configuration_drops_goes_once_the_runner_gives_it_up() {
+    let mac = MachineId::new("mac");
+    let (mut w, _) = World::replay(&[
+        project(),
+        group(&["ankh"]),
+        worktree(1),
+        worktree_on_mac(1),
+        worktree_on_mac(2),
+    ]);
+    let lowered_on_mac = |n: u32| Event::FolderRemoved {
+        folder: FolderId::new(format!("ankh@mac/{n}")),
+    };
+    assert_eq!(w.apply(&lowered_on_mac(2)), [remove_on_mac(2)]);
+    assert!(w.machine_listed(&mac));
+    // The checkout on mac leaves the file, as when mac is retired: the
+    // configuration names mac nowhere else. While the file is being applied a
+    // machine may look unlisted only for a moment, so the world does not give
+    // the removal up itself; the runner part does when it fails.
+    assert_eq!(w.apply(&lowered_on_mac(1)), [remove_on_mac(1)]);
+    assert!(!w.machine_listed(&mac));
+    assert!(w.machine_listed(&MachineId::new("morpork")));
+    assert!(w.machine_listed(&MachineId::new(LOCAL)));
+    assert_eq!(
+        worktree_removals(&w.missing().start),
+        [&remove_on_mac(1), &remove_on_mac(2)]
+    );
+    // Given up: it goes, and is not asked for again.
+    let left = |n: u32| Event::WorktreeLeft {
+        folder: FolderId::new(format!("ankh@mac/{n}")),
+    };
+    assert_eq!(w.apply(&left(2)), []);
+    assert!(!w.folders.contains_key(&FolderId::new("ankh@mac/2")));
+    assert_eq!(worktree_removals(&w.missing().start), [&remove_on_mac(1)]);
+    w.apply(&left(1));
+    assert!(worktree_removals(&w.missing().start).is_empty());
+    assert!(!status(&w).contains("Leaving"), "{}", status(&w));
+    assert_eq!(
+        w.folders.keys().cloned().collect::<Vec<_>>(),
+        [FolderId::new("ankh/1")]
+    );
+}

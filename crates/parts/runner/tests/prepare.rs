@@ -562,6 +562,18 @@ fn switch_back(r: &Repos) -> Effect {
     }
 }
 
+/// What a switch back of the main folder at `path` on `machine` that ran to
+/// its end comes back as.
+fn switched_back(machine: &str, path: &str) -> Outcome {
+    Outcome::Done {
+        events: vec![Event::SwitchBackFinished {
+            machine: MachineId::new(machine),
+            path: path.into(),
+        }],
+        effects: Vec::new(),
+    }
+}
+
 #[test]
 fn after_the_merge_a_clean_main_folder_is_switched_back_to_its_default_branch() {
     let r = repos("switch-back");
@@ -570,9 +582,10 @@ fn after_the_merge_a_clean_main_folder_is_switched_back_to_its_default_branch() 
     git(&r.watch, &["commit", "--quiet", "-am", "Found the dragon"]);
     let mut part = part(Local::new(&r.root));
     let w = world(FolderKind::Main, &r.watch, LOCAL, None);
+    let watch = r.watch.display().to_string();
     assert_eq!(
         carry_out_here(&mut part, &switch_back(&r), &w, 0),
-        Outcome::done()
+        switched_back(LOCAL, &watch)
     );
     assert_eq!(git(&r.watch, &["branch", "--show-current"]), "main");
     assert_eq!(part.problem(), None);
@@ -587,9 +600,12 @@ fn a_main_folder_with_uncommitted_files_is_not_switched_back_and_says_why_until_
     std::fs::write(r.watch.join("cigars.txt"), "one left\n").expect("write");
     let mut part = part(Local::new(&r.root));
     let w = world(FolderKind::Main, &r.watch, LOCAL, None);
+    // Left where it is, the one step is over all the same: it is reported
+    // finished, and the folder goes to the next issue, whose preparation waits.
+    let watch = r.watch.display().to_string();
     assert_eq!(
         carry_out_here(&mut part, &switch_back(&r), &w, 0),
-        Outcome::done()
+        switched_back(LOCAL, &watch)
     );
     assert_eq!(git(&r.watch, &["branch", "--show-current"]), "watch-12");
     assert!(r.watch.join("cigars.txt").exists());
@@ -717,7 +733,10 @@ fn a_switch_back_and_a_removal_on_another_machine_run_there() {
         machine: MachineId::new("mac"),
         path: CHECKOUT.into(),
     };
-    assert_eq!(carry_out_here(&mut part, &back, &w, 0), Outcome::done());
+    assert_eq!(
+        carry_out_here(&mut part, &back, &w, 0),
+        switched_back("mac", CHECKOUT)
+    );
     assert_eq!(
         carry_out_here(&mut part, &remove_on_mac(), &w, 0),
         removed()
@@ -852,4 +871,125 @@ fn a_preparation_that_fails_holds_back_no_start_on_its_machine() {
         "{events:?}"
     );
     assert_eq!(fake.starts().lock().expect("lock").len(), 1);
+}
+
+#[test]
+fn a_worktree_whose_checkout_is_gone_is_removed_as_a_folder_and_nothing_else() {
+    for gone in ["deleted", "not-a-repository"] {
+        let r = repos(&format!("checkout-{gone}"));
+        let mut part = part(Local::new(&r.root));
+        let w = worktree_world(&r, LOCAL, None);
+        assert_eq!(prepare(&mut part, &w, 0), prepared());
+        let wt = r.worktree(1);
+        std::fs::write(wt.join("notes.txt"), "the dragon\n").expect("write");
+        // A neighbour of the worktree, which the removal must leave alone.
+        std::fs::create_dir_all(r.worktree(2)).expect("mkdir");
+        std::fs::write(r.worktree(2).join("keep"), "Nobby's\n").expect("write");
+        // The person deletes the checkout, or clones it again elsewhere and
+        // leaves a plain folder at its old path.
+        std::fs::remove_dir_all(&r.watch).expect("rm");
+        if gone == "not-a-repository" {
+            std::fs::create_dir_all(&r.watch).expect("mkdir");
+            std::fs::write(r.watch.join("README"), "moved to Pseudopolis Yard\n").expect("write");
+        }
+        let remove = Effect::RemoveWorktree {
+            folder: folder(),
+            project: ProjectId::new("watch"),
+            machine: MachineId::new(LOCAL),
+            checkout: r.watch.display().to_string(),
+            path: wt.display().to_string(),
+        };
+        assert_eq!(
+            carry_out_here(&mut part, &remove, &w, 1),
+            removed(),
+            "{gone}"
+        );
+        assert!(!wt.exists(), "{gone}");
+        assert!(r.worktree(2).join("keep").exists(), "{gone}");
+        assert!(r.origin.exists() && r.seed.exists(), "{gone}");
+        if gone == "not-a-repository" {
+            assert!(r.watch.join("README").exists());
+        }
+        // Gone already: it is reported removed again.
+        assert_eq!(
+            carry_out_here(&mut part, &remove, &w, 2),
+            removed(),
+            "{gone}"
+        );
+    }
+}
+
+#[test]
+fn a_removal_that_fails_on_a_machine_the_configuration_no_longer_lists_is_given_up() {
+    let fake = FakeRunner::default().exec_fails(RunnerError::Other("mac is not known".into()));
+    let mut part = part(fake.clone());
+    let kind = FolderKind::Worktree {
+        checkout: CHECKOUT.into(),
+    };
+    let mut w = on_mac(kind, WORKTREE, None);
+    // The configuration lists no checkout on mac any more.
+    w.apply(&Event::FolderRemoved { folder: folder() });
+    assert!(!w.machine_listed(&MachineId::new("mac")));
+    assert_eq!(
+        carry_out_here(&mut part, &remove_on_mac(), &w, 0),
+        Outcome::Done {
+            events: vec![Event::WorktreeLeft { folder: folder() }],
+            effects: Vec::new(),
+        }
+    );
+    assert_eq!(execs(&fake).len(), 1, "it was tried once");
+    assert_eq!(part.problem(), None);
+}
+
+#[test]
+fn a_switch_back_that_fails_is_not_reported_and_runs_again_a_minute_later_until_it_works() {
+    let fake = FakeRunner::default()
+        .prints("-c", "done\n")
+        .exec_fails(RunnerError::Other("mac cannot be reached".into()));
+    let mut part = part(fake.clone());
+    let w = on_mac(FolderKind::Main, CHECKOUT, None);
+    let back = Effect::SwitchBack {
+        machine: MachineId::new("mac"),
+        path: CHECKOUT.into(),
+    };
+    let why = format!(
+        "{CHECKOUT} on mac was not switched back to its default branch: mac cannot be reached"
+    );
+    assert_eq!(
+        carry_out_here(&mut part, &back, &w, 0),
+        Outcome::Failed(why.clone()),
+        "no SwitchBackFinished"
+    );
+    // Asked again within the minute: the reason stands, and nothing runs.
+    let fake = fake.exec_works();
+    assert_eq!(
+        carry_out_here(&mut part, &back, &w, PREPARE_AGAIN_MS - 1),
+        Outcome::Failed(why)
+    );
+    assert_eq!(execs(&fake).len(), 1);
+    // A minute on it runs again, works, and is reported.
+    assert_eq!(
+        carry_out_here(&mut part, &back, &w, PREPARE_AGAIN_MS),
+        switched_back("mac", CHECKOUT)
+    );
+    assert_eq!(execs(&fake).len(), 2);
+}
+
+#[test]
+fn a_main_folder_being_switched_back_is_not_switched_twice_at_once() {
+    let (fake, mut part) = done_on_mac();
+    let w = on_mac(FolderKind::Main, CHECKOUT, None);
+    let back = Effect::SwitchBack {
+        machine: MachineId::new("mac"),
+        path: CHECKOUT.into(),
+    };
+    let Outcome::Later { work, .. } = part.carry_out(&back, &w, 0) else {
+        panic!("no work");
+    };
+    assert_eq!(part.carry_out(&back, &w, 0), Outcome::done());
+    assert_eq!(
+        part.settled(work.wait(), &w, 1),
+        switched_back("mac", CHECKOUT)
+    );
+    assert_eq!(execs(&fake).len(), 1);
 }

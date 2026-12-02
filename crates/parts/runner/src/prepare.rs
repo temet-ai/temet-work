@@ -128,10 +128,21 @@ echo done
 "#;
 
 /// Removes the worktree at `$2` of the checkout at `$1`, whatever it holds,
-/// then prunes the checkout's list of worktrees.
+/// then prunes the checkout's list of worktrees. When the checkout is gone, or
+/// is no git repository, as after it was deleted or cloned again elsewhere,
+/// nothing but the worktree's own folder knows it: that one folder is removed,
+/// and nothing else.
 const REMOVE: &str = r#"checkout=$1
 path=$2
 echo "removing the worktree $path of $checkout" >&2
+if [ ! -e "$checkout/.git" ]; then
+	case $path in
+	"" | / | . | ..) fail "refusing to remove the folder '$path'" ;;
+	esac
+	run "rm -rf $path, whose checkout $checkout is gone" rm -rf -- "$path"
+	echo done
+	exit 0
+fi
 if [ -e "$path" ]; then
 	run "git -C $checkout worktree remove --force $path" git -C "$checkout" worktree remove --force "$path"
 fi
