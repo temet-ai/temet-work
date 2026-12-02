@@ -411,7 +411,7 @@ runs with every key's default. `add` then writes the machine file whole, with th
 It prints a line for each step: the clone, the pull request's address, and the project added
 to the machine file.
 
-`--print` writes nothing, clones nothing and opens no pull request. It prints the project
+`--print` writes nothing, makes no checkout and opens no pull request. It prints the project
 file it would propose, under `# .temet-work/config.toml of the repository`, and the machine
 file as it would leave it, under `# ~/.config/temet-work/config.toml`. Given a repository
 with no checkout here, it reads a shallow copy of the default branch's head, made beside the
