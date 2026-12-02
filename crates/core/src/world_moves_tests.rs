@@ -115,6 +115,7 @@ fn started(id: &str, role: Role, issue: IssueId, folder: Option<&str>) -> Event 
         runtime: None,
         model: None,
         session_id: None,
+        provider: None,
     }
 }
 

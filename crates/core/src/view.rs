@@ -476,6 +476,11 @@ pub struct Agent {
     /// The model it was started with; none when its settings named none, or for
     /// an agent from an older log.
     pub model: Option<String>,
+    /// The provider its runtime sent its model calls to when it started; null
+    /// for a runtime that takes no provider, and for an agent from an older log
+    /// or a daemon that does not send it.
+    #[serde(default)]
+    pub provider: Option<String>,
     /// Whether a person stopped it (`temet-work stop AGENT`), whatever state it
     /// is in now. False in a view from a daemon that has no stop.
     #[serde(default)]
@@ -861,6 +866,7 @@ fn agent(world: &World, a: &model::Agent) -> Agent {
         started: a.started,
         runtime: a.runtime.clone(),
         model: a.model.clone(),
+        provider: a.provider.clone(),
         stopped_by_person: world.person_stopped(&a.id).is_some(),
         stopped_at: world.person_stopped(&a.id).flatten(),
         assigned: a.assigned(),
@@ -1185,6 +1191,7 @@ mod tests {
                 runtime: runtime.map(String::from),
                 model: model.map(String::from),
                 session_id: None,
+                provider: None,
             });
             events.push(Event::AgentChanged {
                 agent: AgentId::new(agent),
@@ -1553,6 +1560,7 @@ mod tests {
                 runtime: Some(RUNTIME.into()),
                 model: None,
                 session_id: None,
+                provider: None,
             },
         );
     }
@@ -1696,6 +1704,7 @@ mod tests {
                 runtime: None,
                 model: None,
                 session_id: None,
+                provider: None,
             },
             Event::AgentChanged {
                 agent: AgentId::new("reviewer-1"),
@@ -1756,6 +1765,7 @@ mod tests {
             runtime: Some(RUNTIME.into()),
             model: None,
             session_id: Some("1b4e28ba-2fa1-41d2-883f-0016d3cca427".into()),
+            provider: None,
         };
         let line = serde_json::to_string(&started).expect("json");
         let (w, _) = World::replay(&[serde_json::from_str::<Event>(&line).expect("reads")]);
@@ -1912,6 +1922,7 @@ mod tests {
                 runtime: Some(RUNTIME.into()),
                 model: None,
                 session_id: None,
+                provider: None,
             },
             // A state change that moves no stage changes no issue.
             Event::AgentChanged {
@@ -1961,6 +1972,50 @@ mod tests {
         assert_eq!(runs("author-2"), (Some(RUNTIME), Some(MODEL)));
         assert_eq!(runs("refiner-1"), (Some(RUNTIME), None));
         assert_eq!(runs("author-9"), (None, None));
+    }
+
+    #[test]
+    fn an_agent_shows_the_provider_it_was_started_with_and_null_for_none_or_an_older_log() {
+        let mut w = world();
+        let started = |agent: &str, provider: Option<&str>| Event::AgentStarted {
+            agent: AgentId::new(agent),
+            group: GroupId::new("night-watch"),
+            role: Role::Reviewer,
+            issue: Some(IssueId::new("watch", "7")),
+            machine: MachineId::new("pseudopolis"),
+            folder: None,
+            secret_digest: None,
+            runtime: Some(RUNTIME.into()),
+            model: Some(MODEL.into()),
+            session_id: None,
+            provider: provider.map(String::from),
+        };
+        w.apply(&started("reviewer-7", Some("cloud")));
+        w.apply(&started("reviewer-8", Some("home")));
+        w.apply(&started("reviewer-9", None));
+        let old: Event = serde_json::from_str(
+            r#"{"AgentStarted":{"agent":"reviewer-10","group":"night-watch","role":"Reviewer","issue":{"project":"watch","key":"7"},"machine":"pseudopolis","folder":null}}"#,
+        )
+        .expect("an older line reads");
+        w.apply(&old);
+        let view = View::new(&w, &BTreeMap::new());
+        let provider = |id: &str| agent_of(&view, id).provider.clone();
+        assert_eq!(provider("reviewer-7").as_deref(), Some("cloud"));
+        assert_eq!(provider("reviewer-8").as_deref(), Some("home"));
+        assert_eq!(provider("reviewer-9"), None);
+        assert_eq!(provider("reviewer-10"), None);
+        let json = serde_json::to_value(&view).expect("json");
+        let of = |id: &str| {
+            json["agents"]
+                .as_array()
+                .expect("agents")
+                .iter()
+                .find(|a| a["id"] == id)
+                .expect("listed")["provider"]
+                .clone()
+        };
+        assert_eq!(of("reviewer-7"), serde_json::json!("cloud"));
+        assert_eq!(of("reviewer-10"), serde_json::Value::Null);
     }
 
     #[test]
@@ -2155,6 +2210,7 @@ mod tests {
             runtime: None,
             model: None,
             session_id: None,
+            provider: None,
         };
         let events = [
             added("watch", "fake", "ankh-morpork/watch"),

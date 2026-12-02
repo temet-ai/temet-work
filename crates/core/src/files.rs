@@ -234,6 +234,27 @@ pub const KEYS: &[Key] = &[
         "ci_every",
         "seconds between reads of a pull request's CI",
     ),
+    setting(
+        Machine,
+        "settings",
+        "provider",
+        "provider",
+        "where an agent's model calls go, from those its runtime takes (docs/settings.md lists each runtime's); the agent's own when left out; a runtime that takes none ignores it",
+    ),
+    setting(
+        Machine,
+        "settings",
+        "aws_region",
+        "aws_region",
+        "the AWS region an agent on bedrock calls; the agent's own, else the AWS profile's, when left out",
+    ),
+    setting(
+        Machine,
+        "settings",
+        "background_model",
+        "background_model",
+        "the model an agent on bedrock runs background work on, as a model id, an inference profile id or an ARN; the agent's own, else the runtime's choice, when left out",
+    ),
     key(
         Machine,
         "project",
@@ -363,6 +384,24 @@ pub const KEYS: &[Key] = &[
         "agent",
         "effort",
         "how hard it thinks, as the runtime names it; left out for a runtime that takes none (docs/settings.md lists each runtime's)",
+    ),
+    key(
+        Machine,
+        "agent",
+        "provider",
+        "where its model calls go, from those its runtime takes (docs/settings.md lists each runtime's); the runtime's first when left out; a provider setting wins over it",
+    ),
+    key(
+        Machine,
+        "agent",
+        "aws_region",
+        "the AWS region it calls on bedrock; the AWS profile's when left out; an aws_region setting wins over it",
+    ),
+    key(
+        Machine,
+        "agent",
+        "background_model",
+        "the model it runs background work on, on bedrock; the runtime's choice when left out; a background_model setting wins over it",
     ),
     key(Machine, "group", "id", "a short name"),
     key(

@@ -2310,6 +2310,7 @@ mod tests {
                 runtime: None,
                 model: None,
                 session_id: None,
+                provider: None,
             },
         ]);
         world.issues.get_mut(&watch_12()).expect("issue").stage = Stage::Working;

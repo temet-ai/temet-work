@@ -79,6 +79,11 @@ does = ["refine", "author", "review", "arbitrate"]  # the stages it runs, from r
 agent = "sonnet"  # the [[agent]] each role it runs is started as
 ```
 
+An `[[agent]]` may also name `provider = "bedrock"`, with `aws_region` and
+`background_model`, so a Claude Code agent calls Amazon Bedrock in your own AWS account
+instead of Anthropic; a Codex, Gemini CLI or opencode agent calls its own provider whatever
+it says (`docs/configuration.md`, "Agents on Amazon Bedrock").
+
 `temet-work check` reads the file and says what would run, starting nothing.
 
 Start the daemon, and from another terminal see what it is doing:

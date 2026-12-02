@@ -300,7 +300,7 @@ fn a_synced_issue_gets_a_refiner_in_a_labelled_terminal() {
     let text = temet_work_core::text::text(host.world(), host.problems());
     assert!(text.contains("ankh#1  refining  Mend the clock"), "{text}");
     assert!(
-        text.contains("refiner-1 on ankh#1: idle (on local)"),
+        text.contains("refiner-1 on ankh#1: idle (on local; fake, hex)"),
         "{text}"
     );
 }
@@ -840,7 +840,7 @@ fn a_persons_stop_starts_no_agent_on_its_issue_through_rounds_and_a_restart_unti
         "{text}"
     );
     assert!(
-        text.contains("refiner-1 on ankh#1: ended (on local); stopped by a person at "),
+        text.contains("refiner-1 on ankh#1: ended (on local; fake, hex); stopped by a person at "),
         "{text}"
     );
     match ask(
@@ -3124,6 +3124,7 @@ agent = "clerk"
                 runtime: None,
                 model: None,
                 session_id: None,
+                provider: None,
             });
         }
         // Decision 1 is the one to overturn; decision 2's rule is proposed too.

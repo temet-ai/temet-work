@@ -338,6 +338,7 @@ fn a_person_stop_of_an_investigator_ends_its_investigation_and_the_next_waits() 
         runtime: None,
         model: None,
         session_id: None,
+        provider: None,
     });
     assert!(w.waiting_on(&w.agents[&agent]));
     assert_eq!(

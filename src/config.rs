@@ -123,6 +123,12 @@ pub struct AgentConf {
     pub model: String,
     /// The effort; none for a runtime that takes none.
     pub effort: Option<String>,
+    /// Where its model calls go; none for its runtime's first provider.
+    pub provider: Option<String>,
+    /// The region its provider calls; none for the provider's own default.
+    pub aws_region: Option<String>,
+    /// The model it runs background work on; none for its runtime's choice.
+    pub background_model: Option<String>,
 }
 
 /// One `[[group]]`.
@@ -592,14 +598,32 @@ impl Config {
         for a in entries(&table, "agent")? {
             let id = id_of(a, "agent")?;
             let at = format!("[[agent]] {id}");
-            only(a, "agent", &["id", "runtime", "model", "effort"], &at)?;
+            only(
+                a,
+                "agent",
+                &[
+                    "id",
+                    "runtime",
+                    "model",
+                    "effort",
+                    "provider",
+                    "aws_region",
+                    "background_model",
+                ],
+                &at,
+            )?;
+            let optional = |key: &str| {
+                a.get(key)
+                    .map(|v| word(v, &format!("{at} {key}")))
+                    .transpose()
+            };
             config.agents.push(AgentConf {
                 runtime: needed(a, "agent", "runtime", &at)?,
                 model: needed(a, "agent", "model", &at)?,
-                effort: a
-                    .get("effort")
-                    .map(|v| word(v, &format!("{at} effort")))
-                    .transpose()?,
+                effort: optional("effort")?,
+                provider: optional("provider")?,
+                aws_region: optional("aws_region")?,
+                background_model: optional("background_model")?,
                 id,
             });
         }
@@ -1169,6 +1193,9 @@ impl Config {
                         runtime: a.runtime.clone(),
                         model: a.model.clone(),
                         effort: a.effort.clone(),
+                        provider: a.provider.clone(),
+                        aws_region: a.aws_region.clone(),
+                        background_model: a.background_model.clone(),
                     },
                 ))
             })
@@ -1476,7 +1503,56 @@ pub fn agent_refused(a: &AgentConf, runtimes: &settings::Choice) -> Vec<String> 
         (None, true) => Ok(()),
     };
     out.extend(effort.err());
+    out.extend(provider_refused(a, &at, takes, runtimes));
     out
+}
+
+/// Each refusal of `a`'s provider, region and background model: a provider
+/// its runtime takes others than, and any of the three for a runtime that
+/// takes no provider, which calls its own whatever they say.
+fn provider_refused(
+    a: &AgentConf,
+    at: &str,
+    takes: &settings::Takes,
+    runtimes: &settings::Choice,
+) -> Vec<String> {
+    let named: Vec<&str> = [
+        ("provider", &a.provider),
+        ("aws_region", &a.aws_region),
+        ("background_model", &a.background_model),
+    ]
+    .into_iter()
+    .filter(|(_, v)| v.is_some())
+    .map(|(k, _)| k)
+    .collect();
+    if takes.providers.is_empty() {
+        if named.is_empty() {
+            return Vec::new();
+        }
+        let taking: Vec<&str> = runtimes
+            .takes
+            .iter()
+            .filter(|(_, t)| !t.providers.is_empty())
+            .map(|(r, _)| r.as_str())
+            .collect();
+        return vec![format!(
+            "{at}: {} takes no provider, so {} would have no effect; the runtimes that \
+             take one are {}",
+            a.runtime,
+            named.join(" and "),
+            if taking.is_empty() {
+                "none".to_string()
+            } else {
+                taking.join(", ")
+            }
+        )];
+    }
+    a.provider
+        .as_ref()
+        .and_then(|p| takes.check_provider(&a.runtime, p).err())
+        .map(|e| format!("{at}: {e}"))
+        .into_iter()
+        .collect()
 }
 
 /// The runtime, model and effort settings a person or an older file set before

@@ -91,6 +91,7 @@ fn tick(w: &mut World, now_ms: u64) -> Vec<Launch> {
                     runtime: None,
                     model: None,
                     session_id: None,
+                    provider: None,
                 });
                 started.push(launch);
             }
@@ -280,6 +281,7 @@ fn out_of_scope_by_project_or_area_leaves_the_queue() {
         runtime: None,
         model: None,
         session_id: None,
+        provider: None,
     });
     assert_eq!(queued(&w), 3);
 
@@ -1321,6 +1323,7 @@ fn an_investigator_whose_terminal_never_started_gives_way_to_a_fresh_one_in_the_
         runtime: None,
         model: None,
         session_id: None,
+        provider: None,
     };
     let (replayed, _) = World::replay(&[
         project("ankh", "city/ankh"),
@@ -1411,6 +1414,7 @@ fn investigating() -> World {
         runtime: None,
         model: None,
         session_id: None,
+        provider: None,
     });
     w
 }

@@ -16,9 +16,18 @@ pub const AGENT_VAR: &str = "TEMET_WORK_AGENT";
 /// ([`crate::sender`]).
 pub const SECRET_VAR: &str = "TEMET_WORK_AGENT_TOKEN";
 
+/// Whether the value of the environment variable `name` is a secret, which a
+/// program's `Debug` form hides: [`SECRET_VAR`], and any variable whose name
+/// holds `SECRET` or `TOKEN`, as the code host's and a cloud provider's
+/// sign-ins do. A variable that only names where a token is kept is hidden
+/// too, which hides nothing anyone needs.
+pub fn is_secret(name: &str) -> bool {
+    name == SECRET_VAR || name.contains("SECRET") || name.contains("TOKEN")
+}
+
 /// A program to start: its arguments, first the program itself, and the
-/// environment variables it adds. Its `Debug` form hides the value of
-/// [`SECRET_VAR`].
+/// environment variables it adds. Its `Debug` form hides the value of each
+/// variable [`is_secret`] names.
 #[derive(Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Program {
     /// The program and its arguments.
@@ -33,7 +42,7 @@ impl std::fmt::Debug for Program {
             .env
             .iter()
             .map(|(k, v)| {
-                let v = if k == SECRET_VAR { "<hidden>" } else { v };
+                let v = if is_secret(k) { "<hidden>" } else { v };
                 (k.as_str(), v)
             })
             .collect();
@@ -60,6 +69,19 @@ pub struct Brief {
     pub runtime: Option<String>,
     /// The model to run, when a setting or its group's agent names one.
     pub model: Option<String>,
+    /// Where its runtime sends its model calls: the `provider` setting, else
+    /// its group's agent's, else the runtime's first; none for a runtime that
+    /// takes no provider, and in older launches.
+    #[serde(default)]
+    pub provider: Option<String>,
+    /// The region its provider calls: the `aws_region` setting, else its
+    /// group's agent's; none for the provider's own default.
+    #[serde(default)]
+    pub aws_region: Option<String>,
+    /// The model its runtime runs background work on: the `background_model`
+    /// setting, else its group's agent's; none for the runtime's own choice.
+    #[serde(default)]
+    pub background_model: Option<String>,
     /// How hard it thinks, as its runtime names it: the task's `effort`
     /// setting, else its group's agent's; none for the runtime's own default.
     #[serde(default)]

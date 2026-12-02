@@ -102,6 +102,7 @@ impl Part for Terms {
                 runtime: None,
                 model: None,
                 session_id: None,
+                provider: None,
             }],
             effects: vec![],
         }
@@ -292,6 +293,7 @@ fn a_tick_starts_one_investigator_for_a_group_short_of_work_and_logs_its_start_a
                 runtime: None,
                 model: None,
                 session_id: None,
+                provider: None,
             },
         ],
         "one start, the second tick none"
@@ -735,6 +737,7 @@ impl Part for Slow {
                         runtime: None,
                         model: None,
                         session_id: None,
+                        provider: None,
                     }],
                     work: Work::blocking(move || {
                         let synced = journal.syncs().last().copied().unwrap_or(0);

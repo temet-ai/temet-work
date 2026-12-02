@@ -81,6 +81,7 @@ fn started(id: &str, role: Role, issue: Option<IssueId>, folder: Option<&str>) -
         runtime: None,
         model: None,
         session_id: None,
+        provider: None,
     }
 }
 

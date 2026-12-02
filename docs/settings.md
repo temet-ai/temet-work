@@ -71,6 +71,9 @@ which is the one in effect.
 | `investigate` | the project file, `[investigate] focus` | no | project, area, global | none | the investigator's brief, under each project's name: lines a person adds, such as the parts of the code another team owns |
 | `setup` | the project file, `[checkout] setup` | no | project | none | the part that readies a folder, which runs it in each worktree, or the main folder, before an author starts there (`docs/configuration.md`, "Where authors work") |
 | `brief` | the project file, `[briefs] ROLE`: the text of the file it names | yes | project | none | each role's brief, under the project's name |
+| `provider` | the machine file, `[settings] provider` | yes | every level | the agent's own `provider`, else its runtime's first (`anthropic` for `claude`) | the harness part, for a runtime that takes providers: where the agent's model calls go ("Where model calls go", below). A runtime that takes none calls its own provider whatever this says |
+| `aws_region` | the machine file, `[settings] aws_region` | yes | every level | the agent's own `aws_region`, else none: the AWS profile's region | the harness part, for an agent on `bedrock` |
+| `background_model` | the machine file, `[settings] background_model` | yes | every level | the agent's own `background_model`, else none: the runtime's own choice | the harness part, for an agent on `bedrock` |
 | `webhook_channel` | the machine file, `[[project]] webhook_channel` | no | project | none: the project is read every `sync_every` and `ci_every` | the tracker and code-host parts, which read the project when a delivery on the channel says something changed, and not on `sync_every` or `ci_every` while it is connected (`docs/configuration.md`, "A webhook channel") |
 | `notify` | the machine file, `[[project]] notify` | no | project | none: the project sends no notices | the notify part, which posts one text for each of the project's stage changes and decisions, and for each problem line, to the address the variable (`env:NAME`) or file (`file:PATH`) holds, read at each post (`docs/configuration.md`, "Notices to a webhook") |
 
@@ -108,7 +111,7 @@ pattern in which `*` stands for any run of characters.
 
 | Runtime | Models | Efforts | Effort reaches it as |
 |---|---|---|---|
-| `claude` | `opus`, `sonnet`, `haiku`, `fable`, `opusplan`, `default`, `claude-*` | `low`, `medium`, `high`, `xhigh`, `max` | `--effort E` |
+| `claude` | `opus`, `sonnet`, `haiku`, `fable`, `opusplan`, `default`, `claude-*`, and on Bedrock `*anthropic.claude-*` (a model id or an inference profile id, such as `us.anthropic.claude-sonnet-4-6`) and `arn:*:bedrock:*` (an inference profile's ARN) | `low`, `medium`, `high`, `xhigh`, `max` | `--effort E` |
 | `codex` | `gpt-*`, `o1*`, `o3*`, `o4*`, `codex-*` | `minimal`, `low`, `medium`, `high`, `xhigh` | `-c model_reasoning_effort=E` |
 | `gemini` | `gemini-*`, `auto`, `pro`, `flash`, `flash-lite` | none: Gemini CLI 0.67 has no effort option | not passed on |
 | `opencode` | `*/*`, a provider and its model, such as `openrouter/google/gemini-2.5-pro` | `none`, `minimal`, `low`, `medium`, `high`, `xhigh`, `max`; which of them a model has depends on its provider | the model's variant, `provider/model#E`, so only with a model |
@@ -117,7 +120,7 @@ The program each runtime starts, with the task as the first prompt:
 
 | Runtime | Program |
 |---|---|
-| `claude` | `claude --permission-mode P [--model M] [--effort E] [--session-id ID] TASK` |
+| `claude` | `claude --permission-mode P [--model M] [--effort E] [--session-id ID] TASK`; on Bedrock the model goes to `ANTHROPIC_MODEL` and there is no `--model` |
 | `codex` | `codex FLAGS [--model M] [-c model_reasoning_effort=E] TASK` |
 | `gemini` | `gemini --approval-mode MODE --skip-trust [--model M] [--session-id ID] --prompt-interactive TASK` |
 | `opencode` | `opencode mini --standalone [--agent plan] [--model M[#E]] --prompt TASK` |
@@ -157,6 +160,52 @@ How each `permission` value reaches each runtime:
 - A `permission` a runtime does not take is refused: the daemon refuses the machine file at
   start and on each save, and `temet-work check` names it, with the permissions that runtime
   takes.
+
+## Where model calls go
+
+Each runtime says which providers it can send its model calls to, its default first. Only
+`claude` takes any: `anthropic`, Anthropic's API, as before, and `bedrock`, Amazon Bedrock
+in the person's own AWS account. `codex`, `gemini` and `opencode` take none, so an agent of
+one of them calls its own provider whatever `provider` says, and `status` shows it with no
+provider (decision 161). A `provider` no runtime in the build takes is refused when it is
+set, naming the ones taken; one a runtime takes, but not the one an agent runs, fails that
+agent's start, naming what its runtime takes.
+
+An agent's provider, region and background model are each the value the chain gives for its
+role, at any level, else its `[[agent]]`'s own, else the default: the runtime's first
+provider, no region and no background model (decision 158). A project's or a milestone's
+`provider = "bedrock"` so holds whichever agent its groups name. A refiner may not set any
+of the three: they decide where every later agent's model calls, and the code they carry,
+are sent.
+
+A `claude` agent on `bedrock` is started with:
+
+- `CLAUDE_CODE_USE_BEDROCK=1`;
+- its model as `ANTHROPIC_MODEL`, as written: an alias, a model id, an inference profile
+  id such as `us.anthropic.claude-sonnet-4-6`, or an ARN such as
+  `arn:aws:bedrock:us-east-2:111122223333:application-inference-profile/watch`. No
+  `--model` is passed, since Claude Code's documentation shows profile ids and ARNs through
+  `ANTHROPIC_MODEL`;
+- `AWS_REGION` from `aws_region`, when one is named, in place of the daemon's own;
+- `ANTHROPIC_DEFAULT_HAIKU_MODEL` from `background_model`, when one is named;
+- the AWS variables the daemon has and that are not empty: `AWS_PROFILE`, `AWS_REGION`,
+  `AWS_DEFAULT_REGION`, `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`,
+  `AWS_SESSION_TOKEN`, `AWS_BEARER_TOKEN_BEDROCK`, `AWS_CONFIG_FILE`,
+  `AWS_SHARED_CREDENTIALS_FILE`, `AWS_ROLE_ARN`, `AWS_ROLE_SESSION_NAME`,
+  `AWS_WEB_IDENTITY_TOKEN_FILE`, `AWS_CONTAINER_CREDENTIALS_RELATIVE_URI`,
+  `AWS_CONTAINER_CREDENTIALS_FULL_URI`, `AWS_CONTAINER_AUTHORIZATION_TOKEN`,
+  `AWS_CONTAINER_AUTHORIZATION_TOKEN_FILE`, `AWS_EC2_METADATA_DISABLED` and
+  `AWS_CA_BUNDLE`, the sign-in Claude Code's `docs/amazon-bedrock.md` reads through the
+  AWS SDK's credential chain.
+
+An agent on `anthropic` gets none of these and its model as `--model`, as before.
+
+```sh
+temet-work set radar provider bedrock                       # every agent of radar's issues
+temet-work set radar aws_region eu-west-2
+temet-work set global provider bedrock --role refiner       # refiners only
+temet-work set radar#44 model.claude us.anthropic.claude-sonnet-4-6
+```
 
 ## Runtime, model and effort
 

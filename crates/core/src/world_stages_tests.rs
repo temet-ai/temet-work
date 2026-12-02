@@ -191,6 +191,7 @@ impl Run {
             runtime: None,
             model: None,
             session_id: None,
+            provider: None,
         }
     }
 

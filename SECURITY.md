@@ -27,7 +27,17 @@ temet-work has no setting for a credential. GitHub access goes through `gh` and 
 sign-in, and GitLab access through `glab` and its own. When `GITHUB_TOKEN` or `GH_TOKEN`
 is set in the daemon's environment, the daemon passes it to each agent it starts, with
 `HTTPS_PROXY`, `NO_PROXY` and `NODE_EXTRA_CA_CERTS`, over herdr-core's local socket.
-temet-work writes none of these to disk.
+A Claude Code agent whose `provider` is `bedrock`, and no other agent, also gets the AWS
+sign-in the daemon has: `AWS_PROFILE`, `AWS_REGION`, `AWS_DEFAULT_REGION`,
+`AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`, `AWS_SESSION_TOKEN`,
+`AWS_BEARER_TOKEN_BEDROCK`, `AWS_CONFIG_FILE`, `AWS_SHARED_CREDENTIALS_FILE`,
+`AWS_ROLE_ARN`, `AWS_ROLE_SESSION_NAME`, `AWS_WEB_IDENTITY_TOKEN_FILE`,
+`AWS_CONTAINER_CREDENTIALS_RELATIVE_URI`, `AWS_CONTAINER_CREDENTIALS_FULL_URI`,
+`AWS_CONTAINER_AUTHORIZATION_TOKEN`, `AWS_CONTAINER_AUTHORIZATION_TOKEN_FILE`,
+`AWS_EC2_METADATA_DISABLED` and `AWS_CA_BUNDLE`. An agent whose runtime takes no provider
+calls its own provider whatever the setting says, and gets none of them. temet-work writes
+none of these to disk. Where the daemon prints a program it starts in Rust's debug form,
+the value of each variable whose name holds `SECRET` or `TOKEN` is hidden.
 
 Each agent the daemon starts gets a random 256-bit secret in `TEMET_WORK_AGENT_TOKEN`, which
 tells the daemon which agent sent a command (`docs/commands.md` says what it checks and

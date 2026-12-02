@@ -182,6 +182,10 @@ pub struct Takes {
     pub efforts: Vec<String>,
     /// The permissions it takes, each a `permission` value.
     pub permissions: Vec<String>,
+    /// The providers it can send its model calls to, each a `provider` value,
+    /// its default first; empty when it takes none and calls its own provider
+    /// whatever `provider` says.
+    pub providers: Vec<String>,
 }
 
 impl Takes {
@@ -207,6 +211,18 @@ impl Takes {
         Err(format!(
             "{effort} is not an effort {runtime} takes; it takes {}",
             self.efforts.join(", ")
+        ))
+    }
+
+    /// Refuses `provider` when the runtime takes providers but not that one. A
+    /// runtime that takes none ignores the setting, so any value passes.
+    pub fn check_provider(&self, runtime: &str, provider: &str) -> Result<(), String> {
+        if self.providers.is_empty() || self.providers.iter().any(|p| p == provider) {
+            return Ok(());
+        }
+        Err(format!(
+            "provider {provider} is not one {runtime} takes; it takes {}",
+            self.providers.join(", ")
         ))
     }
 
@@ -322,8 +338,14 @@ const PERMISSIONS: &[&str] = &[
     "bypassPermissions",
 ];
 
+/// Why an agent may not set where model calls go: a refiner's value would
+/// decide where every later agent's calls, and the code and text they carry, are
+/// sent.
+const WHERE_CALLS_GO: &str = "it decides where later agents' model calls, and the code they \
+     carry, are sent";
+
 /// Every setting, in the order they are listed.
-pub const SPECS: [Spec; 20] = [
+pub const SPECS: [Spec; 23] = [
     Spec {
         key: "runtime",
         kind: Kind::Text,
@@ -515,6 +537,35 @@ pub const SPECS: [Spec; 20] = [
         ),
         per_role: false,
         levels: ONLY_PROJECT,
+    },
+    Spec {
+        key: "provider",
+        kind: Kind::Text,
+        about: "where an agent's runtime sends its model calls, from the providers that runtime \
+                takes; its group's agent's, else the runtime's first, when none is set; a \
+                runtime that takes none calls its own provider whatever this says",
+        agents: Agents::MayNot(WHERE_CALLS_GO),
+        per_role: true,
+        levels: EVERY_LEVEL,
+    },
+    Spec {
+        key: "aws_region",
+        kind: Kind::Text,
+        about: "the AWS region an agent on provider bedrock calls; its group's agent's, else \
+                the region of the AWS profile in the daemon's environment, when none is set",
+        agents: Agents::MayNot(WHERE_CALLS_GO),
+        per_role: true,
+        levels: EVERY_LEVEL,
+    },
+    Spec {
+        key: "background_model",
+        kind: Kind::Text,
+        about: "the model an agent on provider bedrock runs its background work on, as a model \
+                id, an inference profile id or an ARN; its group's agent's, else the runtime's \
+                own choice, when none is set",
+        agents: Agents::MayNot(WHERE_CALLS_GO),
+        per_role: true,
+        levels: EVERY_LEVEL,
     },
 ];
 
@@ -725,6 +776,9 @@ impl World {
     /// model for a runtime it does not have, and says which ones it has.
     pub fn check_choice(&self, key: &str, value: &Value) -> Result<(), String> {
         self.check_model_runtime(key)?;
+        if key == "provider" {
+            return self.check_provider(value);
+        }
         let Some(choice) = self.catalog.get(key) else {
             return Ok(());
         };
@@ -735,6 +789,40 @@ impl World {
                 choice.listed()
             )),
         }
+    }
+
+    /// Refuses a `provider` no runtime of this build takes, naming the ones
+    /// they take. A runtime that says nothing of what it takes takes any, as
+    /// it takes any model.
+    fn check_provider(&self, value: &Value) -> Result<(), String> {
+        let Some(runtimes) = self.catalog.get("runtime") else {
+            return Ok(());
+        };
+        if runtimes
+            .allowed
+            .iter()
+            .any(|r| !runtimes.takes.contains_key(r))
+        {
+            return Ok(());
+        }
+        let mut taken: Vec<&str> = Vec::new();
+        for p in runtimes.takes.values().flat_map(|t| &t.providers) {
+            if !taken.contains(&p.as_str()) {
+                taken.push(p);
+            }
+        }
+        if taken.iter().any(|p| *p == value.to_string()) {
+            return Ok(());
+        }
+        if taken.is_empty() {
+            return Err(format!(
+                "provider \"{value}\" is taken by no runtime in this build: none takes a provider"
+            ));
+        }
+        Err(format!(
+            "provider \"{value}\" is taken by no runtime in this build; they take: {}",
+            taken.join(", ")
+        ))
     }
 
     /// Refuses a `model.<runtime>` key whose runtime this build does not have.
@@ -1550,8 +1638,8 @@ mod level {
     }
 
     #[test]
-    fn only_a_person_sets_ci_investigate_permission_review_rounds_runner_runtime_setup_and_briefs()
-    {
+    fn only_a_person_sets_ci_investigate_permission_review_rounds_runner_runtime_setup_briefs_and_where_model_calls_go()
+     {
         let mut keys: Vec<&str> = specs()
             .filter(|s| matches!(s.agents, Agents::MayNot(_)))
             .map(|s| s.key)
@@ -1560,12 +1648,15 @@ mod level {
         assert_eq!(
             keys,
             [
+                "aws_region",
+                "background_model",
                 "brief",
                 "ci",
                 "investigate",
                 "merged_by",
                 "notify",
                 "permission",
+                "provider",
                 "review_rounds",
                 "runner",
                 "runtime",
@@ -1601,6 +1692,9 @@ mod level {
             "reminders",
             "starts",
             "brief",
+            "provider",
+            "aws_region",
+            "background_model",
         ];
         let every = [
             "review_rounds",
@@ -2479,6 +2573,9 @@ mod unknown_adapter {
                     runtime: "beta".into(),
                     model: "gpt-x".into(),
                     effort: None,
+                    provider: None,
+                    aws_region: None,
+                    background_model: None,
                 },
             )]
             .into(),
@@ -2495,6 +2592,7 @@ mod unknown_adapter {
             runtime: None,
             model: None,
             session_id: None,
+            provider: None,
         });
         let plan = |key: &str| Command::Plan {
             issue: IssueId::new("radar", "44"),

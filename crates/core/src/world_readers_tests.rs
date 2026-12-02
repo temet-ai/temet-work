@@ -172,6 +172,7 @@ fn an_agents_folder_is_its_work_folder_or_else_its_readers_folder() {
         runtime: None,
         model: None,
         session_id: None,
+        provider: None,
     });
     w.apply(&on_watch_12(started("reviewer-1", Role::Reviewer, "12")));
     w.apply(&Event::InvestigationStarted {
@@ -190,6 +191,7 @@ fn an_agents_folder_is_its_work_folder_or_else_its_readers_folder() {
         runtime: None,
         model: None,
         session_id: None,
+        provider: None,
     });
     let folder_of = |agent: &str| w.folder_of(&w.agents[&AgentId::new(agent)]);
     assert_eq!(folder_of("author-2"), Some("/srv/watch/w1".into()));

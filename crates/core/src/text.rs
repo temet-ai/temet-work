@@ -94,6 +94,22 @@ pub fn placed(a: &crate::model::Agent) -> String {
     format!(" on {issue}")
 }
 
+/// What an agent was started with, after its machine: `; alpha, opus,
+/// provider cloud`, each part it has. Empty for an agent from an older log,
+/// which names none.
+pub fn runs(a: &crate::model::Agent) -> String {
+    let parts: Vec<String> = [a.runtime.clone(), a.model.clone()]
+        .into_iter()
+        .flatten()
+        .chain(a.provider.iter().map(|p| format!("provider {p}")))
+        .collect();
+    if parts.is_empty() {
+        String::new()
+    } else {
+        format!("; {}", parts.join(", "))
+    }
+}
+
 /// An agent's state in a few words.
 pub fn agent_state(state: &AgentState) -> String {
     match state {
@@ -275,11 +291,12 @@ pub fn text(world: &World, problems: &BTreeMap<String, String>) -> String {
         let stopped = agent_stopped(world, &a.id).map_or_else(String::new, |s| format!("; {s}"));
         let _ = writeln!(
             out,
-            "  {}{}: {} (on {}){stopped}",
+            "  {}{}: {} (on {}{}){stopped}",
             a.id,
             placed(a),
             agent_state(&a.state),
-            a.machine
+            a.machine,
+            runs(a)
         );
     }
     let _ = writeln!(out, "Decisions");
@@ -554,6 +571,14 @@ fn role_line(world: &World, i: &Issue, step: Step) -> String {
             None => "the build's default runtime".to_string(),
         },
     }];
+    // A provider a setting gives, at any level, is the issue's own.
+    if let Some(p) = &chosen.provider {
+        what.push(if chosen.provider_set {
+            format!("provider {p} for this issue")
+        } else {
+            format!("provider {p}")
+        });
+    }
     what.push(match &chosen.model {
         Some(m) => own(m, agent.map(|a| a.model.as_str())),
         None => "its runtime's default model".to_string(),
@@ -1577,6 +1602,7 @@ Problems
                     runtime: None,
                     model: None,
                     session_id: None,
+                    provider: None,
                 },
             ]
         };
@@ -1932,6 +1958,7 @@ mod review_rounds {
             runtime: None,
             model: None,
             session_id: None,
+            provider: None,
         };
         let events = [
             Event::ProjectAdded {
@@ -2452,6 +2479,7 @@ mod person_stops {
             runtime: None,
             model: None,
             session_id: None,
+            provider: None,
         }
     }
 
@@ -2545,7 +2573,7 @@ mod person_stops {
 pub(crate) mod stages {
     use super::*;
     use crate::event::Event;
-    use crate::ids::{FolderId, IssueId, MachineId, MilestoneId, ProjectId};
+    use crate::ids::{AgentId, FolderId, IssueId, MachineId, MilestoneId, ProjectId};
     use crate::model::{AgentSpec, FolderKind, Role, Step};
     use crate::settings::{Choice, Scope, Value};
 
@@ -2559,6 +2587,9 @@ pub(crate) mod stages {
             runtime: runtime.into(),
             model: model.into(),
             effort: Some(effort.into()),
+            provider: None,
+            aws_region: None,
+            background_model: None,
         }
     }
 
@@ -2753,5 +2784,87 @@ pub(crate) mod stages {
         done.issues.get_mut(&rota("12")).expect("synced").stage = Stage::Done;
         let shown = issue(&done, &rota("12"), &unread).expect("known");
         assert!(!shown.contains("Roles:"), "{shown}");
+    }
+
+    #[test]
+    fn each_agent_and_each_roles_agent_shows_its_provider_beside_its_runtime_and_model() {
+        let mut w = split();
+        // alpha calls home, its first, or cloud; beta takes no provider.
+        let takes = |providers: &[&str]| crate::settings::Takes {
+            providers: providers.iter().map(ToString::to_string).collect(),
+            ..Default::default()
+        };
+        w.catalog.insert(
+            "runtime".into(),
+            Choice {
+                key: "runtime".into(),
+                allowed: vec!["alpha".into(), "beta".into()],
+                default: Some("alpha".into()),
+                takes: [
+                    ("alpha".to_string(), takes(&["home", "cloud"])),
+                    ("beta".to_string(), takes(&[])),
+                ]
+                .into(),
+            },
+        );
+        let unread = Err("not read here".into());
+        let shown = issue(&w, &rota("30"), &unread).expect("known");
+        assert!(
+            shown.contains(
+                "  refiner: deep of group planning: alpha, provider home, opus, effort high\n"
+            ),
+            "{shown}"
+        );
+        // A setting at any level is the issue's own; beta's author takes none.
+        w.apply(&Event::SettingSet {
+            scope: Scope::Global,
+            role: None,
+            key: "provider".into(),
+            value: Value::Text("cloud".into()),
+            by: "person".into(),
+        });
+        let shown = issue(&w, &rota("30"), &unread).expect("known");
+        assert!(
+            shown.contains(
+                "  refiner: deep of group planning: alpha, provider cloud for this issue, opus, \
+                 effort high\n"
+            ),
+            "{shown}"
+        );
+        assert!(
+            shown.contains("  author: coder of group makers: beta, gpt-x, effort medium\n"),
+            "{shown}"
+        );
+        // Each agent's line says what it started with; an older log's says nothing.
+        let started = |agent: &str, provider: Option<&str>| Event::AgentStarted {
+            agent: AgentId::new(agent),
+            group: GroupId::new("planning"),
+            role: Role::Refiner,
+            issue: Some(rota("30")),
+            machine: MachineId::new("morpork"),
+            folder: None,
+            secret_digest: None,
+            runtime: Some("alpha".into()),
+            model: Some("opus".into()),
+            session_id: None,
+            provider: provider.map(String::from),
+        };
+        w.apply(&started("refiner-1", Some("cloud")));
+        w.apply(&started("refiner-2", Some("home")));
+        w.apply(&started("refiner-3", None));
+        let old: Event = serde_json::from_str(
+            r#"{"AgentStarted":{"agent":"refiner-4","group":"planning","role":"Refiner","issue":{"project":"rota","key":"30"},"machine":"morpork","folder":null}}"#,
+        )
+        .expect("an older line reads");
+        w.apply(&old);
+        let all = text(&w, &BTreeMap::new());
+        for line in [
+            "  refiner-1 on rota#30: idle (on morpork; alpha, opus, provider cloud)\n",
+            "  refiner-2 on rota#30: idle (on morpork; alpha, opus, provider home)\n",
+            "  refiner-3 on rota#30: idle (on morpork; alpha, opus)\n",
+            "  refiner-4 on rota#30: idle (on morpork)\n",
+        ] {
+            assert!(all.contains(line), "{line}{all}");
+        }
     }
 }

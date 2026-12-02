@@ -30,6 +30,7 @@ fn started(agent: &str, role: Role) -> Event {
         runtime: None,
         model: None,
         session_id: None,
+        provider: None,
     }
 }
 

@@ -453,6 +453,10 @@ pub struct Agent {
     /// setting while it runs; this stays what it runs.
     #[serde(default)]
     pub model: Option<String>,
+    /// The provider its runtime sent its model calls to when it started; none
+    /// for a runtime that takes no provider, and for an agent from an older log.
+    #[serde(default)]
+    pub provider: Option<String>,
     /// The issue a person last moved it from onto `issue` (`temet-work
     /// assign`); none for an agent the loop put on its issue. Its terminal keeps
     /// the labels it started with; this record says which issue it works on.
@@ -695,6 +699,19 @@ pub struct AgentSpec {
     /// takes no effort.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub effort: Option<String>,
+    /// Where its runtime sends its model calls, for a runtime that takes a
+    /// provider; none for the runtime's first. A `provider` setting wins over
+    /// it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub provider: Option<String>,
+    /// The cloud region its provider calls, for a provider that has regions;
+    /// an `aws_region` setting wins over it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub aws_region: Option<String>,
+    /// The model its runtime runs background work on, for a provider that
+    /// takes one; a `background_model` setting wins over it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub background_model: Option<String>,
 }
 
 /// How many minutes a group waits after an investigation ends before it starts

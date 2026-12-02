@@ -281,6 +281,7 @@ fn an_agent_started_before_secrets_reads_with_no_digest_runtime_or_model_and_eac
         runtime: Some("hex".into()),
         model: Some("anthill".into()),
         session_id: None,
+        provider: None,
     };
     log.append(1, &event).expect("append");
     drop(log);
@@ -312,6 +313,7 @@ fn replaying_the_log_keeps_whether_an_ended_agent_had_lost_its_program() {
         runtime: None,
         model: None,
         session_id: None,
+        provider: None,
     });
     let working = applied(0, &events);
     assert_eq!(
@@ -364,6 +366,7 @@ fn replaying_the_log_keeps_an_agent_whose_terminal_never_started_ended_and_count
         runtime: None,
         model: None,
         session_id: None,
+        provider: None,
     });
     events.push(Event::AgentNotStarted {
         agent: author.clone(),
@@ -414,6 +417,7 @@ fn replaying_the_log_keeps_an_agents_limit_and_the_reset_it_was_continued_after(
             runtime: None,
             model: None,
             session_id: None,
+            provider: None,
         },
         limited.clone(),
     ]);
@@ -541,6 +545,7 @@ fn replaying_the_log_gives_the_same_check_states_replies_and_point_states_as_app
         runtime: None,
         model: None,
         session_id: None,
+        provider: None,
     };
     let mut setup = events();
     // The issue is being refined; its plan comes from the refiner's command.
@@ -705,6 +710,7 @@ fn a_persons_assign_and_unassign_and_a_moved_agents_brief_survive_the_log_and_re
         runtime: None,
         model: None,
         session_id: None,
+        provider: None,
     };
     let mut events = events();
     events.extend([

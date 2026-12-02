@@ -200,6 +200,47 @@ pub const PASSED_ON: [&str; 6] = [
     "GH_TOKEN",
 ];
 
+/// Variables a harness passes on from the daemon's environment to a session
+/// whose provider is Amazon Bedrock, and to no other: the AWS SDK's credential
+/// chain and region, as Claude Code's `docs/amazon-bedrock.md` lists them (a
+/// profile, keys, a Bedrock API key, the files a profile is read from, the
+/// role a machine or a container sets) and the certificates a proxy needs. A
+/// session on another provider gets none of them, so its model calls cannot
+/// reach an AWS account by accident.
+pub const AWS_PASSED_ON: [&str; 18] = [
+    "AWS_PROFILE",
+    "AWS_REGION",
+    "AWS_DEFAULT_REGION",
+    "AWS_ACCESS_KEY_ID",
+    "AWS_SECRET_ACCESS_KEY",
+    "AWS_SESSION_TOKEN",
+    "AWS_BEARER_TOKEN_BEDROCK",
+    "AWS_CONFIG_FILE",
+    "AWS_SHARED_CREDENTIALS_FILE",
+    "AWS_ROLE_ARN",
+    "AWS_ROLE_SESSION_NAME",
+    "AWS_WEB_IDENTITY_TOKEN_FILE",
+    "AWS_CONTAINER_CREDENTIALS_RELATIVE_URI",
+    "AWS_CONTAINER_CREDENTIALS_FULL_URI",
+    "AWS_CONTAINER_AUTHORIZATION_TOKEN",
+    "AWS_CONTAINER_AUTHORIZATION_TOKEN_FILE",
+    "AWS_EC2_METADATA_DISABLED",
+    "AWS_CA_BUNDLE",
+];
+
+/// The [`AWS_PASSED_ON`] variables `get` finds and that are not empty.
+pub fn aws_passed_on_from(get: impl Fn(&str) -> Option<String>) -> Vec<(String, String)> {
+    found(&AWS_PASSED_ON, get)
+}
+
+/// Each of `names` that `get` finds and that is not empty, in order.
+fn found(names: &[&str], get: impl Fn(&str) -> Option<String>) -> Vec<(String, String)> {
+    names
+        .iter()
+        .filter_map(|k| get(k).filter(|v| !v.is_empty()).map(|v| (k.to_string(), v)))
+        .collect()
+}
+
 /// The [`PASSED_ON`] variables the daemon has, as `(name, value)` pairs.
 pub fn passed_on_env() -> Vec<(String, String)> {
     passed_on_from(|k| std::env::var(k).ok())
@@ -207,10 +248,7 @@ pub fn passed_on_env() -> Vec<(String, String)> {
 
 /// The [`PASSED_ON`] variables `get` finds and that are not empty.
 pub fn passed_on_from(get: impl Fn(&str) -> Option<String>) -> Vec<(String, String)> {
-    PASSED_ON
-        .iter()
-        .filter_map(|k| get(k).filter(|v| !v.is_empty()).map(|v| (k.to_string(), v)))
-        .collect()
+    found(&PASSED_ON, get)
 }
 
 /// A harness for tests: `fake-agent [--model M] [--effort E] --permission P
@@ -279,6 +317,9 @@ pub mod contract {
             permission: "auto".into(),
             folder: None,
             session_id: None,
+            provider: None,
+            aws_region: None,
+            background_model: None,
         }
     }
 
@@ -300,6 +341,7 @@ pub mod contract {
             return Err("the brief's model reaches the program".into());
         }
         effort(runtime, &with_model)?;
+        provider(runtime)?;
         let folder = std::path::Path::new("/contract/folder");
         if let Some(trust) = runtime.trust_program(folder)
             && !trust.argv.iter().any(|a| a == "/contract/folder")
@@ -334,6 +376,47 @@ pub mod contract {
             return Err(
                 "the program that reads a session names its runtime, folder and session id".into(),
             );
+        }
+        Ok(())
+    }
+
+    /// Checks that a runtime which takes providers passes the brief's on: each
+    /// provider it takes starts a program of its own, which the brief's model
+    /// still reaches, in an argument or a variable. A runtime that takes none
+    /// starts the same program with a provider as without one (decision 161).
+    fn provider(runtime: &dyn Harness) -> Result<(), String> {
+        let named = |provider: Option<&str>| Brief {
+            provider: provider.map(String::from),
+            ..brief(Some("contract-model"))
+        };
+        let without = runtime.program(&named(None));
+        let providers = runtime.takes().providers;
+        if providers.is_empty() {
+            if runtime.program(&named(Some("contract-provider"))) != without {
+                return Err("a runtime that takes no provider passes none on".into());
+            }
+            return Ok(());
+        }
+        let mut seen: Vec<super::Program> = Vec::new();
+        for provider in &providers {
+            let program = runtime.program(&named(Some(provider)));
+            let model = program.argv.iter().any(|a| a.contains("contract-model"))
+                || program
+                    .env
+                    .iter()
+                    .any(|(_, v)| v.contains("contract-model"));
+            if !model {
+                return Err(format!(
+                    "the brief's model reaches the program on provider {provider}"
+                ));
+            }
+            if seen.contains(&program) {
+                return Err(format!(
+                    "the brief's provider {provider} reaches the program: it starts the same \
+                     program as another provider"
+                ));
+            }
+            seen.push(program);
         }
         Ok(())
     }
@@ -671,6 +754,24 @@ impl Part for Harnesses {
             Ok(r) => r,
             Err(e) => return Outcome::Failed(e),
         };
+        let mut launch = launch;
+        // A runtime that takes no provider calls its own whatever the settings
+        // say (decision 161), so it is given none. One that takes providers
+        // starts on none it does not take.
+        let takes = runtime.takes();
+        if takes.providers.is_empty() {
+            launch.brief.provider = None;
+            launch.brief.aws_region = None;
+            launch.brief.background_model = None;
+        } else if let Some(provider) = &launch.brief.provider
+            && let Err(e) = takes.check_provider(runtime.id(), provider)
+        {
+            let whose = match &launch.brief.issue {
+                Some(issue) => format!("{issue}'s {}", launch.brief.role.name()),
+                None => format!("{}'s {}", launch.group, launch.brief.role.name()),
+            };
+            return Outcome::Failed(format!("cannot start {whose}: {e}"));
+        }
         // An agent that holds no work folder, a reader, runs in its readers'
         // folder, which is made before it starts. An author's work folder is a
         // checkout that is already there, and is never made. Making and trusting
@@ -689,7 +790,6 @@ impl Part for Harnesses {
             }
             None => None,
         };
-        let mut launch = launch;
         let takes_id = runtime.takes_session_id();
         let id = runtime.id();
         if takes_id {
@@ -894,6 +994,7 @@ mod tests {
                 runtime: Some(runtime.into()),
                 model: None,
                 session_id,
+                provider: None,
             };
         world.apply_at(
             1_795_000_000_000,
@@ -990,6 +1091,151 @@ mod tests {
             ]
         );
         assert!(passed_on_from(|_| None).is_empty());
+    }
+
+    /// Calls `home`, its first, or `cloud`, which it names in its program.
+    struct Picky;
+    impl Harness for Picky {
+        fn id(&self) -> &'static str {
+            "picky"
+        }
+        fn is_default(&self) -> bool {
+            true
+        }
+        fn takes(&self) -> Takes {
+            Takes {
+                providers: vec!["home".into(), "cloud".into()],
+                ..FakeHarness.takes()
+            }
+        }
+        fn program(&self, brief: &Brief) -> Program {
+            let mut program = FakeHarness.program(brief);
+            program.env.extend(
+                brief
+                    .provider
+                    .iter()
+                    .map(|p| ("PROVIDER".to_string(), p.clone())),
+            );
+            program
+        }
+    }
+
+    #[test]
+    fn a_provider_its_runtime_does_not_take_fails_the_start_and_one_that_takes_none_gets_none() {
+        use temet_work_core::Event;
+        use temet_work_core::settings::{Scope, Value};
+        let mut world = world_with_issue();
+        let set = |key: &str, value: &str| Event::SettingSet {
+            scope: Scope::Global,
+            role: None,
+            key: key.into(),
+            value: Value::Text(value.into()),
+            by: "person".into(),
+        };
+        world.apply(&set("provider", "elsewhere"));
+        world.apply(&set("aws_region", "ankh-east-1"));
+        let mut part = Harnesses::default();
+        part.add(Box::new(Picky));
+        assert_eq!(
+            part.carry_out(&start(Role::Refiner, "1"), &world, 0),
+            Outcome::Failed(
+                "cannot start ankh#1's refiner: provider elsewhere is not one picky takes; it \
+                 takes home, cloud"
+                    .into()
+            )
+        );
+        world.apply(&set("provider", "cloud"));
+        let Outcome::Done { effects, .. } = part.carry_out(&start(Role::Refiner, "1"), &world, 0)
+        else {
+            panic!("not done");
+        };
+        let [
+            Effect::Run {
+                launch, program, ..
+            },
+        ] = effects.as_slice()
+        else {
+            panic!("{effects:?}");
+        };
+        assert_eq!(launch.brief.provider.as_deref(), Some("cloud"));
+        assert!(program.env.contains(&("PROVIDER".into(), "cloud".into())));
+        // A runtime that takes no provider calls its own: none reaches it.
+        let mut part = Harnesses::default();
+        part.add(Box::new(FakeHarness));
+        let Outcome::Done { effects, .. } = part.carry_out(&start(Role::Refiner, "1"), &world, 0)
+        else {
+            panic!("not done");
+        };
+        let [Effect::Run { launch, .. }] = effects.as_slice() else {
+            panic!("{effects:?}");
+        };
+        assert_eq!(
+            (
+                &launch.brief.provider,
+                &launch.brief.aws_region,
+                &launch.brief.background_model
+            ),
+            (&None, &None, &None)
+        );
+    }
+
+    #[test]
+    fn the_contract_checks_that_a_runtime_taking_providers_passes_them_on() {
+        assert_eq!(contract::check(&Picky), Ok(()));
+        /// Takes providers and drops them.
+        struct Deaf;
+        impl Harness for Deaf {
+            fn id(&self) -> &'static str {
+                "deaf"
+            }
+            fn takes(&self) -> Takes {
+                Picky.takes()
+            }
+            fn program(&self, brief: &Brief) -> Program {
+                FakeHarness.program(brief)
+            }
+        }
+        assert_eq!(
+            contract::check(&Deaf),
+            Err(
+                "the brief's provider cloud reaches the program: it starts the same program as \
+                 another provider"
+                    .into()
+            )
+        );
+        /// Takes none and passes one on all the same.
+        struct Leaks;
+        impl Harness for Leaks {
+            fn id(&self) -> &'static str {
+                "leaks"
+            }
+            fn takes(&self) -> Takes {
+                FakeHarness.takes()
+            }
+            fn program(&self, brief: &Brief) -> Program {
+                Picky.program(brief)
+            }
+        }
+        assert_eq!(
+            contract::check(&Leaks),
+            Err("a runtime that takes no provider passes none on".into())
+        );
+    }
+
+    #[test]
+    fn the_aws_variables_are_passed_on_only_when_set_and_not_empty() {
+        let got = aws_passed_on_from(|k| match k {
+            "AWS_PROFILE" => Some("night-watch".into()),
+            "AWS_REGION" => Some(String::new()),
+            "GITHUB_TOKEN" => Some("not mine".into()),
+            _ => None,
+        });
+        assert_eq!(
+            got,
+            [("AWS_PROFILE".to_string(), "night-watch".to_string())]
+        );
+        // None of them is in the list every agent gets.
+        assert!(AWS_PASSED_ON.iter().all(|k| !PASSED_ON.contains(k)));
     }
 
     #[test]
@@ -1135,6 +1381,9 @@ mod tests {
                         runtime: (*runtime).into(),
                         model: (*model).into(),
                         effort: effort.map(String::from),
+                        provider: None,
+                        aws_region: None,
+                        background_model: None,
                     };
                     (*role, spec)
                 })
@@ -1260,6 +1509,9 @@ mod tests {
             permission: "plan".into(),
             folder: None,
             session_id: None,
+            provider: None,
+            aws_region: None,
+            background_model: None,
         };
         assert_eq!(
             part.program("fake", &brief).map(|p| p.argv),
@@ -1661,6 +1913,9 @@ mod tests {
                         runtime: "other".into(),
                         model: "librarian".into(),
                         effort: None,
+                        provider: None,
+                        aws_region: None,
+                        background_model: None,
                     },
                 )]
                 .into(),

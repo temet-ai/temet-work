@@ -18,6 +18,10 @@
 //! (`HTTPS_PROXY`, `NO_PROXY`, `NODE_EXTRA_CA_CERTS`) and the code host's sign-in
 //! (`GITHUB_TOKEN`, `GH_TOKEN`), without which `gh` cannot read an issue or open a
 //! pull request.
+//!
+//! The `provider` setting says where its model calls go: `anthropic`, the
+//! default, or `bedrock`, Amazon Bedrock in the person's own AWS account
+//! ([`program_from`]). Only a Bedrock session gets the AWS sign-in variables.
 
 //! Claude Code asks whether to trust a folder the first time it starts there, and
 //! has no flag or setting that skips the question, so [`Claude::trust`] answers it
@@ -34,10 +38,27 @@ use ::harness::{Brief, Harness, Program, Reading, Session, Takes};
 
 pub mod usage;
 
-/// The models Claude Code takes: its aliases, and full model names.
-pub const MODELS: [&str; 7] = [
-    "opus", "sonnet", "haiku", "fable", "opusplan", "default", "claude-*",
+/// The models Claude Code takes: its aliases, full model names, and on Amazon
+/// Bedrock a model id or an inference profile id (`anthropic.claude-...`,
+/// `us.anthropic.claude-...`) or an inference profile's ARN.
+pub const MODELS: [&str; 9] = [
+    "opus",
+    "sonnet",
+    "haiku",
+    "fable",
+    "opusplan",
+    "default",
+    "claude-*",
+    "*anthropic.claude-*",
+    "arn:*:bedrock:*",
 ];
+
+/// Where it sends its model calls, each a `provider` value, its default
+/// first: Anthropic's API, or Amazon Bedrock in the person's own AWS account.
+pub const PROVIDERS: [&str; 2] = ["anthropic", "bedrock"];
+
+/// The provider whose calls go to Amazon Bedrock.
+pub const BEDROCK: &str = "bedrock";
 
 /// The efforts `--effort` takes.
 pub const EFFORTS: [&str; 5] = ["low", "medium", "high", "xhigh", "max"];
@@ -71,32 +92,12 @@ impl Harness for Claude {
             models: MODELS.map(String::from).to_vec(),
             efforts: EFFORTS.map(String::from).to_vec(),
             permissions: PERMISSIONS.map(String::from).to_vec(),
+            providers: PROVIDERS.map(String::from).to_vec(),
         }
     }
 
     fn program(&self, brief: &Brief) -> Program {
-        let mut argv = vec![
-            "claude".to_string(),
-            "--permission-mode".to_string(),
-            brief.permission.clone(),
-        ];
-        if let Some(model) = &brief.model {
-            argv.push("--model".into());
-            argv.push(model.clone());
-        }
-        if let Some(effort) = &brief.effort {
-            argv.push("--effort".into());
-            argv.push(effort.clone());
-        }
-        if let Some(id) = &brief.session_id {
-            argv.push("--session-id".into());
-            argv.push(id.clone());
-        }
-        argv.push(brief.task.clone());
-        Program {
-            argv,
-            env: ::harness::passed_on_env(),
-        }
+        program_from(brief, |k| std::env::var(k).ok())
     }
 
     fn takes_session_id(&self) -> bool {
@@ -126,6 +127,61 @@ impl Harness for Claude {
     fn trust_program(&self, folder: &Path) -> Option<Program> {
         Some(::harness::trust_folder_program(self.id(), folder))
     }
+}
+
+/// The program that starts an agent with `brief`, with the variables passed
+/// on from the environment `get` reads, the daemon's own in a real start.
+///
+/// On Bedrock (`provider` bedrock) Claude Code reads its model from
+/// `ANTHROPIC_MODEL`, which takes a model id, an inference profile id or an
+/// ARN as written, so the model goes there and not to `--model`. The program
+/// also gets `CLAUDE_CODE_USE_BEDROCK=1`, the region the settings name as
+/// `AWS_REGION` (in place of the daemon's), the background model as
+/// `ANTHROPIC_DEFAULT_HAIKU_MODEL`, and the AWS sign-in variables the daemon has
+/// ([`::harness::AWS_PASSED_ON`]). On Anthropic, or with no provider, it gets
+/// none of them and the model goes to `--model`.
+pub fn program_from(brief: &Brief, get: impl Fn(&str) -> Option<String>) -> Program {
+    let bedrock = brief.provider.as_deref() == Some(BEDROCK);
+    let mut argv = vec![
+        "claude".to_string(),
+        "--permission-mode".to_string(),
+        brief.permission.clone(),
+    ];
+    if let Some(model) = brief.model.as_ref().filter(|_| !bedrock) {
+        argv.push("--model".into());
+        argv.push(model.clone());
+    }
+    if let Some(effort) = &brief.effort {
+        argv.push("--effort".into());
+        argv.push(effort.clone());
+    }
+    if let Some(id) = &brief.session_id {
+        argv.push("--session-id".into());
+        argv.push(id.clone());
+    }
+    argv.push(brief.task.clone());
+    let mut env = ::harness::passed_on_from(&get);
+    if bedrock {
+        let region = brief.aws_region.as_ref();
+        env.extend(
+            ::harness::aws_passed_on_from(&get)
+                .into_iter()
+                .filter(|(k, _)| !(k == "AWS_REGION" && region.is_some())),
+        );
+        env.push(("CLAUDE_CODE_USE_BEDROCK".into(), "1".into()));
+        let mut put = |name: &str, value: Option<&String>| {
+            if let Some(value) = value {
+                env.push((name.into(), value.clone()));
+            }
+        };
+        put("AWS_REGION", region);
+        put("ANTHROPIC_MODEL", brief.model.as_ref());
+        put(
+            "ANTHROPIC_DEFAULT_HAIKU_MODEL",
+            brief.background_model.as_ref(),
+        );
+    }
+    Program { argv, env }
 }
 
 /// Marks `folder` trusted in Claude Code's user file `file`. Only that folder's
@@ -297,6 +353,9 @@ mod tests {
             permission: "auto".into(),
             folder: None,
             session_id: None,
+            provider: None,
+            aws_region: None,
+            background_model: None,
         }
     }
 
@@ -343,16 +402,218 @@ mod tests {
         for model in ["opus", "fable", "opusplan", "claude-sonnet-4-6"] {
             assert_eq!(takes.check_model("claude", model), Ok(()), "{model}");
         }
+        for model in [
+            "anthropic.claude-sonnet-4-6",
+            "us.anthropic.claude-sonnet-4-6",
+            "eu.anthropic.claude-haiku-4-5-20251001-v1:0",
+            "arn:aws:bedrock:us-east-2:123456789012:application-inference-profile/watch",
+        ] {
+            assert_eq!(takes.check_model("claude", model), Ok(()), "{model}");
+        }
         assert_eq!(
             takes.check_model("claude", "gpt-5-codex"),
             Err(
                 "gpt-5-codex is not a model claude takes; it takes opus, sonnet, haiku, fable, \
-                 opusplan, default, claude-*"
+                 opusplan, default, claude-*, *anthropic.claude-*, arn:*:bedrock:*"
                     .into()
             )
         );
+        assert_eq!(takes.providers, ["anthropic", "bedrock"]);
+        assert_eq!(takes.check_provider("claude", "bedrock"), Ok(()));
+        assert_eq!(
+            takes.check_provider("claude", "vertex"),
+            Err("provider vertex is not one claude takes; it takes anthropic, bedrock".into())
+        );
         assert!(takes.check_effort("claude", "minimal").is_err());
         assert_eq!(takes.check_permission("claude", "dontAsk"), Ok(()));
+    }
+
+    /// The variables Bedrock adds, which an Anthropic agent never has.
+    const BEDROCK_VARS: [&str; 4] = [
+        "CLAUDE_CODE_USE_BEDROCK",
+        "AWS_REGION",
+        "ANTHROPIC_MODEL",
+        "ANTHROPIC_DEFAULT_HAIKU_MODEL",
+    ];
+
+    /// A daemon's environment with the code host's sign-in and an AWS profile,
+    /// region and session's keys.
+    fn daemon(k: &str) -> Option<String> {
+        Some(
+            match k {
+                "GITHUB_TOKEN" => "gh-vimes",
+                "AWS_PROFILE" => "night-watch",
+                "AWS_REGION" => "eu-west-2",
+                "AWS_ACCESS_KEY_ID" => "AKIAVIMES",
+                "AWS_SECRET_ACCESS_KEY" => "secret-of-the-watch",
+                "AWS_SESSION_TOKEN" => "session-of-the-watch",
+                "AWS_BEARER_TOKEN_BEDROCK" => "bearer-of-the-watch",
+                "AWS_CONTAINER_AUTHORIZATION_TOKEN" => "container-of-the-watch",
+                // Empty: not passed on.
+                "AWS_DEFAULT_REGION" => "",
+                _ => return None,
+            }
+            .to_string(),
+        )
+    }
+
+    fn pairs(env: &[(String, String)]) -> Vec<(&str, &str)> {
+        env.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect()
+    }
+
+    fn on(provider: Option<&str>, model: &str) -> Brief {
+        Brief {
+            provider: provider.map(String::from),
+            model: Some(model.into()),
+            ..brief()
+        }
+    }
+
+    #[test]
+    fn on_bedrock_the_model_goes_to_anthropic_model_as_written_with_no_model_flag() {
+        for model in [
+            "anthropic.claude-sonnet-4-6",
+            "us.anthropic.claude-sonnet-4-6",
+            "arn:aws:bedrock:us-east-2:123456789012:application-inference-profile/watch",
+        ] {
+            let program = program_from(&on(Some("bedrock"), model), |_| None);
+            assert_eq!(
+                program.argv,
+                ["claude", "--permission-mode", "auto", "do it"],
+                "{model}"
+            );
+            assert_eq!(
+                pairs(&program.env),
+                [("CLAUDE_CODE_USE_BEDROCK", "1"), ("ANTHROPIC_MODEL", model)],
+                "{model}"
+            );
+        }
+    }
+
+    #[test]
+    fn on_bedrock_the_region_and_background_model_are_passed_when_named() {
+        let brief = Brief {
+            aws_region: Some("us-east-1".into()),
+            background_model: Some("us.anthropic.claude-haiku-4-5-20251001-v1:0".into()),
+            effort: Some("high".into()),
+            ..on(Some("bedrock"), "us.anthropic.claude-sonnet-4-6")
+        };
+        let program = program_from(&brief, |_| None);
+        assert_eq!(
+            program.argv,
+            [
+                "claude",
+                "--permission-mode",
+                "auto",
+                "--effort",
+                "high",
+                "do it"
+            ]
+        );
+        assert_eq!(
+            pairs(&program.env),
+            [
+                ("CLAUDE_CODE_USE_BEDROCK", "1"),
+                ("AWS_REGION", "us-east-1"),
+                ("ANTHROPIC_MODEL", "us.anthropic.claude-sonnet-4-6"),
+                (
+                    "ANTHROPIC_DEFAULT_HAIKU_MODEL",
+                    "us.anthropic.claude-haiku-4-5-20251001-v1:0"
+                ),
+            ]
+        );
+    }
+
+    #[test]
+    fn on_bedrock_the_daemons_aws_sign_in_is_passed_on_and_a_named_region_replaces_its_own() {
+        let bedrock = on(Some("bedrock"), "us.anthropic.claude-sonnet-4-6");
+        assert_eq!(
+            pairs(&program_from(&bedrock, daemon).env),
+            [
+                ("GITHUB_TOKEN", "gh-vimes"),
+                ("AWS_PROFILE", "night-watch"),
+                ("AWS_REGION", "eu-west-2"),
+                ("AWS_ACCESS_KEY_ID", "AKIAVIMES"),
+                ("AWS_SECRET_ACCESS_KEY", "secret-of-the-watch"),
+                ("AWS_SESSION_TOKEN", "session-of-the-watch"),
+                ("AWS_BEARER_TOKEN_BEDROCK", "bearer-of-the-watch"),
+                (
+                    "AWS_CONTAINER_AUTHORIZATION_TOKEN",
+                    "container-of-the-watch"
+                ),
+                ("CLAUDE_CODE_USE_BEDROCK", "1"),
+                ("ANTHROPIC_MODEL", "us.anthropic.claude-sonnet-4-6"),
+            ]
+        );
+        let named = Brief {
+            aws_region: Some("us-east-1".into()),
+            ..bedrock
+        };
+        let env = program_from(&named, daemon).env;
+        let regions: Vec<&str> = env
+            .iter()
+            .filter(|(k, _)| k == "AWS_REGION")
+            .map(|(_, v)| v.as_str())
+            .collect();
+        assert_eq!(regions, ["us-east-1"], "the config's region, once");
+    }
+
+    #[test]
+    fn an_anthropic_agent_gets_its_model_as_a_flag_and_no_bedrock_or_aws_variable() {
+        for provider in [None, Some("anthropic")] {
+            let brief = Brief {
+                aws_region: Some("us-east-1".into()),
+                background_model: Some("haiku".into()),
+                ..on(provider, "opus")
+            };
+            let program = program_from(&brief, daemon);
+            assert_eq!(
+                program.argv,
+                [
+                    "claude",
+                    "--permission-mode",
+                    "auto",
+                    "--model",
+                    "opus",
+                    "do it"
+                ],
+                "{provider:?}"
+            );
+            assert_eq!(
+                pairs(&program.env),
+                [("GITHUB_TOKEN", "gh-vimes")],
+                "{provider:?}"
+            );
+            assert!(
+                program
+                    .env
+                    .iter()
+                    .all(|(k, _)| !BEDROCK_VARS.contains(&k.as_str()) && !k.starts_with("AWS_")),
+                "{provider:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_programs_debug_form_holds_no_secret_value() {
+        let program = program_from(
+            &on(Some("bedrock"), "us.anthropic.claude-sonnet-4-6"),
+            daemon,
+        );
+        let shown = format!("{program:?}");
+        for secret in [
+            "secret-of-the-watch",
+            "session-of-the-watch",
+            "bearer-of-the-watch",
+            "container-of-the-watch",
+            "gh-vimes",
+        ] {
+            assert!(!shown.contains(secret), "{secret} in {shown}");
+        }
+        assert!(
+            shown.contains("night-watch"),
+            "a profile's name is shown: {shown}"
+        );
     }
 
     #[test]

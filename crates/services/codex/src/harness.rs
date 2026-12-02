@@ -109,6 +109,8 @@ impl Harness for Codex {
             models: MODELS.map(String::from).to_vec(),
             efforts: EFFORTS.map(String::from).to_vec(),
             permissions: PERMISSIONS.iter().map(|(p, _)| p.to_string()).collect(),
+            // It calls its own provider: no `provider` setting moves it.
+            providers: Vec::new(),
         }
     }
 
@@ -150,6 +152,9 @@ mod tests {
             permission: "auto".into(),
             folder: None,
             session_id: None,
+            provider: None,
+            aws_region: None,
+            background_model: None,
         }
     }
 
