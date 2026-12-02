@@ -222,6 +222,11 @@ impl FakeRunner {
         self.fake().end_in_error(terminal, line);
     }
 
+    /// Puts a terminal in a turn, as an agent that took text in.
+    pub fn work(&mut self, terminal: &TerminalId) {
+        self.fake().set(terminal, Status::Working);
+    }
+
     /// Makes a terminal report no status, as an agent does before its first
     /// report and a plain shell always does.
     pub fn no_status(&mut self, terminal: &TerminalId) {

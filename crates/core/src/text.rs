@@ -107,6 +107,7 @@ pub fn agent_state(state: &AgentState) -> String {
         AgentState::Errored { line, .. } if line.is_empty() => "error".into(),
         AgentState::Errored { line, .. } => format!("error: {line}"),
         AgentState::Ended => "ended".into(),
+        AgentState::Unknown => "unknown".into(),
     }
 }
 
