@@ -11,13 +11,43 @@ use temet_work_core::files::{self, AddAnswers, Question};
 use temet_work_core::model::Step;
 
 /// A fresh folder for one test.
-fn folder(name: &str) -> PathBuf {
-    let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR"))
-        .join("onboard")
-        .join(name);
+/// A test's own folder, removed when the test ends. Its git repositories live
+/// on tmpfs (`/dev/shm`) where the machine has it: on a disk other tests are
+/// writing to, as on CI, each git command can wait seconds, and the suite's
+/// time with it.
+struct Folder(PathBuf);
+
+impl std::ops::Deref for Folder {
+    type Target = PathBuf;
+    fn deref(&self) -> &PathBuf {
+        &self.0
+    }
+}
+
+impl AsRef<Path> for Folder {
+    fn as_ref(&self) -> &Path {
+        &self.0
+    }
+}
+
+impl Drop for Folder {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+fn folder(name: &str) -> Folder {
+    let shm = Path::new("/dev/shm");
+    let dir = if shm.is_dir() {
+        shm.join(format!("temet-work-onboard-{}-{name}", std::process::id()))
+    } else {
+        PathBuf::from(env!("CARGO_TARGET_TMPDIR"))
+            .join("onboard")
+            .join(name)
+    };
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).expect("folder");
-    dir
+    Folder(dir)
 }
 
 fn git(dir: &Path, args: &[&str]) {

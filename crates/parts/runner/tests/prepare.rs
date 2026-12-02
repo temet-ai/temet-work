@@ -3,9 +3,11 @@
 //! git repositories in a temporary folder by a runner that runs each program
 //! on this machine, and sent to another machine through the fake runner.
 //!
-//! Each git test makes its own repositories under `CARGO_TARGET_TMPDIR`: a
-//! bare `origin.git` with a `main` branch, made from `seed`, and the person's
-//! clone of it, `watch`. Every git command runs with no global or system
+//! Each git test makes its own repositories in a folder of its own, on tmpfs
+//! (`/dev/shm`) where the machine has it and else under `CARGO_TARGET_TMPDIR`,
+//! removed when the test ends: a bare `origin.git` with a `main` branch, made
+//! from `seed`, and the person's clone of it, `watch`. On a disk other tests
+//! are writing to, as on CI, each git command can wait seconds. Every git command runs with no global or system
 //! configuration, so the person's own settings, hooks and signing stay out.
 
 use std::path::{Path, PathBuf};
@@ -144,6 +146,12 @@ struct Repos {
     watch: PathBuf,
 }
 
+impl Drop for Repos {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.root);
+    }
+}
+
 impl Repos {
     /// A worktree's place under the test's folder, made by the part.
     fn worktree(&self, n: u32) -> PathBuf {
@@ -181,9 +189,14 @@ fn git_status(dir: &Path, args: &[&str]) -> (bool, String, String) {
 /// `seed` with one commit on `main`, the bare `origin.git` cloned from it and
 /// the person's clone `watch`, in a folder of the test's own.
 fn repos(case: &str) -> Repos {
-    let root = PathBuf::from(env!("CARGO_TARGET_TMPDIR"))
-        .join("prepare")
-        .join(case);
+    let shm = Path::new("/dev/shm");
+    let root = if shm.is_dir() {
+        shm.join(format!("temet-work-prepare-{}-{case}", std::process::id()))
+    } else {
+        PathBuf::from(env!("CARGO_TARGET_TMPDIR"))
+            .join("prepare")
+            .join(case)
+    };
     let _ = std::fs::remove_dir_all(&root);
     std::fs::create_dir_all(&root).expect("the test's folder");
     let r = Repos {

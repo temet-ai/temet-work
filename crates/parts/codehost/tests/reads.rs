@@ -20,12 +20,41 @@ use temet_work_core::model::{Plan, Stage};
 use temet_work_core::settings::{Scope, Value};
 use temet_work_core::{Answer, At, Command, Effect, Event, Outcome, Part, World};
 
+/// A test's own folder, removed when the test ends. Its git repositories live
+/// on tmpfs (`/dev/shm`) where the machine has it: on a disk other tests are
+/// writing to, as on CI, each git command can wait seconds.
+struct Scratch(PathBuf);
+
+impl std::ops::Deref for Scratch {
+    type Target = PathBuf;
+    fn deref(&self) -> &PathBuf {
+        &self.0
+    }
+}
+
+impl AsRef<Path> for Scratch {
+    fn as_ref(&self) -> &Path {
+        &self.0
+    }
+}
+
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
 /// A folder of its own for test `name`, empty.
-fn scratch(name: &str) -> PathBuf {
-    let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!("reads-{name}"));
+fn scratch(name: &str) -> Scratch {
+    let shm = Path::new("/dev/shm");
+    let dir = if shm.is_dir() {
+        shm.join(format!("temet-work-reads-{}-{name}", std::process::id()))
+    } else {
+        PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!("reads-{name}"))
+    };
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).expect("scratch folder");
-    dir
+    Scratch(dir)
 }
 
 /// Runs git in `dir` with a fixed author and none of the person's hooks or
