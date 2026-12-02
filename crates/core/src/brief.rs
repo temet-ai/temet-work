@@ -443,6 +443,20 @@ pub fn moved(
     with_rules(parts, rules.own, rules.kept)
 }
 
+/// What an agent of `role` on `issue` is told when it carries on the session of
+/// `from`, whose program was lost: its first prompt in that session, which
+/// already holds its brief and its work so far.
+pub fn resume_message(role: Role, issue: &IssueId, from: &crate::ids::AgentId) -> String {
+    format!(
+        "Your program was lost (as to a reboot, a signal or the terminal server stopping) and \
+         has been started again in this same session. You are still the {role} of {issue}, \
+         now in place of {from}. Carry on from where you were: check what you had done (the \
+         files, the branch, the pull request) before you go on. `temet-work issue {issue}` \
+         prints the issue and its state again.",
+        role = role.name(),
+    )
+}
+
 /// The parts of the brief for an agent of `role` on `issue`, before the
 /// [`STOP`] paragraph and the kept rules ([`with_rules`]).
 fn role_parts(

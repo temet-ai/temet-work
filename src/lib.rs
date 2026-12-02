@@ -168,6 +168,24 @@ pub fn agent_program(
     }
 }
 
+/// Whether the runtime `runtime` can resume its session `id` in `folder` on this
+/// machine: the id has the runtime's form and the session's own file is where
+/// a resume there looks. `temet-work has-session` runs this; the daemon runs
+/// that on the agent's machine before it resumes a lost agent's session.
+#[cfg_attr(not(feature = "harness"), allow(unused_variables))]
+pub fn has_session(runtime: &str, folder: &Path, id: &str) -> Result<(), String> {
+    #[cfg(feature = "harness")]
+    {
+        harnesses().has_session(runtime, folder, id)
+    }
+    #[cfg(not(feature = "harness"))]
+    {
+        Err(format!(
+            "no runtime \"{runtime}\" in this build: it was built without runtimes"
+        ))
+    }
+}
+
 /// An agent's session as `temet-work agent-usage` is told it: what the daemon
 /// knows that finds the session's own file.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -184,9 +202,11 @@ pub struct AgentSession {
 
 /// The latest reading of an agent's session for the runtime `runtime`, from
 /// the runtime's own files on this machine, as one line of JSON; `None` when
-/// they say nothing about it. `temet-work agent-usage` runs this; the daemon
-/// runs that on the agent's machine. It reads only the fields that count
-/// tokens, and writes nothing.
+/// they say nothing about it. For a session started with no id, the line also
+/// gives the id the runtime's files hold for it (`session_id`), when they hold
+/// one. `temet-work agent-usage` runs this; the daemon runs that on the agent's
+/// machine. It reads only the fields that count tokens and the session's id,
+/// and writes nothing.
 #[cfg_attr(not(feature = "harness"), allow(unused_variables))]
 pub fn agent_usage(runtime: &str, session: &AgentSession) -> Result<Option<String>, String> {
     #[cfg(feature = "harness")]
@@ -197,10 +217,18 @@ pub fn agent_usage(runtime: &str, session: &AgentSession) -> Result<Option<Strin
             task_sha256: session.task_sha256.clone(),
             session_id: session.session_id.clone(),
         };
-        harnesses()
-            .usage(runtime, &session)?
-            .map(|r| serde_json::to_string(&r).map_err(|e| e.to_string()))
-            .transpose()
+        let part = harnesses();
+        let reading = part.usage(runtime, &session)?;
+        let found = part.found_session_id(runtime, &session)?;
+        let mut line = match reading {
+            Some(r) => serde_json::to_value(r).map_err(|e| e.to_string())?,
+            None if found.is_some() => serde_json::json!({}),
+            None => return Ok(None),
+        };
+        if let (Some(id), Some(fields)) = (found, line.as_object_mut()) {
+            fields.insert("session_id".into(), id.into());
+        }
+        Ok(Some(line.to_string()))
     }
     #[cfg(not(feature = "harness"))]
     {

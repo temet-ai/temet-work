@@ -335,6 +335,7 @@ impl World {
             group: group.clone(),
             machine,
             folder: None,
+            resume: None,
             brief: crate::launch::Brief {
                 runtime: chosen.runtime,
                 model: chosen.model,

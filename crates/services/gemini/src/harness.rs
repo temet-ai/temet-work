@@ -229,4 +229,14 @@ mod tests {
             "a model through OpenRouter runs on opencode"
         );
     }
+
+    #[test]
+    fn it_resumes_no_session_by_id() {
+        let resume = ::harness::Resume {
+            from: ::harness::AgentId::new("author-1"),
+            session_id: "1b4e28ba-2fa1-41d2-883f-0016d3cca427".into(),
+            message: "carry on".into(),
+        };
+        assert_eq!(Gemini.resume_program(&brief(), &resume), None);
+    }
 }

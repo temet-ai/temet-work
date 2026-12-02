@@ -40,7 +40,19 @@ pub fn home() -> Option<PathBuf> {
 /// it, or the one that does holds no token count. A session with no folder or
 /// start cannot be told from others and is not read.
 pub fn read(home: &Path, session: &Session) -> Option<Reading> {
+    let file = find(home, session)?;
+    let lines = std::io::BufReader::new(std::fs::File::open(file).ok()?).lines();
+    last_count(lines.map_while(Result::ok))
+}
+
+/// The rollout of `session` under `home`: the one its id names in `folder`,
+/// when its id is known, else the earliest that fits its folder, start and
+/// task. None when none does.
+pub fn find(home: &Path, session: &Session) -> Option<PathBuf> {
     let folder = session.folder.as_ref()?;
+    if let Some(id) = &session.session_id {
+        return rollout_of(home, folder, id);
+    }
     let started = session.started_ms?;
     let mut found: Option<(u64, PathBuf)> = None;
     for file in rollouts(home, started) {
@@ -51,9 +63,61 @@ pub fn read(home: &Path, session: &Session) -> Option<Reading> {
             found = Some((began, file));
         }
     }
-    let (_, file) = found?;
-    let lines = std::io::BufReader::new(std::fs::File::open(file).ok()?).lines();
-    last_count(lines.map_while(Result::ok))
+    found.map(|(_, file)| file)
+}
+
+/// The session id the rollout `file` was written for: its `session_meta`'s
+/// `payload.id`, when that is a UUID.
+pub fn session_id(file: &Path) -> Option<String> {
+    let first = std::io::BufReader::new(std::fs::File::open(file).ok()?)
+        .lines()
+        .next()?
+        .ok()?;
+    let meta: Value = serde_json::from_str(&first).ok()?;
+    let id = meta["payload"].get("id").and_then(Value::as_str)?;
+    ::harness::is_uuid(id).then(|| id.to_string())
+}
+
+/// The rollout of session `id` under `home` that ran in `folder`:
+/// `sessions/YYYY/MM/DD/rollout-<time>-<id>.jsonl` whose `session_meta` names
+/// that folder as its `cwd` and that id. None for an id that is not a UUID, so
+/// it can name no other file.
+pub fn rollout_of(home: &Path, folder: &Path, id: &str) -> Option<PathBuf> {
+    if !::harness::is_uuid(id) {
+        return None;
+    }
+    let ending = format!("-{id}.jsonl");
+    let sessions = home.join("sessions");
+    for year in entries(&sessions) {
+        for month in entries(&year) {
+            for day in entries(&month) {
+                for file in entries(&day) {
+                    let named = file
+                        .file_name()
+                        .is_some_and(|n| n.to_string_lossy().ends_with(&ending));
+                    if named && ran_in(&file, folder) && session_id(&file).as_deref() == Some(id) {
+                        return Some(file);
+                    }
+                }
+            }
+        }
+    }
+    None
+}
+
+/// Whether the rollout `file`'s `session_meta` names `folder` as its `cwd`.
+fn ran_in(file: &Path, folder: &Path) -> bool {
+    let first = std::fs::File::open(file)
+        .ok()
+        .and_then(|f| std::io::BufReader::new(f).lines().next())
+        .and_then(Result::ok);
+    let Some(meta) = first.and_then(|l| serde_json::from_str::<Value>(&l).ok()) else {
+        return false;
+    };
+    meta["payload"]
+        .get("cwd")
+        .and_then(Value::as_str)
+        .is_some_and(|cwd| Path::new(cwd.trim_end_matches('/')) == folder)
 }
 
 /// The rollout files in the day folders from the day before `started_ms`'s UTC

@@ -48,6 +48,12 @@ pub const LOCAL: &str = "local";
 /// started at most three times `starts` (nine by default).
 pub const LOST_PER_START: u64 = 3;
 
+/// How soon after its start, in milliseconds, an agent that resumed a lost
+/// agent's session may itself be lost for its session to be started fresh
+/// rather than resumed again: a session whose program is lost again within five
+/// minutes of its resume is likely what loses it.
+pub const RESUME_LOST_WITHIN_MS: u64 = 5 * 60 * 1000;
+
 /// Everything the loop knows.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct World {
@@ -759,6 +765,8 @@ impl World {
                         briefed: false,
                         unassigned: false,
                         session_id: session_id.clone(),
+                        resumed_from: None,
+                        not_started: false,
                     },
                 );
                 // A new agent hears what its stage needs in its brief.
@@ -802,6 +810,7 @@ impl World {
                     a.state = AgentState::Ended;
                     a.ended_waited_on = false;
                     a.lost_waited_on = false;
+                    a.not_started = true;
                 }
                 let investigating = self
                     .investigations
@@ -813,6 +822,25 @@ impl World {
                     if let Some(i) = self.investigations.get_mut(&group) {
                         i.agent = fresh;
                     }
+                }
+            }
+            Event::SessionResumed {
+                agent,
+                from,
+                session_id,
+            } => {
+                if let Some(a) = self.agents.get_mut(agent) {
+                    a.resumed_from = Some(from.clone());
+                    a.session_id = Some(session_id.clone());
+                }
+            }
+            // It started fresh, under the id its start named.
+            Event::SessionNotResumed { .. } => {}
+            Event::SessionFound { agent, session_id } => {
+                if let Some(a) = self.agents.get_mut(agent)
+                    && a.session_id.is_none()
+                {
+                    a.session_id = Some(session_id.clone());
                 }
             }
             Event::Continued { agent, resets_ms } => {
@@ -2218,13 +2246,15 @@ impl World {
         } else {
             Vec::new()
         };
+        let chosen = self.chosen(group, role, Some(issue));
+        let resume = self.resume_of(issue, role, &machine, folder, &chosen);
         Some(Launch {
             agent: AgentId::new(format!("{}-{n}", role.name())),
             group: group.clone(),
             machine,
             folder: folder.cloned(),
+            resume,
             brief: {
-                let chosen = self.chosen(group, role, Some(issue));
                 crate::launch::Brief {
                     runtime: chosen.runtime,
                     model: chosen.model,
@@ -2250,6 +2280,74 @@ impl World {
                     )
                 }
             },
+        })
+    }
+
+    /// The session the next agent of `role` on `issue` is to carry on: that of
+    /// the last agent of the role on it, when that agent's program was lost
+    /// while the issue waited on it and its session id is known. The new agent
+    /// must run where it ran (`machine`, and the work folder `folder`, none for
+    /// a reader) with the runtime and model `chosen` now, so a person's change
+    /// of model starts it fresh. An agent whose terminal never ran is passed
+    /// over, unless it was itself a resume, which then failed: the next start is
+    /// fresh. So is the next start after an agent that resumed a session and
+    /// was lost again within [`RESUME_LOST_WITHIN_MS`] of its own start, or when
+    /// either time is not known. Agents started before a person moved the issue
+    /// worked on what that replaced, and are not resumed.
+    pub fn resume_of(
+        &self,
+        issue: &IssueId,
+        role: Role,
+        machine: &MachineId,
+        folder: Option<&FolderId>,
+        chosen: &crate::stages::Chosen,
+    ) -> Option<crate::launch::Resume> {
+        let mut of_role: Vec<&Agent> = self
+            .agents
+            .values()
+            .filter(|a| a.issue.as_ref() == Some(issue) && a.role == role && !a.unassigned)
+            .collect();
+        of_role.sort_by_key(|a| a.started);
+        let last = of_role
+            .into_iter()
+            .rev()
+            .find(|a| !a.not_started || a.resumed_from.is_some())?;
+        if !last.lost_waited_on || last.not_started || self.before_move(last) {
+            return None;
+        }
+        // The session must already hold what the stage needs the agent to
+        // hear: the fixes, or a new round, which a fresh agent's brief holds;
+        // and, for an agent a person moved, the brief of this issue.
+        let untold = self.issues.get(issue).is_some_and(|i| {
+            !i.told
+                && matches!(
+                    (i.stage, role),
+                    (Stage::Fixing { .. }, Role::Author) | (Stage::InReview { .. }, Role::Reviewer)
+                )
+        });
+        if untold || (last.moved_from.is_some() && !last.briefed) {
+            return None;
+        }
+        let session_id = last.session_id.clone()?;
+        let same_runtime = chosen.runtime.is_none() || chosen.runtime == last.runtime;
+        if !same_runtime
+            || chosen.model != last.model
+            || &last.machine != machine
+            || last.folder.as_ref() != folder
+        {
+            return None;
+        }
+        if last.resumed_from.is_some() {
+            let started = self.activity.started_ms(&last.id)?;
+            let ended = self.activity.since_ms(&last.id)?;
+            if ended.saturating_sub(started) < RESUME_LOST_WITHIN_MS {
+                return None;
+            }
+        }
+        Some(crate::launch::Resume {
+            from: last.id.clone(),
+            session_id,
+            message: brief::resume_message(role, issue, &last.id),
         })
     }
 
@@ -2862,3 +2960,7 @@ mod switch_back;
 #[cfg(test)]
 #[path = "world_escalation_tests.rs"]
 mod escalation;
+
+#[cfg(test)]
+#[path = "world_resume_tests.rs"]
+mod resume;

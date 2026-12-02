@@ -91,6 +91,9 @@ pub fn placed(a: &crate::model::Agent) -> String {
     if a.assigned() {
         return format!(" on {issue}, assigned by a person");
     }
+    if let Some(from) = &a.resumed_from {
+        return format!(" on {issue}, resumed from {from}");
+    }
     format!(" on {issue}")
 }
 

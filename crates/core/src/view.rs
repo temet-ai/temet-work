@@ -476,6 +476,10 @@ pub struct Agent {
     /// The model it was started with; none when its settings named none, or for
     /// an agent from an older log.
     pub model: Option<String>,
+    /// The agent whose program was lost and whose session this one carries on;
+    /// none for an agent started fresh.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resumed_from: Option<AgentId>,
     /// Whether a person stopped it (`temet-work stop AGENT`), whatever state it
     /// is in now. False in a view from a daemon that has no stop.
     #[serde(default)]
@@ -861,6 +865,7 @@ fn agent(world: &World, a: &model::Agent) -> Agent {
         started: a.started,
         runtime: a.runtime.clone(),
         model: a.model.clone(),
+        resumed_from: a.resumed_from.clone(),
         stopped_by_person: world.person_stopped(&a.id).is_some(),
         stopped_at: world.person_stopped(&a.id).flatten(),
         assigned: a.assigned(),

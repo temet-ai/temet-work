@@ -102,6 +102,45 @@ impl Harness for Claude {
         true
     }
 
+    /// `claude --resume ID --permission-mode P [--model M] [--effort E]
+    /// MESSAGE`: the lost agent's session, carried on with the message as its
+    /// next prompt. The permission mode is passed, so the session's own is not
+    /// restored over the setting.
+    fn resume_program(&self, brief: &Brief, resume: &::harness::Resume) -> Option<Program> {
+        let mut argv = vec![
+            "claude".to_string(),
+            "--resume".to_string(),
+            resume.session_id.clone(),
+            "--permission-mode".to_string(),
+            brief.permission.clone(),
+        ];
+        if let Some(model) = &brief.model {
+            argv.push("--model".into());
+            argv.push(model.clone());
+        }
+        if let Some(effort) = &brief.effort {
+            argv.push("--effort".into());
+            argv.push(effort.clone());
+        }
+        argv.push(resume.message.clone());
+        let mut env = ::harness::passed_on_env();
+        env.extend(own_env(brief));
+        Some(Program { argv, env })
+    }
+
+    /// The id is a UUID, and its transcript is in `folder`'s own project under
+    /// the folder `CLAUDE_CONFIG_DIR` names, else `~/.claude`.
+    fn has_session(&self, folder: &Path, id: &str) -> Result<(), String> {
+        let home = usage::home().ok_or("neither CLAUDE_CONFIG_DIR nor HOME is set")?;
+        has_session(&home, folder, id)
+    }
+
+    /// `temet-work has-session claude FOLDER ID`, which runs
+    /// [`Claude::has_session`] on the agent's machine.
+    fn has_session_program(&self, folder: &Path, id: &str) -> Option<Program> {
+        Some(::harness::has_session_program(self.id(), folder, id))
+    }
+
     /// The context and usage in the transcript of the session's id, under the
     /// folder `CLAUDE_CONFIG_DIR` names, else `~/.claude`.
     fn usage(&self, session: &Session) -> Option<Reading> {
@@ -148,6 +187,30 @@ fn own_env(brief: &Brief) -> Vec<(String, String)> {
         ));
     }
     env
+}
+
+/// Whether session `id` can be resumed in `folder` with Claude Code's user files
+/// under `home`: the id is a UUID, as `--session-id` requires, and its
+/// transcript is in the project of `folder` itself, as the folder is written or
+/// as the system resolves it, so `--resume` never falls back to another
+/// folder's copy.
+pub fn has_session(home: &Path, folder: &Path, id: &str) -> Result<(), String> {
+    if !::harness::is_uuid(id) {
+        return Err(format!("{id:?} is not a Claude Code session id"));
+    }
+    let resolved = std::fs::canonicalize(folder).unwrap_or_else(|_| folder.to_path_buf());
+    let mut looked = Vec::new();
+    for f in [folder, resolved.as_path()] {
+        let file = usage::project_dir(home, f).join(format!("{id}.jsonl"));
+        if file.is_file() {
+            return Ok(());
+        }
+        if !looked.contains(&file) {
+            looked.push(file);
+        }
+    }
+    let looked: Vec<String> = looked.iter().map(|f| f.display().to_string()).collect();
+    Err(format!("no transcript at {}", looked.join(" or ")))
 }
 
 /// Marks `folder` trusted in Claude Code's user file `file`. Only that folder's
@@ -484,5 +547,105 @@ mod tests {
                 "1b4e28ba-2fa1-41d2-883f-0016d3cca427"
             ]
         );
+    }
+
+    const SESSION: &str = "1b4e28ba-2fa1-41d2-883f-0016d3cca427";
+
+    fn resume() -> ::harness::Resume {
+        ::harness::Resume {
+            from: ::harness::AgentId::new("author-1"),
+            session_id: SESSION.into(),
+            message: "carry on".into(),
+        }
+    }
+
+    #[test]
+    fn a_resume_brief_gives_claude_resume_with_the_message() {
+        let brief = Brief {
+            model: Some("opus".into()),
+            effort: Some("high".into()),
+            session_id: Some("0f0e0d0c-0b0a-4908-8706-050403020100".into()),
+            compact_at: Some(300_000),
+            subagent_model: Some("sonnet".into()),
+            ..brief()
+        };
+        let program = Claude.resume_program(&brief, &resume()).expect("a resume");
+        // The resumed session compacts and runs its subagents as a fresh one would.
+        for (key, value) in [
+            ("CLAUDE_CODE_AUTO_COMPACT_WINDOW", "300000"),
+            ("CLAUDE_CODE_SUBAGENT_MODEL", "sonnet"),
+        ] {
+            assert!(
+                program.env.iter().any(|(k, v)| k == key && v == value),
+                "{key}={value} in {:?}",
+                program.env
+            );
+        }
+        assert_eq!(
+            program.argv,
+            [
+                "claude",
+                "--resume",
+                SESSION,
+                "--permission-mode",
+                "auto",
+                "--model",
+                "opus",
+                "--effort",
+                "high",
+                "carry on"
+            ]
+        );
+        let check = Claude
+            .has_session_program(Path::new("/srv/watch/w1"), SESSION)
+            .expect("a check");
+        assert_eq!(
+            check.argv,
+            [
+                "temet-work",
+                "has-session",
+                "claude",
+                "/srv/watch/w1",
+                SESSION
+            ]
+        );
+    }
+
+    /// Writes the transcript of [`SESSION`] for `folder` under `home`.
+    fn transcript(home: &Path, folder: &Path) {
+        let dir = usage::project_dir(home, folder);
+        std::fs::create_dir_all(&dir).expect("project folder");
+        std::fs::write(dir.join(format!("{SESSION}.jsonl")), "{}\n").expect("transcript");
+    }
+
+    #[test]
+    fn a_session_is_resumed_only_from_its_own_folders_transcript() {
+        let home = temp_home("has-session");
+        let other_home = temp_home("has-session-other");
+        let folder = Path::new("/srv/watch/w1");
+        assert_eq!(
+            usage::project_dir(&home, folder),
+            home.join("projects/-srv-watch-w1")
+        );
+        assert_eq!(
+            has_session(&home, folder, "../../etc/passwd"),
+            Err("\"../../etc/passwd\" is not a Claude Code session id".into())
+        );
+        let missing = has_session(&home, folder, SESSION).expect_err("no transcript");
+        assert!(missing.contains("-srv-watch-w1"), "{missing}");
+        transcript(&home, Path::new("/srv/watch/w2"));
+        assert!(
+            has_session(&home, folder, SESSION).is_err(),
+            "another folder's transcript is not resumed"
+        );
+        transcript(&other_home, folder);
+        assert!(
+            has_session(&home, folder, SESSION).is_err(),
+            "another config folder's transcript is not resumed"
+        );
+        transcript(&home, folder);
+        assert_eq!(has_session(&home, folder, SESSION), Ok(()));
+        let _ = std::fs::remove_dir_all(&home);
+        let _ = std::fs::remove_dir_all(&other_home);
     }
 }

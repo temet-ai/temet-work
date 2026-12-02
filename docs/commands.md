@@ -794,7 +794,10 @@ The reply to an accepted assign names the agent ISSUE had and the issue that get
 agent. The reply to an unassign says whether a fresh agent starts once AGENT has ended.
 `status` says who a person placed, as in `reviewer-4 on watch#12, assigned by a person`
 and `author-2 unassigned from watch#12 by a person, stopping`, and `temet-work issue`
-says the same on its agent lines. In `status --json` each agent carries `assigned` and
+says the same on its agent lines. An agent that carries on the session of one whose program
+was lost, as after a reboot, is shown as `author-4 on watch#12, resumed from author-3`, and
+`status --json` gives it `resumed_from` (`docs/architecture.md`, "Who coordinates").
+In `status --json` each agent carries `assigned` and
 `unassigned`, and each issue carries `assignable`: the agents a person may assign to it
 now, by the same rule `assign` checks.
 
@@ -943,10 +946,20 @@ folder trusted, such as `codex`, exits 0 and writes nothing.
 The hidden command `temet-work agent-usage RUNTIME [--folder PATH] [--started MS]
 [--task-sha256 HEX] [--session-id ID]` reads an agent's session from the runtime's own files
 on the machine it runs on and prints one line of JSON: `context_tokens`, `context_window` when
-it is known, `total_tokens`, and `cost_cents` where the runtime reports a cost. It prints
+it is known, `total_tokens`, and `cost_cents` where the runtime reports a cost. For a session
+given no `--session-id`, as a Codex agent's, the line also holds `session_id`, the id the
+runtime's files give the session, when they give one. It prints
 nothing when the files say nothing about the session, and exits 0 either way; a runtime the
 build lacks exits 1 with the reason on standard error. The daemon runs it once a minute on
 each live agent's machine through herdr-core, and shows what it prints in the view
 (`docs/findings/session-usage.md`).
+The hidden command `temet-work has-session RUNTIME FOLDER ID` says whether the runtime can
+resume its session ID in FOLDER on the machine it runs on: the id is a UUID and the session's
+own file is the one a resume in FOLDER would open, a Claude Code transcript in the folder's own
+project under `CLAUDE_CONFIG_DIR` (else `~/.claude`), or a Codex rollout that ran in FOLDER
+under `CODEX_HOME` (else `~/.codex`). It exits 0 when it can, and 1 with the reason on one line
+of standard error when it cannot or the runtime resumes no session. It reads whether the file is
+there, and for Codex the rollout's first line, and writes nothing. The daemon runs it on an
+agent's machine before it resumes a lost agent's session there.
 `docs/configuration.md`, "A checkout on another machine", says how to set up a checkout on
 another machine.

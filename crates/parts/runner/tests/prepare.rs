@@ -883,6 +883,7 @@ fn a_preparation_that_fails_holds_back_no_start_on_its_machine() {
             env: vec![],
         },
         before: None,
+        resume: None,
     };
     let Outcome::Done { events, .. } = carry_out_here(&mut part, &run, &w, 1) else {
         panic!("not started");

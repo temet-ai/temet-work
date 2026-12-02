@@ -54,6 +54,7 @@ impl Part for Brains {
                 runtime: "brains".into(),
                 program,
                 before: None,
+                resume: None,
             }],
         }
     }
