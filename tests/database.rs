@@ -125,16 +125,17 @@ fn an_imported_log_verifies_and_a_second_import_is_refused() {
 }
 
 /// The verify and the refused second import are the test above's, on 300
-/// events: on 10,000 each replays them all again, which took this package's
-/// tests past their time budget in CI. This one checks only that a start does
-/// not read them.
+/// events. This one checks only that a start reads none of the events it
+/// loads after: it counts the statements that read events, which stay at
+/// none however long the log is, so 1,000 events show it as 10,000 did, at a
+/// tenth of the import.
 #[test]
-fn a_daemon_starts_from_ten_thousand_imported_events_without_reading_them() {
+fn a_daemon_starts_from_a_thousand_imported_events_without_reading_them() {
     let db = Database::new();
-    let dir = dir("database-ten-thousand");
+    let dir = dir("database-thousand");
     let file = dir.join("old.jsonl");
-    let n = log(&file, synced(10_000));
-    assert_eq!(n, 10_000);
+    let n = log(&file, synced(1_000));
+    assert_eq!(n, 1_000);
     db.import(&dir, &file);
     // The reads of events go from a cursor; a start sends none.
     let reads = db.calls_like("%(xid, position) >%");

@@ -14,6 +14,7 @@ use std::time::{Duration, Instant};
 
 use store::Fake;
 use temet_work::Keep;
+#[cfg(target_os = "linux")]
 use with_database::Database;
 
 mod with_database;
@@ -1506,30 +1507,31 @@ fn web_token_makes_a_file_only_its_user_reads_and_replaces_it_only_when_asked() 
 }
 
 /// Starts `temet-workd` on `config`, with its configuration folder `dir`, a
-/// socket and a log of its own there, on the database `db`.
-fn daemon(db: &Database, dir: &std::path::Path, config: &str) -> std::process::Child {
+/// socket and a log of its own there, on the database at `url`.
+fn daemon(url: &str, dir: &std::path::Path, config: &str) -> std::process::Child {
     let file = dir.join("config.toml");
     std::fs::write(&file, with_database::with_store(config)).expect("a config");
-    db.on(&mut std::process::Command::new(env!(
-        "CARGO_BIN_EXE_temet-workd"
-    )))
-    .arg("--config")
-    .arg(&file)
-    .arg("--log")
-    .arg(dir.join("events.jsonl"))
-    .env("XDG_CONFIG_HOME", dir)
-    .env("TEMET_WORK_SOCKET", dir.join("daemon.sock"))
-    .env("TEMET_WORK_SANDBOX", "1")
-    .stdout(std::process::Stdio::null())
-    .stderr(std::process::Stdio::piped())
-    .spawn()
-    .expect("starts")
+    std::process::Command::new(env!("CARGO_BIN_EXE_temet-workd"))
+        .env(with_database::VAR, url)
+        .arg("--config")
+        .arg(&file)
+        .arg("--log")
+        .arg(dir.join("events.jsonl"))
+        .env("XDG_CONFIG_HOME", dir)
+        .env("TEMET_WORK_SOCKET", dir.join("daemon.sock"))
+        .env("TEMET_WORK_SANDBOX", "1")
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .expect("starts")
 }
 
-/// What `temet-workd` on `config` says as it refuses to start.
+/// What `temet-workd` on `config` says as it refuses to start. It refuses
+/// before it reaches its database, so the address names none that exists.
 fn refused(dir: &std::path::Path, config: &str) -> String {
-    let db = Database::new();
-    let out = daemon(&db, dir, config).wait_with_output().expect("ends");
+    let out = daemon("postgres://temet@db.invalid/none", dir, config)
+        .wait_with_output()
+        .expect("ends");
     assert_eq!(out.status.code(), Some(1), "{out:?}");
     String::from_utf8_lossy(&out.stderr).into_owned()
 }
@@ -1602,8 +1604,10 @@ fn answering(dir: &std::path::Path, child: &mut std::process::Child) {
 #[test]
 fn a_daemon_without_web_opens_no_port_and_one_with_it_serves_the_page_and_refuses_the_tcp_token() {
     let dir = folder("ports");
+    // One database for both daemons: the second, under the same name, takes
+    // back at once the claims the first held.
     let db = Database::new();
-    let mut quiet = daemon(&db, &dir, "");
+    let mut quiet = daemon(db.url(), &dir, "");
     answering(&dir, &mut quiet);
     let none = listening(quiet.id());
     let _ = quiet.kill();
@@ -1624,9 +1628,8 @@ fn a_daemon_without_web_opens_no_port_and_one_with_it_serves_the_page_and_refuse
     let at = free.local_addr().expect("address");
     let listen = other.local_addr().expect("address");
     drop((free, other));
-    let db = Database::new();
     let mut serving = daemon(
-        &db,
+        db.url(),
         &dir,
         &format!("web = \"{at}\"\nlisten = \"{listen}\"\n"),
     );
