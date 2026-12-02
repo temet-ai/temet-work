@@ -985,8 +985,12 @@ loop: posts run away from it, and nothing waits on them.
 
 ## Changing the machine file while the daemon runs
 
-The daemon watches the file's folder (inotify, on Linux), so a save is applied at once,
-however the editor saves: by writing the file, or by renaming a new file over it. A file
+The daemon watches the file's folder (inotify on Linux, kqueue on macOS), so a save is applied at once,
+however the editor saves: by writing the file, or by renaming a new file over it. On macOS
+a save that writes the file in place is read 100 ms after its last write, because kqueue does not
+say when a file is closed. A writer that pauses longer than that in the middle of a write is read
+part written, and the daemon applies what it read until the next write puts the rest back; a
+save that renames a finished file over the old one is always read whole. A file
 that is a link is followed, and a save to the file it points at counts too. The daemon
 reads the text and applies only what differs from the file it last applied, so a save
 that changes nothing logs nothing. When the kernel drops events it could not queue, the
