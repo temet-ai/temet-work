@@ -27,6 +27,10 @@
 //! `LISTEN_FDS`), it answers on that socket instead of binding its own; a client that
 //! connects while no daemon runs then starts one (docs/configuration.md).
 //!
+//! With `web = "ADDRESS:PORT"` in the machine file it also serves the read-only
+//! status page there (`temet_work::web`), and does not start without the page's
+//! token file; the address is read at start only.
+//!
 //! `--once` asks each part once what is due, runs that work to its end, and
 //! prints the state as text; it does not watch the configuration. The configuration
 //! defaults to `$XDG_CONFIG_HOME/temet-work/config.toml` and the log to
@@ -133,6 +137,21 @@ fn run() -> Result<(), String> {
         }
         _ => None,
     };
+    // The status page starts only with its own token, readable by this user
+    // alone, and on an address it can bind; else the daemon does not start.
+    // With no `web` it opens no port.
+    let web = match parsed.web.filter(|_| !once) {
+        Some(at) => {
+            // Read here only to refuse to start without it: the page reads
+            // it again for each request.
+            let token = temet_work::web::token_path();
+            temet_work::web::read_token(&token)?;
+            let listener = std::net::TcpListener::bind(at)
+                .map_err(|e| format!("the web page cannot listen at {at}: {e}"))?;
+            Some((listener, token, at))
+        }
+        None => None,
+    };
     if let Some(dir) = log_path.parent() {
         std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
     }
@@ -224,6 +243,15 @@ fn run() -> Result<(), String> {
              daemon starts again",
             config_path.display()
         );
+    }
+    if let Some((web, token, at)) = web {
+        temet_work::web::serve(
+            web,
+            temet_work::web::Serving::new(token),
+            daemon.public_views(),
+        )
+        .map_err(|e| format!("the web page cannot start: {e}"))?;
+        eprintln!("temet-workd: the status page is at http://{at}/");
     }
     daemon.take_requests(socket::listen_on_both(listener, tcp, daemon.views()));
     runtime.block_on(daemon.run())

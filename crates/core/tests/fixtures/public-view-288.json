@@ -1,0 +1,162 @@
+{
+  "as_of_ms": 1795000000000,
+  "held": true,
+  "held_since": 1794910000000,
+  "daemon_problems": 2,
+  "projects": [
+    {
+      "id": "unseen",
+      "issues_url": null,
+      "waiting": [
+        {
+          "kind": "problem",
+          "issue": null,
+          "url": null
+        }
+      ],
+      "open": [
+        {
+          "id": "unseen#1",
+          "url": null,
+          "title": "Catalogue the library",
+          "stage": "new",
+          "updated_ms": 1793272900000,
+          "pulls": []
+        }
+      ],
+      "done": []
+    },
+    {
+      "id": "watch",
+      "issues_url": "https://tracker.example.com/ankh-morpork/watch/issues",
+      "waiting": [
+        {
+          "kind": "decision",
+          "issue": "watch#3",
+          "url": "https://tracker.example.com/ankh-morpork/watch/issues/3",
+          "number": 1,
+          "question": "How is watch#3 to be done?",
+          "taken": "by hand",
+          "cost": "medium",
+          "overturned": false
+        },
+        {
+          "kind": "decision",
+          "issue": "watch#4",
+          "url": "https://tracker.example.com/ankh-morpork/watch/issues/4",
+          "number": 2,
+          "question": "How is watch#4 to be done?",
+          "taken": "by golem OCTARINE-other",
+          "cost": "medium",
+          "overturned": true
+        },
+        {
+          "kind": "problem",
+          "issue": "watch#3",
+          "url": "https://tracker.example.com/ankh-morpork/watch/issues/3"
+        },
+        {
+          "kind": "stopped",
+          "issue": "watch#8",
+          "url": "https://tracker.example.com/ankh-morpork/watch/issues/8",
+          "since_ms": 1793273560000
+        }
+      ],
+      "open": [
+        {
+          "id": "watch#1",
+          "url": "https://tracker.example.com/ankh-morpork/watch/issues/1",
+          "title": "Count the spoons",
+          "stage": "new",
+          "updated_ms": 1793272300000,
+          "pulls": []
+        },
+        {
+          "id": "watch#2",
+          "url": "https://tracker.example.com/ankh-morpork/watch/issues/2",
+          "title": "Light the lamps",
+          "stage": "refining",
+          "updated_ms": 1793272360000,
+          "pulls": []
+        },
+        {
+          "id": "watch#3",
+          "url": "https://tracker.example.com/ankh-morpork/watch/issues/3",
+          "title": "Wind the clock",
+          "stage": "working",
+          "updated_ms": 1793272420000,
+          "pulls": []
+        },
+        {
+          "id": "watch#4",
+          "url": "https://tracker.example.com/ankh-morpork/watch/issues/4",
+          "title": "Ring the bells",
+          "stage": "in_review",
+          "updated_ms": 1793273200000,
+          "pulls": [
+            {
+              "repo": "watch",
+              "number": "41",
+              "merged": false,
+              "url": "https://git.example.com/ankh-morpork/watch/pull/41"
+            },
+            {
+              "repo": "unseen",
+              "number": "7",
+              "merged": false,
+              "url": "https://git.example.com/unseen/university/pull/7"
+            }
+          ]
+        },
+        {
+          "id": "watch#5",
+          "url": "https://tracker.example.com/ankh-morpork/watch/issues/5",
+          "title": "Sweep the yard",
+          "stage": "fixing",
+          "updated_ms": 1793273260000,
+          "pulls": [
+            {
+              "repo": "watch",
+              "number": "52",
+              "merged": false,
+              "url": "https://git.example.com/ankh-morpork/watch/pull/52"
+            }
+          ]
+        },
+        {
+          "id": "watch#6",
+          "url": "https://tracker.example.com/ankh-morpork/watch/issues/6",
+          "title": "Feed the swamp dragon",
+          "stage": "arbitration",
+          "updated_ms": 1793272600000,
+          "pulls": []
+        },
+        {
+          "id": "watch#7",
+          "url": "https://tracker.example.com/ankh-morpork/watch/issues/7",
+          "title": "Oil the gate",
+          "stage": "merging",
+          "updated_ms": 1793272660000,
+          "pulls": []
+        },
+        {
+          "id": "watch#8",
+          "url": "https://tracker.example.com/ankh-morpork/watch/issues/8",
+          "title": "Mend the boat",
+          "stage": "ready",
+          "updated_ms": 1793272720000,
+          "pulls": []
+        }
+      ],
+      "done": [
+        {
+          "id": "watch#9",
+          "url": "https://tracker.example.com/ankh-morpork/watch/issues/9",
+          "title": "Polish the badge",
+          "done_ms": 1793876800000,
+          "days_ago": 13
+        }
+      ]
+    }
+  ]
+}

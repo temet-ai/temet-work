@@ -405,6 +405,7 @@ has nearly every key; the setups above show the usual ones:
 # ~/.config/temet-work/config.toml
 daemon_host = "hex"  # this machine as other machines reach it over SSH; needed when a checkout is on another machine
 listen = "100.64.0.2:7420"  # an address and port the daemon also listens on for clients holding its token; only on a private network such as a tailnet: the traffic is not encrypted
+web = "100.64.0.1:8040"  # the address and port the read-only status page is served on, read at start; no page and no open port when left out
 
 [settings]
 permission = "auto"  # what an agent's runtime lets it do without asking: auto, or another mode docs/settings.md lists for each runtime
@@ -1034,6 +1035,10 @@ such a file is applied. The daemon keeps the file it last applied and lists the 
 Problems, in `status` and in the desktop app, as `config: PATH: REASON; the daemon keeps the
 file it last read`. The next good save applies and clears it. Run `temet-work check` before
 you save to see what the daemon would say.
+
+A save that changes `web` is not applied: the status page's address is read at start, so a
+new or removed `web` takes effect when the daemon starts again (`docs/commands.md`, "The
+status page").
 
 A save that changes `daemon_host` applies it too: the next agent started on another
 machine reaches the daemon by the new name. An agent already running there keeps the

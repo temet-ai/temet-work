@@ -489,7 +489,7 @@ pub const SSH_DEADLINE: Duration = Duration::from_secs(60);
 
 /// How long the output of an ssh that has exited may stay open. A process it left
 /// behind (a `ControlPersist` master) can hold the pipe long after the reply.
-const SSH_OUTPUT_GRACE: Duration = Duration::from_millis(500);
+pub const SSH_OUTPUT_GRACE: Duration = Duration::from_millis(500);
 
 /// The daemon's socket on another machine, reached by running
 /// `ssh -o BatchMode=yes -o ConnectTimeout=10 -o ServerAliveInterval=15
@@ -511,6 +511,8 @@ pub struct Ssh {
     pub program: String,
     /// How long the program may run before it is killed; [`SSH_DEADLINE`].
     pub deadline: Duration,
+    /// How long its output may stay open once it has exited; [`SSH_OUTPUT_GRACE`].
+    pub grace: Duration,
 }
 
 /// What an ssh that ran to its end left behind.
@@ -546,7 +548,7 @@ impl Ssh {
             return Err(self.hop(&format!("no answer within {limit} s")));
         }
         let status = child.wait().map_err(|e| self.hop(&e.to_string()))?;
-        let until = Instant::now() + SSH_OUTPUT_GRACE;
+        let until = Instant::now() + self.grace;
         Ok(Ran {
             status,
             stdout: stdout.take(until),
@@ -858,6 +860,7 @@ pub fn transport_for(value: Option<&str>, socket: PathBuf) -> Result<Box<dyn Tra
         socket,
         program: "ssh".into(),
         deadline: SSH_DEADLINE,
+        grace: SSH_OUTPUT_GRACE,
     }))
 }
 
@@ -1762,6 +1765,7 @@ mod tests {
             socket: None,
             program: script.display().to_string(),
             deadline: SSH_DEADLINE,
+            grace: SSH_OUTPUT_GRACE,
         };
         (ssh, script)
     }
@@ -2231,6 +2235,8 @@ mod tests {
         // The reply comes once the script exits, well inside the deadline, which
         // leaves room for macOS to check the new script before it first runs.
         ssh.deadline = Duration::from_secs(10);
+        // The left-behind sleep holds the pipe well past this.
+        ssh.grace = Duration::from_millis(50);
         let reply = ssh.send(&status(None));
         let pid = std::fs::read_to_string(script.with_extension("pid")).expect("pid");
         let _ = Command::new("kill").arg(pid.trim()).status();

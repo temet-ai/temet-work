@@ -178,6 +178,12 @@ pub const KEYS: &[Key] = &[
         "listen",
         "an address and port the daemon also listens on for clients holding its token; only on a private network such as a tailnet: the traffic is not encrypted",
     ),
+    key(
+        Machine,
+        "",
+        "web",
+        "the address and port the read-only status page is served on, read at start; no page and no open port when left out",
+    ),
     setting(
         Machine,
         "settings",

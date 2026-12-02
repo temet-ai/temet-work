@@ -110,6 +110,9 @@ temet-work check [--config FILE]            reads the machine file and each proj
 temet-work token [--new]                    a person's, on the daemon's machine: make the token a
                                             client presents over TCP (listen in the machine file)
                                             and print its file's path; --new replaces one
+temet-work web-token [--new]                a person's: makes the status page's token file,
+                                            readable by you alone, and prints its path; --new
+                                            replaces one that is there
 temet-work --version                        the version and the build id
 
 GROUP is a group's id, as status lists it.

@@ -9,7 +9,8 @@
 //!
 //! The view a front end draws is built once per batch that changed something,
 //! and only while something follows it, and sent to every follower at once
-//! ([`Daemon::views`]).
+//! ([`Daemon::views`]). The status page's public view is built the same way,
+//! while the page's listener holds its receiver ([`Daemon::public_views`]).
 //!
 //! The configuration file is read again each time it is saved
 //! ([`Daemon::watch_config`]): the kernel says it was, a thread of the watch's
@@ -23,7 +24,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use temet_work_core::host::{Finished, Flushed, Job, Ticket};
-use temet_work_core::{Host, Reply, View, Wake, Work};
+use temet_work_core::{Host, PublicView, Reply, View, Wake, Work};
 use tokio::sync::{Semaphore, mpsc, watch};
 
 use crate::socket::{self, Answered, Pending, Then};
@@ -100,6 +101,8 @@ pub struct Daemon {
     views: Arc<watch::Sender<Option<Arc<str>>>>,
     /// What the last view was built from: the events applied and the problems.
     viewed: Option<Viewed>,
+    /// The status page's view: what anyone with the page's token sees.
+    public: watch::Sender<Option<Arc<PublicView>>>,
     /// The problems last printed.
     shown: BTreeMap<String, String>,
     blocking: Arc<Semaphore>,
@@ -147,6 +150,7 @@ impl Daemon {
             woken,
             views,
             viewed: None,
+            public: watch::Sender::new(None),
             shown: BTreeMap::new(),
             blocking: Arc::new(Semaphore::new(BLOCKING)),
             clock,
@@ -251,6 +255,13 @@ impl Daemon {
     /// The latest view, for a connection that follows it (`watch`).
     pub fn views(&self) -> Views {
         Views(Arc::clone(&self.views))
+    }
+
+    /// The latest public view, for the status page ([`crate::web`]): it is
+    /// built after each batch that changed it while this receiver, or a clone,
+    /// is held. The receiver can send nothing to the loop.
+    pub fn public_views(&self) -> crate::web::Views {
+        self.public.subscribe()
     }
 
     /// The state, before the loop starts.
@@ -432,6 +443,16 @@ impl Daemon {
     /// since the last one. Each
     /// follower holds one receiver, so the count is the followers'.
     fn publish(&mut self) {
+        if self.public.receiver_count() > 0 {
+            let view = PublicView::new(self.host.world(), self.host.problems().keys());
+            self.public.send_if_modified(|last| {
+                if last.as_deref() == Some(&view) {
+                    return false;
+                }
+                *last = Some(Arc::new(view));
+                true
+            });
+        }
         if self.views.receiver_count() == 0 {
             return;
         }

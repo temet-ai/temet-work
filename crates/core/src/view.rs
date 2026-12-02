@@ -708,7 +708,7 @@ fn shown(world: &World, problems: &BTreeMap<String, String>) -> BTreeMap<String,
 /// `line` with each work folder's path in it written as `folder ID`. A path that
 /// is a bare name, such as `work`, is a word like any other, so it is replaced
 /// only where a part says it cannot trust it.
-fn without_paths(world: &World, line: &str) -> String {
+pub(crate) fn without_paths(world: &World, line: &str) -> String {
     let mut folders: Vec<&model::Folder> = world.folders.values().collect();
     // Longest first, so a folder inside another is replaced whole.
     folders.sort_by_key(|f| std::cmp::Reverse(f.path.len()));

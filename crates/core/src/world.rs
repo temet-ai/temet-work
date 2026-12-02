@@ -660,6 +660,7 @@ impl World {
                     fix_keeps_round: false,
                     round: 0,
                     closed_by_loop: false,
+                    was_open: false,
                     has_merged: false,
                     review_waived: false,
                     reviews: Vec::new(),
@@ -669,6 +670,7 @@ impl World {
                     escalations: Vec::new(),
                     renewed_at: None,
                 });
+                entry.was_open |= !*closed;
                 entry.title = title.clone();
                 entry.milestone = milestone.clone();
                 entry.depends_on = depends_on.clone();

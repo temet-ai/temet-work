@@ -173,6 +173,12 @@ pub struct Issue {
     /// tracker closed and later reopened is worked again; one the loop closed
     /// stays closed.
     pub closed_by_loop: bool,
+    /// Whether the loop has known it open. One it first heard of closed, as a
+    /// dependency closed before the loop knew it, was never open here, and the
+    /// status page does not list it as done. Rebuilt from the log on replay,
+    /// so it is not written out.
+    #[serde(skip)]
+    pub was_open: bool,
     /// Whether one of its pull requests has merged. Reopening a done issue in
     /// the tracker clears it.
     #[serde(default)]

@@ -1631,6 +1631,7 @@ fn the_same_request_gets_equal_replies_through_the_socket_and_through_ssh() {
                 socket: None,
                 program: stub.display().to_string(),
                 deadline: socket::SSH_DEADLINE,
+                grace: socket::SSH_OUTPUT_GRACE,
             }
             .send(&request);
             let view = from(&starts, Some("refiner-1"), Command::View);
@@ -1640,6 +1641,7 @@ fn the_same_request_gets_equal_replies_through_the_socket_and_through_ssh() {
                 socket: None,
                 program: stub.display().to_string(),
                 deadline: socket::SSH_DEADLINE,
+                grace: socket::SSH_OUTPUT_GRACE,
             }
             .send(&view);
             let local_view = Local { path }.send(&view);
@@ -1811,6 +1813,7 @@ fn an_address_with_a_path_reaches_that_daemons_socket() {
             socket: Some(socket),
             program: stub.display().to_string(),
             deadline: socket::SSH_DEADLINE,
+            grace: socket::SSH_OUTPUT_GRACE,
         }
         .send(&Request::new(None, Command::Status))
     });
@@ -1910,6 +1913,7 @@ fn a_failed_ssh_hop_says_which_step_failed() {
             socket: None,
             program: stub.display().to_string(),
             deadline: socket::SSH_DEADLINE,
+            grace: socket::SSH_OUTPUT_GRACE,
         }
         .send(&request)
     };
@@ -1957,6 +1961,7 @@ printf '{{"reply":"done","text":"all quiet"}}\n'
         socket: None,
         program: stub.display().to_string(),
         deadline: socket::SSH_DEADLINE,
+        grace: socket::SSH_OUTPUT_GRACE,
     }
     .send(&Request::new(None, Command::Status))
     .expect("a reply");
@@ -2010,6 +2015,7 @@ fn a_client_at_a_different_build_is_refused_and_nothing_reaches_the_daemon() {
         socket: None,
         program: stub.display().to_string(),
         deadline: socket::SSH_DEADLINE,
+        grace: socket::SSH_OUTPUT_GRACE,
     }
     .send(&Request::new(None, Command::Status));
     assert_eq!(
@@ -2062,6 +2068,7 @@ fn the_relay_compares_the_client_with_the_daemons_build_not_its_own() {
                 socket: None,
                 program: stub.display().to_string(),
                 deadline: socket::SSH_DEADLINE,
+                grace: socket::SSH_OUTPUT_GRACE,
             }
             .send(&Request::new(None, Command::Status))
         })

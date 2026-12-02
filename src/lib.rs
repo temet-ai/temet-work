@@ -12,6 +12,7 @@ pub mod peer;
 pub mod socket;
 pub mod token;
 pub mod watch;
+pub mod web;
 
 use std::path::Path;
 

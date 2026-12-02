@@ -522,6 +522,68 @@ exits 2, naming the reason, on a wrong command line or a machine file it cannot 
 daemon refuses a machine file with any of these at start and on each save, except the
 project file: one that does not read is listed as a problem, and its last good values stay.
 
+## The status page
+
+The daemon serves a read-only page for the people who filed the issues when the machine file
+sets `web` to an address and port (`docs/configuration.md`). Without `web` it opens no TCP
+port. The address is read at start, so a change to it applies when the daemon starts again.
+
+```
+temet-work web-token [--new]
+```
+
+`web-token` makes the page's token file, `$XDG_CONFIG_HOME/temet-work/web-token`, else
+`~/.config/temet-work/web-token`: 256 random bits as hex, readable by you alone. It prints the
+file's path, not the token. When the file is there it refuses and exits 1; `--new` replaces
+it. The running daemon reads the file again for each request, so the new token counts at once
+and the old one is refused from then on: an event stream opened with it ends within 15 s, at
+its next keepalive. With `web` set, the daemon does not start while the file is missing, can
+be read by others or belongs to another user, and prints one line that names the cause. A
+file that later goes missing or opens to others lets no request in until it is put right.
+
+The page takes its own token only. The TCP transport's token, and any other, is refused. Give
+it as `Authorization: Bearer TOKEN`, or open `http://ADDRESS:PORT/?token=TOKEN` once: the
+answer sets an HttpOnly, SameSite=Strict cookie that holds it and sends the browser to the
+same address without it.
+
+| Path | Answer |
+|---|---|
+| `/` | The page |
+| `/events` | The page's body as a server-sent event stream (`page` events): sent at once, and again each time it changes; and an `alive` event whenever 15 s pass with nothing else sent on it, whose data is that time in milliseconds |
+| `/view.json` | What the page is made from, as JSON |
+| `/page.js`, `/page.css` | The page's script and style |
+| `/archivo-regular.ttf`, `/archivo-semibold.ttf` | Archivo, the typeface the desktop app uses |
+
+A request without the token gets 401 and an empty body. A client has 10 s to send its whole
+request head, however slowly it sends it; at 10 s it is answered as one without the token.
+The page answers at most 64 connections at once, each event stream among them; one past that
+is closed unanswered, and a stream whose reader has gone frees its place at its next
+keepalive. A method other than GET or HEAD gets
+405, and any other path, or a query other than the token, gets 404. The page reads no body and
+runs no command. Every answer carries `Cache-Control: no-store`, `Referrer-Policy: no-referrer`
+and a `Content-Security-Policy` that lets only the page's own script, style and typeface load.
+
+For each project the page shows, first, what waits on a person: each decision not yet past its
+issue's merge, with its number, question, the option taken, its cost and whether a person
+overturned it; each approved pull request that waits for a person to merge it, as
+`merged_by = "person"` asks; each issue or project with a problem, without the problem's text; each issue a
+person stopped; and whether the daemon is held. Then each open issue with its title, stage,
+when it last changed and its pull requests, and the issues done in the last 14 days, counted
+to the time the page is sent, so an issue leaves the list on its fifteenth day even when nothing
+has happened since. An issue the daemon first heard of closed, such as a Depends-on target
+closed before it knew it, was not done here and is not listed. The page sends each time in UTC, and its script shows it in the
+reader's own time zone. When nothing waits on a person, that section is left out. Each issue and pull request links to its page on
+the tracker or code host. A view that changes nothing the page shows sends nothing. A browser
+that loses the stream, or hears nothing on it for two and a half keepalives, marks the page
+stale in its header and reconnects.
+
+The traffic is not encrypted. Put `web` on a private network, such as a tailnet address, or
+behind a proxy that adds TLS. `docs/privacy.md` lists what the page shows and to whom.
+
+![The status page on a phone, 375 px wide](images/status-page-375.png)
+
+![The status page on a desktop, 1440 px wide](images/status-page-1440.png)
+
 ## Holding the daemon
 
 `temet-work hold` holds the daemon until a person runs `temet-work resume`, and
