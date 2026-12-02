@@ -10,9 +10,10 @@ publish.workspace = true
 # One feature per part this service serves, each its module of the same name.
 # All are on here; the root package turns each on with its own feature.
 [features]
-default = ["tracker", "codehost"]
+default = ["tracker", "codehost", "mirror"]
 tracker = ["dep:tracker"]
 codehost = ["dep:codehost", "dep:jiff"]
+mirror = ["dep:mirror"]
 # Runs tests/tracker.rs and tests/codehost.rs against GitHub (read only).
 live = []
 
@@ -24,6 +25,7 @@ serde_json = { workspace = true, features = ["raw_value"] }
 sha2.workspace = true
 tracker = { workspace = true, optional = true }
 codehost = { workspace = true, optional = true }
+mirror = { workspace = true, optional = true }
 jiff = { workspace = true, optional = true }
 
 [lints]

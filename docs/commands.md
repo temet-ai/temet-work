@@ -338,6 +338,62 @@ connects again. A read whose head is the commit read before fetches that head an
 nothing more. A pull request that changes the file has no effect until it merges, and an
 author's `ready` for one is refused (above).
 
+## Repositories for other clients
+
+`repo` and `write` let a client that would otherwise read GitHub itself, such as TemeT on
+herdr, read a repository's state from the daemon and send it the changes it makes. There
+is then one reader per machine, however many of the client's processes are open, and a
+change sent twice is made once. The mirror part answers both (`crates/parts/mirror`), on
+GitHub's service (`github::mirror`). Neither needs the repository to be a project: the
+daemon holds any repository a client asks for.
+
+```json
+{"by":null,"command":{"command":"repo","repo":"ankh-morpork/watch"}}
+{"by":null,"command":{"command":"write","repo":"ankh-morpork/watch","id":"omit-1796201000000-4211","write":{"kind":"issue","title":"The Watch needs a new kettle","body":"","labels":["area: watch"],"milestone":3}}}
+```
+
+- `repo` answers `{"reply":"repo","state":{...}}`. The state is what TemeT's cache file
+  holds (`~/.cache/temet/github/OWNER/NAME.json`), field for field: `milestones`,
+  `issues` (each with `depends`, `related` and `linked_branches`), `closed` (every issue
+  closed since the start of the day a week ago), `pulls` (each open one on an issue with
+  `merge_state`, `checks` and `failed_checks`) and `labels`. Beside them it has `repo`, `url`,
+  `default_branch`, `branches` (each branch's head), `checks` (each read commit's check
+  runs, by commit), `read_at_ms` (when the daemon last read GitHub for it), `following`
+  (whether its webhook channel is connected) and `pending`.
+- The daemon reads the repository again only when what it holds can have changed: after a
+  minute, or, while the webhook channel a project's `webhook_channel` names for it is
+  connected, when a delivery or a reconnect came, or ten minutes passed. Every read goes
+  with its ETag. A write it made marks the repository to be read again.
+- `write` answers at once, before anything is sent: `{"reply":"write","id":ID,"state":"pending"}`.
+  The write is logged as `WriteAsked` first, so a restart carries it on. Its `kind` is
+  `issue` (`title`, `body`, `labels`, `milestone`), `labels` (`issue` and the whole set it
+  goes to), `move` (`issue` and `milestone`, `null` to take it out of its own) or `merge`
+  (`pull`, `method`: `squash`, the default, `merge` or `rebase`, and `sha`, the head the
+  client saw, so a push after it merges nothing).
+- `id` is 1 to 100 of `A-Za-z0-9._-`. The same id with the same write makes nothing, and
+  the reply says where the first is: `pending`, `done` with what it made, or `failed` with
+  `why` and `status`. The same id with another write is refused. An agent's `write` is
+  refused: its issue's own commands change the tracker and the code host.
+- Each write reaches GitHub once. After a timeout, a dropped connection or a 5xx, and for
+  every write asked for before the daemon started, the daemon first looks for what the
+  earlier try made: an issue with the same title and body made by the token's user since
+  the write was asked for, or the pull request merged. It sends the write again only when
+  it finds nothing, at most three times, waiting 10 s, then 20 s. A label set or a
+  milestone is the same change when made twice. A rate limit waits a minute. A 4xx fails
+  the write.
+- A write ends as a line in `events.jsonl`, `WriteDone` with what it made or `WriteFailed`
+  with `why` and `status`:
+
+  ```json
+  {"seq":10143,"at_ms":1796201001410,"event":{"WriteDone":{"id":"omit-1796201000000-4211","repo":"ankh-morpork/watch","kind":"issue","issue":161,"url":"https://github.com/ankh-morpork/watch/issues/161"}}}
+  ```
+
+  A `labels` write's line has `issue` and `labels`, a `move`'s `issue` and `milestone`, a
+  `merge`'s `pull` and `sha`, the merge commit.
+- `pending` in the state holds the repository's writes that are not finished and those
+  that finished in the last hour: `id`, `kind`, `state`, `sent_ms`, `done_ms`, `error`,
+  `issue` (for `issue`, its number once made, with `url`), and the write's own fields.
+
 ## Adding a project
 
 `temet-work add`, `temet-work new` and `temet-work check` run on your machine and need no

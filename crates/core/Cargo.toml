@@ -8,10 +8,10 @@ publish.workspace = true
 
 [dependencies]
 serde.workspace = true
-toml.workspace = true
-
-[dev-dependencies]
+# A repository's state, which the part that holds repositories gives as JSON
+# and the daemon's reply carries whole (`Reply::Repo`).
 serde_json.workspace = true
+toml.workspace = true
 
 [lints]
 workspace = true

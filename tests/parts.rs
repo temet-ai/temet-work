@@ -48,7 +48,7 @@ const UI_WORDS: [&str; 7] = [
 ];
 
 /// Part names that are everyday words elsewhere: only their crate path counts.
-const WORDS: [&str; 5] = ["store", "tracker", "runner", "harness", "notify"];
+const WORDS: [&str; 6] = ["store", "tracker", "runner", "harness", "notify", "mirror"];
 
 #[derive(PartialEq)]
 enum Kind {

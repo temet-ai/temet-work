@@ -24,6 +24,20 @@ pub enum Reply {
         /// The state.
         view: View,
     },
+    /// A repository's state, for the `repo` command: JSON the part that holds
+    /// repositories made.
+    Repo {
+        /// The state.
+        state: serde_json::Value,
+    },
+    /// Where a write is, for the `write` command.
+    Write {
+        /// The client's id.
+        id: String,
+        /// Where it is.
+        #[serde(flatten)]
+        progress: crate::write::Progress,
+    },
 }
 
 #[cfg(test)]

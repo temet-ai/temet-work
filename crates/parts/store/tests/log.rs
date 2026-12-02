@@ -820,3 +820,60 @@ fn an_older_log_from_when_temet_work_deployed_replays_with_its_deploys_changing_
     let keys: Vec<&str> = world.settings.keys().map(|(_, _, k)| k.as_str()).collect();
     assert_eq!(keys, ["ci"]);
 }
+
+/// The write lines outside clients read from the log keep the shape published
+/// on temet-ai/temet-work#306, and replay into the world's writes.
+#[test]
+fn write_lines_keep_their_published_shape() {
+    use temet_work_core::write::{Progress, Write, Written};
+    let p = path("writes");
+    let (mut log, _) = Log::open(&p).expect("open");
+    let events = [
+        Event::WriteAsked {
+            id: "omit-1".into(),
+            repo: "ankh-morpork/watch".into(),
+            write: Write::Issue {
+                title: "Nobby's ferret".into(),
+                body: String::new(),
+                labels: vec!["area: watch".into()],
+                milestone: Some(3),
+            },
+        },
+        Event::WriteDone {
+            id: "omit-1".into(),
+            repo: "ankh-morpork/watch".into(),
+            done: Written::Issue {
+                issue: 161,
+                url: "https://example.com/ankh-morpork/watch/issues/161".into(),
+            },
+        },
+        Event::WriteFailed {
+            id: "omit-2".into(),
+            repo: "ankh-morpork/watch".into(),
+            kind: "merge".into(),
+            why: "Pull Request is not mergeable".into(),
+            status: Some(405),
+        },
+    ];
+    for (i, e) in events.iter().enumerate() {
+        log.append(1_000 + i as u64, e).expect("append");
+    }
+    log.sync().expect("sync");
+    drop(log);
+    let text = std::fs::read_to_string(&p).expect("read");
+    let lines: Vec<&str> = text.lines().collect();
+    assert_eq!(
+        lines,
+        [
+            r#"{"seq":1,"at_ms":1000,"event":{"WriteAsked":{"id":"omit-1","repo":"ankh-morpork/watch","write":{"kind":"issue","title":"Nobby's ferret","body":"","labels":["area: watch"],"milestone":3}}}}"#,
+            r#"{"seq":2,"at_ms":1001,"event":{"WriteDone":{"id":"omit-1","repo":"ankh-morpork/watch","kind":"issue","issue":161,"url":"https://example.com/ankh-morpork/watch/issues/161"}}}"#,
+            r#"{"seq":3,"at_ms":1002,"event":{"WriteFailed":{"id":"omit-2","repo":"ankh-morpork/watch","kind":"merge","why":"Pull Request is not mergeable","status":405}}}"#,
+        ]
+    );
+    let entries = Log::read(&p).expect("entries");
+    let world = replay(&entries);
+    let w = &world.writes["omit-1"];
+    assert_eq!(w.asked_ms, 1_000);
+    assert_eq!(w.finished_ms, Some(1_001));
+    assert!(matches!(w.progress, Progress::Done { .. }));
+}

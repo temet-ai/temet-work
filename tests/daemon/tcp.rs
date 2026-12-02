@@ -491,11 +491,13 @@ fn variant(command: &Command) -> usize {
         Command::Start { .. } => 29,
         Command::Assign { .. } => 30,
         Command::Unassign { .. } => 31,
+        Command::Repo { .. } => 32,
+        Command::Write { .. } => 33,
     }
 }
 
 /// How many variants [`variant`] numbers.
-const VARIANTS: usize = 32;
+const VARIANTS: usize = 34;
 
 /// One command of each variant, in [`variant`]'s order. Each is one that a
 /// second sending answers as the first did: a read, or a change refiner-1 may
@@ -634,6 +636,17 @@ fn one_of_each() -> Vec<Command> {
         Command::Unassign {
             issue: ankh_1,
             agent: refiner,
+        },
+        Command::Repo {
+            repo: "ankh-morpork/watch".into(),
+        },
+        Command::Write {
+            repo: "ankh-morpork/watch".into(),
+            id: "morpork-1".into(),
+            write: temet_work_core::write::Write::Labels {
+                issue: 1,
+                labels: Vec::new(),
+            },
         },
     ];
     assert_eq!(

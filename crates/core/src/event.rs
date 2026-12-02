@@ -630,4 +630,37 @@ pub enum Event {
         /// Why, as the code host or the part that checked the change said it.
         reason: String,
     },
+    /// An outside client asked for a write under an id of its own
+    /// ([`crate::write`]). The part that holds repositories carries it out.
+    WriteAsked {
+        /// The client's id.
+        id: String,
+        /// The repository (`OWNER/NAME`).
+        repo: String,
+        /// The write.
+        write: crate::write::Write,
+    },
+    /// A write is done.
+    WriteDone {
+        /// The client's id.
+        id: String,
+        /// The repository.
+        repo: String,
+        /// What it made.
+        #[serde(flatten)]
+        done: crate::write::Written,
+    },
+    /// A write failed and will not be tried again.
+    WriteFailed {
+        /// The client's id.
+        id: String,
+        /// The repository.
+        repo: String,
+        /// The kind of write.
+        kind: String,
+        /// Why, in a line: the service's own message when it gave one.
+        why: String,
+        /// The service's HTTP status, when it answered.
+        status: Option<u16>,
+    },
 }

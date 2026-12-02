@@ -494,11 +494,18 @@ impl Host {
             .iter_mut()
             .find_map(|p| p.read(world, command))
             .unwrap_or_else(|| {
-                Err(format!(
-                    "no part in this build answers {}: it reads code and CI through the code-host \
-                     part",
-                    command.name()
-                ))
+                Err(match command {
+                    crate::Command::Repo { .. } => {
+                        "no part in this build answers repo: it holds repositories through the \
+                         mirror part"
+                            .to_string()
+                    }
+                    _ => format!(
+                        "no part in this build answers {}: it reads code and CI through the \
+                         code-host part",
+                        command.name()
+                    ),
+                })
             })
     }
 
