@@ -165,7 +165,7 @@ impl Daemon {
     /// now on; `applied` is the text the start applied. A thread of the watch's
     /// own reads the file once the watch is in place, so a save made while the
     /// daemon started is not missed, and again on each save; its text comes in
-    /// through the inbox ([`Input::Config`]). Without inotify the file is not
+    /// through the inbox ([`Input::Config`]). Without inotify or kqueue the file is not
     /// watched, and the error says why.
     pub fn watch_config(&mut self, path: PathBuf, applied: String) -> std::io::Result<()> {
         let tx = self.tx.clone();
@@ -654,7 +654,7 @@ agent = "clerk"
         );
     }
 
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     #[test]
     fn the_first_read_after_the_watch_begins_applies_a_save_made_during_the_start() {
         let dir = std::env::temp_dir().join(format!(

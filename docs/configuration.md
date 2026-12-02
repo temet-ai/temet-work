@@ -974,7 +974,7 @@ loop: posts run away from it, and nothing waits on them.
 
 ## Changing the machine file while the daemon runs
 
-The daemon watches the file's folder (inotify, on Linux), so a save is applied at once,
+The daemon watches the file's folder (inotify on Linux, kqueue on macOS), so a save is applied at once,
 however the editor saves: by writing the file, or by renaming a new file over it. A file
 that is a link is followed, and a save to the file it points at counts too. The daemon
 reads the text and applies only what differs from the file it last applied, so a save

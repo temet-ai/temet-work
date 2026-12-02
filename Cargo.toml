@@ -23,6 +23,9 @@ sha2 = "0.11"
 # Reads the clock time on an agent's error line in the daemon's time zone.
 jiff = { version = "1.0", default-features = false, features = ["std", "tz-system", "tzdb-zoneinfo"] }
 rustix = { version = "1.1", features = ["net"] }
+# macOS: kqueue, to read the configuration again when it is saved, with no
+# unsafe code of ours (rustix's kevent is unsafe).
+nix = { version = "0.32", default-features = false, features = ["event"] }
 # Takes the socket systemd opened for the daemon (socket activation).
 listenfd = "1.0"
 # The daemon's runtime: its loop waits on one inbox and runs the parts' work
@@ -126,6 +129,10 @@ rustix = { workspace = true, features = ["process"] }
 # read the configuration again when it is saved.
 [target.'cfg(target_os = "linux")'.dependencies]
 rustix = { workspace = true, features = ["process", "fs"] }
+
+# kqueue on macOS, to read the configuration again when it is saved.
+[target.'cfg(target_os = "macos")'.dependencies]
+nix.workspace = true
 
 [dev-dependencies]
 serde_json.workspace = true
