@@ -59,7 +59,6 @@ fn two(name: &str, config: &str) -> Two {
             Box::new(fake_runtimes()),
             Box::new(codehost::CodeHosts::default().every(0)),
         ],
-        Box::new(Memory::default()),
     );
     for event in Config::parse(config).expect("config").events(host.world()) {
         host.handle(0, event).expect("config event");

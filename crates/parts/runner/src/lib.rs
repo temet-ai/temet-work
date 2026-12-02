@@ -4507,7 +4507,12 @@ mod tests {
         // Its runner reads it between turns again: the fix goes.
         handle.fake.lock().expect("fake").unblock(&t1);
         let polled = step(&mut part, &mut w, 6 * 60_000);
-        assert!(polled.contains(&Event::Told { issue }), "{polled:?}");
+        assert!(
+            polled
+                .iter()
+                .any(|e| matches!(e, Event::Told { issue: i, .. } if *i == issue)),
+            "{polled:?}"
+        );
         assert!(screen_of(&handle.fake).contains("- no test for a stopped clock"));
         assert_eq!(part.waiting(), 0);
     }
