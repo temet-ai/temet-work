@@ -56,16 +56,46 @@ impl Pending {
 
 /// Listens at `path` and hands each request to the returned channel, from a
 /// thread per connection. That thread answers `{"ask":"build"}` itself, with
-/// this program's [`crate::BUILD`], without waiting for the daemon's loop.
-/// Refuses when a daemon already answers there.
-pub fn listen(path: &Path) -> Result<Receiver<Pending>, String> {
-    listen_as(path, crate::BUILD)
+/// this program's [`crate::BUILD`], without waiting for the daemon's loop, and
+/// checks a request's person token against the file at `person`
+/// ([`peer_of`]). Refuses when a daemon already answers there.
+pub fn listen(path: &Path, person: &Path) -> Result<Receiver<Pending>, String> {
+    listen_as(path, crate::BUILD, person)
 }
 
 /// [`listen`], answering the build question with `build`: for a test that needs
 /// a daemon of another build.
-pub fn listen_as(path: &Path, build: &str) -> Result<Receiver<Pending>, String> {
-    Ok(listen_on_as(bind(path)?, build, None))
+pub fn listen_as(path: &Path, build: &str, person: &Path) -> Result<Receiver<Pending>, String> {
+    Ok(listen_on_as(bind(path)?, build, None, person))
+}
+
+/// Whether `request` proved it came from the person: a request that changes
+/// something and carries a person token is [`Peer::Person`] when the token is
+/// the one in the file at `person`, read now, so a token made anew counts from
+/// the next request. Otherwise it is [`Peer::Unproven`], with why when it
+/// carried a token: the file could not be read ([`crate::token::read_as`]), or
+/// holds another token. A request that only reads reads no file.
+pub fn peer_of(request: &Request, person: &Path) -> Peer {
+    let Some(token) = request.person.as_deref().filter(|t| !t.is_empty()) else {
+        return Peer::NONE;
+    };
+    if !request.command.changes() {
+        return Peer::NONE;
+    }
+    let why = match crate::token::read_as(person, crate::token::Kind::Person) {
+        // Digests of equal length, so the comparison says nothing of the token.
+        Ok(expected) if crate::token::digest(token) == crate::token::digest(&expected) => {
+            return Peer::Person;
+        }
+        Ok(_) => format!(
+            "it is not the token in the daemon's {}; copy that file again, or set {} to what \
+             it holds",
+            person.display(),
+            temet_work_core::launch::PERSON_VAR
+        ),
+        Err(why) => why,
+    };
+    Peer::Unproven { why: Some(why) }
 }
 
 /// Binds the daemon's socket at `path`, making its folder. Refuses when a
@@ -100,14 +130,18 @@ pub fn passed() -> Result<Option<UnixListener>, String> {
 
 /// [`listen`] on a socket bound already, such as the one [`passed`] returns. It stays
 /// where its owner put it, and connections queued on it before this call are answered.
-pub fn listen_on(listener: UnixListener) -> Receiver<Pending> {
-    listen_on_as(listener, crate::BUILD, None)
+pub fn listen_on(listener: UnixListener, person: &Path) -> Receiver<Pending> {
+    listen_on_as(listener, crate::BUILD, None, person)
 }
 
 /// [`listen_on`], where a connection that sends `watch` follows `views`: it is
 /// answered as `view` is, then sent each view the daemon builds after that.
-pub fn listen_on_with(listener: UnixListener, views: crate::daemon::Views) -> Receiver<Pending> {
-    listen_on_as(listener, crate::BUILD, Some(views))
+pub fn listen_on_with(
+    listener: UnixListener,
+    views: crate::daemon::Views,
+    person: &Path,
+) -> Receiver<Pending> {
+    listen_on_as(listener, crate::BUILD, Some(views), person)
 }
 
 /// [`listen_on`], answering the build question with `build`, and following
@@ -116,24 +150,34 @@ fn listen_on_as(
     listener: UnixListener,
     build: &str,
     views: Option<crate::daemon::Views>,
+    person: &Path,
 ) -> Receiver<Pending> {
     let (tx, rx) = mpsc::channel();
-    accept_local(listener, build.into(), tx, views);
+    accept_local(listener, build.into(), tx, views, person.into());
     rx
 }
 
 /// [`listen_on_with`], and on `tcp` too when given: both hand their requests to
-/// the one channel returned, so both answer the same loop.
+/// the one channel returned, so both answer the same loop, and both check a
+/// person token against the file at `person`.
 pub fn listen_on_both(
     listener: UnixListener,
     tcp: Option<Listening>,
     views: crate::daemon::Views,
+    person: &Path,
 ) -> Receiver<Pending> {
     let (tx, rx) = mpsc::channel();
+    let person: Arc<Path> = person.into();
     if let Some(tcp) = tcp {
-        accept_tcp(tcp, crate::BUILD.into(), tx.clone(), Some(views.clone()));
+        accept_tcp(
+            tcp,
+            crate::BUILD.into(),
+            tx.clone(),
+            Some(views.clone()),
+            Arc::clone(&person),
+        );
     }
-    accept_local(listener, crate::BUILD.into(), tx, Some(views));
+    accept_local(listener, crate::BUILD.into(), tx, Some(views), person);
     rx
 }
 
@@ -143,19 +187,22 @@ fn accept_local(
     build: Arc<str>,
     tx: Sender<Pending>,
     views: Option<crate::daemon::Views>,
+    person: Arc<Path>,
 ) {
     std::thread::spawn(move || {
         for stream in listener.incoming().flatten() {
-            let (tx, build, views) = (tx.clone(), Arc::clone(&build), views.clone());
+            let (tx, build, views, person) = (
+                tx.clone(),
+                Arc::clone(&build),
+                views.clone(),
+                Arc::clone(&person),
+            );
             std::thread::spawn(move || {
-                // Who sent it, read once: the process at the other end of a
-                // connection stays the same.
-                let peer = crate::peer::of(&stream);
                 let Ok(read) = stream.try_clone() else { return };
                 serve(
                     BufReader::new(read),
                     stream,
-                    &peer,
+                    &person,
                     false,
                     &build,
                     &tx,
@@ -218,10 +265,11 @@ pub fn listen_tcp(address: std::net::SocketAddr, token: &Path) -> Result<Listeni
 }
 
 /// Hands each request a TCP connection to `tcp` sends, after its hello, to the
-/// returned channel, answering the build question with `build`: for a test.
-pub fn listen_tcp_on(tcp: Listening, build: &str) -> Receiver<Pending> {
+/// returned channel, answering the build question with `build` and checking a
+/// person token against the file at `person`: for a test.
+pub fn listen_tcp_on(tcp: Listening, build: &str, person: &Path) -> Receiver<Pending> {
     let (tx, rx) = mpsc::channel();
-    accept_tcp(tcp, build.into(), tx, None);
+    accept_tcp(tcp, build.into(), tx, None, person.into());
     rx
 }
 
@@ -231,6 +279,7 @@ fn accept_tcp(
     build: Arc<str>,
     tx: Sender<Pending>,
     views: Option<crate::daemon::Views>,
+    person: Arc<Path>,
 ) {
     let Listening {
         listener,
@@ -240,14 +289,15 @@ fn accept_tcp(
     let token: Arc<Path> = token.into();
     std::thread::spawn(move || {
         for stream in listener.incoming().flatten() {
-            let (tx, build, views, token) = (
+            let (tx, build, views, token, person) = (
                 tx.clone(),
                 Arc::clone(&build),
                 views.clone(),
                 Arc::clone(&token),
+                Arc::clone(&person),
             );
             std::thread::spawn(move || {
-                serve_tcp(stream, &token, hello_within, &build, &tx, views);
+                serve_tcp(stream, &token, &person, hello_within, &build, &tx, views);
             });
         }
     });
@@ -258,11 +308,13 @@ fn accept_tcp(
 /// a longer one, one that is not a hello, a wrong token) closes the connection
 /// with nothing sent and nothing passed to the loop. After the right token, a
 /// client at another build gets the relay's refusal and nothing more. The
-/// daemon cannot read who sent the rest ([`Peer::Unchecked`]), and takes every
-/// request on the connection as relayed, whatever it says.
+/// hello's token admits the connection and nothing more: each request on it is
+/// then judged as on the socket, by its person token ([`peer_of`]), and marked
+/// as relayed, since it came from another machine.
 fn serve_tcp(
     stream: TcpStream,
     token: &Path,
+    person: &Path,
     within: Duration,
     build: &str,
     tx: &Sender<Pending>,
@@ -284,7 +336,7 @@ fn serve_tcp(
         }
     };
     // Digests of equal length, so the comparison says nothing of the token.
-    if crate::peer::digest(&hello.token) != crate::peer::digest(&expected) {
+    if crate::token::digest(&hello.token) != crate::token::digest(&expected) {
         return;
     }
     if stream.set_read_timeout(None).is_err() {
@@ -301,7 +353,7 @@ fn serve_tcp(
         }
         return;
     }
-    serve(reader, stream, &Peer::Unchecked, true, build, tx, views);
+    serve(reader, stream, person, true, build, tx, views);
 }
 
 /// The first line `reader` sends within `within`, without its newline: `None`
@@ -373,12 +425,13 @@ fn follow(
     }
 }
 
-/// Answers each request line `lines` sends on `writer`, as sent by `peer`;
-/// `relayed` marks every request as relayed, whatever it says.
+/// Answers each request line `lines` sends on `writer`, each judged by its own
+/// person token against the file at `person` ([`peer_of`]); `relayed` marks
+/// every request as relayed, whatever it says.
 fn serve(
     lines: impl BufRead,
     mut writer: impl Write,
-    peer: &Peer,
+    person: &Path,
     relayed: bool,
     build: &str,
     tx: &Sender<Pending>,
@@ -402,10 +455,11 @@ fn serve(
                     following = views.as_ref().map(crate::daemon::Views::follow);
                 }
                 let (reply, answered) = mpsc::channel();
+                let peer = peer_of(&request, person);
                 if tx
                     .send(Pending {
                         request,
-                        peer: peer.clone(),
+                        peer,
                         reply,
                     })
                     .is_err()
@@ -903,7 +957,9 @@ pub struct Caller<'a> {
 /// process answers both. A `caller` at another build gets a refusal naming both
 /// builds, and a daemon that does not say its build gets one saying to restart
 /// it; neither is sent the request. The request is marked as relayed, so the
-/// daemon knows it came from another machine.
+/// daemon knows it came from another machine; the mark decides nothing, and the
+/// relay adds no person token: a request is the person's only when it carried
+/// one from the machine it was sent on.
 ///
 /// The build is asked over the socket because the answer comes from the process
 /// that holds it. A `<socket>.build` file can be left by an earlier daemon, or
@@ -1097,7 +1153,7 @@ fn after(
     }
 }
 
-/// Who sent `request`, from what the daemon learned about `peer`.
+/// Who sent `request`, and whether it proved it came from the person (`peer`).
 fn sender_of(request: &Request, peer: &Peer) -> temet_work_core::Sender {
     temet_work_core::Sender {
         by: request.by.clone(),
@@ -1105,9 +1161,8 @@ fn sender_of(request: &Request, peer: &Peer) -> temet_work_core::Sender {
             .secret
             .as_deref()
             .filter(|s| !s.is_empty())
-            .map(crate::peer::digest),
+            .map(crate::token::digest),
         peer: peer.clone(),
-        relayed: request.relayed,
     }
 }
 
@@ -1899,7 +1954,7 @@ mod tests {
         let mut ask = |group: &str| {
             let group = GroupId::new(group);
             let request = Request::new(None, Command::Closed { group });
-            answer(&mut host, 0, &request, &Peer::Unchecked).expect("logged")
+            answer(&mut host, 0, &request, &Peer::Person).expect("logged")
         };
         assert_eq!(
             ask("watch"),
@@ -1915,12 +1970,86 @@ mod tests {
         );
     }
 
+    /// A person-token file no test makes.
+    const NO_PERSON: &str = "/nonexistent/temet-work/person-token";
+
+    fn carrying(person: Option<&str>, command: temet_work_core::Command) -> Request {
+        Request {
+            person: person.map(String::from),
+            ..Request::new(None, command)
+        }
+    }
+
+    #[test]
+    fn a_request_is_the_persons_only_with_the_token_in_the_file_read_for_each_request() {
+        use std::os::unix::fs::PermissionsExt;
+        use temet_work_core::Command;
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join(format!("target/tmp/peer-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let file = dir.join("person-token");
+        crate::token::make_person(&file, false).expect("made");
+        let token = crate::token::read_as(&file, crate::token::Kind::Person).expect("read");
+        let hold = |person: Option<&str>| peer_of(&carrying(person, Command::Hold), &file);
+        assert_eq!(hold(Some(&token)), Peer::Person);
+        assert_eq!(hold(None), Peer::NONE);
+        assert_eq!(hold(Some("")), Peer::NONE);
+        let Peer::Unproven { why: Some(why) } = hold(Some("not-the-token")) else {
+            panic!("{:?}", hold(Some("not-the-token")));
+        };
+        assert!(
+            why.starts_with("it is not the token in the daemon's")
+                && why.contains(&file.display().to_string()),
+            "{why}"
+        );
+        // A read needs no token, and reads no file.
+        assert_eq!(
+            peer_of(&carrying(Some("not-the-token"), Command::Status), &file),
+            Peer::NONE
+        );
+        // Made anew: the old token no longer counts and the new one does, with
+        // no restart.
+        crate::token::make_person(&file, true).expect("made anew");
+        let new = crate::token::read_as(&file, crate::token::Kind::Person).expect("read");
+        assert!(matches!(
+            hold(Some(&token)),
+            Peer::Unproven { why: Some(_) }
+        ));
+        assert_eq!(hold(Some(&new)), Peer::Person);
+        // A file others may read refuses the request, naming the file.
+        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o644)).expect("chmod");
+        let peer = hold(Some(&new));
+        let Peer::Unproven { why: Some(why) } = &peer else {
+            panic!("{peer:?}");
+        };
+        assert!(
+            why.contains(&file.display().to_string()) && why.contains("0644"),
+            "{why}"
+        );
+        let refused = temet_work_core::World::default()
+            .admit(
+                &sender_of(&carrying(Some(&new), Command::Hold), &peer),
+                &Command::Hold,
+            )
+            .expect_err("refused");
+        assert!(
+            refused.contains(&file.display().to_string()) && refused.contains("0644"),
+            "{refused}"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     #[test]
     fn the_relay_marks_a_request_and_passes_anything_else_on() {
         let line = r#"{"by":"author-1","secret":"s","command":{"command":"status"}}"#;
         let marked: Request = serde_json::from_str(&relayed(line)).expect("a request");
         assert!(marked.relayed);
         assert_eq!(marked.secret.as_deref(), Some("s"));
+        // It adds no person token, and keeps one the request carried.
+        assert_eq!(marked.person, None);
+        let hold = r#"{"by":null,"person":"p","command":{"command":"hold"}}"#;
+        let marked: Request = serde_json::from_str(&relayed(hold)).expect("a request");
+        assert_eq!(marked.person.as_deref(), Some("p"));
         // A request that says it was not relayed is marked all the same.
         let lying = r#"{"by":null,"relayed":false,"command":{"command":"status"}}"#;
         assert!(
@@ -1938,11 +2067,15 @@ mod tests {
                 .expect("an old request");
         assert_eq!(old.secret, None);
         assert!(!old.relayed);
+        assert_eq!(old.person, None);
         let mut new = old.clone();
         new.secret = Some("0123456789abcdef".into());
+        new.person = Some("fedcba9876543210".into());
         let shown = format!("{new:?}");
         assert!(
-            !shown.contains("0123456789abcdef") && shown.contains("<hidden>"),
+            !shown.contains("0123456789abcdef")
+                && !shown.contains("fedcba9876543210")
+                && shown.matches("<hidden>").count() == 2,
             "{shown}"
         );
         // A request without a secret is sent as before.
@@ -2030,7 +2163,7 @@ mod tests {
     #[test]
     fn the_socket_says_its_build_and_still_answers_the_next_request() {
         let path = socket_at("ask-build");
-        let requests = listen(&path).expect("listen");
+        let requests = listen(&path, Path::new(NO_PERSON)).expect("listen");
         let stream = UnixStream::connect(&path).expect("connect");
         stream
             .set_read_timeout(Some(Duration::from_secs(1)))
@@ -2074,7 +2207,7 @@ mod tests {
         (&stream)
             .write_all(format!("{STATUS}\n").as_bytes())
             .expect("sent");
-        let requests = listen_on(held);
+        let requests = listen_on(held, Path::new(NO_PERSON));
         let pending = requests
             .recv_timeout(Duration::from_secs(1))
             .expect("the queued request");
@@ -2172,7 +2305,7 @@ mod tests {
     #[test]
     fn relay_asks_the_daemon_its_build_to_refuse_a_caller_that_sends_none() {
         let path = socket_at("no-build");
-        let requests = listen_as(&path, "octarine").expect("listen");
+        let requests = listen_as(&path, "octarine", Path::new(NO_PERSON)).expect("listen");
         let reply = relayed_status(&path, Caller::default());
         let _ = std::fs::remove_file(&path);
         assert_eq!(
@@ -2393,7 +2526,7 @@ mod tests {
         use temet_work_core::model::Stage;
 
         let mut host = Host::new(working(), Vec::new(), Box::new(Memory::default()));
-        let reply = answer(&mut host, 1, &ready_of("57"), &Peer::Unchecked).expect("logged");
+        let reply = answer(&mut host, 1, &ready_of("57"), &Peer::Person).expect("logged");
         assert_eq!(
             reply,
             Reply::Done {
@@ -2472,7 +2605,7 @@ mod tests {
     /// settled.
     #[cfg(feature = "codehost")]
     fn as_the_daemon(host: &mut Host, request: &Request) -> Reply {
-        let mut answered = answer_or_defer(host, 1, request, &Peer::Unchecked).expect("logged");
+        let mut answered = answer_or_defer(host, 1, request, &Peer::Person).expect("logged");
         loop {
             let Answered::Waiting { ticket, then } = answered else {
                 return answered.wait();

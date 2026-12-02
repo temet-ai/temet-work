@@ -22,7 +22,7 @@ toml = "1"
 sha2 = "0.11"
 # Reads the clock time on an agent's error line in the daemon's time zone.
 jiff = { version = "1.0", default-features = false, features = ["std", "tz-system", "tzdb-zoneinfo"] }
-rustix = { version = "1.1", features = ["net"] }
+rustix = "1.1"
 # macOS: kqueue, to read the configuration again when it is saved, with no
 # unsafe code of ours (rustix's kevent is unsafe).
 nix = { version = "0.32", default-features = false, features = ["event"] }
@@ -125,8 +125,7 @@ webhook = { workspace = true, optional = true }
 # waitid, to stop a child that runs too long while another thread waits on it.
 rustix = { workspace = true, features = ["process"] }
 
-# SO_PEERCRED, to read who sent a request on the daemon's socket; inotify, to
-# read the configuration again when it is saved.
+# inotify, to read the configuration again when it is saved.
 [target.'cfg(target_os = "linux")'.dependencies]
 rustix = { workspace = true, features = ["process", "fs"] }
 

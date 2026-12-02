@@ -48,6 +48,10 @@ pub enum Input {
 /// Where the loop lists a configuration file it refused on a reload.
 pub const CONFIG_PROBLEM: &str = "config";
 
+/// Where the daemon lists a person-token file it could not make or use at
+/// start. The first request that proves it came from the person clears it.
+pub const PERSON_TOKEN_PROBLEM: &str = "person-token";
+
 /// The configuration file the loop applies again when it is saved, with the
 /// text it last applied.
 struct Watched {
@@ -334,6 +338,11 @@ impl Daemon {
         match input {
             Input::Request(pending) => {
                 let pending = *pending;
+                // The file was read and matched, so whatever was wrong with it
+                // at start is fixed.
+                if pending.peer == temet_work_core::Peer::Person {
+                    self.host.set_problem(PERSON_TOKEN_PROBLEM, None);
+                }
                 let answered = socket::answer_or_defer(
                     &mut self.host,
                     now_ms,

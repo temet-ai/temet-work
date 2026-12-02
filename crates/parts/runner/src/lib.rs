@@ -21,7 +21,7 @@ use std::time::Duration;
 
 use temet_work_core::brief;
 use temet_work_core::ids::{AgentId, FolderId, IssueId, MachineId, ProjectId};
-use temet_work_core::launch::{AGENT_VAR, Launch, ResumeRun, SECRET_VAR};
+use temet_work_core::launch::{AGENT_VAR, Launch, PERSON_VAR, ResumeRun, SECRET_VAR};
 use temet_work_core::model::{AgentState, DiskReading, FolderKind, Reading, Role};
 use temet_work_core::sender::Digest;
 use temet_work_core::settings::{Choice, Scope};
@@ -1742,9 +1742,12 @@ impl Runners {
             }
         };
         let secret_digest = digest(&secret);
+        // The person token, set to empty: it tells the command line that it runs
+        // in an agent's shell, and must send no person token and read no file.
         let mut added = vec![
             (AGENT_VAR.to_string(), launch.agent.0.clone()),
             (SECRET_VAR.to_string(), secret),
+            (PERSON_VAR.to_string(), String::new()),
         ];
         let socket = std::env::var("TEMET_WORK_SOCKET").ok();
         let path = match daemon_env(
@@ -4733,6 +4736,13 @@ mod tests {
             "the resumed session runs as the new agent: {started:?}"
         );
         assert!(started.env.iter().any(|(k, _)| k == SECRET_VAR));
+        assert!(
+            started
+                .env
+                .iter()
+                .any(|(k, v)| k == PERSON_VAR && v.is_empty()),
+            "the resumed session's shell is an agent's: {started:?}"
+        );
         let a = &w.agents[agent];
         assert_eq!(a.resumed_from, Some(AgentId::new("author-1")));
         assert_eq!(a.session_id.as_deref(), Some(LOST_SESSION));
@@ -5368,6 +5378,10 @@ mod tests {
             .iter()
             .map(|s| env_of(s)[SECRET_VAR].to_string())
             .collect();
+        // Each, here and on the other machine, is told its shell is an agent's.
+        for s in &starts {
+            assert_eq!(env_of(s).get(PERSON_VAR), Some(&""), "{s:?}");
+        }
         assert_eq!(starts[2].machine.as_deref(), Some("mac"));
         assert!(
             secrets

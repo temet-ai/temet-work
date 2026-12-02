@@ -1138,6 +1138,12 @@ path = "/Users/vimes/src/rota"  # the checkout on that machine
 authors = 2  # how many authors work there at once, each in a worktree of that checkout; "main" for one in the checkout itself
 ```
 
+A person who works on the other machine too runs a person's commands from there (`hold`,
+`move` and the rest) with a copy of the daemon's person-token file,
+`~/.config/temet-work/person-token`, mode 0600, at the same path there. Copy it only to
+machines where a person works, never to one where only agents run: an agent on a machine
+without the file has no way to run a person's command.
+
 `machine` is a machine herdr-core knows (`hc machine add`). A project lists one checkout per
 machine, and `local`, the daemon's own machine, is the project's `path`. `authors` works
 there as on this machine, and is 1 when left out. temet-work makes, readies, sets up and
@@ -1289,11 +1295,13 @@ the next start.
 
 The token proves who the client is and nothing more: the traffic, the token and the agents'
 secrets in it are not encrypted, so the address belongs on a private network such as a
-tailnet, never a public one. A client must be at the daemon's build, as over SSH. The daemon
-cannot see the processes on the client's machine, so it takes every command that comes over
-TCP as relayed: an agent's command needs its secret, and a person's command that changes
-something (`hold`, `move` and the rest) is run on the daemon's machine. `docs/commands.md`
-says what goes over the connection.
+tailnet, never a public one. A client must be at the daemon's build, as over SSH. The token
+admits the connection and does not make the client a person: each command on it is judged as
+on the socket, so an agent's command needs its secret, and a person's command that changes
+something (`hold`, `move` and the rest) needs the person token, the one in the daemon's
+`person-token` file (`docs/commands.md`, "How the daemon knows who sent a command"). An agent
+that reaches the daemon over TCP, such as one on AgentCore, holds the TCP token and never the
+person token. `docs/commands.md` says what goes over the connection.
 
 ## Sending work to one machine
 
@@ -1407,6 +1415,18 @@ that is held already stays held, with or without the flag.
 
 The daemon reaches herdr-core at `HC_TERMINAL_SOCKET`, else at
 `$XDG_RUNTIME_DIR/herdr-core/default.sock`.
+
+When it starts, the daemon makes the person-token file,
+`$XDG_CONFIG_HOME/temet-work/person-token` or `~/.config/temet-work/person-token`, when it is
+missing, and says so on stderr; it never replaces one. A command that changes something and
+names no agent needs the token in it (`docs/commands.md`, "How the daemon knows who sent a
+command"). A file that is empty or that others than its user can read or change does not stop
+the daemon: it lists `person-token` under Problems with the reason, refuses a person's
+commands until the file is fixed (`chmod 600 FILE`, or `temet-work token --person --new`),
+and clears the problem at the first command that carries the right token. A second daemon,
+for a test or a real run from a branch, is started with its own `XDG_CONFIG_HOME` as well as
+its own `--config`, `--log` and `TEMET_WORK_SOCKET`, so that it makes and reads a file of its
+own and never the person's.
 
 ### Starting the daemon when anything asks
 

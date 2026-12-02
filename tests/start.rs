@@ -223,6 +223,8 @@ fn the_first_command_on_a_service_managers_socket_starts_the_daemon_and_is_answe
             "--setenv=TEMET_WORK_SANDBOX=1",
         ])
         .arg(format!("--setenv=TEMET_WORK_SOCKET={}", socket.display()))
+        // Its person-token file in the test's folder, never the user's own.
+        .arg(format!("--setenv=XDG_CONFIG_HOME={}", dir.display()))
         .arg(env!("CARGO_BIN_EXE_temet-workd"))
         .arg("--config")
         .arg(dir.join("config.toml"))

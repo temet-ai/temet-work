@@ -91,7 +91,12 @@ fn start(at: &Path, config: &Path, text: &str) {
         .watch_config(config.to_path_buf(), text.to_string())
         .expect("watched");
     let listener = socket::bind(at).expect("bind");
-    daemon.take_requests(socket::listen_on_with(listener, daemon.views()));
+    // Only reads are sent here, which need no person token.
+    daemon.take_requests(socket::listen_on_with(
+        listener,
+        daemon.views(),
+        std::path::Path::new("/nonexistent/temet-work/person-token"),
+    ));
     std::thread::spawn(move || {
         let runtime = tokio::runtime::Builder::new_multi_thread()
             .worker_threads(2)

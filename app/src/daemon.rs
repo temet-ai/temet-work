@@ -14,8 +14,11 @@
 //! for the whole view on a timer.
 //!
 //! A command the person gives in the window, such as moving an issue, goes the same way: one
-//! `Request { by: None, command }` line, as a person's request, and one `Reply` line back within
-//! [`COMMAND_DEADLINE`] ([`send`]): the daemon's text when it did it, or why it was not done. A
+//! `Request { by: None, person, command }` line, as a person's request, and one `Reply` line back
+//! within [`COMMAND_DEADLINE`] ([`send`]): the daemon's text when it did it, or why it was not
+//! done. The request carries the person token from the daemon's person-token file
+//! ([`person_token`]), read again for each command; without it the daemon refuses a command that
+//! changes something, and says why. A
 //! command waits longer than a view, since a refine that changes a title waits for the tracker.
 //!
 //! The `Reply` match has no wildcard arm: a reply the core adds stops this file compiling until
@@ -35,6 +38,7 @@ use gpui::{BackgroundExecutor, Context, FutureExt, Task, Timeout};
 use temet_work_core::command::{
     COMMAND_DEADLINE, FIRST_VIEW_DEADLINE, RECONNECT_FROM, RECONNECT_UP_TO,
 };
+use temet_work_core::launch::person_token_path;
 use temet_work_core::{Command, Reply, Request, View};
 
 /// Why the entity has no view, or why the one it holds is stale.
@@ -240,7 +244,21 @@ pub async fn send(
     command: Command,
     executor: &BackgroundExecutor,
 ) -> Result<String, Problem> {
-    let reply = over_socket(path, command, COMMAND_DEADLINE, executor).await?;
+    let person = person_token(&person_token_path(
+        std::env::var_os("XDG_CONFIG_HOME").as_deref(),
+        std::env::var_os("HOME").as_deref(),
+    ));
+    send_with(path, command, person, executor).await
+}
+
+/// [`send`], with `person` as the request's person token.
+pub async fn send_with(
+    path: PathBuf,
+    command: Command,
+    person: Option<String>,
+    executor: &BackgroundExecutor,
+) -> Result<String, Problem> {
+    let reply = over_socket(path, command, person, COMMAND_DEADLINE, executor).await?;
     match reply {
         Reply::Done { text } => Ok(text),
         Reply::Refused { why } => Err(Problem::Refused { why }),
@@ -248,6 +266,18 @@ pub async fn send(
             why: "data in place of the command's answer".into(),
         }),
     }
+}
+
+/// The person token in the file at `file`, the daemon's person-token file: none when it is
+/// missing, empty, or open to others than its user, as the daemon would refuse it then too.
+pub fn person_token(file: &Path) -> Option<String> {
+    use std::os::unix::fs::MetadataExt;
+    let meta = std::fs::metadata(file).ok()?;
+    if meta.mode() & 0o077 != 0 {
+        return None;
+    }
+    let text = std::fs::read_to_string(file).ok()?;
+    Some(text.trim().to_string()).filter(|t| !t.is_empty())
 }
 
 /// What the follower's reading thread hands over: each view the daemon sends, or why a line
@@ -408,13 +438,14 @@ fn read_views(stream: &UnixStream, deadline: Duration, sent: &mpsc::UnboundedSen
 async fn over_socket(
     path: PathBuf,
     command: Command,
+    person: Option<String>,
     deadline: Duration,
     executor: &BackgroundExecutor,
 ) -> Result<Reply, Problem> {
     let (answer, answered) = oneshot::channel();
     let reader = std::thread::Builder::new()
         .name("temet-work-socket".into())
-        .spawn(move || read(&path, &command, deadline, answer));
+        .spawn(move || read(&path, &command, person.as_deref(), deadline, answer));
     if let Err(e) = reader {
         return Err(Problem::Unreadable { why: e.to_string() });
     }
@@ -433,12 +464,13 @@ async fn over_socket(
 fn read(
     path: &Path,
     command: &Command,
+    person: Option<&str>,
     deadline: Duration,
     answer: oneshot::Sender<Result<Reply, Problem>>,
 ) {
     match UnixStream::connect(path) {
         Ok(stream) => {
-            let _ = answer.send(exchange(&stream, command, deadline));
+            let _ = answer.send(exchange(&stream, command, person, deadline));
             drop(stream);
         }
         Err(_) => {
@@ -449,9 +481,14 @@ fn read(
     }
 }
 
-/// Writes `command` to `stream` as a person's request and reads the reply, waiting at most
-/// `deadline` on each write and read.
-fn exchange(stream: &UnixStream, command: &Command, deadline: Duration) -> Result<Reply, Problem> {
+/// Writes `command` to `stream` as a person's request, carrying `person` as its person token,
+/// and reads the reply, waiting at most `deadline` on each write and read.
+fn exchange(
+    stream: &UnixStream,
+    command: &Command,
+    person: Option<&str>,
+    deadline: Duration,
+) -> Result<Reply, Problem> {
     let failed = |e: io::Error| match e.kind() {
         io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut => {
             Problem::NoAnswer { within: deadline }
@@ -460,7 +497,10 @@ fn exchange(stream: &UnixStream, command: &Command, deadline: Duration) -> Resul
     };
     stream.set_write_timeout(Some(deadline)).map_err(failed)?;
     stream.set_read_timeout(Some(deadline)).map_err(failed)?;
-    let request = Request::new(None, command.clone());
+    let request = Request {
+        person: person.map(String::from),
+        ..Request::new(None, command.clone())
+    };
     let line =
         serde_json::to_string(&request).map_err(|e| Problem::Unreadable { why: e.to_string() })?;
     writeln!(&*stream, "{line}").map_err(failed)?;

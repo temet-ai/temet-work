@@ -36,8 +36,22 @@ the agent's environment, over herdr-core's local socket; herdr-core passes it to
 machine for an agent there, and that agent sends it back with each command over SSH. The
 event log keeps the secret's SHA-256 digest, and the secret is in no log or reply.
 herdr-core's socket is a same-user control channel for every terminal: any process of the
-user, an agent included, can type into any terminal and start processes outside every
-agent tree through it, and `docs/commands.md` lists what that gets past.
+user, an agent included, can type into any terminal through it, and `docs/commands.md` lists
+what that gets past.
+
+A command that changes something and names no agent (`hold`, `move`, `set` and the rest) is
+a person's, and the daemon does it only when the request carries the person token from
+`~/.config/temet-work/person-token` (mode 0600), on the socket, through the SSH relay and over
+TCP alike. The daemon makes that file when it starts and it is missing. Each agent's
+environment holds `TEMET_WORK_PERSON_TOKEN` set to empty, so `temet-work` in an agent's shell
+sends no token and reads no file, even with the agent's own variables unset. The TCP token
+admits a connection only and never makes the sender a person. The boundary has a limit: an
+agent runs as the person's user, so on a machine that holds the person-token file it can read
+the file on purpose, or unset `TEMET_WORK_PERSON_TOKEN` too and run `temet-work` under a
+terminal, and it passes as the person. A secret read from another agent's environment passes
+as that agent. Only running agents as another user or in a sandbox would stop those. Copy the
+person-token file only to machines where a person works; never export
+`TEMET_WORK_PERSON_TOKEN` from a shell profile, since agents' shells read the profile too.
 
 The event log (`docs/privacy.md`) records the text `gh` or `glab` returns when it refuses
 a merge, so a refusal that prints a secret puts it in the log. temet-work sets no file

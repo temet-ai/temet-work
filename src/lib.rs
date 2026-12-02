@@ -8,7 +8,6 @@ pub mod config;
 pub mod daemon;
 pub mod mcp;
 pub mod onboard;
-pub mod peer;
 pub mod socket;
 pub mod token;
 pub mod watch;

@@ -1,6 +1,6 @@
 //! The daemon over TCP (`listen` in the machine file,
 //! `TEMET_WORK_DAEMON=tcp://HOST:PORT`), on loopback listeners: the token
-//! checked before any request, the build check, a TCP sender taken as relayed,
+//! checked before any request, the build check, a person's request known by its person token,
 //! the command line with its token from the file or the variable, and the same
 //! answers as the socket's for every command.
 
@@ -39,13 +39,15 @@ fn token_in(dir: &Path) -> (PathBuf, String) {
 }
 
 /// A listener on 127.0.0.1, at a port the kernel picks, for the token file at
-/// `token`, with the hello wait `within`: its address and its requests.
+/// `token`, with the hello wait `within`: its address and its requests. Its
+/// person-token file, beside the token file, holds [`PERSON`].
 fn loopback_within(token: &Path, within: Duration) -> (SocketAddr, Receiver<Pending>) {
     let mut tcp =
         socket::listen_tcp("127.0.0.1:0".parse().expect("an address"), token).expect("it listens");
     tcp.hello_within = within;
     let at = tcp.listener.local_addr().expect("bound");
-    (at, socket::listen_tcp_on(tcp, temet_work::BUILD))
+    let person = person_file(&token.with_file_name("tcp.sock"));
+    (at, socket::listen_tcp_on(tcp, temet_work::BUILD, &person))
 }
 
 fn loopback(token: &Path) -> (SocketAddr, Receiver<Pending>) {
@@ -239,13 +241,15 @@ fn a_right_token_at_another_build_gets_the_relays_refusal_and_nothing_reaches_th
 }
 
 #[test]
-fn a_tcp_sender_is_unchecked_and_its_requests_relayed_whatever_they_say() {
+fn a_tcp_request_is_a_persons_only_with_the_person_token() {
     let dir = scratch("relayed");
     let (path, token) = token_in(&dir);
     let (at, requests) = loopback(&path);
     let (mut host, starts) = host();
     host.advance(0).expect("advance");
 
+    // The hello's token alone, as an agent that reaches the daemon over TCP
+    // holds it: the connection is let in, and the hold is not.
     let hold = "{\"by\":null,\"command\":{\"command\":\"hold\"},\"relayed\":false}\n";
     let lines = format!("{}{hold}", hello(&token, Some(temet_work::BUILD)));
     // The daemon keeps the connection open for the next request, so the
@@ -263,16 +267,42 @@ fn a_tcp_sender_is_unchecked_and_its_requests_relayed_whatever_they_say() {
     let pending = requests
         .recv_timeout(Duration::from_secs(5))
         .expect("a request");
-    assert_eq!(pending.peer, Peer::Unchecked);
+    assert_eq!(pending.peer, Peer::NONE);
     assert!(pending.request.relayed);
     let reply = socket::answer(&mut host, 1, &pending.request, &pending.peer).expect("answered");
     pending.answer(reply);
     let refused = reply_in(client.join().expect("the client").as_bytes());
     assert!(
         matches!(&refused, Reply::Refused { why }
-            if why.starts_with("hold names no agent and came through temet-work relay")),
+            if why.starts_with("hold is a person's command and the request carries no person token")),
         "{refused:?}"
     );
+    assert!(!host.world().held);
+    // A wrong person token is refused saying so.
+    let wrong = Request {
+        person: Some("not-the-person-token".into()),
+        ..Request::new(None, Command::Hold)
+    };
+    let refused = through(tcp(at, &token), &wrong, &requests, &mut host);
+    assert!(
+        matches!(&refused, Ok(Reply::Refused { why }) if why.contains("it is not the token in the daemon's")),
+        "{refused:?}"
+    );
+    assert!(!host.world().held);
+    // The person, from another machine, with the person token.
+    let person = Request {
+        person: Some(PERSON.into()),
+        ..Request::new(None, Command::Hold)
+    };
+    let held = through(tcp(at, &token), &person, &requests, &mut host);
+    assert!(matches!(&held, Ok(Reply::Done { .. })), "{held:?}");
+    assert!(host.world().held);
+    let resume = Request {
+        command: Command::Resume,
+        ..person
+    };
+    let resumed = through(tcp(at, &token), &resume, &requests, &mut host);
+    assert!(matches!(&resumed, Ok(Reply::Done { .. })), "{resumed:?}");
     assert!(!host.world().held);
 
     let status = from(&starts, Some("refiner-1"), Command::Status);
@@ -663,7 +693,7 @@ fn the_same_request_gets_equal_replies_through_the_socket_and_through_tcp() {
     let (path, token) = token_in(&dir);
     let (at, over_tcp) = loopback(&path);
     let sock = dir.join("d.sock");
-    let local = socket::listen(&sock).expect("listen");
+    let local = socket::listen(&sock, &person_file(&sock)).expect("listen");
     let (mut host, starts) = host();
     host.advance(0).expect("advance");
 
@@ -675,18 +705,15 @@ fn the_same_request_gets_equal_replies_through_the_socket_and_through_tcp() {
         let by_socket = through(Local { path: sock.clone() }, &named, &local, &mut host);
         let by_tcp = through(tcp(at, &token), &named, &over_tcp, &mut host);
         assert_eq!(by_socket, by_tcp, "{name} as refiner-1");
-        // As no agent, marked as relayed: a change is refused both ways.
-        let unnamed = Request {
-            relayed: true,
-            ..Request::new(None, command.clone())
-        };
+        // As no agent and with no person token: a change is refused both ways.
+        let unnamed = Request::new(None, command.clone());
         let by_socket = through(Local { path: sock.clone() }, &unnamed, &local, &mut host);
         let by_tcp = through(tcp(at, &token), &unnamed, &over_tcp, &mut host);
-        assert_eq!(by_socket, by_tcp, "{name} from no agent, relayed");
+        assert_eq!(by_socket, by_tcp, "{name} from no agent");
         if command.changes() {
             assert!(
                 matches!(&by_tcp, Ok(Reply::Refused { why })
-                    if why.contains("came through temet-work relay")),
+                    if why.starts_with(&format!("{name} is a person's command and the request carries no person token"))),
                 "{name}: {by_tcp:?}"
             );
         }
@@ -700,12 +727,18 @@ fn the_same_request_gets_equal_replies_through_the_socket_and_through_tcp() {
             "{read}: {compared:?}"
         );
     }
-    // An unnamed change sent unmarked over TCP is refused all the same.
-    let hold = Request::new(None, Command::Hold);
-    let refused = through(tcp(at, &token), &hold, &over_tcp, &mut host);
+    // An unnamed change marked as relayed is judged the same: the mark decides
+    // nothing.
+    let hold = Request {
+        relayed: true,
+        ..Request::new(None, Command::Hold)
+    };
+    let by_socket = through(Local { path: sock.clone() }, &hold, &local, &mut host);
+    let by_tcp = through(tcp(at, &token), &hold, &over_tcp, &mut host);
+    assert_eq!(by_socket, by_tcp);
     assert!(
-        matches!(&refused, Ok(Reply::Refused { why }) if why.contains("came through temet-work relay")),
-        "{refused:?}"
+        matches!(&by_tcp, Ok(Reply::Refused { why }) if why.contains("carries no person token")),
+        "{by_tcp:?}"
     );
     assert!(!host.world().held);
 }

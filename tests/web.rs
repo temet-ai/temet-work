@@ -544,12 +544,7 @@ fn the_pages_token_runs_no_command_however_it_is_put() {
     let auth = format!("Authorization: Bearer {TOKEN}");
     let mut tries = Vec::new();
     for command in &all {
-        let request = temet_work_core::Request {
-            by: None,
-            secret: None,
-            relayed: false,
-            command: command.clone(),
-        };
+        let request = temet_work_core::Request::new(None, command.clone());
         let line = serde_json::to_string(&request).expect("json");
         // The JSON line the socket takes, as the first line of a stream.
         tries.push(format!("{line}\n{auth}\r\n\r\n"));
@@ -1551,6 +1546,7 @@ fn listening(pid: u32) -> Vec<String> {
 }
 
 /// Waits until the daemon at `dir` answers on its socket.
+#[cfg(target_os = "linux")]
 fn answering(dir: &std::path::Path, child: &mut std::process::Child) {
     let began = Instant::now();
     while !dir.join("daemon.sock").exists() {

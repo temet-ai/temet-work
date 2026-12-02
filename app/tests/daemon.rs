@@ -687,15 +687,26 @@ fn the_first_view_is_awaited_as_long_as_the_command_line_waits(cx: &mut TestAppC
     );
 }
 
-/// Sends `command` the way the window sends a person's command and waits for its answer.
+/// Sends `command` the way the window sends a person's command, with no person token, and
+/// waits for its answer.
 fn sent(cx: &mut TestAppContext, path: PathBuf, command: Command) -> Result<String, Problem> {
+    sent_as(cx, path, command, None)
+}
+
+/// [`sent`], carrying `person` as the request's person token.
+fn sent_as(
+    cx: &mut TestAppContext,
+    path: PathBuf,
+    command: Command,
+    person: Option<String>,
+) -> Result<String, Problem> {
     cx.executor().allow_parking();
     let answer: Rc<std::cell::RefCell<Option<Result<String, Problem>>>> = Rc::default();
     let into = answer.clone();
     let executor = cx.executor();
     cx.foreground_executor()
         .spawn(async move {
-            let got = temet_work_app::daemon::send(path, command, &executor).await;
+            let got = temet_work_app::daemon::send_with(path, command, person, &executor).await;
             *into.borrow_mut() = Some(got);
         })
         .detach();
@@ -739,6 +750,38 @@ fn a_move_goes_as_a_persons_request_and_a_refusal_comes_back_as_its_reason(
         sent(cx, socket.path.clone(), back),
         Ok("watch#12 is ready".into())
     );
+}
+
+#[gpui::test]
+fn a_command_carries_the_person_token_read_from_the_daemons_file(cx: &mut TestAppContext) {
+    use std::os::unix::fs::PermissionsExt;
+    use temet_work_app::daemon::person_token;
+    use temet_work_core::ids::IssueId;
+    use temet_work_core::view::StageWord;
+
+    let folder = Folder::new();
+    let file = folder.join("temet-work/person-token");
+    std::fs::create_dir_all(file.parent().expect("a folder")).expect("folder");
+    std::fs::write(&file, "nobby-nobbs-person-token\n").expect("written");
+    std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o600)).expect("chmod");
+    let person = person_token(&file);
+    assert_eq!(person.as_deref(), Some("nobby-nobbs-person-token"));
+    let socket = Socket::serve(vec![line(&Reply::Done {
+        text: "watch#12 is new".into(),
+    })]);
+    let back = Command::Move {
+        issue: IssueId::new("watch", "12"),
+        stage: StageWord::New,
+    };
+    let done = sent_as(cx, socket.path.clone(), back.clone(), person);
+    let request: Request = serde_json::from_str(&socket.next_seen().request).expect("a request");
+    assert_eq!(request.person.as_deref(), Some("nobby-nobbs-person-token"));
+    assert_eq!(request.by, None);
+    assert_eq!(done, Ok("watch#12 is new".into()));
+    // A file open to others is not read, nor one that is missing.
+    std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o644)).expect("chmod");
+    assert_eq!(person_token(&file), None);
+    assert_eq!(person_token(&folder.join("missing")), None);
 }
 
 #[gpui::test]

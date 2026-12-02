@@ -55,9 +55,10 @@ passes no environment and a second daemon on one machine has to be told apart; n
 means the default socket. A TCP address is `tcp://HOST:PORT`. Each TCP connection sends
 a hello line first, with the token from the token file (`src/token.rs`), its build and its
 machine name; the daemon closes one without the right token with nothing sent back,
-refuses one at another build as the relay does, and takes every request on it as
-relayed, since it cannot see the processes on the other machine. The token proves who
-the client is and nothing more: the traffic is not encrypted. A command exists once, in
+refuses one at another build as the relay does, and then judges each request on it as it
+judges one on the socket ("Who sent a command", below). The token admits the connection
+and nothing more: it does not make the sender a person or an agent, and the traffic is not
+encrypted. A command exists once, in
 the daemon, and every front end uses it by name.
 
 ## Crates
@@ -498,17 +499,45 @@ be reached, through `Part::problem`; the line stays listed until that is `None`.
 
 ## Who sent a command
 
+The daemon tells an agent's command from a person's by what the request carries, never by
+reading the process that sent it, so the same rule holds on the local socket, through the
+SSH relay and over TCP, on Linux and on macOS.
+
 The runner part makes each agent a secret when it starts it, puts it in the
 agent's environment, and records only its SHA-256 digest, in `AgentStarted`. The part
 reads 256 random bits from the system once, when it is made, and each secret is the
-SHA-256 of those bits and a count, so making one on the loop reads no file. For each
-request the daemon hashes the secret the request carries and, on Linux, the secrets it
-finds in the environments of the sending process and its parents (`src/peer.rs`, through
-`SO_PEERCRED` and `/proc`), relayed or not; `temet-work relay` marks what it forwards
-from another machine, and the mark only adds refusals. The core's `World::admit` compares those digests with the ones on record and
-refuses a request it cannot take at its word, before the step checks run
-(`docs/commands.md`). Reading the system's random source and reading another process
-are I/O, so the core does neither.
+SHA-256 of those bits and a count, so making one on the loop reads no file. A request
+that names an agent must carry that agent's secret.
+
+A request that names no agent and changes something is a person's only when it carries the
+person token: 256 random bits in `$XDG_CONFIG_HOME/temet-work/person-token` (else
+`~/.config/temet-work/person-token`), mode 0600. The daemon makes the file at start when it
+is missing and never replaces one, and reads it again for each changing request that
+carries a token, so `temet-work token --person --new` counts at once. The command line on
+a person's terminal reads the file itself; the runner sets `TEMET_WORK_PERSON_TOKEN` to
+empty in every agent's environment, which tells the command line that the shell is an
+agent's and that it reads no file. `src/socket.rs` (`peer_of`) compares the token's SHA-256
+digest with the file's and hands the core a `Peer`: `Person`, or `Unproven` with the reason.
+The core's `World::admit` compares those digests with the ones on record and refuses a
+request it cannot take at its word, before the step checks run (`docs/commands.md`).
+Reading the system's random source and reading a file are I/O, so the core does neither.
+
+This was issue 304's choice between two ways. The first gives one side a credential the
+other does not hold; the second asks herdr-core, the terminal layer, which terminal a
+connection came from. herdr-core cannot say: the terminal id a client gives it is the
+client's own claim. And since agents run as the person's own user, an agent can reach any
+socket or port the person can, so an endpoint kept for agents alone would stop nothing. A
+credential the agent does not hold is the only boundary a channel can keep, so the person
+holds it, and the daemon trusts it on every transport. herdr-core's terminal labels still
+say which agent ran where, for a person reading them; they decide nothing.
+
+The boundary has a limit. An agent on a machine that holds the person-token file runs as
+the person's user, so it can read the file on purpose, or unset its variables and
+`TEMET_WORK_PERSON_TOKEN` and run the command line under a terminal. Both are deliberate
+acts, and only running agents as another user or in a sandbox would stop them. A secret
+taken from another agent's environment also passes as that agent, since the daemon no
+longer reads processes to catch it. The boundary holds fully for an agent on a machine
+without the file: another machine where no person works, or AgentCore.
 
 ## Rules the tests enforce
 

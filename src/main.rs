@@ -91,6 +91,17 @@ fn main() -> ExitCode {
             return ExitCode::from(2);
         }
     };
+    // The person token, from this shell and never from another process; why
+    // the file could not be read is said only when the daemon refuses.
+    let shell = temet_work::token::Shell::here(request.by.is_some());
+    let (person, unread) = match temet_work::token::person_for_client(&shell, || {
+        let path = temet_work::token::person_path();
+        temet_work::token::read_as(&path, temet_work::token::Kind::Person)
+    }) {
+        Ok(person) => (person, None),
+        Err(why) => (None, Some(why)),
+    };
+    let request = temet_work_core::Request { person, ..request };
     let transport = match socket::from_env() {
         Ok(t) => t,
         Err(e) => {
@@ -102,6 +113,9 @@ fn main() -> ExitCode {
         Ok(Reply::Done { text }) => output(text.trim_end()),
         Ok(Reply::Refused { why }) => {
             eprintln!("refused: {why}");
+            if let Some(unread) = unread {
+                eprintln!("no person token was sent: {unread}");
+            }
             ExitCode::from(1)
         }
         Ok(Reply::View { view }) => match serde_json::to_string_pretty(&view) {
@@ -356,19 +370,28 @@ fn relay(args: &[String]) -> ExitCode {
     }
 }
 
-/// `temet-work token [--new]`: makes the token a TCP client presents
-/// (`temet_work::token`), and prints its file's path, never the token. Refuses,
-/// exiting 1, to replace a file already there without `--new`.
+/// `temet-work token [--person] [--new]`: makes the token a TCP client presents,
+/// or with `--person` the person token (`temet_work::token`), and prints its
+/// file's path, never the token. Refuses, exiting 1, to replace a file already
+/// there without `--new`.
 fn token(args: &[String]) -> ExitCode {
-    let new = match args {
-        [] => false,
-        [flag] if flag == "--new" => true,
-        _ => {
-            eprintln!("usage: temet-work token [--new]");
-            return ExitCode::from(2);
+    let (mut person, mut new) = (false, false);
+    for flag in args {
+        match flag.as_str() {
+            "--person" if !person => person = true,
+            "--new" if !new => new = true,
+            _ => {
+                eprintln!("usage: temet-work token [--person] [--new]");
+                return ExitCode::from(2);
+            }
         }
+    }
+    let made = if person {
+        temet_work::token::make_person(&temet_work::token::person_path(), new)
+    } else {
+        temet_work::token::make(&temet_work::token::path(), new)
     };
-    match temet_work::token::make(&temet_work::token::path(), new) {
+    match made {
         Ok(said) => output(&said),
         Err(e) => {
             eprintln!("refused: {e}");
@@ -476,6 +499,9 @@ fn mcp(args: &[String]) -> ExitCode {
     };
     let by = std::env::var(cli::AGENT_VAR).ok();
     let secret = secret();
+    // The variable alone: the server reads no file, since its client may be an
+    // agent's.
+    let person = temet_work::token::person_for_mcp(&temet_work::token::Shell::here(false));
     let transport = match socket::from_env() {
         Ok(t) => t,
         Err(e) => {
@@ -490,11 +516,16 @@ fn mcp(args: &[String]) -> ExitCode {
         let Ok(msg) = serde_json::from_str::<serde_json::Value>(&line) else {
             continue;
         };
-        if let Some(answer) =
-            temet_work::mcp::handle(&msg, level, by.as_deref(), secret.as_deref(), &mut send)
-            && writeln!(out, "{answer}")
-                .and_then(|()| out.flush())
-                .is_err()
+        if let Some(answer) = temet_work::mcp::handle(
+            &msg,
+            level,
+            by.as_deref(),
+            secret.as_deref(),
+            person.as_deref(),
+            &mut send,
+        ) && writeln!(out, "{answer}")
+            .and_then(|()| out.flush())
+            .is_err()
         {
             break;
         }

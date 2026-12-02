@@ -38,6 +38,18 @@ fn path(name: &str) -> PathBuf {
     p
 }
 
+/// The person token every request here carries.
+const PERSON: &str = "carrot-ironfoundersson";
+
+/// The person-token file beside the socket at `at`, holding [`PERSON`].
+fn person_file(at: &Path) -> PathBuf {
+    use std::os::unix::fs::PermissionsExt;
+    let file = at.with_extension("person-token");
+    std::fs::write(&file, PERSON).expect("person token");
+    std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o600)).expect("chmod");
+    file
+}
+
 /// Starts the loop over `parts` at `at`, on a thread of its own.
 fn start(at: &Path, parts: Vec<Box<dyn Part>>) {
     start_on(at, World::default(), parts);
@@ -48,7 +60,11 @@ fn start_on(at: &Path, world: World, parts: Vec<Box<dyn Part>>) {
     let host = Host::new(world, parts, Box::new(Memory::default()));
     let daemon = Daemon::new(host, now_ms);
     let listener = socket::bind(at).expect("bind");
-    daemon.take_requests(socket::listen_on_with(listener, daemon.views()));
+    daemon.take_requests(socket::listen_on_with(
+        listener,
+        daemon.views(),
+        &person_file(at),
+    ));
     std::thread::spawn(move || {
         let runtime = tokio::runtime::Builder::new_multi_thread()
             .enable_time()
@@ -62,6 +78,7 @@ fn request(command: Command) -> Request {
     Request {
         by: None,
         secret: None,
+        person: Some(PERSON.into()),
         relayed: false,
         command,
     }
@@ -282,7 +299,11 @@ fn a_saved_configuration_reaches_a_follower_without_a_restart() {
         .watch_config(file.clone(), one.clone())
         .expect("watched");
     let listener = socket::bind(&at).expect("bind");
-    daemon.take_requests(socket::listen_on_with(listener, daemon.views()));
+    daemon.take_requests(socket::listen_on_with(
+        listener,
+        daemon.views(),
+        &person_file(&at),
+    ));
     std::thread::spawn(move || {
         let runtime = tokio::runtime::Builder::new_multi_thread()
             .enable_time()
