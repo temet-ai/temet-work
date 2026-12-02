@@ -19,6 +19,7 @@ pub mod investigation;
 pub mod launch;
 pub mod model;
 mod moves;
+pub mod notice;
 pub mod placement;
 pub mod refine;
 pub mod reply;
@@ -193,5 +194,12 @@ pub trait Part: Send {
     /// in the world after each batch ([`World::readings`]); none is logged.
     fn readings(&self) -> std::collections::BTreeMap<ids::AgentId, model::Reading> {
         std::collections::BTreeMap::new()
+    }
+
+    /// Whether this part delivers notices ([`crate::notice`]), carrying out
+    /// [`Effect::Notify`]. The host works notices out only when one does, and
+    /// never makes one of such a part's own problem.
+    fn delivers_notices(&self) -> bool {
+        false
     }
 }

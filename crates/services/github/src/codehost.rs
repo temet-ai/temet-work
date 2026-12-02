@@ -603,6 +603,10 @@ impl CodeHost for GitHub {
         Some(format!("https://{}/{repo}", self.host))
     }
 
+    fn pull_address(&self, repo: &str) -> Option<String> {
+        Some(format!("https://{}/{repo}/pull/{{}}", self.host))
+    }
+
     fn clone_address(&self, repo: &str) -> Option<String> {
         Some(format!("https://{}/{repo}.git", self.host))
     }
@@ -885,6 +889,16 @@ mod tests {
         let fake = Fake::new();
         let gh = fake.github();
         assert_eq!(::codehost::contract::check(&gh, &ReadOnly), Ok(()));
+    }
+
+    #[test]
+    fn a_pull_request_is_on_github_by_its_number() {
+        let fake = Fake::new();
+        let gh = fake.github().host("git.example.com");
+        assert_eq!(
+            gh.pull_address("ankh-morpork/watch").as_deref(),
+            Some("https://git.example.com/ankh-morpork/watch/pull/{}")
+        );
     }
 
     #[test]

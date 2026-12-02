@@ -1,0 +1,325 @@
+use std::sync::Arc;
+
+use temet_work_core::Event;
+use temet_work_core::host::{carry_out_here, due_here};
+use temet_work_core::ids::{IssueId, ProjectId};
+use temet_work_core::model::{Addresses, Stage};
+use temet_work_core::notice::Notice;
+use temet_work_core::settings::{Scope, Value};
+
+use super::*;
+
+const WATCH: &str = "https://hooks.example.com/watch";
+const GUILD: &str = "https://hooks.example.com/guild";
+
+fn fake() -> Arc<FakePoster> {
+    Arc::new(FakePoster::new(|name| match name {
+        "WATCH_HOOK" => Some(WATCH.into()),
+        "GUILD_HOOK" => Some(GUILD.into()),
+        _ => None,
+    }))
+}
+
+fn part(poster: &Arc<FakePoster>, delays: [u64; 3]) -> Notices {
+    let mut part = Notices::default().delays(delays);
+    part.add(Arc::clone(poster) as Arc<dyn Poster>);
+    part
+}
+
+fn project(w: &mut World, id: &str, notify: Option<&str>) {
+    w.apply(&Event::ProjectAdded {
+        project: ProjectId::new(id),
+        tracker: "fake".into(),
+        name: format!("ankh-morpork/{id}"),
+        code_host: Some("fake".into()),
+        repo: Some(format!("ankh-morpork/{id}")),
+    });
+    if let Some(reference) = notify {
+        w.apply(&Event::SettingSet {
+            scope: Scope::Project(ProjectId::new(id)),
+            role: None,
+            key: "notify".into(),
+            value: Value::Text(reference.into()),
+            by: "person".into(),
+        });
+    }
+}
+
+/// A world with the watch project sending notices to `env:WATCH_HOOK`, its
+/// issue 12 with pull requests in watch and clocks, and the addresses the
+/// tracker and code-host parts would give.
+fn world() -> World {
+    let mut w = World::default();
+    project(&mut w, "watch", Some("env:WATCH_HOOK"));
+    project(&mut w, "clocks", None);
+    w.apply(&Event::IssueSynced {
+        issue: twelve(),
+        title: "Mend the clock".into(),
+        milestone: None,
+        depends_on: vec![],
+        order: 1,
+        closed: false,
+    });
+    let issue = w.issues.get_mut(&twelve()).expect("synced");
+    issue.pulls.insert(ProjectId::new("watch"), "57".into());
+    issue.pulls.insert(ProjectId::new("clocks"), "3".into());
+    for id in ["watch", "clocks"] {
+        w.addresses.insert(
+            ProjectId::new(id),
+            Addresses {
+                issue: Some(format!("https://tracker.example.com/{id}/issues/{{}}")),
+                pull: Some(format!("https://git.example.com/{id}/pull/{{}}")),
+                ..Addresses::default()
+            },
+        );
+    }
+    w
+}
+
+fn twelve() -> IssueId {
+    IssueId::new("watch", "12")
+}
+
+fn moved(from: Stage, to: Stage) -> Effect {
+    Effect::Notify {
+        notice: Notice::Stage {
+            issue: twelve(),
+            title: "Mend the clock".into(),
+            from,
+            to,
+        },
+    }
+}
+
+#[test]
+fn a_stage_change_is_one_text_with_the_project_issue_stages_and_addresses() {
+    let poster = fake();
+    let mut part = part(&poster, [0; 3]);
+    let w = world();
+    let done = carry_out_here(
+        &mut part,
+        &moved(Stage::Working, Stage::InReview { round: 1 }),
+        &w,
+        0,
+    );
+    assert_eq!(done, Outcome::done());
+    assert_eq!(
+        poster.taken(),
+        [(
+            WATCH.to_string(),
+            "watch: watch#12 Mend the clock\n\
+             working → in review, round 1\n\
+             Issue: https://tracker.example.com/watch/issues/12\n\
+             Pull request: https://git.example.com/clocks/pull/3\n\
+             Pull request: https://git.example.com/watch/pull/57"
+                .to_string()
+        )]
+    );
+    assert_eq!(part.problem(), None);
+}
+
+#[test]
+fn an_address_no_part_gives_is_left_out() {
+    let poster = fake();
+    let mut part = part(&poster, [0; 3]);
+    let mut w = world();
+    w.addresses.remove(&ProjectId::new("clocks"));
+    w.addresses
+        .get_mut(&ProjectId::new("watch"))
+        .expect("watch")
+        .issue = None;
+    carry_out_here(&mut part, &moved(Stage::New, Stage::Refining), &w, 0);
+    let (_, text) = &poster.taken()[0];
+    assert_eq!(
+        text,
+        "watch: watch#12 Mend the clock\nnew → refining\n\
+         Pull request: https://git.example.com/watch/pull/57"
+    );
+}
+
+#[test]
+fn a_decision_names_the_question_and_the_option_taken_but_not_the_reason() {
+    let poster = fake();
+    let mut part = part(&poster, [0; 3]);
+    let notice = Notice::Decision {
+        issue: twelve(),
+        title: "Mend the clock".into(),
+        question: "Which spring".into(),
+        took: "the brass one".into(),
+    };
+    carry_out_here(&mut part, &Effect::Notify { notice }, &world(), 0);
+    let (_, text) = &poster.taken()[0];
+    assert!(
+        text.starts_with(
+            "watch: watch#12 Mend the clock\nDecision recorded: Which spring\nTook: the brass one\n"
+        ),
+        "{text}"
+    );
+}
+
+#[test]
+fn a_project_with_no_notify_sends_nothing() {
+    let poster = fake();
+    let mut part = part(&poster, [0; 3]);
+    let mut w = world();
+    w.apply(&Event::IssueSynced {
+        issue: IssueId::new("clocks", "3"),
+        title: "Wind it".into(),
+        milestone: None,
+        depends_on: vec![],
+        order: 2,
+        closed: false,
+    });
+    let notice = Notice::Stage {
+        issue: IssueId::new("clocks", "3"),
+        title: "Wind it".into(),
+        from: Stage::New,
+        to: Stage::Refining,
+    };
+    assert_eq!(
+        carry_out_here(&mut part, &Effect::Notify { notice }, &w, 0),
+        Outcome::done()
+    );
+    assert!(poster.attempts().is_empty());
+}
+
+#[test]
+fn a_problem_goes_to_every_distinct_reference_once() {
+    let poster = fake();
+    let mut part = part(&poster, [0; 3]);
+    let mut w = world();
+    project(&mut w, "guild", Some("env:GUILD_HOOK"));
+    project(&mut w, "night", Some("env:WATCH_HOOK"));
+    let notice = Notice::problem("tracker", "the tracker cannot be reached");
+    carry_out_here(&mut part, &Effect::Notify { notice }, &w, 0);
+    let mut taken = poster.taken();
+    taken.sort();
+    let text = "Problem tracker: the tracker cannot be reached".to_string();
+    assert_eq!(
+        taken,
+        [(GUILD.to_string(), text.clone()), (WATCH.to_string(), text)]
+    );
+}
+
+#[test]
+fn a_post_that_fails_twice_arrives_on_the_third_attempt_and_lists_nothing() {
+    let poster = fake();
+    poster.fail(WATCH, 2);
+    let mut part = part(&poster, [0; 3]);
+    carry_out_here(&mut part, &moved(Stage::New, Stage::Refining), &world(), 0);
+    assert_eq!(poster.attempts().len(), 3);
+    assert_eq!(poster.taken().len(), 1);
+    assert_eq!(part.problem(), None);
+}
+
+#[test]
+fn a_post_that_keeps_failing_is_dropped_after_four_attempts_naming_the_reference_only() {
+    let poster = fake();
+    poster.refuse(WATCH);
+    let mut part = part(&poster, [0; 3]);
+    let w = world();
+    carry_out_here(&mut part, &moved(Stage::New, Stage::Refining), &w, 0);
+    assert_eq!(poster.attempts().len(), ATTEMPTS);
+    let line = part.problem().expect("a problem");
+    assert_eq!(
+        line,
+        "notify env:WATCH_HOOK: status 500, 4 times; dropped watch#12: new to refining"
+    );
+    assert!(!line.contains(WATCH));
+    // The next post that works clears the line.
+    poster.fail(WATCH, 0);
+    carry_out_here(&mut part, &moved(Stage::Refining, Stage::Ready), &w, 0);
+    assert_eq!(part.problem(), None);
+    assert_eq!(poster.taken().len(), 1);
+}
+
+#[test]
+fn a_failed_post_is_tried_again_on_the_parts_own_timer_and_in_order() {
+    let poster = fake();
+    poster.fail(WATCH, 1);
+    let mut part = part(&poster, [1_000, 2_000, 3_000]);
+    let w = world();
+    carry_out_here(&mut part, &moved(Stage::New, Stage::Refining), &w, 0);
+    carry_out_here(&mut part, &moved(Stage::Refining, Stage::Ready), &w, 10);
+    assert_eq!(
+        poster.attempts().len(),
+        1,
+        "the second waits behind the first"
+    );
+    let early = part.due(&w, 500);
+    assert!(early.work.is_empty());
+    assert_eq!(early.next_ms, Some(1_000));
+    due_here(&mut part, &w, 1_000);
+    let order: Vec<String> = poster
+        .taken()
+        .into_iter()
+        .map(|(_, t)| t.lines().nth(1).unwrap_or_default().to_string())
+        .collect();
+    assert_eq!(order, ["new → refining", "refining → ready"]);
+}
+
+#[test]
+fn a_reference_that_cannot_be_read_is_dropped_at_once() {
+    let poster = fake();
+    let mut part = part(&poster, [1_000; 3]);
+    let mut w = world();
+    w.apply(&Event::SettingSet {
+        scope: Scope::Project(ProjectId::new("watch")),
+        role: None,
+        key: "notify".into(),
+        value: Value::Text("env:NOBODY_SET_THIS".into()),
+        by: "person".into(),
+    });
+    carry_out_here(&mut part, &moved(Stage::New, Stage::Refining), &w, 0);
+    assert_eq!(
+        part.problem().as_deref(),
+        Some(
+            "notify env:NOBODY_SET_THIS: the variable NOBODY_SET_THIS is not set; dropped \
+             watch#12: new to refining"
+        )
+    );
+    assert_eq!(part.due(&w, 5_000).next_ms, None, "nothing is tried again");
+}
+
+#[test]
+fn at_most_a_hundred_wait_for_one_reference_and_the_oldest_is_dropped() {
+    let poster = fake();
+    poster.refuse(WATCH);
+    let mut part = part(&poster, [60_000; 3]);
+    let w = world();
+    for n in 0..=MOST_WAITING {
+        let to = Stage::InReview {
+            round: u8::try_from(n % 200).unwrap_or(0),
+        };
+        carry_out_here(&mut part, &moved(Stage::Working, to), &w, 0);
+    }
+    let line = part.problem().expect("a problem");
+    assert!(
+        line.starts_with("notify env:WATCH_HOOK: more than 100 notices waited; dropped the oldest"),
+        "{line}"
+    );
+    assert!(line.ends_with("working to in review, round 0"), "{line}");
+    assert_eq!(part.hooks["env:WATCH_HOOK"].waiting.len(), MOST_WAITING);
+}
+
+#[test]
+fn a_wait_on_a_person_names_the_pull_request_to_merge() {
+    let poster = fake();
+    let mut part = part(&poster, [0; 3]);
+    let notice = Notice::ToMerge {
+        issue: twelve(),
+        title: "Mend the clock".into(),
+        repo: ProjectId::new("clocks"),
+        number: "3".into(),
+    };
+    carry_out_here(&mut part, &Effect::Notify { notice }, &world(), 0);
+    let (_, text) = &poster.taken()[0];
+    assert_eq!(
+        text,
+        "watch: watch#12 Mend the clock\n\
+         Waits on a person to merge https://git.example.com/clocks/pull/3\n\
+         Issue: https://tracker.example.com/watch/issues/12\n\
+         Pull request: https://git.example.com/clocks/pull/3\n\
+         Pull request: https://git.example.com/watch/pull/57"
+    );
+}

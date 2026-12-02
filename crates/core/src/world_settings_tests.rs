@@ -1600,9 +1600,10 @@ fn a_setting_is_accepted_at_the_levels_that_read_it() {
         } else if ["runtime", "model", "effort"].contains(&spec.key) {
             // Its group's agent says, else one issue's own value (decision 125).
             &["task"]
-        } else if ["webhook_channel", "setup", "brief"].contains(&spec.key) {
+        } else if ["webhook_channel", "setup", "brief", "notify"].contains(&spec.key) {
             // A channel carries one repository's deliveries; a setup command and
-            // a brief text are in one repository's own file.
+            // a brief text are in one repository's own file; a webhook takes
+            // one repository's notices.
             &["project"]
         } else {
             &["task", "milestone", "project", "area", "global"]
@@ -1867,5 +1868,43 @@ fn a_plans_model_reaches_an_author_whose_runtime_takes_it_and_is_refused_for_one
     assert_eq!(
         w.events(Some(&refiner), &plan_with(&[("effort", "low")])),
         Err("the plan's settings: the author of ankh#44 runs gamma: gamma takes no effort".into())
+    );
+}
+
+#[test]
+fn notify_is_a_persons_to_set_for_a_project_and_names_a_variable_or_a_file() {
+    let w = refining();
+    for value in ["env:HOOK", "file:/home/vimes/.config/temet-work/hook"] {
+        let set = w.events(None, &set_command("ankh", "notify", value));
+        assert!(set.is_ok(), "{value}: {set:?}");
+    }
+    let literal = "https://hooks.example.com/services/T0/B0/k3y";
+    let why = w
+        .events(None, &set_command("ankh", "notify", literal))
+        .expect_err("a literal address");
+    assert!(why.contains("env:NAME or file:PATH"), "{why}");
+    assert!(
+        !why.contains(literal),
+        "the refusal repeats the address: {why}"
+    );
+    for target in ["ankh", "ankh#44"] {
+        let why = w
+            .events(
+                Some(&AgentId::new("refiner-1")),
+                &set_command(target, "notify", "env:HOOK"),
+            )
+            .expect_err("an agent");
+        assert!(
+            why.starts_with("only a person sets notify, because "),
+            "{why}"
+        );
+    }
+    assert_eq!(
+        w.events(None, &set_command("global", "notify", "env:HOOK")),
+        Err(
+            "notify is not read at the global level, so a value there would have no effect; \
+             the levels that read it are: project"
+                .into()
+        )
     );
 }

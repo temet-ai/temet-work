@@ -25,6 +25,9 @@ fn the_build_returns_each_compiled_in_part_once() {
     if cfg!(feature = "mike") {
         want.push("mike");
     }
+    if cfg!(feature = "notify") {
+        want.push("notify");
+    }
     assert_eq!(ids, want);
 }
 

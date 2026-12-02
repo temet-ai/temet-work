@@ -1338,6 +1338,7 @@ mod tests {
         let address = |issues: Option<&str>, code: Option<&str>| Addresses {
             issues: issues.map(String::from),
             code: code.map(String::from),
+            ..Default::default()
         };
         w.addresses = [
             (

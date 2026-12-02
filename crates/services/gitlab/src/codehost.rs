@@ -302,6 +302,13 @@ impl BlockingCodeHost for GitLab {
         Some(format!("https://{}/{repo}", self.host))
     }
 
+    fn pull_address(&self, repo: &str) -> Option<String> {
+        Some(format!(
+            "https://{}/{repo}/-/merge_requests/{{}}",
+            self.host
+        ))
+    }
+
     fn clone_address(&self, repo: &str) -> Option<String> {
         Some(format!("https://{}/{repo}.git", self.host))
     }
@@ -511,6 +518,15 @@ mod tests {
                 Some("https://git.example.com/ankh-morpork/watch/clacks")
             );
         }
+    }
+
+    #[test]
+    fn a_merge_request_is_on_gitlab_by_its_number() {
+        let host = GitLab::with(Box::new(Recorded)).host("git.example.com");
+        assert_eq!(
+            host.pull_address("ankh-morpork/watch").as_deref(),
+            Some("https://git.example.com/ankh-morpork/watch/-/merge_requests/{}")
+        );
     }
 
     #[test]

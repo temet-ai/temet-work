@@ -74,6 +74,14 @@ pub fn parts_with(log: Option<&Path>) -> Vec<Box<dyn Part>> {
     parts.push(Box::new(store::Store));
     #[cfg(feature = "mike")]
     parts.push(Box::new(mike::Mike));
+    #[cfg(feature = "notify")]
+    {
+        #[allow(unused_mut)]
+        let mut part = notify::Notices::default();
+        #[cfg(feature = "notify-webhook")]
+        part.add(std::sync::Arc::new(webhook::notify::Webhook::default()));
+        parts.push(Box::new(part));
+    }
     parts
 }
 

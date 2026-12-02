@@ -1,0 +1,23 @@
+[package]
+name = "webhook"
+description = "An incoming webhook as temet-work's notify part: one HTTP POST of {\"text\": ...} for each notice"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+# One feature per part this service serves, each its module of the same name.
+# All are on here; the root package turns each on with its own feature.
+[features]
+default = ["notify"]
+notify = ["dep:notify"]
+
+[dependencies]
+reqwest.workspace = true
+tokio.workspace = true
+serde_json.workspace = true
+notify = { workspace = true, optional = true }
+
+[lints]
+workspace = true

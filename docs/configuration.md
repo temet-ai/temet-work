@@ -418,6 +418,7 @@ repo = "github:ankh-morpork/rota"  # the code host and its name for the reposito
 path = "/home/vimes/src/rota"  # the person's own checkout of the repository on this machine
 authors = 3  # how many authors work at once, each in a git worktree temet-work makes of path; "main" for one author in path itself
 webhook_channel = "https://smee.io/AbCdEf123"  # the address the repository's webhook deliveries stream from; its issues and pull requests are read on a timer when left out
+notify = "env:ROTA_HOOK"  # where the project's notices go: env:NAME or file:PATH, the variable or file that holds the webhook's address; none are sent when left out
 
 [project.settings]
 ci_every = 60  # seconds between reads of a pull request's CI
@@ -480,7 +481,8 @@ the file. `repo` is the code host, a colon, and the code host's name for the rep
 checkout of it on this machine, as a whole path. `authors` says how authors work in it: a
 count of worktrees, or `"main"` for one author in the checkout itself; it is 1 when left out.
 "Where authors work", below, has what each does. `webhook_channel` is in "A webhook channel",
-below, and `[[project.checkout]]` in "A checkout on another machine".
+below, `notify` in "Notices to a webhook", and `[[project.checkout]]` in "A checkout on another
+machine".
 
 A project's `[project.settings]` holds this machine's settings for it, the same keys as
 `[settings]`.
@@ -903,6 +905,70 @@ CI run is read once more `ci_every` later, since no delivery may come for it: CI
 change, as for one that touches only docs, or a pull request that conflicts, starts no run.
 So is one whose second read found none either, once its project's `ci` is set to false, as the
 problem line asks: that read reports its checks as passed.
+
+## Notices to a webhook
+
+A project can send what happens to its issues to a webhook, such as a Slack channel's incoming
+webhook, so a person learns an issue is waiting on them without opening the app. The daemon
+posts one message:
+
+- each time one of the project's issues changes stage, with the stage it left and the one it
+  entered (with the round, for review and fixing);
+- each time an agent records a decision with `choose` on one of its issues, with the question
+  and the option taken;
+- each time one of its issues starts waiting on a person to merge a pull request (`[merge] by
+  = "person"` in the project file, "CI and merging"), with that pull request's address: once
+  when the issue enters merging, and again for the next repository's after one merged;
+- each time a problem line appears, with its key and its line cut to 300 characters, to every
+  distinct webhook any project names. A line that stays, or only changes its text, sends
+  nothing more; one that is cleared and comes back sends again.
+
+An issue's message holds the project, the issue's id, title and address, and the address of
+each of its pull requests, where the tracker and the code host give one. It holds no issue
+text, review point, plan, brief or reason. A replay of the event log at start, and an issue
+first seen by a sync, send nothing.
+
+The address of an incoming webhook carries its key, so the configuration never holds it.
+`notify` names the environment variable or the file that holds it, `env:NAME` or
+`file:PATH`, and the daemon reads it at each post, so a new address needs no restart. A file
+may be read by its owner only (`chmod 600`). A literal address is refused.
+
+1. Make an incoming webhook in Slack (an app with *Incoming Webhooks* on, added to the
+   channel), and copy its address, `https://hooks.slack.com/services/...`.
+2. Put it where the daemon reads it: in the daemon's environment, as
+   `Environment=WATCH_HOOK=https://hooks.slack.com/services/...` in
+   `~/.config/systemd/user/temet-workd.service.d/notify.conf`, or in a file only you may read.
+3. Name it in the machine file, or with `temet-work set watch notify env:WATCH_HOOK`:
+
+   ```toml
+   # ~/.config/temet-work/config.toml
+   [[project]]
+   id = "watch"  # a short name, used in issue ids such as rota#12
+   repo = "github:ankh-morpork/watch"  # the code host and its name for the repository, as host:owner/name
+   path = "/home/vimes/src/watch"  # the person's own checkout of the repository on this machine
+   notify = "env:WATCH_HOOK"  # where the project's notices go: env:NAME or file:PATH, the variable or file that holds the webhook's address; none are sent when left out
+
+   [[project]]
+   id = "clocks"  # a short name, used in issue ids such as rota#12
+   repo = "github:ankh-morpork/clocks"  # the code host and its name for the repository, as host:owner/name
+   path = "/home/vimes/src/clocks"  # the person's own checkout of the repository on this machine
+   notify = "file:/home/vimes/.config/temet-work/clocks-hook"  # where the project's notices go: env:NAME or file:PATH, the variable or file that holds the webhook's address; none are sent when left out
+   ```
+
+`notify` is read for a project only, only a person sets it, and the project's own
+`.temet-work/config.toml` does not read it. The body is `{"text": ...}` with `Content-Type:
+application/json`, which Slack shows as it is; `&`, `<` and `>` are escaped, so a title such as
+`<!channel>` mentions no one.
+
+Each message goes in its own POST, one at a time for each webhook and in order, with a
+10-second timeout. One that fails (no connection, no answer in time, or an answer that is not
+2xx) is tried again 10 s, a minute and five minutes later. After the fourth failure it is
+dropped, and Problems lists `notify` with the reference, the status or error kind and the
+message dropped, never the address. A variable that is not set, or a file that is missing or
+that others may read, drops the message at once with the same line. The next post that works
+clears it. At most 100 messages wait for one webhook; past that the oldest is dropped with the
+same line. Messages not yet posted are lost when the daemon restarts. None of this holds up the
+loop: posts run away from it, and nothing waits on them.
 
 ## Changing the machine file while the daemon runs
 

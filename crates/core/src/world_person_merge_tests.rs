@@ -198,6 +198,7 @@ fn merging_two_by_a_person() -> World {
             Addresses {
                 issues: None,
                 code: Some(code.into()),
+                ..Addresses::default()
             },
         );
     }
@@ -347,6 +348,7 @@ fn the_status_names_the_pull_request_a_person_is_to_merge_for_one_repository() {
         Addresses {
             issues: None,
             code: Some("https://example.com/ankh-morpork/watch".into()),
+            ..Addresses::default()
         },
     );
     approve_12(&mut w, 1);

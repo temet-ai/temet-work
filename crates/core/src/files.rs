@@ -259,6 +259,13 @@ pub const KEYS: &[Key] = &[
         "webhook_channel",
         "the address the repository's webhook deliveries stream from; its issues and pull requests are read on a timer when left out",
     ),
+    setting(
+        Machine,
+        "project",
+        "notify",
+        "notify",
+        "where the project's notices go: env:NAME or file:PATH, the variable or file that holds the webhook's address; none are sent when left out",
+    ),
     key(
         Machine,
         "project",

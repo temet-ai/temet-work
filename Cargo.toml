@@ -37,6 +37,7 @@ runner = { path = "crates/parts/runner" }
 harness = { path = "crates/parts/harness" }
 store = { path = "crates/parts/store" }
 mike = { path = "crates/parts/mike" }
+notify = { path = "crates/parts/notify" }
 # A service comes with none of the parts it serves: the root package turns each on.
 github = { path = "crates/services/github", default-features = false }
 gitlab = { path = "crates/services/gitlab", default-features = false }
@@ -46,6 +47,7 @@ claude = { path = "crates/services/claude", default-features = false }
 codex = { path = "crates/services/codex", default-features = false }
 gemini = { path = "crates/services/gemini", default-features = false }
 opencode = { path = "crates/services/opencode", default-features = false }
+webhook = { path = "crates/services/webhook", default-features = false }
 
 [workspace.lints.rust]
 unsafe_code = "forbid"
@@ -68,13 +70,14 @@ publish.workspace = true
 # (`github::tracker`). `cargo run --no-default-features --features tracker`
 # builds one part alone; scripts/check-mixes builds every mix that matters.
 [features]
-default = ["tracker", "runner", "harness", "codehost", "store", "mike", "tracker-github", "tracker-jira", "runner-herdr", "harness-claude", "harness-codex", "harness-gemini", "harness-opencode", "codehost-github", "codehost-gitlab"]
+default = ["tracker", "runner", "harness", "codehost", "store", "mike", "tracker-github", "tracker-jira", "runner-herdr", "harness-claude", "harness-codex", "harness-gemini", "harness-opencode", "codehost-github", "codehost-gitlab", "notify", "notify-webhook"]
 tracker = ["dep:tracker"]
 runner = ["dep:runner"]
 harness = ["dep:harness"]
 codehost = ["dep:codehost"]
 store = ["dep:store"]
 mike = ["dep:mike"]
+notify = ["dep:notify"]
 tracker-github = ["tracker", "github/tracker"]
 tracker-jira = ["tracker", "jira/tracker"]
 runner-herdr = ["runner", "herdr/runner"]
@@ -84,6 +87,7 @@ harness-gemini = ["harness", "gemini/harness"]
 harness-opencode = ["harness", "opencode/harness"]
 codehost-github = ["codehost", "github/codehost"]
 codehost-gitlab = ["codehost", "gitlab/codehost"]
+notify-webhook = ["notify", "webhook/notify"]
 
 [dependencies]
 temet-work-core.workspace = true
@@ -101,6 +105,7 @@ harness = { workspace = true, optional = true }
 codehost = { workspace = true, optional = true }
 store = { workspace = true, optional = true }
 mike = { workspace = true, optional = true }
+notify = { workspace = true, optional = true }
 github = { workspace = true, optional = true }
 gitlab = { workspace = true, optional = true }
 jira = { workspace = true, optional = true }
@@ -109,6 +114,7 @@ claude = { workspace = true, optional = true }
 codex = { workspace = true, optional = true }
 gemini = { workspace = true, optional = true }
 opencode = { workspace = true, optional = true }
+webhook = { workspace = true, optional = true }
 
 # SO_PEERCRED, to read who sent a request on the daemon's socket; inotify, to
 # read the configuration again when it is saved.

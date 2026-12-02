@@ -192,6 +192,14 @@ pub trait CodeHost: Send + Sync {
     /// service cannot say. It asks the code host nothing.
     fn address(&self, repo: &str) -> Option<String>;
 
+    /// Where one of the repository's pull requests is on the web, as a
+    /// template in which `{}` stands for its number; none when the service
+    /// cannot say. It asks the code host nothing.
+    fn pull_address(&self, repo: &str) -> Option<String> {
+        let _ = repo;
+        None
+    }
+
     /// The address git clones and fetches the repository from, for the part's
     /// one shared copy of it; none when the service cannot say. It asks the code
     /// host nothing.
@@ -256,6 +264,12 @@ pub trait BlockingCodeHost: Send {
     /// See [`CodeHost::address`].
     fn address(&self, repo: &str) -> Option<String>;
 
+    /// See [`CodeHost::pull_address`].
+    fn pull_address(&self, repo: &str) -> Option<String> {
+        let _ = repo;
+        None
+    }
+
     /// See [`CodeHost::clone_address`].
     fn clone_address(&self, repo: &str) -> Option<String>;
 
@@ -299,6 +313,9 @@ impl<T: BlockingCodeHost + ?Sized> BlockingCodeHost for Box<T> {
     fn address(&self, repo: &str) -> Option<String> {
         (**self).address(repo)
     }
+    fn pull_address(&self, repo: &str) -> Option<String> {
+        (**self).pull_address(repo)
+    }
     fn clone_address(&self, repo: &str) -> Option<String> {
         (**self).clone_address(repo)
     }
@@ -337,6 +354,9 @@ impl<T: BlockingCodeHost + ?Sized> BlockingCodeHost for &mut T {
     }
     fn address(&self, repo: &str) -> Option<String> {
         (**self).address(repo)
+    }
+    fn pull_address(&self, repo: &str) -> Option<String> {
+        (**self).pull_address(repo)
     }
     fn clone_address(&self, repo: &str) -> Option<String> {
         (**self).clone_address(repo)
@@ -409,6 +429,11 @@ impl<T: BlockingCodeHost> CodeHost for Blocked<T> {
     /// one: the part asks again later.
     fn address(&self, repo: &str) -> Option<String> {
         self.host.try_lock().ok()?.address(repo)
+    }
+
+    /// None while a call holds the host, as [`CodeHost::address`].
+    fn pull_address(&self, repo: &str) -> Option<String> {
+        self.host.try_lock().ok()?.pull_address(repo)
     }
 
     fn clone_address(&self, repo: &str) -> Option<String> {
@@ -653,6 +678,10 @@ impl BlockingCodeHost for FakeCodeHost {
 
     fn address(&self, repo: &str) -> Option<String> {
         Some(format!("https://{}.example.com/{repo}", self.id))
+    }
+
+    fn pull_address(&self, repo: &str) -> Option<String> {
+        Some(format!("https://{}.example.com/{repo}/pull/{{}}", self.id))
     }
 
     fn clone_address(&self, repo: &str) -> Option<String> {
@@ -1121,6 +1150,9 @@ struct Adapter {
     host: Service,
     /// The address of each repository's code, as the service gave it.
     addresses: Mutex<BTreeMap<String, String>>,
+    /// The template of each repository's pull requests' addresses, as the
+    /// service gave it.
+    pull_addresses: Mutex<BTreeMap<String, String>>,
     /// Where the service hears that a repository changed, if it can.
     channel: Option<Arc<dyn Channel>>,
 }
@@ -1132,7 +1164,23 @@ impl Adapter {
             channel: host.channel(),
             host,
             addresses: Mutex::default(),
+            pull_addresses: Mutex::default(),
         }
+    }
+
+    /// The template of `repo`'s pull requests' addresses, asked of the service
+    /// until it gives one, and kept, as [`Adapter::address`].
+    fn pull_address(&self, repo: &str) -> Option<String> {
+        let mut kept = self
+            .pull_addresses
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        if let Some(a) = kept.get(repo) {
+            return Some(a.clone());
+        }
+        let given = self.host.pull_address(repo)?;
+        kept.insert(repo.to_string(), given.clone());
+        Some(given)
     }
 
     /// The address of `repo`'s code. It is asked of the service until it gives
@@ -2845,6 +2893,8 @@ impl Part for CodeHosts {
                     Addresses {
                         issues: None,
                         code: Some(code),
+                        issue: None,
+                        pull: host.pull_address(&p.repo),
                     },
                 ))
             })

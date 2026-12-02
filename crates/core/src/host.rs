@@ -22,6 +22,7 @@ use crate::Part;
 use crate::effect::Effect;
 use crate::event::Event;
 use crate::model::{Agent, AgentState};
+use crate::notice::Notice;
 use crate::work::{Due, Note, Wake, Work};
 use crate::world::World;
 
@@ -264,6 +265,10 @@ pub struct Flushed {
     pub next_ms: Option<u64>,
 }
 
+/// An issue's stage, and the pull request a person is to merge next, before an
+/// event is applied.
+type Before = (crate::model::Stage, Option<(crate::ids::ProjectId, String)>);
+
 /// How problems from giving up on an issue's agents are keyed.
 const GAVE_UP: &str = "gave up: ";
 
@@ -304,6 +309,13 @@ pub struct Host {
     answered: Vec<Answer>,
     /// How many events work that a part's `due` asked for has led to.
     from_due: usize,
+    /// Whether a part delivers notices ([`Part::delivers_notices`]): only then
+    /// does the host work them out.
+    notices: bool,
+    /// The keys of the problems listed at the end of the last batch, which
+    /// a notice has been given for or which were there when the host started;
+    /// none before the first batch.
+    told_problems: Option<BTreeSet<String>>,
 }
 
 /// What the parts offer for the settings that name a service, by
@@ -378,7 +390,10 @@ impl Host {
             performing: BTreeMap::new(),
             answered: Vec::new(),
             from_due: 0,
+            notices: false,
+            told_problems: None,
         };
+        host.notices = host.parts.iter().any(|p| p.delivers_notices());
         host.put_addresses();
         host
     }
@@ -412,6 +427,8 @@ impl Host {
                 let a = all.entry(id).or_default();
                 a.issues = a.issues.take().or(given.issues);
                 a.code = a.code.take().or(given.code);
+                a.issue = a.issue.take().or(given.issue);
+                a.pull = a.pull.take().or(given.pull);
             }
             for (agent, program) in part.usage_programs(&self.world) {
                 programs.entry(agent).or_insert(program);
@@ -616,8 +633,17 @@ impl Host {
             match step {
                 Step::Event(e) => {
                     self.journal.append(now_ms, &e)?;
+                    let before = self.stages();
                     let effects = self.world.apply_at(now_ms, &e);
+                    let notices = self.notices_of(&e, before);
                     stack.extend(effects.into_iter().rev().map(Step::Effect));
+                    // Told first, so notices go out in the order of the events.
+                    stack.extend(
+                        notices
+                            .into_iter()
+                            .rev()
+                            .map(|notice| Step::Effect(Effect::Notify { notice })),
+                    );
                 }
                 Step::Effect(effect) => {
                     let (part, outcome) = self.offer(&effect, now_ms);
@@ -715,6 +741,123 @@ impl Host {
         }
     }
 
+    /// Each issue's stage before an event is applied, when notices are worked
+    /// out and a project sends them; none otherwise.
+    fn stages(&self) -> Option<BTreeMap<crate::ids::IssueId, Before>> {
+        (self.notices && self.world.notifies()).then(|| {
+            self.world
+                .issues
+                .iter()
+                .map(|(id, i)| (id.clone(), (i.stage, self.to_merge(i))))
+                .collect()
+        })
+    }
+
+    /// The pull request a person is to merge next for `issue`, by repository
+    /// and number ([`World::person_to_merge`]).
+    fn to_merge(&self, issue: &crate::model::Issue) -> Option<(crate::ids::ProjectId, String)> {
+        self.world
+            .person_to_merge(issue)
+            .map(|(repo, number, _)| (repo, number))
+    }
+
+    /// The notices an event just applied gives: one for each issue whose stage
+    /// it changed, from `before` ([`Host::stages`]), so an issue it first
+    /// brought in gives none; and one for a decision recorded with `choose`.
+    fn notices_of(
+        &self,
+        event: &Event,
+        before: Option<BTreeMap<crate::ids::IssueId, Before>>,
+    ) -> Vec<Notice> {
+        if !self.notices {
+            return Vec::new();
+        }
+        let title = |id: &crate::ids::IssueId| {
+            self.world
+                .issues
+                .get(id)
+                .map(|i| i.title.clone())
+                .unwrap_or_default()
+        };
+        let mut out: Vec<Notice> = Vec::new();
+        for (id, (from, merge_before)) in before.into_iter().flatten() {
+            let Some(issue) = self.world.issues.get(&id) else {
+                continue;
+            };
+            if issue.stage != from {
+                out.push(Notice::Stage {
+                    issue: id.clone(),
+                    title: issue.title.clone(),
+                    from,
+                    to: issue.stage,
+                });
+            }
+            // An issue that starts waiting on a person to merge a pull request,
+            // or, after one merged, on the next.
+            if let Some((repo, number)) = self.to_merge(issue)
+                && merge_before.as_ref() != Some(&(repo.clone(), number.clone()))
+            {
+                out.push(Notice::ToMerge {
+                    issue: id,
+                    title: issue.title.clone(),
+                    repo,
+                    number,
+                });
+            }
+        }
+        if let Event::DecisionMade { decision } = event
+            && decision.kind == crate::model::DecisionKind::Choice
+        {
+            out.push(Notice::Decision {
+                issue: decision.issue.clone(),
+                title: title(&decision.issue),
+                question: decision.question.clone(),
+                took: decision
+                    .options
+                    .get(decision.chosen)
+                    .cloned()
+                    .unwrap_or_default(),
+            });
+        }
+        out
+    }
+
+    /// Gives a notice of each problem line that appeared since the last batch:
+    /// its key is new, or came back after it was cleared. A line that stays, or
+    /// only changes its text, gives none, and neither does the problem of a
+    /// part that delivers notices. The first batch only takes note of the
+    /// lines there are, so a restart tells nothing again.
+    fn tell_problems(&mut self, now_ms: u64) -> Result<(), String> {
+        if !self.notices {
+            return Ok(());
+        }
+        let own: BTreeSet<&str> = self
+            .parts
+            .iter()
+            .filter(|p| p.delivers_notices())
+            .map(|p| p.id())
+            .collect();
+        let listed: BTreeSet<String> = self
+            .problems
+            .keys()
+            .filter(|k| !own.contains(k.as_str()))
+            .cloned()
+            .collect();
+        let Some(told) = self.told_problems.replace(listed.clone()) else {
+            return Ok(());
+        };
+        let mut steps: Vec<Step> = listed
+            .difference(&told)
+            .map(|key| {
+                Step::Effect(Effect::Notify {
+                    notice: Notice::problem(key, &self.problems[key]),
+                })
+            })
+            .collect();
+        steps.reverse();
+        self.run(now_ms, steps)
+    }
+
     /// Drops the problem of each failed stop whose agent has ended, whatever
     /// ended it: the runner's later try, or its terminal found gone or unknown.
     /// The line otherwise goes only when the same stop is carried out, which
@@ -777,6 +920,7 @@ impl Host {
         self.recover(now_ms)?;
         self.report_blocked();
         self.report_parts();
+        self.tell_problems(now_ms)?;
         Ok(n + self.from_due - before)
     }
 

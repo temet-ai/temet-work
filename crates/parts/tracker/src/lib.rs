@@ -110,6 +110,14 @@ pub trait Tracker: Send + Sync {
     /// service cannot say. It asks the tracker nothing.
     fn address(&self, project: &str) -> Option<String>;
 
+    /// Where one of the project's issues is on the web, as a template in which
+    /// `{}` stands for its key; none when the service cannot say. It asks the
+    /// tracker nothing.
+    fn issue_address(&self, project: &str) -> Option<String> {
+        let _ = project;
+        None
+    }
+
     /// Whether the issue is closed. An error, `NotFound` among them, when the
     /// tracker cannot say.
     fn closed<'a>(&'a self, project: &'a str, key: &'a str) -> Call<'a, bool>;
@@ -174,6 +182,14 @@ pub trait BlockingTracker: Send {
     /// service's own settings, such as the host it reaches; none when the
     /// service cannot say. It asks the tracker nothing.
     fn address(&self, project: &str) -> Option<String>;
+
+    /// Where one of the project's issues is on the web, as a template in which
+    /// `{}` stands for its key; none when the service cannot say. It asks the
+    /// tracker nothing.
+    fn issue_address(&self, project: &str) -> Option<String> {
+        let _ = project;
+        None
+    }
 
     /// Whether the issue is closed. An error, `NotFound` among them, when the
     /// tracker cannot say.
@@ -252,6 +268,9 @@ impl<T: BlockingTracker + ?Sized> BlockingTracker for Box<T> {
     fn address(&self, project: &str) -> Option<String> {
         (**self).address(project)
     }
+    fn issue_address(&self, project: &str) -> Option<String> {
+        (**self).issue_address(project)
+    }
     fn channel(&self) -> Option<Arc<dyn Channel>> {
         (**self).channel()
     }
@@ -293,6 +312,9 @@ impl<T: BlockingTracker + ?Sized> BlockingTracker for &mut T {
     }
     fn address(&self, project: &str) -> Option<String> {
         (**self).address(project)
+    }
+    fn issue_address(&self, project: &str) -> Option<String> {
+        (**self).issue_address(project)
     }
     fn channel(&self) -> Option<Arc<dyn Channel>> {
         (**self).channel()
@@ -340,6 +362,11 @@ impl<T: BlockingTracker> Tracker for Blocked<T> {
     /// on one: the part asks again later.
     fn address(&self, project: &str) -> Option<String> {
         self.tracker.try_lock().ok()?.address(project)
+    }
+
+    /// None while a call holds the tracker, as [`Tracker::address`].
+    fn issue_address(&self, project: &str) -> Option<String> {
+        self.tracker.try_lock().ok()?.issue_address(project)
     }
 
     fn closed<'a>(&'a self, project: &'a str, key: &'a str) -> Call<'a, bool> {
@@ -521,6 +548,13 @@ impl BlockingTracker for FakeTracker {
 
     fn address(&self, project: &str) -> Option<String> {
         Some(format!("https://{}.example.com/{project}/issues", self.id))
+    }
+
+    fn issue_address(&self, project: &str) -> Option<String> {
+        Some(format!(
+            "https://{}.example.com/{project}/issues/{{}}",
+            self.id
+        ))
     }
 
     fn closed(&mut self, project: &str, key: &str) -> Result<bool, TrackerError> {
@@ -845,6 +879,8 @@ struct Adapter {
     tracker: Held,
     /// The address of each name's issues, as the service gave it.
     addresses: Mutex<BTreeMap<String, String>>,
+    /// The template of each name's issue addresses, as the service gave it.
+    issue_addresses: Mutex<BTreeMap<String, String>>,
     /// Where the service hears that a project changed, if it can.
     channel: Option<Arc<dyn Channel>>,
 }
@@ -856,7 +892,23 @@ impl Adapter {
             channel: tracker.channel(),
             tracker,
             addresses: Mutex::default(),
+            issue_addresses: Mutex::default(),
         }
+    }
+
+    /// The template of `name`'s issue addresses, asked of the service until it
+    /// gives one, and kept, as [`Adapter::address`].
+    fn issue_address(&self, name: &str) -> Option<String> {
+        let mut kept = self
+            .issue_addresses
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        if let Some(a) = kept.get(name) {
+            return Some(a.clone());
+        }
+        let given = self.tracker.issue_address(name)?;
+        kept.insert(name.to_string(), given.clone());
+        Some(given)
     }
 
     /// The address of `name`'s issues. It is asked of the service until it
@@ -1552,6 +1604,8 @@ impl Part for Trackers {
                     Addresses {
                         issues: Some(issues),
                         code: None,
+                        issue: self.adapter(&tracker)?.issue_address(&name),
+                        pull: None,
                     },
                 ))
             })

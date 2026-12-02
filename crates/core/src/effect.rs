@@ -159,6 +159,12 @@ pub enum Effect {
         /// no work folder. When it fails, the agent does not start.
         before: Option<Program>,
     },
+    /// Tell the people the issue's project, or every project, sends notices
+    /// to ([`crate::notice`]). A build with no part that delivers them drops it.
+    Notify {
+        /// What to tell.
+        notice: crate::notice::Notice,
+    },
 }
 
 impl Effect {
@@ -182,6 +188,7 @@ impl Effect {
                 format!("switch {path} back to its default branch")
             }
             Self::RemoveWorktree { path, .. } => format!("remove the worktree {path}"),
+            Self::Notify { notice } => format!("tell of {}", notice.summary()),
             Self::CheckReady { event } => match event.as_ref() {
                 crate::Event::PullRequestReady { issue, .. } => format!("check {issue} is ready"),
                 _ => "check a pull request is ready".to_string(),
@@ -192,7 +199,7 @@ impl Effect {
     /// Whether a part has to do something. A released folder is already free
     /// in the loop's state; nothing outside needs to hear of it.
     pub fn needs_a_part(&self) -> bool {
-        !matches!(self, Self::ReleaseFolder { .. })
+        !matches!(self, Self::ReleaseFolder { .. } | Self::Notify { .. })
     }
 }
 

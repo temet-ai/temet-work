@@ -529,6 +529,11 @@ impl BlockingTracker for Jira {
         Some(format!("{}/browse/{project}", self.site.as_ref()?))
     }
 
+    fn issue_address(&self, project: &str) -> Option<String> {
+        valid_project(project).ok()?;
+        Some(format!("{}/browse/{{}}", self.site.as_ref()?))
+    }
+
     fn closed(&mut self, project: &str, key: &str) -> Result<bool, TrackerError> {
         let _ = project;
         Ok(self.status_category(key)? == "done")
@@ -1016,6 +1021,20 @@ mod tests {
             trailing.address("DEMO").as_deref(),
             Some("https://demo.invalid/browse/DEMO")
         );
+    }
+
+    #[test]
+    fn an_issue_is_on_the_jira_site_by_its_key_and_none_without_one() {
+        let (jira, _) = jira();
+        let template = jira.issue_address("WATCH").expect("a template");
+        assert_eq!(template, "https://demo.invalid/browse/{}");
+        assert_eq!(
+            template.replace("{}", "WATCH-12"),
+            "https://demo.invalid/browse/WATCH-12"
+        );
+        assert_eq!(jira.issue_address("not a key"), None);
+        let none = Jira::with(Box::new(Recorded::default()));
+        assert_eq!(none.issue_address("WATCH"), None, "no JIRA_URL");
     }
 
     #[test]

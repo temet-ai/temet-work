@@ -1007,6 +1007,24 @@ pub struct Addresses {
     pub issues: Option<String>,
     /// Where its code is, from its code host.
     pub code: Option<String>,
+    /// Where one of its issues is, from its tracker: `{}` stands for the
+    /// issue's key ([`Addresses::issue`]).
+    pub issue: Option<String>,
+    /// Where one of its pull requests is, from its code host: `{}` stands for
+    /// the pull request's number ([`Addresses::pull`]).
+    pub pull: Option<String>,
+}
+
+impl Addresses {
+    /// Where the issue `key` is, when its tracker gives a template.
+    pub fn issue(&self, key: &str) -> Option<String> {
+        self.issue.as_deref().map(|t| t.replace("{}", key))
+    }
+
+    /// Where pull request `number` is, when its code host gives a template.
+    pub fn pull(&self, number: &str) -> Option<String> {
+        self.pull.as_deref().map(|t| t.replace("{}", number))
+    }
 }
 
 /// Where a rule is.
