@@ -527,6 +527,50 @@ fn a_persons_effort_for_the_issue_holds_and_their_model_stops_the_switch() {
 }
 
 #[test]
+fn a_persons_effort_for_every_role_over_a_plans_effort_runs_and_holds_the_ladder() {
+    // The plan lowers the author's effort; then a person sets one for the issue
+    // with no role. The ladder and the author agree on whose value runs.
+    let mut run = refining(climber());
+    run.command("refiner-1", &plan(&[("effort", "low")]))
+        .expect("accepted");
+    run.start_author();
+    run.set(Scope::Task(watch44()), "effort", "high", "person");
+    assert_eq!(
+        run.w.task_setting(&watch44(), Role::Author, "effort"),
+        Some(("high".into(), true)),
+        "the person's value overturns the plan's"
+    );
+    assert_eq!(run.author(), runs("alpha", "sonnet", Some("high")));
+    for _ in 0..3 {
+        run.block();
+    }
+    assert_eq!(run.author(), runs("alpha", "sonnet", Some("high")));
+    assert!(run.w.issues[&watch44()].escalations.is_empty());
+}
+
+#[test]
+fn a_plans_lighter_model_climbs_to_the_cap_then_steps_to_escalate_to() {
+    let mut run = refining(climber());
+    run.command("refiner-1", &plan(&[("model", "haiku")]))
+        .expect("accepted");
+    run.start_author();
+    assert_eq!(run.brief(), runs("alpha", "haiku", Some("low")));
+    run.block();
+    run.block();
+    assert_eq!(run.author(), runs("alpha", "haiku", Some("medium")));
+    run.block();
+    assert_eq!(run.author(), runs("alpha", "haiku", Some("high")));
+    // At the cap: the agent coder escalates to, not coder itself.
+    run.block();
+    assert_eq!(run.author(), runs("beta", "gpt-5", Some("high")));
+    let last = run.w.issues[&watch44()].escalations.last().cloned();
+    assert_eq!(
+        last.and_then(|e| e.agent).map(|a| a.id),
+        Some("deep".into())
+    );
+}
+
+#[test]
 fn a_plan_runs_its_lighter_setting_first_then_climbs_and_gives_way_to_the_groups_agent() {
     // A plan's effort and model are checked against what the runtime takes.
     let mut run = refining(spec("coder", "alpha", "opus", Some("high")));

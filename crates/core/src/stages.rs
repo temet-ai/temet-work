@@ -186,21 +186,15 @@ impl World {
                 .and_then(|g| g.agents.get(&role))
                 .cloned()
         });
-        // A value set for the issue, and whether a person set it.
-        let task = |key: &str| -> Option<(String, bool)> {
-            let at = Scope::Task(issue?.clone());
-            self.settings
-                .get(&(at.clone(), Some(role), key.to_string()))
-                .or_else(|| self.settings.get(&(at, None, key.to_string())))
-                .map(|e| (e.value.to_string(), !crate::settings::is_agent(&e.by)))
-        };
-        let person = |key: &str| task(key).filter(|(_, person)| *person).map(|(v, _)| v);
-        let set = |key: &str| {
-            task(key)
+        let given = |key: &str| self.task_setting(issue?, role, key);
+        let person = |key: &str| given(key).filter(|(_, person)| *person).map(|(v, _)| v);
+        // Once a step switched the agent, a plan's value gives way to it.
+        let task = |key: &str| {
+            given(key)
                 .filter(|(_, person)| *person || switched.is_none())
                 .map(|(v, _)| v)
         };
-        let runtime = set("runtime").or_else(|| agent.as_ref().map(|a| a.runtime.clone()));
+        let runtime = task("runtime").or_else(|| agent.as_ref().map(|a| a.runtime.clone()));
         let runs = runtime
             .clone()
             .or_else(|| self.catalog.get("runtime").and_then(|c| c.default.clone()));
@@ -209,12 +203,12 @@ impl World {
             .filter(|a| runs.as_deref() == Some(a.runtime.as_str()));
         let model = runs
             .as_ref()
-            .and_then(|r| set(&format!("model.{r}")))
-            .or_else(|| set("model"))
+            .and_then(|r| task(&format!("model.{r}")))
+            .or_else(|| task("model"))
             .or_else(|| own.map(|a| a.model.clone()));
         let effort = match step {
             Some(e) => person("effort").or_else(|| e.effort.clone()),
-            None => set("effort").or_else(|| own.and_then(|a| a.effort.clone())),
+            None => task("effort").or_else(|| own.and_then(|a| a.effort.clone())),
         };
         Chosen {
             runtime,
@@ -222,6 +216,23 @@ impl World {
             effort,
             agent,
         }
+    }
+
+    /// The value of `key` set for `issue` that an agent of `role` runs, the
+    /// role's own before the one for every role, and whether a person set it.
+    /// [`World::chosen`] reads the issue's runtime, model and effort with it,
+    /// and the escalation ladder asks it whose value would run.
+    pub(crate) fn task_setting(
+        &self,
+        issue: &IssueId,
+        role: Role,
+        key: &str,
+    ) -> Option<(String, bool)> {
+        let at = Scope::Task(issue.clone());
+        self.settings
+            .get(&(at.clone(), Some(role), key.to_string()))
+            .or_else(|| self.settings.get(&(at, None, key.to_string())))
+            .map(|e| (e.value.to_string(), !crate::settings::is_agent(&e.by)))
     }
 
     /// The runtime the author of `issue` runs: the issue's own, else that of the

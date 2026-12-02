@@ -197,9 +197,11 @@ pub struct Issue {
     /// started before it has its step over for good.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub moved: Option<Moved>,
-    /// How many times it went back to its author to be fixed, for any reason:
-    /// a review's block, a failed check, a conflict, a ruling or a person's
-    /// overturn. 0 in older logs.
+    /// How many times it went back to its author because the change failed: a
+    /// review's block, a failed CI run, an arbiter's ruling or a person's
+    /// overturn of an approval. A conflict, a pull request a person closed and
+    /// a merge the code host refused send it back too, but are not counted.
+    /// 0 in older logs.
     #[serde(default, skip_serializing_if = "is_zero")]
     pub send_backs: u8,
     /// The steps up its author took because it kept going back to be fixed,

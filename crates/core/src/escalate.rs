@@ -8,8 +8,9 @@
 //!    lacks it stops at its highest effort below `max`);
 //! 2. once the effort is at that cap, or the runtime takes no effort, the agent
 //!    the author's agent escalates to (`[[agent]] escalate_to`), which may run
-//!    another model or runtime; where a plan gave the author a lighter model
-//!    than the group's agent, the group's agent first.
+//!    another model or runtime. A plan's lighter model gives way to that agent
+//!    too; where the group's agent names no `escalate_to`, the author goes back
+//!    to the group's agent itself.
 //!
 //! Where the ladder ends, nothing changes: the author fixes the issue as it
 //! runs. The first send-back never escalates, nor does a send-back the change
@@ -26,7 +27,6 @@
 
 use crate::ids::IssueId;
 use crate::model::{Agent, AgentSpec, Escalation, Issue, Role, Step};
-use crate::settings::{self, Scope};
 use crate::world::World;
 
 /// The effort cap when no `effort_cap` is set.
@@ -61,13 +61,10 @@ impl World {
             .runtime
             .clone()
             .or_else(|| self.catalog.get("runtime").and_then(|c| c.default.clone()));
+        // A person's value for the issue holds only where the author runs it.
         let by_person = |key: &str| {
-            let at = Scope::Task(i.id.clone());
-            [Some(Role::Author), None].into_iter().any(|role| {
-                self.settings
-                    .get(&(at.clone(), role, key.to_string()))
-                    .is_some_and(|e| !settings::is_agent(&e.by))
-            })
+            self.task_setting(&i.id, Role::Author, key)
+                .is_some_and(|(_, person)| person)
         };
         let carried = i.escalations.last().and_then(|e| e.agent.clone());
         let step = |effort: Option<String>, agent: Option<AgentSpec>| Escalation {
@@ -85,7 +82,7 @@ impl World {
             .unwrap_or_default();
         if !by_person("effort") && !efforts.is_empty() {
             let cap = self
-                .setting_text(&i.id, None, settings::EFFORT_CAP)
+                .setting_text(&i.id, None, "effort_cap")
                 .unwrap_or_else(|| DEFAULT_CAP.into());
             let top = efforts
                 .iter()
@@ -120,7 +117,8 @@ impl World {
         if let Some(next) = active.escalate_to.as_deref() {
             return Some(step(next.effort.clone(), Some(next.clone())));
         }
-        // A plan's lighter model gives way to the group's agent first.
+        // With no agent to escalate to, a plan's lighter model gives way to
+        // the group's agent itself.
         let lighter = now.runtime.as_ref() != Some(&active.runtime)
             || now.model.as_ref() != Some(&active.model);
         (carried.is_none() && lighter).then(|| step(active.effort.clone(), Some(active)))
