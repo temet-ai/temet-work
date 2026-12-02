@@ -201,8 +201,13 @@ fn has_word(text: &str, word: &str) -> bool {
 fn lines_naming(k: &Krate, words: &[&str], whole: bool) -> Vec<String> {
     let mut found = Vec::new();
     for (path, text) in sources(&k.dir) {
-        for (n, line) in text.lines().enumerate() {
-            let lower = line.to_lowercase();
+        // Lowered once per file, and a file that holds none of the words
+        // anywhere is not read line by line.
+        let lowered = text.to_lowercase();
+        if !words.iter().any(|w| lowered.contains(w)) {
+            continue;
+        }
+        for (n, (line, lower)) in text.lines().zip(lowered.lines()).enumerate() {
             for w in words {
                 if if whole {
                     has_word(&lower, w)
@@ -357,9 +362,15 @@ fn no_part_names_another_and_core_names_none() {
         .iter()
         .filter(|k| matches!(k.kind, Kind::Part | Kind::Core))
     {
+        // Each file is read once, not once for each other crate.
+        let files = sources(&k.dir);
         for (other, part) in others.iter().filter(|(o, _)| *o != k.name) {
-            for (path, text) in sources(&k.dir) {
-                for name in names_of(other, *part) {
+            for (path, text) in &files {
+                // A file that holds the name nowhere is not read line by line.
+                for name in names_of(other, *part)
+                    .into_iter()
+                    .filter(|name| text.contains(name.as_str()))
+                {
                     for (n, line) in text.lines().enumerate() {
                         if names(line, &name) {
                             found.push(format!(
