@@ -17,6 +17,21 @@ the folders the branch will work in, as `scripts/scope` takes them. Where the is
 choice open, take the one you would defend and say why in the plan."""
 
 [[stage]]
+name = "plan-review"
+# A review of the plan before any code, as temet-herdr's (#153): #312's first plan left
+# out the xid8 cursor and the transaction_timeout its issue names.
+reviewers = ["plan-reviewer"]
+rounds = 2
+model = "opus"
+effort = "high"
+on_revise = "plan"
+brief = """
+Judge the plan against the issue: each done-when maps to a step and to a test that can both \
+pass and fail, each decision the issue states is in a step as the issue states it, the plan \
+covers the whole goal in scope, it fits docs/architecture.md, it collides with no function \
+another open issue changes, and it names its risks."""
+
+[[stage]]
 name = "implement"
 checkout = "worktree"
 model = "opus"
