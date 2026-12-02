@@ -23,6 +23,7 @@ fn main() -> ExitCode {
         Some("help" | "-h" | "--help") => return output(cli::USAGE),
         Some("mcp") => return mcp(&args[1..]),
         Some("relay") => return relay(&args[1..]),
+        Some("token") => return token(&args[1..]),
         Some("trust-folder") => return trust_folder(&args[1..]),
         Some("check") => return check(&args[1..]),
         Some(which @ ("add" | "new")) => return onboard(which, &args[1..]),
@@ -318,6 +319,27 @@ fn relay(args: &[String]) -> ExitCode {
             } else {
                 1
             })
+        }
+    }
+}
+
+/// `temet-work token [--new]`: makes the token a TCP client presents
+/// (`temet_work::token`), and prints its file's path, never the token. Refuses,
+/// exiting 1, to replace a file already there without `--new`.
+fn token(args: &[String]) -> ExitCode {
+    let new = match args {
+        [] => false,
+        [flag] if flag == "--new" => true,
+        _ => {
+            eprintln!("usage: temet-work token [--new]");
+            return ExitCode::from(2);
+        }
+    };
+    match temet_work::token::make(&temet_work::token::path(), new) {
+        Ok(said) => output(&said),
+        Err(e) => {
+            eprintln!("refused: {e}");
+            ExitCode::from(1)
         }
     }
 }

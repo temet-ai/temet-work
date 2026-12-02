@@ -165,6 +165,12 @@ pub const KEYS: &[Key] = &[
         "daemon_host",
         "this machine as other machines reach it over SSH; needed when a checkout is on another machine",
     ),
+    key(
+        Machine,
+        "",
+        "listen",
+        "an address and port the daemon also listens on for clients holding its token; only on a private network such as a tailnet: the traffic is not encrypted",
+    ),
     setting(
         Machine,
         "settings",

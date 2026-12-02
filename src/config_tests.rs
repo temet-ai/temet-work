@@ -92,6 +92,32 @@ fn reads_the_daemon_host() {
 }
 
 #[test]
+fn reads_listen_as_an_address_and_a_port() {
+    let c = Config::parse("listen = \"100.64.0.2:7420\"\n").expect("config");
+    assert_eq!(c.listen, Some("100.64.0.2:7420".parse().expect("address")));
+    let c = Config::parse("listen = \"[::1]:7420\"\n").expect("config");
+    assert_eq!(c.listen, Some("[::1]:7420".parse().expect("address")));
+}
+
+#[test]
+fn a_listen_that_is_not_an_address_and_a_port_is_refused_naming_the_key() {
+    for bad in [
+        "listen = \"pseudopolis.invalid:7420\"",
+        "listen = \"100.64.0.2\"",
+        "listen = \"100.64.0.2:port\"",
+        "listen = 7420",
+    ] {
+        let e = Config::parse(bad).expect_err(bad);
+        assert!(e.starts_with("listen takes an address and a port"), "{bad}: {e}");
+    }
+}
+
+#[test]
+fn no_listen_is_none() {
+    assert_eq!(Config::parse("").expect("config").listen, None);
+}
+
+#[test]
 fn a_project_with_authors_gets_that_many_worktrees_of_its_checkout() {
     let w = world_of(ROTA);
     let p = &w.projects[&ProjectId::new("rota")];

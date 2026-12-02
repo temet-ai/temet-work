@@ -142,8 +142,8 @@ itself is in no log, reply, status or issue text.
   refused when it carries an agent's secret; when, on Linux, the sending process or one of
   its parents holds a secret this daemon issued, which still holds after the agent unsets
   both variables with `env -u`; when the sending process cannot be read; or when it came
-  through `temet-work relay` from another machine, whose processes the daemon cannot see.
-  A person runs these commands in a shell outside any agent's terminal, on the daemon's
+  through `temet-work relay` or over TCP from another machine, whose processes the daemon
+  cannot see. A person runs these commands in a shell outside any agent's terminal, on the daemon's
   machine.
 - A secret another daemon issued does not count, so a second daemon, and the tests, work
   from inside an agent's terminal.
@@ -854,6 +854,30 @@ When `--build` is missing or names another build, it does not send the request a
 with a refusal that names the daemon's build:
 `temet-work on NAME is build X, the daemon is build Y: update it`. A daemon too old to
 answer the question is not sent the request either, and the refusal says to restart it.
+`tcp://HOST:PORT` (an IPv6 address in brackets, `tcp://[fd7a::1]:7420`) connects to the
+address the daemon's machine file names in `listen` (`docs/configuration.md`, "Reaching
+the daemon over TCP"). Each command opens one connection and sends two lines: a hello,
+`{"token":"TOKEN","build":"BUILD","host":"NAME"}`, with the token, the client's build and
+its machine name, and then the request. The token is `TEMET_WORK_TOKEN` when it is set,
+else the token file, `$XDG_CONFIG_HOME/temet-work/token` or `~/.config/temet-work/token`;
+with neither, the command fails before it connects, saying so. A token file others than
+its user can read or change is refused, naming the file. The daemon reads the first line
+within 10 s and 4096 bytes, compares the token's SHA-256 digest with its own file's, and
+closes a connection whose first line is not a hello with the right token with nothing sent
+back; the client then fails with `tcp://HOST:PORT: the daemon closed the connection
+without answering: check that the token (TEMET_WORK_TOKEN, or the token file) is the one
+in the daemon's token file`. After the right token, a hello at another build, or with
+none, gets the relay's refusal, `temet-work on NAME is build X, the daemon is build Y:
+update it`, and its request goes nowhere. The daemon cannot read who sent a request over
+TCP, so it takes each one as relayed, whatever it says: a command that names an agent
+needs that agent's secret, and one that names no agent and changes something is refused,
+as through the relay. A connect gets 10 s and the whole command 60 s, as over SSH. The
+token proves who the client is and nothing more: the traffic is not encrypted, so use it
+on a private network such as a tailnet.
+`temet-work token` makes the token file on the daemon's machine: 256 random bits as 64 hex
+digits, mode 0600, in a folder it makes when missing. It prints the file's path, not the
+token, and refuses to replace a file already there; `temet-work token --new` replaces it,
+and the next connection needs the new token.
 The hidden command `temet-work trust-folder RUNTIME PATH` marks PATH trusted for the
 runtime in its user files on the machine it runs on, as the daemon does before an agent
 starts in a folder on its own machine. For a folder on another machine the daemon runs it

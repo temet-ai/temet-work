@@ -44,15 +44,20 @@ them. Nothing in the loop waits on a person.
 
 The app, the CLI and the MCP server reach the daemon through one transport interface
 (`Transport` in `src/socket.rs`): a client sends a request and gets a reply, and has no
-idea how it travelled. There are two implementations, the daemon's local socket and
+idea how it travelled. There are three implementations: the daemon's local socket;
 SSH (`ssh HOST temet-work relay`, which copies one JSON line to the daemon's socket on
-its machine, and refuses a client whose build is not the running daemon's).
-`TEMET_WORK_DAEMON` picks one. The address carries the daemon's socket as its path
-(`ssh://omit/run/user/1000/temet-work/daemon.sock`), because sshd passes no environment
-and a second daemon on one machine has to be told apart; no path means the default
-socket. A TCP transport with a token, on a private
-network, can be added as a later issue without changing the callers. A command exists
-once, in the daemon, and every front end uses it by name.
+its machine, and refuses a client whose build is not the running daemon's); and TCP
+with a token (`Tcp`), to the address the daemon's machine file names in `listen`, on a
+private network. `TEMET_WORK_DAEMON` picks one. An SSH address carries the daemon's
+socket as its path (`ssh://omit/run/user/1000/temet-work/daemon.sock`), because sshd
+passes no environment and a second daemon on one machine has to be told apart; no path
+means the default socket. A TCP address is `tcp://HOST:PORT`. Each TCP connection sends
+a hello line first, with the token from the token file (`src/token.rs`), its build and its
+machine name; the daemon closes one without the right token with nothing sent back,
+refuses one at another build as the relay does, and takes every request on it as
+relayed, since it cannot see the processes on the other machine. The token proves who
+the client is and nothing more: the traffic is not encrypted. A command exists once, in
+the daemon, and every front end uses it by name.
 
 ## Crates
 
@@ -108,11 +113,6 @@ What exists today:
 Areas (`docs/areas.md`) group projects that work together; stages 1 and 2 are built, so an
 issue can change several repositories, with a work folder and a pull request in each,
 merged in its plan's order.
-
-What does not work yet:
-
-- A TCP transport with a token is not built: the daemon is reached over its local
-  socket, or over SSH from another machine.
 
 ## Who coordinates
 

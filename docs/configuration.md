@@ -402,6 +402,7 @@ has nearly every key; the setups above show the usual ones:
 ```toml
 # ~/.config/temet-work/config.toml
 daemon_host = "hex"  # this machine as other machines reach it over SSH; needed when a checkout is on another machine
+listen = "100.64.0.2:7420"  # an address and port the daemon also listens on for clients holding its token; only on a private network such as a tailnet: the traffic is not encrypted
 
 [settings]
 permission = "auto"  # what an agent's runtime lets it do without asking: auto, or another mode docs/settings.md lists for each runtime
@@ -914,6 +915,11 @@ A save that changes `daemon_host` applies it too: the next agent started on anot
 machine reaches the daemon by the new name. An agent already running there keeps the
 name it was started with.
 
+A save that changes `listen` applies at the next start: the daemon keeps listening where it
+started, and prints `listen changed in PATH; it applies when the daemon starts again`. A new
+token from `temet-work token --new` needs no restart: the daemon reads the token file for each
+connection.
+
 The watch reads the file once as soon as it is in place, so a save made while the daemon
 was starting is applied too. When the watch stops, as when the file's folder is removed,
 `config` under Problems says so, and a later save is not applied until the daemon starts
@@ -1125,6 +1131,40 @@ dropped in the middle of a request, the daemon may already have applied the comm
 run `temet-work issue ISSUE` before you send it again.
 
 To send one command from your own shell the same way: `TEMET_WORK_DAEMON=ssh://hex temet-work status`.
+
+## Reaching the daemon over TCP
+
+A client on another machine can reach the daemon over TCP instead of SSH, on a private
+network such as a tailnet:
+
+```toml
+# ~/.config/temet-work/config.toml, on the daemon's machine
+listen = "100.64.0.2:7420"  # an address and port the daemon also listens on for clients holding its token; only on a private network such as a tailnet: the traffic is not encrypted
+```
+
+1. On the daemon's machine, run `temet-work token`. It writes 256 random bits as hex to
+   `~/.config/temet-work/token` (`$XDG_CONFIG_HOME/temet-work/token`), mode 0600, and prints
+   that path, not the token. It refuses to replace a file already there; `--new` does.
+2. Set `listen` to the daemon machine's address on the private network and a port, and start
+   the daemon again. It listens there as well as on its socket, and both answer the same loop.
+   Without `listen` it opens no TCP port.
+3. On the client's machine, copy the token to its own `~/.config/temet-work/token` with mode
+   0600, or give it in `TEMET_WORK_TOKEN`, which wins when both are there, and set
+   `TEMET_WORK_DAEMON=tcp://100.64.0.2:7420`.
+
+`listen` takes an IP address and a port, such as `100.64.0.2:7420` or `[fd7a::1]:7420`; a
+host name is refused. The daemon does not start, and says why in one line, when it cannot
+listen on the address, when the token file is missing (the line says to run `temet-work
+token`), or when others than its user can read or change it. A change to `listen` applies at
+the next start.
+
+The token proves who the client is and nothing more: the traffic, the token and the agents'
+secrets in it are not encrypted, so the address belongs on a private network such as a
+tailnet, never a public one. A client must be at the daemon's build, as over SSH. The daemon
+cannot see the processes on the client's machine, so it takes every command that comes over
+TCP as relayed: an agent's command needs its secret, and a person's command that changes
+something (`hold`, `move` and the rest) is run on the daemon's machine. `docs/commands.md`
+says what goes over the connection.
 
 ## Sending work to one machine
 

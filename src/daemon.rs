@@ -217,8 +217,17 @@ impl Daemon {
             }
         };
         let path = watched.path.clone();
+        let listened = crate::config::Config::parse(&watched.applied)
+            .ok()
+            .and_then(|c| c.listen);
         match crate::config::prepare(self.host.world(), &path, &text) {
             Ok(prepared) => {
+                if prepared.config().listen != listened {
+                    eprintln!(
+                        "temet-workd: listen changed in {}; it applies when the daemon starts again",
+                        path.display()
+                    );
+                }
                 prepared.apply(&mut self.host, &path, now_ms)?;
                 self.host.set_problem(CONFIG_PROBLEM, None);
                 self.config = Some(Watched {

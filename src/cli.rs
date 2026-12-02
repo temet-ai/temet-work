@@ -107,6 +107,9 @@ temet-work check [--config FILE]            reads the machine file and each proj
                                             starts nothing, and prints each project, agent and
                                             group as it would run; exits 1 naming each value not
                                             true of this machine
+temet-work token [--new]                    a person's, on the daemon's machine: make the token a
+                                            client presents over TCP (listen in the machine file)
+                                            and print its file's path; --new replaces one
 temet-work --version                        the version and the build id
 
 GROUP is a group's id, as status lists it.

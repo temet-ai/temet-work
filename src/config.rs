@@ -31,6 +31,10 @@ pub struct Config {
     /// This machine as other machines reach it over SSH. Needed when a checkout
     /// is on another machine.
     pub daemon_host: Option<String>,
+    /// An address and port the daemon listens on as well as its socket, for
+    /// clients on other machines that hold its token (`crate::token`). Read
+    /// when the daemon starts.
+    pub listen: Option<std::net::SocketAddr>,
     /// Projects.
     pub projects: Vec<ProjectConf>,
     /// Areas: projects that work together.
@@ -369,6 +373,21 @@ fn word(v: &toml::Value, at: &str) -> Result<String, String> {
     }
 }
 
+/// `listen` as written: an address and a port, such as `100.64.0.2:7420` or
+/// `[fd7a::1]:7420`. A host name is refused, so the daemon listens on the
+/// address a person chose and no other.
+fn listen(v: &toml::Value) -> Result<std::net::SocketAddr, String> {
+    let refused = |written: &str| {
+        format!(
+            "listen takes an address and a port in quotes, such as \"100.64.0.2:7420\", not {written}"
+        )
+    };
+    match v {
+        toml::Value::String(s) => s.trim().parse().map_err(|_| refused(&format!("\"{s}\""))),
+        other => Err(refused(&other.to_string())),
+    }
+}
+
 /// A whole number.
 fn count(v: &toml::Value, at: &str) -> Result<u64, String> {
     v.as_integer()
@@ -528,6 +547,7 @@ impl Config {
         for (key, value) in &table {
             match key.as_str() {
                 "daemon_host" => config.daemon_host = Some(word(value, "daemon_host")?),
+                "listen" => config.listen = Some(listen(value)?),
                 "settings" => {
                     config.settings = Some(
                         value

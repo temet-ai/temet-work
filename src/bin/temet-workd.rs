@@ -17,6 +17,12 @@
 //! logged before the configuration's events and the first round, so the daemon
 //! comes back without starting anything. A log that is held already stays so.
 //!
+//! With `listen = "HOST:PORT"` in the machine file it listens on that address
+//! too, for clients that present the token in `temet-work token`'s file; it
+//! does not start when the address cannot be bound or the token file is missing
+//! or open to others. Without `listen` it opens no TCP port. A change to
+//! `listen` applies at the next start.
+//!
 //! Started by a service manager that holds the socket (systemd's socket activation,
 //! `LISTEN_FDS`), it answers on that socket instead of binding its own; a client that
 //! connects while no daemon runs then starts one (docs/configuration.md).
@@ -114,6 +120,19 @@ fn run() -> Result<(), String> {
             untrue.join("\n- ")
         ));
     }
+    // Bound before the log is opened, so a listener that cannot start stops
+    // the daemon before anything is logged.
+    let tcp = match parsed.listen {
+        Some(address) if !once => {
+            let tcp = socket::listen_tcp(address, &temet_work::token::path())?;
+            eprintln!(
+                "temet-workd: listening on tcp://{address} as well, for clients holding the token in {}; the traffic is not encrypted",
+                tcp.token.display()
+            );
+            Some(tcp)
+        }
+        _ => None,
+    };
     if let Some(dir) = log_path.parent() {
         std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
     }
@@ -206,7 +225,7 @@ fn run() -> Result<(), String> {
             config_path.display()
         );
     }
-    daemon.take_requests(socket::listen_on_with(listener, daemon.views()));
+    daemon.take_requests(socket::listen_on_both(listener, tcp, daemon.views()));
     runtime.block_on(daemon.run())
 }
 
