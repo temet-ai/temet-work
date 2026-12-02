@@ -264,6 +264,13 @@ pub trait Follower: Send {
 /// as a file on its machine: every claim is granted, none is ever taken over,
 /// and nothing follows its events.
 pub trait Store: Send + Sync {
+    /// The name this handle's daemon goes by in the store, which its claims
+    /// and the events it commits carry ([`Followed::daemon`]); empty for a
+    /// store one daemon keeps alone.
+    fn daemon(&self) -> String {
+        String::new()
+    }
+
     /// Everything kept, as the last commit that returned left it, but for
     /// the plan and review rounds of a done issue, which a store may keep back
     /// and name in [`Loaded::held_out`]: [`Store::issue`] gives them.
@@ -282,6 +289,7 @@ pub trait Store: Send + Sync {
                     .filter(|(k, o)| of_issue(k, o, &id))
                     .collect(),
                 held_out: Default::default(),
+                after: Default::default(),
             })
         })
     }

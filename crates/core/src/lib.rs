@@ -46,7 +46,7 @@ pub use command::{At, Command, Request};
 pub use effect::Effect;
 pub use event::{Event, Verdict};
 pub use host::{Batch, Host, Outcome, Performed, Reported};
-pub use objects::{Changes, Loaded, Object, ObjectKey};
+pub use objects::{AfterLoad, Changes, Loaded, Object, ObjectKey};
 pub use public::PublicView;
 pub use reply::Reply;
 pub use sender::{Digest, Peer, Sender};

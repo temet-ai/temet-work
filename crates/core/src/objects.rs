@@ -206,6 +206,21 @@ pub struct Loaded {
     /// holds the issue without them. Empty from a store that gives
     /// everything.
     pub held_out: BTreeMap<IssueId, HeldOut>,
+    /// Where a reader of the events committed after the load starts, for a
+    /// daemon that shares its store: each stream's last number as loaded, so
+    /// the reader passes over an event the load already holds, and the
+    /// transaction from which it reads (every older one is in the load).
+    /// Empty from a store one daemon keeps alone.
+    pub after: AfterLoad,
+}
+
+/// Where a reader of the events after a load starts ([`Loaded::after`]).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct AfterLoad {
+    /// Each stream's last number, as loaded.
+    pub seqs: BTreeMap<crate::Stream, u64>,
+    /// The first transaction whose events the load may not hold.
+    pub xid: u64,
 }
 
 /// What a store keeps of a done issue that it did not load: whether it has a
@@ -506,6 +521,7 @@ impl World {
         Loaded {
             objects: o,
             held_out: BTreeMap::new(),
+            after: AfterLoad::default(),
         }
     }
 

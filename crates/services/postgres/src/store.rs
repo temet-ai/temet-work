@@ -527,6 +527,17 @@ fn objects_of(rows: Vec<PgRow>, what: &str) -> Result<Loaded, StoreError> {
         let key: String = r.try_get("key").map_err(db(what))?;
         let n: Option<i64> = r.try_get("n").map_err(db(what))?;
         let body: String = r.try_get("body").map_err(db(what))?;
+        if table == "streams" {
+            loaded
+                .after
+                .seqs
+                .insert(stream_of(&key)?, u64::try_from(n.unwrap_or(0)).unwrap_or(0));
+            continue;
+        }
+        if table == "after" {
+            loaded.after.xid = key.parse().unwrap_or(0);
+            continue;
+        }
         if table == "held_out" {
             let id = rows::issue_id(&key)
                 .map_err(|e| StoreError(format!("the database: {what}: {e}")))?;
@@ -615,6 +626,10 @@ fn claim_row(r: &PgRow, on: Stream) -> Result<Claim, StoreError> {
 }
 
 impl Store for PgStore {
+    fn daemon(&self) -> String {
+        self.0.daemon.clone()
+    }
+
     fn load(&self) -> Call<'_, Result<Loaded, StoreError>> {
         let me = self.clone();
         self.spawn(async move {

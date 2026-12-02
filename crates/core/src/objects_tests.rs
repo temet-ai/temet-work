@@ -185,6 +185,7 @@ fn a_held_out_issue_read_back_shows_as_the_whole_one() {
             })
             .collect(),
         held_out: BTreeMap::new(),
+        after: Default::default(),
     };
     w.with_held_out(&twelve(), read);
     let none = Err("no tracker here".to_string());

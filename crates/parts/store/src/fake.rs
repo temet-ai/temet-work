@@ -237,9 +237,19 @@ fn page(inner: &Inner, after: Cursor, kinds: &[String], limit: usize) -> Page {
 }
 
 impl Store for Fake {
+    fn daemon(&self) -> String {
+        self.daemon.clone()
+    }
+
     fn load(&self) -> Call<'_, Result<Loaded, StoreError>> {
         // As a database does, it holds back the plan and rounds of a done issue.
-        let objects = self.inner().objects.clone().without_done_plans();
+        let inner = self.inner();
+        let mut objects = inner.objects.clone().without_done_plans();
+        objects.after = temet_work_core::AfterLoad {
+            seqs: inner.seqs.clone(),
+            xid: inner.xid + 1,
+        };
+        drop(inner);
         Box::pin(async move { Ok(objects) })
     }
 
@@ -256,6 +266,7 @@ impl Store for Fake {
             Ok(Loaded {
                 objects,
                 held_out: Default::default(),
+                after: Default::default(),
             })
         })
     }

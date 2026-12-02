@@ -1,6 +1,7 @@
 -- What a daemon starts from, as (table, kind, key, round, body), in one snapshot: every
 -- object but the plan, review rounds, notes, decisions and ended agents of a done
--- issue. For each done issue that has a plan or rounds, a 'held_out' row says whether
+-- issue. Each stream's last number ('streams') and the oldest transaction still running
+-- ('after') say where a reader of the events after the load starts. For each done issue that has a plan or rounds, a 'held_out' row says whether
 -- it has a plan (body 'true' or 'false') and how many rounds (round), so the daemon knows they are kept and can remove them when the
 -- issue is reopened. issue.sql reads a done issue's whole rows.
 SELECT 'facts' AS tbl, kind, key, NULL::bigint AS n, body::text AS body FROM temet_work.facts
@@ -25,5 +26,7 @@ UNION ALL SELECT 'writes', kind, key, NULL, body::text FROM temet_work.writes
 UNION ALL SELECT 'projects', '', key, NULL, body::text FROM temet_work.projects
 UNION ALL SELECT 'groups', '', key, NULL, body::text FROM temet_work.groups
 UNION ALL SELECT 'folders', kind, key, NULL, body::text FROM temet_work.folders
+UNION ALL SELECT 'streams', '', s.stream, s.seq, '' FROM temet_work.streams s
+UNION ALL SELECT 'after', '', pg_snapshot_xmin(pg_current_snapshot())::text, NULL, ''
 UNION ALL SELECT 'notes', n.kind, n.id::text, n.round, n.body::text FROM temet_work.notes n
     WHERE NOT EXISTS (SELECT 1 FROM temet_work.issues i WHERE i.key = n.issue AND i.done)
