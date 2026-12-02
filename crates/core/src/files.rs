@@ -289,6 +289,12 @@ pub const KEYS: &[Key] = &[
     key(
         Machine,
         "project",
+        "folders_in",
+        "a folder the daemon clones the repository into, as folders_in/ID, when it is not there yet; instead of path",
+    ),
+    key(
+        Machine,
+        "project",
         "authors",
         "how many authors work at once, each in a git worktree temet-work makes of path; \"main\" for one author in path itself",
     ),
@@ -323,6 +329,12 @@ pub const KEYS: &[Key] = &[
         "project.checkout",
         "path",
         "the checkout on that machine",
+    ),
+    key(
+        Machine,
+        "project.checkout",
+        "folders_in",
+        "a folder on that machine the daemon clones the repository into, as folders_in/ID, when it is not there yet; instead of path",
     ),
     key(
         Machine,

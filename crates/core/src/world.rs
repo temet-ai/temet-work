@@ -95,6 +95,12 @@ pub struct World {
     /// Each project's and area's web addresses, put in by the host after each batch
     /// from what the parts give. It is not built from events.
     pub addresses: BTreeMap<ProjectId, Addresses>,
+    /// The address git clones each project's repository from, put in by the
+    /// host after each batch from what the parts give
+    /// ([`crate::Part::clone_addresses`]): a work folder whose checkout is
+    /// missing is cloned from it ([`crate::model::Folder::clones`]). It is not
+    /// built from events.
+    pub clone_addresses: BTreeMap<ProjectId, String>,
     /// The daemon's folder that readers run in, beside its event log: a
     /// refiner, reviewer, arbiter or investigator runs in its subfolder for its
     /// project ([`World::readers_folder`]), which is no checkout and which no
@@ -405,6 +411,7 @@ impl World {
                         prepared: None,
                         removing: None,
                         switch_back: None,
+                        clones: false,
                     });
                 // A folder that moved keeps the issue that holds it; one that
                 // moved or changed kind is prepared again for that issue. Nor
@@ -421,6 +428,11 @@ impl World {
                 // Listed again. A worktree being removed stays out of use until
                 // its removal is in, so no preparation races the removal.
                 f.leaving = false;
+            }
+            Event::FolderClones { folder, clones } => {
+                if let Some(f) = self.folders.get_mut(folder) {
+                    f.clones = *clones;
+                }
             }
             Event::WorktreeRemoved { folder } | Event::WorktreeLeft { folder } => {
                 if let Some(f) = self.folders.get_mut(folder)

@@ -1192,3 +1192,344 @@ fn a_main_folder_being_switched_back_is_not_switched_twice_at_once() {
     );
     assert_eq!(execs(&fake).len(), 1);
 }
+
+/// Where the daemon clones the checkout of `r`'s project `watch`: `folders_in`
+/// is the test's `src`.
+fn clone_place(r: &Repos) -> PathBuf {
+    r.root.join("src/watch")
+}
+
+/// The working folder a clone into [`clone_place`] is made in.
+fn cloning(r: &Repos) -> PathBuf {
+    r.root.join("src/.watch.cloning")
+}
+
+/// A world with worktrees `watch-1`..`watch-N` of `checkout`, which the daemon
+/// clones from `r`'s `origin.git` when it is missing, the project's `setup`
+/// when one is given, and the project's file read when `read`.
+fn clone_world(r: &Repos, n: u32, checkout: &Path, setup: Option<&str>, read: bool) -> World {
+    let kind = FolderKind::Worktree {
+        checkout: checkout.display().to_string(),
+    };
+    let mut w = world(kind.clone(), &r.worktree(1), LOCAL, None);
+    for k in 2..=n {
+        w.apply(&Event::FolderAdded {
+            folder: FolderId::new(format!("watch-{k}")),
+            project: ProjectId::new("watch"),
+            machine: MachineId::new(LOCAL),
+            path: r.worktree(k).display().to_string(),
+            kind: kind.clone(),
+        });
+    }
+    for k in 1..=n {
+        w.apply(&Event::FolderClones {
+            folder: FolderId::new(format!("watch-{k}")),
+            clones: true,
+        });
+    }
+    w.clone_addresses
+        .insert(ProjectId::new("watch"), r.origin.display().to_string());
+    if read {
+        read_project_file(&mut w);
+    }
+    if let Some(setup) = setup {
+        set_setup(&mut w, setup);
+    }
+    w
+}
+
+/// The project's `setup`, as its file gives it.
+fn set_setup(w: &mut World, setup: &str) {
+    w.apply(&Event::SettingSet {
+        scope: Scope::Project(ProjectId::new("watch")),
+        role: None,
+        key: "setup".into(),
+        value: Value::Text(setup.into()),
+        by: "file".into(),
+    });
+}
+
+/// The project's file read, as the code-host part reports it: this one has none.
+fn read_project_file(w: &mut World) {
+    w.apply(&Event::ProjectAdded {
+        project: ProjectId::new("watch"),
+        tracker: "github".into(),
+        name: "ankh-morpork/watch".into(),
+        code_host: Some("github".into()),
+        repo: Some("ankh-morpork/watch".into()),
+    });
+    w.apply(&Event::ProjectFileRead {
+        project: ProjectId::new("watch"),
+        commit: "4f1c0a2e9b7d3c5a1e0f".into(),
+        text: None,
+        briefs: Default::default(),
+    });
+}
+
+/// Whether the clone at `checkout` still carries the mark of a setup not yet
+/// passed.
+fn marked(checkout: &Path) -> bool {
+    checkout.join(".git/temet-work-setup").exists()
+}
+
+const HOOKS: &str = "git config core.hooksPath scripts/hooks";
+
+#[test]
+fn a_missing_checkout_is_cloned_set_up_and_its_three_worktrees_prepared() {
+    let r = repos("clone-three");
+    let local = Local::new(&r.root);
+    let mut part = part(local.clone());
+    let checkout = clone_place(&r);
+    let w = clone_world(&r, 3, &checkout, Some(HOOKS), true);
+    // The three preparations run at once, as the core asks for them.
+    let works: Vec<_> = (1..=3)
+        .map(|k| {
+            let e = Effect::Prepare {
+                issue: IssueId::new("watch", format!("1{k}")),
+                folder: FolderId::new(format!("watch-{k}")),
+            };
+            match part.carry_out(&e, &w, 0) {
+                Outcome::Later { work, .. } => work,
+                other => panic!("{other:?}"),
+            }
+        })
+        .collect();
+    let notes: Vec<_> = works
+        .into_iter()
+        .map(|work| std::thread::spawn(move || work.wait()))
+        .collect::<Vec<_>>()
+        .into_iter()
+        .map(|t| t.join().expect("no panic"))
+        .collect();
+    for (k, note) in (1..=3).zip(notes) {
+        assert_eq!(
+            part.settled(note, &w, 1),
+            Outcome::Done {
+                events: vec![Event::FolderPrepared {
+                    folder: FolderId::new(format!("watch-{k}")),
+                    issue: IssueId::new("watch", format!("1{k}")),
+                }],
+                effects: Vec::new(),
+            }
+        );
+    }
+    assert_eq!(
+        git(&checkout, &["config", "--get", "remote.origin.url"]),
+        r.origin.display().to_string()
+    );
+    assert_eq!(
+        git(&checkout, &["config", "--get", "core.hooksPath"]),
+        "scripts/hooks"
+    );
+    assert!(!marked(&checkout), "the mark goes once the setup passed");
+    assert!(!cloning(&r).exists(), "no working folder is left");
+    let main = git(&r.origin, &["rev-parse", "main"]);
+    let listed = git(&checkout, &["worktree", "list", "--porcelain"]);
+    for k in 1..=3 {
+        assert!(detached_at(&r.worktree(k), &main));
+        assert!(
+            listed.contains(&r.worktree(k).display().to_string()),
+            "{listed}"
+        );
+    }
+}
+
+#[test]
+fn a_missing_main_folder_is_cloned_and_prepared() {
+    let r = repos("clone-main");
+    let mut part = part(Local::new(&r.root));
+    let checkout = clone_place(&r);
+    let mut w = world(FolderKind::Main, &checkout, LOCAL, None);
+    w.apply(&Event::FolderClones {
+        folder: folder(),
+        clones: true,
+    });
+    w.clone_addresses
+        .insert(ProjectId::new("watch"), r.origin.display().to_string());
+    read_project_file(&mut w);
+    set_setup(&mut w, HOOKS);
+    assert_eq!(prepare(&mut part, &w, 0), prepared());
+    assert_eq!(
+        git(&checkout, &["symbolic-ref", "--short", "HEAD"]),
+        "main",
+        "on its default branch"
+    );
+    assert_eq!(
+        git(&checkout, &["config", "--get", "core.hooksPath"]),
+        "scripts/hooks"
+    );
+    assert!(!marked(&checkout));
+    assert!(!cloning(&r).exists());
+}
+
+#[test]
+fn a_folder_to_clone_waits_for_the_project_file_to_be_read() {
+    let r = repos("clone-waits");
+    let local = Local::new(&r.root);
+    let mut part = part(local.clone());
+    let checkout = clone_place(&r);
+    let mut w = clone_world(&r, 1, &checkout, None, false);
+    let why = format!(
+        "watch#12 waits for watch's .temet-work/config.toml to be read before it may clone {}",
+        checkout.display()
+    );
+    assert_eq!(failed(prepare(&mut part, &w, 0)), why);
+    assert_eq!(local.runs(), 0, "nothing runs");
+    assert!(!checkout.exists() && !cloning(&r).exists());
+    // Asked again straight after, it is not held for a minute.
+    read_project_file(&mut w);
+    set_setup(&mut w, HOOKS);
+    assert_eq!(prepare(&mut part, &w, 1), prepared());
+    assert_eq!(
+        git(&checkout, &["config", "--get", "core.hooksPath"]),
+        "scripts/hooks"
+    );
+    assert!(!marked(&checkout));
+}
+
+#[test]
+fn a_leftover_working_folder_is_removed_and_the_clone_then_succeeds() {
+    let r = repos("clone-leftover");
+    let mut part = part(Local::new(&r.root));
+    let checkout = clone_place(&r);
+    // A clone ended part way: its working folder is left, with a stray file.
+    std::fs::create_dir_all(cloning(&r).join(".git")).expect("mkdir");
+    std::fs::write(cloning(&r).join("stray"), "half a clone\n").expect("write");
+    let w = clone_world(&r, 1, &checkout, None, true);
+    assert_eq!(prepare(&mut part, &w, 0), prepared());
+    assert!(!cloning(&r).exists());
+    assert!(!checkout.join("stray").exists());
+    assert_eq!(
+        git(&checkout, &["config", "--get", "remote.origin.url"]),
+        r.origin.display().to_string()
+    );
+}
+
+#[test]
+fn a_checkout_left_with_its_marker_runs_setup_before_anything_else() {
+    let r = repos("clone-marked");
+    let mut part = part(Local::new(&r.root));
+    let checkout = clone_place(&r);
+    // A clone moved into place whose setup never passed.
+    std::fs::create_dir_all(checkout.parent().expect("parent")).expect("mkdir");
+    git(
+        &r.root,
+        &[
+            "clone",
+            "--quiet",
+            "origin.git",
+            checkout.to_str().expect("path"),
+        ],
+    );
+    std::fs::write(checkout.join(".git/temet-work-setup"), "").expect("mark");
+    let w = clone_world(&r, 1, &checkout, Some(HOOKS), true);
+    assert_eq!(prepare(&mut part, &w, 0), prepared());
+    assert_eq!(
+        git(&checkout, &["config", "--get", "core.hooksPath"]),
+        "scripts/hooks"
+    );
+    assert!(!marked(&checkout));
+}
+
+#[test]
+fn an_existing_checkout_marked_to_clone_is_used_as_it_is() {
+    let r = repos("clone-existing");
+    let mut part = part(Local::new(&r.root));
+    std::fs::write(r.watch.join("notes.txt"), "Vimes' own\n").expect("write");
+    let w = clone_world(&r, 1, &r.watch, Some("pwd > ../setup-ran"), true);
+    assert_eq!(prepare(&mut part, &w, 0), prepared());
+    assert!(
+        r.watch.join("notes.txt").exists(),
+        "the person's file stays"
+    );
+    assert!(!r.root.join(".watch.cloning").exists(), "no clone ran");
+    // Only the worktree is set up, as for any checkout.
+    assert!(
+        !r.root.join("setup-ran").exists(),
+        "no setup in the checkout"
+    );
+    assert!(r.root.join("worktrees/watch/setup-ran").exists());
+    let main = git(&r.origin, &["rev-parse", "main"]);
+    assert!(detached_at(&r.worktree(1), &main));
+}
+
+#[test]
+fn a_cloned_checkouts_worktree_is_removed_and_the_clone_stays() {
+    let r = repos("clone-remove");
+    let mut part = part(Local::new(&r.root));
+    let checkout = clone_place(&r);
+    let w = clone_world(&r, 1, &checkout, None, true);
+    assert_eq!(prepare(&mut part, &w, 0), prepared());
+    let wt = r.worktree(1);
+    let remove = Effect::RemoveWorktree {
+        folder: folder(),
+        project: ProjectId::new("watch"),
+        machine: MachineId::new(LOCAL),
+        checkout: checkout.display().to_string(),
+        path: wt.display().to_string(),
+    };
+    assert_eq!(carry_out_here(&mut part, &remove, &w, 1), removed());
+    assert!(!wt.exists());
+    assert!(checkout.join("README").exists(), "the clone stays");
+}
+
+#[test]
+fn a_clone_that_fails_names_the_checkout_and_gits_last_line_and_is_tried_after_a_minute() {
+    let r = repos("clone-fails");
+    let local = Local::new(&r.root);
+    let mut part = part(local.clone());
+    let checkout = clone_place(&r);
+    let mut w = clone_world(&r, 1, &checkout, None, true);
+    let nowhere = r.root.join("klatch.git").display().to_string();
+    w.clone_addresses
+        .insert(ProjectId::new("watch"), nowhere.clone());
+    let why = failed(prepare(&mut part, &w, 0));
+    assert!(
+        why.starts_with(&format!(
+            "git clone {nowhere} into {} exited 128; its last lines: ",
+            checkout.display()
+        )),
+        "{why}"
+    );
+    assert!(why.contains("klatch.git"), "git's own last line: {why}");
+    assert!(!checkout.exists() && !cloning(&r).exists());
+    assert_eq!(local.runs(), 1);
+    // Within a minute nothing runs; a minute on, with a good address, it passes.
+    assert_eq!(failed(prepare(&mut part, &w, PREPARE_AGAIN_MS - 1)), why);
+    assert_eq!(local.runs(), 1);
+    w.clone_addresses
+        .insert(ProjectId::new("watch"), r.origin.display().to_string());
+    assert_eq!(prepare(&mut part, &w, PREPARE_AGAIN_MS), prepared());
+    assert!(checkout.join("README").exists());
+}
+
+#[test]
+fn a_failing_setup_in_a_new_clone_names_the_checkout_and_last_line_and_prepares_nothing_until_it_passes()
+ {
+    let r = repos("clone-setup-fails");
+    let local = Local::new(&r.root);
+    let mut part = part(local.clone());
+    let checkout = clone_place(&r);
+    let broken = "echo broken hooks >&2; exit 3";
+    let w = clone_world(&r, 1, &checkout, Some(broken), true);
+    let why = failed(prepare(&mut part, &w, 0));
+    assert_eq!(
+        why,
+        format!(
+            "setup `{broken}` in {} exited 3; its last lines: broken hooks",
+            checkout.display()
+        )
+    );
+    assert_eq!(local.runs(), 1, "no worktree step after the failed setup");
+    assert!(!r.worktree(1).exists(), "no worktree is made");
+    assert!(marked(&checkout), "the mark holds the setup owed");
+    // A minute on, with a setup that passes, the clone is set up first.
+    let w = clone_world(&r, 1, &checkout, Some(HOOKS), true);
+    assert_eq!(prepare(&mut part, &w, PREPARE_AGAIN_MS), prepared());
+    assert!(!marked(&checkout));
+    assert_eq!(
+        git(&checkout, &["config", "--get", "core.hooksPath"]),
+        "scripts/hooks"
+    );
+    assert!(r.worktree(1).exists());
+}

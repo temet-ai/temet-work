@@ -3482,6 +3482,37 @@ fn running_readers_do_not_keep_a_ready_issue_from_its_author() {
     assert_eq!(w.apply(&planned("2")), vec![author("2", "f2")]);
 }
 
+#[test]
+fn folder_clones_sets_and_clears_the_flag_and_a_later_folder_added_keeps_it() {
+    let mut w = World::default();
+    w.apply(&folder("f1"));
+    assert!(!w.folders[&FolderId::new("f1")].clones);
+    let clones = |clones| Event::FolderClones {
+        folder: FolderId::new("f1"),
+        clones,
+    };
+    assert_eq!(w.apply(&clones(true)), Vec::new());
+    assert!(w.folders[&FolderId::new("f1")].clones);
+    // The configuration read again lists the folder as it was.
+    w.apply(&folder("f1"));
+    assert!(w.folders[&FolderId::new("f1")].clones);
+    w.apply(&clones(false));
+    assert!(!w.folders[&FolderId::new("f1")].clones);
+    // One for a folder the world does not hold changes nothing.
+    let before = w.clone();
+    w.apply(&Event::FolderClones {
+        folder: FolderId::new("f9"),
+        clones: true,
+    });
+    assert_eq!(w.folders, before.folders);
+    // The flag survives the log: an event written and read back is the same.
+    let line = serde_json::to_string(&clones(true)).expect("written");
+    assert_eq!(
+        serde_json::from_str::<Event>(&line).expect("read"),
+        clones(true)
+    );
+}
+
 #[path = "world_scope_tests.rs"]
 mod scope;
 

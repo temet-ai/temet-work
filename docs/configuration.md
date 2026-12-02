@@ -439,7 +439,7 @@ authors = 2  # how many authors work there at once, each in a worktree of that c
 [[project]]
 id = "rota-api"  # a short name, used in issue ids such as rota#12
 repo = "gitlab:ankh-morpork/watch/rota-api"  # the code host and its name for the repository, as host:owner/name
-path = "/home/vimes/src/rota-api"  # the person's own checkout of the repository on this machine
+folders_in = "/home/vimes/src"  # a folder the daemon clones the repository into, as folders_in/ID, when it is not there yet; instead of path
 authors = "main"  # how many authors work at once, each in a git worktree temet-work makes of path; "main" for one author in path itself
 
 [[area]]
@@ -492,7 +492,10 @@ agents = { refiner = "deep", arbiter = "deep" }  # an [[agent]] for one role, wh
 A `[[project]]` is one repository. `id` names it in issue ids (`rota#12`) and in the rest of
 the file. `repo` is the code host, a colon, and the code host's name for the repository:
 `github:owner/name`, or `gitlab:` and the full path with every namespace. `path` is your own
-checkout of it on this machine, as a whole path. `authors` says how authors work in it: a
+checkout of it on this machine, as a whole path. `folders_in`, given instead of `path`, is a
+folder the daemon clones the repository into when the checkout is not there yet, at
+`folders_in/ID` ("A checkout the daemon clones", below); a project gives one of the two.
+`authors` says how authors work in it: a
 count of worktrees, or `"main"` for one author in the checkout itself; it is 1 when left out.
 "Where authors work", below, has what each does. `webhook_channel` is in "A webhook channel",
 below, `notify` in "Notices to a webhook", and `[[project.checkout]]` in "A checkout on another
@@ -634,6 +637,59 @@ worked in its main folder", above: it starts only while the checkout is clean an
 default branch, and temet-work's only change there is switching it back to the default
 branch after a merge or a close in the tracker.
 
+### A checkout the daemon clones
+
+A `[[project]]` or a `[[project.checkout]]` may give `folders_in` instead of `path`. Its
+checkout is then `folders_in/ID`, the project's id under that folder: with
+`folders_in = "/home/vimes/src"`, project `rota`'s checkout is `/home/vimes/src/rota`.
+`folders_in` is a whole path, and the checkout it gives counts as a path in "No two authors
+share a path", below.
+
+```toml
+# ~/.config/temet-work/config.toml
+[[project]]
+id = "rota"  # a short name, used in issue ids such as rota#12
+repo = "github:ankh-morpork/rota"  # the code host and its name for the repository, as host:owner/name
+folders_in = "/home/vimes/src"  # a folder the daemon clones the repository into, as folders_in/ID, when it is not there yet; instead of path
+authors = 3  # how many authors work at once, each in a git worktree temet-work makes of path; "main" for one author in path itself
+
+[[project.checkout]]
+machine = "mac"  # another machine the runner knows that has a checkout of the repository
+folders_in = "/Users/vimes/src"  # a folder on that machine the daemon clones the repository into, as folders_in/ID, when it is not there yet; instead of path
+authors = 2  # how many authors work there at once, each in a worktree of that checkout; "main" for one in the checkout itself
+```
+
+When the checkout is not there, the preparation of the first author's folder on that machine
+clones it before anything else:
+
+1. It waits until the daemon has read the project's own `.temet-work/config.toml` from the
+   code host once, so the clone gets the project's `setup`. That takes a few seconds after
+   the daemon starts; until then `temet-work status` shows the author waiting for the file
+   to be read.
+2. It clones the repository from the code host's clone address
+   (`https://github.com/ankh-morpork/rota.git`, or the host `GH_HOST` or `GITLAB_HOST`
+   names) into a working folder beside the checkout, `folders_in/.ID.cloning`, through
+   herdr-core on the checkout's machine. A private repository clones through git's own
+   credential helper there; git is never left waiting for a password.
+3. It marks the new clone as not yet set up, moves it to `folders_in/ID`, runs the
+   project's `setup` there, and removes the mark once `setup` exits 0.
+4. It then makes and readies the worktrees from the clone as for any checkout.
+
+The checkout path holds a whole clone or nothing. A clone stopped part way, by the
+600-second limit or a restart, leaves only the working folder, which the next try removes
+first. A clone whose `setup` failed keeps its mark, and the next try runs `setup` there
+before anything else. With `authors = "main"`, the clone is the main folder, and the main
+folder's own `setup` runs in it.
+
+A clone or `setup` that fails starts no author. `temet-work status` shows a problem naming
+the step, the checkout and the last lines of its output, such as
+``git clone https://github.com/ankh-morpork/rota.git into /home/vimes/src/rota exited 128;
+its last lines: fatal: repository not found``, and the preparation is tried again a minute
+later. When the checkout is there already, it is used as it is, and nothing is cloned.
+Nothing temet-work does deletes the clone: lowering `authors` or removing the project removes
+only worktrees. A `path` keeps its meaning: a checkout that must exist, which is never
+cloned.
+
 ### No two authors share a path
 
 The machine file is refused, at start and on each save, when:
@@ -641,7 +697,10 @@ The machine file is refused, at start and on each save, when:
 - two checkouts on one machine have the same path;
 - one checkout's path lies inside another's;
 - a checkout's path lies inside the worktrees folder, or the worktrees folder inside it;
-- a project's `path` is missing or is not a checkout of the project's repository.
+- a project's `path` is missing or is not a checkout of the project's repository;
+- a project or checkout gives both `path` and `folders_in`, or neither;
+- the checkout at `folders_in/ID` is there and is not a checkout of the project's
+  repository.
 
 Each refusal names both entries, or the path. An author never starts in a folder another
 issue holds.
@@ -1148,7 +1207,9 @@ machines where a person works, never to one where only agents run: an agent on a
 without the file has no way to run a person's command.
 
 `machine` is a machine herdr-core knows (`hc machine add`). A project lists one checkout per
-machine, and `local`, the daemon's own machine, is the project's `path`. `authors` works
+machine, and `local`, the daemon's own machine, is the project's `path`. A checkout may give
+`folders_in` instead of `path`, and the daemon clones it there ("A checkout the daemon
+clones", above). `authors` works
 there as on this machine, and is 1 when left out. temet-work makes, readies, sets up and
 removes that machine's worktrees through herdr-core with the same steps as on this one. It
 makes them at the path they have on this machine, under the daemon's worktrees folder

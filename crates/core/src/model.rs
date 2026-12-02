@@ -856,6 +856,13 @@ pub struct Folder {
     /// given the folder, nor its path under another name.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub switch_back: Option<IssueId>,
+    /// Whether its checkout (a worktree's `checkout`, or a main folder itself)
+    /// is cloned from the code host when it is not there yet, before the
+    /// folder is prepared: the machine file gave `folders_in` for it
+    /// ([`crate::event::Event::FolderClones`]). False for a checkout the
+    /// person made, which must exist.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub clones: bool,
 }
 
 impl Folder {
