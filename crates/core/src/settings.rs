@@ -323,7 +323,7 @@ const PERMISSIONS: &[&str] = &[
 ];
 
 /// Every setting, in the order they are listed.
-pub const SPECS: [Spec; 18] = [
+pub const SPECS: [Spec; 19] = [
     Spec {
         key: "runtime",
         kind: Kind::Text,
@@ -411,6 +411,17 @@ pub const SPECS: [Spec; 18] = [
         kind: Kind::OneOf(&["squash", "merge", "rebase"]),
         about: "how the code host merges a pull request",
         agents: Agents::May,
+        per_role: false,
+        levels: EVERY_LEVEL,
+    },
+    Spec {
+        key: "merged_by",
+        kind: Kind::OneOf(&["daemon", "person"]),
+        about: "who merges an approved pull request whose checks pass: the daemon, or a person on the code host",
+        agents: Agents::MayNot(
+            "person puts a human approver between an agent's change and the default \
+             branch, and daemon takes that approver away, in every repository the issue changes",
+        ),
         per_role: false,
         levels: EVERY_LEVEL,
     },
@@ -575,6 +586,7 @@ pub fn builtin(key: &str) -> Option<Value> {
         "review_rounds" => Value::Number(3),
         "ci" => Value::Flag(true),
         "merge" => Value::Text("squash".into()),
+        "merged_by" => Value::Text("daemon".into()),
         "remind_after" => Value::Number(10),
         "reminders" => Value::Number(2),
         "starts" => Value::Number(3),
@@ -1486,6 +1498,7 @@ mod level {
                 "brief",
                 "ci",
                 "investigate",
+                "merged_by",
                 "permission",
                 "review_rounds",
                 "runner",
@@ -1494,6 +1507,19 @@ mod level {
                 "webhook_channel",
             ]
         );
+    }
+
+    #[test]
+    fn merged_by_takes_daemon_or_person_and_is_the_daemon_when_unset() {
+        assert_eq!(
+            parse_value("merged_by", "person"),
+            Ok(Value::Text("person".into()))
+        );
+        assert_eq!(
+            parse_value("merged_by", "daemon"),
+            Ok(Value::Text("daemon".into()))
+        );
+        assert_eq!(builtin("merged_by"), Some(Value::Text("daemon".into())));
     }
 
     #[test]
@@ -1514,6 +1540,7 @@ mod level {
             "review_rounds",
             "ci",
             "merge",
+            "merged_by",
             "sync_every",
             "ci_every",
             "investigate",
@@ -1567,6 +1594,7 @@ mod level {
         assert!(parse_value("ci", "maybe").is_err_and(|e| e.contains("true or false")));
         assert!(parse_value("merge", "fast-forward").is_err_and(|e| e.contains("squash")));
         assert_eq!(parse_value("ci", "false"), Ok(Value::Flag(false)));
+        assert!(parse_value("merged_by", "someone").is_err_and(|e| e.contains("daemon, person")));
         assert!(parse_value("colour", "red").is_err_and(|e| e.contains("no setting colour")));
     }
 }

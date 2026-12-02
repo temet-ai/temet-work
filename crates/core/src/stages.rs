@@ -73,10 +73,40 @@ impl World {
         }
     }
 
+    /// The pull request a person is to merge next for `issue`, which is merging
+    /// by a person (`merged_by`): the first one not yet merged, in the order
+    /// the daemon merges them ([`World::repos_of`]). Its repository, its number
+    /// and its address on the code host, when the host gave the repository's.
+    /// None for an issue that is not merging, or merges by the daemon. The
+    /// daemon's wait for the main pipeline between repositories does not apply:
+    /// a person merges when they judge it fit.
+    pub fn person_to_merge(&self, issue: &Issue) -> Option<(ProjectId, String, Option<String>)> {
+        if issue.stage != Stage::Merging || !self.person_merges(&issue.id) {
+            return None;
+        }
+        let (repo, number) = self
+            .pulls_of(issue)
+            .into_iter()
+            .find(|(repo, _)| !issue.merged.contains(*repo))?;
+        let url = self
+            .addresses
+            .get(repo)
+            .and_then(|a| a.code.as_deref())
+            .map(|code| format!("{}/pull/{number}", code.trim_end_matches('/')));
+        Some((repo.clone(), number.clone(), url))
+    }
+
     /// Why `issue` never moves on, when no group does its next step: "no group
-    /// authors rota's Next issues". None while a group does it, and for an
-    /// issue that is done or merging.
+    /// authors rota's Next issues"; or, merging by a person, "a person to merge
+    /// https://example.com/ankh-morpork/rota/pull/57". None while a group does
+    /// the step, and for an issue that is done or merging by the daemon.
     pub fn waits(&self, issue: &Issue) -> Option<String> {
+        if let Some((repo, number, url)) = self.person_to_merge(issue) {
+            return Some(match url {
+                Some(url) => format!("a person to merge {url}"),
+                None => format!("a person to merge pull request {number} of {repo}"),
+            });
+        }
         let step = self.next_step(issue)?;
         if self.stage_group(issue, step).is_some() {
             return None;

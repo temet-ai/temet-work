@@ -1072,6 +1072,7 @@ radar#44, author
   review_rounds  3       built in
   ci             true    built in
   merge          squash  built in
+  merged_by      daemon  built in
   remind_after   10      built in
   reminders      2       built in
   starts         3       built in

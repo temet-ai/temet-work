@@ -1936,7 +1936,40 @@ impl CodeHosts {
                     branch: pull.branch.clone(),
                 });
             }
+            // Not of one that merged or closed: that is what the read reports.
+            if pull.state == PullState::Open
+                && !pull.head.is_empty()
+                && issue.heads.get(&repo) != Some(&pull.head)
+            {
+                events.push(Event::PullHead {
+                    issue: issue.id.clone(),
+                    repo: repo.clone(),
+                    number: number.clone(),
+                    head: pull.head.clone(),
+                });
+            }
             let key = (issue.id.clone(), repo.clone(), number.clone());
+            // A person is to merge it: only its merge, its close and its head
+            // matter. Its CI was reported before the issue came here, and a
+            // conflict is the person's to see.
+            if issue.stage == Stage::Merging {
+                match pull.state {
+                    PullState::Merged => events.push(Event::Merged {
+                        issue: issue.id.clone(),
+                        repo: Some(repo),
+                    }),
+                    PullState::Closed => {
+                        self.no_run.remove(&key);
+                        closed.push(Event::PullClosed {
+                            issue: issue.id.clone(),
+                            repo,
+                            number: number.clone(),
+                        });
+                    }
+                    PullState::Open => {}
+                }
+                continue;
+            }
             // A person closed it: no CI runs on it any more, and whatever its last
             // run said no longer counts. Its author has to replace it.
             if pull.state == PullState::Closed {
@@ -1991,6 +2024,10 @@ impl CodeHosts {
                         .map(|c| if several { format!("{c} ({repo})") } else { c }),
                 ),
             }
+        }
+        if issue.stage == Stage::Merging {
+            events.extend(closed);
+            return Ok(events);
         }
         // The conflict first: the loop sends the issue back for it, and then adds
         // each closed one to the same fixes. Neither leaves a CI result to report,
@@ -2437,6 +2474,13 @@ fn ready_checked(world: &World, checked: ReadyChecked) -> Outcome {
     }
 }
 
+/// Whether the part reads an issue's pull requests: in review, and while an
+/// issue merging by a person waits for them to merge ([`World::person_merges`]).
+fn reads_pulls(world: &World, i: &Issue) -> bool {
+    matches!(i.stage, Stage::InReview { .. } | Stage::Arbitration { .. })
+        || (i.stage == Stage::Merging && world.person_merges(&i.id))
+}
+
 impl Part for CodeHosts {
     fn id(&self) -> &'static str {
         "codehost"
@@ -2446,10 +2490,7 @@ impl Part for CodeHosts {
         let waiting: Vec<&Issue> = world
             .issues
             .values()
-            .filter(|i| {
-                matches!(i.stage, Stage::InReview { .. } | Stage::Arbitration { .. })
-                    && !i.pulls.is_empty()
-            })
+            .filter(|i| reads_pulls(world, i) && !i.pulls.is_empty())
             .collect();
         let still_waiting = |id: &IssueId| waiting.iter().any(|w| &w.id == id);
         self.errors.retain(|id, _| still_waiting(id));
@@ -2697,9 +2738,7 @@ impl Part for CodeHosts {
                 self.reading.remove(&issue);
                 // Read for review: an issue that has left review since takes nothing
                 // from it.
-                let Some(i) = world.issues.get(&issue).filter(|i| {
-                    matches!(i.stage, Stage::InReview { .. } | Stage::Arbitration { .. })
-                }) else {
+                let Some(i) = world.issues.get(&issue).filter(|i| reads_pulls(world, i)) else {
                     return Outcome::done();
                 };
                 let i = i.clone();
@@ -4591,6 +4630,153 @@ mod tests {
             let mut part = part(fake);
             assert_eq!(carry_out_here(&mut part, &merge(), &w, 0), merged("svc"));
             assert_eq!(*repos.lock().expect("lock"), ["group/svc"]);
+        }
+    }
+
+    /// An issue whose review approved and whose checks passed, with a person to
+    /// merge it (`merged_by`).
+    mod person_merges {
+        use super::*;
+
+        fn merging(by: &str) -> World {
+            let mut w = watch_12_in(Stage::Merging, "57");
+            w.apply(&Event::SettingSet {
+                scope: Scope::Global,
+                role: None,
+                key: "merged_by".into(),
+                value: Value::Text(by.into()),
+                by: "person".into(),
+            });
+            let i = w.issues.get_mut(&watch_12()).expect("issue");
+            i.review_ok = true;
+            i.checks_ok = Some(true);
+            i.heads.insert(ProjectId::new("watch"), "c0ffee".into());
+            w
+        }
+
+        fn part_with(state: PullState, head: &str) -> CodeHosts {
+            let (repo, mut p) = watch_pull("57", state, "watch-12-night-shift");
+            p.head = head.into();
+            let mut part = CodeHosts::default().every(0);
+            part.add(Box::new(FakeCodeHost {
+                pulls: vec![(repo, p)],
+                ..Default::default()
+            }));
+            part
+        }
+
+        fn branch() -> Event {
+            Event::PullBranch {
+                issue: watch_12(),
+                repo: ProjectId::new("watch"),
+                number: "57".into(),
+                branch: "watch-12-night-shift".into(),
+            }
+        }
+
+        #[test]
+        fn a_pull_request_a_person_merged_is_reported_merged_and_finishes_the_issue() {
+            let mut w = merging("person");
+            let mut part = part_with(PullState::Merged, "c0ffee");
+            let read = due_here(&mut part, &w, 0);
+            assert_eq!(read.problem, None);
+            let merged = Event::Merged {
+                issue: watch_12(),
+                repo: Some(ProjectId::new("watch")),
+            };
+            assert_eq!(read.events, vec![branch(), merged.clone()]);
+            let effects: Vec<Effect> = read.events.iter().flat_map(|e| w.apply(e)).collect();
+            assert_eq!(effects, vec![Effect::Close { issue: watch_12() }]);
+            assert_eq!(w.issues[&watch_12()].stage, Stage::Done);
+        }
+
+        #[test]
+        fn an_issue_the_daemon_merges_is_not_read_while_it_merges() {
+            let w = merging("daemon");
+            let mut part = part_with(PullState::Merged, "c0ffee");
+            assert_eq!(due_here(&mut part, &w, 0).events, vec![]);
+        }
+
+        #[test]
+        fn a_pull_request_a_person_closed_goes_back_to_its_author() {
+            let mut w = merging("person");
+            let mut part = part_with(PullState::Closed, "c0ffee");
+            let read = due_here(&mut part, &w, 0);
+            assert_eq!(read.events, vec![branch(), closed_57()]);
+            let effects: Vec<Effect> = read.events.iter().flat_map(|e| w.apply(e)).collect();
+            let i = &w.issues[&watch_12()];
+            assert_eq!(i.stage, Stage::Fixing { round: 1 });
+            assert!(
+                i.fix[0].contains("was closed without merging"),
+                "{:?}",
+                i.fix
+            );
+            assert!(
+                effects
+                    .iter()
+                    .any(|e| matches!(e, Effect::RequestFix { .. })),
+                "{effects:?}"
+            );
+        }
+
+        #[test]
+        fn a_head_that_is_not_the_one_reviewed_is_reported_and_sends_it_back_to_review() {
+            let mut w = merging("person");
+            let mut part = part_with(PullState::Open, "deadbeef");
+            let read = due_here(&mut part, &w, 0);
+            let head = Event::PullHead {
+                issue: watch_12(),
+                repo: ProjectId::new("watch"),
+                number: "57".into(),
+                head: "deadbeef".into(),
+            };
+            assert_eq!(read.events, vec![branch(), head]);
+            let effects: Vec<Effect> = read.events.iter().flat_map(|e| w.apply(e)).collect();
+            // No group reviews here, so no reviewer is asked for; nothing merges.
+            assert!(
+                !effects.iter().any(|e| matches!(e, Effect::Merge { .. })),
+                "{effects:?}"
+            );
+            assert_eq!(w.issues[&watch_12()].stage, Stage::InReview { round: 2 });
+        }
+
+        #[test]
+        fn the_head_that_was_reviewed_is_reported_no_more() {
+            let w = merging("person");
+            let mut part = part_with(PullState::Open, "c0ffee");
+            // Only the branch, which the world does not hold yet: no head, no merge.
+            assert_eq!(due_here(&mut part, &w, 0).events, vec![branch()]);
+        }
+
+        #[test]
+        fn a_head_is_reported_in_review_once_and_again_when_it_changes() {
+            let mut w = watch_12_in(Stage::InReview { round: 1 }, "57");
+            let head = |sha: &str| Event::PullHead {
+                issue: watch_12(),
+                repo: ProjectId::new("watch"),
+                number: "57".into(),
+                head: sha.into(),
+            };
+            let mut part = part_with(PullState::Open, "c0ffee");
+            part.adapters[0].host = Arc::new(Blocked::new(FakeCodeHost {
+                pulls: vec![{
+                    let (repo, mut p) = watch_pull("57", PullState::Open, "watch-12-night-shift");
+                    p.head = "c0ffee".into();
+                    p.checks = Some(Checks::Pending);
+                    (repo, p)
+                }],
+                ..Default::default()
+            }));
+            let first = due_here(&mut part, &w, 0).events;
+            assert_eq!(first, vec![branch(), head("c0ffee")]);
+            for e in &first {
+                w.apply(e);
+            }
+            assert_eq!(
+                due_here(&mut part, &w, 1).events,
+                vec![],
+                "the world holds it"
+            );
         }
     }
 }

@@ -123,6 +123,12 @@ fn each_project_reads_its_pull_request_through_the_adapter_its_code_host_names()
                 passed: false,
                 failing: vec!["unit-tests".into()],
             },
+            Event::PullHead {
+                issue: IssueId::new("watch", "1"),
+                repo: ProjectId::new("watch"),
+                number: "5".into(),
+                head: "c0ffee".into(),
+            },
             Event::ChecksFinished {
                 issue: IssueId::new("watch", "1"),
                 passed: true,
