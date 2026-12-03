@@ -266,11 +266,9 @@ pub async fn send_with(
         | Reply::Repo { .. }
         | Reply::Write { .. }
         | Reply::Workflow { .. }
-        | Reply::Steps { .. } => {
-            Err(Problem::Unreadable {
-                why: "data in place of the command's answer".into(),
-            })
-        }
+        | Reply::Steps { .. } => Err(Problem::Unreadable {
+            why: "data in place of the command's answer".into(),
+        }),
     }
 }
 
@@ -430,11 +428,9 @@ fn read_views(stream: &UnixStream, deadline: Duration, sent: &mpsc::UnboundedSen
                 | Reply::Write { .. }
                 | Reply::Workflow { .. }
                 | Reply::Steps { .. },
-            ) => {
-                Err(Problem::Unreadable {
-                    why: "a repository's state, a write or a workflow in place of a view".into(),
-                })
-            }
+            ) => Err(Problem::Unreadable {
+                why: "a repository's state, a write or a workflow in place of a view".into(),
+            }),
             Err(e) => Err(Problem::Unreadable { why: e.to_string() }),
         };
         // The first answer is not a view: the daemon follows nothing on this connection.
