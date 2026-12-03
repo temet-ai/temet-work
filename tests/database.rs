@@ -115,7 +115,7 @@ fn an_imported_log_verifies_a_second_import_is_refused_and_a_start_reads_none_of
     let file = dir.join("old.jsonl");
     let n = log(&file, synced(60));
     assert_eq!(n, 60);
-    db.import(&dir, &file);
+    db.import(&file);
     let out = db.workd(&dir, "", &["verify"]);
     assert!(out.status.success(), "{out:?}");
     let said = String::from_utf8_lossy(&out.stdout);

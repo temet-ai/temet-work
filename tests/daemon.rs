@@ -4065,7 +4065,7 @@ mod moves {
             log.append(1, &event).expect("logged");
         }
         drop(log);
-        db.import(&dir, &old);
+        db.import(&old);
         std::fs::write(
             dir.join("config.toml"),
             crate::with_database::with_store(

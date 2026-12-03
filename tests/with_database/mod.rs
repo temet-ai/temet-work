@@ -107,12 +107,20 @@ impl Database {
         workd(&self.url, dir, config, args)
     }
 
-    /// Moves the event log at `log` in with `temet-workd import`, which must
-    /// succeed.
-    pub fn import(&self, dir: &Path, log: &Path) {
-        let file = log.to_str().expect("a path in UTF-8");
-        let out = self.workd(dir, "", &["import", file]);
-        assert!(out.status.success(), "{out:?}");
+    /// Moves the event log at `log` in, as `temet-workd import` does and
+    /// through the same function, in this process; it must succeed.
+    pub fn import(&self, log: &Path) {
+        let options: postgres::store::PgConnectOptions =
+            self.url.parse().unwrap_or_else(|e| panic!("{e}"));
+        let _on = self.rt.enter();
+        self.rt
+            .block_on(temet_work::database::import(
+                &options,
+                log,
+                "test",
+                Default::default(),
+            ))
+            .unwrap_or_else(|e| panic!("{e}"));
     }
 
     /// The world a daemon starts from on it, with every done issue's plan and
