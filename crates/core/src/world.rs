@@ -1799,9 +1799,11 @@ impl World {
                 && !self.waits_for_unassigned(e)
                 && !self.waits_for_disk(e)
                 && !self.waits_for_slot(e)
-                && !self.waits_for_limit(e)
         });
         let mut out = self.retarget(out);
+        // The account of a start is that of the group the stage runs in, which
+        // `retarget` has put in the start.
+        out.retain(|e| !self.waits_for_limit(e));
         self.follow_scope();
         out.extend(self.drop_left());
         // A switch back is asked for at once in the batch the folder's last
@@ -2389,9 +2391,11 @@ impl World {
                 && !self.waits_for_unassigned(e)
                 && !self.waits_for_disk(e)
                 && !self.waits_for_slot(e)
-                && !self.waits_for_limit(e)
         });
         out.start = self.retarget(std::mem::take(&mut out.start));
+        // After `retarget`, so a start's account is that of the group the stage
+        // runs in.
+        out.start.retain(|e| !self.waits_for_limit(e));
         out
     }
 

@@ -6,6 +6,7 @@
 use std::collections::BTreeMap;
 
 use super::*;
+use crate::event::Verdict;
 use crate::ids::{AgentId, FolderId, GroupId, IssueId, MachineId, MilestoneId, ProjectId};
 use crate::model::{AgentSpec, Plan, Stage};
 use crate::objects::Snapshot;
@@ -34,6 +35,11 @@ fn spec(runtime: &str) -> AgentSpec {
 
 /// A group of `project`'s issues in milestone m1, every role on `runtime`.
 fn group(id: &str, project: &str, runtime: &str) -> Event {
+    group_doing(id, project, runtime, None)
+}
+
+/// [`group`], doing only the steps of `does` when it names some.
+fn group_doing(id: &str, project: &str, runtime: &str, does: Option<Vec<Step>>) -> Event {
     Event::GroupCreated {
         group: GroupId::new(id),
         name: format!("The {id}"),
@@ -44,7 +50,7 @@ fn group(id: &str, project: &str, runtime: &str) -> Event {
         model: None,
         queue_low: Some(0),
         investigate_every: None,
-        does: None,
+        does,
         agents: [
             Role::Refiner,
             Role::Author,
@@ -285,6 +291,78 @@ fn starts_on_a_limited_account_wait_for_the_reset() {
         "in their usual order"
     );
     assert!(start.iter().any(waiting), "{start:?}");
+}
+
+/// The issue's arbiter, in whatever group starts it.
+fn arbiter_group(effects: &[Effect]) -> Option<GroupId> {
+    effects.iter().find_map(|e| match e {
+        Effect::StartAgent {
+            role: Role::Arbiter,
+            group,
+            ..
+        } => Some(group.clone()),
+        _ => None,
+    })
+}
+
+#[test]
+fn a_start_waits_on_the_account_of_the_group_its_stage_runs_in() {
+    // The watch refines, writes and reviews on hex; the arbiters arbitrate
+    // on omnian. Hex on this machine is limited.
+    let mut events = limited();
+    events[0].1 = group_doing(
+        "watch",
+        "ankh",
+        "hex",
+        Some(vec![Step::Refine, Step::Author, Step::Review]),
+    );
+    events.push((
+        AT_1640,
+        group_doing("arbiters", "ankh", "omnian", Some(vec![Step::Arbitrate])),
+    ));
+    let mut w = world_at(&events);
+    let blocked = issue("ankh", "3");
+    w.apply(&sync("ankh", "3", 3));
+    {
+        let i = w.issues.get_mut(&blocked).expect("there");
+        i.stage = Stage::InReview { round: 3 };
+        i.group = Some(GroupId::new("watch"));
+        i.plan = Some(Plan::default());
+    }
+    // A blocking verdict starts the arbiter on omnian, which is open, though
+    // the issue was taken by the watch, whose hex is limited.
+    let ruled = w.apply_at(
+        AT_1640 + MINUTE,
+        &Event::ReviewFinished {
+            issue: blocked.clone(),
+            round: 3,
+            verdict: Verdict::Block {
+                points: vec!["say who stopped the clock".into()],
+            },
+            failed: None,
+            open: None,
+        },
+    );
+    assert_eq!(w.issues[&blocked].stage, Stage::Arbitration { round: 3 });
+    assert_eq!(arbiter_group(&ruled), Some(GroupId::new("arbiters")));
+    assert_eq!(
+        arbiter_group(&w.missing().start),
+        Some(GroupId::new("arbiters"))
+    );
+
+    // With omnian limited instead, the arbiter waits, though hex is open.
+    w.limits.clear();
+    w.limits.insert(
+        Account {
+            runtime: "omnian".into(),
+            machine: MachineId::new(LOCAL),
+        },
+        Limit {
+            resets_ms: AT_1740,
+            opens_ms: AT_1740 + MINUTE,
+        },
+    );
+    assert_eq!(arbiter_group(&w.missing().start), None);
 }
 
 #[test]
