@@ -340,6 +340,56 @@ fn an_event_this_build_cannot_read_pauses_its_project_and_is_not_passed() {
     );
 }
 
+/// A follower of the view hears a workflow set another daemon kept when the
+/// world keeps it too, and never one older than the workflow the world holds.
+#[test]
+fn a_followed_workflow_set_is_heard_when_newer_and_not_when_older() {
+    use temet_work_core::model::IssueWorkflow;
+    let fake = store();
+    let (mut vimes, mut carrot) = two(&fake);
+    let set = |runs: bool, at_ms: u64| Event::WorkflowSet {
+        workflow: IssueWorkflow {
+            issue: issue("2"),
+            stages: None,
+            planned: false,
+            runs,
+            at_ms,
+        },
+    };
+    let heard = |vimes: &mut Daemon| {
+        let page = block_on(
+            vimes
+                .store
+                .events_after(Cursor::default(), Vec::new(), 1_000),
+        )
+        .expect("a read");
+        let applied = vimes.shared.followed(&mut vimes.host, page);
+        applied
+            .iter()
+            .filter_map(temet_work_core::reply::news)
+            .map(|r| serde_json::to_value(r).expect("a line"))
+            .collect::<Vec<_>>()
+    };
+    carrot.host.handle(NOW + 1, set(true, 30)).unwrap();
+    carrot
+        .commit()
+        .expect("carrot commits its issue's workflow");
+    assert_eq!(
+        heard(&mut vimes),
+        [serde_json::json!({"reply": "workflow", "workflows": [{
+            "issue": {"project": "watch", "key": "2"},
+            "stages": null, "planned": false, "runs": true, "at_ms": 30
+        }]})],
+        "the newer set is heard"
+    );
+    // A set older than the one kept, as a daemon that took the claim before it
+    // followed the last holder's sets would commit.
+    carrot.host.handle(NOW + 2, set(false, 20)).unwrap();
+    carrot.commit().expect("carrot commits the older set");
+    assert_eq!(heard(&mut vimes), Vec::<serde_json::Value>::new());
+    assert_eq!(vimes.host.world().workflows[&issue("2")].at_ms, 30);
+}
+
 #[test]
 fn a_claim_moves_after_thirty_seconds_lapsed_and_the_old_holder_writes_nothing() {
     let fake = store();

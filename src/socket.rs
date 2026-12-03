@@ -1531,7 +1531,7 @@ fn answer_here(
                 }
                 temet_work_core::Command::SetWorkflow { issue, .. } => {
                     return Ok(Reply::Done {
-                        text: format!("the workflow of {issue} is kept"),
+                        text: temet_work_core::workflow::kept(issue),
                     });
                 }
                 temet_work_core::Command::Hold => {

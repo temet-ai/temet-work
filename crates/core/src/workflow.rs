@@ -98,6 +98,12 @@ impl World {
     }
 }
 
+/// What the daemon answers a `set_workflow` whose workflow is kept with,
+/// whether the set changed it or it was kept already.
+pub fn kept(issue: &IssueId) -> String {
+    format!("the workflow of {issue} is kept")
+}
+
 /// What the daemon answers a `set_workflow` that changed nothing with.
 pub fn unchanged(issue: &IssueId, at_ms: u64, set: &Set) -> String {
     match set {
@@ -105,7 +111,7 @@ pub fn unchanged(issue: &IssueId, at_ms: u64, set: &Set) -> String {
             "the workflow of {issue} kept was set at {kept_ms}, after this set at {at_ms}, so \
              nothing changed"
         ),
-        _ => format!("the workflow of {issue} is kept"),
+        _ => kept(issue),
     }
 }
 

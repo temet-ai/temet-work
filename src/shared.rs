@@ -254,6 +254,7 @@ impl Shared {
                 learned = true;
             }
             match host.follow(f.at_ms, &f.event) {
+                Ok(_) if ignored(host.world(), &f.event) => {}
                 Ok(_) => applied.push(f.event),
                 Err(why) => host.set_problem("follow", Some(why)),
             }
@@ -364,5 +365,14 @@ impl Shared {
             ));
         }
         None
+    }
+}
+
+/// Whether the world passed over `event` when it followed it: a workflow set
+/// older than the one kept, which no follower of the view hears.
+fn ignored(world: &World, event: &Event) -> bool {
+    match event {
+        Event::WorkflowSet { workflow } => world.workflows.get(&workflow.issue) != Some(workflow),
+        _ => false,
     }
 }
