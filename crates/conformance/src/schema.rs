@@ -159,7 +159,7 @@ impl<'a> Walk<'a> {
         // Two nodes that read the same can still name definitions that differ,
         // so each is walked to its end.
         let (old, new) = (resolve(self.old, old), resolve(self.new, new));
-        for word in ["type", "const"] {
+        for word in ["type", "format", "const"] {
             if old.get(word) != new.get(word) {
                 self.reasons.push(format!(
                     "{at}: its {word} changed from {} to {}",
@@ -175,6 +175,20 @@ impl<'a> Walk<'a> {
             }
         }
         self.properties(old, new, at);
+        // A tuple, such as an environment variable's (name, value): each
+        // place in turn, and a changed length is a changed type.
+        if let (Some(o), Some(n)) = (old["prefixItems"].as_array(), new["prefixItems"].as_array()) {
+            if o.len() != n.len() {
+                self.reasons.push(format!(
+                    "{at}: a tuple of {} became a tuple of {}",
+                    o.len(),
+                    n.len()
+                ));
+            }
+            for (i, (o, n)) in o.iter().zip(n).enumerate() {
+                self.node(o, n, &format!("{at}.{i}"));
+            }
+        }
         if old.get("items").is_some() && new.get("items").is_some() {
             self.node(&old["items"], &new["items"], &format!("{at}[]"));
         }
@@ -410,6 +424,51 @@ mod tests {
         renamed["$defs"]["Request"]["oneOf"][0]["properties"]["params"]["$ref"] =
             "#/$defs/Chimes".into();
         assert_eq!(compare(&by_name, &renamed), Change::Minor);
+    }
+
+    #[test]
+    fn a_changed_number_format_is_major() {
+        let with = |format: &str| {
+            doc(
+                "1.0",
+                hours(
+                    json!({ "hour": { "type": "integer", "format": format } }),
+                    &["hour"],
+                ),
+                json!({}),
+            )
+        };
+        major(
+            compare(&with("uint64"), &with("uint32")),
+            "hour: its format changed",
+        );
+    }
+
+    #[test]
+    fn a_changed_place_or_length_of_a_tuple_is_major() {
+        let pair = |second: Value| {
+            let items = json!({ "prefixItems": [{ "type": "string" }, second] });
+            doc(
+                "1.0",
+                hours(
+                    json!({ "env": { "type": "array", "items": items } }),
+                    &["env"],
+                ),
+                json!({}),
+            )
+        };
+        let names = pair(json!({ "type": "string" }));
+        major(
+            compare(&names, &pair(json!({ "type": "integer" }))),
+            "env[].1: its type changed",
+        );
+        let mut longer = names.clone();
+        let params = &mut longer["$defs"]["Request"]["oneOf"][0]["properties"]["params"];
+        params["properties"]["env"]["items"]["prefixItems"]
+            .as_array_mut()
+            .expect("a tuple")
+            .push(json!({ "type": "string" }));
+        major(compare(&names, &longer), "a tuple of 2 became a tuple of 3");
     }
 
     #[test]

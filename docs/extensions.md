@@ -91,17 +91,20 @@ stays, and the reason goes to `<id>.error`.
 id = "acme.linear"
 version = "0.1.0"
 kinds = { tracker = "1" }
-protocol_versions = ["tracker/1.2"]
+protocol_versions = ["tracker/1.0"]
 run = ["linear-tracker"]
 [grants]
 net = ["api.linear.app"]
 secrets = ["LINEAR_TOKEN"]
-acts = ["tracker.comment", "tracker.set_state"]
+acts = ["tracker.comment", "tracker.close"]
 ```
 
+The params and the result are the tracker's `wire::Request::Issues` and
+`wire::Reply::Issues` ("The contracts", below); the envelope is the bridge's.
+
 ```json
-→ {"jsonrpc":"2.0","id":7,"method":"tracker.list_issues","params":{"project":"ENG","_meta":{"protocol":"tracker/1.2"}}}
-← {"jsonrpc":"2.0","id":7,"result":{"resultType":"complete","issues":[{"id":"ENG-41","title":"…","state":"open"}]}}
+→ {"jsonrpc":"2.0","id":7,"method":"tracker.issues","params":{"project":"ENG","_meta":{"protocol":"tracker/1.0"}}}
+← {"jsonrpc":"2.0","id":7,"result":[{"key":"ENG-41","title":"…","body":"","milestone":null,"depends_on":[],"order":41,"closed":false}]}
 ```
 
 A Rust author implements the same trait as the services in this repository and calls
