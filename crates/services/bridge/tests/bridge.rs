@@ -137,6 +137,35 @@ fn a_child_that_exits_is_started_again_on_the_next_call() {
     assert!(nobby.rpc().running());
 }
 
+/// Each example exits at the end of its input, as the contract asks: the
+/// daemon's end, however it ends, closes its children's input.
+#[test]
+fn a_child_exits_when_its_input_closes() {
+    for command in [nobby(&[]), colon(&[])] {
+        let mut child = std::process::Command::new(&command[0])
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::null())
+            .spawn()
+            .expect("the example starts");
+        drop(child.stdin.take());
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let mut exited = None;
+        while exited.is_none() && Instant::now() < deadline {
+            exited = child.try_wait().expect("try_wait");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        if exited.is_none() {
+            let _ = child.kill();
+        }
+        let _ = child.wait();
+        assert!(
+            exited.is_some_and(|s| s.success()),
+            "{} exits at the end of its input",
+            command[0]
+        );
+    }
+}
+
 fn start(item: &str) -> Start {
     Start {
         program: Program {
