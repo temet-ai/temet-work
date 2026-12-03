@@ -589,3 +589,64 @@ fn a_sync_committed_while_the_issues_holder_is_stopped_reaches_it_when_it_starts
     let after = World::from_loaded(block_on(fake.load()).expect("a load"), Default::default());
     assert_eq!(after.issues[&issue("2")].title, "Gaspode's lamp 2, mended");
 }
+
+/// A sync the daemon holding the issue followed is applied again when its
+/// next commit fails and it loads the store again, as `recover` does: the
+/// row the failed commit carried is not in the store, and its reader is past
+/// the sync.
+#[test]
+fn a_sync_followed_before_a_failed_commit_is_applied_again_after_the_reload() {
+    let fake = store();
+    let (mut vimes, mut carrot) = two(&fake);
+    assert_eq!(carrot.starts(), ["start a refiner on watch#2"]);
+    carrot
+        .commit()
+        .expect("carrot says where its reader stands");
+    vimes.turn();
+    vimes
+        .host
+        .handle(
+            NOW + 2,
+            Event::IssueSynced {
+                issue: issue("2"),
+                title: "Gaspode's lamp 2, mended".into(),
+                milestone: None,
+                depends_on: vec![],
+                order: 2,
+                closed: false,
+            },
+        )
+        .unwrap();
+    vimes.commit().expect("vimes commits the sync");
+    carrot.follow(Cursor {
+        xid: 2,
+        position: 0,
+    });
+    assert_eq!(
+        carrot.host.world().issues[&issue("2")].title,
+        "Gaspode's lamp 2, mended"
+    );
+    // Carrot's commit of the row fails; it loads the store again.
+    let loaded = block_on(fake.load()).expect("a load");
+    carrot.shared.loaded(&loaded.after);
+    let last = Shared::last_followed("carrot", &loaded.after.facts).expect("a stamp");
+    let world = World::from_loaded(loaded, Default::default());
+    let _ = carrot.host.reload(world);
+    carrot.host.rows_left_in_store();
+    assert_ne!(
+        carrot.host.world().issues[&issue("2")].title,
+        "Gaspode's lamp 2, mended"
+    );
+    let page = block_on(
+        carrot
+            .store
+            .events_after(last, vec!["IssueSynced".into()], 1_000),
+    )
+    .expect("a read");
+    carrot.shared.missed(carrot.host.world(), page);
+    carrot.shared.catch_up(&mut carrot.host);
+    assert_eq!(
+        carrot.host.world().issues[&issue("2")].title,
+        "Gaspode's lamp 2, mended"
+    );
+}

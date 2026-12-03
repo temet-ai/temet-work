@@ -131,7 +131,17 @@ impl Shared {
     /// committed, as the loop applies another daemon's events; their rows go
     /// in the next commit.
     pub fn catch_up(&mut self, host: &mut Host) {
+        // A sync holds the whole of what the tracker says of its issue, so the
+        // last one of each issue is all its rows need.
+        let mut last = BTreeMap::new();
         for f in std::mem::take(&mut self.missed) {
+            if let Event::IssueSynced { issue, .. } = &f.event {
+                last.insert(issue.clone(), f);
+            }
+        }
+        let mut missed: Vec<_> = last.into_values().collect();
+        missed.sort_by_key(|f| f.cursor);
+        for f in missed {
             if let Err(why) = host.follow(f.at_ms, &f.event) {
                 host.set_problem("follow", Some(why));
             }
@@ -272,6 +282,8 @@ impl Shared {
             let last = self.seqs.entry(s.clone()).or_default();
             *last = (*last).max(*n);
         }
+        // The commit that failed may have carried the last stamp.
+        self.stamped = None;
     }
 
     /// Tells the claimer what the world now holds to claim.

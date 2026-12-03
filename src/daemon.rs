@@ -555,9 +555,10 @@ impl Daemon {
             })?
             .ok_or_else(|| format!("a commit failed ({why}), and there is no store to load"))?;
         #[cfg(feature = "store")]
-        if let Some(shared) = &mut self.shared {
+        let last = self.shared.as_mut().and_then(|shared| {
             shared.loaded(&loaded.after);
-        }
+            crate::shared::Shared::last_followed(&shared.claims().daemon, &loaded.after.facts)
+        });
         let world = World::from_loaded(loaded, self.host.world().catalog.clone());
         let jobs = self.host.reload(world);
         self.host.rows_left_in_store();
@@ -566,6 +567,25 @@ impl Daemon {
         #[cfg(feature = "store")]
         if let Some(shared) = &mut self.shared {
             shared.refused(&mut self.host, why);
+            // The syncs this daemon followed since its last commit that held,
+            // whose rows the failed commit carried, are applied again.
+            if let (Some(mut from), Some(store)) = (last, self.keep.handle()) {
+                loop {
+                    let Ok(page) = store
+                        .events_after(from, vec!["IssueSynced".into()], 1_000)
+                        .await
+                    else {
+                        break;
+                    };
+                    let more = page.more && page.unread.is_none();
+                    from = page.next;
+                    shared.missed(self.host.world(), page);
+                    if !more {
+                        break;
+                    }
+                }
+                shared.catch_up(&mut self.host);
+            }
         }
         self.generation = generation + 1;
         // The view is built again, even when the count of events comes back
