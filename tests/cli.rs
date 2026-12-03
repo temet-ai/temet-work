@@ -216,15 +216,29 @@ fn help_lists_the_reads_and_a_read_it_cannot_send_exits_2() {
 #[cfg(all(
     feature = "ext-test",
     feature = "harness-bridge",
-    feature = "runner-bridge"
+    feature = "runner-bridge",
+    feature = "tracker-bridge"
 ))]
 fn ext_test(example: &str, flags: &[&str]) -> std::process::Output {
+    ext_test_with(&[], example, flags)
+}
+
+/// [`ext_test`], with `options` before the program.
+#[cfg(all(
+    feature = "ext-test",
+    feature = "harness-bridge",
+    feature = "runner-bridge",
+    feature = "tracker-bridge"
+))]
+fn ext_test_with(options: &[&str], example: &str, flags: &[&str]) -> std::process::Output {
     let program = format!("{}/tests/ext/{example}", env!("CARGO_MANIFEST_DIR"));
     let path = std::env::var_os("PATH").unwrap_or_default();
     let without_hc: Vec<_> = std::env::split_paths(&path)
         .filter(|dir| !dir.join("hc").exists())
         .collect();
-    let mut args = vec!["ext", "test", program.as_str()];
+    let mut args = vec!["ext", "test"];
+    args.extend(options);
+    args.push(program.as_str());
     args.extend(flags);
     temet_work(&args)
         .env("PATH", std::env::join_paths(without_hc).expect("a PATH"))
@@ -235,7 +249,8 @@ fn ext_test(example: &str, flags: &[&str]) -> std::process::Output {
 #[cfg(all(
     feature = "ext-test",
     feature = "harness-bridge",
-    feature = "runner-bridge"
+    feature = "runner-bridge",
+    feature = "tracker-bridge"
 ))]
 #[test]
 fn ext_test_passes_the_example_runtime() {
@@ -251,7 +266,8 @@ fn ext_test_passes_the_example_runtime() {
 #[cfg(all(
     feature = "ext-test",
     feature = "harness-bridge",
-    feature = "runner-bridge"
+    feature = "runner-bridge",
+    feature = "tracker-bridge"
 ))]
 #[test]
 fn ext_test_passes_the_example_runner() {
@@ -266,7 +282,8 @@ fn ext_test_passes_the_example_runner() {
 #[cfg(all(
     feature = "ext-test",
     feature = "harness-bridge",
-    feature = "runner-bridge"
+    feature = "runner-bridge",
+    feature = "tracker-bridge"
 ))]
 #[test]
 fn ext_test_takes_a_program_relative_to_the_current_folder() {
@@ -287,7 +304,8 @@ fn ext_test_takes_a_program_relative_to_the_current_folder() {
 #[cfg(all(
     feature = "ext-test",
     feature = "harness-bridge",
-    feature = "runner-bridge"
+    feature = "runner-bridge",
+    feature = "tracker-bridge"
 ))]
 #[test]
 fn ext_test_fails_a_broken_runtime_naming_the_test() {
@@ -303,4 +321,90 @@ fn ext_test_fails_a_broken_runtime_naming_the_test() {
         String::from_utf8_lossy(&refused.stderr).trim_end(),
         "fail: extension nobby speaks harness/2.0; this build speaks harness/1"
     );
+}
+
+#[cfg(all(
+    feature = "ext-test",
+    feature = "harness-bridge",
+    feature = "runner-bridge",
+    feature = "tracker-bridge"
+))]
+#[test]
+fn ext_test_passes_the_example_tracker() {
+    let out = ext_test_with(
+        &["--project", "night-watch", "--writable", "2"],
+        "tracker/clacks",
+        &[],
+    );
+    let said = String::from_utf8_lossy(&out.stdout);
+    assert!(out.status.success(), "{out:?}");
+    assert!(
+        said.starts_with("pass: ") && said.trim_end().ends_with("clacks, tracker/1.0"),
+        "{said}"
+    );
+    // With its token in a variable cargo sets for this test: clacks answers
+    // only when the token reached it with each call.
+    let out = ext_test_with(
+        &["--project", "night-watch", "--secret", "env:CARGO_PKG_NAME"],
+        "tracker/clacks",
+        &["--secret", env!("CARGO_PKG_NAME")],
+    );
+    assert!(out.status.success(), "{out:?}");
+}
+
+#[cfg(all(
+    feature = "ext-test",
+    feature = "harness-bridge",
+    feature = "runner-bridge",
+    feature = "tracker-bridge"
+))]
+#[test]
+fn ext_test_names_the_failing_tracker_check() {
+    let out = ext_test_with(
+        &["--project", "night-watch"],
+        "tracker/clacks",
+        &["--drop-milestones"],
+    );
+    assert_eq!(out.status.code(), Some(1), "{out:?}");
+    assert_eq!(
+        String::from_utf8_lossy(&out.stderr).trim_end(),
+        "fail: tracker contract: a project with open milestones lists them"
+    );
+}
+
+#[cfg(all(
+    feature = "ext-test",
+    feature = "harness-bridge",
+    feature = "runner-bridge",
+    feature = "tracker-bridge"
+))]
+#[test]
+fn ext_test_needs_a_project_for_a_tracker_and_none_for_a_runtime() {
+    let out = ext_test("tracker/clacks", &[]);
+    assert_eq!(out.status.code(), Some(1), "{out:?}");
+    assert_eq!(
+        String::from_utf8_lossy(&out.stderr).trim_end(),
+        "fail: a tracker is checked in a project: give --project NAME"
+    );
+    let out = ext_test_with(&["--project", "night-watch"], "runtime/nobby", &[]);
+    assert_eq!(out.status.code(), Some(1), "{out:?}");
+    let said = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        said.starts_with("fail: --project, --writable and --secret are for a tracker; ")
+            && said
+                .trim_end()
+                .ends_with("tests/ext/runtime/nobby is a harness extension"),
+        "{said}"
+    );
+}
+
+#[test]
+fn ext_test_with_an_option_and_no_program_is_a_wrong_command_line() {
+    for args in [
+        &["ext", "test", "--project", "night-watch"][..],
+        &["ext", "test", "--project"][..],
+    ] {
+        let out = temet_work(args).output().expect("runs");
+        assert_eq!(out.status.code(), Some(2), "{args:?}: {out:?}");
+    }
 }

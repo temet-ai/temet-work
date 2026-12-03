@@ -119,9 +119,12 @@ temet-work check [--config FILE]            reads the machine file and each proj
                                             true of this machine. Its [[extension]] programs are
                                             started and asked what they are, as at a start
 temet-work ext test PROGRAM [ARG...]        runs the contract checks of the program's family,
-                                            runtime or runner, through the subprocess bridge,
-                                            with no daemon; prints pass, or exits 1 naming the
-                                            check that failed
+                                            runtime, runner or tracker, through the subprocess
+                                            bridge, with no daemon; prints pass, or exits 1
+                                            naming the check that failed. A tracker takes
+                                            --project NAME, the project the checks read,
+                                            --writable KEY, an issue they may change, and
+                                            --secret REF, where its token is, before PROGRAM
 temet-work token [--new]                    a person's, on the daemon's machine: make the token a
                                             client presents over TCP (listen in the machine file)
                                             and print its file's path; --new replaces one

@@ -6,6 +6,7 @@ session_id:
   - 198d20e8-7c5c-4a63-b1e6-5f43be8c6607
   - 3ee4a4e0-4c22-4ed9-ad8f-7d0dd362241c
   - eb217f0e-246e-4b24-827a-85da18bcc2dc
+  - 49cdfd81-49a0-4638-82b9-72ae886d074b
 ---
 
 # Configuring temet-work
@@ -1717,17 +1718,18 @@ WantedBy=default.target
 The `keep` session holds the server open while no agent runs; the daemon reads only the
 sessions it started.
 
-## Runtimes and runners from outside the repository
+## Runtimes, runners and trackers from outside the repository
 
-A runtime or a runner that is not built into temet-work can be a program of your own,
-named in the machine file as an `[[extension]]`. Its id becomes a value of the `runtime`
-setting (for an `[[agent]]`) or the `runner` setting, beside the ones the build has:
+A runtime, a runner or a tracker that is not built into temet-work can be a program of your
+own, named in the machine file as an `[[extension]]`. A runtime's or a runner's id becomes a
+value of the `runtime` setting (for an `[[agent]]`) or the `runner` setting, beside the ones
+the build has:
 
 ```toml
 # ~/.config/temet-work/config.toml
 [[extension]]
-family = "runtime"  # runtime or runner: the setting whose value its id becomes
-id = "nobby"  # a short name, a value of the runtime or runner setting; not the id of one of this build's own runtimes or runners
+family = "runtime"  # runtime, runner or tracker: the setting whose value its id becomes, or the tracker a project or area names
+id = "nobby"  # a short name, a value of the runtime or runner setting or a tracker's id; not the id of one of this build's own runtimes, runners or trackers
 command = ["/home/vimes/bin/nobby"]  # the program and its arguments, started when the daemon starts and spoken to in JSON-RPC lines on its standard input and output
 
 [[agent]]
@@ -1763,9 +1765,48 @@ again, waiting longer after each try that fails. When the daemon starts again, t
 lacks the terminals the old one held, unless the extension keeps them outside its own
 process as herdr-core does; their agents then end, and count as started.
 
+A tracker's id is a tracker a project's own file names with `[project] tracker`, or an
+`[[area]]` with `tracker`, as it would name `jira`. Its token, such as an API token for the
+service it reads, is named with `secret`, as `env:NAME` or `file:PATH`, never written in the
+file:
+
+```toml
+# ~/.config/temet-work/config.toml
+[[extension]]
+family = "tracker"  # runtime, runner or tracker: the setting whose value its id becomes, or the tracker a project or area names
+id = "clacks"  # a short name, a value of the runtime or runner setting or a tracker's id; not the id of one of this build's own runtimes, runners or trackers
+command = ["/home/vimes/bin/clacks"]  # the program and its arguments, started when the daemon starts and spoken to in JSON-RPC lines on its standard input and output
+secret = "file:/home/vimes/.config/temet-work/clacks-token"  # for a tracker: env:NAME or file:PATH, the variable or the file only you may read that holds its token; sent with each call, never in its environment
+```
+
+```toml
+# .temet-work/config.toml
+[project]
+tracker = "clacks"  # the tracker that holds its issues, by its id in this build; the code host's own tracker when left out
+tracker_project = "night-watch"  # the tracker's name for the project, such as a project key; the repository's name when left out
+```
+
+The daemon reads the token at each call, from its own environment or from the file, which
+only you may read or change (`chmod 600`); a new token needs no restart. It sends the token in
+that call's `_meta.secret` alone: the program's environment does not hold it, and no agent's
+does. `secret` is refused on a runtime or a runner, and a literal token is refused, without
+being repeated. A token that cannot be read fails the call as refused access, with a problem
+naming the reference, never the token. Wherever the program's answer or error holds the
+token, the daemon puts `[secret]` in its place, so it reaches no issue title, event, problem
+or notice. A tracker extension whose id is one of the build's own trackers (`github`, `jira`,
+`gitlab`) stops the start with `[[extension]] ID: ID is a tracker of this build's own; ...`.
+
+The tracker part asks for a project's addresses on the daemon's loop, which never waits on a
+program. The first read of a project's issues or milestones also asks the program for both
+addresses, away from the loop, and they are kept; until then the project's issues have no
+address in `temet-work status` and the desktop app. A call that finds no answer within 10
+seconds fails, is listed under Problems as any tracker's failed sync is, and is tried again at
+the next sync.
+
 Before naming an extension here, check it with `temet-work ext test PROGRAM [ARG...]`
 (`docs/commands.md`), which runs its family's contract checks through the same bridge with no
-daemon. `tests/ext/runtime/nobby` and `tests/ext/runner/colon` in this repository are small
+daemon; a tracker takes `--project NAME` first. `tests/ext/runtime/nobby`,
+`tests/ext/runner/colon` and `tests/ext/tracker/clacks` in this repository are small
 examples of each family, in Python.
 
 ## The database

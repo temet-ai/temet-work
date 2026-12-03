@@ -1,0 +1,170 @@
+#!/usr/bin/env python3
+"""clacks, an example tracker extension of temet-work.
+
+It answers the tracker contract (schema/tracker/v1.json) in JSON-RPC 2.0
+lines on its standard input and output, as docs/extensions.md says, and exits
+at the end of its input. Its projects and their issues are in a JSON file:
+with --file PATH it reads that file and writes each change back to it;
+without it, it reads watch.json beside it and keeps every change in memory,
+so `temet-work ext test` changes nothing in the repository.
+
+The addresses are https://clacks.invalid/PROJECT and
+https://clacks.invalid/PROJECT/issues/KEY.
+
+Flags, for temet-work's own tests:
+  --file PATH         the projects' file, written back after each change
+  --secret VALUE      refuses every tracker call whose _meta.secret is not VALUE
+  --leak              puts the secret it was sent in issue 1's title and in
+                      its refusals, as a careless tracker might
+  --exit-after N      exits after answering N requests
+  --print-env         lists one issue, whose title is the names of the
+                      variables in its environment
+  --drop-milestones   lists no milestones
+"""
+
+import json
+import os
+import re
+import sys
+
+args = sys.argv[1:]
+
+
+def flag(name):
+    return args[args.index(name) + 1] if name in args else None
+
+
+FILE = flag("--file")
+SECRET = flag("--secret")
+LEAK = "--leak" in args
+EXIT_AFTER = int(flag("--exit-after")) if "--exit-after" in args else None
+PRINT_ENV = "--print-env" in args
+DROP_MILESTONES = "--drop-milestones" in args
+
+SOURCE = FILE or os.path.join(os.path.dirname(os.path.abspath(__file__)), "watch.json")
+with open(SOURCE, encoding="utf-8") as f:
+    DATA = json.load(f)
+
+
+class Refused(Exception):
+    """A request the tracker answers with an error: its kind and its words."""
+
+    def __init__(self, kind, why):
+        super().__init__(why)
+        self.kind = kind
+        self.why = why
+
+
+def save():
+    if FILE:
+        with open(FILE, "w", encoding="utf-8") as f:
+            json.dump(DATA, f, indent=2)
+            f.write("\n")
+
+
+def project(name):
+    found = DATA["projects"].get(name)
+    if found is None:
+        raise Refused("NotFound", f"no project {name}")
+    return found
+
+
+def issue(found, key):
+    for i in found["issues"]:
+        if i["key"] == key:
+            return i
+    raise Refused("NotFound", f"no issue {key}")
+
+
+def depends_on(body):
+    keys = []
+    for line in body.splitlines():
+        if line.strip().lower().startswith("depends on"):
+            keys += re.findall(r"#(\d+)", line)
+    return keys
+
+
+def answer(method, params, sent):
+    if method == "discover":
+        return {"family": "tracker", "protocol": "tracker/1.0", "features": []}
+    if SECRET is not None and sent != SECRET:
+        why = f"the token {sent} was refused" if LEAK else "the token was refused"
+        raise Refused("Denied", why)
+    name = params.get("project")
+    if method == "tracker.address":
+        return f"https://clacks.invalid/{name}"
+    if method == "tracker.issue_address":
+        return f"https://clacks.invalid/{name}/issues/{{}}"
+    found = project(name)
+    if method == "tracker.issues":
+        if PRINT_ENV:
+            names = " ".join(sorted(os.environ)) or "(none)"
+            return [{"key": "1", "title": names, "body": "", "milestone": None,
+                     "depends_on": [], "order": 1, "closed": False}]
+        listed = [dict(i) for i in found["issues"] if not i["closed"]]
+        for i in listed:
+            if LEAK and i["key"] == "1":
+                i["title"] = f"{i['title']} ({sent})"
+        return listed
+    if method == "tracker.milestones":
+        if DROP_MILESTONES:
+            return []
+        return [{"title": m["title"], "due": m.get("due"),
+                 "open": sum(1 for i in found["issues"]
+                             if i["milestone"] == m["title"] and not i["closed"])}
+                for m in found["milestones"]]
+    if method == "tracker.closed":
+        return issue(found, params["key"])["closed"]
+    if method == "tracker.comment":
+        issue(found, params["key"])
+        found.setdefault("comments", {}).setdefault(params["key"], []).append(params["text"])
+        save()
+        return None
+    if method in ("tracker.close", "tracker.reopen"):
+        issue(found, params["key"])["closed"] = method == "tracker.close"
+        save()
+        return None
+    if method == "tracker.retitle":
+        issue(found, params["key"])["title"] = params["title"]
+        save()
+        return None
+    if method == "tracker.create":
+        new = {
+            "key": str(max([int(i["key"]) for i in found["issues"]] + [0]) + 1),
+            "title": params["title"],
+            "body": params["body"],
+            "milestone": params.get("milestone"),
+            "depends_on": depends_on(params["body"]),
+            "order": max([i["order"] for i in found["issues"]] + [0]) + 1,
+            "closed": False,
+        }
+        found["issues"].append(new)
+        save()
+        return new
+    raise LookupError(method)
+
+
+def main():
+    answered = 0
+    for line in sys.stdin:
+        line = line.strip()
+        if not line:
+            continue
+        request = json.loads(line)
+        params = request.get("params") or {}
+        meta = params.pop("_meta", None) or {}
+        reply = {"jsonrpc": "2.0", "id": request["id"]}
+        try:
+            reply["result"] = answer(request["method"], params, meta.get("secret"))
+        except Refused as refused:
+            reply["error"] = {"code": -32000, "message": refused.why,
+                              "data": {refused.kind: refused.why}}
+        except LookupError as method:
+            reply["error"] = {"code": -32601, "message": f"no method {method}"}
+        print(json.dumps(reply), flush=True)
+        answered += 1
+        if EXIT_AFTER is not None and answered >= EXIT_AFTER:
+            return
+
+
+main()

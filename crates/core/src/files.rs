@@ -496,19 +496,25 @@ pub const KEYS: &[Key] = &[
         Machine,
         "extension",
         "family",
-        "runtime or runner: the setting whose value its id becomes",
+        "runtime, runner or tracker: the setting whose value its id becomes, or the tracker a project or area names",
     ),
     key(
         Machine,
         "extension",
         "id",
-        "a short name, a value of the runtime or runner setting; not the id of one of this build's own runtimes or runners",
+        "a short name, a value of the runtime or runner setting or a tracker's id; not the id of one of this build's own runtimes, runners or trackers",
     ),
     key(
         Machine,
         "extension",
         "command",
         "the program and its arguments, started when the daemon starts and spoken to in JSON-RPC lines on its standard input and output",
+    ),
+    key(
+        Machine,
+        "extension",
+        "secret",
+        "for a tracker: env:NAME or file:PATH, the variable or the file only you may read that holds its token; sent with each call, never in its environment",
     ),
     key(Machine, "group", "id", "a short name"),
     key(

@@ -16,7 +16,9 @@ or REV) and the working tree, untracked files included. Each file counts as foll
 - a file in a crate's folder: that crate, and the workspace crates that depend on it;
 - a file under schema/, the families' committed contracts: the conformance crate, whose
   tests check them;
-- src/, tests/ or build.rs: the root package, the integration layer.
+- src/, tests/ or build.rs: the root package, the integration layer;
+- tests/ext/, the example extensions: the bridge and the conformance crate too, whose
+  tests start them.
 
 The root package is checked when its own files change or the core does, not for a change
 in any other crate on a pull request. With --integration (CI on a push to main) it is
@@ -46,6 +48,10 @@ ROOT_INPUTS = ("src/", "tests/", "build.rs")
 # The families' committed contracts, which the conformance crate's tests check.
 SCHEMA_DIR = "schema/"
 CONFORMANCE = "crates/conformance/"
+# The example extensions, which the root package's tests start, and so do the bridge's and
+# the conformance crate's.
+EXAMPLES_DIR = "tests/ext/"
+EXAMPLE_USERS = ("crates/services/bridge/", CONFORMANCE)
 
 
 def git(*args):
@@ -109,6 +115,8 @@ def plan(files, crates, integration=False):
         if owner is None:
             continue
         touched.add(owner)
+        if f.startswith(EXAMPLES_DIR):
+            touched |= {n for n, c in crates.items() if c["folder"] in EXAMPLE_USERS}
         if f.endswith("/Cargo.toml"):
             manifests = True
     affected = set(touched)

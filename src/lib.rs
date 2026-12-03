@@ -47,9 +47,9 @@ pub fn parts_with(log: Option<&Path>) -> Vec<Box<dyn Part>> {
 pub const BUILD: &str = env!("TEMET_WORK_BUILD");
 
 /// The parts, with `log`, the daemon's event log, beside which the code-host
-/// part keeps its one copy of each repository (`copies`), and the runtimes
-/// and runners of `extensions` beside the compiled-in ones. An extension whose
-/// id is one of this build's own is refused, naming it.
+/// part keeps its one copy of each repository (`copies`), and the runtimes,
+/// runners and trackers of `extensions` beside the compiled-in ones. An
+/// extension whose id is one of this build's own is refused, naming it.
 #[cfg_attr(not(feature = "codehost"), allow(unused_variables))]
 pub fn parts_with_extensions(
     log: Option<&Path>,
@@ -75,6 +75,7 @@ pub fn parts_with_extensions(
         part.add(Box::new(jira::tracker::Jira::default()));
         #[cfg(feature = "tracker-gitlab")]
         part.add(Box::new(gitlab::tracker::GitLab::default()));
+        add_tracker_extensions(&mut part, extensions)?;
         parts.push(Box::new(part));
     }
     #[cfg(feature = "runner")]
@@ -148,8 +149,33 @@ pub fn parts_with_extensions(
     Ok(parts)
 }
 
+/// Adds each tracker of `extensions` to `part`, after the trackers compiled
+/// into this build, which `part` already holds. One whose id is one of those
+/// is refused, naming it: the part looks a tracker up by its id, and would
+/// find the build's own.
+#[cfg(feature = "tracker")]
+#[cfg_attr(not(feature = "tracker-bridge"), allow(unused_variables))]
+pub fn add_tracker_extensions(
+    part: &mut tracker::Trackers,
+    extensions: &ext::Extensions,
+) -> Result<(), String> {
+    #[cfg(feature = "tracker-bridge")]
+    for t in &extensions.trackers {
+        let id = tracker::Tracker::id(t);
+        if part.ids().contains(&id) {
+            return Err(taken("tracker", id, &part.ids()));
+        }
+        part.add_async(std::sync::Arc::new(t.clone()));
+    }
+    Ok(())
+}
+
 /// Why an extension may not have `id`: it is one of this build's own.
-#[cfg(any(feature = "harness-bridge", feature = "runner-bridge"))]
+#[cfg(any(
+    feature = "harness-bridge",
+    feature = "runner-bridge",
+    feature = "tracker-bridge"
+))]
 fn taken(family: &str, id: &str, ids: &[&str]) -> String {
     format!(
         "[[extension]] {id}: {id} is a {family} of this build's own; give the extension another \

@@ -1,4 +1,4 @@
-//! Runtimes and runners from outside the repository. Each is a program the
+//! Runtimes, runners and trackers from outside the repository. Each is a program the
 //! machine file names (`[[extension]]`), started once as a child process and
 //! spoken to in JSON-RPC 2.0 lines over its standard input and output: one
 //! request a line, its answer a line. The requests and answers are the
@@ -14,3 +14,6 @@ pub mod harness;
 
 #[cfg(feature = "runner")]
 pub mod runner;
+
+#[cfg(feature = "tracker")]
+pub mod tracker;

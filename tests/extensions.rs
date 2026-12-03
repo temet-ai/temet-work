@@ -1,8 +1,9 @@
-//! Runtimes and runners from outside the repository, as the machine file's
-//! `[[extension]]` entries start them: their ids become values of the
-//! `runtime` and `runner` settings, and one the build cannot speak is refused
-//! before anything runs. The examples are `tests/ext/runtime/nobby` and
-//! `tests/ext/runner/colon`.
+//! Runtimes, runners and trackers from outside the repository, as the machine
+//! file's `[[extension]]` entries start them: their ids become values of the
+//! `runtime` and `runner` settings, or trackers of the tracker part, and one
+//! the build cannot speak is refused before anything runs. The examples are
+//! `tests/ext/runtime/nobby`, `tests/ext/runner/colon` and
+//! `tests/ext/tracker/clacks`.
 
 #![cfg(all(feature = "harness-bridge", feature = "runner-bridge"))]
 
@@ -19,6 +20,7 @@ fn runtime(id: &str, flags: &[&str]) -> ExtensionConf {
         family: "runtime".into(),
         id: id.into(),
         command: example("runtime/nobby", flags),
+        secret: None,
     }
 }
 
@@ -27,7 +29,99 @@ fn runner(id: &str) -> ExtensionConf {
         family: "runner".into(),
         id: id.into(),
         command: example("runner/colon", &[]),
+        secret: None,
     }
+}
+
+#[cfg(feature = "tracker-bridge")]
+fn tracker(id: &str) -> ExtensionConf {
+    ExtensionConf {
+        family: "tracker".into(),
+        id: id.into(),
+        command: example("tracker/clacks", &[]),
+        secret: None,
+    }
+}
+
+#[cfg(feature = "tracker-bridge")]
+#[test]
+fn a_tracker_extension_reaches_the_tracker_part() {
+    let started = temet_work::ext::start(&[tracker("clacks")]).expect("clacks starts");
+    let mut part = tracker::Trackers::default();
+    temet_work::add_tracker_extensions(&mut part, &started).expect("added");
+    assert_eq!(part.ids(), ["clacks"]);
+    // The daemon's own parts take it the same way.
+    temet_work::parts_with_extensions(None, &started).expect("the parts");
+}
+
+#[cfg(all(feature = "tracker-bridge", feature = "tracker-jira"))]
+#[test]
+fn a_tracker_extension_with_the_id_of_a_tracker_of_the_build_is_refused() {
+    let started = temet_work::ext::start(&[tracker("jira")]).expect("it starts");
+    let refused = temet_work::parts_with_extensions(None, &started)
+        .err()
+        .unwrap_or_else(|| panic!("not refused"));
+    assert!(
+        refused.starts_with("[[extension]] jira: jira is a tracker of this build's own"),
+        "{refused}"
+    );
+    let mut part = tracker::Trackers::default();
+    part.add(Box::new(tracker::FakeTracker::default()));
+    let started = temet_work::ext::start(&[tracker("fake")]).expect("it starts");
+    assert_eq!(
+        temet_work::add_tracker_extensions(&mut part, &started),
+        Err(
+            "[[extension]] fake: fake is a tracker of this build's own; give the extension \
+             another id. This build has: fake"
+                .into()
+        )
+    );
+    assert_eq!(part.ids(), ["fake"], "the build's own is kept");
+}
+
+#[cfg(feature = "tracker-bridge")]
+#[test]
+fn the_machine_file_reads_a_tracker_extension_and_its_secret() {
+    use temet_work::config::Config;
+    let read = Config::parse(
+        "[[extension]]\nfamily = \"tracker\"\nid = \"clacks\"\ncommand = [\"/home/vimes/bin/clacks\"]\n\
+         secret = \"file:/home/vimes/.config/temet-work/clacks-token\"\n",
+    )
+    .expect("it parses");
+    assert_eq!(
+        read.extensions[0].secret.as_deref(),
+        Some("file:/home/vimes/.config/temet-work/clacks-token")
+    );
+    // An area names it as its tracker, as it would name jira.
+    let area = Config::parse(
+        "[[project]]\nid = \"rota\"\nrepo = \"github:ankh-morpork/rota\"\npath = \"/home/vimes/src/rota\"\n\n\
+         [[area]]\nid = \"city\"\nprojects = [\"rota\"]\ntracker = \"clacks\"\ntracker_project = \"night-watch\"\n\n\
+         [[extension]]\nfamily = \"tracker\"\nid = \"clacks\"\ncommand = [\"/home/vimes/bin/clacks\"]\n",
+    )
+    .expect("it parses");
+    assert_eq!(area.areas[0].tracker.as_deref(), Some("clacks"));
+    let refused = |text: &str| {
+        Config::parse(text)
+            .err()
+            .unwrap_or_else(|| panic!("not refused: {text}"))
+    };
+    let literal = refused(
+        "[[extension]]\nfamily = \"tracker\"\nid = \"clacks\"\ncommand = [\"clacks\"]\n\
+         secret = \"hunter2\"\n",
+    );
+    assert!(
+        literal.starts_with("[[extension]] clacks secret takes env:NAME or file:PATH")
+            && !literal.contains("hunter2"),
+        "{literal}"
+    );
+    assert_eq!(
+        refused(
+            "[[extension]]\nfamily = \"runtime\"\nid = \"nobby\"\ncommand = [\"nobby\"]\n\
+             secret = \"env:NOBBY_TOKEN\"\n"
+        ),
+        "[[extension]] nobby: secret is for a tracker only; a runtime extension is given no \
+         secret"
+    );
 }
 
 #[test]
@@ -86,6 +180,7 @@ fn the_machine_file_reads_an_extension_and_refuses_a_wrong_one() {
             family: "runtime".into(),
             id: "nobby".into(),
             command: vec!["/home/vimes/bin/nobby".into(), "--quiet".into()],
+            secret: None,
         }]
     );
     let refused = |text: &str| {
@@ -94,8 +189,8 @@ fn the_machine_file_reads_an_extension_and_refuses_a_wrong_one() {
             .unwrap_or_else(|| panic!("not refused: {text}"))
     };
     assert_eq!(
-        refused("[[extension]]\nfamily = \"tracker\"\nid = \"nobby\"\ncommand = [\"nobby\"]\n"),
-        "[[extension]] nobby family is runtime or runner, not \"tracker\""
+        refused("[[extension]]\nfamily = \"check\"\nid = \"nobby\"\ncommand = [\"nobby\"]\n"),
+        "[[extension]] nobby family is runtime, runner or tracker, not \"check\""
     );
     assert!(
         refused("[[extension]]\nfamily = \"runtime\"\nid = \"nobby\"\ncommand = []\n")

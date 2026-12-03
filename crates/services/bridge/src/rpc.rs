@@ -50,8 +50,8 @@ pub const PASSED_ON: &[&str] = &["PATH", "HOME", "LANG", "TMPDIR", "XDG_RUNTIME_
 /// What `discover` answers: what the extension is.
 #[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Discovered {
-    /// Its family, as the family's schema folder names it: `harness` or
-    /// `runner`.
+    /// Its family, as the family's schema folder names it: `harness`,
+    /// `runner` or `tracker`.
     pub family: String,
     /// The contract it speaks, as `FAMILY/MAJOR.MINOR` (`harness/1.0`).
     pub protocol: String,
@@ -251,7 +251,20 @@ impl Rpc {
     /// the answer's `result`, starting the program again first when it has
     /// exited.
     pub fn call(&self, method: &str, params: Value, wait: Duration) -> Result<Value, Failed> {
-        self.call_on(method, params, wait, true)
+        self.call_with(method, params, serde_json::Map::new(), wait)
+    }
+
+    /// [`Rpc::call`], with `meta`'s entries added to this one request's
+    /// `_meta`, such as a tracker's secret. They are sent to the program and
+    /// nowhere else: [`Rpc::record`] keeps the params without `_meta`.
+    pub fn call_with(
+        &self,
+        method: &str,
+        params: Value,
+        meta: serde_json::Map<String, Value>,
+        wait: Duration,
+    ) -> Result<Value, Failed> {
+        self.call_meta(method, params, meta, wait, true)
             .map(|(result, _)| result)
     }
 
@@ -262,6 +275,17 @@ impl Rpc {
         &self,
         method: &str,
         params: Value,
+        wait: Duration,
+        restart: bool,
+    ) -> Result<(Value, u64), Failed> {
+        self.call_meta(method, params, serde_json::Map::new(), wait, restart)
+    }
+
+    fn call_meta(
+        &self,
+        method: &str,
+        params: Value,
+        meta: serde_json::Map<String, Value>,
         wait: Duration,
         restart: bool,
     ) -> Result<(Value, u64), Failed> {
@@ -280,7 +304,10 @@ impl Rpc {
             }
         };
         let kept = sent.clone();
-        sent["_meta"] = json!({ "protocol": self.protocol(), "features": [] });
+        let mut sent_meta = meta;
+        sent_meta.insert("protocol".into(), self.protocol().into());
+        sent_meta.insert("features".into(), json!([]));
+        sent["_meta"] = Value::Object(sent_meta);
         let n = self.inner.next.fetch_add(1, Ordering::SeqCst);
         let line = json!({ "jsonrpc": "2.0", "id": n, "method": name, "params": sent });
         let answer = self.send(n, &line, wait, restart);

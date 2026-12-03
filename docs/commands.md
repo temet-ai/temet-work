@@ -545,22 +545,32 @@ named under `Not true of this machine:` and `check` exits 1.
 ### temet-work ext test
 
 ```
-temet-work ext test PROGRAM [ARG...]
+temet-work ext test [--project NAME] [--writable KEY] [--secret REF] PROGRAM [ARG...]
 ```
 
-`ext test` checks a runtime or a runner from outside the repository before a machine file
-names it (`docs/configuration.md`, "Runtimes and runners from outside the repository"). It
-starts `PROGRAM` with its arguments, asks it what it is (`discover`), and runs that family's
-contract checks from `temet-work-conformance` through the subprocess bridge, as the daemon
-would speak to it. The checks bring their own briefs and starts; no daemon, tracker,
-herdr-core or network is used. A runner is checked in the current folder, with `cat` as the
-program it starts.
+`ext test` checks a runtime, a runner or a tracker from outside the repository before a
+machine file names it (`docs/configuration.md`, "Runtimes, runners and trackers from outside
+the repository"). It starts `PROGRAM` with its arguments, asks it what it is (`discover`),
+and runs that family's contract checks from `temet-work-conformance` through the subprocess
+bridge, as the daemon would speak to it. The checks bring their own briefs and starts; no
+daemon, herdr-core or network is used. A runner is checked in the current folder, with
+`cat` as the program it starts.
+
+A tracker is checked against the project `--project` names, which must have open issues and
+an open milestone; without it, `ext test` says `fail: a tracker is checked in a project: give
+--project NAME`. With `--writable KEY` the checks also file an issue in the project, and
+retitle, comment on, close and reopen issue `KEY`; without it they only read, so a real
+project is left as it was. `--secret REF` says where the tracker's token is, `env:NAME` or
+`file:PATH`, as the machine file's `secret` does. The three options are refused for a
+runtime or a runner.
 
 ```text
 $ temet-work ext test tests/ext/runtime/nobby
 pass: tests/ext/runtime/nobby, harness/1.0
 $ temet-work ext test tests/ext/runtime/nobby --drop-model
 fail: harness contract: the brief's model reaches the program
+$ temet-work ext test --project night-watch --writable 2 tests/ext/tracker/clacks
+pass: tests/ext/tracker/clacks, tracker/1.0
 ```
 
 It prints `pass:` and exits 0 when every check passes. It prints `fail:` on standard error

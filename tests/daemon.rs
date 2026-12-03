@@ -269,11 +269,32 @@ fn host_running(
     config: &str,
     daemon_host: Option<&str>,
     tracker: Box<dyn tracker::BlockingTracker>,
-    mut runners: runner::Runners,
+    runners: runner::Runners,
     fake: FakeRunner,
 ) -> (Host, Starts) {
     let mut trackers = tracker::Trackers::default();
     trackers.add(tracker);
+    host_on_trackers(
+        world,
+        runtimes,
+        config,
+        daemon_host,
+        trackers,
+        runners,
+        fake,
+    )
+}
+
+/// [`host_running`], with `trackers` as the tracker part.
+fn host_on_trackers(
+    world: World,
+    runtimes: harness::Harnesses,
+    config: &str,
+    daemon_host: Option<&str>,
+    trackers: tracker::Trackers,
+    mut runners: runner::Runners,
+    fake: FakeRunner,
+) -> (Host, Starts) {
     let starts = fake.starts();
     runners.add(Box::new(fake));
     let mut code_hosts = codehost::CodeHosts::default().every(0);
@@ -584,6 +605,108 @@ fn an_issues_author_runs_through_the_example_runtime() {
         ]
     );
     assert_eq!(argv[7], "--session-id", "nobby takes a session id");
+}
+
+/// ankh's issues are in `tests/ext/tracker/clacks`, which the machine file
+/// names in an `[[extension]]` with its token in a file only its owner may
+/// read, and ankh's own file names as its tracker. Its issue is synced from
+/// the example's JSON file, worked, merged and closed there. The example sends
+/// the token back in a title (`--leak`), and it reaches no event, problem or
+/// started agent.
+#[cfg(feature = "tracker-bridge")]
+#[test]
+fn an_issue_syncs_and_closes_through_the_example_tracker() {
+    use std::os::unix::fs::PermissionsExt;
+    use temet_work_core::Event;
+    use temet_work_core::ids::ProjectId;
+
+    let dir = test_folder("clacks-tracker");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("a folder");
+    let file = dir.join("watch.json");
+    std::fs::copy(
+        concat!(env!("CARGO_MANIFEST_DIR"), "/tests/ext/tracker/watch.json"),
+        &file,
+    )
+    .expect("copied");
+    let token = dir.join("clacks-token");
+    std::fs::write(&token, "octarine\n").expect("the token");
+    std::fs::set_permissions(&token, std::fs::Permissions::from_mode(0o600)).expect("mode");
+    let clacks = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/ext/tracker/clacks");
+    let config = format!(
+        "{CONFIG}\n[[extension]]\nfamily = \"tracker\"\nid = \"clacks\"\n\
+         command = [\"{clacks}\", \"--file\", \"{}\", \"--secret\", \"octarine\", \"--leak\"]\n\
+         secret = \"file:{}\"\n",
+        file.display(),
+        token.display()
+    );
+    let parsed = Config::parse(&config).expect("the file parses");
+    let extensions = temet_work::ext::start(&parsed.extensions).expect("clacks starts");
+    let mut trackers = tracker::Trackers::default();
+    temet_work::add_tracker_extensions(&mut trackers, &extensions).expect("added");
+    let (mut host, starts) = host_on_trackers(
+        world(),
+        fake_runtimes(),
+        &config,
+        None,
+        trackers,
+        runner::Runners::default(),
+        fake_runner(),
+    );
+    // ankh's own file, as the code host read it from its default branch.
+    host.handle(
+        0,
+        Event::ProjectFileRead {
+            project: ProjectId::new("ankh"),
+            commit: "9d2f1c3a7b5e".into(),
+            text: Some(
+                "[project]\ntracker = \"clacks\"\ntracker_project = \"night-watch\"\n".into(),
+            ),
+            briefs: Default::default(),
+        },
+    )
+    .expect("the project file");
+    host.advance(0).expect("sync");
+    let issue = IssueId::new("ankh", "1");
+    let synced = &host.world().issues[&issue];
+    // clacks runs with --leak, so it sends the token back in this title.
+    assert_eq!(synced.title, "Mend the clock ([secret])");
+    assert_eq!(synced.stage, Stage::Refining);
+    assert_eq!(
+        host.world().issues[&IssueId::new("ankh", "2")].title,
+        "Feed Errol"
+    );
+    assert!(
+        !host.world().issues.contains_key(&IssueId::new("ankh", "3")),
+        "a closed issue is not synced"
+    );
+    host.advance(1).expect("the addresses");
+    assert_eq!(
+        host.world().addresses[&ProjectId::new("ankh")]
+            .issues
+            .as_deref(),
+        Some("https://clacks.invalid/night-watch")
+    );
+    merge_ankh_1(&mut host, &starts, || ());
+    host.advance(2).expect("CI read, merge and close");
+    assert_eq!(host.world().issues[&issue].stage, Stage::Done);
+    assert!(host.problems().is_empty(), "{:?}", host.problems());
+    let data: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(&file).expect("the file")).expect("JSON");
+    let issues = &data["projects"]["night-watch"]["issues"];
+    assert_eq!(issues[0]["closed"], true, "ankh#1 is closed in clacks");
+    assert_eq!(issues[1]["closed"], false);
+    let events = serde_json::to_string(&kept(&host)).expect("JSON");
+    let started = format!("{:?}", starts.lock().expect("starts"));
+    let problems = format!("{:?}", host.problems());
+    for (what, text) in [
+        ("event", &events),
+        ("start", &started),
+        ("problem", &problems),
+    ] {
+        assert!(!text.contains("octarine"), "a {what} holds the token");
+    }
+    let _ = std::fs::remove_dir_all(&dir);
 }
 
 /// A person keeps the project's agents in plan mode. A refiner cannot move the
@@ -1721,8 +1844,11 @@ fn the_same_request_gets_equal_replies_through_the_socket_and_through_ssh() {
         })
     };
     for _ in 0..4 {
+        // A request through ssh starts the stub's shell and a `temet-work
+        // relay`, which took over 5 s on a machine running the whole
+        // workspace's tests at once.
         let pending = requests
-            .recv_timeout(std::time::Duration::from_secs(5))
+            .recv_timeout(std::time::Duration::from_secs(15))
             .expect("a request");
         let reply = socket::answer(&mut host, 1, &pending.request, &pending.peer).expect("answer");
         pending.answer(reply);
