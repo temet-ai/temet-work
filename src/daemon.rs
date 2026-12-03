@@ -442,19 +442,25 @@ impl Daemon {
         to_writer: &mpsc::UnboundedSender<Sent>,
         replies: &mut Vec<(Pending, Reply)>,
     ) -> Result<std::convert::Infallible, String> {
+        #[cfg(feature = "store")]
+        if let Some(shared) = &mut self.shared {
+            shared.catch_up(&mut self.host);
+        }
         loop {
             #[cfg(feature = "store")]
             if let Some(shared) = &mut self.shared {
                 shared.check_pause(&mut self.host);
             }
+            #[cfg_attr(not(feature = "store"), allow(unused_mut))]
             let Flushed {
                 jobs,
                 next_ms,
-                batch,
+                mut batch,
             } = self.host.flush((self.clock)())?;
             #[cfg(feature = "store")]
-            if let Some(shared) = &self.shared {
+            if let Some(shared) = &mut self.shared {
                 shared.want(self.host.world());
+                shared.stamp(&mut batch.facts);
             }
             let view = self.view_line();
             self.send(to_writer, batch, replies, jobs, view);

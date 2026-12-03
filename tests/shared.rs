@@ -106,8 +106,16 @@ impl Daemon {
         host.rows_left_in_store();
         host.set_claims(Some(claims.clone()));
         // The test turns the claimer itself, as the writer does.
+        let last = Shared::last_followed(&claims.daemon, &after.facts);
         let mut shared = Shared::new(claimer, claims, after, host.world());
         let (claimer, _wants) = shared.take_claimer().expect("the claimer");
+        // As the start does: the syncs since its last commit, applied first.
+        if let Some(from) = last {
+            let page = block_on(store.events_after(from, vec!["IssueSynced".into()], 1_000))
+                .expect("a read");
+            shared.missed(host.world(), page);
+        }
+        shared.catch_up(&mut host);
         Self {
             store,
             host,
@@ -117,7 +125,8 @@ impl Daemon {
     }
 
     fn commit(&mut self) -> Result<(), String> {
-        let batch = self.host.take_batch();
+        let mut batch = self.host.take_batch();
+        self.shared.stamp(&mut batch.facts);
         block_on(self.store.commit(vec![batch])).map_err(|e| e.0)
     }
 
@@ -529,6 +538,54 @@ fn a_sync_by_the_projects_claimant_reaches_the_daemon_holding_the_issue() {
     carrot
         .commit()
         .expect("carrot commits the rows the sync changed");
+    let after = World::from_loaded(block_on(fake.load()).expect("a load"), Default::default());
+    assert_eq!(after.issues[&issue("2")].title, "Gaspode's lamp 2, mended");
+}
+
+/// A sync the project's claimant commits while the daemon holding the issue
+/// is stopped reaches that daemon when it starts again under its name: its
+/// load has the issue's row as it last wrote it, and its reader starts after
+/// the sync, so it applies the syncs committed since its last commit first.
+#[test]
+fn a_sync_committed_while_the_issues_holder_is_stopped_reaches_it_when_it_starts_again() {
+    let fake = store();
+    let (mut vimes, mut carrot) = two(&fake);
+    assert_eq!(carrot.starts(), ["start a refiner on watch#2"]);
+    carrot
+        .commit()
+        .expect("carrot's first commit says where its reader stands");
+    drop(carrot);
+    // Vimes knows watch#2 is carrot's, from its claimer, as it would.
+    vimes.turn();
+    vimes
+        .host
+        .handle(
+            NOW + 2,
+            Event::IssueSynced {
+                issue: issue("2"),
+                title: "Gaspode's lamp 2, mended".into(),
+                milestone: None,
+                depends_on: vec![],
+                order: 2,
+                closed: false,
+            },
+        )
+        .unwrap();
+    vimes.commit().expect("vimes commits the sync");
+    let stale = World::from_loaded(block_on(fake.load()).expect("a load"), Default::default());
+    assert_ne!(
+        stale.issues[&issue("2")].title,
+        "Gaspode's lamp 2, mended",
+        "no row of watch#2 holds it"
+    );
+
+    let mut carrot = Daemon::start(fake.daemon("carrot"), Wants::of);
+    assert!(carrot.shared.claims().issues.contains(&issue("2")));
+    assert_eq!(
+        carrot.host.world().issues[&issue("2")].title,
+        "Gaspode's lamp 2, mended"
+    );
+    carrot.commit().expect("carrot writes the row");
     let after = World::from_loaded(block_on(fake.load()).expect("a load"), Default::default());
     assert_eq!(after.issues[&issue("2")].title, "Gaspode's lamp 2, mended");
 }

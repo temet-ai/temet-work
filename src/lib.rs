@@ -370,7 +370,7 @@ impl Starting {
         if store.daemon().is_empty() {
             return Ok(None);
         }
-        let mut claimer = Claimer::new(store, boot_ms);
+        let mut claimer = Claimer::new(std::sync::Arc::clone(&store), boot_ms);
         let claims = claimer.turn(&Wants::of(self.host.world())).await?;
         if !claims.global {
             let holder = claims
@@ -391,12 +391,25 @@ impl Starting {
         );
         self.host.set_claims(Some(claims.clone()));
         let after = std::mem::take(&mut self.after);
-        Ok(Some(shared::Shared::new(
-            claimer,
-            claims,
-            after,
-            self.host.world(),
-        )))
+        let last = shared::Shared::last_followed(&claims.daemon, &after.facts);
+        let mut shared = shared::Shared::new(claimer, claims, after, self.host.world());
+        // The syncs committed since this daemon's last commit that its rows
+        // may not hold; the loop applies them first.
+        if let Some(mut from) = last {
+            loop {
+                let page = store
+                    .events_after(from, vec!["IssueSynced".into()], 1_000)
+                    .await
+                    .map_err(|e| format!("reading the syncs since the last commit: {}", e.0))?;
+                let more = page.more && page.unread.is_none();
+                from = page.next;
+                shared.missed(self.host.world(), page);
+                if !more {
+                    break;
+                }
+            }
+        }
+        Ok(Some(shared))
     }
 
     /// Logs the start and applies the machine file at `config_path`: a new

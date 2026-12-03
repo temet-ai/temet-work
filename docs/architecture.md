@@ -480,8 +480,16 @@ A part may keep its services' answers for the next daemon (`Part::kept`): the tr
 hands out the GitHub API's answers with their ETags as they are kept or dropped, the code
 host's among them since the two share the API. A daemon on a database writes them to `facts`
 with its batches and seeds its parts with them at start (`Host::seed`), so a daemon starting
-again, or taking a project over, reads with those ETags and GitHub answers 304 for what has
-not changed.
+again, or starting to find a project another daemon held, reads with those ETags and GitHub
+answers 304 for what has not changed. A daemon that takes a project over while it runs is not
+seeded again, and reads that project once without them.
+
+The rows a sync changes are written by the issue's holder once it has followed the sync, so a
+sync committed while that daemon is stopped is in none of the rows its next load gives it, and
+its reader starts after it. Each daemon therefore keeps, with each commit, where its reader
+stands (`Shared::stamp`, a fact `followed` under its name); at start it reads the syncs
+committed since then of the issues it writes and applies them before anything else
+(`Shared::missed`, `Shared::catch_up`).
 
 Each daemon's own world counts the events in the order it applied them (`World::applied`, an
 agent's `started`), so those counts differ between daemons; each such row is written by one

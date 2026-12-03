@@ -8,7 +8,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use store::contract::{Cursor, Page};
-use temet_work_core::{AfterLoad, Claims, Command, Host, Sender, Stream, World};
+use temet_work_core::{AfterLoad, Claims, Command, Event, Fact, Host, Sender, Stream, World};
 use tokio::sync::watch;
 
 use crate::claimer::{Claimer, PAUSE_AFTER_MS, Wants};
@@ -18,6 +18,11 @@ pub const CLAIMS_PROBLEM: &str = "claims";
 
 /// Where the loop lists an event its build cannot read.
 pub const UNREAD_PROBLEM: &str = "unread events";
+
+/// The kind of the fact, keyed by the daemon's name, that says where its
+/// reader of other daemons' events stood at its last commit
+/// ([`Shared::stamp`]).
+pub const FOLLOWED: &str = "followed";
 
 /// What the loop keeps of the store it shares.
 pub struct Shared {
@@ -33,6 +38,13 @@ pub struct Shared {
     /// Where the reader of other daemons' events starts.
     from: u64,
     wants: watch::Sender<Wants>,
+    /// Where the reader stands: every event before it is applied.
+    followed_to: Cursor,
+    /// Where it stood at the last commit's [`Shared::stamp`].
+    stamped: Option<Cursor>,
+    /// The syncs another daemon committed of issues this daemon writes, which
+    /// its rows may not hold ([`Shared::catch_up`]).
+    missed: Vec<store::contract::Followed>,
 }
 
 impl Shared {
@@ -48,6 +60,77 @@ impl Shared {
             seqs: after.seqs,
             from: after.xid,
             wants,
+            followed_to: Cursor {
+                xid: after.xid,
+                position: 0,
+            },
+            stamped: None,
+            missed: Vec::new(),
+        }
+    }
+
+    /// Where this daemon's reader stood at its last commit before this
+    /// start, from the facts its load gave: the syncs committed after that
+    /// are the ones its rows may not hold.
+    pub fn last_followed(daemon: &str, facts: &[Fact]) -> Option<Cursor> {
+        let body = facts
+            .iter()
+            .find(|f| f.kind == FOLLOWED && f.key == daemon)?
+            .body
+            .as_ref()?;
+        let (xid, position) = body.split_once(' ')?;
+        Some(Cursor {
+            xid: xid.parse().ok()?,
+            position: position.parse().ok()?,
+        })
+    }
+
+    /// Adds to `facts` where the reader stands, when it has moved since the
+    /// last commit: the rows a commit writes hold every event before it.
+    pub fn stamp(&mut self, facts: &mut Vec<Fact>) {
+        if self.stamped == Some(self.followed_to) || self.claims.daemon.is_empty() {
+            return;
+        }
+        self.stamped = Some(self.followed_to);
+        facts.push(Fact {
+            kind: FOLLOWED.into(),
+            key: self.claims.daemon.clone(),
+            body: Some(format!(
+                "{} {}",
+                self.followed_to.xid, self.followed_to.position
+            )),
+        });
+    }
+
+    /// Keeps, of `page`, read from where the reader stood at this daemon's
+    /// last commit, each sync another daemon committed before this load of
+    /// an issue this daemon writes. A project's claimant writes its issues'
+    /// syncs, and the issue's holder writes the rows they change once it has
+    /// followed them; one committed while the holder was stopped is in no row
+    /// the load gave it, and the load's reader starts after it.
+    pub fn missed(&mut self, world: &World, page: Page) {
+        for f in page.events {
+            let loaded = self.seqs.get(&f.stream).copied().unwrap_or_default();
+            let Event::IssueSynced { issue, .. } = &f.event else {
+                continue;
+            };
+            if f.seq <= loaded
+                && f.daemon != self.claims.daemon
+                && world.writes(&Stream::Issue(issue.clone()))
+            {
+                self.missed.push(f);
+            }
+        }
+    }
+
+    /// Applies the syncs [`Shared::missed`] kept, in the order they were
+    /// committed, as the loop applies another daemon's events; their rows go
+    /// in the next commit.
+    pub fn catch_up(&mut self, host: &mut Host) {
+        for f in std::mem::take(&mut self.missed) {
+            if let Err(why) = host.follow(f.at_ms, &f.event) {
+                host.set_problem("follow", Some(why));
+            }
         }
     }
 
@@ -130,6 +213,7 @@ impl Shared {
     /// A stream another daemon wrote is that daemon's until the claimer says
     /// otherwise, so this daemon writes none of its rows meanwhile.
     pub fn followed(&mut self, host: &mut Host, page: Page) {
+        self.followed_to = self.followed_to.max(page.next);
         let mut learned = false;
         for f in page.events {
             let last = self.seqs.entry(f.stream.clone()).or_default();
