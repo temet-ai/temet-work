@@ -598,6 +598,11 @@ mod tests {
     }
 
     #[test]
+    fn the_fake_keeps_records_and_texts() {
+        assert_eq!(crate::tests::records(&mut Harness(Fake::default())), Ok(()));
+    }
+
+    #[test]
     fn a_held_commit_waits_for_its_release() {
         let fake = Fake::default();
         fake.hold();

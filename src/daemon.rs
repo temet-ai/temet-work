@@ -731,6 +731,26 @@ impl Daemon {
     /// a refusal, is as it was.
     fn with_the_store(&self, command: &temet_work_core::Command, answered: Answered) -> Answered {
         use temet_work_core::Command;
+        // A client's records and texts are read from the store alone; the
+        // world refused the read only for want of one.
+        if let Answered::Now(Reply::Refused { why }) = &answered
+            && why == socket::NO_RECORD_STORE
+            && matches!(command, Command::Records { .. } | Command::Text { .. })
+            && self.keep.has_store()
+        {
+            let read = self.keep.records(command.clone());
+            return Answered::Future(Box::pin(async move {
+                match read.await {
+                    Ok(Some(reply)) => reply,
+                    Ok(None) => Reply::Refused {
+                        why: socket::NO_RECORD_STORE.into(),
+                    },
+                    Err(why) => Reply::Refused {
+                        why: format!("the store could not be read: {why}"),
+                    },
+                }
+            }));
+        }
         let Answered::Now(Reply::Done { text }) = answered else {
             return answered;
         };

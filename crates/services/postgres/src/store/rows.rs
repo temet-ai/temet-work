@@ -15,6 +15,7 @@ use ::store::core::model::{
     Group, Investigation, Issue, IssueStep, IssueWorkflow, Limit, Note, Plan, Project, Review,
     Role, Rule,
 };
+use ::store::core::records::{Record, Text};
 use ::store::core::settings::{Entry, Key, Scope};
 use ::store::core::write::WriteRecord;
 use ::store::core::{Object, ObjectKey};
@@ -115,6 +116,15 @@ pub(crate) fn place(key: &ObjectKey) -> Place {
             key: i.to_string(),
             round: Some(i64::from(*n)),
         },
+        // A key holds no space, so the row's `project key` splits at its last.
+        ObjectKey::Record(p, kind, key) => Place {
+            table: "records",
+            kind: kind.clone(),
+            key: format!("{p} {key}"),
+            round: None,
+        },
+        ObjectKey::RecordTop(p) => row("record_versions", p),
+        ObjectKey::Text(p, key) => row("texts", format!("{p} {key}")),
     }
 }
 
@@ -202,6 +212,9 @@ pub(crate) fn put(key: &ObjectKey, object: &Object) -> Result<(Place, String), S
         }
         Object::Workflow(v) => to(v)?,
         Object::Step(v) => to(v)?,
+        Object::Record(v) => to(v)?,
+        Object::RecordTop(v) => to(v)?,
+        Object::Text(v) => to(v)?,
     };
     Ok((at, body.to_string()))
 }
@@ -346,6 +359,24 @@ pub(crate) fn get(
             ),
             Object::Step(from::<IssueStep>(v)?),
         ),
+        ("records", _) => {
+            let r = from::<Record>(v)?;
+            (
+                ObjectKey::Record(r.project.clone(), r.kind.clone(), r.key.clone()),
+                Object::Record(r),
+            )
+        }
+        ("record_versions", _) => (
+            ObjectKey::RecordTop(ProjectId::new(key)),
+            Object::RecordTop(from::<u64>(v)?),
+        ),
+        ("texts", _) => {
+            let t = from::<Text>(v)?;
+            (
+                ObjectKey::Text(t.project.clone(), t.key.clone()),
+                Object::Text(t),
+            )
+        }
         ("rules", _) => (
             ObjectKey::Rule(RuleId(key.parse().map_err(|_| bad())?)),
             Object::Rule(from::<Rule>(v)?),
@@ -553,6 +584,39 @@ mod tests {
                         .as_object()
                         .cloned()
                         .unwrap_or_default(),
+                }),
+            ),
+            (
+                ObjectKey::Record(ankh.clone(), "order".into(), "issues/6".into()),
+                Object::Record(Record {
+                    project: ankh.clone(),
+                    kind: "order".into(),
+                    key: "issues/6".into(),
+                    version: 7,
+                    at_ms: 1_764_770_000_000,
+                    body: Some(json!({"milestone": "Hogswatch"})),
+                }),
+            ),
+            (
+                ObjectKey::Record(ProjectId::new(""), "tabs".into(), "open".into()),
+                Object::Record(Record {
+                    project: ProjectId::new(""),
+                    kind: "tabs".into(),
+                    key: "open".into(),
+                    version: 1,
+                    at_ms: 1_764_770_000_000,
+                    body: Some(json!([3])),
+                }),
+            ),
+            (ObjectKey::RecordTop(ankh.clone()), Object::RecordTop(7)),
+            (
+                ObjectKey::Text(ankh.clone(), "step/6/1/gathered".into()),
+                Object::Text(Text {
+                    project: ankh.clone(),
+                    key: "step/6/1/gathered".into(),
+                    version: 2,
+                    at_ms: 1_764_770_000_000,
+                    text: Some("The bell rang at the Watch House".into()),
                 }),
             ),
             (

@@ -1258,6 +1258,60 @@ body over 1,000,000 bytes as JSON is refused with its size. Each start, change, 
 event, and so is each import; a client that follows the view (`watch`) is sent a `steps` reply
 with the one step, or with every step of the issue for an import.
 
+## A client's records and texts
+
+A record is a small JSON body an outside client such as TemeT keeps on the daemon, under a
+project, a kind and a key; a text is a long text it keeps under a project and a key. Records
+hold what a client must share across machines, such as the order of its milestones; texts hold
+what a step was given and wrote, such as a prompt's context and a command's log. The daemon
+keeps each one as the client sent it and reads none of it. None of these commands is on the
+command line or in `temet-work mcp`; a client sends them on the socket, through `temet-work
+relay`, or over TCP with the token. Times are in milliseconds since 1970.
+
+```
+{"by":null,"command":{"command":"set_record","project":"ankh","kind":"order","key":"milestones","body":{"milestones":["Hogswatch"]},"version":0}}
+{"reply":"records","records":[{"project":"ankh","kind":"order","key":"milestones","version":1,"at_ms":1764770000000,"body":{"milestones":["Hogswatch"]}}],"next":null}
+{"by":null,"command":{"command":"remove_record","project":"ankh","kind":"order","key":"milestones","version":1}}
+{"by":null,"command":{"command":"records","project":"ankh","kind":"order","prefix":"issues/","after":null}}
+{"by":null,"command":{"command":"keep_text","project":"ankh","key":"step/6/1/gathered","text":"…","version":0}}
+{"reply":"text","project":"ankh","key":"step/6/1/gathered","version":1,"at_ms":1764770000000,"text":"…"}
+{"by":null,"command":{"command":"text","project":"ankh","key":"step/6/1/gathered"}}
+```
+
+`project` is a project the daemon has, or `""` for the machine's own records and texts. `kind`
+and `key` are each 1 to 100 characters of `A-Z`, `a-z`, `0-9` and `._/@:-`.
+
+Every write carries `version`: the version of the record or text the client read, or `0` when
+it read none. When that is no longer so, nothing changes and the write is refused with what
+changed:
+
+```
+{"reply":"refused","why":"the record order/milestones of ankh is at version 3, not 2"}
+```
+
+A write without `version` is refused the same way, naming the version kept. A record's version
+is its project's count of record sets when it was set, so a project's records newest write
+first are its versions from the highest down, and a key set again after its removal gets a
+version above the one removed: a client never reads a version it read before for something
+else. A text's version goes up by one at each keep.
+
+`set_record` keeps the body, which may be any JSON but `null`, and answers a `records` reply
+with the one record. `remove_record` removes it and answers `done`; one that is not kept is
+refused. `records` reads one kind of a project's records, of keys that start with `prefix`
+when it is given, newest write first, at most 1,000 in one reply; when there are more, `next`
+is the version to send as `after` for the next 1,000, and otherwise it is `null`. `keep_text`
+keeps the text and answers a `text` reply with it; `text` reads it whole. A text that is not
+kept is answered with `"text":null,"version":0`.
+
+The daemon that holds the project's claim (or the global claim, for `""`) makes each write,
+and another daemon on the database refuses it, naming that one. Each write is refused, with
+the reason, when the sender is an agent or does not carry the person token. A record's body
+over 65,536 bytes as JSON is refused with its size, and so is a text over 1,000,000 bytes.
+Anyone who may read the view may send `records` and `text`, which the daemon reads from its
+database: a daemon with no database refuses them. Each set and removal is an event, and so is
+each keep; a client that follows the view (`watch`) is sent a `records` reply with the one
+record, with `"body":null` for a removal, and a `text` reply with `"text":null` for a keep.
+
 ## Overturning a decision
 
 Agents decide and carry on; a person reads the decisions in `status` and can overturn one

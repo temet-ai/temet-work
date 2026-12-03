@@ -1,6 +1,7 @@
 -- What a daemon starts from, as (table, kind, key, round, body), in one snapshot: every
 -- object but the plan, review rounds, notes, decisions and ended agents of a done
--- issue. Each stream's last number ('streams') and the oldest transaction still running
+-- issue, and every client record and text without its body or text, which records.sql and
+-- text.sql read. Each stream's last number ('streams') and the oldest transaction still running
 -- ('after') say where a reader of the events after the load starts. For each done issue that has a plan or rounds, a 'held_out' row says whether
 -- it has a plan (body 'true' or 'false') and how many rounds (round), so the daemon knows they are kept and can remove them when the
 -- issue is reopened. issue.sql reads a done issue's whole rows.
@@ -28,6 +29,13 @@ UNION ALL SELECT 'groups', '', key, NULL, body::text FROM temet_work.groups
 UNION ALL SELECT 'folders', kind, key, NULL, body::text FROM temet_work.folders
 UNION ALL SELECT 'workflows', '', key, NULL, body::text FROM temet_work.workflows
 UNION ALL SELECT 'steps', '', issue, step, body::text FROM temet_work.steps
+UNION ALL SELECT 'records', kind, project || ' ' || key, NULL, json_build_object('project',
+    project, 'kind', kind, 'key', key, 'version', version, 'at_ms', at_ms, 'body', NULL)::text
+    FROM temet_work.records
+UNION ALL SELECT 'record_versions', '', project, NULL, version::text
+    FROM temet_work.record_versions
+UNION ALL SELECT 'texts', '', project || ' ' || key, NULL, json_build_object('project', project,
+    'key', key, 'version', version, 'at_ms', at_ms, 'text', NULL)::text FROM temet_work.texts
 UNION ALL SELECT 'streams', '', s.stream, s.seq, '' FROM temet_work.streams s
 UNION ALL SELECT 'after', '', pg_snapshot_xmin(pg_current_snapshot())::text, NULL, ''
 UNION ALL SELECT 'notes', n.kind, n.id::text, n.round, n.body::text FROM temet_work.notes n

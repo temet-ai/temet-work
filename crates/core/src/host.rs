@@ -366,6 +366,10 @@ pub struct Host {
     /// Those of them a note asked the rows of ([`Host::rows_wait`]), which
     /// are read like a reopened issue's.
     rows_asked: BTreeSet<crate::ids::IssueId>,
+    /// The body of each record and the text of each text written since the
+    /// last batch, which the world does not keep: the next batch puts them
+    /// in the store ([`Host::take_batch`]).
+    bodies: BTreeMap<crate::ObjectKey, crate::Object>,
     /// The events that reopen one of those issues, and the events on its
     /// stream after them, set aside in order until [`Host::rows_read`].
     parked: Vec<Event>,
@@ -467,6 +471,7 @@ impl Host {
             told_problems: None,
             rows_out: BTreeSet::new(),
             rows_asked: BTreeSet::new(),
+            bodies: BTreeMap::new(),
             parked: Vec::new(),
             followed_parked: Vec::new(),
             raise_all: true,
@@ -619,6 +624,12 @@ impl Host {
                  in a moment"
             )
         })
+    }
+
+    /// Holds the body of a record or the text of a text the world keeps
+    /// without it, for the next batch to put ([`Host::take_batch`]).
+    pub(crate) fn keep_body(&mut self, key: crate::ObjectKey, object: crate::Object) {
+        self.bodies.insert(key, object);
     }
 
     /// Gives a whole lease from `now_ms` to each open step this daemon has
@@ -1424,6 +1435,13 @@ impl Host {
             owners.extend(changes.put.iter().map(|(k, o)| w.owner(k, Some(o))));
             owners.extend(changes.removed.iter().map(|k| w.owner(k, None)));
         }
+        // A record's body and a text's text, which the world does not keep,
+        // go with the object the batch puts; one removed since puts nothing.
+        for (k, o) in std::mem::take(&mut self.bodies) {
+            if let Some(put) = changes.put.get_mut(&k) {
+                *put = o;
+            }
+        }
         // Only a store shared with other daemons keeps them: a lone daemon
         // starts from its own parts' answers again.
         let facts = if self.world.claims.is_some() {
@@ -1481,6 +1499,7 @@ impl Host {
         self.followed_parked.clear();
         self.rows_out.clear();
         self.rows_asked.clear();
+        self.bodies.clear();
         std::mem::take(&mut self.queued)
     }
 

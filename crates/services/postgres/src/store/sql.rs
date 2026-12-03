@@ -43,6 +43,11 @@ pub const SEARCH_NOTES: &str = include_str!("../../sql/search_notes.sql");
 pub const TIMELINE: &str = include_str!("../../sql/timeline.sql");
 /// One issue's decisions, a page at a time.
 pub const DECISIONS: &str = include_str!("../../sql/decisions.sql");
+/// One kind of a project's client records, newest write first, a page at a
+/// time.
+pub const RECORDS: &str = include_str!("../../sql/records.sql");
+/// One client text, whole.
+pub const TEXT: &str = include_str!("../../sql/text.sql");
 
 /// Each statement by its file's name.
 pub const ALL: &[(&str, &str)] = &[
@@ -50,6 +55,8 @@ pub const ALL: &[(&str, &str)] = &[
     ("search_notes", SEARCH_NOTES),
     ("timeline", TIMELINE),
     ("decisions", DECISIONS),
+    ("records", RECORDS),
+    ("text", TEXT),
     ("issue", ISSUE),
     ("prune_agent_changes", PRUNE_AGENT_CHANGES),
     ("prune_writes", PRUNE_WRITES),

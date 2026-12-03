@@ -1417,6 +1417,11 @@ fn write_reply(host: &Host, id: &str) -> Reply {
     }
 }
 
+/// The refusal of `records` and `text` by a daemon with no store, which
+/// keeps no body or text to read.
+pub(crate) const NO_RECORD_STORE: &str =
+    "this daemon keeps no store, so it has no records or texts to read";
+
 /// Answers a request that reads no code, now.
 fn answer_here(
     host: &mut Host,
@@ -1431,6 +1436,9 @@ fn answer_here(
     // What `status` shows of the accounts' windows is as of now.
     host.set_clock(now_ms);
     if let Some(reply) = host.step_command(now_ms, request.by.as_ref(), &request.command) {
+        return reply;
+    }
+    if let Some(reply) = host.record_command(now_ms, request.by.as_ref(), &request.command) {
         return reply;
     }
     // A note on a done issue waits for the notes its store keeps of it.
@@ -1481,6 +1489,13 @@ fn answer_here(
                     .collect();
                 Reply::Done {
                     text: temet_work_core::text::notes_page(&notes, "", None),
+                }
+            }
+            // A client's records and texts keep their bodies and texts in the
+            // store; the daemon reads them there (`Daemon::with_the_store`).
+            temet_work_core::Command::Records { .. } | temet_work_core::Command::Text { .. } => {
+                Reply::Refused {
+                    why: NO_RECORD_STORE.into(),
                 }
             }
             temet_work_core::Command::Notes { .. } | temet_work_core::Command::Timeline { .. } => {
@@ -1829,6 +1844,17 @@ pub fn request_line(request: &Request, reply: &Reply) -> Option<String> {
                 .collect();
             format!("steps {}", named.join(", "))
         }
+        Reply::Records { records, .. } if request.command.changes() => {
+            let named: Vec<String> = records
+                .iter()
+                .map(|r| format!("{}/{} at version {}", r.kind, r.key, r.version))
+                .collect();
+            format!("records {}", named.join(", "))
+        }
+        // A text's reply holds the text, which the log leaves out.
+        Reply::Text { key, version, .. } if request.command.changes() => {
+            format!("text {key} at version {version}")
+        }
         Reply::Done { .. } | Reply::View { .. } | Reply::Repo { .. } | Reply::Workflow { .. }
             if request.command.changes() =>
         {
@@ -1838,7 +1864,9 @@ pub fn request_line(request: &Request, reply: &Reply) -> Option<String> {
         | Reply::View { .. }
         | Reply::Repo { .. }
         | Reply::Workflow { .. }
-        | Reply::Steps { .. } => {
+        | Reply::Steps { .. }
+        | Reply::Records { .. }
+        | Reply::Text { .. } => {
             return None;
         }
     };

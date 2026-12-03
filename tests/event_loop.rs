@@ -557,3 +557,75 @@ fn a_follower_hears_a_step_another_client_started() {
     assert!(why.contains("step 1"), "{why}");
     assert_eq!(line_within(&mut follower, QUIET), None);
 }
+
+#[test]
+fn a_follower_hears_a_record_another_client_set() {
+    use temet_work_core::ids::ProjectId;
+    use temet_work_core::records::Record;
+    let at = path("records");
+    let ankh = ProjectId::new("ankh");
+    let added = Event::ProjectAdded {
+        project: ankh.clone(),
+        tracker: "fake".into(),
+        name: "city/ankh".into(),
+        code_host: None,
+        repo: None,
+    };
+    start_on(&at, World::replay([&added]).0, vec![]);
+    let mut follower = watch(&at);
+    let set = |version: Option<u64>| Command::SetRecord {
+        project: ankh.clone(),
+        kind: "order".into(),
+        key: "milestones".into(),
+        body: serde_json::json!({"milestones": ["Hogswatch"]}),
+        version,
+    };
+    let (reply, _) = timed(&at, set(Some(0)));
+    let Reply::Records { records, next } = &reply else {
+        panic!("{reply:?}")
+    };
+    assert_eq!(next, &None);
+    assert_eq!(
+        records
+            .iter()
+            .map(|r| (r.key.as_str(), r.version))
+            .collect::<Vec<_>>(),
+        vec![("milestones", 1)]
+    );
+    // The view of the change and the record itself, in either order.
+    let heard: Vec<Reply> = (0..2)
+        .filter_map(|_| line_within(&mut follower, Duration::from_secs(2)))
+        .map(|l| serde_json::from_str(&l).expect("a reply"))
+        .collect();
+    assert!(
+        heard.contains(&Reply::Records {
+            records: vec![Record {
+                body: Some(serde_json::json!({"milestones": ["Hogswatch"]})),
+                ..records[0].clone()
+            }],
+            next: None,
+        }),
+        "{heard:?}"
+    );
+    // A set at the version read before it is refused and is not heard.
+    let (refused, _) = timed(&at, set(Some(0)));
+    let Reply::Refused { why } = refused else {
+        panic!("{refused:?}")
+    };
+    assert!(why.contains("at version 1, not 0"), "{why}");
+    assert_eq!(line_within(&mut follower, QUIET), None);
+    // A daemon with no store has no body to read back, and says so.
+    let (read, _) = timed(
+        &at,
+        Command::Records {
+            project: ankh,
+            kind: "order".into(),
+            prefix: None,
+            after: None,
+        },
+    );
+    let Reply::Refused { why } = read else {
+        panic!("{read:?}")
+    };
+    assert!(why.contains("keeps no store"), "{why}");
+}

@@ -53,10 +53,36 @@ pub enum Reply {
         /// The steps, by issue and number; empty when there are none.
         steps: Vec<crate::model::IssueStep>,
     },
+    /// Records, for `set_record` (the record set) and `records` (one kind,
+    /// newest write first); a client that follows the view is sent one, with
+    /// the record alone, for each set and removal kept, a removal with no
+    /// body ([`news`]).
+    Records {
+        /// The records; empty when there are none.
+        records: Vec<crate::records::Record>,
+        /// The version to pass as `after` for the next page; none on the last.
+        next: Option<u64>,
+    },
+    /// A text, for `keep_text` and `text`; a client that follows the view is
+    /// sent one, with no text, for each text kept ([`news`]).
+    Text {
+        /// The project; `""` for the machine's own.
+        project: crate::ids::ProjectId,
+        /// The text's key.
+        key: String,
+        /// Its version; 0 when there is none.
+        version: u64,
+        /// When the daemon kept it, in milliseconds since 1970; 0 when there
+        /// is none.
+        at_ms: u64,
+        /// The text; none when there is none, and in the news of a keep.
+        text: Option<String>,
+    },
 }
 
 /// What a client that follows the view hears of `event` once it is kept,
-/// besides the next view: an issue's workflow, as it was set.
+/// besides the next view: an issue's workflow, as it was set; a step; a
+/// record set or removed; a text kept, without its text.
 pub fn news(event: &crate::Event) -> Option<Reply> {
     match event {
         crate::Event::WorkflowSet { workflow } => Some(Reply::Workflow {
@@ -71,7 +97,7 @@ pub fn news(event: &crate::Event) -> Option<Reply> {
         crate::Event::StepsImported { steps, .. } => Some(Reply::Steps {
             steps: steps.clone(),
         }),
-        _ => None,
+        _ => crate::records::news(event),
     }
 }
 

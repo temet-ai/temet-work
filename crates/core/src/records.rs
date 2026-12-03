@@ -1,0 +1,505 @@
+//! A client's records and texts, kept by the daemon so every machine that
+//! reaches it reads and writes one copy (temet-work#351). A record is a JSON
+//! body under a project, a kind and a key; a text is a long text under a
+//! project and a key. A person or an outside client writes them (`set_record`,
+//! `remove_record`, `keep_text`); anyone who may read the view reads them
+//! (`records`, `text`). The core keeps the bodies as they came and reads none
+//! of them.
+//!
+//! Every write is a compare-and-set: it names the version it read, 0 for none,
+//! and is refused when the one kept is another. A project's records are
+//! numbered on from one counter that a removal never takes back, so a key set
+//! again after a removal never comes back at a version a client read before.
+//! A text's version is its own, one more at each keep.
+//!
+//! The world keeps each record's and text's version and time, never its body:
+//! a write's body goes to the store with the batch that wrote it
+//! ([`crate::Host::record_command`]), and a read comes from the store.
+//! Records under the project `""` are the machine's own, on the global stream.
+
+use serde::{Deserialize, Serialize};
+
+use crate::command::Command;
+use crate::event::Event;
+use crate::ids::{AgentId, ProjectId};
+use crate::model::NOTE_BYTES;
+use crate::objects::{Object, ObjectKey};
+use crate::reply::Reply;
+use crate::stream::Stream;
+use crate::world::World;
+
+/// The most bytes a record's body takes, as JSON.
+pub const RECORD_BYTES: usize = 64 * 1024;
+
+/// The most bytes a text takes: as many as a note's.
+pub const TEXT_BYTES: usize = NOTE_BYTES;
+
+/// The most characters a kind or a key holds.
+pub const NAME_CHARS: usize = 100;
+
+/// The most records one `records` answer gives.
+pub const RECORDS_PAGE: usize = 1000;
+
+/// One record: a JSON body a client keeps under a project, a kind and a key.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Record {
+    /// The project; `""` for the machine's own.
+    pub project: ProjectId,
+    /// What kind of record it is, as the client names it.
+    pub kind: String,
+    /// Its key within the kind.
+    pub key: String,
+    /// Its version: the project's record counter when it was set.
+    pub version: u64,
+    /// When the daemon kept the write, in milliseconds since 1970.
+    pub at_ms: u64,
+    /// The body; none in the world, which keeps no body, and in the news of
+    /// a removal.
+    pub body: Option<serde_json::Value>,
+}
+
+/// One text a client keeps under a project and a key.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Text {
+    /// The project; `""` for the machine's own.
+    pub project: ProjectId,
+    /// Its key.
+    pub key: String,
+    /// Its version: 1 at its first keep, one more at each after.
+    pub version: u64,
+    /// When the daemon kept it, in milliseconds since 1970.
+    pub at_ms: u64,
+    /// The text; none in the world, which keeps no text.
+    pub text: Option<String>,
+}
+
+/// The stream a record or text of `project` is written on: the project's, or
+/// the global stream for the machine's own.
+pub fn stream_of(project: &ProjectId) -> Stream {
+    if project.0.is_empty() {
+        Stream::Global
+    } else {
+        Stream::Project(project.clone())
+    }
+}
+
+/// Why `name`, a record's kind or key or a text's key, is refused: it is
+/// empty, longer than [`NAME_CHARS`], or holds a character other than
+/// `A-Za-z0-9._/@:-`.
+pub fn name_refusal(what: &str, name: &str) -> Option<String> {
+    let chars = name.chars().count();
+    if chars == 0 || chars > NAME_CHARS {
+        return Some(format!(
+            "a {what} is 1 to {NAME_CHARS} characters, and {name:?} is {chars}"
+        ));
+    }
+    let allowed = |c: char| c.is_ascii_alphanumeric() || "._/@:-".contains(c);
+    name.chars().find(|c| !allowed(*c)).map(|c| {
+        format!("a {what} holds only A-Za-z0-9 and ._/@:-, and {name:?} holds {c:?}")
+    })
+}
+
+/// How a record is named in a refusal.
+fn named(project: &ProjectId, kind: &str, key: &str) -> String {
+    if project.0.is_empty() {
+        format!("the record {kind}/{key} of this machine")
+    } else {
+        format!("the record {kind}/{key} of {project}")
+    }
+}
+
+/// How a text is named in a refusal.
+fn text_named(project: &ProjectId, key: &str) -> String {
+    if project.0.is_empty() {
+        format!("the text {key} of this machine")
+    } else {
+        format!("the text {key} of {project}")
+    }
+}
+
+impl World {
+    /// Why a write of a record or text of `project` from `by` is refused: an
+    /// agent sent it, the project is unknown, or this daemon does not write
+    /// its stream.
+    fn record_write_refusal(
+        &self,
+        name: &str,
+        by: Option<&AgentId>,
+        project: &ProjectId,
+    ) -> Result<(), String> {
+        if let Some(by) = by {
+            return Err(format!(
+                "{name} is a person's or an outside client's: {by} is an agent"
+            ));
+        }
+        if !project.0.is_empty() && !self.projects.contains_key(project) {
+            return Err(format!("there is no project {project}"));
+        }
+        let on = stream_of(project);
+        if self.writes(&on) {
+            return Ok(());
+        }
+        let holder = self.claims.as_ref().and_then(|c| c.others.get(&on));
+        Err(match holder {
+            Some(holder) => format!(
+                "{on} is written by {holder}, which holds its claim: send this to that daemon"
+            ),
+            None => format!(
+                "this daemon does not hold the claim on {on}, so it keeps none of its records: \
+                 send this to the daemon that holds it"
+            ),
+        })
+    }
+
+    /// The version `version` must be, or why the write is refused: it is
+    /// missing, or another than `kept`, the version kept (0 for none).
+    fn version_refusal(
+        name: &str,
+        what: impl FnOnce() -> String,
+        kept: u64,
+        version: Option<u64>,
+    ) -> Result<(), String> {
+        let Some(version) = version else {
+            return Err(format!(
+                "{name} needs the version it read, 0 for none: {} is at version {kept}",
+                what()
+            ));
+        };
+        if version != kept {
+            return Err(format!("{} is at version {kept}, not {version}", what()));
+        }
+        Ok(())
+    }
+
+    /// The highest record version `project` has given, removed or not.
+    pub fn record_top(&self, project: &ProjectId) -> u64 {
+        self.record_tops.get(project).copied().unwrap_or(0)
+    }
+
+    /// The record kept under `project`, `kind` and `key`, without its body.
+    pub fn record(&self, project: &ProjectId, kind: &str, key: &str) -> Option<&Record> {
+        self.records
+            .get(&(project.clone(), kind.to_string(), key.to_string()))
+    }
+
+    /// The text kept under `project` and `key`, without its text.
+    pub fn text_mark(&self, project: &ProjectId, key: &str) -> Option<&Text> {
+        self.texts.get(&(project.clone(), key.to_string()))
+    }
+
+    /// The event a `set_record`, `remove_record` or `keep_text` from `by`
+    /// makes, or why it is refused. A set's record carries its body.
+    pub fn record_event(&self, by: Option<&AgentId>, command: &Command) -> Result<Event, String> {
+        let at_ms = self.clock.now_ms;
+        match command {
+            Command::SetRecord {
+                project,
+                kind,
+                key,
+                body,
+                version,
+            } => {
+                self.record_write_refusal("set_record", by, project)?;
+                if let Some(why) =
+                    name_refusal("kind", kind).or_else(|| name_refusal("key", key))
+                {
+                    return Err(why);
+                }
+                if body.is_null() {
+                    return Err(format!(
+                        "set_record needs a body: {} would be null; remove_record removes it",
+                        named(project, kind, key)
+                    ));
+                }
+                let bytes = serde_json::to_string(body).map_or(0, |s| s.len());
+                if bytes > RECORD_BYTES {
+                    return Err(format!(
+                        "a record's body takes at most {RECORD_BYTES} bytes as JSON, and this \
+                         one takes {bytes}"
+                    ));
+                }
+                let kept = self.record(project, kind, key).map_or(0, |r| r.version);
+                Self::version_refusal(
+                    "set_record",
+                    || named(project, kind, key),
+                    kept,
+                    *version,
+                )?;
+                Ok(Event::RecordSet {
+                    record: Record {
+                        project: project.clone(),
+                        kind: kind.clone(),
+                        key: key.clone(),
+                        version: self.record_top(project) + 1,
+                        at_ms,
+                        body: Some(body.clone()),
+                    },
+                })
+            }
+            Command::RemoveRecord {
+                project,
+                kind,
+                key,
+                version,
+            } => {
+                self.record_write_refusal("remove_record", by, project)?;
+                let kept = self.record(project, kind, key).map_or(0, |r| r.version);
+                Self::version_refusal(
+                    "remove_record",
+                    || named(project, kind, key),
+                    kept,
+                    *version,
+                )?;
+                if kept == 0 {
+                    return Err(format!(
+                        "{} is not kept, so there is nothing to remove",
+                        named(project, kind, key)
+                    ));
+                }
+                Ok(Event::RecordRemoved {
+                    project: project.clone(),
+                    kind: kind.clone(),
+                    key: key.clone(),
+                    version: kept,
+                    at_ms,
+                })
+            }
+            Command::KeepText {
+                project,
+                key,
+                text,
+                version,
+            } => {
+                self.record_write_refusal("keep_text", by, project)?;
+                if let Some(why) = name_refusal("key", key) {
+                    return Err(why);
+                }
+                if text.len() > TEXT_BYTES {
+                    return Err(format!(
+                        "a text takes at most {TEXT_BYTES} bytes, and this one takes {}",
+                        text.len()
+                    ));
+                }
+                let kept = self.text_mark(project, key).map_or(0, |t| t.version);
+                Self::version_refusal("keep_text", || text_named(project, key), kept, *version)?;
+                Ok(Event::TextKept {
+                    project: project.clone(),
+                    key: key.clone(),
+                    version: kept + 1,
+                    at_ms,
+                })
+            }
+            _ => Err(format!("{} writes no record", command.name())),
+        }
+    }
+
+    /// Keeps a record set, without its body, unless a newer one of its key
+    /// is kept; the project's counter rises to its version.
+    pub(crate) fn keep_record(&mut self, record: &Record) {
+        let top = self.record_tops.entry(record.project.clone()).or_default();
+        *top = (*top).max(record.version);
+        let at = (
+            record.project.clone(),
+            record.kind.clone(),
+            record.key.clone(),
+        );
+        if self
+            .records
+            .get(&at)
+            .is_none_or(|kept| kept.version < record.version)
+        {
+            self.records.insert(
+                at,
+                Record {
+                    body: None,
+                    ..record.clone()
+                },
+            );
+        }
+    }
+
+    /// Removes the record at `version`; a newer one of its key stays. The
+    /// project's counter rises to the version, so it is never given again.
+    pub(crate) fn drop_record(
+        &mut self,
+        project: &ProjectId,
+        kind: &str,
+        key: &str,
+        version: u64,
+    ) {
+        let top = self.record_tops.entry(project.clone()).or_default();
+        *top = (*top).max(version);
+        let at = (project.clone(), kind.to_string(), key.to_string());
+        if self.records.get(&at).is_some_and(|r| r.version <= version) {
+            self.records.remove(&at);
+        }
+    }
+
+    /// Keeps a text's version and time, unless a newer one is kept.
+    pub(crate) fn keep_text_mark(
+        &mut self,
+        project: &ProjectId,
+        key: &str,
+        version: u64,
+        at_ms: u64,
+    ) {
+        let at = (project.clone(), key.to_string());
+        if self.texts.get(&at).is_none_or(|t| t.version < version) {
+            self.texts.insert(
+                at,
+                Text {
+                    project: project.clone(),
+                    key: key.to_string(),
+                    version,
+                    at_ms,
+                    text: None,
+                },
+            );
+        }
+    }
+}
+
+/// Why a `records` or `text` read is refused: its kind or key is not a name.
+pub fn read_refusal(command: &Command) -> Result<(), String> {
+    let why = match command {
+        Command::Records { kind, .. } => name_refusal("kind", kind),
+        Command::Text { key, .. } => name_refusal("key", key),
+        _ => None,
+    };
+    why.map_or(Ok(()), Err)
+}
+
+/// The record a `records` reply gives for `event` once it is kept: the
+/// record set, or the one removed with no body.
+pub fn news(event: &Event) -> Option<Reply> {
+    match event {
+        Event::RecordSet { record } => Some(Reply::Records {
+            records: vec![record.clone()],
+            next: None,
+        }),
+        Event::RecordRemoved {
+            project,
+            kind,
+            key,
+            version,
+            at_ms,
+        } => Some(Reply::Records {
+            records: vec![Record {
+                project: project.clone(),
+                kind: kind.clone(),
+                key: key.clone(),
+                version: *version,
+                at_ms: *at_ms,
+                body: None,
+            }],
+            next: None,
+        }),
+        Event::TextKept {
+            project,
+            key,
+            version,
+            at_ms,
+        } => Some(Reply::Text {
+            project: project.clone(),
+            key: key.clone(),
+            version: *version,
+            at_ms: *at_ms,
+            text: None,
+        }),
+        _ => None,
+    }
+}
+
+impl crate::Host {
+    /// Answers `set_record`, `remove_record` and `keep_text` from `by`, or
+    /// none for another command. A write that is kept holds its body for the
+    /// next batch ([`crate::Host::take_batch`]), which puts it in the store;
+    /// the world keeps none. The error stops the daemon: an event could not
+    /// be logged.
+    pub fn record_command(
+        &mut self,
+        now_ms: u64,
+        by: Option<&AgentId>,
+        command: &Command,
+    ) -> Option<Result<Reply, String>> {
+        if !matches!(
+            command,
+            Command::SetRecord { .. } | Command::RemoveRecord { .. } | Command::KeepText { .. }
+        ) {
+            return None;
+        }
+        let event = match self.world().record_event(by, command) {
+            Ok(event) => event,
+            Err(why) => return Some(Ok(Reply::Refused { why })),
+        };
+        let (reply, body) = match (&event, command) {
+            (Event::RecordSet { record }, _) => (
+                Reply::Records {
+                    records: vec![record.clone()],
+                    next: None,
+                },
+                Some((
+                    ObjectKey::Record(
+                        record.project.clone(),
+                        record.kind.clone(),
+                        record.key.clone(),
+                    ),
+                    Object::Record(record.clone()),
+                )),
+            ),
+            (
+                Event::RecordRemoved {
+                    project, kind, key, ..
+                },
+                _,
+            ) => (
+                Reply::Done {
+                    text: format!("{} is removed", named(project, kind, key)),
+                },
+                None,
+            ),
+            (
+                Event::TextKept {
+                    project,
+                    key,
+                    version,
+                    at_ms,
+                },
+                Command::KeepText { text, .. },
+            ) => {
+                let kept = Text {
+                    project: project.clone(),
+                    key: key.clone(),
+                    version: *version,
+                    at_ms: *at_ms,
+                    text: Some(text.clone()),
+                };
+                (
+                    Reply::Text {
+                        project: project.clone(),
+                        key: key.clone(),
+                        version: *version,
+                        at_ms: *at_ms,
+                        text: Some(text.clone()),
+                    },
+                    Some((
+                        ObjectKey::Text(project.clone(), key.clone()),
+                        Object::Text(kept),
+                    )),
+                )
+            }
+            _ => return None,
+        };
+        if let Err(why) = self.handle(now_ms, event) {
+            return Some(Err(why));
+        }
+        if let Some((key, object)) = body {
+            self.keep_body(key, object);
+        }
+        Some(Ok(reply))
+    }
+}
+
+#[cfg(test)]
+#[path = "records_tests.rs"]
+mod tests;

@@ -5,6 +5,7 @@ use std::pin::Pin;
 
 use temet_work_core::ids::{IssueId, ProjectId};
 use temet_work_core::model::{Decision, Note, NoteKind};
+use temet_work_core::records::{RECORDS_PAGE, Record, Text};
 use temet_work_core::{Batch, Event, Loaded, Object, ObjectKey, Stream};
 
 /// A call to a store: a future the daemon runs away from its loop.
@@ -428,6 +429,55 @@ pub trait Store: Send + Sync {
         })
     }
 
+    /// The records of `kind` under `project`, newest write first, whose key
+    /// starts with `prefix` when given and whose version is below `after`
+    /// when given: at most [`RECORDS_PAGE`], with the version to pass as
+    /// `after` for the next page when there are more.
+    fn records(
+        &self,
+        project: ProjectId,
+        kind: String,
+        prefix: Option<String>,
+        after: Option<u64>,
+    ) -> Call<'_, Result<RecordsPage, StoreError>> {
+        Box::pin(async move {
+            let all = self.load().await?;
+            let mut rows: Vec<Record> = all
+                .objects
+                .into_values()
+                .filter_map(|o| match o {
+                    Object::Record(r)
+                        if r.project == project
+                            && r.kind == kind
+                            && prefix.as_ref().is_none_or(|p| r.key.starts_with(p.as_str()))
+                            && after.is_none_or(|a| r.version < a) =>
+                    {
+                        Some(r)
+                    }
+                    _ => None,
+                })
+                .collect();
+            rows.sort_by_key(|r| std::cmp::Reverse(r.version));
+            rows.truncate(RECORDS_PAGE + 1);
+            Ok(RecordsPage::of(rows))
+        })
+    }
+
+    /// The text kept under `project` and `key`, with its text; none when
+    /// there is none.
+    fn text(&self, project: ProjectId, key: String) -> Call<'_, Result<Option<Text>, StoreError>> {
+        Box::pin(async move {
+            let mut all = self.load().await?;
+            Ok(all
+                .objects
+                .remove(&ObjectKey::Text(project, key))
+                .and_then(|o| match o {
+                    Object::Text(t) => Some(t),
+                    _ => None,
+                }))
+        })
+    }
+
     /// Lines on how the store is doing, for `temet-work status`: how long a
     /// round trip takes, and what each statement cost lately. None for a
     /// store with nothing to say.
@@ -525,6 +575,32 @@ pub trait Store: Send + Sync {
     /// still holds; one another daemon took over is dropped from the handle.
     fn renew(&self) -> Call<'_, Result<Vec<Claim>, StoreError>> {
         Box::pin(async { Ok(Vec::new()) })
+    }
+}
+
+/// A page of records, newest write first, as [`Store::records`] gives it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RecordsPage {
+    /// The records, at most [`RECORDS_PAGE`].
+    pub records: Vec<Record>,
+    /// The version to pass as `after` for the next page; none on the last.
+    pub next: Option<u64>,
+}
+
+impl RecordsPage {
+    /// The page `rows` make, newest first, read with one more than a page
+    /// so the last says whether more follow.
+    pub fn of(mut rows: Vec<Record>) -> Self {
+        let next = if rows.len() > RECORDS_PAGE {
+            rows.truncate(RECORDS_PAGE);
+            rows.last().map(|r| r.version)
+        } else {
+            None
+        };
+        Self {
+            records: rows,
+            next,
+        }
     }
 }
 

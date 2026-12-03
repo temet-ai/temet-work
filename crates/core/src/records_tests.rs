@@ -1,0 +1,447 @@
+use serde_json::json;
+
+use super::{RECORD_BYTES, Record, TEXT_BYTES, Text};
+use crate::claims::Claims;
+use crate::command::Command;
+use crate::event::Event;
+use crate::host::Host;
+use crate::ids::{AgentId, ProjectId};
+use crate::objects::{Object, ObjectKey};
+use crate::reply::{Reply, news};
+use crate::stream::Stream;
+use crate::world::World;
+
+const T0: u64 = 1_764_770_000_000;
+
+fn ankh() -> ProjectId {
+    ProjectId::new("ankh")
+}
+
+/// The projects ankh and quirm.
+fn world() -> World {
+    let events: Vec<Event> = ["ankh", "quirm"]
+        .into_iter()
+        .map(|p| Event::ProjectAdded {
+            project: ProjectId::new(p),
+            tracker: "fake".into(),
+            name: format!("city/{p}"),
+            code_host: None,
+            repo: None,
+        })
+        .collect();
+    let mut w = World::replay(&events).0;
+    w.clock.now_ms = T0;
+    w
+}
+
+fn set(key: &str, body: serde_json::Value, version: Option<u64>) -> Command {
+    Command::SetRecord {
+        project: ankh(),
+        kind: "order".into(),
+        key: key.into(),
+        body,
+        version,
+    }
+}
+
+fn remove(key: &str, version: Option<u64>) -> Command {
+    Command::RemoveRecord {
+        project: ankh(),
+        kind: "order".into(),
+        key: key.into(),
+        version,
+    }
+}
+
+fn keep(key: &str, text: &str, version: Option<u64>) -> Command {
+    Command::KeepText {
+        project: ankh(),
+        key: key.into(),
+        text: text.into(),
+        version,
+    }
+}
+
+/// Runs `command` from a person on `w`, applying the event it makes.
+fn run(w: &mut World, command: &Command) -> Result<Event, String> {
+    let mut events = w.events(None, command)?;
+    assert_eq!(events.len(), 1, "{events:?}");
+    let event = events.remove(0);
+    w.apply(&event);
+    Ok(event)
+}
+
+fn version(event: &Event) -> u64 {
+    match event {
+        Event::RecordSet { record } => record.version,
+        Event::RecordRemoved { version, .. } | Event::TextKept { version, .. } => *version,
+        other => panic!("not a record's event: {other:?}"),
+    }
+}
+
+#[test]
+fn a_set_at_a_version_another_write_moved_on_from_is_refused_with_the_version_kept() {
+    let mut w = world();
+    let first = run(&mut w, &set("milestones", json!({"m": ["Hogswatch"]}), Some(0))).expect("set");
+    assert_eq!(version(&first), 1);
+    let second = run(&mut w, &set("milestones", json!({"m": ["Soul Cake"]}), Some(1))).expect("set");
+    assert_eq!(version(&second), 2);
+    // A client that read version 1 sends it after the second write.
+    let why = w
+        .events(None, &set("milestones", json!({"m": []}), Some(1)))
+        .expect_err("stale");
+    assert_eq!(why, "the record order/milestones of ankh is at version 2, not 1");
+    // One that read none, when there is one.
+    let why = w
+        .events(None, &set("milestones", json!({"m": []}), Some(0)))
+        .expect_err("stale");
+    assert_eq!(why, "the record order/milestones of ankh is at version 2, not 0");
+    // A removal and a text keep compare too.
+    let why = w.events(None, &remove("milestones", Some(1))).expect_err("stale");
+    assert_eq!(why, "the record order/milestones of ankh is at version 2, not 1");
+    run(&mut w, &keep("step/6/1/gathered", "the bell rang", Some(0))).expect("kept");
+    let why = w
+        .events(None, &keep("step/6/1/gathered", "again", Some(0)))
+        .expect_err("stale");
+    assert_eq!(why, "the text step/6/1/gathered of ankh is at version 1, not 0");
+}
+
+#[test]
+fn a_write_without_the_version_it_read_is_refused() {
+    let mut w = world();
+    let why = w
+        .events(None, &set("milestones", json!({"m": []}), None))
+        .expect_err("no version");
+    assert!(why.starts_with("set_record needs the version it read"), "{why}");
+    run(&mut w, &set("milestones", json!({"m": []}), Some(0))).expect("set");
+    let why = w.events(None, &remove("milestones", None)).expect_err("no version");
+    assert!(why.starts_with("remove_record needs the version it read"), "{why}");
+    assert!(why.ends_with("is at version 1"), "{why}");
+    let why = w
+        .events(None, &keep("notes", "Sam Vimes", None))
+        .expect_err("no version");
+    assert!(why.starts_with("keep_text needs the version it read"), "{why}");
+}
+
+#[test]
+fn a_body_over_its_cap_and_a_text_over_a_notes_are_refused_with_their_sizes() {
+    let w = world();
+    let at_cap = "x".repeat(RECORD_BYTES - 2);
+    assert!(w.events(None, &set("big", json!(at_cap), Some(0))).is_ok());
+    let over = "x".repeat(RECORD_BYTES - 1);
+    let why = w
+        .events(None, &set("big", json!(over), Some(0)))
+        .expect_err("over");
+    assert_eq!(
+        why,
+        format!(
+            "a record's body takes at most {RECORD_BYTES} bytes as JSON, and this one takes {}",
+            RECORD_BYTES + 1
+        )
+    );
+    let long = "x".repeat(TEXT_BYTES + 1);
+    let why = w
+        .events(None, &keep("long", &long, Some(0)))
+        .expect_err("over");
+    assert_eq!(
+        why,
+        format!(
+            "a text takes at most {TEXT_BYTES} bytes, and this one takes {}",
+            TEXT_BYTES + 1
+        )
+    );
+    assert!(w.events(None, &keep("long", &long[1..], Some(0))).is_ok());
+}
+
+#[test]
+fn an_agents_write_is_refused_and_its_read_is_not() {
+    let w = world();
+    let carrot = AgentId::new("author-1");
+    for command in [
+        set("milestones", json!({}), Some(0)),
+        remove("milestones", Some(1)),
+        keep("notes", "", Some(0)),
+    ] {
+        let why = w.events(Some(&carrot), &command).expect_err("an agent");
+        assert!(
+            why.ends_with("is a person's or an outside client's: author-1 is an agent"),
+            "{why}"
+        );
+    }
+    for read in [
+        Command::Records {
+            project: ankh(),
+            kind: "order".into(),
+            prefix: None,
+            after: None,
+        },
+        Command::Text {
+            project: ankh(),
+            key: "notes".into(),
+        },
+    ] {
+        assert!(!read.changes());
+        assert_eq!(w.events(Some(&carrot), &read), Ok(Vec::new()));
+    }
+}
+
+#[test]
+fn a_key_set_again_after_its_removal_takes_a_version_above_the_removed_one() {
+    let mut w = world();
+    run(&mut w, &set("milestones", json!({"m": 1}), Some(0))).expect("set");
+    run(&mut w, &set("issues/6", json!({"i": 6}), Some(0))).expect("set");
+    let second = run(&mut w, &set("milestones", json!({"m": 2}), Some(1))).expect("set");
+    assert_eq!(version(&second), 3);
+    let removed = run(&mut w, &remove("milestones", Some(3))).expect("removed");
+    assert_eq!(version(&removed), 3);
+    assert!(w.record(&ankh(), "order", "milestones").is_none());
+    // A removal of what is gone says so.
+    let why = w.events(None, &remove("milestones", Some(0))).expect_err("gone");
+    assert_eq!(
+        why,
+        "the record order/milestones of ankh is not kept, so there is nothing to remove"
+    );
+    // Set again from none, it is above every version given, and so is the
+    // counter a load starts from.
+    let again = run(&mut w, &set("milestones", json!({"m": 3}), Some(0))).expect("set");
+    assert_eq!(version(&again), 4);
+    run(&mut w, &remove("milestones", Some(4))).expect("removed");
+    let loaded = World::from_loaded(w.objects(), Default::default());
+    assert_eq!(loaded.record_top(&ankh()), 4);
+    let mut loaded = loaded;
+    let after_load = run(&mut loaded, &set("milestones", json!({}), Some(0))).expect("set");
+    assert_eq!(version(&after_load), 5);
+    // Another project counts on its own.
+    let quirm = Command::SetRecord {
+        project: ProjectId::new("quirm"),
+        kind: "order".into(),
+        key: "milestones".into(),
+        body: json!({}),
+        version: Some(0),
+    };
+    assert_eq!(version(&run(&mut w, &quirm).expect("set")), 1);
+}
+
+#[test]
+fn names_a_null_body_and_an_unknown_project_are_refused_and_the_machines_own_are_not() {
+    let w = world();
+    for (key, ok) in [
+        ("step/6/1:gathered@vimes-2.txt", true),
+        ("", false),
+        ("a b", false),
+        ("ünicode", false),
+    ] {
+        assert_eq!(
+            w.events(None, &set(key, json!({}), Some(0))).is_ok(),
+            ok,
+            "{key:?}"
+        );
+    }
+    let long = "k".repeat(101);
+    assert!(w.events(None, &set(&long, json!({}), Some(0))).is_err());
+    assert!(w.events(None, &set(&long[1..], json!({}), Some(0))).is_ok());
+    let why = w
+        .events(None, &set("milestones", serde_json::Value::Null, Some(0)))
+        .expect_err("null");
+    assert!(why.starts_with("set_record needs a body"), "{why}");
+    let lancre = Command::SetRecord {
+        project: ProjectId::new("lancre"),
+        kind: "order".into(),
+        key: "milestones".into(),
+        body: json!({}),
+        version: Some(0),
+    };
+    assert_eq!(
+        w.events(None, &lancre).expect_err("unknown"),
+        "there is no project lancre"
+    );
+    let own = Command::SetRecord {
+        project: ProjectId::new(""),
+        kind: "machine".into(),
+        key: "tabs".into(),
+        body: json!({"open": 3}),
+        version: Some(0),
+    };
+    let events = w.events(None, &own).expect("the machine's own");
+    assert_eq!(w.stream(&events[0]), Stream::Global);
+}
+
+#[test]
+fn a_daemon_that_does_not_write_the_projects_stream_refuses_and_names_its_holder() {
+    let mut w = world();
+    w.claims = Some(Claims {
+        daemon: "carrot".into(),
+        others: [(Stream::Project(ankh()), "vimes".to_string())].into(),
+        ..Claims::default()
+    });
+    let why = w
+        .events(None, &set("milestones", json!({}), Some(0)))
+        .expect_err("not ours");
+    assert!(
+        why.ends_with("is written by vimes, which holds its claim: send this to that daemon"),
+        "{why}"
+    );
+    w.claims = Some(Claims {
+        daemon: "carrot".into(),
+        projects: [ankh()].into(),
+        ..Claims::default()
+    });
+    assert!(w.events(None, &set("milestones", json!({}), Some(0))).is_ok());
+    // The machine's own records are the global stream's holder's.
+    let own = Command::KeepText {
+        project: ProjectId::new(""),
+        key: "tabs".into(),
+        text: String::new(),
+        version: Some(0),
+    };
+    assert!(w.events(None, &own).is_err());
+}
+
+#[test]
+fn the_batch_carries_a_writes_body_and_text_and_the_world_keeps_neither() {
+    let mut host = Host::new(world(), Vec::new());
+    let body = json!({"milestones": ["Hogswatch"]});
+    let reply = host
+        .record_command(T0, None, &set("milestones", body.clone(), Some(0)))
+        .expect("a record command")
+        .expect("logged");
+    let Reply::Records { records, next } = &reply else {
+        panic!("{reply:?}");
+    };
+    assert_eq!(next, &None);
+    assert_eq!(records[0].body.as_ref(), Some(&body));
+    assert_eq!(records[0].version, 1);
+    assert_eq!(records[0].at_ms, T0);
+    let reply = host
+        .record_command(T0, None, &keep("step/6/1/gathered", "the bell rang", Some(0)))
+        .expect("a record command")
+        .expect("logged");
+    assert!(
+        matches!(&reply, Reply::Text { version: 1, text: Some(t), .. } if t == "the bell rang"),
+        "{reply:?}"
+    );
+    let refused = host
+        .record_command(T0, None, &set("milestones", json!({}), Some(0)))
+        .expect("a record command")
+        .expect("answered");
+    assert!(matches!(refused, Reply::Refused { .. }), "{refused:?}");
+    assert!(host.world().record(&ankh(), "order", "milestones").unwrap().body.is_none());
+    assert!(host.world().text_mark(&ankh(), "step/6/1/gathered").unwrap().text.is_none());
+
+    let batch = host.flush(T0).expect("flushed").batch;
+    let put = &batch.changes.put;
+    let record = ObjectKey::Record(ankh(), "order".into(), "milestones".into());
+    assert!(
+        matches!(put.get(&record), Some(Object::Record(Record { body: Some(b), .. })) if *b == body),
+        "{put:?}"
+    );
+    let text = ObjectKey::Text(ankh(), "step/6/1/gathered".into());
+    assert!(
+        matches!(put.get(&text), Some(Object::Text(Text { text: Some(t), .. })) if t == "the bell rang"),
+        "{put:?}"
+    );
+    assert_eq!(
+        put.get(&ObjectKey::RecordTop(ankh())),
+        Some(&Object::RecordTop(1))
+    );
+    // A text's event carries no text.
+    let kept = batch
+        .events
+        .iter()
+        .find(|(_, e)| matches!(e, Event::TextKept { .. }))
+        .expect("kept");
+    assert!(!serde_json::to_string(&kept.1).unwrap().contains("bell"));
+
+    // Set and removed within one batch, the record puts no body.
+    host.record_command(T0, None, &set("issues/6", json!({"i": 6}), Some(0)))
+        .expect("a record command")
+        .expect("logged");
+    host.record_command(T0, None, &remove("issues/6", Some(2)))
+        .expect("a record command")
+        .expect("logged");
+    let batch = host.flush(T0).expect("flushed").batch;
+    let six = ObjectKey::Record(ankh(), "order".into(), "issues/6".into());
+    assert!(!batch.changes.put.contains_key(&six), "{:?}", batch.changes);
+}
+
+#[test]
+fn a_loaded_world_keeps_no_body_and_a_store_keeps_the_body_a_bare_put_leaves() {
+    let mut kept = crate::objects::Loaded::default();
+    let key = ObjectKey::Record(ankh(), "order".into(), "milestones".into());
+    let full = Record {
+        project: ankh(),
+        kind: "order".into(),
+        key: "milestones".into(),
+        version: 1,
+        at_ms: T0,
+        body: Some(json!({"m": 1})),
+    };
+    let mut changes = crate::objects::Changes::default();
+    changes.put.insert(key.clone(), Object::Record(full.clone()));
+    kept.apply(&changes);
+    changes.put.insert(
+        key.clone(),
+        Object::Record(Record {
+            body: None,
+            ..full.clone()
+        }),
+    );
+    kept.apply(&changes);
+    assert_eq!(kept.objects.get(&key), Some(&Object::Record(full.clone())));
+    let w = World::from_loaded(kept, Default::default());
+    assert_eq!(
+        w.record(&ankh(), "order", "milestones"),
+        Some(&Record { body: None, ..full })
+    );
+}
+
+#[test]
+fn a_watcher_hears_a_set_a_removal_and_a_keep_without_its_text() {
+    let mut w = world();
+    let set = run(&mut w, &set("milestones", json!({"m": 1}), Some(0))).expect("set");
+    let heard = news(&set).expect("news");
+    assert_eq!(
+        serde_json::to_value(&heard).unwrap(),
+        json!({"reply":"records","records":[{"project":"ankh","kind":"order","key":"milestones",
+            "version":1,"at_ms":T0,"body":{"m":1}}],"next":null})
+    );
+    let removed = run(&mut w, &remove("milestones", Some(1))).expect("removed");
+    let Some(Reply::Records { records, .. }) = news(&removed) else {
+        panic!("no records");
+    };
+    assert_eq!((records[0].version, records[0].body.as_ref()), (1, None));
+    let kept = run(&mut w, &keep("step/6/1/gathered", "the bell rang", Some(0))).expect("kept");
+    assert_eq!(
+        serde_json::to_value(news(&kept).expect("news")).unwrap(),
+        json!({"reply":"text","project":"ankh","key":"step/6/1/gathered","version":1,
+            "at_ms":T0,"text":null})
+    );
+}
+
+#[test]
+fn the_wire_forms_are_the_contracts() {
+    for line in [
+        r#"{"command":"set_record","project":"ankh","kind":"order","key":"milestones","body":{"milestones":["Hogswatch"]},"version":0}"#,
+        r#"{"command":"remove_record","project":"ankh","kind":"order","key":"milestones","version":1}"#,
+        r#"{"command":"records","project":"ankh","kind":"order","prefix":"issues/"}"#,
+        r#"{"command":"keep_text","project":"ankh","key":"step/6/1/gathered","text":"…","version":0}"#,
+        r#"{"command":"text","project":"ankh","key":"step/6/1/gathered"}"#,
+    ] {
+        let command: Command = serde_json::from_str(line).expect(line);
+        assert_eq!(serde_json::to_string(&command).unwrap(), line);
+    }
+    // `after` null is no cursor.
+    let first: Command = serde_json::from_str(
+        r#"{"command":"records","project":"ankh","kind":"order","prefix":"issues/","after":null}"#,
+    )
+    .unwrap();
+    assert!(matches!(first, Command::Records { after: None, .. }));
+    for line in [
+        r#"{"reply":"records","records":[{"project":"ankh","kind":"order","key":"milestones","version":1,"at_ms":1764770000000,"body":{"milestones":["Hogswatch"]}}],"next":null}"#,
+        r#"{"reply":"text","project":"ankh","key":"step/6/1/gathered","version":1,"at_ms":1764770000000,"text":"…"}"#,
+        r#"{"reply":"text","project":"ankh","key":"nothing","version":0,"at_ms":0,"text":null}"#,
+    ] {
+        let reply: Reply = serde_json::from_str(line).expect(line);
+        assert_eq!(serde_json::to_string(&reply).unwrap(), line);
+    }
+}

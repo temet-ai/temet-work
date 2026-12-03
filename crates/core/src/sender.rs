@@ -186,6 +186,11 @@ impl Command {
             Self::RenewSteps { .. } => "renew_steps",
             Self::Steps { .. } => "steps",
             Self::ImportSteps { .. } => "import_steps",
+            Self::SetRecord { .. } => "set_record",
+            Self::RemoveRecord { .. } => "remove_record",
+            Self::Records { .. } => "records",
+            Self::KeepText { .. } => "keep_text",
+            Self::Text { .. } => "text",
             Self::Timeline { .. } => "timeline",
             Self::Decisions { .. } => "decisions",
             Self::Overturn { .. } => "overturn",
@@ -225,6 +230,8 @@ impl Command {
                 | Self::Notes { .. }
                 | Self::Workflow { .. }
                 | Self::Steps { .. }
+                | Self::Records { .. }
+                | Self::Text { .. }
                 | Self::Timeline { .. }
                 | Self::Decisions { .. }
         )

@@ -378,6 +378,11 @@ fn index(c: &Command) -> usize {
         Command::RenewSteps { .. } => 44,
         Command::Steps { .. } => 45,
         Command::ImportSteps { .. } => 46,
+        Command::SetRecord { .. } => 47,
+        Command::RemoveRecord { .. } => 48,
+        Command::Records { .. } => 49,
+        Command::KeepText { .. } => 50,
+        Command::Text { .. } => 51,
     }
 }
 
@@ -589,6 +594,35 @@ fn commands() -> Vec<Command> {
             issue: issue(),
             machine: temet_work_core::ids::MachineId::new("morpork"),
             steps: Vec::new(),
+        },
+        Command::SetRecord {
+            project: watch(),
+            kind: "order".into(),
+            key: "milestones".into(),
+            body: serde_json::json!({"milestones": ["Hogswatch"]}),
+            version: Some(0),
+        },
+        Command::RemoveRecord {
+            project: watch(),
+            kind: "order".into(),
+            key: "milestones".into(),
+            version: Some(1),
+        },
+        Command::Records {
+            project: watch(),
+            kind: "order".into(),
+            prefix: None,
+            after: None,
+        },
+        Command::KeepText {
+            project: watch(),
+            key: "step/6/1/gathered".into(),
+            text: "The bell rang".into(),
+            version: Some(0),
+        },
+        Command::Text {
+            project: watch(),
+            key: "step/6/1/gathered".into(),
         },
     ]
 }

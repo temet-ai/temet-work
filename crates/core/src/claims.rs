@@ -224,6 +224,9 @@ impl World {
             | ObjectKey::Usage(_)
             | ObjectKey::Account(_)
             | ObjectKey::Write(_) => Stream::Global,
+            ObjectKey::Record(p, _, _) | ObjectKey::RecordTop(p) | ObjectKey::Text(p, _) => {
+                crate::records::stream_of(p)
+            }
             ObjectKey::Project(p)
             | ObjectKey::ProjectFile(p)
             | ObjectKey::Milestones(p)
