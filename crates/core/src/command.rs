@@ -764,6 +764,29 @@ impl World {
         Ok(Judged { failed, open, kept })
     }
 
+    /// A new review point on `issue` as its author is to hear it. On an issue that
+    /// changes several repositories ([`World::changes_several`]), a point that
+    /// starts with one of them and a colon (`api: ...`) names it as the issue's
+    /// list of pull requests does (`api (group/api): ...`). Any other point is
+    /// kept as written.
+    fn point_repo(&self, issue: &IssueId, point: String) -> String {
+        let Some(i) = self.issues.get(issue).filter(|i| self.changes_several(i)) else {
+            return point;
+        };
+        let Some((head, rest)) = point.split_once(':') else {
+            return point;
+        };
+        let repos = self.repos_of(i);
+        let Some(repo) = repos.iter().find(|r| r.0 == head.trim()) else {
+            return point;
+        };
+        let rest = rest.trim_start();
+        match self.projects.get(repo).map(|p| p.repo.as_str()) {
+            Some(name) if !name.is_empty() => format!("{repo} ({name}): {rest}"),
+            _ => format!("{repo}: {rest}"),
+        }
+    }
+
     /// Why `by` may not run a step command of `role` on `issue`. An agent must
     /// have that role and work on that issue; a person may only rule.
     fn may_step(
@@ -1397,6 +1420,7 @@ impl World {
                             .iter()
                             .map(|p| clean(p))
                             .filter(|p| !p.trim().is_empty())
+                            .map(|p| self.point_repo(issue, p))
                             .collect();
                         let new = points.len();
                         points.extend(kept);
@@ -2243,6 +2267,45 @@ mod tests {
             replies: vec!["added one that stops the clock".into()],
         };
         run(&mut w, replied).expect("the pull request is on record");
+    }
+
+    #[test]
+    fn a_point_on_an_issue_of_one_repository_is_kept_as_written() {
+        let mut w = refining();
+        run(
+            &mut w,
+            Command::Plan {
+                issue: issue(),
+                plan: plan(),
+            },
+        )
+        .expect("plan");
+        run(
+            &mut w,
+            Command::Ready {
+                issue: issue(),
+                pull: Some("57".into()),
+                pulls: Default::default(),
+                replies: Vec::new(),
+            },
+        )
+        .expect("ready");
+        run(
+            &mut w,
+            Command::Review {
+                issue: issue(),
+                verdict: Verdict::Block {
+                    points: vec!["ankh: no test for a stopped clock".into()],
+                },
+                failed: Vec::new(),
+                open: Vec::new(),
+            },
+        )
+        .expect("block");
+        assert_eq!(
+            w.issues[&issue()].fix,
+            ["ankh: no test for a stopped clock"]
+        );
     }
 
     #[test]

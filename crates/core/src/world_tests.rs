@@ -1193,13 +1193,133 @@ fn a_reviewer_of_several_repositories_is_given_the_replacement_of_a_closed_one()
         panic!("{:?}", w.issues[&gld()].stage);
     };
 
-    let listed = "It changes several repositories; review every pull request listed here. A pull \
-                  request not listed is not part of the change:\n\
+    let listed = "A pull request not listed is not part of the change:\n\
                   - ui (group/ui): pull request 12 (merged already)\n\
                   - api (group/api): pull request 35\n";
     for text in told_a_reviewer(&w, &gld(), round) {
         assert!(text.contains(listed), "missing {listed:?} in:\n{text}");
         assert!(!text.contains("34"), "{text}");
+        // The merged one is not reviewed again, and the reviewer is not sent to
+        // read it on its own: `temet-work change` refuses a merged repository.
+        assert!(
+            text.contains(
+                "One marked merged already is on the default branch and is not reviewed again."
+            ),
+            "{text}"
+        );
+        assert!(
+            !text.contains("temet-work change guild#GLD-12 ui"),
+            "{text}"
+        );
+    }
+}
+
+/// What a reviewer of an issue that changes several repositories is told,
+/// whatever else its brief or next-round message says.
+const READ_EACH_FROM_THE_CODE_HOST: &str = "It changes several repositories. Review every pull request listed here, in this order. \
+     `temet-work change guild#GLD-12` prints the change of each one that has not merged, in this \
+     order, from the code host; `temet-work change guild#GLD-12 REPO`, with REPO one of the ids \
+     listed, prints one of them. One marked merged already is on the default branch and is not \
+     reviewed again. Your approve covers every one that has not merged, so approve only when each \
+     of them holds.";
+
+#[test]
+fn an_area_reviewer_is_told_to_read_each_pull_request_even_when_one_is_not_on_record() {
+    let mut w = two_repos_planned();
+    plan_two(&mut w);
+    // Only ui's pull request is on record; the issue still changes ui and api.
+    w.apply(&Event::PullRequestReady {
+        issue: gld(),
+        pull: None,
+        pulls: [(pid("ui"), "12".to_string())].into(),
+        replies: Vec::new(),
+    });
+    let i = &w.issues[&gld()];
+    let again = crate::brief::next_round(i, 1, &w.pulled(i), &[]);
+    assert!(again.contains(READ_EACH_FROM_THE_CODE_HOST), "{again}");
+    assert!(again.contains("REPO: <what is still wrong>"), "{again}");
+}
+
+/// GLD-12 in review round 1 with both pull requests on record, its reviewer
+/// `reviewer-1` told of the round.
+fn reviewing_two() -> World {
+    let mut w = two_repos_planned();
+    plan_two(&mut w);
+    ready_both(&mut w);
+    w.apply(&Event::AgentStarted {
+        agent: AgentId::new("reviewer-1"),
+        group: GroupId::new("watch"),
+        role: Role::Reviewer,
+        issue: Some(gld()),
+        machine: MachineId::new("morpork"),
+        folder: None,
+        secret_digest: None,
+        runtime: None,
+        model: None,
+        session_id: None,
+    });
+    w.apply(&Event::Told { issue: gld() });
+    assert_eq!(w.issues[&gld()].stage, Stage::InReview { round: 1 });
+    w
+}
+
+fn block_two(w: &mut World, points: &[&str]) -> Result<(), String> {
+    let block = Command::Review {
+        issue: gld(),
+        verdict: Verdict::Block {
+            points: points.iter().map(ToString::to_string).collect(),
+        },
+        failed: Vec::new(),
+        open: Vec::new(),
+    };
+    let events = w.events(Some(&AgentId::new("reviewer-1")), &block)?;
+    apply_all(w, &events);
+    Ok(())
+}
+
+#[test]
+fn a_block_point_naming_a_repository_reaches_the_author_with_it() {
+    let mut w = reviewing_two();
+    block_two(
+        &mut w,
+        &[
+            "api: the clock handler skips leap seconds",
+            "both need a changelog line",
+            "Note: the guild's own id is no repository",
+        ],
+    )
+    .expect("block");
+    let named = "api (group/api): the clock handler skips leap seconds";
+    assert_eq!(
+        w.issues[&gld()].fix,
+        [
+            named,
+            "both need a changelog line",
+            "Note: the guild's own id is no repository"
+        ]
+    );
+    let author = launched_task(&w, Role::Author, &gld());
+    assert!(author.contains(named), "{author}");
+}
+
+#[test]
+fn a_single_repository_reviewer_is_told_as_before() {
+    let mut w = watch_12_merging_57();
+    w.apply(&closed_57());
+    let ready = ready_12(&w, "author-1", Some("58")).expect("ready 58");
+    apply_all(&mut w, &ready);
+    let [again, brief] = told_a_reviewer(&w, &watch_12(), 1);
+    for text in [&again, &brief] {
+        assert!(
+            text.contains(
+                "Review the pull request listed here. A pull request not listed is not part of \
+                 the change:\n- watch (ankh-morpork/watch): pull request 58\n"
+            ),
+            "{text}"
+        );
+        for not in ["temet-work change", "REPO", "several repositories"] {
+            assert!(!text.contains(not), "{not} in:\n{text}");
+        }
     }
 }
 
@@ -3131,6 +3251,19 @@ fn the_reviewers_and_arbiters_briefs_name_every_pull_request_in_merge_order() {
             task.contains("- ui (group/ui): pull request 12\n- api (group/api): pull request 34\n"),
             "{role:?}: {task}"
         );
+        assert!(
+            task.contains(READ_EACH_FROM_THE_CODE_HOST),
+            "{role:?}: {task}"
+        );
+    }
+    let [again, brief] = told_a_reviewer(&w, &gld(), 1);
+    for text in [again, brief] {
+        assert!(
+            text.contains("- ui (group/ui): pull request 12\n- api (group/api): pull request 34\n"),
+            "{text}"
+        );
+        assert!(text.contains(READ_EACH_FROM_THE_CODE_HOST), "{text}");
+        assert!(text.contains("\"REPO: <what"), "{text}");
     }
 }
 

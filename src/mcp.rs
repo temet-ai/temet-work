@@ -179,7 +179,7 @@ fn tools() -> Vec<Tool> {
         },
         Tool {
             name: "review",
-            description: "A reviewer's verdict on the round under review: approve, or block with each thing to fix. An approve passes every check of the plan and resolves every point of the round before. A block names in failed_checks each check that does not hold, and in open_points each point of the round before still not dealt with; every check it leaves out counts as passed, and every point it leaves out as resolved. A point kept open joins the block's points.",
+            description: "A reviewer's verdict on the round under review: approve, or block with each thing to fix. An approve passes every check of the plan and resolves every point of the round before. A block names in failed_checks each check that does not hold, and in open_points each point of the round before still not dealt with; every check it leaves out counts as passed, and every point it leaves out as resolved. A point kept open joins the block's points. On an issue that changes several repositories, a point may start with a repository's id and a colon (api: ...), and the author hears it with that repository.",
             acts: true,
             schema: json!({"type": "object", "properties": {
                 "issue": issue_field(),
