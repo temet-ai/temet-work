@@ -37,8 +37,9 @@ pub fn read_refusal(issue: Option<&IssueId>, project: Option<&ProjectId>) -> Res
 impl World {
     /// What a `set_workflow` command from `by` does, or why it is refused: an
     /// agent may not set a workflow, the issue must be one this daemon holds,
-    /// the stages take at most [`WORKFLOW_BYTES`] as JSON, and a set with
-    /// `expect` must name the workflow kept: its `at_ms`, or 0 for none.
+    /// the stages take at most [`WORKFLOW_BYTES`] as JSON, `at_ms` is not 0,
+    /// and a set with `expect` names the workflow kept (its `at_ms`, or 0 for
+    /// none) and is newer than it.
     pub fn set_workflow(&self, by: Option<&AgentId>, command: &Command) -> Result<Set, String> {
         let Command::SetWorkflow {
             issue,
@@ -68,10 +69,24 @@ impl World {
                 ));
             }
         }
+        // 0 is what `expect` says for none kept, so no set is made at 0.
+        if *at_ms == 0 {
+            return Err(format!(
+                "a workflow is set at a time after 1970: the set of {issue} says at_ms 0"
+            ));
+        }
         let kept = self.workflows.get(issue);
         // A compare-and-set: the client read the workflow set at `expect`, or
         // none when 0, and it is refused unless that is still the one kept.
+        // It is newer than what it read, so a set at the same time, which
+        // replaces the kept one without `expect`, never passes it.
         if let Some(expect) = *expect {
+            if *at_ms <= expect {
+                return Err(format!(
+                    "the set of {issue} at {at_ms} is not after the workflow it read, set at \
+                     {expect}"
+                ));
+            }
             let read = match kept {
                 Some(k) => expect != 0 && k.at_ms == expect,
                 None => expect == 0,

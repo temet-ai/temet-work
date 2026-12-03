@@ -160,10 +160,41 @@ fn an_older_set_changes_nothing_and_says_so() {
         },
     });
     assert_eq!(read(&w, &six), before);
-    // An older set that read the kept one still changes nothing.
+    // An older set that read the kept one is refused: it is not newer than
+    // what it read.
     let read_older = expecting(older, 20);
-    assert_eq!(run(&mut w, &read_older).expect("answered as kept"), None);
+    assert_eq!(
+        run(&mut w, &read_older).expect_err("refused"),
+        "the set of ankh#6 at 10 is not after the workflow it read, set at 20"
+    );
     assert_eq!(read(&w, &six), before);
+}
+
+#[test]
+fn a_compare_and_set_at_the_time_it_read_or_at_0_is_refused() {
+    let mut w = world();
+    let six = issue("ankh", "6");
+    run(&mut w, &set(&six, Some(stages()), true, 20)).expect("kept");
+    let before = read(&w, &six);
+    // At the same time as the kept one: without `expect` it would replace it.
+    let same = expecting(set(&six, None, false, 20), 20);
+    assert_eq!(
+        run(&mut w, &same).expect_err("refused"),
+        "the set of ankh#6 at 20 is not after the workflow it read, set at 20"
+    );
+    assert_eq!(read(&w, &six), before);
+    // No set is made at 0, which `expect` says for none, with it or without.
+    let seven = issue("ankh", "7");
+    for zero in [
+        set(&seven, None, true, 0),
+        expecting(set(&seven, None, true, 0), 0),
+    ] {
+        assert_eq!(
+            run(&mut w, &zero).expect_err("refused"),
+            "a workflow is set at a time after 1970: the set of ankh#7 says at_ms 0"
+        );
+    }
+    assert!(read(&w, &seven).is_empty());
 }
 
 fn expecting(command: Command, read: u64) -> Command {

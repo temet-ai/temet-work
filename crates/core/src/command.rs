@@ -289,10 +289,11 @@ pub enum Command {
         /// person to start each stage.
         #[serde(default)]
         runs: bool,
-        /// When the change was made, in milliseconds since 1970.
+        /// When the change was made, in milliseconds since 1970; never 0.
         at_ms: u64,
         /// The `at_ms` of the workflow the client read, 0 when it read none:
-        /// the set is refused unless the kept one is still that one.
+        /// the set is refused unless the kept one is still that one and
+        /// `at_ms` is after it.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         expect: Option<u64>,
     },

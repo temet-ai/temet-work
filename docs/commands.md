@@ -1113,8 +1113,17 @@ kept (`0` for none):
 ```
 
 The client reads the workflow again and decides anew. The daemon that holds the issue's claim
-makes the comparison, against the workflow it holds. A set kept with `expect` that is older
-than the one kept still changes nothing, as without it.
+makes the comparison, against the workflow it holds. A set with `expect` must also be newer
+than what it read: one whose `at_ms` is not greater than `expect` is refused, so a set made at
+the same time as the kept one never passes. No set is made at `at_ms` 0, with `expect` or
+without, as 0 is what `expect` says for none.
+
+When the issue's claim has just passed from one daemon to another, the new holder may not yet
+have applied the old holder's last events. Its commit of the set is then refused as stale, and
+the set is answered `{"reply":"refused","why":"stale: issue ankh#6 is at 4, not at 3 as this
+daemon last applied it; another daemon wrote it since, so nothing of the commit was kept"}`.
+Nothing is kept; the daemon loads the store again, and the client sends the set again after
+reading the workflow.
 
 `workflow` reads one issue's workflow, or every one of a project's issues in one answer:
 
