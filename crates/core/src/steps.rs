@@ -421,9 +421,9 @@ impl World {
     /// from 1 in the order they started. After one, no number changes: a
     /// step imported before from the same machine and number (its `was`)
     /// keeps its record, and each other is put after the issue's last, in
-    /// the order they started. A step whose record the import changes gets a
-    /// version above any the issue has held, so an `expect` read before
-    /// never matches it.
+    /// the order they started. A step whose number or record the import
+    /// changes gets a version above any the issue has held, so an `expect`
+    /// read before never matches it. An open step gets a lease from now.
     pub fn import_steps(
         &self,
         by: Option<&AgentId>,
@@ -443,6 +443,21 @@ impl World {
         }
         let before: Vec<IssueStep> = self.steps_on(issue).cloned().collect();
         let top = before.iter().map(|s| s.version).max().unwrap_or(0) + 1;
+        // An open step gets a lease from now, or keeps the one its earlier
+        // import gave it, and ends as lost if no machine renews it.
+        let until = |s: &ImportedStep| {
+            s.result.is_none().then(|| {
+                before
+                    .iter()
+                    .find(|b| {
+                        b.was
+                            .as_ref()
+                            .is_some_and(|w| w.machine == *machine && w.step == s.step)
+                    })
+                    .and_then(|b| b.until_ms)
+                    .unwrap_or(self.clock.now_ms + STEP_LEASE_MS)
+            })
+        };
         let made = |s: &ImportedStep, number: u32| IssueStep {
             issue: issue.clone(),
             step: number,
@@ -451,7 +466,7 @@ impl World {
             machine: machine.clone(),
             started_ms: s.started_ms,
             ended_ms: s.ended_ms,
-            until_ms: None,
+            until_ms: until(s),
             result: s.result.clone(),
             version: top,
             again: false,
@@ -492,12 +507,13 @@ impl World {
         });
         for (n, s) in all.iter_mut().enumerate() {
             s.step = u32::try_from(n + 1).unwrap_or(u32::MAX);
-            // A step the import leaves as it was keeps its version.
-            if let Some(kept) = before.iter().find(|b| b.step == s.step)
-                && same_but_version(kept, s)
-            {
-                s.version = kept.version;
-            }
+            // A step the import leaves as it was keeps its version; one whose
+            // number or record it changes gets the new one, so an `expect`
+            // read before never matches another step at that number.
+            s.version = match before.iter().find(|b| b.step == s.step) {
+                Some(kept) if same_but_version(kept, s) => kept.version,
+                _ => top,
+            };
         }
         let same = all.len() == before.len() && all.iter().zip(&before).all(|(a, b)| a == b);
         Ok((!same).then_some(all))
@@ -689,6 +705,10 @@ impl crate::Host {
         command: &Command,
     ) -> Option<Result<Reply, String>> {
         let refused = |why| Some(Ok(Reply::Refused { why }));
+        // The leases of steps this daemon has just loaded or come to decide
+        // for are raised first, so no command is checked against a lease the
+        // old holder's renewals moved on.
+        self.raise_leases(now_ms);
         let issue = match command {
             Command::Steps {
                 issue,

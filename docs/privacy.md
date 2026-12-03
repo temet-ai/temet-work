@@ -150,7 +150,7 @@ keeps the machine and number it had there. Each start, change, end and loss is a
 in the event log, with the same record. Each `import_steps` is one event, `StepsImported`,
 holding the issue and every step it then has, each with the same record and its old machine
 and number. A renewal is no event and writes no row: the daemon that holds the issue's claim
-keeps it in memory only, so the stored `until_ms` is that of the step's start or last change.
+keeps it in memory only, so the stored `until_ms` is that of the step's start, import or last change.
 The core reads none of the body. Nothing deletes a step except a later `import_steps` for the
 same issue before any step on it was started on the daemon, which numbers the imported ones
 again. Every daemon on the database loads every issue's

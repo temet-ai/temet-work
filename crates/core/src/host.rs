@@ -585,12 +585,11 @@ impl Host {
         self.wanted_rows().contains(issue)
     }
 
-    /// Ends as lost each step whose lease passed by `now_ms`
-    /// ([`World::lapsed_steps`]), after giving a whole lease to each open
-    /// step this daemon has just loaded or come to decide for. A loss on an
-    /// issue whose events wait for its rows waits with them: it is made
-    /// again once they are read, if the step is still open.
-    fn lapse_steps(&mut self, now_ms: u64) -> Result<(), String> {
+    /// Gives a whole lease from `now_ms` to each open step this daemon has
+    /// loaded or come to decide for since it last did ([`World::raise_leases`]):
+    /// before it ends any step as lost, and before it checks a step command,
+    /// so a start never passes a step its old holder kept renewing.
+    pub(crate) fn raise_leases(&mut self, now_ms: u64) {
         if self.raise_all {
             self.raise_all = false;
             self.raise.clear();
@@ -599,6 +598,15 @@ impl Host {
             let issues = std::mem::take(&mut self.raise);
             self.world.raise_leases(now_ms, Some(&issues));
         }
+    }
+
+    /// Ends as lost each step whose lease passed by `now_ms`
+    /// ([`World::lapsed_steps`]), after giving a whole lease to each open
+    /// step this daemon has just loaded or come to decide for. A loss on an
+    /// issue whose events wait for its rows waits with them: it is made
+    /// again once they are read, if the step is still open.
+    fn lapse_steps(&mut self, now_ms: u64) -> Result<(), String> {
+        self.raise_leases(now_ms);
         let lapsed: Vec<Event> = self
             .world
             .lapsed_steps(now_ms)

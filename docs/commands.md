@@ -1230,15 +1230,17 @@ them all again from 1 in order of `started_ms`. Once it has one, no number chang
 already imported from the same machine with the same old number keeps its number and its
 record, and each other step goes after the issue's highest number, in order of `started_ms`,
 so a running client's numbers stay right. The same import sent again changes nothing. A step
-whose record an import writes gets a `version` above any the issue has held, so an `expect`
-read before the import does not match it. A step is refused, and nothing is imported, when it
+whose number or record an import changes gets a `version` above any the issue has held, so an `expect`
+read before the import does not match it. An imported step with no result gets a lease of
+three minutes from the import, kept by a later import of it, and ends as `{"lost":null}`
+unless its machine renews it. A step is refused, and nothing is imported, when it
 names no stage, when it has a result and no `ended_ms` or the other way round, or when its
 note result is not a uuid.
 
 Each of these but `steps` is refused, with the reason, when the sender is an agent or does not
 carry the person token, and each that names one issue when the issue is not one the daemon
 holds or when another daemon holds its claim, naming that daemon: `ankh#6 is worked by
-lamp-a, which holds its claim: send this to that daemon`. A daemon that has paused its work
+vimes, which holds its claim: send this to that daemon`. A daemon that has paused its work
 refuses them too. A
 body over 65,536 bytes as JSON is refused with its size. Each start, change, end and loss is an
 event, and so is each import; a client that follows the view (`watch`) is sent a `steps` reply

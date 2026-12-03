@@ -731,7 +731,7 @@ fn a_daemon_that_gains_an_issues_claim_gives_its_open_steps_a_whole_lease() {
     }];
     // Daemon a decides for ankh#6 and starts a step at T0.
     let mut a = Host::new(world(), Vec::new());
-    a.set_claims(Some(claims("lamp-a", std::slice::from_ref(&six), "")));
+    a.set_claims(Some(claims("vimes", std::slice::from_ref(&six), "")));
     a.step_command(T0, None, &start(&six, "plan", "morpork", false))
         .expect("a step command")
         .expect("logged");
@@ -739,14 +739,14 @@ fn a_daemon_that_gains_an_issues_claim_gives_its_open_steps_a_whole_lease() {
     let started: Vec<Event> = f.batch.events.into_iter().map(|(_, e)| e).collect();
     // Daemon b follows it, and refuses a renewal, naming the holder.
     let mut b = Host::new(world(), Vec::new());
-    b.set_claims(Some(claims("lamp-b", &[], "lamp-a")));
+    b.set_claims(Some(claims("carrot", &[], "vimes")));
     for e in &started {
         b.follow(T0, e).expect("followed");
     }
     let why = b
         .renew_steps(T0 + 60_000, &machine("morpork"), &renew)
         .expect_err("refused");
-    assert!(why.contains("worked by lamp-a"), "{why}");
+    assert!(why.contains("worked by vimes"), "{why}");
     // The machine renews with a every two minutes: in memory only, so no
     // batch writes the step's row.
     for m in [2, 4, 6, 8] {
@@ -766,7 +766,10 @@ fn a_daemon_that_gains_an_issues_claim_gives_its_open_steps_a_whole_lease() {
     // At T0 + 10 min the claim moves to b, which loses no step and takes the
     // next renewal.
     let at = T0 + 10 * 60_000;
-    b.set_claims(Some(claims("lamp-b", std::slice::from_ref(&six), "")));
+    b.set_claims(Some(claims("carrot", std::slice::from_ref(&six), "")));
+    // A start sent before b's next flush sees the step its machine renewed
+    // with a, though its record's lease passed seven minutes ago.
+    refused_in_the_way(&mut b, at);
     let (events, next) = flushed(&mut b, at);
     assert_eq!(lost(&events), 0, "{events:?}");
     assert_eq!(next, Some(at + STEP_LEASE_MS));
@@ -780,6 +783,29 @@ fn a_daemon_that_gains_an_issues_claim_gives_its_open_steps_a_whole_lease() {
     let (events, next) = flushed(&mut c, at + 20 * 60_000);
     assert_eq!(lost(&events), 0, "{events:?}");
     assert_eq!(next, Some(at + 20 * 60_000 + STEP_LEASE_MS));
+    c.renew_steps(at + 21 * 60_000, &machine("morpork"), &renew)
+        .expect("renewed");
+    // And one that loads it again after a failed commit, before its flush.
+    let reloaded = World::from_loaded(c.world().objects(), Default::default());
+    c.reload(reloaded);
+    refused_in_the_way(&mut c, at + 30 * 60_000);
+}
+
+/// Sends `host` a start of ankh#6's plan stage at `now_ms`, with again, and
+/// checks it is refused for step 1, which runs.
+fn refused_in_the_way(host: &mut Host, now_ms: u64) {
+    let reply = host
+        .step_command(
+            now_ms,
+            None,
+            &start(&issue("ankh", "6"), "plan", "pseudopolis", true),
+        )
+        .expect("a step command")
+        .expect("answered");
+    assert!(
+        matches!(&reply, Reply::Refused { why } if why.contains("step 1 ")),
+        "{reply:?}"
+    );
 }
 
 #[test]
@@ -787,12 +813,12 @@ fn a_daemon_that_does_not_decide_for_an_issue_neither_takes_nor_lapses_its_steps
     let six = issue("ankh", "6");
     let mut w = world();
     started(&mut w, &start(&six, "plan", "morpork", false));
-    w.claims = Some(claims("lamp-b", &[], "lamp-a"));
+    w.claims = Some(claims("carrot", &[], "vimes"));
     w.drop_undecided_leases();
     let why = run(&mut w, &start(&six, "review", "morpork", false)).expect_err("refused");
     assert_eq!(
         why,
-        "ankh#6 is worked by lamp-a, which holds its claim: send this to that daemon"
+        "ankh#6 is worked by vimes, which holds its claim: send this to that daemon"
     );
     let end = Command::EndStep {
         issue: six.clone(),
@@ -803,13 +829,13 @@ fn a_daemon_that_does_not_decide_for_an_issue_neither_takes_nor_lapses_its_steps
     assert!(run(&mut w, &end).is_err());
     assert!(w.lapsed_steps(T0 + 10 * STEP_LEASE_MS).is_empty());
     // A paused daemon holds the claim and still decides nothing.
-    let mut paused = claims("lamp-b", std::slice::from_ref(&six), "");
+    let mut paused = claims("carrot", std::slice::from_ref(&six), "");
     paused.paused = Some("its claims went unrenewed".into());
     w.claims = Some(paused);
     let why = run(&mut w, &end).expect_err("refused");
     assert!(why.contains("decides nothing now"), "{why}");
     // Holding the claim, it takes them.
-    w.claims = Some(claims("lamp-b", std::slice::from_ref(&six), ""));
+    w.claims = Some(claims("carrot", std::slice::from_ref(&six), ""));
     assert!(run(&mut w, &end).expect("taken").is_some());
 }
 
@@ -993,4 +1019,69 @@ fn an_import_after_a_live_start_is_put_after_it_and_numbers_nothing_again() {
         }],
     )
     .expect("renewed");
+}
+
+#[test]
+fn an_import_that_numbers_a_step_again_gives_it_a_version_no_earlier_read_matches() {
+    let mut w = world();
+    let six = issue("ankh", "6");
+    let import = |from: &str, steps| Command::ImportSteps {
+        issue: six.clone(),
+        machine: machine(from),
+        steps,
+    };
+    run(&mut w, &import("morpork", vec![imported(1, "plan", 100)])).expect("taken");
+    run(
+        &mut w,
+        &import("pseudopolis", vec![imported(1, "build", 200)]),
+    )
+    .expect("taken");
+    let read: Vec<(u32, u64)> = w.steps_on(&six).map(|s| (s.step, s.version)).collect();
+    assert_eq!(read.len(), 2);
+    // Quirm's earlier step moves morpork's to 2 and pseudopolis's to 3.
+    run(&mut w, &import("quirm", vec![imported(1, "refine", 50)])).expect("taken");
+    for (step, version) in read {
+        let why = run(
+            &mut w,
+            &Command::ChangeStep {
+                issue: six.clone(),
+                step,
+                set: body(json!({"acted": true})),
+                expect: Some(version),
+            },
+        )
+        .expect_err("refused");
+        assert!(why.contains(&format!("not {version}")), "{why}");
+    }
+}
+
+#[test]
+fn an_imported_open_step_holds_a_lease_and_ends_as_lost_when_not_renewed() {
+    let mut w = world();
+    let six = issue("ankh", "6");
+    let mut open = imported(1, "plan", 100);
+    open.ended_ms = None;
+    open.result = None;
+    let import = Command::ImportSteps {
+        issue: six.clone(),
+        machine: machine("morpork"),
+        steps: vec![open],
+    };
+    run(&mut w, &import).expect("taken");
+    assert_eq!(
+        w.steps[&(six.clone(), 1)].until_ms,
+        Some(T0 + STEP_LEASE_MS)
+    );
+    assert_eq!(w.steps_of(Some(&six), None, true).len(), 1);
+    // The same import a minute on changes nothing, its lease too.
+    w.clock.now_ms = T0 + 60_000;
+    assert_eq!(run(&mut w, &import).expect("taken"), None);
+    // While it holds, its stage does not start again; unrenewed, it is lost.
+    let why = run(&mut w, &start(&six, "plan", "morpork", true)).expect_err("refused");
+    assert!(why.contains("step 1"), "{why}");
+    let lapsed = w.lapsed_steps(T0 + STEP_LEASE_MS);
+    assert!(
+        matches!(&lapsed[..], [Event::StepLost { step }] if step.step == 1),
+        "{lapsed:?}"
+    );
 }

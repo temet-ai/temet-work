@@ -468,17 +468,17 @@ mod tests {
                 Object::StoppedIssue(AgentId::new("author-1")),
             ),
             (
-                ObjectKey::MachineSlots(MachineId::new("lamp")),
+                ObjectKey::MachineSlots(MachineId::new("sto-lat")),
                 Object::MachineSlots(2),
             ),
             (
                 ObjectKey::SlotHolder(twelve.clone()),
-                Object::SlotHolder(MachineId::new("lamp")),
+                Object::SlotHolder(MachineId::new("sto-lat")),
             ),
             (
                 ObjectKey::Limit(Account {
                     runtime: "claude".into(),
-                    machine: MachineId::new("lamp"),
+                    machine: MachineId::new("sto-lat"),
                     name: None,
                 }),
                 Object::Limit(Limit {
@@ -489,7 +489,7 @@ mod tests {
             (
                 ObjectKey::Usage(Account {
                     runtime: "claude".into(),
-                    machine: MachineId::new("lamp"),
+                    machine: MachineId::new("sto-lat"),
                     name: None,
                 }),
                 Object::Usage(
@@ -511,7 +511,7 @@ mod tests {
                 ObjectKey::Account("night".into()),
                 Object::Account(AccountFolder {
                     runtime: "claude".into(),
-                    machine: MachineId::new("lamp"),
+                    machine: MachineId::new("sto-lat"),
                     folder: "/home/vimes/.claude-night".into(),
                 }),
             ),
@@ -536,7 +536,7 @@ mod tests {
                     step: 3,
                     stage: "plan".into(),
                     kind: ::store::core::model::StepKind::Session,
-                    machine: MachineId::new("lamp"),
+                    machine: MachineId::new("sto-lat"),
                     started_ms: 1_764_770_000_000,
                     ended_ms: Some(1_764_770_060_000),
                     until_ms: Some(1_764_770_180_000),
@@ -546,7 +546,7 @@ mod tests {
                     version: 1,
                     again: true,
                     was: Some(::store::core::model::WasStep {
-                        machine: MachineId::new("mac"),
+                        machine: MachineId::new("pseudopolis"),
                         step: 9,
                     }),
                     body: json!({"tab": 3, "prompt": "Ring the bell"})
