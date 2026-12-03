@@ -154,6 +154,20 @@ fn an_area_on_the_jira_tracker_loads_and_the_daemon_polls_it() {
     assert!(text.contains("TEMET_WORK_SANDBOX"), "{text}");
 }
 
+/// A project on GitLab whose own file names no tracker takes its issues from
+/// GitLab's tracker. Before there was one, it showed only "no tracker".
+#[cfg(feature = "tracker-gitlab")]
+#[test]
+fn a_project_on_gitlab_loads_and_the_daemon_polls_its_gitlab_tracker() {
+    let config = "[[project]]\nid = \"watch\"\nrepo = \"gitlab:ankh-morpork/watch\"\n\
+                  path = \"/srv/watch\"\n";
+    let (text, _) =
+        round_here(&dir("start-gitlab"), config, false).unwrap_or_else(|e| panic!("{e}"));
+    // The sandbox is on, so glab is not run; the poll's failure shows it was asked.
+    assert!(text.contains("glab is not run"), "{text}");
+    assert!(!text.contains("no tracker"), "{text}");
+}
+
 /// Under a service manager that holds the socket, as systemd's socket activation does,
 /// no daemon runs until the first command: that command starts it, and the daemon
 /// answers it on the socket it was handed.

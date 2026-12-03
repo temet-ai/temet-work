@@ -84,7 +84,7 @@ publish.workspace = true
 # (`github::tracker`). `cargo run --no-default-features --features tracker`
 # builds one part alone; scripts/check-mixes builds every mix that matters.
 [features]
-default = ["tracker", "runner", "harness", "codehost", "store", "store-jsonl", "store-postgres", "mike", "tracker-github", "tracker-jira", "runner-herdr", "runner-tmux", "harness-claude", "harness-codex", "harness-gemini", "harness-opencode", "codehost-github", "codehost-gitlab", "notify", "notify-webhook", "mirror", "mirror-github"]
+default = ["tracker", "runner", "harness", "codehost", "store", "store-jsonl", "store-postgres", "mike", "tracker-github", "tracker-jira", "tracker-gitlab", "runner-herdr", "runner-tmux", "harness-claude", "harness-codex", "harness-gemini", "harness-opencode", "codehost-github", "codehost-gitlab", "notify", "notify-webhook", "mirror", "mirror-github"]
 tracker = ["dep:tracker"]
 runner = ["dep:runner"]
 harness = ["dep:harness"]
@@ -95,6 +95,7 @@ notify = ["dep:notify"]
 mirror = ["dep:mirror"]
 tracker-github = ["tracker", "github/tracker"]
 tracker-jira = ["tracker", "jira/tracker"]
+tracker-gitlab = ["tracker", "gitlab/tracker"]
 runner-herdr = ["runner", "herdr/runner"]
 runner-tmux = ["runner", "tmux/runner"]
 harness-claude = ["harness", "claude/harness"]

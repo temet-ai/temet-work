@@ -1,47 +1,241 @@
 //! Recorded `glab` output for tests: this crate's own, and the conformance
-//! crate's run of the code-host contract against [`crate::codehost::GitLab`].
-//! Behind the `fixture` feature, which no build of temet-work turns on.
+//! crate's runs of the code-host contract against [`crate::codehost::GitLab`]
+//! and of the tracker contract against [`crate::tracker::GitLab`]. Behind the
+//! `fixture` feature, which no build of temet-work turns on.
 
-use crate::codehost::Transport;
+#[cfg(feature = "codehost")]
+pub use code::{REPO, Recorded};
+#[cfg(feature = "tracker")]
+pub use issues::{BASE, Issues, LIST, MILESTONES, PROJECT};
 
-/// The project the recordings are of.
-pub const REPO: &str = "example-group/example-project";
+#[cfg(feature = "codehost")]
+mod code {
+    use crate::glab::Transport;
 
-/// Replays `glab` output made up in the shape `glab api` prints, for
-/// [`REPO`]: merge request 7, merged with a passing pipeline, and 8, open with
-/// a failed job.
-pub struct Recorded;
+    /// The project the recordings are of.
+    pub const REPO: &str = "example-group/example-project";
 
-impl Transport for Recorded {
-    fn glab(&mut self, args: &[&str]) -> Result<String, String> {
-        let base = "projects/example-group%2Fexample-project";
-        if args == ["api", &format!("{base}/merge_requests/7")] {
-            return Ok(include_str!("../tests/fixtures/mr-7-merged.json").into());
+    /// Replays `glab` output made up in the shape `glab api` prints, for
+    /// [`REPO`]: merge request 7, merged with a passing pipeline, and 8, open with
+    /// a failed job.
+    pub struct Recorded;
+
+    impl Transport for Recorded {
+        fn glab(&mut self, args: &[&str]) -> Result<String, String> {
+            let base = "projects/example-group%2Fexample-project";
+            if args == ["api", &format!("{base}/merge_requests/7")] {
+                return Ok(include_str!("../tests/fixtures/mr-7-merged.json").into());
+            }
+            if args == ["api", &format!("{base}/merge_requests/8")] {
+                return Ok(include_str!("../tests/fixtures/mr-8-failed.json").into());
+            }
+            if args
+                == [
+                    "api",
+                    &format!("{base}/pipelines/9002/jobs?scope[]=failed&per_page=100"),
+                ]
+            {
+                return Ok(include_str!("../tests/fixtures/pipeline-9002-jobs.json").into());
+            }
+            if args == ["api", &format!("{base}/pipelines?sha=4b1d0c7e&ref=main")] {
+                return Ok(include_str!("../tests/fixtures/main-pipelines.json").into());
+            }
+            if args == ["api", &format!("{base}/pipelines/9002/jobs?per_page=100")] {
+                return Ok(include_str!("../tests/fixtures/pipeline-9002-all-jobs.json").into());
+            }
+            if args == ["api", &format!("{base}/pipelines/9001/jobs?per_page=100")] {
+                return Ok(include_str!("../tests/fixtures/pipeline-9001-jobs.json").into());
+            }
+            if args == ["api", &format!("{base}/jobs/70002/trace")] {
+                return Ok(include_str!("../tests/fixtures/job-70002-trace.txt").into());
+            }
+            // The trace of job 70003 is not recorded: reading it fails.
+            Err("glab: 404 Not Found".into())
         }
-        if args == ["api", &format!("{base}/merge_requests/8")] {
-            return Ok(include_str!("../tests/fixtures/mr-8-failed.json").into());
+    }
+}
+
+#[cfg(feature = "tracker")]
+mod issues {
+    use crate::glab::Transport;
+    use serde_json::{Value, json};
+    use std::collections::BTreeMap;
+    use std::sync::{Arc, Mutex};
+
+    pub const PROJECT: &str = "ankh-morpork/watch";
+    pub const BASE: &str = "projects/ankh-morpork%2Fwatch";
+    pub const LIST: &str = "issues?state=opened&issue_type=issue&order_by=created_at&sort=asc\
+                    &per_page=100&page=";
+    pub const MILESTONES: &str = "milestones?state=active&include_ancestors=true&per_page=100";
+    const ISSUES_PAGE_1: &str = include_str!("../tests/fixtures/tracker-issues-page-1.json");
+    const MILESTONES_FIXTURE: &str = include_str!("../tests/fixtures/tracker-milestones.json");
+
+    type Seen = Arc<Mutex<Vec<Vec<String>>>>;
+
+    /// A `glab api` call, read back from its arguments.
+    struct Call {
+        method: String,
+        path: String,
+        fields: BTreeMap<String, String>,
+    }
+
+    fn read(args: &[&str]) -> Call {
+        assert_eq!(args.first(), Some(&"api"), "{args:?}");
+        let mut call = Call {
+            method: "GET".into(),
+            path: String::new(),
+            fields: BTreeMap::new(),
+        };
+        let mut rest = args[1..].iter();
+        while let Some(a) = rest.next() {
+            match *a {
+                "-X" => call.method = rest.next().expect("a method").to_string(),
+                "--raw-field" | "--field" => {
+                    let (k, v) = rest
+                        .next()
+                        .and_then(|f| f.split_once('='))
+                        .expect("key=value");
+                    call.fields.insert(k.into(), v.into());
+                }
+                path => call.path = path.into(),
+            }
         }
-        if args
-            == [
-                "api",
-                &format!("{base}/pipelines/9002/jobs?scope[]=failed&per_page=100"),
-            ]
-        {
-            return Ok(include_str!("../tests/fixtures/pipeline-9002-jobs.json").into());
+        call
+    }
+
+    /// GitLab issues replayed from output recorded in the shape `glab api` prints, for
+    /// the made-up project `ankh-morpork/watch`: its open issues 3, 5 and 8, a
+    /// closed issue 1, and its milestones and its group's. A write changes what
+    /// later reads give, as GitLab does. Every run is noted.
+    #[derive(Clone)]
+    pub struct Issues {
+        seen: Seen,
+        issues: Arc<Mutex<Vec<Value>>>,
+    }
+
+    impl Issues {
+        /// The project as recorded, with no run noted yet.
+        pub fn new() -> Self {
+            let mut issues: Vec<Value> = serde_json::from_str(ISSUES_PAGE_1).expect("json");
+            issues.push(
+                json!({"iid": 1, "title": "Find the dragon", "description": "",
+            "state": "closed", "milestone": null}),
+            );
+            Self {
+                seen: Seen::default(),
+                issues: Arc::new(Mutex::new(issues)),
+            }
         }
-        if args == ["api", &format!("{base}/pipelines?sha=4b1d0c7e&ref=main")] {
-            return Ok(include_str!("../tests/fixtures/main-pipelines.json").into());
+
+        /// Every `glab` run so far, each as its arguments.
+        pub fn seen(&self) -> Vec<Vec<String>> {
+            self.seen.lock().expect("lock").clone()
         }
-        if args == ["api", &format!("{base}/pipelines/9002/jobs?per_page=100")] {
-            return Ok(include_str!("../tests/fixtures/pipeline-9002-all-jobs.json").into());
+
+        fn issue(&self, key: &str) -> Option<usize> {
+            let iid: u64 = key.parse().ok()?;
+            self.issues
+                .lock()
+                .expect("lock")
+                .iter()
+                .position(|i| i["iid"] == iid)
         }
-        if args == ["api", &format!("{base}/pipelines/9001/jobs?per_page=100")] {
-            return Ok(include_str!("../tests/fixtures/pipeline-9001-jobs.json").into());
+    }
+
+    const NOT_FOUND: &str = "glab: 404 Not found (HTTP 404)";
+
+    impl Transport for Issues {
+        fn glab(&mut self, args: &[&str]) -> Result<String, String> {
+            self.seen
+                .lock()
+                .expect("lock")
+                .push(args.iter().map(ToString::to_string).collect());
+            let call = read(args);
+            let Some(rest) = call.path.strip_prefix(&format!("{BASE}/")) else {
+                return Err("glab: 404 Project Not Found (HTTP 404)".into());
+            };
+            let at = |s: &str| rest.strip_prefix(s);
+            match (call.method.as_str(), rest) {
+                ("GET", MILESTONES) => Ok(MILESTONES_FIXTURE.into()),
+                ("GET", _) if at(LIST).is_some() => {
+                    if at(LIST) != Some("1") {
+                        return Ok("[]".into());
+                    }
+                    let mut open: Vec<Value> = self
+                        .issues
+                        .lock()
+                        .expect("lock")
+                        .iter()
+                        .filter(|i| i["state"] == "opened")
+                        .cloned()
+                        .collect();
+                    open.sort_by_key(|i| i["iid"].as_u64());
+                    Ok(Value::from(open).to_string())
+                }
+                ("POST", "issues") => {
+                    let mut issues = self.issues.lock().expect("lock");
+                    let iid = issues
+                        .iter()
+                        .filter_map(|i| i["iid"].as_u64())
+                        .max()
+                        .unwrap_or(0)
+                        + 1;
+                    let milestone = match call.fields.get("milestone_id") {
+                        None => Value::Null,
+                        Some(id) => {
+                            let all: Vec<Value> =
+                                serde_json::from_str(MILESTONES_FIXTURE).expect("json");
+                            all.into_iter()
+                                .find(|m| m["id"].as_u64() == id.parse().ok())
+                                .ok_or_else(|| "glab: 400 Bad Request (HTTP 400)".to_string())?
+                        }
+                    };
+                    let made = json!({"iid": iid, "title": call.fields["title"],
+                    "description": call.fields["description"], "state": "opened",
+                    "milestone": milestone});
+                    issues.push(made.clone());
+                    Ok(made.to_string())
+                }
+                (method, _) => {
+                    let (key, notes) = match rest.strip_prefix("issues/") {
+                        Some(k) => match k.strip_suffix("/notes") {
+                            Some(k) => (k, true),
+                            None => (k, false),
+                        },
+                        None => return Err(format!("unrecorded: {args:?}")),
+                    };
+                    let i = self.issue(key).ok_or_else(|| NOT_FOUND.to_string())?;
+                    let mut issues = self.issues.lock().expect("lock");
+                    match (method, notes) {
+                        ("GET", false) => Ok(issues[i].to_string()),
+                        ("POST", true) => {
+                            Ok(json!({"id": 9001, "body": call.fields["body"]}).to_string())
+                        }
+                        ("PUT", false) => {
+                            for (k, v) in &call.fields {
+                                match (k.as_str(), v.as_str()) {
+                                    ("title", t) => issues[i]["title"] = t.into(),
+                                    ("state_event", "close") => {
+                                        issues[i]["state"] = "closed".into()
+                                    }
+                                    ("state_event", "reopen") => {
+                                        issues[i]["state"] = "opened".into();
+                                    }
+                                    _ => return Err(format!("unrecorded: {args:?}")),
+                                }
+                            }
+                            Ok(issues[i].to_string())
+                        }
+                        _ => Err(format!("unrecorded: {args:?}")),
+                    }
+                }
+            }
         }
-        if args == ["api", &format!("{base}/jobs/70002/trace")] {
-            return Ok(include_str!("../tests/fixtures/job-70002-trace.txt").into());
+    }
+
+    impl Default for Issues {
+        fn default() -> Self {
+            Self::new()
         }
-        // The trace of job 70003 is not recorded: reading it fails.
-        Err("glab: 404 Not Found".into())
     }
 }

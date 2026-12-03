@@ -916,6 +916,40 @@ project offers are its unreleased, unarchived versions. An issue depends on the 
 names on a line starting "Depends on" and on those that block it with an "is blocked by" link.
 Closing an issue takes the transition that leads to a Done status.
 
+## GitLab tracker
+
+A project whose `repo` starts with `gitlab:` takes its issues from that GitLab project when its
+own file names no other tracker. Any project can name GitLab as its tracker in its project
+file, with the full path, every namespace included, of the GitLab project that holds its
+issues:
+
+```toml
+# .temet-work/config.toml
+[project]
+tracker = "gitlab"  # the tracker that holds its issues, by its id in this build; the code host's own tracker when left out
+tracker_project = "ankh-morpork/watch"  # the tracker's name for the project, such as a project key; the repository's name when left out
+```
+
+`tracker_project` is needed only when the issues are kept in another GitLab project than the
+repository. An area names a GitLab project the same way, in the machine file, with
+`tracker = "gitlab"` and its full path as `tracker_project`.
+
+The service runs `glab api`, as the GitLab code host does: `glab` signed in (`glab auth
+login`) for the daemon's user, `GITLAB_HOST` for a host other than the one `glab` uses by
+default, and no token in either file. Open issues are the project's open issues of the type
+issue; incidents, test cases and tasks are left out. A project with 1,000 or more open issues
+is not read and is listed as a problem, since a list cut short would read as the issues left
+out being closed. An issue's milestone is its GitLab milestone, the project's own or one of its
+groups', so a group's `milestones = ["Night shift"]` names either. The milestones the project
+offers are the active ones of the project and its groups; GitLab before 16.7 lists only the
+project's own, and there an issue in a group milestone names one the project does not offer.
+An issue depends on the issues its text names on a line starting "Depends on": `#12` in the
+same project, and `ankh-morpork/watch#12` in another, by its full path. GitLab's issue links
+and merge request references such as `!12` are not read. The loop's comments are added as
+notes, closing and reopening set the issue's state, a person's refine sets its title, and an
+investigator's issue is filed in the project, in its milestone. GitLab has no webhook channel
+here, so a GitLab project is read every `sync_every`.
+
 ## GitLab code host
 
 A project whose merge requests are on GitLab says so in its `repo`, with the full path and
@@ -930,8 +964,12 @@ path = "/home/vimes/src/rota"  # the person's own checkout of the repository on 
 authors = 2  # how many authors work at once, each in a git worktree temet-work makes of path; "main" for one author in path itself
 ```
 
-temet-work has no GitLab tracker, so the project's own file names one: `tracker = "jira"`, or
-`tracker = "github"` with the GitHub repository as `tracker_project`.
+Its issues are read from GitLab ("GitLab tracker", above) unless the project's own file names
+another tracker: `tracker = "jira"`, or `tracker = "github"` with the GitHub repository as
+`tracker_project`. Builds before the GitLab tracker took no issues from such a project and
+listed the problem `no tracker "gitlab" in this build` instead, so a GitLab project that was
+listed in a group's `projects` then starts being worked once the daemon is upgraded. To keep
+one idle, take it out of every group's `projects`.
 
 The service runs `glab`, so `glab` must be signed in (`glab auth login`) for the daemon's
 user, and no token goes in either file. It reaches the host `glab` uses by default; for

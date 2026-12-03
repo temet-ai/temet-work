@@ -14,7 +14,7 @@ and a reviewer in turn, as Claude Code, Codex, Gemini CLI or opencode sessions i
 [herdr-core](https://herdr.dev), a terminal server, and starts the next issue as soon as a
 work folder is free. When the review rounds run out, an arbiter agent rules instead of
 waiting for you, and you can overturn the ruling afterwards. It is for a developer whose
-issues are in GitHub or Jira and whose code is on GitHub or GitLab.
+issues are in GitHub, GitLab or Jira and whose code is on GitHub or GitLab.
 
 **Status:** alpha, built from source; there is no release yet. It runs on Linux, and a work
 folder can be on a Mac.

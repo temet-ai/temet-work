@@ -1,45 +1,13 @@
 //! GitLab merge requests and their pipelines, through the `glab` command, so it
 //! uses the sign-in `glab` already has. Tests replay recorded `glab` output
 //! through [`Transport`] (`crate::fixture`); the conformance crate's live run
-//! reads a public project and never writes.
-//!
-//! While `TEMET_WORK_SANDBOX` is set to anything but empty, as it is in every
-//! test run, the real transport runs nothing.
+//! reads a public project and never writes. How `glab` is run is in
+//! [`crate::glab`].
 
+pub use crate::glab::{Cli, Transport};
+use crate::glab::{Failure, classify, encode, host_name};
 use ::codehost::{BlockingCodeHost, CheckRun, Checks, CodeHostError, Pull, PullState, RunState};
 use serde_json::Value;
-
-/// Runs `glab` with arguments and returns what it printed.
-pub trait Transport: Send {
-    /// Runs `glab args…`; the error is what `glab` printed to stderr.
-    fn glab(&mut self, args: &[&str]) -> Result<String, String>;
-}
-
-/// The real `glab`.
-pub struct Cli;
-
-impl Transport for Cli {
-    fn glab(&mut self, args: &[&str]) -> Result<String, String> {
-        if std::env::var_os("TEMET_WORK_SANDBOX").is_some_and(|v| !v.is_empty()) {
-            return Err("TEMET_WORK_SANDBOX is set: glab is not run".into());
-        }
-        let out = std::process::Command::new("glab")
-            .args(args)
-            .output()
-            .map_err(|e| format!("cannot run glab: {e}"))?;
-        if out.status.success() {
-            Ok(String::from_utf8_lossy(&out.stdout).into_owned())
-        } else {
-            let err = String::from_utf8_lossy(&out.stderr);
-            let err = if err.trim().is_empty() {
-                String::from_utf8_lossy(&out.stdout)
-            } else {
-                err
-            };
-            Err(err.trim().to_string())
-        }
-    }
-}
 
 /// The GitLab service.
 pub struct GitLab {
@@ -56,20 +24,6 @@ impl Default for GitLab {
     }
 }
 
-/// A repository's full path as one API path segment: `group/sub/project`
-/// becomes `group%2Fsub%2Fproject`.
-fn encode(repo: &str) -> String {
-    let mut out = String::new();
-    for b in repo.bytes() {
-        if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'~') {
-            out.push(char::from(b));
-        } else {
-            out.push_str(&format!("%{b:02X}"));
-        }
-    }
-    out
-}
-
 impl GitLab {
     /// A GitLab code host that runs `glab` through `transport`, on gitlab.com.
     pub fn with(transport: Box<dyn Transport>) -> Self {
@@ -82,37 +36,17 @@ impl GitLab {
     /// The same code host on `host`: a name, or an address whose scheme is
     /// dropped. An empty one leaves it as it was.
     pub fn host(mut self, host: &str) -> Self {
-        let host = host
-            .trim()
-            .trim_start_matches("https://")
-            .trim_start_matches("http://")
-            .trim_end_matches('/');
-        if !host.is_empty() {
-            self.host = host.to_string();
+        if let Some(host) = host_name(host) {
+            self.host = host;
         }
         self
     }
 
     fn run(&mut self, args: &[&str]) -> Result<String, CodeHostError> {
-        self.transport.glab(args).map_err(|e| {
-            let lower = e.to_lowercase();
-            // A status stands alone: a number inside a URL is not one.
-            let status = |code: &str| {
-                lower
-                    .split_whitespace()
-                    .any(|w| w.trim_matches(|c: char| !c.is_ascii_alphanumeric()) == code)
-            };
-            if status("404") || lower.contains("not found") {
-                CodeHostError::NotFound(e)
-            } else if status("401")
-                || status("403")
-                || lower.contains("permission")
-                || lower.contains("unauthorized")
-            {
-                CodeHostError::Denied(e)
-            } else {
-                CodeHostError::Other(e)
-            }
+        self.transport.glab(args).map_err(|e| match classify(e) {
+            Failure::NotFound(e) => CodeHostError::NotFound(e),
+            Failure::Denied(e) => CodeHostError::Denied(e),
+            Failure::Other(e) => CodeHostError::Other(e),
         })
     }
 }

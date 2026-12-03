@@ -6,17 +6,20 @@ rust-version.workspace = true
 license.workspace = true
 publish.workspace = true
 
-# The part this service serves, its module of the same name. On here; the root
-# package turns it on with its own feature.
+# The parts this service serves, each its module of the same name. On here; the
+# root package turns each on with its own feature.
 [features]
-default = ["codehost"]
+default = ["codehost", "tracker"]
 codehost = ["dep:codehost"]
+tracker = ["dep:tracker"]
 # The recorded `glab` the service's tests and the conformance crate run the
-# code host against (src/fixture.rs). Never on in a build of temet-work.
-fixture = ["codehost"]
+# code host and the tracker against (src/fixture.rs). Never on in a build of
+# temet-work.
+fixture = ["codehost", "tracker"]
 
 [dependencies]
 codehost = { workspace = true, optional = true }
+tracker = { workspace = true, optional = true }
 serde_json.workspace = true
 
 [lints]
