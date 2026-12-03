@@ -809,8 +809,8 @@ pub struct Runners {
     pauses: deliver::Pauses,
     /// The agents whose last sends were held, typing nothing, because the
     /// input box held text or a dialog was open. One held
-    /// [`deliver::HOLD_POLLS`] times in a row is listed under Problems. In
-    /// memory only.
+    /// [`deliver::HOLD_POLLS`] times in a row is listed under Problems, until
+    /// a send goes or its terminal reports a turn. In memory only.
     held: BTreeMap<String, Hold>,
     /// When each agent whose last send was held is sent to again: a hold is
     /// polled every [`SEND_AGAIN_MS`], whatever its terminal reports between.
@@ -3230,9 +3230,12 @@ impl Part for Runners {
                     self.resumed.remove(&agent);
                 }
                 // A turn began, as after a person pressed Enter on what a
-                // send left in the box.
+                // send left in the box, or on their own draft that held a
+                // send: neither the stuck text nor the hold is there now.
                 if u.status == Status::Working {
                     self.stuck.remove(&agent);
+                    self.held.remove(&agent);
+                    self.hold_until.remove(&agent);
                 }
                 self.terminals
                     .insert(agent.clone(), (i, u.terminal.clone()));

@@ -904,6 +904,31 @@ fn resume_run(runtime: &dyn Harness, brief: &Brief, resume: &Resume) -> ResumeRu
 mod tests {
     use super::*;
 
+    /// A runtime that reads its input box: an empty box is all it knows.
+    struct Checked;
+
+    impl Harness for Checked {
+        fn id(&self) -> &'static str {
+            "checked"
+        }
+        fn program(&self, brief: &Brief) -> Program {
+            FakeHarness.program(brief)
+        }
+        fn input_check(&self) -> Option<InputCheck> {
+            Some(InputCheck(|_| InputBox::Empty))
+        }
+    }
+
+    #[test]
+    fn each_runtime_with_a_check_lists_it_under_its_id_and_one_without_is_left_out() {
+        let mut part = Harnesses::default();
+        part.add(Box::new(FakeHarness));
+        part.add(Box::new(Checked));
+        let checks = Part::input_checks(&part);
+        assert_eq!(checks.keys().collect::<Vec<_>>(), vec!["checked"]);
+        assert_eq!(checks["checked"].read("any screen"), InputBox::Empty);
+    }
+
     #[test]
     fn turns_a_start_into_a_program_to_run() {
         use temet_work_core::Event;

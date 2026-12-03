@@ -282,3 +282,55 @@ fn an_agent_whose_runtime_has_no_check_is_sent_to_without_one() {
     assert_eq!(carry_out_here(&mut part, &fix(), &w, 0), told(&w));
     assert_eq!(sends(&fake), 1);
 }
+
+/// 27 November 2026 at `hh:mm` in UTC, the zone tests run in, in
+/// milliseconds since 1970.
+fn nov27(hh: i8, mm: i8) -> u64 {
+    let ms = jiff::tz::TimeZone::UTC
+        .to_zoned_datetime(jiff::civil::date(2026, 11, 27).at(hh, mm, 0, 0))
+        .expect("a time")
+        .timestamp()
+        .as_millisecond();
+    u64::try_from(ms).expect("after 1970")
+}
+
+/// The part's due at `now_ms`, with its events applied to `w`.
+fn due_applied(part: &mut Runners, w: &mut World, now_ms: u64) -> Option<String> {
+    let due = due_here(part, w, now_ms);
+    for e in &due.events {
+        w.apply(e);
+    }
+    due.problem
+}
+
+#[test]
+fn a_held_continue_is_no_problem_once_a_person_sends_the_box_and_the_agent_works() {
+    let mut w = world(true);
+    let (mut part, mut fake) = started(&mut w);
+    let t1 = TerminalId(T1.into());
+    fake.end_in_error(&t1, "You've hit your 5-hour limit · resets 5:40pm");
+    due_applied(&mut part, &mut w, nov27(16, 50));
+    fake.show_input(&t1, Some("a person's draft"));
+    let due = nov27(17, 41);
+    let mut problem = None;
+    for n in 0..u64::from(deliver::HOLD_POLLS) {
+        problem = due_applied(&mut part, &mut w, due + n * SEND_AGAIN_MS);
+    }
+    assert_eq!(
+        problem.as_deref(),
+        Some("author-1: input box holds unsent text"),
+        "the continue was held each time"
+    );
+    assert_eq!(typed(&fake), vec![], "no continue was typed");
+
+    // The person presses Enter on their draft: the box empties and a turn starts.
+    fake.show_input(&t1, Some(""));
+    fake.work(&t1);
+    let after = due_applied(&mut part, &mut w, due + 3 * SEND_AGAIN_MS);
+    assert_eq!(after, None, "the box was sent, so the hold is over");
+    assert_eq!(
+        typed(&fake),
+        vec![],
+        "and no continue follows the person's turn"
+    );
+}
