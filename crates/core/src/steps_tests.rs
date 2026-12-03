@@ -877,6 +877,59 @@ fn a_step_written_while_its_issues_events_wait_for_its_rows_is_refused() {
 }
 
 #[test]
+fn a_done_issues_steps_are_imported_under_its_projects_holder_and_none_starts_there() {
+    let seven = issue("ankh", "7");
+    let ankh = ProjectId::new("ankh");
+    let mut w = world();
+    w.apply(&Event::IssueSynced {
+        issue: seven.clone(),
+        title: "The lamp on Treacle Mine Road 7".into(),
+        milestone: None,
+        depends_on: Vec::new(),
+        order: 1,
+        closed: true,
+    });
+    let import = Command::ImportSteps {
+        issue: seven.clone(),
+        machine: machine("morpork"),
+        steps: vec![imported(1, "plan", 100), imported(2, "build", 300)],
+    };
+    // Another daemon holds the project, which covers its done issues.
+    w.claims = Some(Claims {
+        daemon: "carrot".into(),
+        others: [(Stream::Project(ankh.clone()), "vimes".to_string())].into(),
+        ..Claims::default()
+    });
+    let why = run(&mut w, &import).expect_err("held by vimes");
+    assert!(
+        why.contains("ankh#7 is worked by vimes, which holds its claim"),
+        "{why}"
+    );
+    // Paused, the holder imports nothing.
+    let mut held = Claims {
+        daemon: "carrot".into(),
+        projects: [ankh.clone()].into(),
+        ..Claims::default()
+    };
+    held.paused_projects
+        .insert(ankh.clone(), "an event this build cannot read".into());
+    w.claims = Some(held.clone());
+    let why = run(&mut w, &import).expect_err("paused");
+    assert!(why.contains("paused ankh's work"), "{why}");
+    // The holder imports them, though no daemon claims the issue.
+    held.paused_projects.clear();
+    w.claims = Some(held);
+    assert!(
+        matches!(run(&mut w, &import), Ok(Some(Event::StepsImported { .. }))),
+        "imported"
+    );
+    assert_eq!(w.steps_of(Some(&seven), None, false).len(), 2);
+    // A stage starts on no done issue, which no daemon decides for.
+    let why = run(&mut w, &start(&seven, "plan", "morpork", false)).expect_err("done");
+    assert!(why.contains("does not hold the claim on ankh#7"), "{why}");
+}
+
+#[test]
 fn an_import_gives_versions_above_any_the_issue_held_and_refuses_a_step_that_disagrees() {
     let mut w = world();
     let six = issue("ankh", "6");

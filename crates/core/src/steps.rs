@@ -26,8 +26,8 @@ use crate::command::Command;
 use crate::event::Event;
 use crate::ids::{AgentId, IssueId, MachineId, ProjectId};
 use crate::model::{
-    ImportedStep, IssueStep, STEP_BODY_BYTES, STEP_LEASE_MS, STEP_ONCE_MS, StepRef, StepResult,
-    WasStep,
+    ImportedStep, IssueStep, STEP_BODY_BYTES, STEP_LEASE_MS, STEP_ONCE_MS, Stage, StepRef,
+    StepResult, WasStep,
 };
 use crate::reply::Reply;
 use crate::stream::Stream;
@@ -218,6 +218,36 @@ impl World {
         if self.decides(&on) {
             return None;
         }
+        self.not_holding(issue)
+    }
+
+    /// Why this daemon imports no step of done `issue`, which no daemon
+    /// claims: it does not write its stream ([`World::writes`]), as the holder
+    /// of its project does, or its work is paused. None when it writes it.
+    fn not_writing_history(&self, issue: &IssueId) -> Option<String> {
+        let claims = self.claims.as_ref()?;
+        let on = Stream::Issue(issue.clone());
+        let paused = claims.paused.is_some() || claims.paused_projects.contains_key(&issue.project);
+        if !paused && self.writes(&on) {
+            return None;
+        }
+        let project = Stream::Project(issue.project.clone());
+        match claims
+            .others
+            .get(&on)
+            .or_else(|| claims.others.get(&project))
+        {
+            Some(holder) if !paused => Some(format!(
+                "{issue} is worked by {holder}, which holds its claim: send this to that daemon"
+            )),
+            _ => self.not_holding(issue),
+        }
+    }
+
+    /// Why this daemon holds no claim it would write `issue`'s steps under:
+    /// its work is paused, the project's is, or who holds the issue.
+    fn not_holding(&self, issue: &IssueId) -> Option<String> {
+        let on = Stream::Issue(issue.clone());
         let claims = self.claims.as_ref()?;
         Some(if let Some(why) = &claims.paused {
             format!("this daemon decides nothing now ({why}), so it keeps no step of {issue}")
@@ -247,10 +277,17 @@ impl World {
         issue: &IssueId,
     ) -> Result<(), String> {
         writer_refusal(by, command)?;
-        if !self.issues.contains_key(issue) {
+        let Some(i) = self.issues.get(issue) else {
             return Err(format!("there is no issue {issue}"));
-        }
-        match self.not_deciding(issue) {
+        };
+        // A done issue's steps are the history of its work, which no daemon
+        // claims: the one that writes its stream imports them.
+        let history = i.stage == Stage::Done && matches!(command, Command::ImportSteps { .. });
+        match if history {
+            self.not_writing_history(issue)
+        } else {
+            self.not_deciding(issue)
+        } {
             Some(why) => Err(why),
             None => Ok(()),
         }
@@ -755,11 +792,8 @@ impl crate::Host {
             | Command::ImportSteps { issue, .. } => issue.clone(),
             _ => return None,
         };
-        if self.waits_for_rows(&issue) {
-            return refused(format!(
-                "{issue}'s events wait for its rows to be read from the store: send this again \
-                 in a moment"
-            ));
+        if let Some(why) = self.rows_wait(by, command) {
+            return refused(why);
         }
         let events = match self.world().events(by, command) {
             Ok(events) => events,

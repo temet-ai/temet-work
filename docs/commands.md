@@ -1067,7 +1067,9 @@ the note again with it. `--replaces` names an earlier note on the same issue tha
 replaces, and reads leave the replaced one out.
 
 An agent may note only on the open issue it works on, and not the same text twice; a person
-or an outside client may note on any open issue. A done issue takes no notes. A note holds at
+or an outside client may note on any issue, a done one too, as the history of its work. A
+note on a done issue whose notes the daemon has not read from the database is refused until
+they are read, so its id is checked against them: send it again a moment later. A note holds at
 most 1,000,000 bytes of text, what the database's search index takes; a brief cuts a long note
 short and names the command that prints it whole.
 The daemon refuses a note it cannot keep and says why.
@@ -1171,8 +1173,9 @@ naming the step in the way (`step 1`), while a step of the same stage on the iss
 result and its `until_ms` has not passed; and, unless `again`, when the stage's last step
 started under 60 s ago. A new step's `until_ms` is its start plus three minutes. `version` is
 1 at the start and goes up by one at each change, at the end and at a loss; a renewal leaves it.
-A start, a change or an end answered while the issue's events wait for its rows from the
-database (a done issue reopened) is refused until they are read: send it again a moment later.
+A start, a change, an end or an import answered while the issue's events wait for its rows
+from the database (a done issue reopened, or noted on) is refused until they are read: send it
+again a moment later. No stage starts on a done issue, which no daemon claims.
 
 `change_step` sets top-level fields of the step's body; `null` removes one, and a field it does
 not name stays. It still applies after the step has ended. `end_step` ends the step with its
@@ -1240,8 +1243,9 @@ note result is not a uuid.
 Each of these but `steps` is refused, with the reason, when the sender is an agent or does not
 carry the person token, and each that names one issue when the issue is not one the daemon
 holds or when another daemon holds its claim, naming that daemon: `ankh#6 is worked by
-vimes, which holds its claim: send this to that daemon`. A daemon that has paused its work
-refuses them too. A
+vimes, which holds its claim: send this to that daemon`. An import on a done issue goes to
+the daemon that holds its project, and is refused naming another that does. A daemon that
+has paused its work refuses them too. A
 body over 65,536 bytes as JSON is refused with its size. Each start, change, end and loss is an
 event, and so is each import; a client that follows the view (`watch`) is sent a `steps` reply
 with the one step, or with every step of the issue for an import.

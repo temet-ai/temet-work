@@ -742,6 +742,13 @@ impl Snapshot {
         Self(world.clone())
     }
 
+    /// The copy with `id`'s rows `read` from the store put back
+    /// ([`World::with_held_out`]): the store holds them, so the next batch
+    /// does not write them again.
+    pub fn with_held_out(&mut self, id: &IssueId, read: Loaded) {
+        self.0.with_held_out(id, read);
+    }
+
     /// What changed in `now` since this copy was taken, or last brought up to
     /// date; the copy is brought up to date with it. It compares each object
     /// with its copy and clones only those that differ.

@@ -27,8 +27,10 @@ impl World {
     /// answer, or why it is refused.
     ///
     /// An agent may note only on the open issue it works on, and not the same
-    /// text twice; a person or an outside client on any open issue. A done
-    /// issue takes none, since its notes are read from the store.
+    /// text twice; a person or an outside client on any issue, a done one
+    /// too, as the history of its work (`temet move-state` sends the results
+    /// TemeT kept in files so). A done issue's notes the daemon loaded
+    /// without are read in before one is checked ([`crate::Host::rows_wait`]).
     pub fn note(&self, by: Option<&AgentId>, command: &Command) -> Result<Option<Note>, String> {
         let Command::Note {
             issue,
@@ -59,10 +61,10 @@ impl World {
         let Some(i) = self.issues.get(issue) else {
             return Err(format!("there is no issue {issue}"));
         };
-        if i.stage == Stage::Done {
+        if i.stage == Stage::Done && by.is_some() {
             return Err(format!(
-                "{issue} is done, so it takes no more notes; temet-work notes {issue} prints the \
-                 ones it has"
+                "{issue} is done, so its agents note nothing more on it; temet-work notes \
+                 {issue} prints the ones it has"
             ));
         }
         if text.is_empty() {

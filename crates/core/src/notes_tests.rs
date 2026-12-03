@@ -170,10 +170,17 @@ fn a_note_it_cannot_keep_is_refused_with_the_reason() {
         let why = send(&mut world, Some(by), &command).expect_err(says);
         assert!(why.contains(says), "{says}: {why}");
     }
-    // A done issue takes none, from anyone.
+    // A done issue takes none from its agents, and a person's as its history.
     world.issues.get_mut(&ankh("2")).expect("issue 2").stage = Stage::Done;
-    let why = send(&mut world, None, &note("2", 6, "finding", "Closed")).expect_err("done");
+    let why = send(
+        &mut world,
+        Some("author-2"),
+        &note("2", 6, "finding", "Closed"),
+    )
+    .expect_err("done");
     assert!(why.contains("is done"), "{why}");
+    let kept = send(&mut world, None, &note("2", 7, "finding", "Closed")).expect("history");
+    assert_eq!(kept.len(), 1, "{kept:?}");
 }
 
 /// Note `n` on ankh#1 by `by` of `role`, written at applied count `at`.
@@ -440,6 +447,53 @@ fn a_reopened_issue_loaded_without_its_rows_is_worked_again_with_its_earlier_not
     host.handle(1, synced("2", false)).expect("handled");
     assert!(host.wanted_rows().is_empty());
     assert_ne!(host.world().issues[&ankh("2")].stage, Stage::Done);
+}
+
+#[test]
+fn a_note_on_a_done_issue_loaded_without_its_notes_waits_for_them_and_is_kept_once() {
+    let mut world = in_review();
+    let first = note("2", 1, "finding", "The lamp needs oil");
+    send(&mut world, None, &first).expect("recorded");
+    world.apply(&synced("2", true));
+    let kept = world.objects();
+    let loaded = World::from_loaded(kept.clone().without_done_plans(), BTreeMap::new());
+    let mut host = crate::host::Host::new(loaded, Vec::new());
+    host.rows_left_in_store();
+    assert!(host.world().notes_on(&ankh("2")).is_empty());
+
+    // A person's note asks for the issue's rows and waits for them; an
+    // agent's is not asked for, as the issue refuses it.
+    assert_eq!(
+        host.rows_wait(Some(&AgentId::new("author-2")), &first),
+        None
+    );
+    assert!(host.wanted_rows().is_empty());
+    let why = host.rows_wait(None, &first).expect("waits");
+    assert!(why.contains("wait for its rows"), "{why}");
+    assert_eq!(
+        host.wanted_rows(),
+        std::collections::BTreeSet::from([ankh("2")])
+    );
+    host.rows_read(2, &ankh("2"), Some(kept)).expect("read");
+    assert!(host.wanted_rows().is_empty());
+    assert_eq!(host.rows_wait(None, &first), None);
+    // The rows read are the store's: the next batch writes none of them.
+    let flushed = host.flush(3).expect("flushed");
+    assert!(
+        !flushed
+            .batch
+            .changes
+            .put
+            .keys()
+            .any(|k| matches!(k, crate::objects::ObjectKey::Note(_))),
+        "{:?}",
+        flushed.batch.changes
+    );
+
+    // Sent again, the same note records nothing; a new one is kept.
+    assert_eq!(host.world().note(None, &first), Ok(None));
+    let second = note("2", 2, "finding", "The oil came from the Ankh");
+    assert!(matches!(host.world().note(None, &second), Ok(Some(_))));
 }
 
 #[test]

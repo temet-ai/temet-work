@@ -363,6 +363,9 @@ pub struct Host {
     /// The done issues the world was loaded without the rows of, which its
     /// store still keeps ([`Host::rows_left_in_store`]).
     rows_out: BTreeSet<crate::ids::IssueId>,
+    /// Those of them a note asked the rows of ([`Host::rows_wait`]), which
+    /// are read like a reopened issue's.
+    rows_asked: BTreeSet<crate::ids::IssueId>,
     /// The events that reopen one of those issues, and the events on its
     /// stream after them, set aside in order until [`Host::rows_read`].
     parked: Vec<Event>,
@@ -463,6 +466,7 @@ impl Host {
             notices: false,
             told_problems: None,
             rows_out: BTreeSet::new(),
+            rows_asked: BTreeSet::new(),
             parked: Vec::new(),
             followed_parked: Vec::new(),
             raise_all: true,
@@ -583,6 +587,38 @@ impl Host {
     /// ([`Host::rows_read`]): a step written now would not see them.
     pub(crate) fn waits_for_rows(&self, issue: &crate::ids::IssueId) -> bool {
         self.wanted_rows().contains(issue)
+    }
+
+    /// Why `command` from `by` waits for its issue's rows, which the daemon
+    /// then reads: a step write, or a person's or outside client's note, on
+    /// an issue whose events wait for them, or a note on a done issue loaded
+    /// without its notes, whose rows it asks for now so the note is checked
+    /// against the ones its store keeps. None when it goes ahead.
+    pub fn rows_wait(
+        &mut self,
+        by: Option<&crate::ids::AgentId>,
+        command: &crate::command::Command,
+    ) -> Option<String> {
+        use crate::command::Command;
+        let issue = match command {
+            Command::Note { issue, .. } if by.is_none() => {
+                if self.rows_out.contains(issue) {
+                    self.rows_asked.insert(issue.clone());
+                }
+                issue
+            }
+            Command::StartStep { issue, .. }
+            | Command::ChangeStep { issue, .. }
+            | Command::EndStep { issue, .. }
+            | Command::ImportSteps { issue, .. } => issue,
+            _ => return None,
+        };
+        self.waits_for_rows(issue).then(|| {
+            format!(
+                "{issue}'s events wait for its rows to be read from the store: send this again \
+                 in a moment"
+            )
+        })
     }
 
     /// Gives a whole lease from `now_ms` to each open step this daemon has
@@ -767,6 +803,7 @@ impl Host {
             .iter()
             .chain(self.followed_parked.iter().map(|(_, e)| e))
             .filter_map(|e| self.issue_of(e))
+            .chain(self.rows_asked.iter().cloned())
             .collect()
     }
 
@@ -781,9 +818,11 @@ impl Host {
         rows: Option<crate::Loaded>,
     ) -> Result<(), String> {
         if let Some(rows) = rows {
+            self.snapshot.with_held_out(issue, rows.clone());
             self.world.with_held_out(issue, rows);
         }
         self.rows_out.remove(issue);
+        self.rows_asked.remove(issue);
         let followed = std::mem::take(&mut self.followed_parked);
         let (mine, rest): (Vec<_>, Vec<_>) = followed
             .into_iter()
@@ -1423,6 +1462,7 @@ impl Host {
         self.parked.clear();
         self.followed_parked.clear();
         self.rows_out.clear();
+        self.rows_asked.clear();
         std::mem::take(&mut self.queued)
     }
 
