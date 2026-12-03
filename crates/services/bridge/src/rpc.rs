@@ -31,6 +31,18 @@ use serde_json::{Value, json};
 /// How long a call waits for its answer, unless it says otherwise.
 pub const WAIT: Duration = Duration::from_secs(10);
 
+/// How many children a call writes to before it gives up, when each it finds
+/// has exited before the line reached it.
+const TRIES: u32 = 3;
+
+/// A running child's input, its calls waiting for answers, and whether it
+/// has exited.
+type Handles = (
+    Arc<Mutex<ChildStdin>>,
+    Arc<Mutex<HashMap<u64, mpsc::Sender<Value>>>>,
+    Arc<AtomicBool>,
+);
+
 /// The variables an extension's program is started with, when the daemon has
 /// them; every other variable of the daemon's is left out.
 pub const PASSED_ON: &[&str] = &["PATH", "HOME", "LANG", "TMPDIR", "XDG_RUNTIME_DIR"];
@@ -270,40 +282,82 @@ impl Rpc {
         Ok(answer.get("result").cloned().unwrap_or(Value::Null))
     }
 
-    /// Writes `line` and waits for the answer with id `n`.
+    /// The running child's input, its calls waiting for answers and whether
+    /// it has exited; a child that has exited, though its reader may not have
+    /// seen it yet, is replaced by a new one first.
+    fn running_child(&self) -> Result<Handles, Failed> {
+        let mut live = lock(&self.inner.live);
+        let fresh = match live.take() {
+            Some(mut l) => {
+                let exited =
+                    l.gone.load(Ordering::SeqCst) || !matches!(l.child.try_wait(), Ok(None));
+                if exited {
+                    let _ = l.child.kill();
+                    let _ = l.child.wait();
+                    self.spawn()?
+                } else {
+                    l
+                }
+            }
+            None => self.spawn()?,
+        };
+        let handles = (
+            Arc::clone(&fresh.stdin),
+            Arc::clone(&fresh.pending),
+            Arc::clone(&fresh.gone),
+        );
+        *live = Some(fresh);
+        Ok(handles)
+    }
+
+    /// Writes `line` and waits for the answer with id `n`. A child found to
+    /// have exited before the line reached it is started again and the line
+    /// written to the new one, up to [`TRIES`] times.
     fn send(&self, n: u64, line: &Value, wait: Duration) -> Result<Value, Failed> {
         let (tx, rx) = mpsc::channel();
-        let (stdin, pending) = {
-            let mut live = lock(&self.inner.live);
-            let fresh = match live.take() {
-                Some(l) if !l.gone.load(Ordering::SeqCst) => l,
-                Some(mut old) => {
-                    let _ = old.child.kill();
-                    let _ = old.child.wait();
-                    self.spawn()?
-                }
-                None => self.spawn()?,
-            };
-            let handles = (Arc::clone(&fresh.stdin), Arc::clone(&fresh.pending));
-            *live = Some(fresh);
-            handles
-        };
-        lock(&pending).insert(n, tx);
         let mut text = line.to_string();
         text.push('\n');
-        let written = {
-            let mut stdin = lock(&stdin);
-            stdin
-                .write_all(text.as_bytes())
-                .and_then(|()| stdin.flush())
+        let mut tried = 0;
+        let pending = loop {
+            tried += 1;
+            let (stdin, pending, gone) = self.running_child()?;
+            {
+                // The reader marks the child gone and drops the waiting calls
+                // under this lock, so a call put in after that never waits
+                // for an answer no reader will give.
+                let mut waiting = lock(&pending);
+                if gone.load(Ordering::SeqCst) {
+                    if tried < TRIES {
+                        continue;
+                    }
+                    return Err(self.exited());
+                }
+                waiting.insert(n, tx.clone());
+            }
+            let written = {
+                let mut stdin = lock(&stdin);
+                stdin
+                    .write_all(text.as_bytes())
+                    .and_then(|()| stdin.flush())
+            };
+            match written {
+                Ok(()) => break pending,
+                Err(e) => {
+                    lock(&pending).remove(&n);
+                    // Its input is closed: the next try starts it again.
+                    gone.store(true, Ordering::SeqCst);
+                    if tried >= TRIES {
+                        return Err(Failed::Unanswered(format!(
+                            "extension {}: cannot write to its program: {e}",
+                            self.inner.id
+                        )));
+                    }
+                }
+            }
         };
-        if let Err(e) = written {
-            lock(&pending).remove(&n);
-            return Err(Failed::Unanswered(format!(
-                "extension {}: cannot write to its program: {e}",
-                self.inner.id
-            )));
-        }
+        // Only the waiting call's copy is left, so the reader dropping it on
+        // the child's exit ends the wait.
+        drop(tx);
         match rx.recv_timeout(wait) {
             Ok(answer) => Ok(answer),
             Err(mpsc::RecvTimeoutError::Timeout) => {
@@ -314,11 +368,15 @@ impl Rpc {
                     wait.as_secs()
                 )))
             }
-            Err(mpsc::RecvTimeoutError::Disconnected) => Err(Failed::Unanswered(format!(
-                "extension {}: its program exited before it answered",
-                self.inner.id
-            ))),
+            Err(mpsc::RecvTimeoutError::Disconnected) => Err(self.exited()),
         }
+    }
+
+    fn exited(&self) -> Failed {
+        Failed::Unanswered(format!(
+            "extension {}: its program exited before it answered",
+            self.inner.id
+        ))
     }
 
     /// Starts the child, with the variables [`PASSED_ON`] only, in the home
@@ -415,10 +473,14 @@ impl Reader {
                 let _ = tx.send(answer);
             }
         }
-        // The calls still waiting hear that it exited.
-        self.gone.store(true, Ordering::SeqCst);
-        lock(&self.pending).clear();
+        // The exit is counted before the child reads as gone, so whoever sees
+        // it gone also sees it counted. The calls still waiting hear that it
+        // exited; marking it gone under the same lock keeps a call from being
+        // put in after them.
         self.exits.fetch_add(1, Ordering::SeqCst);
+        let mut waiting = lock(&self.pending);
+        self.gone.store(true, Ordering::SeqCst);
+        waiting.clear();
     }
 }
 
@@ -473,6 +535,28 @@ mod tests {
         let a = intern("vimes-runtime");
         let b = intern(&String::from("vimes-runtime"));
         assert!(std::ptr::eq(a, b));
+    }
+
+    /// A call right after the program exited, before its reader has seen the
+    /// end of its output, starts it again instead of writing to a closed pipe.
+    #[test]
+    fn a_call_just_after_the_program_exits_starts_it_again() {
+        let nobby = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../../tests/ext/runtime/nobby"
+        );
+        let rpc = Rpc::new("nobby", "harness", 1, 0, vec![nobby.into()]);
+        rpc.discover().expect("nobby discovers");
+        for _ in 0..3 {
+            {
+                let mut live = lock(&rpc.inner.live);
+                let l = live.as_mut().expect("running");
+                l.child.kill().expect("killed");
+                l.child.wait().expect("reaped");
+            }
+            rpc.discover()
+                .expect("the call starts nobby again and is answered");
+        }
     }
 
     #[test]

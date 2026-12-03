@@ -6,7 +6,8 @@
 //! `follow` on, and keeps what they answer for the part, which reads the feed
 //! on the daemon's loop without waiting. When the program exits, each terminal
 //! it reported and did not report ended is reported lost, since its program
-//! went with it, and the next call starts the program again.
+//! went with it. The poll does not start it again: the feed reads as not
+//! following, and the runner part's next `follow` (or any other call) does.
 
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -115,10 +116,15 @@ impl Bridged {
     /// Asks the extension for its feed once and keeps what it answers: what
     /// the feed's thread does every [`POLL`], and what a test calls to read
     /// what was just done. Terminals of a program that exited since the last
-    /// poll are reported lost first.
+    /// poll are reported lost first. A program that is not running is not
+    /// started again here: the feed reads as not following, and the runner
+    /// part's next `follow`, with its backoff, starts it.
     pub fn poll(&self) {
         let fed = &self.inner.fed;
         let mut news = false;
+        // Read before the exits: a program that reads as stopped has had its
+        // exit counted.
+        let running = self.inner.rpc.running();
         let exits = self.inner.rpc.exits();
         if fed.exits.swap(exits, Ordering::SeqCst) != exits {
             let lost = std::mem::take(&mut *lock(&fed.live));
@@ -130,6 +136,23 @@ impl Bridged {
                 doing: None,
                 turns: None,
             }));
+        }
+        if !running {
+            news |= fed.following.swap(false, Ordering::SeqCst);
+            let mut problem = lock(&fed.problem);
+            if problem.is_none() {
+                *problem = Some(format!(
+                    "runner {}: its program is not running; it is started again when the \
+                     runner is followed again",
+                    self.inner.rpc.id()
+                ));
+                news = true;
+            }
+            drop(problem);
+            if news {
+                lock(&fed.wake).wake();
+            }
+            return;
         }
         let asked = (|| -> Result<(), RunnerError> {
             let updates = match self.ask(&Request::Updates)? {
@@ -211,7 +234,12 @@ impl Runner for Bridged {
 
     fn start(&self, start: &Start) -> Result<TerminalId, RunnerError> {
         match self.ask(&Request::Start(start.clone()))? {
-            Reply::Start(t) => Ok(t),
+            Reply::Start(t) => {
+                // Known at once, so a program that exits before the next poll
+                // still reports this terminal lost.
+                lock(&self.inner.fed.live).insert(t.clone(), start.labels.clone());
+                Ok(t)
+            }
             other => Err(self.wrong("start", &other)),
         }
     }

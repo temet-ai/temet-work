@@ -1690,7 +1690,8 @@ program that exits is started again at the next call.
 
 A runner extension's terminals are its own. When its program exits while the daemon runs,
 each terminal it had started and not ended is reported lost, and its agent carries on as
-after any lost terminal. When the daemon starts again, the new program's first full list
+after any lost terminal; the runner part starts the program again when it follows the runner
+again, waiting longer after each try that fails. When the daemon starts again, the new program's first full list
 lacks the terminals the old one held, unless the extension keeps them outside its own
 process as herdr-core does; their agents then end, and count as started.
 

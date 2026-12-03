@@ -204,7 +204,10 @@ The runner contract has no notifications, so a bridged runner's feed is pulled: 
 runner part follows it, a thread of the bridge asks for `runner.updates`, `runner.listed`,
 `runner.problem` and `runner.following` every 250 ms and wakes the part when there is news.
 When the program exits, each terminal it started and did not end is reported lost, and the
-program is started again at the next call. A line on its standard output that is not
+feed reads as not following, with a problem saying so; the poll does not start the program
+again. The runner part's next `follow`, which it retries with a growing wait, starts it. A
+runtime's program, or a runner's on any other call, is started again at the next call,
+including a call that finds it exited before its reader saw the end of its output. A line on its standard output that is not
 JSON-RPC is skipped and named on the daemon's standard error. A call waits 10 seconds for
 its answer, `runner.send` a minute, and `runner.exec` two minutes, or its own limit plus 10
 seconds when the runner part gives one.

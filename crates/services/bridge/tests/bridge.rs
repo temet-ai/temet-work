@@ -220,6 +220,62 @@ fn the_feed_brings_a_terminals_updates_once_the_runner_is_followed() {
     assert_eq!(feed.latest(&t), Some(Status::Gone));
 }
 
+/// Waits up to 5 s for `colon`'s program to stop running.
+fn until_stopped(colon: &bridge::runner::Bridged) {
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while colon.rpc().running() && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert!(!colon.rpc().running(), "colon exited");
+}
+
+#[test]
+fn a_terminal_started_just_before_its_program_exits_is_lost_and_the_poll_starts_nothing() {
+    // discover and start, then it exits, before any poll saw the terminal.
+    let colon = bridge::runner::start("colon", colon(&["--exit-after", "2"])).expect("starts");
+    let t = colon.start(&start("watch#14")).expect("a terminal");
+    until_stopped(&colon);
+    let feed = colon.feed();
+    colon.poll();
+    colon.poll();
+    let lost: Vec<_> = feed
+        .updates()
+        .into_iter()
+        .filter(|u| u.terminal == t && u.status == Status::Lost)
+        .collect();
+    assert_eq!(lost.len(), 1, "the terminal is lost once");
+    assert!(!colon.rpc().running(), "a poll does not start the program");
+    assert_eq!(colon.rpc().exits(), 1);
+    assert!(!feed.following());
+    assert!(
+        feed.problem().is_some_and(|p| p.contains("not running")),
+        "{:?}",
+        feed.problem()
+    );
+    // The new program, with the same --exit-after, answers follow.
+    colon.follow().expect("follow starts it again");
+}
+
+#[test]
+fn a_program_run_to_its_end_does_not_read_the_runners_input() {
+    let colon = bridge::runner::start("colon", colon(&[])).expect("starts");
+    let cat = Program {
+        argv: vec!["cat".into()],
+        env: Vec::new(),
+    };
+    assert_eq!(
+        colon.exec_within(None, &cat, Duration::from_secs(5)),
+        Ok(String::new()),
+        "cat reads nothing and ends"
+    );
+    let t = TerminalId("colon-99".into());
+    assert_eq!(
+        colon.send(&t, "Ook.", false),
+        Err(RunnerError::Unknown(t.clone())),
+        "the next call is still answered"
+    );
+}
+
 #[test]
 fn a_runner_child_that_exits_reports_its_terminals_lost() {
     // discover, start and one poll's four calls, then it exits. Nothing

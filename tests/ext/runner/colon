@@ -122,7 +122,9 @@ def execute(params):
     env.update(dict(program.get("env", [])))
     limit = params.get("limit_ms")
     try:
+        # Its standard input is not colon's, which carries the JSON-RPC lines.
         done = subprocess.run(program["argv"], env=env, capture_output=True,
+                              stdin=subprocess.DEVNULL,
                               timeout=limit / 1000 if limit else None)
     except FileNotFoundError:
         raise Refused({"Other": f"{program['argv'][0]} is not on PATH"}, "not found")

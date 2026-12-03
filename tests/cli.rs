@@ -261,6 +261,29 @@ fn ext_test_passes_the_example_runner() {
     assert!(said.trim_end().ends_with("colon, runner/1.0"), "{said}");
 }
 
+/// A program given as a path relative to the current folder is found there,
+/// though the bridge starts it in the home folder, which is elsewhere here.
+#[cfg(all(
+    feature = "ext-test",
+    feature = "harness-bridge",
+    feature = "runner-bridge"
+))]
+#[test]
+fn ext_test_takes_a_program_relative_to_the_current_folder() {
+    let home = std::path::PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("ext-test-home");
+    std::fs::create_dir_all(&home).expect("a home folder");
+    for relative in ["./tests/ext/runtime/nobby", "tests/ext/runner/colon"] {
+        let out = temet_work(&["ext", "test", relative])
+            .current_dir(env!("CARGO_MANIFEST_DIR"))
+            .env("HOME", &home)
+            .output()
+            .expect("runs");
+        assert!(out.status.success(), "{relative}: {out:?}");
+        let said = String::from_utf8_lossy(&out.stdout);
+        assert!(said.starts_with(&format!("pass: {relative}, ")), "{said}");
+    }
+}
+
 #[cfg(all(
     feature = "ext-test",
     feature = "harness-bridge",

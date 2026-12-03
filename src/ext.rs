@@ -81,6 +81,7 @@ pub fn test(command: &[String]) -> Result<String, String> {
         .file_name()
         .map(|n| n.to_string_lossy().into_owned())
         .unwrap_or_else(|| program.clone());
+    let command = &from_here(command).map_err(|e| format!("fail: {e}"))?;
     let found = bridge::rpc::Rpc::new(&id, "", 0, 0, command.to_vec())
         .discovered()
         .map_err(|why| format!("fail: {why}"))?;
@@ -110,6 +111,28 @@ pub fn test(command: &[String]) -> Result<String, String> {
     checked
         .map(|()| format!("pass: {program}, {}", found.protocol))
         .map_err(|step| format!("fail: {} contract: {step}", found.family))
+}
+
+/// `command` with a program given as a relative path (`./my-ext`,
+/// `tests/ext/runtime/nobby`) made absolute from the current folder, since the
+/// bridge starts the program in the home folder. A bare name is left to be
+/// found on `PATH`.
+#[cfg(all(
+    feature = "ext-test",
+    feature = "harness-bridge",
+    feature = "runner-bridge"
+))]
+fn from_here(command: &[String]) -> Result<Vec<String>, String> {
+    let mut out = command.to_vec();
+    if let Some(program) = out.first_mut() {
+        let path = std::path::Path::new(program.as_str());
+        if path.is_relative() && path.components().count() > 1 {
+            let here = std::env::current_dir()
+                .map_err(|e| format!("cannot read the current folder: {e}"))?;
+            *program = here.join(path).to_string_lossy().into_owned();
+        }
+    }
+    Ok(out)
 }
 
 /// `temet-work ext test` in a build without the bridges or the checks.
