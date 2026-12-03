@@ -10,7 +10,6 @@ pub mod config;
 pub mod daemon;
 #[cfg(feature = "store-postgres")]
 pub mod database;
-#[cfg(feature = "mirror")]
 pub mod history;
 pub mod mcp;
 #[cfg(feature = "mike")]
