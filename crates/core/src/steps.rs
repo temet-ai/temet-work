@@ -9,8 +9,16 @@
 //! result and its lease has not passed, and, unless a person asked to run
 //! the stage again, within a minute of the stage's last start. A machine
 //! renews the lease of each step it runs (`renew_steps`), which makes no
-//! event; the daemon ends a step whose lease passed as lost
-//! ([`World::lapsed_steps`]).
+//! event and writes nothing: the daemon that decides for the issue keeps
+//! the lease in memory ([`Leases`]) and ends a step whose lease passed as
+//! lost ([`World::lapsed_steps`]). A daemon that loads, or gains an issue's
+//! claim, cannot know the renewals another daemon took, so it first gives
+//! each open step there a whole lease from then ([`World::raise_leases`]).
+//!
+//! Only the daemon that decides for an issue ([`World::decides`]) starts,
+//! changes, ends, renews, imports and lapses its steps: one test for each.
+
+use std::collections::{BTreeMap, BTreeSet};
 
 use serde_json::{Map, Value};
 
@@ -18,10 +26,69 @@ use crate::command::Command;
 use crate::event::Event;
 use crate::ids::{AgentId, IssueId, MachineId, ProjectId};
 use crate::model::{
-    IssueStep, STEP_BODY_BYTES, STEP_LEASE_MS, STEP_ONCE_MS, StepRef, StepResult, WasStep,
+    ImportedStep, IssueStep, STEP_BODY_BYTES, STEP_LEASE_MS, STEP_ONCE_MS, StepRef, StepResult,
+    WasStep,
 };
+use crate::reply::Reply;
 use crate::stream::Stream;
 use crate::world::World;
+
+/// A step by its issue and number.
+type Key = (IssueId, u32);
+
+/// The lease of each open step on an issue this daemon decides for, by step
+/// and by when it passes, so the lease loop reads only those that passed.
+/// It is not built from events alone: a renewal moves a lease on in memory
+/// and writes nothing, so a step's record keeps the lease of its start or
+/// its last change.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Leases {
+    until: BTreeMap<Key, u64>,
+    due: BTreeSet<(u64, Key)>,
+}
+
+impl Leases {
+    /// The lease of `key`, if it has one.
+    pub fn of(&self, key: &Key) -> Option<u64> {
+        self.until.get(key).copied()
+    }
+
+    /// Moves the lease of `key` on to `until`, or keeps it when it runs
+    /// later already.
+    fn raise(&mut self, key: &Key, until: u64) {
+        let at = self.of(key).map_or(until, |kept| kept.max(until));
+        self.remove(key);
+        self.until.insert(key.clone(), at);
+        self.due.insert((at, key.clone()));
+    }
+
+    fn remove(&mut self, key: &Key) {
+        if let Some(at) = self.until.remove(key) {
+            self.due.remove(&(at, key.clone()));
+        }
+    }
+
+    /// The steps whose lease passed by `now_ms`, first passed first.
+    fn passed(&self, now_ms: u64) -> impl Iterator<Item = &Key> {
+        self.due
+            .iter()
+            .take_while(move |(at, _)| *at <= now_ms)
+            .map(|(_, k)| k)
+    }
+
+    /// When the next lease after `now_ms` passes.
+    fn next_after(&self, now_ms: u64) -> Option<u64> {
+        self.due.iter().map(|(at, _)| *at).find(|at| *at > now_ms)
+    }
+
+    /// Keeps only the leases of the steps `keep` is true for.
+    fn retain(&mut self, keep: impl Fn(&Key) -> bool) {
+        let gone: Vec<Key> = self.until.keys().filter(|k| !keep(k)).cloned().collect();
+        for k in &gone {
+            self.remove(k);
+        }
+    }
+}
 
 /// What a `change_step` or `end_step` the loop takes does.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -30,15 +97,6 @@ pub enum Changed {
     Kept(IssueStep),
     /// It changes nothing: the step is this already.
     Same(IssueStep),
-}
-
-impl Changed {
-    /// The step as it is after the command.
-    pub fn step(self) -> IssueStep {
-        match self {
-            Self::Kept(s) | Self::Same(s) => s,
-        }
-    }
 }
 
 /// Why `command` is refused from `by`: an agent may not start, change, end,
@@ -73,6 +131,51 @@ fn body_refusal(body: &Map<String, Value>) -> Result<(), String> {
         ));
     }
     Ok(())
+}
+
+/// Why `result` is refused: a note result names a note by its id, a uuid.
+fn result_refusal(result: &StepResult) -> Result<(), String> {
+    match result {
+        StepResult::Note(id) if !crate::notes::is_uuid(id) => Err(format!(
+            "a step's note result is the id of a note, a uuid, and {id} is not one"
+        )),
+        _ => Ok(()),
+    }
+}
+
+/// Why an imported step `s` is refused: it names no stage, its result and
+/// its end do not agree, or its result or body is refused.
+fn imported_refusal(machine: &MachineId, s: &ImportedStep) -> Result<(), String> {
+    if s.stage.is_empty() {
+        return Err(format!(
+            "step {} from {machine} names no stage: a step names the stage it ran",
+            s.step
+        ));
+    }
+    if s.result.is_some() != s.ended_ms.is_some() {
+        return Err(format!(
+            "step {} from {machine} has {}: a step that ended has both, and one that runs neither",
+            s.step,
+            if s.result.is_some() {
+                "a result and no end"
+            } else {
+                "an end and no result"
+            }
+        ));
+    }
+    if let Some(r) = &s.result {
+        result_refusal(r)?;
+    }
+    body_refusal(&s.body)
+}
+
+/// Whether `a` and `b` are one step but for their version.
+fn same_but_version(a: &IssueStep, b: &IssueStep) -> bool {
+    a.version == b.version || {
+        let mut a = a.clone();
+        a.version = b.version;
+        a == *b
+    }
 }
 
 /// Why a change or an end with `expect` is refused: the step is no longer
@@ -110,8 +213,35 @@ impl World {
             .ok_or_else(|| format!("there is no step {step} on {issue}"))
     }
 
+    /// Why this daemon keeps no step of `issue`: it does not decide for it
+    /// ([`World::decides`]), and who does when it knows. None when it does.
+    pub fn not_deciding(&self, issue: &IssueId) -> Option<String> {
+        let on = Stream::Issue(issue.clone());
+        if self.decides(&on) {
+            return None;
+        }
+        let claims = self.claims.as_ref()?;
+        Some(if let Some(why) = &claims.paused {
+            format!("this daemon decides nothing now ({why}), so it keeps no step of {issue}")
+        } else if let Some(why) = claims.paused_projects.get(&issue.project) {
+            format!(
+                "this daemon has paused {}'s work ({why}), so it keeps no step of {issue}",
+                issue.project
+            )
+        } else if let Some(holder) = claims.others.get(&on) {
+            format!(
+                "{issue} is worked by {holder}, which holds its claim: send this to that daemon"
+            )
+        } else {
+            format!(
+                "this daemon does not hold the claim on {issue}, so it keeps none of its steps: \
+                 send this to the daemon that holds it"
+            )
+        })
+    }
+
     /// Why a write of a step on `issue` from `by` is refused: an agent sent
-    /// it, or the daemon holds no such issue.
+    /// it, the daemon holds no such issue, or it does not decide for it.
     fn step_write_refusal(
         &self,
         by: Option<&AgentId>,
@@ -122,7 +252,34 @@ impl World {
         if !self.issues.contains_key(issue) {
             return Err(format!("there is no issue {issue}"));
         }
-        Ok(())
+        match self.not_deciding(issue) {
+            Some(why) => Err(why),
+            None => Ok(()),
+        }
+    }
+
+    /// The lease of `step` as this daemon holds it: the one it renews in
+    /// memory, or, for a step it holds none of, the one its record keeps.
+    pub fn lease_of(&self, step: &IssueStep) -> Option<u64> {
+        self.leases
+            .of(&(step.issue.clone(), step.step))
+            .or(step.until_ms)
+    }
+
+    /// `step` with the lease this daemon holds of it as its `until_ms`, as a
+    /// `steps` reply gives it.
+    pub fn held(&self, step: &IssueStep) -> IssueStep {
+        let mut s = step.clone();
+        if s.is_open() {
+            s.until_ms = self.lease_of(step);
+        }
+        s
+    }
+
+    /// Whether `step` holds its stage at `now_ms`: it has no result and its
+    /// lease has not passed.
+    fn holds(&self, step: &IssueStep, now_ms: u64) -> bool {
+        step.is_open() && self.lease_of(step).is_some_and(|until| until > now_ms)
     }
 
     /// The step a `start_step` from `by` starts now, or why it is refused.
@@ -156,11 +313,11 @@ impl World {
                 "the last step of stage {stage} on {issue} is {last}, not {expect}"
             ));
         }
-        if let Some(running) = of_stage().find(|s| s.holds(now_ms)) {
+        if let Some(running) = of_stage().find(|s| self.holds(s, now_ms)) {
             return Err(format!(
                 "{} runs, and its lease holds until {}: a stage runs one step at a time",
                 named(running),
-                running.until_ms.unwrap_or_default()
+                self.lease_of(running).unwrap_or_default()
             ));
         }
         if !again
@@ -236,6 +393,7 @@ impl World {
             return Err(format!("{} is not end_step", command.name()));
         };
         self.step_write_refusal(by, command, issue)?;
+        result_refusal(result)?;
         let kept = self.step_on(issue, *step)?;
         version_refusal(kept, *expect)?;
         match &kept.result {
@@ -256,13 +414,21 @@ impl World {
     }
 
     /// Every step of `issue` once an `import_steps` from `by` is merged in,
-    /// numbered again from 1 in the order they started, or why it is
-    /// refused: the issue has a step started on the daemon.
+    /// or none when it changes nothing, or why it is refused.
+    ///
+    /// Before the issue has a step started on the daemon, the machine's
+    /// steps replace its earlier import and every step is numbered again
+    /// from 1 in the order they started. After one, no number changes: a
+    /// step imported before from the same machine and number (its `was`)
+    /// keeps its record, and each other is put after the issue's last, in
+    /// the order they started. A step whose record the import changes gets a
+    /// version above any the issue has held, so an `expect` read before
+    /// never matches it.
     pub fn import_steps(
         &self,
         by: Option<&AgentId>,
         command: &Command,
-    ) -> Result<Vec<IssueStep>, String> {
+    ) -> Result<Option<Vec<IssueStep>>, String> {
         let Command::ImportSteps {
             issue,
             machine,
@@ -272,58 +438,93 @@ impl World {
             return Err(format!("{} is not import_steps", command.name()));
         };
         self.step_write_refusal(by, command, issue)?;
-        if let Some(live) = self.steps_on(issue).find(|s| s.was.is_none()) {
-            return Err(format!(
-                "{} was started on the daemon, so {issue} takes no imported steps",
-                named(live)
-            ));
+        for s in steps {
+            imported_refusal(machine, s)?;
         }
-        let mut all: Vec<IssueStep> = self
-            .steps_on(issue)
+        let before: Vec<IssueStep> = self.steps_on(issue).cloned().collect();
+        let top = before.iter().map(|s| s.version).max().unwrap_or(0) + 1;
+        let made = |s: &ImportedStep, number: u32| IssueStep {
+            issue: issue.clone(),
+            step: number,
+            stage: s.stage.clone(),
+            kind: s.kind,
+            machine: machine.clone(),
+            started_ms: s.started_ms,
+            ended_ms: s.ended_ms,
+            until_ms: None,
+            result: s.result.clone(),
+            version: top,
+            again: false,
+            was: Some(WasStep {
+                machine: machine.clone(),
+                step: s.step,
+            }),
+            body: s.body.clone(),
+        };
+        let mut incoming: Vec<&ImportedStep> = steps.iter().collect();
+        incoming.sort_by_key(|s| (s.started_ms, s.step));
+        if before.iter().any(|s| s.was.is_none()) {
+            // Started on the daemon: what is there keeps its number.
+            let mut next = before.iter().map(|s| s.step).max().unwrap_or(0);
+            let mut all = before.clone();
+            for s in incoming {
+                let had = before.iter().any(|b| {
+                    b.was
+                        .as_ref()
+                        .is_some_and(|w| w.machine == *machine && w.step == s.step)
+                });
+                if !had {
+                    next += 1;
+                    all.push(made(s, next));
+                }
+            }
+            return Ok((all.len() != before.len()).then_some(all));
+        }
+        let mut all: Vec<IssueStep> = before
+            .iter()
             .filter(|s| s.was.as_ref().is_none_or(|w| w.machine != *machine))
             .cloned()
+            .chain(incoming.into_iter().map(|s| made(s, s.step)))
             .collect();
-        for s in steps {
-            body_refusal(&s.body)?;
-            all.push(IssueStep {
-                issue: issue.clone(),
-                step: s.step,
-                stage: s.stage.clone(),
-                kind: s.kind,
-                machine: machine.clone(),
-                started_ms: s.started_ms,
-                ended_ms: s.ended_ms,
-                until_ms: None,
-                result: s.result.clone(),
-                version: 1,
-                again: false,
-                was: Some(WasStep {
-                    machine: machine.clone(),
-                    step: s.step,
-                }),
-                body: s.body.clone(),
-            });
-        }
         all.sort_by(|a, b| {
             let was = |s: &IssueStep| s.was.as_ref().map(|w| (w.machine.clone(), w.step));
             (a.started_ms, was(a)).cmp(&(b.started_ms, was(b)))
         });
         for (n, s) in all.iter_mut().enumerate() {
             s.step = u32::try_from(n + 1).unwrap_or(u32::MAX);
+            // A step the import leaves as it was keeps its version.
+            if let Some(kept) = before.iter().find(|b| b.step == s.step)
+                && same_but_version(kept, s)
+            {
+                s.version = kept.version;
+            }
         }
-        Ok(all)
+        let same = all.len() == before.len() && all.iter().zip(&before).all(|(a, b)| a == b);
+        Ok((!same).then_some(all))
     }
 
     /// Renews the lease of each of `steps` that `machine` runs on an issue
-    /// this daemon writes, to [`STEP_LEASE_MS`] after `now_ms`, and says
-    /// which it renewed and which it did not, with why. It makes no event:
-    /// the step's row is written with the batch.
-    pub fn renew_steps(&mut self, now_ms: u64, machine: &MachineId, steps: &[StepRef]) -> String {
+    /// this daemon decides for, to [`STEP_LEASE_MS`] after `now_ms`, in
+    /// memory only, and says which it renewed and why it did not renew any
+    /// other. Refused, with why, when it renews none.
+    pub fn renew_steps(
+        &mut self,
+        now_ms: u64,
+        machine: &MachineId,
+        steps: &[StepRef],
+    ) -> Result<String, String> {
+        if steps.is_empty() {
+            return Err("renew_steps names no step".into());
+        }
         let mut renewed = Vec::new();
         let mut not = Vec::new();
         for r in steps {
-            let writes = self.writes(&Stream::Issue(r.issue.clone()));
-            match self.steps.get_mut(&(r.issue.clone(), r.step)) {
+            let key = (r.issue.clone(), r.step);
+            if let Some(why) = self.not_deciding(&r.issue) {
+                not.push(why);
+                continue;
+            }
+            match self.steps.get(&key) {
                 None => not.push(format!("there is no step {} on {}", r.step, r.issue)),
                 Some(s) if !s.is_open() => {
                     not.push(format!("step {} on {} has ended", r.step, r.issue));
@@ -332,31 +533,25 @@ impl World {
                     "step {} on {} runs on {}",
                     r.step, r.issue, s.machine
                 )),
-                Some(_) if !writes => not.push(format!(
-                    "{} is worked by another daemon, which renews its steps",
-                    r.issue
-                )),
-                Some(s) => {
-                    let until = now_ms + STEP_LEASE_MS;
-                    s.until_ms = Some(s.until_ms.map_or(until, |u| u.max(until)));
+                Some(_) => {
+                    self.leases.raise(&key, now_ms + STEP_LEASE_MS);
                     renewed.push(format!("{} step {}", r.issue, r.step));
                 }
             }
         }
-        let mut text = if renewed.is_empty() {
-            "no step is renewed".to_string()
-        } else {
-            format!(
-                "renewed until {}: {}",
-                now_ms + STEP_LEASE_MS,
-                renewed.join(", ")
-            )
-        };
+        if renewed.is_empty() {
+            return Err(format!("no step is renewed: {}", not.join("; ")));
+        }
+        let mut text = format!(
+            "renewed until {}: {}",
+            now_ms + STEP_LEASE_MS,
+            renewed.join(", ")
+        );
         for why in not {
             text.push_str("; ");
             text.push_str(&why);
         }
-        text
+        Ok(text)
     }
 
     /// The steps of `issue`, in order.
@@ -367,28 +562,31 @@ impl World {
     }
 
     /// The steps of `issue`, or of every issue of `project`, by issue and
-    /// number; with `open`, only those with no result.
+    /// number, each with the lease this daemon holds of it; with `open`,
+    /// only those with no result.
     pub fn steps_of(
         &self,
         issue: Option<&IssueId>,
         project: Option<&ProjectId>,
         open: bool,
     ) -> Vec<IssueStep> {
-        self.steps
-            .values()
-            .filter(|s| issue.is_none_or(|i| s.issue == *i))
-            .filter(|s| project.is_none_or(|p| s.issue.project == *p))
+        let all: Box<dyn Iterator<Item = &IssueStep>> = match issue {
+            Some(i) => Box::new(self.steps_on(i)),
+            None => Box::new(self.steps.values()),
+        };
+        all.filter(|s| project.is_none_or(|p| s.issue.project == *p))
             .filter(|s| !open || s.is_open())
-            .cloned()
+            .map(|s| self.held(s))
             .collect()
     }
 
     /// A [`Event::StepLost`] for each step whose lease has passed at
     /// `now_ms`, on an issue this daemon decides for.
     pub fn lapsed_steps(&self, now_ms: u64) -> Vec<Event> {
-        self.steps
-            .values()
-            .filter(|s| s.is_open() && s.until_ms.is_some_and(|u| u <= now_ms))
+        self.leases
+            .passed(now_ms)
+            .filter_map(|k| self.steps.get(k))
+            .filter(|s| s.is_open())
             .filter(|s| self.decides(&Stream::Issue(s.issue.clone())))
             .map(|s| {
                 let mut lost = s.clone();
@@ -403,20 +601,154 @@ impl World {
     /// When the next lease after `now_ms` passes, so the daemon is called
     /// then; `None` when no step runs under a lease.
     pub fn step_due_ms(&self, now_ms: u64) -> Option<u64> {
-        self.steps
-            .values()
-            .filter(|s| s.is_open())
-            .filter_map(|s| s.until_ms)
-            .filter(|at| *at > now_ms)
-            .min()
+        self.leases.next_after(now_ms)
     }
 
-    /// Keeps `step` as an event brings it. A daemon commits a stream only at
-    /// the version it has applied, so an event never brings an older step
-    /// than the one kept.
+    /// Gives each open step under a lease on `issues` (every issue when
+    /// none) that this daemon decides for a lease of at least
+    /// [`STEP_LEASE_MS`] from `now_ms`: the renewals another daemon, or this
+    /// one before it stopped, took were kept in its memory alone.
+    pub fn raise_leases(&mut self, now_ms: u64, issues: Option<&BTreeSet<IssueId>>) {
+        let keys: Vec<Key> = self
+            .steps
+            .values()
+            .filter(|s| s.is_open() && s.until_ms.is_some())
+            .filter(|s| issues.is_none_or(|i| i.contains(&s.issue)))
+            .filter(|s| self.decides(&Stream::Issue(s.issue.clone())))
+            .map(|s| (s.issue.clone(), s.step))
+            .collect();
+        for k in &keys {
+            self.leases.raise(k, now_ms + STEP_LEASE_MS);
+        }
+    }
+
+    /// Drops the lease of each step on an issue this daemon no longer
+    /// decides for: its holder keeps it.
+    pub fn drop_undecided_leases(&mut self) {
+        let claims = self.claims.clone();
+        self.leases.retain(|(i, _)| {
+            claims
+                .as_ref()
+                .is_none_or(|c| c.decides(&Stream::Issue(i.clone())))
+        });
+    }
+
+    /// The leases the steps' records give, for a world loaded from them.
+    pub(crate) fn index_leases(&mut self) {
+        self.leases = Leases::default();
+        let keys: Vec<(Key, u64)> = self
+            .steps
+            .values()
+            .filter(|s| s.is_open() && self.decides(&Stream::Issue(s.issue.clone())))
+            .filter_map(|s| s.until_ms.map(|u| ((s.issue.clone(), s.step), u)))
+            .collect();
+        for (k, u) in &keys {
+            self.leases.raise(k, *u);
+        }
+    }
+
+    /// Keeps `step` as an event brings it, with its lease. A daemon commits a
+    /// stream only at the version it has applied, so an event never brings
+    /// an older step than the one kept.
     pub(crate) fn keep_step(&mut self, step: &IssueStep) {
-        self.steps
-            .insert((step.issue.clone(), step.step), step.clone());
+        let key = (step.issue.clone(), step.step);
+        match step.until_ms {
+            Some(until) if step.is_open() && self.decides(&Stream::Issue(step.issue.clone())) => {
+                self.leases.raise(&key, until);
+            }
+            _ => self.leases.remove(&key),
+        }
+        self.steps.insert(key, step.clone());
+    }
+
+    /// Keeps every step of `issue` as an import gave them: the leases of
+    /// those still open stay as they were.
+    pub(crate) fn keep_imported(&mut self, issue: &IssueId, steps: &[IssueStep]) {
+        self.steps.retain(|(i, _), _| i != issue);
+        let numbers: BTreeSet<u32> = steps.iter().map(|s| s.step).collect();
+        self.leases
+            .retain(|(i, n)| i != issue || numbers.contains(n));
+        for s in steps {
+            self.keep_step(s);
+        }
+    }
+}
+
+impl crate::Host {
+    /// The daemon's answer to a step command from `by` (`start_step`,
+    /// `change_step`, `end_step`, `renew_steps`, `import_steps` and `steps`),
+    /// or none for another command. A write answers the steps it wrote, as
+    /// the world kept them, and an import every step of its issue. A write on
+    /// an issue whose events wait for its rows is refused until they are
+    /// read, so its answer and the next write see the world it made. The
+    /// error stops the daemon: an event could not be logged.
+    pub fn step_command(
+        &mut self,
+        now_ms: u64,
+        by: Option<&AgentId>,
+        command: &Command,
+    ) -> Option<Result<Reply, String>> {
+        let refused = |why| Some(Ok(Reply::Refused { why }));
+        let issue = match command {
+            Command::Steps {
+                issue,
+                project,
+                open,
+            } => {
+                return Some(Ok(match read_refusal(issue.as_ref(), project.as_ref()) {
+                    Err(why) => Reply::Refused { why },
+                    Ok(()) => Reply::Steps {
+                        steps: self
+                            .world()
+                            .steps_of(issue.as_ref(), project.as_ref(), *open),
+                    },
+                }));
+            }
+            Command::RenewSteps { machine, steps } => {
+                let renewed = writer_refusal(by, command)
+                    .and_then(|()| self.renew_steps(now_ms, machine, steps));
+                return Some(Ok(match renewed {
+                    Ok(text) => Reply::Done { text },
+                    Err(why) => Reply::Refused { why },
+                }));
+            }
+            Command::StartStep { issue, .. }
+            | Command::ChangeStep { issue, .. }
+            | Command::EndStep { issue, .. }
+            | Command::ImportSteps { issue, .. } => issue.clone(),
+            _ => return None,
+        };
+        if self.waits_for_rows(&issue) {
+            return refused(format!(
+                "{issue}'s events wait for its rows to be read from the store: send this again \
+                 in a moment"
+            ));
+        }
+        let events = match self.world().events(by, command) {
+            Ok(events) => events,
+            Err(why) => return refused(why),
+        };
+        let number = match command {
+            Command::ChangeStep { step, .. } | Command::EndStep { step, .. } => Some(*step),
+            Command::StartStep { .. } => events.iter().find_map(|e| match e {
+                Event::StepStarted { step } => Some(step.step),
+                _ => None,
+            }),
+            _ => None,
+        };
+        for event in events {
+            if let Err(why) = self.handle(now_ms, event) {
+                return Some(Err(why));
+            }
+        }
+        let w = self.world();
+        Some(Ok(Reply::Steps {
+            steps: w
+                .steps_on(&issue)
+                .filter(|s| number.is_none_or(|n| s.step == n))
+                .map(|s| w.held(s))
+                .collect(),
+        }))
     }
 }
 

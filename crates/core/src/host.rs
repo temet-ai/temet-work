@@ -370,6 +370,14 @@ pub struct Host {
     /// with when each was committed: applied, not carried out, once the rows
     /// are back.
     followed_parked: Vec<(u64, Event)>,
+    /// Whether every open step's lease is to be raised to a whole one at the
+    /// next lease check: the world was loaded, and the renewals taken before
+    /// were kept in memory alone ([`World::raise_leases`]).
+    raise_all: bool,
+    /// The issues whose open steps' leases are to be raised at the next lease
+    /// check: this daemon came to decide for them, and their last holder kept
+    /// its renewals in its memory alone.
+    raise: BTreeSet<crate::ids::IssueId>,
     /// The streams this daemon gained the claim on since the last batch,
     /// whose rows the next batch writes whole: the daemon that held them
     /// before may have stopped before it wrote its last changes.
@@ -457,6 +465,8 @@ impl Host {
             rows_out: BTreeSet::new(),
             parked: Vec::new(),
             followed_parked: Vec::new(),
+            raise_all: true,
+            raise: BTreeSet::new(),
             gained: BTreeSet::new(),
         };
         host.notices = host.parts.iter().any(|p| p.delivers_notices());
@@ -558,21 +568,43 @@ impl Host {
     }
 
     /// Renews the lease of each of `steps` that `machine` runs
-    /// ([`World::renew_steps`]). It logs no event: the next batch writes the
-    /// steps' rows.
+    /// ([`World::renew_steps`]), in memory: it logs no event and writes no
+    /// row.
     pub fn renew_steps(
         &mut self,
         now_ms: u64,
         machine: &crate::ids::MachineId,
         steps: &[crate::model::StepRef],
-    ) -> String {
+    ) -> Result<String, String> {
         self.world.renew_steps(now_ms, machine, steps)
     }
 
+    /// Whether events on `issue` wait for its rows to be read
+    /// ([`Host::rows_read`]): a step written now would not see them.
+    pub(crate) fn waits_for_rows(&self, issue: &crate::ids::IssueId) -> bool {
+        self.wanted_rows().contains(issue)
+    }
+
     /// Ends as lost each step whose lease passed by `now_ms`
-    /// ([`World::lapsed_steps`]).
+    /// ([`World::lapsed_steps`]), after giving a whole lease to each open
+    /// step this daemon has just loaded or come to decide for. A loss on an
+    /// issue whose events wait for its rows waits with them: it is made
+    /// again once they are read, if the step is still open.
     fn lapse_steps(&mut self, now_ms: u64) -> Result<(), String> {
-        let lapsed = self.world.lapsed_steps(now_ms);
+        if self.raise_all {
+            self.raise_all = false;
+            self.raise.clear();
+            self.world.raise_leases(now_ms, None);
+        } else if !self.raise.is_empty() {
+            let issues = std::mem::take(&mut self.raise);
+            self.world.raise_leases(now_ms, Some(&issues));
+        }
+        let lapsed: Vec<Event> = self
+            .world
+            .lapsed_steps(now_ms)
+            .into_iter()
+            .filter(|e| !self.parks(e))
+            .collect();
         if lapsed.is_empty() {
             return Ok(());
         }
@@ -593,10 +625,19 @@ impl Host {
 
     /// Sets the claims this daemon holds in a store it shares
     /// ([`World::claims`]); `None` for a lone daemon. The rows of each stream
-    /// it now writes and did not before go whole in the next batch.
+    /// it now writes and did not before go whole in the next batch. The open
+    /// steps of each issue it now decides for and did not before get a whole
+    /// lease at the next lease check, and it drops the leases of the issues it
+    /// no longer decides for: their holder keeps them.
     pub fn set_claims(&mut self, claims: Option<crate::Claims>) {
         if let Some(now) = &claims {
             let before = self.world.claims.clone();
+            let decided = |i: &crate::ids::IssueId| {
+                let on = crate::Stream::Issue(i.clone());
+                now.decides(&on) && before.as_ref().is_none_or(|b| !b.decides(&on))
+            };
+            self.raise
+                .extend(now.issues.iter().filter(|i| decided(i)).cloned());
             let gained =
                 |s: &crate::Stream| now.writes(s) && before.as_ref().is_some_and(|b| !b.writes(s));
             self.gained.extend(
@@ -613,6 +654,7 @@ impl Host {
             );
         }
         self.world.claims = claims;
+        self.world.drop_undecided_leases();
     }
 
     /// Applies `event`, which another daemon committed at `at_ms`, without
@@ -1363,6 +1405,8 @@ impl Host {
         world.usage_confirmed = now.usage_confirmed.clone();
         world.clock = now.clock;
         world.claims = now.claims.clone();
+        world.drop_undecided_leases();
+        self.raise_all = true;
         self.snapshot = Snapshot::of(&world);
         self.world = world;
         self.logged.clear();

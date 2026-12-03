@@ -1495,9 +1495,12 @@ impl World {
                 crate::steps::read_refusal(issue.as_ref(), project.as_ref())?;
                 return Ok(None);
             }
-            Command::ImportSteps { issue, .. } => Event::StepsImported {
-                issue: issue.clone(),
-                steps: self.import_steps(by, command)?,
+            Command::ImportSteps { issue, .. } => match self.import_steps(by, command)? {
+                Some(steps) => Event::StepsImported {
+                    issue: issue.clone(),
+                    steps,
+                },
+                None => return Ok(None),
             },
             Command::Show {
                 project, at: point, ..

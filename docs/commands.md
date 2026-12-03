@@ -259,7 +259,8 @@ slowly gets the latest view, not each one in between. The desktop app follows th
 way; the command line has no `watch`. Between the views, a follower is sent a `workflow`
 reply holding the one workflow each time a client sets an issue's workflow (see "An issue's
 workflow"), and a `steps` reply holding the one step each time a step is started, changed,
-ended or lost (see "An issue's steps"), whichever daemon on the database kept it. A follower
+ended or lost, and every step of the issue each time steps are imported (see "An issue's
+steps"), whichever daemon on the database kept it. A follower
 so slow that it misses one
 has its connection closed, and follows again from a new view.
 
@@ -1170,10 +1171,13 @@ naming the step in the way (`step 1`), while a step of the same stage on the iss
 result and its `until_ms` has not passed; and, unless `again`, when the stage's last step
 started under 60 s ago. A new step's `until_ms` is its start plus three minutes. `version` is
 1 at the start and goes up by one at each change, at the end and at a loss; a renewal leaves it.
+A start, a change or an end answered while the issue's events wait for its rows from the
+database (a done issue reopened) is refused until they are read: send it again a moment later.
 
 `change_step` sets top-level fields of the step's body; `null` removes one, and a field it does
 not name stays. It still applies after the step has ended. `end_step` ends the step with its
-result: `{"note":"<id>"}`, `{"lost":null}`, `{"stopped":null}` or `{"failed":"why"}`. A step ends
+result: `{"note":"<id>"}`, where the id is a note's uuid, `{"lost":null}`, `{"stopped":null}`
+or `{"failed":"why"}`. A step ends
 once; the same result again changes nothing, and another is refused. Both answer a `steps`
 reply with the one step.
 
@@ -1193,13 +1197,22 @@ Without `expect` the rules above hold as they are. The daemon that holds the iss
 makes the comparison, against the steps it holds.
 
 `renew_steps` is the machine's word that it still runs the steps it names. It sets each one's
-`until_ms` three minutes on, answers `done` naming the steps it renewed and why it renewed any
-other, and makes no event. A step on another machine, a step that has ended, and a step of an
-issue another daemon on the database holds are not renewed. The daemon ends a step whose
-`until_ms` has passed as `{"lost":null}`.
+`until_ms` three minutes on, answers `done` naming the steps it renewed and why it did not
+renew any other, and makes no event. A step on another machine, a step that has ended, and a
+step of an issue another daemon on the database holds are not renewed. A renewal that renews
+none of the steps it names is refused with why, naming the daemon that holds the issue's claim
+when another does. The daemon ends a step whose `until_ms` has passed as `{"lost":null}`.
+
+A renewal is kept in the memory of the daemon that holds the issue's claim, and nowhere else:
+it writes no row. So a step's `until_ms` is the renewed one only in that daemon's replies; in
+another daemon's, in the event log and in the database it is the `until_ms` of its start or its
+last change. A daemon that starts, or that takes an issue's claim over, gives each open step of
+the issue a whole lease, three minutes from then, before it ends any as lost: the renewals the
+step's machine sent before were not kept where it can read them.
 
 `steps` reads one issue's steps, every step of a project's issues, or with `open` only those
-with no result, in one `steps` reply, from the daemon's memory. Anyone who may read the view
+with no result, in one `steps` reply, from the daemon's memory. A client that follows its
+running steps reads `{"command":"steps","issue":…,"open":true}`. Anyone who may read the view
 may read steps.
 
 `import_steps` is for the one-time move of the steps each machine kept before the daemon
@@ -1209,16 +1222,27 @@ did:
 {"by":null,"command":{"command":"import_steps","issue":{"project":"ankh","key":"6"},"machine":"morpork","steps":[{"step":4,"stage":"plan","kind":"command","started_ms":1764770000000,"ended_ms":1764770060000,"result":{"failed":"why"},"body":{}}]}}
 ```
 
-It merges the machine's steps with those already imported for the issue, replacing that
-machine's earlier import, numbers them all again from 1 in order of `started_ms`, and answers
-every step of the issue. Each keeps where it came from in `was`, as `{"machine":"morpork",
-"step":4}`. It is refused once the issue has a step started on the daemon.
+Each imported step keeps where it came from in `was`, as `{"machine":"morpork","step":4}`,
+and the reply is every step of the issue, so the machine renames its own records by `was`.
+Until the issue has a step started on the daemon, an import merges the machine's steps with
+those already imported for the issue, replacing that machine's earlier import, and numbers
+them all again from 1 in order of `started_ms`. Once it has one, no number changes: a step
+already imported from the same machine with the same old number keeps its number and its
+record, and each other step goes after the issue's highest number, in order of `started_ms`,
+so a running client's numbers stay right. The same import sent again changes nothing. A step
+whose record an import writes gets a `version` above any the issue has held, so an `expect`
+read before the import does not match it. A step is refused, and nothing is imported, when it
+names no stage, when it has a result and no `ended_ms` or the other way round, or when its
+note result is not a uuid.
 
 Each of these but `steps` is refused, with the reason, when the sender is an agent or does not
 carry the person token, and each that names one issue when the issue is not one the daemon
-holds. A
+holds or when another daemon holds its claim, naming that daemon: `ankh#6 is worked by
+lamp-a, which holds its claim: send this to that daemon`. A daemon that has paused its work
+refuses them too. A
 body over 65,536 bytes as JSON is refused with its size. Each start, change, end and loss is an
-event, and a client that follows the view (`watch`) is sent a `steps` reply with the one step.
+event, and so is each import; a client that follows the view (`watch`) is sent a `steps` reply
+with the one step, or with every step of the issue for an import.
 
 ## Overturning a decision
 

@@ -459,6 +459,9 @@ impl World {
             notes: _,
             workflows: _,
             steps: _,
+            // Each open step's lease, made again from the steps at a load
+            // ([`World::index_leases`]) and moved on in memory by renewals.
+            leases: _,
             gone: _,
             applied: _,
             activity: _,
@@ -723,6 +726,7 @@ impl World {
         }
         w.updated = Updated::restore(times, &w.issues);
         w.activity = Activity::restore(as_of, tracks);
+        w.index_leases();
         w
     }
 }

@@ -791,8 +791,8 @@ fn a_done_issue_another_daemon_reopens_comes_back_with_the_rows_its_store_keeps(
 }
 
 #[test]
-fn a_followed_workflow_set_that_waits_for_its_issues_rows_is_heard() {
-    use temet_work_core::model::IssueWorkflow;
+fn a_followed_workflow_set_and_step_that_wait_for_their_issues_rows_are_heard() {
+    use temet_work_core::model::{IssueStep, IssueWorkflow, StepKind};
     let fake = store();
     let three = issue("3");
     a_done_third(&fake, &lamp_note());
@@ -801,14 +801,30 @@ fn a_followed_workflow_set_that_waits_for_its_issues_rows_is_heard() {
         xid: 3,
         position: 0,
     };
-    // Vimes reopens the done issue and sets its workflow in one batch; carrot
-    // holds the issue in brief, so both wait for its rows there.
+    // Vimes reopens the done issue, sets its workflow and starts a step in
+    // one batch; carrot holds the issue in brief, so all wait for its rows
+    // there.
     let workflow = IssueWorkflow {
         issue: three.clone(),
         stages: None,
         planned: false,
         runs: true,
         at_ms: 30,
+    };
+    let step = IssueStep {
+        issue: three.clone(),
+        step: 1,
+        stage: "plan".into(),
+        kind: StepKind::Session,
+        machine: MachineId::new("morpork"),
+        started_ms: NOW + 3,
+        ended_ms: None,
+        until_ms: Some(NOW + 3 + temet_work_core::model::STEP_LEASE_MS),
+        result: None,
+        version: 1,
+        again: false,
+        was: None,
+        body: serde_json::Map::new(),
     };
     vimes.host.handle(NOW + 1, synced_three(false)).unwrap();
     vimes.read_rows();
@@ -822,8 +838,12 @@ fn a_followed_workflow_set_that_waits_for_its_issues_rows_is_heard() {
         )
         .unwrap();
     vimes
+        .host
+        .handle(NOW + 3, Event::StepStarted { step: step.clone() })
+        .unwrap();
+    vimes
         .commit()
-        .expect("vimes commits the reopen and the set");
+        .expect("vimes commits the reopen, the set and the step");
     let page = block_on(carrot.store.events_after(from, Vec::new(), 1_000)).expect("a read");
     let heard: Vec<serde_json::Value> = carrot
         .shared
@@ -837,16 +857,30 @@ fn a_followed_workflow_set_that_waits_for_its_issues_rows_is_heard() {
         !carrot.host.world().workflows.contains_key(&three),
         "the set waits for the rows"
     );
+    assert!(
+        carrot.host.world().steps_on(&three).next().is_none(),
+        "the step waits for the rows"
+    );
     assert_eq!(
         heard,
-        [serde_json::json!({"reply": "workflow", "workflows": [{
-            "issue": {"project": "watch", "key": "3"},
-            "stages": null, "planned": false, "runs": true, "at_ms": 30
-        }]})],
-        "a set that waits is heard"
+        [
+            serde_json::json!({"reply": "workflow", "workflows": [{
+                "issue": {"project": "watch", "key": "3"},
+                "stages": null, "planned": false, "runs": true, "at_ms": 30
+            }]}),
+            serde_json::to_value(temet_work_core::Reply::Steps {
+                steps: vec![step.clone()]
+            })
+            .expect("a line"),
+        ],
+        "a set and a step that wait are heard"
     );
     carrot.read_rows();
     assert_eq!(carrot.host.world().workflows.get(&three), Some(&workflow));
+    assert_eq!(
+        carrot.host.world().steps.get(&(three.clone(), 1)),
+        Some(&step)
+    );
 }
 
 /// The project's claimant reads its tracker for every issue of the project,

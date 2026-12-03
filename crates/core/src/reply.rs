@@ -47,7 +47,8 @@ pub enum Reply {
     },
     /// Steps, for `start_step`, `change_step`, `end_step`, `import_steps`
     /// and `steps`; a client that follows the view is sent one, with the
-    /// step alone, for each step started, changed or ended ([`news`]).
+    /// step alone, for each step started, changed, ended or lost, and with
+    /// every step of the issue for each import ([`news`]).
     Steps {
         /// The steps, by issue and number; empty when there are none.
         steps: Vec<crate::model::IssueStep>,
@@ -66,6 +67,9 @@ pub fn news(event: &crate::Event) -> Option<Reply> {
         | crate::Event::StepEnded { step }
         | crate::Event::StepLost { step } => Some(Reply::Steps {
             steps: vec![step.clone()],
+        }),
+        crate::Event::StepsImported { steps, .. } => Some(Reply::Steps {
+            steps: steps.clone(),
         }),
         _ => None,
     }
