@@ -7,8 +7,6 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use temet_work::onboard::{self, Added, Ask, Host};
-
-mod git_template;
 use temet_work_core::files::{self, AddAnswers, Question};
 use temet_work_core::model::Step;
 
@@ -74,47 +72,9 @@ fn address(name: &str) -> String {
 /// A repository `ankh-morpork/<repo>` whose default branch, main, holds
 /// `files`, as a bare origin and the person's checkout of it. The checkout's
 /// origin is the code host's address, which its own git config sends to the
-/// bare one. Both are copied from a template made once per build of this test
-/// program ([`git_template`]).
+/// bare one.
 fn fixture(dir: &Path, repo: &str, files: &[(&str, &str)]) -> PathBuf {
-    use std::hash::{Hash, Hasher};
-    let mut h = std::collections::hash_map::DefaultHasher::new();
-    files.hash(&mut h);
-    let made = git_template::template(&format!("onboard-{repo}-{:x}", h.finish()), |t| {
-        made(t, repo, files)
-    });
-    let bare = dir.join(format!("{repo}.git"));
-    let checkout = dir.join(repo);
-    git_template::copy(&made.join(format!("{repo}.git")), &bare);
-    git_template::copy(&made.join(repo), &checkout);
-    // The person's identity, the code host's address as origin in place of
-    // the template's bare repository, and the address sent to this test's
-    // bare one, written straight into its config.
-    let config = checkout.join(".git/config");
-    let text: String = std::fs::read_to_string(&config)
-        .unwrap()
-        .lines()
-        .map(|line| match line.trim_start().strip_prefix("url = ") {
-            Some(_) => format!("\turl = {}\n", address(&format!("ankh-morpork/{repo}"))),
-            None => format!("{line}\n"),
-        })
-        .collect();
-    std::fs::write(
-        &config,
-        format!(
-            "{text}[user]\n\tname = Sam Vimes\n\temail = vimes@example.com\n\
-             [url \"{}\"]\n\tinsteadOf = {}\n",
-            bare.display(),
-            address(&format!("ankh-morpork/{repo}"))
-        ),
-    )
-    .unwrap();
-    checkout
-}
-
-/// Makes [`fixture`]'s template in `dir`: a seed repository with `files` and a
-/// README in one commit, its bare clone, and a checkout cloned from that.
-fn made(dir: &Path, repo: &str, files: &[(&str, &str)]) {
+    // Four git programs in all: each one costs a few milliseconds.
     let seed = dir.join(format!("{repo}-seed"));
     git(
         dir,
@@ -148,15 +108,34 @@ fn made(dir: &Path, repo: &str, files: &[(&str, &str)]) {
             bare.to_str().unwrap(),
         ],
     );
+    let checkout = dir.join(repo);
     git(
         dir,
         &[
             "clone",
             "--quiet",
             bare.to_str().unwrap(),
-            dir.join(repo).to_str().unwrap(),
+            checkout.to_str().unwrap(),
         ],
     );
+    // The person's identity, the code host's address as origin, and the
+    // address sent to the bare repository, written straight into its config.
+    let config = checkout.join(".git/config");
+    let text = std::fs::read_to_string(&config).unwrap().replace(
+        &format!("url = {}", bare.display()),
+        &format!("url = {}", address(&format!("ankh-morpork/{repo}"))),
+    );
+    std::fs::write(
+        &config,
+        format!(
+            "{text}[user]\n\tname = Sam Vimes\n\temail = vimes@example.com\n\
+             [url \"{}\"]\n\tinsteadOf = {}\n",
+            bare.display(),
+            address(&format!("ankh-morpork/{repo}"))
+        ),
+    )
+    .unwrap();
+    checkout
 }
 
 /// A code host that opens pull requests and makes repositories in folders.
