@@ -226,9 +226,13 @@ impl Shared {
     ///
     /// A stream another daemon wrote is that daemon's until the claimer says
     /// otherwise, so this daemon writes none of its rows meanwhile.
-    pub fn followed(&mut self, host: &mut Host, page: Page) {
+    ///
+    /// Gives the events it applied, so a follower of the view hears them as
+    /// it hears this daemon's own ([`crate::daemon::tell`]).
+    pub fn followed(&mut self, host: &mut Host, page: Page) -> Vec<Event> {
         self.followed_to = self.followed_to.max(page.next);
         let mut learned = false;
+        let mut applied = Vec::new();
         for f in page.events {
             let last = self.seqs.entry(f.stream.clone()).or_default();
             if f.seq <= *last {
@@ -249,8 +253,10 @@ impl Shared {
                     .insert(f.stream.clone(), f.daemon.clone());
                 learned = true;
             }
-            if let Err(why) = host.follow(f.at_ms, &f.event) {
-                host.set_problem("follow", Some(why));
+            match host.follow(f.at_ms, &f.event) {
+                Ok(_) if ignored(host.world(), &f.event) => {}
+                Ok(_) => applied.push(f.event),
+                Err(why) => host.set_problem("follow", Some(why)),
             }
         }
         if learned {
@@ -273,15 +279,25 @@ impl Shared {
             host.set_claims(Some(self.claims.clone()));
             host.set_problem(UNREAD_PROBLEM, Some(why));
         }
+        applied
     }
 
-    /// Takes the numbers a load after a failed commit gives, so an event it
-    /// already holds is not applied again.
-    pub fn loaded(&mut self, after: &AfterLoad) {
-        for (s, n) in &after.seqs {
-            let last = self.seqs.entry(s.clone()).or_default();
-            *last = (*last).max(*n);
+    /// Puts in `batch` the last number the loop has applied of each stream it
+    /// writes, loaded or followed, which the store checks the stream is still
+    /// at ([`temet_work_core::Batch::applied`]).
+    pub fn mark(&self, batch: &mut temet_work_core::Batch) {
+        for s in batch.writes() {
+            let n = self.seqs.get(&s).copied().unwrap_or_default();
+            batch.applied.insert(s, n);
         }
+    }
+
+    /// Takes the numbers a load after a failed commit gives, in place of what
+    /// it held: the world is the load's, so an event it already holds is not
+    /// applied again, and a database restored to lower numbers is not
+    /// expected at the higher ones.
+    pub fn loaded(&mut self, after: &AfterLoad) {
+        self.seqs.clone_from(&after.seqs);
         // The commit that failed may have carried the last stamp.
         self.stamped = None;
     }
@@ -315,6 +331,7 @@ impl Shared {
                 | Command::Notes { .. }
                 | Command::Timeline { .. }
                 | Command::Decisions { .. }
+                | Command::Workflow { .. }
         );
         if reads {
             return None;
@@ -357,5 +374,19 @@ impl Shared {
             ));
         }
         None
+    }
+}
+
+/// Whether the world passes over `event` when it follows it: a workflow set
+/// older than the one kept, which no follower of the view hears. A set that
+/// waits for its issue's rows is not yet in the world, and is heard: it
+/// applies once they are read, as nothing newer is kept.
+fn ignored(world: &World, event: &Event) -> bool {
+    match event {
+        Event::WorkflowSet { workflow } => world
+            .workflows
+            .get(&workflow.issue)
+            .is_some_and(|kept| kept.at_ms > workflow.at_ms),
+        _ => false,
     }
 }

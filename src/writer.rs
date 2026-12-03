@@ -19,7 +19,7 @@ use std::sync::Arc;
 
 use temet_work_core::host::Job;
 use temet_work_core::{Batch, Loaded, Reply, Work};
-use tokio::sync::{Semaphore, mpsc, watch};
+use tokio::sync::{Semaphore, broadcast, mpsc, watch};
 
 use crate::daemon::{Input, answer};
 use crate::socket::Pending;
@@ -330,6 +330,8 @@ pub struct Writer {
     pub(crate) batches: mpsc::UnboundedReceiver<Sent>,
     pub(crate) starter: Starter,
     pub(crate) views: Arc<watch::Sender<Option<Arc<str>>>>,
+    /// The news every follower hears of a kept batch's events.
+    pub(crate) news: broadcast::Sender<Arc<str>>,
     /// The newest generation whose commit failed, with why: its batches, and
     /// older ones, are dropped.
     pub(crate) dead: Option<(u64, String)>,
@@ -451,6 +453,7 @@ impl Writer {
         if let Some(line) = s.view {
             self.views.send_replace(Some(line));
         }
+        crate::daemon::tell(&self.news, s.batch.events.iter().map(|(_, e)| e));
         for (pending, reply) in s.replies {
             answer(pending, reply);
         }

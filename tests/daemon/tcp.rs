@@ -528,11 +528,13 @@ fn variant(command: &Command) -> usize {
         Command::Notes { .. } => 36,
         Command::Timeline { .. } => 37,
         Command::Decisions { .. } => 38,
+        Command::SetWorkflow { .. } => 39,
+        Command::Workflow { .. } => 40,
     }
 }
 
 /// How many variants [`variant`] numbers.
-const VARIANTS: usize = 39;
+const VARIANTS: usize = 41;
 
 /// One command of each variant, in [`variant`]'s order. Each is one that a
 /// second sending answers as the first did: a read, or a change refiner-1 may
@@ -706,6 +708,18 @@ fn one_of_each() -> Vec<Command> {
         Command::Decisions {
             issue: IssueId::new("ankh", "1"),
             after: None,
+        },
+        Command::SetWorkflow {
+            issue: IssueId::new("ankh", "1"),
+            stages: None,
+            planned: false,
+            runs: true,
+            at_ms: 1,
+            expect: None,
+        },
+        Command::Workflow {
+            issue: Some(IssueId::new("ankh", "1")),
+            project: None,
         },
     ];
     assert_eq!(

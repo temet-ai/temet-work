@@ -116,6 +116,7 @@ impl World {
             | E::MergeRefused { issue: i, .. } => issue(i),
             E::DecisionMade { decision } => issue(&decision.issue),
             E::NoteWritten { note } => issue(&note.issue),
+            E::WorkflowSet { workflow } => issue(&workflow.issue),
             E::DecisionOverturned { decision, .. } => self
                 .decisions
                 .get(decision)

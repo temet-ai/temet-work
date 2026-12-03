@@ -42,6 +42,7 @@ pub mod usage;
 pub mod view;
 pub mod wire;
 pub mod work;
+pub mod workflow;
 pub mod world;
 pub mod write;
 

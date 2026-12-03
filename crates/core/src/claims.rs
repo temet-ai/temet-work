@@ -230,7 +230,8 @@ impl World {
             | ObjectKey::Plan(i)
             | ObjectKey::Round(i, _)
             | ObjectKey::StoppedIssue(i)
-            | ObjectKey::SlotHolder(i) => issue(i),
+            | ObjectKey::SlotHolder(i)
+            | ObjectKey::Workflow(i) => issue(i),
             ObjectKey::Agent(a) | ObjectKey::Activity(a) | ObjectKey::PersonStop(a) => agent(a),
             ObjectKey::Folder(f) => match object {
                 Some(Object::Folder(x)) => project(&x.project),

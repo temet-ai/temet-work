@@ -454,6 +454,17 @@ pub trait Store: Send + Sync {
     /// a takeover moves it. A stream under no claim at all is written as a
     /// lone daemon writes. The streams written are those of the events and
     /// those whose rows the changes write ([`Batch::owners`]).
+    ///
+    /// The claim decides who writes; each stream's last number guards a
+    /// handover. A store several daemons share keeps nothing either when a
+    /// stream it writes has a last number other than the one this daemon has
+    /// applied ([`expected`]): the higher of what this handle's last load
+    /// gave or its own last commit wrote, and what the first batch that
+    /// writes the stream says the daemon had applied ([`Batch::applied`]),
+    /// 0 for none. It names each such stream ([`stale`]). That happens only
+    /// when a daemon has taken a claim over before it applied the last
+    /// holder's last events; it loads again and decides anew. A store one
+    /// daemon keeps alone has no other writer, so it checks nothing.
     fn commit(&self, batches: Vec<Batch>) -> Call<'_, Result<(), StoreError>>;
 
     /// Up to `limit` kept events after `after`, of `kinds` ([`Event::kind`]),
@@ -572,14 +583,64 @@ pub fn checked_claims(
 /// Every stream `batches` write: their events' streams, and those whose rows
 /// their changes write.
 pub fn written(batches: &[Batch]) -> std::collections::BTreeSet<Stream> {
-    batches
+    batches.iter().flat_map(Batch::writes).collect()
+}
+
+/// The last number of each stream `batches` write that a commit of them
+/// expects to find: the higher of what `seen` holds for it (where the
+/// handle's last load or its own commits since left it) and what the first
+/// batch that writes it says the daemon had applied ([`Batch::applied`]); 0
+/// for none.
+pub fn expected(
+    batches: &[Batch],
+    seen: &std::collections::BTreeMap<Stream, u64>,
+) -> std::collections::BTreeMap<Stream, u64> {
+    let mut out = std::collections::BTreeMap::new();
+    for b in batches {
+        for s in b.writes() {
+            let applied = b.applied.get(&s).copied().unwrap_or_default();
+            let mine = seen.get(&s).copied().unwrap_or_default();
+            out.entry(s).or_insert(applied.max(mine));
+        }
+    }
+    out
+}
+
+/// Takes `to` into `seen` wherever it is further on: the numbers a commit
+/// wrote. A load sets `seen` to what it read instead ([`loaded_at`]).
+pub fn saw(
+    seen: &mut std::collections::BTreeMap<Stream, u64>,
+    to: impl IntoIterator<Item = (Stream, u64)>,
+) {
+    for (s, n) in to {
+        let last = seen.entry(s).or_default();
+        *last = (*last).max(n);
+    }
+}
+
+/// Sets `seen` to the numbers a load read, dropping what it held before: a
+/// database restored to an earlier copy holds lower numbers, and a commit
+/// expecting the higher ones would be refused at every try.
+pub fn loaded_at(
+    seen: &mut std::collections::BTreeMap<Stream, u64>,
+    read: &std::collections::BTreeMap<Stream, u64>,
+) {
+    seen.clone_from(read);
+}
+
+/// The refusal of a commit whose written streams `behind` are stale: each
+/// with its last number and the one this daemon last applied, which another
+/// daemon has written past since.
+pub fn stale(behind: &[(Stream, u64, u64)]) -> StoreError {
+    let each: Vec<String> = behind
         .iter()
-        .flat_map(|b| {
-            (0..b.events.len())
-                .map(|n| b.stream_of(n))
-                .chain(b.owners.iter().cloned())
-        })
-        .collect()
+        .map(|(on, at, expected)| format!("{on} is at {at}, not at {expected}"))
+        .collect();
+    StoreError(format!(
+        "stale: {} as this daemon last applied it; another daemon wrote it since, so nothing \
+         of the commit was kept",
+        each.join(", ")
+    ))
 }
 
 /// The refusal of a commit that writes `on`, which `daemon` holds.
@@ -631,7 +692,31 @@ mod refused_tests {
                 Some(on.clone())
             );
             assert_eq!(refused_on(&lost_claim(&on, 3).0), Some(on.clone()));
+            // A stale commit names its stream, but the claim stays this
+            // daemon's: it loads again and keeps it.
+            assert_eq!(refused_on(&stale(&[(on.clone(), 5, 4)]).0), None);
         }
         assert_eq!(refused_on("the database is not reachable"), None);
+    }
+
+    #[test]
+    fn a_commit_expects_each_stream_where_the_daemon_last_saw_or_applied_it() {
+        use std::collections::BTreeMap;
+        let on = Stream::Project(ProjectId::new("watch"));
+        let mut first = Batch {
+            events: vec![(1, Event::Held)],
+            streams: vec![on.clone()],
+            ..Batch::default()
+        };
+        first.applied.insert(on.clone(), 4);
+        let mut second = first.clone();
+        second.applied.insert(on.clone(), 9);
+        // The first batch that writes a stream says what the run rests on.
+        let behind = BTreeMap::from([(on.clone(), 2)]);
+        assert_eq!(expected(&[first.clone(), second], &behind)[&on], 4);
+        // The handle's own last commit of it counts when it is further on.
+        let ahead = BTreeMap::from([(on.clone(), 7)]);
+        assert_eq!(expected(&[first], &ahead)[&on], 7);
+        assert!(expected(&[Batch::default()], &ahead).is_empty());
     }
 }

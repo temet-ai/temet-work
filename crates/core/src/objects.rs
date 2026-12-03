@@ -99,6 +99,8 @@ pub enum ObjectKey {
     Write(String),
     /// A note on an issue, by its id.
     Note(String),
+    /// An issue's workflow ([`World::workflows`]).
+    Workflow(IssueId),
 }
 
 /// An object's value, of the kind its key names.
@@ -179,6 +181,8 @@ pub enum Object {
     Write(WriteRecord),
     /// [`ObjectKey::Note`].
     Note(Note),
+    /// [`ObjectKey::Workflow`].
+    Workflow(crate::model::IssueWorkflow),
 }
 
 /// What a batch changed: each object it changed or added, with its new value,
@@ -449,6 +453,7 @@ impl World {
             channels: _,
             writes: _,
             notes: _,
+            workflows: _,
             gone: _,
             applied: _,
             activity: _,
@@ -572,6 +577,9 @@ impl World {
         each(&self.notes, &mut o, |k, v| {
             (ObjectKey::Note(k.clone()), Object::Note(v.clone()))
         });
+        each(&self.workflows, &mut o, |k, v| {
+            (ObjectKey::Workflow(k.clone()), Object::Workflow(v.clone()))
+        });
         Loaded {
             objects: o,
             held_out: BTreeMap::new(),
@@ -683,6 +691,9 @@ impl World {
                 }
                 (ObjectKey::Note(k), Object::Note(v)) => {
                     w.notes.insert(k, v);
+                }
+                (ObjectKey::Workflow(k), Object::Workflow(v)) => {
+                    w.workflows.insert(k, v);
                 }
                 // A value of another kind than its key names: no store this
                 // build has writes one, so it is left out.
@@ -928,6 +939,13 @@ impl Snapshot {
             &now.notes,
             |k| ObjectKey::Note(k.clone()),
             |v| Object::Note(v.clone()),
+        );
+        walk(
+            &mut c,
+            &mut old.workflows,
+            &now.workflows,
+            |k| ObjectKey::Workflow(k.clone()),
+            |v| Object::Workflow(v.clone()),
         );
         c
     }

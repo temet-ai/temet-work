@@ -178,6 +178,8 @@ impl Command {
             Self::Choose { .. } => "choose",
             Self::Note { .. } => "note",
             Self::Notes { .. } => "notes",
+            Self::SetWorkflow { .. } => "set_workflow",
+            Self::Workflow { .. } => "workflow",
             Self::Timeline { .. } => "timeline",
             Self::Decisions { .. } => "decisions",
             Self::Overturn { .. } => "overturn",
@@ -215,6 +217,7 @@ impl Command {
                 | Self::Ci { .. }
                 | Self::Settings { .. }
                 | Self::Notes { .. }
+                | Self::Workflow { .. }
                 | Self::Timeline { .. }
                 | Self::Decisions { .. }
         )

@@ -370,6 +370,8 @@ fn index(c: &Command) -> usize {
         Command::Notes { .. } => 36,
         Command::Timeline { .. } => 37,
         Command::Decisions { .. } => 38,
+        Command::SetWorkflow { .. } => 39,
+        Command::Workflow { .. } => 40,
     }
 }
 
@@ -534,6 +536,18 @@ fn commands() -> Vec<Command> {
         Command::Decisions {
             issue: issue(),
             after: None,
+        },
+        Command::SetWorkflow {
+            issue: issue(),
+            stages: None,
+            planned: false,
+            runs: true,
+            at_ms: 1,
+            expect: None,
+        },
+        Command::Workflow {
+            issue: None,
+            project: Some(watch()),
         },
     ]
 }

@@ -435,3 +435,79 @@ fn a_changed_reading_sends_a_new_view_with_no_event() {
         "no event was applied for the reading: {applied:?}"
     );
 }
+
+#[test]
+fn a_follower_hears_a_workflow_another_client_set() {
+    use temet_work_core::ids::{IssueId, ProjectId};
+    use temet_work_core::model::IssueWorkflow;
+    let at = path("workflow");
+    let six = IssueId::new("ankh", "6");
+    let synced = Event::IssueSynced {
+        issue: six.clone(),
+        title: "The lamp on Treacle Mine Road".into(),
+        milestone: None,
+        depends_on: Vec::new(),
+        order: 1,
+        closed: false,
+    };
+    start_on(&at, World::replay([&synced]).0, vec![]);
+    let mut follower = watch(&at);
+    let stages = || {
+        Some(vec![
+            serde_json::json!({"key": "plan", "prompt": "Sam Vimes plans"}),
+        ])
+    };
+    let set = |runs: bool, at_ms: u64| Command::SetWorkflow {
+        issue: six.clone(),
+        stages: stages(),
+        planned: true,
+        runs,
+        at_ms,
+        expect: None,
+    };
+    let (reply, _) = timed(&at, set(true, 20));
+    assert_eq!(
+        reply,
+        Reply::Done {
+            text: "the workflow of ankh#6 is kept".into()
+        }
+    );
+    let kept = IssueWorkflow {
+        issue: six.clone(),
+        stages: stages(),
+        planned: true,
+        runs: true,
+        at_ms: 20,
+    };
+    // The view of the change and the set itself, in either order.
+    let heard: Vec<Reply> = (0..2)
+        .filter_map(|_| line_within(&mut follower, Duration::from_secs(2)))
+        .map(|l| serde_json::from_str(&l).expect("a reply"))
+        .collect();
+    assert!(
+        heard.contains(&Reply::Workflow {
+            workflows: vec![kept.clone()]
+        }),
+        "{heard:?}"
+    );
+    // An older set changes nothing, says so, and is not heard.
+    let (reply, _) = timed(&at, set(false, 10));
+    let Reply::Done { text } = reply else {
+        panic!("{reply:?}")
+    };
+    assert!(text.contains("nothing changed"), "{text}");
+    assert_eq!(line_within(&mut follower, QUIET), None);
+    let (read, _) = timed(
+        &at,
+        Command::Workflow {
+            issue: None,
+            project: Some(ProjectId::new("ankh")),
+        },
+    );
+    assert_eq!(
+        read,
+        Reply::Workflow {
+            workflows: vec![kept]
+        }
+    );
+}

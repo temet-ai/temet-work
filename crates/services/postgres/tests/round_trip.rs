@@ -72,6 +72,10 @@ fn batches_cut_and_committed_at_random_load_as_their_events_replay() {
     let mut dice = Dice(312);
     for round in 0..6 {
         db.run(EMPTY);
+        // The emptied store is a database restored to an earlier copy: the
+        // load sets each stream back to what it holds, so the handle's next
+        // commits are not expected at the numbers of the round before.
+        loaded(&store).expect("a load");
         // Cut the events into batches at random.
         let mut cut: Vec<Vec<Event>> = vec![vec![]];
         for e in &events {
@@ -285,4 +289,230 @@ fn a_stage_change_rewrites_neither_the_issues_plan_nor_its_rounds() {
     );
     assert_eq!(positions("plans"), plans, "the plan's row was rewritten");
     assert_eq!(positions("rounds"), rounds, "a round's row was rewritten");
+}
+
+#[test]
+fn workflows_set_before_a_restart_are_read_after_it_and_a_projects_come_in_one_query() {
+    use store::core::model::IssueWorkflow;
+    let db = Db::new();
+    let store = db.store("vimes");
+    let mut events = batches();
+    let synced = |project: &str, key: &str| Event::IssueSynced {
+        issue: IssueId::new(project, key),
+        title: "The bell in the Watch House".into(),
+        milestone: None,
+        depends_on: Vec::new(),
+        order: 9,
+        closed: false,
+    };
+    let set = |project: &str, key: &str, runs: bool, at_ms: u64| Event::WorkflowSet {
+        workflow: IssueWorkflow {
+            issue: IssueId::new(project, key),
+            stages: (project == "ankh")
+                .then(|| vec![serde_json::json!({"key": "plan", "prompt": "Sam Vimes plans"})]),
+            planned: false,
+            runs,
+            at_ms,
+        },
+    };
+    events.push(vec![
+        synced("ankh", "13"),
+        synced("quirm", "1"),
+        set("ankh", "12", true, 1),
+        set("ankh", "13", false, 2),
+        set("quirm", "1", true, 3),
+    ]);
+    // A second set of ankh#12 replaces its row.
+    events.push(vec![set("ankh", "12", false, 4)]);
+    let (made, world) = made(events);
+    assert_eq!(world.workflows.len(), 3, "{:?}", world.workflows);
+    block_on(store.commit(made)).expect("a commit");
+    drop(store);
+
+    // A daemon started again loads them, every project's, in its one load.
+    let again = db.store("vimes");
+    block_on(again.load()).expect("the pools connect");
+    let mut conn = db.conn();
+    db.rt
+        .block_on(sqlx::raw_sql("SELECT pg_stat_statements_reset()").execute(&mut conn))
+        .expect("the counts reset");
+    let kept = loaded(&again).expect("a load");
+    let n: i64 = db
+        .rt
+        .block_on(
+            sqlx::query(
+                "SELECT coalesce(sum(calls), 0)::bigint AS n FROM pg_stat_statements
+                 WHERE dbid = (SELECT oid FROM pg_database WHERE datname = current_database())
+                   AND query NOT LIKE '%pg_stat_statements%'",
+            )
+            .fetch_one(&mut conn),
+        )
+        .expect("the count")
+        .get("n");
+    assert_eq!(n, 1, "the load sent {n} statements");
+    assert_eq!(kept.workflows, world.workflows);
+    let ankh = kept.workflows_of(None, Some(&ProjectId::new("ankh")));
+    assert_eq!(
+        ankh.iter()
+            .map(|w| (w.issue.to_string(), w.runs, w.at_ms))
+            .collect::<Vec<_>>(),
+        vec![
+            ("ankh#12".to_string(), false, 4),
+            ("ankh#13".to_string(), false, 2)
+        ]
+    );
+    let rows: i64 = db
+        .rt
+        .block_on(
+            sqlx::query("SELECT count(*) AS n FROM temet_work.workflows WHERE project = 'ankh'")
+                .fetch_one(&mut conn),
+        )
+        .expect("the rows")
+        .get("n");
+    assert_eq!(rows, 2, "one row for each of ankh's issues");
+}
+
+#[test]
+fn a_daemon_that_takes_a_claim_over_before_following_its_last_event_is_refused_until_it_loads() {
+    let db = Db::new();
+    let vimes = db.store("vimes");
+    let carrot = db.store("carrot");
+    let ankh = Stream::Project(ProjectId::new("ankh"));
+    let channel = |channel| Event::ChannelChanged {
+        project: ProjectId::new("ankh"),
+        channel,
+    };
+    use store::core::model::Channel;
+    let (made, _) = made(vec![
+        vec![channel(Channel::Off)],
+        vec![channel(Channel::Lost)],
+        vec![channel(Channel::Off)],
+    ]);
+    // Both start on the empty store; vimes holds the project and writes it.
+    block_on(carrot.load()).expect("a load");
+    let first = block_on(vimes.claim(ankh.clone()))
+        .expect("a claim")
+        .expect("a free claim");
+    block_on(vimes.commit(made[..1].to_vec())).expect("a commit under the claim");
+    block_on(vimes.commit(made[1..2].to_vec())).expect("a commit under the claim");
+
+    // The claim lapses and carrot takes it over before its follower brings
+    // vimes's last event: what it would write rests on a stream it has not
+    // applied, so the commit keeps nothing and names the stream.
+    db.run(
+        "UPDATE temet_work.claims SET until = now() - interval '1 second'
+         WHERE kind = 'project' AND key = 'ankh'",
+    );
+    let seen = block_on(carrot.claims())
+        .expect("the claims")
+        .held
+        .into_iter()
+        .find(|h| h.claim.on == ankh && h.claim.epoch == first.epoch)
+        .expect("the lapsed claim listed");
+    let mine = block_on(carrot.take_over(seen.claim))
+        .expect("a takeover")
+        .expect("the lapsed claim");
+    let mut behind = made[2].clone();
+    behind.applied.insert(ankh.clone(), 1);
+    let before = read_all(&carrot, Cursor::default()).len();
+    let refused = block_on(carrot.commit(vec![behind.clone()])).expect_err("a stale commit");
+    assert!(
+        refused.0.contains("stale") && refused.0.contains("project ankh is at 2, not at 1"),
+        "{refused}"
+    );
+    assert_eq!(
+        read_all(&carrot, Cursor::default()).len(),
+        before,
+        "a stale commit kept an event"
+    );
+    assert!(
+        block_on(carrot.renew())
+            .expect("a renewal")
+            .iter()
+            .any(|c| c.on == ankh && c.epoch == mine.epoch),
+        "a stale commit cost the daemon its claim"
+    );
+
+    // Loaded again, as the loop reloads after a commit fails, it lands on top.
+    block_on(carrot.load()).expect("a load");
+    block_on(carrot.commit(vec![behind])).expect("the commit after the load");
+    let read = read_all(&carrot, Cursor::default());
+    let last = read.last().expect("the events");
+    assert_eq!(
+        (last.stream.clone(), last.seq, last.daemon.as_str()),
+        (ankh, 3, "carrot")
+    );
+}
+
+#[test]
+fn a_commit_waits_on_a_stream_another_writer_holds_and_reads_its_number_after() {
+    let db = Db::new();
+    let carrot = db.store("carrot");
+    let ankh = Stream::Project(ProjectId::new("ankh"));
+    use store::core::model::Channel;
+    let channel = |channel| Event::ChannelChanged {
+        project: ProjectId::new("ankh"),
+        channel,
+    };
+    let (made, _) = made(vec![
+        vec![channel(Channel::Off)],
+        vec![channel(Channel::Lost)],
+    ]);
+    block_on(carrot.claim(ankh.clone()))
+        .expect("a claim")
+        .expect("a free claim");
+    block_on(carrot.commit(made[..1].to_vec())).expect("a commit under the claim");
+
+    // Another writer moves the stream on and holds its row until it commits.
+    let mut hold = db.conn();
+    db.rt
+        .block_on(
+            sqlx::raw_sql(
+                "BEGIN; UPDATE temet_work.streams SET seq = seq + 1 WHERE stream = 'project:ankh'",
+            )
+            .execute(&mut hold),
+        )
+        .expect("the stream held");
+    let mut next = made[1].clone();
+    next.applied.insert(ankh.clone(), 1);
+    let committing = {
+        let carrot = carrot.clone();
+        std::thread::spawn(move || block_on(carrot.commit(vec![next])))
+    };
+    // Carrot's commit has read the stream at 1 when it waits for the row: only
+    // a lock taken before the check makes it read the number again after.
+    let mut watch = db.conn();
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(4);
+    loop {
+        let waiting: i64 = db
+            .rt
+            .block_on(
+                sqlx::query(
+                    "SELECT count(*) AS n FROM pg_stat_activity
+                     WHERE datname = current_database() AND wait_event_type = 'Lock'",
+                )
+                .fetch_one(&mut watch),
+            )
+            .expect("the activity")
+            .get("n");
+        if waiting > 0 {
+            break;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "carrot's commit never waited on the held stream"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    db.rt
+        .block_on(sqlx::raw_sql("COMMIT").execute(&mut hold))
+        .expect("the other writer commits");
+    let refused = committing
+        .join()
+        .expect("the commit's thread")
+        .expect_err("a stale commit");
+    assert!(
+        refused.0.contains("stale") && refused.0.contains("project ankh is at 2, not at 1"),
+        "{refused}"
+    );
 }

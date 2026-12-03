@@ -1472,6 +1472,32 @@ impl Note {
     }
 }
 
+/// An issue's workflow, as a person or an outside client set it last
+/// (`set_workflow`), so every machine that reaches the daemon reads one copy:
+/// its stages, and whether it runs. The core keeps the stages as they came and
+/// reads none of them.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct IssueWorkflow {
+    /// The issue.
+    pub issue: IssueId,
+    /// The workflow's stages, a JSON list as the client sent it; none when
+    /// the issue follows its project's workflow.
+    pub stages: Option<Vec<serde_json::Value>>,
+    /// Whether the planner wrote them.
+    #[serde(default)]
+    pub planned: bool,
+    /// Whether the workflow runs by itself; false while it waits for a person
+    /// to start each stage.
+    #[serde(default)]
+    pub runs: bool,
+    /// When the client made the change, in milliseconds since 1970: a set
+    /// older than the one kept changes nothing.
+    pub at_ms: u64,
+}
+
+/// The most bytes an issue's workflow stages take, as JSON.
+pub const WORKFLOW_BYTES: usize = 64 * 1024;
+
 /// A line agents are to work by, proposed from a decision a person overturned.
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Rule {

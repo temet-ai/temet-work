@@ -34,7 +34,7 @@ use std::time::Duration;
 use temet_work_core::host::{Finished, Flushed, Ticket};
 use temet_work_core::model::Stage;
 use temet_work_core::{Host, PublicView, Reply, View, Wake, World};
-use tokio::sync::{Semaphore, mpsc, watch};
+use tokio::sync::{Semaphore, broadcast, mpsc, watch};
 
 use crate::socket::{self, Answered, Pending, Then};
 use crate::writer::{Keep, Sent, Starter, Writer};
@@ -100,14 +100,44 @@ const BLOCKING: usize = 32;
 
 /// Where a connection that follows the view subscribes to it: the latest view
 /// as a reply line, for every follower at once; `None` until one is built.
+/// Besides the views, each follower hears every kept event that a client may
+/// want as it happened ([`temet_work_core::reply::news`]), as a reply line.
 #[derive(Clone)]
-pub struct Views(Arc<watch::Sender<Option<Arc<str>>>>);
+pub struct Views {
+    views: Arc<watch::Sender<Option<Arc<str>>>>,
+    news: broadcast::Sender<Arc<str>>,
+}
+
+/// How many news lines a follower may fall behind before it is let go: its
+/// connection closes and it follows again from a new view.
+pub const NEWS: usize = 1024;
 
 impl Views {
     /// A follower of the view from now on: any view built after this is sent
     /// to it, even one built before the follower's first reply is written.
     pub fn follow(&self) -> watch::Receiver<Option<Arc<str>>> {
-        self.0.subscribe()
+        self.views.subscribe()
+    }
+
+    /// A follower of the news from now on: each line kept after this.
+    pub fn news(&self) -> broadcast::Receiver<Arc<str>> {
+        self.news.subscribe()
+    }
+}
+
+/// Sends the news `events` make to every follower that hears it.
+pub(crate) fn tell<'a>(
+    news: &broadcast::Sender<Arc<str>>,
+    events: impl IntoIterator<Item = &'a temet_work_core::Event>,
+) {
+    if news.receiver_count() == 0 {
+        return;
+    }
+    for reply in events.into_iter().filter_map(temet_work_core::reply::news) {
+        if let Ok(line) = serde_json::to_string(&reply) {
+            // No follower left since the count is no failure.
+            let _ = news.send(Arc::from(line));
+        }
     }
 }
 
@@ -132,6 +162,8 @@ pub struct Daemon {
     /// Per part, whether a wake is already in the inbox.
     woken: BTreeMap<&'static str, Arc<AtomicBool>>,
     views: Arc<watch::Sender<Option<Arc<str>>>>,
+    /// The news every follower hears ([`Views::news`]).
+    news: broadcast::Sender<Arc<str>>,
     /// What the last view was built from: the events applied and the problems.
     viewed: Option<Viewed>,
     /// The status page's view: what anyone with the page's token sees.
@@ -197,6 +229,7 @@ impl Daemon {
             waiting: BTreeMap::new(),
             woken,
             views,
+            news: broadcast::Sender::new(NEWS),
             viewed: None,
             public: watch::Sender::new(None),
             shown: BTreeMap::new(),
@@ -330,7 +363,10 @@ impl Daemon {
 
     /// The latest view, for a connection that follows it (`watch`).
     pub fn views(&self) -> Views {
-        Views(Arc::clone(&self.views))
+        Views {
+            views: Arc::clone(&self.views),
+            news: self.news.clone(),
+        }
     }
 
     /// The latest public view, for the status page ([`crate::web`]): it is
@@ -370,6 +406,7 @@ impl Daemon {
                 batches,
                 starter: self.starter.clone(),
                 views: Arc::clone(&self.views),
+                news: self.news.clone(),
                 dead: None,
                 #[cfg(feature = "store")]
                 claimer: self.shared.as_mut().and_then(|s| s.take_claimer()),
@@ -422,15 +459,22 @@ impl Daemon {
         Ok(())
     }
 
-    /// Hands a batch, with what waits on it, to the writer.
+    /// Hands a batch, with what waits on it, to the writer: on a shared
+    /// store, with the last number of each stream it writes that the loop had
+    /// applied, so a commit resting on a stream another daemon wrote since is
+    /// refused.
     fn send(
         &self,
         to_writer: &mpsc::UnboundedSender<Sent>,
-        batch: temet_work_core::Batch,
+        #[cfg_attr(not(feature = "store"), allow(unused_mut))] mut batch: temet_work_core::Batch,
         replies: &mut Vec<(Pending, Reply)>,
         jobs: Vec<temet_work_core::host::Job>,
         view: Option<Arc<str>>,
     ) {
+        #[cfg(feature = "store")]
+        if let Some(shared) = &self.shared {
+            shared.mark(&mut batch);
+        }
         let sent = Sent {
             generation: self.generation,
             batch,
@@ -673,7 +717,8 @@ impl Daemon {
             #[cfg(feature = "store")]
             Input::Followed(page) => {
                 if let Some(shared) = &mut self.shared {
-                    shared.followed(&mut self.host, page);
+                    let applied = shared.followed(&mut self.host, page);
+                    tell(&self.news, &applied);
                 }
             }
         }

@@ -157,6 +157,7 @@ impl Daemon {
     fn commit(&mut self) -> Result<(), String> {
         let mut batch = self.host.take_batch();
         self.shared.stamp(&mut batch.facts);
+        self.shared.mark(&mut batch);
         block_on(self.store.commit(vec![batch])).map_err(|e| e.0)
     }
 
@@ -340,6 +341,56 @@ fn an_event_this_build_cannot_read_pauses_its_project_and_is_not_passed() {
     );
 }
 
+/// A follower of the view hears a workflow set another daemon kept when the
+/// world keeps it too, and never one older than the workflow the world holds.
+#[test]
+fn a_followed_workflow_set_is_heard_when_newer_and_not_when_older() {
+    use temet_work_core::model::IssueWorkflow;
+    let fake = store();
+    let (mut vimes, mut carrot) = two(&fake);
+    let set = |runs: bool, at_ms: u64| Event::WorkflowSet {
+        workflow: IssueWorkflow {
+            issue: issue("2"),
+            stages: None,
+            planned: false,
+            runs,
+            at_ms,
+        },
+    };
+    let heard = |vimes: &mut Daemon| {
+        let page = block_on(
+            vimes
+                .store
+                .events_after(Cursor::default(), Vec::new(), 1_000),
+        )
+        .expect("a read");
+        let applied = vimes.shared.followed(&mut vimes.host, page);
+        applied
+            .iter()
+            .filter_map(temet_work_core::reply::news)
+            .map(|r| serde_json::to_value(r).expect("a line"))
+            .collect::<Vec<_>>()
+    };
+    carrot.host.handle(NOW + 1, set(true, 30)).unwrap();
+    carrot
+        .commit()
+        .expect("carrot commits its issue's workflow");
+    assert_eq!(
+        heard(&mut vimes),
+        [serde_json::json!({"reply": "workflow", "workflows": [{
+            "issue": {"project": "watch", "key": "2"},
+            "stages": null, "planned": false, "runs": true, "at_ms": 30
+        }]})],
+        "the newer set is heard"
+    );
+    // A set older than the one kept, as a daemon that took the claim before it
+    // followed the last holder's sets would commit.
+    carrot.host.handle(NOW + 2, set(false, 20)).unwrap();
+    carrot.commit().expect("carrot commits the older set");
+    assert_eq!(heard(&mut vimes), Vec::<serde_json::Value>::new());
+    assert_eq!(vimes.host.world().workflows[&issue("2")].at_ms, 30);
+}
+
 #[test]
 fn a_claim_moves_after_thirty_seconds_lapsed_and_the_old_holder_writes_nothing() {
     let fake = store();
@@ -414,6 +465,9 @@ fn a_renewal_without_the_issues_claim_stops_the_old_holders_agents_there() {
     CLOCK.fetch_add(WATCH_LAPSE_MS, Ordering::SeqCst);
     carrot.turn();
     assert!(carrot.shared.claims().issues.contains(&issue("1")));
+    // Its follower has brought vimes's events on the issue: a commit resting
+    // on fewer would be refused as stale.
+    carrot.follow(Cursor::default());
     carrot
         .host
         .handle(NOW + 3, refiner("refiner-carrot-7", "1"))
@@ -565,24 +619,101 @@ fn a_setting_sent_to_a_daemon_without_the_global_claim_is_refused_naming_the_hol
 /// reopen is applied here once its rows are read: the reopen drops the plan
 /// and rounds, here and in the store, its notes come back, and both worlds
 /// agree on it.
-#[test]
-fn a_done_issue_another_daemon_reopens_comes_back_with_the_rows_its_store_keeps() {
+/// The third issue of the store, synced into `fake` by a lone daemon and
+/// taken to done with a plan, a review round and `note`, which a load holds
+/// out.
+fn a_done_third(fake: &Fake, note: &temet_work_core::model::Note) {
     use temet_work_core::event::Verdict;
-    use temet_work_core::model::{Note, NoteKind, Plan};
-
-    let fake = store();
+    use temet_work_core::model::Plan;
     let three = issue("3");
-    let synced = |closed| Event::IssueSynced {
-        issue: three.clone(),
+    let synced = synced_three;
+    let loaded = block_on(fake.load()).expect("a load");
+    let mut lone = Host::new(World::from_loaded(loaded, Default::default()), Vec::new());
+    let started = |id: &str, role| Event::AgentStarted {
+        agent: AgentId::new(id),
+        group: GroupId::new("watch"),
+        role,
+        issue: Some(three.clone()),
+        machine: MachineId::new("morpork"),
+        folder: None,
+        secret_digest: None,
+        runtime: None,
+        model: None,
+        session_id: None,
+    };
+    let plan = |issue: IssueId| Event::PlanWritten {
+        issue,
+        plan: Plan {
+            repos: vec![watch()],
+            ..Plan::default()
+        },
+    };
+    let folder = |id: &str| Event::FolderAdded {
+        folder: FolderId::new(id),
+        project: watch(),
+        machine: MachineId::new("morpork"),
+        path: format!("/srv/watch/{id}"),
+        kind: Default::default(),
+    };
+    // The first issue's plan makes room for the third to be refined; each
+    // has a folder to be built in, and the third is reviewed once before
+    // its tracker closes it.
+    for e in [
+        plan(issue("1")),
+        folder("watch-1"),
+        folder("watch-3"),
+        synced(false),
+        started("refiner-lone-3", Role::Refiner),
+        plan(three.clone()),
+        started("author-lone-3", Role::Author),
+        Event::PullRequestReady {
+            issue: three.clone(),
+            pull: Some("53".into()),
+            pulls: Default::default(),
+            replies: Vec::new(),
+        },
+        Event::PullHead {
+            issue: three.clone(),
+            repo: watch(),
+            number: "53".into(),
+            head: "c0ffee".into(),
+        },
+        started("reviewer-lone-3", Role::Reviewer),
+        Event::ReviewFinished {
+            issue: three.clone(),
+            round: 1,
+            verdict: Verdict::Approve,
+            failed: Some(Vec::new()),
+            open: Some(Vec::new()),
+        },
+        Event::NoteWritten { note: note.clone() },
+        synced(true),
+    ] {
+        lone.handle(NOW, e).expect("an event");
+    }
+    let done = &lone.world().issues[&three];
+    assert!(done.plan.is_some() && done.reviews.len() == 1, "{done:?}");
+    block_on(fake.commit(vec![lone.take_batch()])).expect("a commit");
+}
+
+/// The sync of the third issue, open or closed in its tracker.
+fn synced_three(closed: bool) -> Event {
+    Event::IssueSynced {
+        issue: issue("3"),
         title: "Gaspode's lamp 3".into(),
         milestone: None,
         depends_on: vec![],
         order: 3,
         closed,
-    };
-    let note = Note {
+    }
+}
+
+/// The note `a_done_third` writes.
+fn lamp_note() -> temet_work_core::model::Note {
+    use temet_work_core::model::{Note, NoteKind};
+    Note {
         id: "note-lamp-3".into(),
-        issue: three.clone(),
+        issue: issue("3"),
         kind: NoteKind::Finding,
         by: None,
         stage: None,
@@ -593,76 +724,16 @@ fn a_done_issue_another_daemon_reopens_comes_back_with_the_rows_its_store_keeps(
         at: 1,
         at_ms: NOW,
         text: "the wick wants trimming".into(),
-    };
-    {
-        let loaded = block_on(fake.load()).expect("a load");
-        let mut lone = Host::new(World::from_loaded(loaded, Default::default()), Vec::new());
-        let started = |id: &str, role| Event::AgentStarted {
-            agent: AgentId::new(id),
-            group: GroupId::new("watch"),
-            role,
-            issue: Some(three.clone()),
-            machine: MachineId::new("morpork"),
-            folder: None,
-            secret_digest: None,
-            runtime: None,
-            model: None,
-            session_id: None,
-        };
-        let plan = |issue: IssueId| Event::PlanWritten {
-            issue,
-            plan: Plan {
-                repos: vec![watch()],
-                ..Plan::default()
-            },
-        };
-        let folder = |id: &str| Event::FolderAdded {
-            folder: FolderId::new(id),
-            project: watch(),
-            machine: MachineId::new("morpork"),
-            path: format!("/srv/watch/{id}"),
-            kind: Default::default(),
-        };
-        // The first issue's plan makes room for the third to be refined; each
-        // has a folder to be built in, and the third is reviewed once before
-        // its tracker closes it.
-        for e in [
-            plan(issue("1")),
-            folder("watch-1"),
-            folder("watch-3"),
-            synced(false),
-            started("refiner-lone-3", Role::Refiner),
-            plan(three.clone()),
-            started("author-lone-3", Role::Author),
-            Event::PullRequestReady {
-                issue: three.clone(),
-                pull: Some("53".into()),
-                pulls: Default::default(),
-                replies: Vec::new(),
-            },
-            Event::PullHead {
-                issue: three.clone(),
-                repo: watch(),
-                number: "53".into(),
-                head: "c0ffee".into(),
-            },
-            started("reviewer-lone-3", Role::Reviewer),
-            Event::ReviewFinished {
-                issue: three.clone(),
-                round: 1,
-                verdict: Verdict::Approve,
-                failed: Some(Vec::new()),
-                open: Some(Vec::new()),
-            },
-            Event::NoteWritten { note: note.clone() },
-            synced(true),
-        ] {
-            lone.handle(NOW, e).expect("an event");
-        }
-        let done = &lone.world().issues[&three];
-        assert!(done.plan.is_some() && done.reviews.len() == 1, "{done:?}");
-        block_on(fake.commit(vec![lone.take_batch()])).expect("a commit");
     }
+}
+
+#[test]
+fn a_done_issue_another_daemon_reopens_comes_back_with_the_rows_its_store_keeps() {
+    let fake = store();
+    let three = issue("3");
+    let synced = synced_three;
+    let note = lamp_note();
+    a_done_third(&fake, &note);
     let (mut vimes, mut carrot) = two(&fake);
     let held_out = carrot.host.world();
     assert!(
@@ -717,6 +788,65 @@ fn a_done_issue_another_daemon_reopens_comes_back_with_the_rows_its_store_keeps(
         carrot.host.world().issues[&three],
         vimes.host.world().issues[&three]
     );
+}
+
+#[test]
+fn a_followed_workflow_set_that_waits_for_its_issues_rows_is_heard() {
+    use temet_work_core::model::IssueWorkflow;
+    let fake = store();
+    let three = issue("3");
+    a_done_third(&fake, &lamp_note());
+    let (mut vimes, mut carrot) = two(&fake);
+    let from = Cursor {
+        xid: 3,
+        position: 0,
+    };
+    // Vimes reopens the done issue and sets its workflow in one batch; carrot
+    // holds the issue in brief, so both wait for its rows there.
+    let workflow = IssueWorkflow {
+        issue: three.clone(),
+        stages: None,
+        planned: false,
+        runs: true,
+        at_ms: 30,
+    };
+    vimes.host.handle(NOW + 1, synced_three(false)).unwrap();
+    vimes.read_rows();
+    vimes
+        .host
+        .handle(
+            NOW + 2,
+            Event::WorkflowSet {
+                workflow: workflow.clone(),
+            },
+        )
+        .unwrap();
+    vimes
+        .commit()
+        .expect("vimes commits the reopen and the set");
+    let page = block_on(carrot.store.events_after(from, Vec::new(), 1_000)).expect("a read");
+    let heard: Vec<serde_json::Value> = carrot
+        .shared
+        .followed(&mut carrot.host, page)
+        .iter()
+        .filter_map(temet_work_core::reply::news)
+        .map(|r| serde_json::to_value(r).expect("a line"))
+        .collect();
+    assert_eq!(carrot.host.wanted_rows(), [three.clone()].into());
+    assert!(
+        !carrot.host.world().workflows.contains_key(&three),
+        "the set waits for the rows"
+    );
+    assert_eq!(
+        heard,
+        [serde_json::json!({"reply": "workflow", "workflows": [{
+            "issue": {"project": "watch", "key": "3"},
+            "stages": null, "planned": false, "runs": true, "at_ms": 30
+        }]})],
+        "a set that waits is heard"
+    );
+    carrot.read_rows();
+    assert_eq!(carrot.host.world().workflows.get(&three), Some(&workflow));
 }
 
 /// The project's claimant reads its tracker for every issue of the project,
@@ -884,4 +1014,135 @@ fn a_sync_followed_before_a_failed_commit_is_applied_again_after_the_reload() {
         carrot.host.world().issues[&issue("2")].title,
         "Gaspode's lamp 2, mended"
     );
+}
+
+#[test]
+fn a_daemon_that_took_a_claim_over_commits_on_what_it_followed_with_no_reload() {
+    use std::time::Duration;
+    use temet_work::Keep;
+    use temet_work::daemon::{Daemon as Loop, Input, now_ms};
+    use temet_work::socket::Pending;
+    use temet_work_core::model::IssueWorkflow;
+    use temet_work_core::{Command, Peer, Reply, Request};
+
+    let fake = store();
+    let one = issue("1");
+    let mut vimes = Daemon::start(fake.daemon("vimes"), |w| Wants {
+        open: vec![issue("1")],
+        ..Wants::of(w)
+    });
+    // Carrot loads and takes its share before vimes writes the first issue's
+    // stream, so its handle's load knows nothing of what vimes writes there.
+    let handle = fake.daemon("carrot");
+    let store: Arc<dyn Store> = Arc::new(handle.clone());
+    let loaded = block_on(store.load()).expect("a load");
+    let after = loaded.after.clone();
+    let world = World::from_loaded(loaded, Default::default());
+    let mut claimer = Claimer::new(Arc::clone(&store), clock);
+    block_on(claimer.turn(&Wants::of(&world))).expect("claims");
+    let set = |at_ms| IssueWorkflow {
+        issue: one.clone(),
+        stages: None,
+        planned: false,
+        runs: true,
+        at_ms,
+    };
+    vimes
+        .host
+        .handle(NOW + 1, Event::WorkflowSet { workflow: set(10) })
+        .unwrap();
+    vimes
+        .commit()
+        .expect("vimes commits the first issue's workflow");
+    // Vimes stops renewing; carrot watches its claims lapse and takes them.
+    fake.advance(store::LEASE_MS + 1);
+    block_on(claimer.turn(&Wants::of(&world))).expect("a turn");
+    CLOCK.fetch_add(WATCH_LAPSE_MS, Ordering::SeqCst);
+    let claims = block_on(claimer.turn(&Wants::of(&world))).expect("a turn");
+    assert!(claims.issues.contains(&one), "{claims:?}");
+
+    // Carrot follows vimes's set before its loop starts, so the loop's first
+    // batch, the rows of the streams it took over, comes after it.
+    let mut host = Host::new(world.clone(), Vec::new());
+    host.rows_left_in_store();
+    host.set_claims(Some(claims.clone()));
+    let mut shared = Shared::new(claimer, claims, after, &world);
+    let page = block_on(store.events_after(shared.from(), Vec::new(), 1_000)).expect("a read");
+    shared.followed(&mut host, page);
+    assert_eq!(host.world().workflows.get(&one), Some(&set(10)));
+    // Carrot's own loop, with its follower and its writer, on that handle.
+    let mut daemon = Loop::new(host, Keep::store(Arc::new(handle.clone())), now_ms);
+    daemon.share(shared);
+    let inbox = daemon.inbox();
+    std::thread::spawn(move || {
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(2)
+            .enable_time()
+            .build()
+            .expect("runtime");
+        let _ = runtime.block_on(daemon.run());
+    });
+    let send = |command| {
+        let request = Request {
+            by: None,
+            secret: None,
+            relayed: false,
+            person: None,
+            command,
+        };
+        let (pending, reply) = Pending::new(request, Peer::Person);
+        inbox
+            .blocking_send(Input::Request(Box::new(pending)))
+            .expect("the loop takes it");
+        reply.recv_timeout(Duration::from_secs(2)).expect("a reply")
+    };
+    assert_eq!(
+        send(Command::Workflow {
+            issue: Some(one.clone()),
+            project: None,
+        }),
+        Reply::Workflow {
+            workflows: vec![set(10)],
+        }
+    );
+    // Its commits on the stream, the rows it took over and then the set, rest
+    // on the number it followed, which the loop marks on each batch; the
+    // handle's load alone is behind it, and a stale commit would reload.
+    let kept = send(Command::SetWorkflow {
+        issue: one.clone(),
+        stages: None,
+        planned: false,
+        runs: false,
+        at_ms: 20,
+        expect: Some(10),
+    });
+    assert_eq!(
+        kept,
+        Reply::Done {
+            text: "the workflow of watch#1 is kept".into()
+        }
+    );
+    let last = block_on(
+        vimes
+            .store
+            .events_after(Cursor::default(), Vec::new(), 1_000),
+    )
+    .expect("a read")
+    .events
+    .pop()
+    .expect("the events");
+    assert_eq!(
+        (last.stream, last.daemon.as_str(), last.event),
+        (
+            Stream::Issue(one.clone()),
+            "carrot",
+            Event::WorkflowSet {
+                workflow: IssueWorkflow {
+                    runs: false,
+                    ..set(20)
+                }
+            }
+        )
+    );
+    assert_eq!(handle.loads(), 1, "carrot loaded only at its start");
 }

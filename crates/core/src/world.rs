@@ -275,6 +275,9 @@ pub struct World {
     /// a store holds those of open issues; a done issue's are read from the
     /// store when a command asks.
     pub notes: BTreeMap<String, crate::model::Note>,
+    /// Each issue's workflow, as a person or an outside client set it last
+    /// ([`Event::WorkflowSet`]), by issue.
+    pub workflows: BTreeMap<IssueId, crate::model::IssueWorkflow>,
     /// The claims this daemon holds in a store it shares with other daemons
     /// ([`crate::claims::Claims`]), put in by the daemon; not built from
     /// events and not kept. `None` for a lone daemon, which writes and
@@ -995,6 +998,18 @@ impl World {
                     }) {
                         a.heard = applied;
                     }
+                }
+            }
+            Event::WorkflowSet { workflow } => {
+                // An older set never replaces a newer one, from whichever
+                // daemon it came.
+                if self
+                    .workflows
+                    .get(&workflow.issue)
+                    .is_none_or(|kept| kept.at_ms <= workflow.at_ms)
+                {
+                    self.workflows
+                        .insert(workflow.issue.clone(), workflow.clone());
                 }
             }
             Event::NoteWritten { note } => {
