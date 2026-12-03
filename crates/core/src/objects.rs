@@ -101,6 +101,8 @@ pub enum ObjectKey {
     Note(String),
     /// An issue's workflow ([`World::workflows`]).
     Workflow(IssueId),
+    /// An issue's step, by its number ([`World::steps`]).
+    Step(IssueId, u32),
 }
 
 /// An object's value, of the kind its key names.
@@ -183,6 +185,8 @@ pub enum Object {
     Note(Note),
     /// [`ObjectKey::Workflow`].
     Workflow(crate::model::IssueWorkflow),
+    /// [`ObjectKey::Step`].
+    Step(crate::model::IssueStep),
 }
 
 /// What a batch changed: each object it changed or added, with its new value,
@@ -454,6 +458,10 @@ impl World {
             writes: _,
             notes: _,
             workflows: _,
+            steps: _,
+            // Each open step's lease, made again from the steps at a load
+            // ([`World::index_leases`]) and moved on in memory by renewals.
+            leases: _,
             gone: _,
             applied: _,
             activity: _,
@@ -580,6 +588,9 @@ impl World {
         each(&self.workflows, &mut o, |k, v| {
             (ObjectKey::Workflow(k.clone()), Object::Workflow(v.clone()))
         });
+        each(&self.steps, &mut o, |(i, n), v| {
+            (ObjectKey::Step(i.clone(), *n), Object::Step(v.clone()))
+        });
         Loaded {
             objects: o,
             held_out: BTreeMap::new(),
@@ -695,6 +706,9 @@ impl World {
                 (ObjectKey::Workflow(k), Object::Workflow(v)) => {
                     w.workflows.insert(k, v);
                 }
+                (ObjectKey::Step(i, n), Object::Step(v)) => {
+                    w.steps.insert((i, n), v);
+                }
                 // A value of another kind than its key names: no store this
                 // build has writes one, so it is left out.
                 _ => {}
@@ -712,6 +726,7 @@ impl World {
         }
         w.updated = Updated::restore(times, &w.issues);
         w.activity = Activity::restore(as_of, tracks);
+        w.index_leases();
         w
     }
 }
@@ -946,6 +961,13 @@ impl Snapshot {
             &now.workflows,
             |k| ObjectKey::Workflow(k.clone()),
             |v| Object::Workflow(v.clone()),
+        );
+        walk(
+            &mut c,
+            &mut old.steps,
+            &now.steps,
+            |(i, n)| ObjectKey::Step(i.clone(), *n),
+            |v| Object::Step(v.clone()),
         );
         c
     }

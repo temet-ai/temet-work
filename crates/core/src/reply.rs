@@ -45,6 +45,14 @@ pub enum Reply {
         /// Each issue's, by issue; empty when there are none.
         workflows: Vec<crate::model::IssueWorkflow>,
     },
+    /// Steps, for `start_step`, `change_step`, `end_step`, `import_steps`
+    /// and `steps`; a client that follows the view is sent one, with the
+    /// step alone, for each step started, changed, ended or lost, and with
+    /// every step of the issue for each import ([`news`]).
+    Steps {
+        /// The steps, by issue and number; empty when there are none.
+        steps: Vec<crate::model::IssueStep>,
+    },
 }
 
 /// What a client that follows the view hears of `event` once it is kept,
@@ -53,6 +61,15 @@ pub fn news(event: &crate::Event) -> Option<Reply> {
     match event {
         crate::Event::WorkflowSet { workflow } => Some(Reply::Workflow {
             workflows: vec![workflow.clone()],
+        }),
+        crate::Event::StepStarted { step }
+        | crate::Event::StepChanged { step }
+        | crate::Event::StepEnded { step }
+        | crate::Event::StepLost { step } => Some(Reply::Steps {
+            steps: vec![step.clone()],
+        }),
+        crate::Event::StepsImported { steps, .. } => Some(Reply::Steps {
+            steps: steps.clone(),
         }),
         _ => None,
     }

@@ -11,7 +11,9 @@ use serde::{Deserialize, Serialize};
 use crate::brief::{MOST_POINTS, numbered, reply_flags};
 use crate::effect::Effect;
 use crate::event::{Event, Verdict};
-use crate::ids::{AgentId, DecisionId, GroupId, IssueId, MilestoneId, ProjectId, RuleId};
+use crate::ids::{
+    AgentId, DecisionId, GroupId, IssueId, MachineId, MilestoneId, ProjectId, RuleId,
+};
 use crate::model::{
     CheckState, Cost, Decision, DecisionKind, Plan, Point, Role, Rule, RuleState, Stage,
 };
@@ -306,6 +308,90 @@ pub enum Command {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         project: Option<ProjectId>,
     },
+    /// Starts a step ([`crate::model::IssueStep`]): one run of a stage of an
+    /// issue's workflow, numbered on per issue by the daemon. Refused while a
+    /// step of the stage runs under its lease, and, unless `again`, within a
+    /// minute of the stage's last start.
+    StartStep {
+        /// The issue.
+        issue: IssueId,
+        /// The workflow stage it runs.
+        stage: String,
+        /// Whether it is a session or a command.
+        kind: crate::model::StepKind,
+        /// The machine that runs it.
+        machine: MachineId,
+        /// The client's own fields, kept as they came.
+        #[serde(default)]
+        body: serde_json::Map<String, serde_json::Value>,
+        /// Whether a person asked to run the stage again.
+        #[serde(default)]
+        again: bool,
+        /// The number of the stage's last step the client read, 0 for none:
+        /// the start is refused unless it is still the stage's last.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        expect: Option<u32>,
+    },
+    /// Sets top-level fields of a step's body; `null` removes one, and a
+    /// field it does not name stays. It applies after the step has ended too.
+    ChangeStep {
+        /// The issue.
+        issue: IssueId,
+        /// The step's number on the issue.
+        step: u32,
+        /// The fields to set, or to remove with `null`.
+        set: serde_json::Map<String, serde_json::Value>,
+        /// The step's `version` the client read: the change is refused
+        /// unless the step is still at it.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        expect: Option<u64>,
+    },
+    /// Ends a step with its result.
+    EndStep {
+        /// The issue.
+        issue: IssueId,
+        /// The step's number on the issue.
+        step: u32,
+        /// How it ended.
+        result: crate::model::StepResult,
+        /// The step's `version` the client read: the end is refused unless
+        /// the step is still at it.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        expect: Option<u64>,
+    },
+    /// Renews the lease of each step a machine still runs, three minutes on
+    /// from now. It makes no event.
+    RenewSteps {
+        /// The machine that runs them.
+        machine: MachineId,
+        /// The steps, by issue and number.
+        steps: Vec<crate::model::StepRef>,
+    },
+    /// One issue's steps, or a project's (with `open`, only those that still
+    /// run).
+    Steps {
+        /// The issue.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        issue: Option<IssueId>,
+        /// The project, for its issues' steps.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        project: Option<ProjectId>,
+        /// Only steps that still run.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        open: bool,
+    },
+    /// The one-time move: one machine's steps on one issue from before the
+    /// daemon kept them, merged with those imported before and all numbered
+    /// again from 1 in the order they started. Refused once the issue has a
+    /// step started on the daemon.
+    ImportSteps {
+        /// The issue.
+        issue: IssueId,
+        /// The machine that kept them.
+        machine: MachineId,
+        /// Its steps, each with its number there.
+        steps: Vec<crate::model::ImportedStep>,
+    },
     /// What happened to an issue, oldest first, one line per event, a page at a
     /// time.
     Timeline {
@@ -505,13 +591,20 @@ impl Command {
             | Self::Investigated { .. }
             | Self::Hold
             | Self::Resume
+            | Self::RenewSteps { .. }
             | Self::Stop { .. } => None,
-            Self::Notes { issue, .. } | Self::Workflow { issue, .. } => issue.as_ref(),
+            Self::Notes { issue, .. }
+            | Self::Workflow { issue, .. }
+            | Self::Steps { issue, .. } => issue.as_ref(),
             Self::Issue { issue }
             | Self::Change { issue, .. }
             | Self::Ci { issue }
             | Self::Note { issue, .. }
             | Self::SetWorkflow { issue, .. }
+            | Self::StartStep { issue, .. }
+            | Self::ChangeStep { issue, .. }
+            | Self::EndStep { issue, .. }
+            | Self::ImportSteps { issue, .. }
             | Self::Timeline { issue, .. }
             | Self::Decisions { issue, .. }
             | Self::Start { issue } => Some(issue),
@@ -1383,6 +1476,32 @@ impl World {
                 crate::workflow::read_refusal(issue.as_ref(), project.as_ref())?;
                 return Ok(None);
             }
+            Command::StartStep { .. } => Event::StepStarted {
+                step: self.start_step(by, command)?,
+            },
+            Command::ChangeStep { .. } => match self.change_step(by, command)? {
+                crate::steps::Changed::Kept(step) => Event::StepChanged { step },
+                crate::steps::Changed::Same(_) => return Ok(None),
+            },
+            Command::EndStep { .. } => match self.end_step(by, command)? {
+                crate::steps::Changed::Kept(step) => Event::StepEnded { step },
+                crate::steps::Changed::Same(_) => return Ok(None),
+            },
+            Command::RenewSteps { .. } => {
+                crate::steps::writer_refusal(by, command)?;
+                return Ok(None);
+            }
+            Command::Steps { issue, project, .. } => {
+                crate::steps::read_refusal(issue.as_ref(), project.as_ref())?;
+                return Ok(None);
+            }
+            Command::ImportSteps { issue, .. } => match self.import_steps(by, command)? {
+                Some(steps) => Event::StepsImported {
+                    issue: issue.clone(),
+                    steps,
+                },
+                None => return Ok(None),
+            },
             Command::Show {
                 project, at: point, ..
             }

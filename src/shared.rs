@@ -323,15 +323,24 @@ impl Shared {
         if world.admit(sender, command).is_err() {
             return None;
         }
+        // A step is refused by the loop itself unless this daemon decides for
+        // its issue, with the holder named ([`World::not_deciding`]): the one
+        // test that also lapses its steps.
         let reads = matches!(
             command,
-            Command::Issue { .. }
+            Command::StartStep { .. }
+                | Command::ChangeStep { .. }
+                | Command::EndStep { .. }
+                | Command::ImportSteps { .. }
+                | Command::RenewSteps { .. }
+                | Command::Issue { .. }
                 | Command::Ci { .. }
                 | Command::Change { .. }
                 | Command::Notes { .. }
                 | Command::Timeline { .. }
                 | Command::Decisions { .. }
                 | Command::Workflow { .. }
+                | Command::Steps { .. }
         );
         if reads {
             return None;
@@ -378,15 +387,27 @@ impl Shared {
 }
 
 /// Whether the world passes over `event` when it follows it: a workflow set
-/// older than the one kept, which no follower of the view hears. A set that
-/// waits for its issue's rows is not yet in the world, and is heard: it
-/// applies once they are read, as nothing newer is kept.
+/// older than the one kept, or a step, or an import of an issue's steps, at a
+/// lower version than the world keeps, which no follower of the view hears.
+/// One that waits for its issue's rows is not yet in the world, and is
+/// heard: it applies once they are read, as nothing newer is kept.
 fn ignored(world: &World, event: &Event) -> bool {
     match event {
         Event::WorkflowSet { workflow } => world
             .workflows
             .get(&workflow.issue)
             .is_some_and(|kept| kept.at_ms > workflow.at_ms),
+        Event::StepStarted { step }
+        | Event::StepChanged { step }
+        | Event::StepEnded { step }
+        | Event::StepLost { step } => world
+            .steps
+            .get(&(step.issue.clone(), step.step))
+            .is_some_and(|kept| kept.version > step.version),
+        Event::StepsImported { issue, steps } => {
+            let top = steps.iter().map(|s| s.version).max().unwrap_or(0);
+            world.steps_on(issue).any(|kept| kept.version > top)
+        }
         _ => false,
     }
 }

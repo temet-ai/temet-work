@@ -1390,6 +1390,9 @@ fn answer_here(
     }
     // What `status` shows of the accounts' windows is as of now.
     host.set_clock(now_ms);
+    if let Some(reply) = host.step_command(now_ms, request.by.as_ref(), &request.command) {
+        return reply;
+    }
     match host.world().events(request.by.as_ref(), &request.command) {
         Err(why) => Ok(Reply::Refused { why }),
         Ok(events) if events.is_empty() => Ok(match &request.command {
@@ -1775,12 +1778,23 @@ pub fn request_line(request: &Request, reply: &Reply) -> Option<String> {
                 .unwrap_or_default();
             format!("write {id} {state}")
         }
+        Reply::Steps { steps } if request.command.changes() => {
+            let named: Vec<String> = steps
+                .iter()
+                .map(|s| format!("{} step {}", s.issue, s.step))
+                .collect();
+            format!("steps {}", named.join(", "))
+        }
         Reply::Done { .. } | Reply::View { .. } | Reply::Repo { .. } | Reply::Workflow { .. }
             if request.command.changes() =>
         {
             "done".to_string()
         }
-        Reply::Done { .. } | Reply::View { .. } | Reply::Repo { .. } | Reply::Workflow { .. } => {
+        Reply::Done { .. }
+        | Reply::View { .. }
+        | Reply::Repo { .. }
+        | Reply::Workflow { .. }
+        | Reply::Steps { .. } => {
             return None;
         }
     };

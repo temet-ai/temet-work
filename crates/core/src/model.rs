@@ -1498,6 +1498,135 @@ pub struct IssueWorkflow {
 /// The most bytes an issue's workflow stages take, as JSON.
 pub const WORKFLOW_BYTES: usize = 64 * 1024;
 
+/// One run of a stage of an issue's workflow: one session or one command,
+/// numbered on per issue from 1 by the daemon (`start_step`), so every
+/// machine that reaches the daemon sees one numbering and no stage runs twice
+/// at once. The body is the client's: the core keeps it as it came and reads
+/// none of it.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct IssueStep {
+    /// The issue.
+    pub issue: IssueId,
+    /// Its number on the issue, from 1.
+    pub step: u32,
+    /// The workflow stage it runs, as the client names it.
+    pub stage: String,
+    /// Whether it is a session or a command.
+    pub kind: StepKind,
+    /// The machine that runs it.
+    pub machine: MachineId,
+    /// When it started, in milliseconds since 1970.
+    pub started_ms: u64,
+    /// When it ended, in milliseconds since 1970; none while it runs.
+    pub ended_ms: Option<u64>,
+    /// When its lease lapses unless the machine renews it (`renew_steps`), in
+    /// milliseconds since 1970; none for a step imported from before the
+    /// daemon kept them. An ended step keeps its last lease.
+    pub until_ms: Option<u64>,
+    /// How it ended; none while it runs.
+    pub result: Option<StepResult>,
+    /// 1 at its start, and one more at each change, its end and its loss;
+    /// a renewal leaves it. A client that must not overwrite what it has
+    /// not read sends the one it read as `expect`.
+    pub version: u64,
+    /// Whether a person asked to run the stage again.
+    #[serde(default)]
+    pub again: bool,
+    /// The machine and number it had before the one-time move
+    /// (`import_steps`); none for a step started on the daemon.
+    pub was: Option<WasStep>,
+    /// The client's own fields, as it sent and changed them.
+    pub body: serde_json::Map<String, serde_json::Value>,
+}
+
+impl IssueStep {
+    /// Whether it still runs: it has no result.
+    pub fn is_open(&self) -> bool {
+        self.result.is_none()
+    }
+
+    /// Whether it holds its stage at `now_ms`: it has no result and its
+    /// lease has not passed.
+    pub fn holds(&self, now_ms: u64) -> bool {
+        self.is_open() && self.until_ms.is_some_and(|until| until > now_ms)
+    }
+}
+
+/// What a step runs.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum StepKind {
+    /// An agent's session.
+    Session,
+    /// A command.
+    Command,
+}
+
+/// How a step ended: `{"note":"<id>"}`, `{"lost":null}`, `{"stopped":null}`
+/// or `{"failed":"why"}`.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum StepResult {
+    /// It finished, with the note that holds its result.
+    Note(String),
+    /// Its machine stopped renewing it, so its lease passed.
+    Lost(()),
+    /// It was stopped.
+    Stopped(()),
+    /// It failed, with why.
+    Failed(String),
+}
+
+/// Where an imported step came from: its machine and its number there.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct WasStep {
+    /// The machine that kept it.
+    pub machine: MachineId,
+    /// Its number in that machine's record.
+    pub step: u32,
+}
+
+/// A step, by its issue and number, as `renew_steps` names it.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct StepRef {
+    /// The issue.
+    pub issue: IssueId,
+    /// The step's number on the issue.
+    pub step: u32,
+}
+
+/// A step from before the daemon kept them, as `import_steps` sends it.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct ImportedStep {
+    /// Its number in the machine's own record.
+    pub step: u32,
+    /// The workflow stage it ran.
+    pub stage: String,
+    /// Whether it was a session or a command.
+    pub kind: StepKind,
+    /// When it started, in milliseconds since 1970.
+    pub started_ms: u64,
+    /// When it ended; none when it has no result.
+    #[serde(default)]
+    pub ended_ms: Option<u64>,
+    /// How it ended; none when it has no result.
+    #[serde(default)]
+    pub result: Option<StepResult>,
+    /// The client's own fields.
+    #[serde(default)]
+    pub body: serde_json::Map<String, serde_json::Value>,
+}
+
+/// The most bytes a step's body takes, as JSON.
+pub const STEP_BODY_BYTES: usize = 64 * 1024;
+
+/// How long a step's lease runs from its start or its last renewal.
+pub const STEP_LEASE_MS: u64 = 3 * 60 * 1000;
+
+/// How soon after a stage's last step started another start of it is
+/// refused, unless a person asked to run it again.
+pub const STEP_ONCE_MS: u64 = 60 * 1000;
+
 /// A line agents are to work by, proposed from a decision a person overturned.
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Rule {

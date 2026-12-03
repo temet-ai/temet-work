@@ -278,6 +278,12 @@ pub struct World {
     /// Each issue's workflow, as a person or an outside client set it last
     /// ([`Event::WorkflowSet`]), by issue.
     pub workflows: BTreeMap<IssueId, crate::model::IssueWorkflow>,
+    /// Each issue's steps ([`crate::model::IssueStep`]), by issue and number.
+    pub steps: BTreeMap<(IssueId, u32), crate::model::IssueStep>,
+    /// The lease of each open step on an issue this daemon decides for, as
+    /// its machine last renewed it ([`crate::steps::Leases`]): kept in
+    /// memory only, so a renewal writes nothing.
+    pub leases: crate::steps::Leases,
     /// The claims this daemon holds in a store it shares with other daemons
     /// ([`crate::claims::Claims`]), put in by the daemon; not built from
     /// events and not kept. `None` for a lone daemon, which writes and
@@ -1012,6 +1018,11 @@ impl World {
                         .insert(workflow.issue.clone(), workflow.clone());
                 }
             }
+            Event::StepStarted { step }
+            | Event::StepChanged { step }
+            | Event::StepEnded { step }
+            | Event::StepLost { step } => self.keep_step(step),
+            Event::StepsImported { issue, steps } => self.keep_imported(issue, steps),
             Event::NoteWritten { note } => {
                 if !self.notes.contains_key(&note.id) {
                     let mut kept = note.clone();

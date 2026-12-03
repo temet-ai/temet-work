@@ -117,6 +117,11 @@ impl World {
             E::DecisionMade { decision } => issue(&decision.issue),
             E::NoteWritten { note } => issue(&note.issue),
             E::WorkflowSet { workflow } => issue(&workflow.issue),
+            E::StepStarted { step }
+            | E::StepChanged { step }
+            | E::StepEnded { step }
+            | E::StepLost { step } => issue(&step.issue),
+            E::StepsImported { issue: i, .. } => issue(i),
             E::DecisionOverturned { decision, .. } => self
                 .decisions
                 .get(decision)

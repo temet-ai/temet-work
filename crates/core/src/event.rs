@@ -823,6 +823,34 @@ pub enum Event {
         /// What is kept now.
         workflow: crate::model::IssueWorkflow,
     },
+    /// A person or an outside client started a step (`start_step`).
+    StepStarted {
+        /// The step, as started.
+        step: crate::model::IssueStep,
+    },
+    /// A person or an outside client changed a step's body (`change_step`).
+    StepChanged {
+        /// The step, as changed.
+        step: crate::model::IssueStep,
+    },
+    /// A person or an outside client ended a step (`end_step`).
+    StepEnded {
+        /// The step, as ended.
+        step: crate::model::IssueStep,
+    },
+    /// The daemon ended a step whose lease passed without a renewal.
+    StepLost {
+        /// The step, as ended, with result `lost`.
+        step: crate::model::IssueStep,
+    },
+    /// The one-time move brought one machine's steps on an issue in
+    /// (`import_steps`); the issue's steps are these, numbered again.
+    StepsImported {
+        /// The issue.
+        issue: IssueId,
+        /// Every step of the issue, from 1.
+        steps: Vec<crate::model::IssueStep>,
+    },
 }
 
 /// Names each kind of event, and gives [`Event::KINDS`] and [`Event::kind`]
@@ -921,6 +949,11 @@ kinds!(
     NoteWritten,
     WriteFailed,
     WorkflowSet,
+    StepStarted,
+    StepChanged,
+    StepEnded,
+    StepLost,
+    StepsImported,
 );
 
 fn is_zero(n: &u64) -> bool {
