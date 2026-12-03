@@ -817,6 +817,12 @@ pub enum Event {
         /// The service's HTTP status, when it answered.
         status: Option<u16>,
     },
+    /// A person or an outside client set an issue's workflow
+    /// (`set_workflow`), replacing the one kept before.
+    WorkflowSet {
+        /// What is kept now.
+        workflow: crate::model::IssueWorkflow,
+    },
 }
 
 /// Names each kind of event, and gives [`Event::KINDS`] and [`Event::kind`]
@@ -914,6 +920,7 @@ kinds!(
     WriteDone,
     NoteWritten,
     WriteFailed,
+    WorkflowSet,
 );
 
 fn is_zero(n: &u64) -> bool {

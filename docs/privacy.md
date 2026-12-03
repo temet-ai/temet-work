@@ -129,6 +129,17 @@ kind, its issue, its text, its stage and round, and the pull request heads it na
 keeps it with that session's captured turns, so whoever reads that session in mike reads it.
 Nothing is sent when the variable is unset, and a note that fails to send is not sent again.
 
+An issue's workflow (`set_workflow`, `docs/commands.md`) is stored in the database, one row
+per issue in `temet_work.workflows`, as a person or an outside client last set it: its stages
+as the client sent them, at most 64 KiB of JSON, whatever they hold (a stage's prompt text
+among it); whether the planner wrote them; whether the workflow runs; and when the client
+made the change. Each set is also an event in the event log, with the same record. The core
+reads none of the stages. A later set replaces the row, and nothing deletes it. Every daemon
+on the database loads every issue's workflow, done or open, and keeps it in memory. It goes to
+whoever sends `workflow` on the daemon's socket, through `temet-work relay` or over TCP with
+the token, and to every client that follows the view (`watch`) when it is set. No agent's
+brief or message carries it, and the view does not.
+
 The database has a schema of views, `temet_work_read`, for the role `temet_work_read`, which
 may read them and nothing else: each issue's stage and title, each note with its text, each
 decision, and each event's time, stream, kind, project, issue and agent without its body. A

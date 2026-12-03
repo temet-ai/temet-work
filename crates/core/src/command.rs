@@ -271,6 +271,34 @@ pub enum Command {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         after: Option<String>,
     },
+    /// Sets an issue's workflow ([`crate::model::IssueWorkflow`]): its stages
+    /// and whether it runs. Only a person or an outside client may; a set older
+    /// than the one kept changes nothing.
+    SetWorkflow {
+        /// The issue.
+        issue: IssueId,
+        /// The workflow's stages, a JSON list the core keeps as it came; none
+        /// when the issue follows its project's workflow.
+        stages: Option<Vec<serde_json::Value>>,
+        /// Whether the planner wrote them.
+        #[serde(default)]
+        planned: bool,
+        /// Whether the workflow runs by itself; false while it waits for a
+        /// person to start each stage.
+        #[serde(default)]
+        runs: bool,
+        /// When the change was made, in milliseconds since 1970.
+        at_ms: u64,
+    },
+    /// The workflow kept for one issue, or for every issue of a project.
+    Workflow {
+        /// The issue.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        issue: Option<IssueId>,
+        /// The project, for every issue of it.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        project: Option<ProjectId>,
+    },
     /// What happened to an issue, oldest first, one line per event, a page at a
     /// time.
     Timeline {
@@ -471,11 +499,12 @@ impl Command {
             | Self::Hold
             | Self::Resume
             | Self::Stop { .. } => None,
-            Self::Notes { issue, .. } => issue.as_ref(),
+            Self::Notes { issue, .. } | Self::Workflow { issue, .. } => issue.as_ref(),
             Self::Issue { issue }
             | Self::Change { issue, .. }
             | Self::Ci { issue }
             | Self::Note { issue, .. }
+            | Self::SetWorkflow { issue, .. }
             | Self::Timeline { issue, .. }
             | Self::Decisions { issue, .. }
             | Self::Start { issue } => Some(issue),
@@ -1337,6 +1366,16 @@ impl World {
                 Some(note) => Event::NoteWritten { note },
                 None => return Ok(None),
             },
+            Command::SetWorkflow { .. } => match self.set_workflow(by, command)? {
+                crate::workflow::Set::Kept(workflow) => Event::WorkflowSet { workflow },
+                crate::workflow::Set::Older { .. } | crate::workflow::Set::Same => {
+                    return Ok(None);
+                }
+            },
+            Command::Workflow { issue, project } => {
+                crate::workflow::read_refusal(issue.as_ref(), project.as_ref())?;
+                return Ok(None);
+            }
             Command::Show {
                 project, at: point, ..
             }

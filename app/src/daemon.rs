@@ -262,9 +262,11 @@ pub async fn send_with(
     match reply {
         Reply::Done { text } => Ok(text),
         Reply::Refused { why } => Err(Problem::Refused { why }),
-        Reply::View { .. } | Reply::Repo { .. } | Reply::Write { .. } => Err(Problem::Unreadable {
-            why: "data in place of the command's answer".into(),
-        }),
+        Reply::View { .. } | Reply::Repo { .. } | Reply::Write { .. } | Reply::Workflow { .. } => {
+            Err(Problem::Unreadable {
+                why: "data in place of the command's answer".into(),
+            })
+        }
     }
 }
 
@@ -413,13 +415,17 @@ fn read_views(stream: &UnixStream, deadline: Duration, sent: &mpsc::UnboundedSen
         }
         let answer = match serde_json::from_str::<Reply>(&line) {
             Ok(Reply::View { view }) => Ok(view),
+            // An issue's workflow as it was set: the window shows none yet.
+            Ok(Reply::Workflow { .. }) if !was_first => continue,
             Ok(Reply::Refused { why }) => Err(Problem::Refused { why }),
             Ok(Reply::Done { text }) => Err(Problem::Unreadable {
                 why: format!("a done reply in place of a view: {text}"),
             }),
-            Ok(Reply::Repo { .. } | Reply::Write { .. }) => Err(Problem::Unreadable {
-                why: "a repository's state or a write in place of a view".into(),
-            }),
+            Ok(Reply::Repo { .. } | Reply::Write { .. } | Reply::Workflow { .. }) => {
+                Err(Problem::Unreadable {
+                    why: "a repository's state, a write or a workflow in place of a view".into(),
+                })
+            }
             Err(e) => Err(Problem::Unreadable { why: e.to_string() }),
         };
         // The first answer is not a view: the daemon follows nothing on this connection.

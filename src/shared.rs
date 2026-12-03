@@ -226,9 +226,13 @@ impl Shared {
     ///
     /// A stream another daemon wrote is that daemon's until the claimer says
     /// otherwise, so this daemon writes none of its rows meanwhile.
-    pub fn followed(&mut self, host: &mut Host, page: Page) {
+    ///
+    /// Gives the events it applied, so a follower of the view hears them as
+    /// it hears this daemon's own ([`crate::daemon::tell`]).
+    pub fn followed(&mut self, host: &mut Host, page: Page) -> Vec<Event> {
         self.followed_to = self.followed_to.max(page.next);
         let mut learned = false;
+        let mut applied = Vec::new();
         for f in page.events {
             let last = self.seqs.entry(f.stream.clone()).or_default();
             if f.seq <= *last {
@@ -249,8 +253,9 @@ impl Shared {
                     .insert(f.stream.clone(), f.daemon.clone());
                 learned = true;
             }
-            if let Err(why) = host.follow(f.at_ms, &f.event) {
-                host.set_problem("follow", Some(why));
+            match host.follow(f.at_ms, &f.event) {
+                Ok(_) => applied.push(f.event),
+                Err(why) => host.set_problem("follow", Some(why)),
             }
         }
         if learned {
@@ -273,6 +278,7 @@ impl Shared {
             host.set_claims(Some(self.claims.clone()));
             host.set_problem(UNREAD_PROBLEM, Some(why));
         }
+        applied
     }
 
     /// Takes the numbers a load after a failed commit gives, so an event it
@@ -315,6 +321,7 @@ impl Shared {
                 | Command::Notes { .. }
                 | Command::Timeline { .. }
                 | Command::Decisions { .. }
+                | Command::Workflow { .. }
         );
         if reads {
             return None;

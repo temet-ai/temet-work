@@ -38,6 +38,24 @@ pub enum Reply {
         #[serde(flatten)]
         progress: crate::write::Progress,
     },
+    /// The workflow kept for an issue or for each of a project's issues, for
+    /// the `workflow` command; a client that follows the view is sent one,
+    /// with the set alone, for each set kept ([`news`]).
+    Workflow {
+        /// Each issue's, by issue; empty when there are none.
+        workflows: Vec<crate::model::IssueWorkflow>,
+    },
+}
+
+/// What a client that follows the view hears of `event` once it is kept,
+/// besides the next view: an issue's workflow, as it was set.
+pub fn news(event: &crate::Event) -> Option<Reply> {
+    match event {
+        crate::Event::WorkflowSet { workflow } => Some(Reply::Workflow {
+            workflows: vec![workflow.clone()],
+        }),
+        _ => None,
+    }
 }
 
 #[cfg(test)]

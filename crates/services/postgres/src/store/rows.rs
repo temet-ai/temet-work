@@ -12,7 +12,7 @@ use ::store::core::ids::{
 };
 use ::store::core::model::{
     Account, AccountFolder, Agent, Area, Channel, Decision, DecisionKind, Folder, FolderKind,
-    Group, Investigation, Issue, Limit, Note, Plan, Project, Review, Role, Rule,
+    Group, Investigation, Issue, IssueWorkflow, Limit, Note, Plan, Project, Review, Role, Rule,
 };
 use ::store::core::settings::{Entry, Key, Scope};
 use ::store::core::write::WriteRecord;
@@ -107,6 +107,7 @@ pub(crate) fn place(key: &ObjectKey) -> Place {
         ),
         ObjectKey::Write(id) => row("writes", id),
         ObjectKey::Note(id) => row("notes", id),
+        ObjectKey::Workflow(i) => row("workflows", i),
     }
 }
 
@@ -192,6 +193,7 @@ pub(crate) fn put(key: &ObjectKey, object: &Object) -> Result<(Place, String), S
             at.round = v.round.map(i64::from);
             to(v)?
         }
+        Object::Workflow(v) => to(v)?,
     };
     Ok((at, body.to_string()))
 }
@@ -324,6 +326,10 @@ pub(crate) fn get(
         ("decisions", _) => (
             ObjectKey::Decision(DecisionId(key.parse().map_err(|_| bad())?)),
             Object::Decision(from::<Decision>(v)?),
+        ),
+        ("workflows", _) => (
+            ObjectKey::Workflow(issue_id(key)?),
+            Object::Workflow(from::<IssueWorkflow>(v)?),
         ),
         ("rules", _) => (
             ObjectKey::Rule(RuleId(key.parse().map_err(|_| bad())?)),
@@ -497,6 +503,16 @@ mod tests {
             (
                 ObjectKey::PersonStop(AgentId::new("author-1")),
                 Object::PersonStop(Some(3)),
+            ),
+            (
+                ObjectKey::Workflow(twelve.clone()),
+                Object::Workflow(IssueWorkflow {
+                    issue: twelve.clone(),
+                    stages: Some(vec![json!({"key": "plan", "prompt": "Ring the bell"})]),
+                    planned: true,
+                    runs: true,
+                    at_ms: 1_764_770_000_000,
+                }),
             ),
             (
                 ObjectKey::Setting((Scope::Project(ankh), Some(Role::Reviewer), "rounds".into())),

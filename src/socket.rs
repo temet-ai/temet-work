@@ -419,23 +419,57 @@ fn other_build(host: Option<&str>, build: Option<&str>, daemon: &str) -> String 
 /// the follower's first view. A view the same as the last one written is not
 /// sent again, as the one built for the batch that answered the first. A
 /// follower that reads slowly misses the views built meanwhile and gets the
-/// latest.
+/// latest. Between the views it writes each line of `news`, every one in
+/// order; a follower so slow that it misses one is let go, and follows again
+/// from a new view.
 fn follow(
     writer: &mut impl Write,
-    mut views: tokio::sync::watch::Receiver<Option<Arc<str>>>,
+    (mut views, mut news): (
+        tokio::sync::watch::Receiver<Option<Arc<str>>>,
+        tokio::sync::broadcast::Receiver<Arc<str>>,
+    ),
     sent: String,
 ) {
+    use tokio::sync::broadcast::error::RecvError;
+    enum Next {
+        News(Arc<str>),
+        View,
+        Gone,
+    }
     let mut last: Arc<str> = sent.into();
-    while temet_work_core::work::block_on(views.changed()).is_ok() {
-        let line = views.borrow_and_update().clone();
-        let Some(line) = line else { continue };
-        if line == last {
-            continue;
-        }
+    loop {
+        let next = temet_work_core::work::block_on(async {
+            tokio::select! {
+                biased;
+                heard = news.recv() => match heard {
+                    Ok(line) => Next::News(line),
+                    // A follower that missed news is let go, as is one whose
+                    // daemon has gone.
+                    Err(RecvError::Lagged(_) | RecvError::Closed) => Next::Gone,
+                },
+                changed = views.changed() => match changed {
+                    Ok(()) => Next::View,
+                    Err(_) => Next::Gone,
+                },
+            }
+        });
+        let line = match next {
+            Next::Gone => return,
+            Next::News(line) => line,
+            Next::View => {
+                let Some(line) = views.borrow_and_update().clone() else {
+                    continue;
+                };
+                if line == last {
+                    continue;
+                }
+                last = Arc::clone(&line);
+                line
+            }
+        };
         if writeln!(writer, "{line}").is_err() {
             return;
         }
-        last = line;
     }
 }
 
@@ -466,7 +500,7 @@ fn serve(
                 // A follower subscribes before its request reaches the loop, so no
                 // view built after its first reply is missed.
                 if request.command == temet_work_core::Command::Watch {
-                    following = views.as_ref().map(crate::daemon::Views::follow);
+                    following = views.as_ref().map(|v| (v.follow(), v.news()));
                 }
                 let (reply, answered) = mpsc::channel();
                 let peer = peer_of(&request, person);
@@ -1407,6 +1441,17 @@ fn answer_here(
                     text: "this daemon keeps no store, so it has no history to read\n".into(),
                 }
             }
+            // The same set again, or one older than the workflow kept.
+            temet_work_core::Command::SetWorkflow { issue, at_ms, .. } => Reply::Done {
+                text: match host.world().set_workflow(None, &request.command) {
+                    Ok(set) => temet_work_core::workflow::unchanged(issue, *at_ms, &set),
+                    Err(why) => return Ok(Reply::Refused { why }),
+                },
+            },
+            // Every issue's workflow is in the world, a done issue's too.
+            temet_work_core::Command::Workflow { issue, project } => Reply::Workflow {
+                workflows: host.world().workflows_of(issue.as_ref(), project.as_ref()),
+            },
             temet_work_core::Command::Decisions { issue, .. } => {
                 let made: Vec<temet_work_core::model::Decision> = host
                     .world()
@@ -1482,6 +1527,11 @@ fn answer_here(
                             ),
                             None => format!("rule {} is on trial", rule.0),
                         },
+                    });
+                }
+                temet_work_core::Command::SetWorkflow { issue, .. } => {
+                    return Ok(Reply::Done {
+                        text: format!("the workflow of {issue} is kept"),
                     });
                 }
                 temet_work_core::Command::Hold => {
@@ -1725,12 +1775,14 @@ pub fn request_line(request: &Request, reply: &Reply) -> Option<String> {
                 .unwrap_or_default();
             format!("write {id} {state}")
         }
-        Reply::Done { .. } | Reply::View { .. } | Reply::Repo { .. }
+        Reply::Done { .. } | Reply::View { .. } | Reply::Repo { .. } | Reply::Workflow { .. }
             if request.command.changes() =>
         {
             "done".to_string()
         }
-        Reply::Done { .. } | Reply::View { .. } | Reply::Repo { .. } => return None,
+        Reply::Done { .. } | Reply::View { .. } | Reply::Repo { .. } | Reply::Workflow { .. } => {
+            return None;
+        }
     };
     // The variant's name alone: its fields may be long.
     let debug = format!("{:?}", request.command);

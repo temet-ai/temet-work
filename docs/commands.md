@@ -256,7 +256,10 @@ A front end follows the view instead of asking for it again and again: `watch`
 carries a new `view` reply each time the daemon's state or its problems change, and nothing
 while they do not. Each follower's first view is built for its own request; the views after it are built once and sent to every follower. A follower that reads
 slowly gets the latest view, not each one in between. The desktop app follows the view this
-way; the command line has no `watch`.
+way; the command line has no `watch`. Between the views, a follower is sent a `workflow`
+reply holding the one workflow each time a client sets an issue's workflow (see "An issue's
+workflow"), whichever daemon on the database kept it. A follower so slow that it misses one
+has its connection closed, and follows again from a new view.
 
 `temet-work mcp [--allow read|act]` serves the same views and commands as MCP tools over
 standard input and output, for an agent's MCP client. At `read`, the default, it offers
@@ -1072,6 +1075,42 @@ writer, stage, round, session and the heads of the issue's pull requests when it
 prints what happened to an issue, one event a line, and `decisions` the decisions made on it.
 Each prints at most 50 rows and 64 KiB, and ends with the `--after` for the next page when
 there is more. `temet-work issue` lists an issue's notes, each cut to its first line.
+
+## An issue's workflow
+
+An issue's workflow is its stages and whether it runs. An outside client such as a terminal
+front end keeps it in the daemon, so every machine that reaches the daemon reads one copy.
+A stage is an entry in the workflow; a step is one run of a stage. The daemon keeps the
+stages as the client sent them and reads none of them. Neither command is on the command
+line or in `temet-work mcp`; a client sends them on the socket, through `temet-work relay`, or
+over TCP with the token.
+
+```
+{"by":null,"command":{"command":"set_workflow","issue":{"project":"ankh","key":"6"},"stages":[{"key":"plan"}],"planned":false,"runs":true,"at_ms":1764770000000}}
+{"by":null,"command":{"command":"workflow","issue":{"project":"ankh","key":"6"}}}
+{"by":null,"command":{"command":"workflow","project":"ankh"}}
+```
+
+`set_workflow` sets the issue's whole workflow, replacing the one kept. `stages` is a JSON list,
+or `null` when the issue follows its project's workflow, and then only `runs` is kept for it.
+`planned` says whether the planner wrote the stages. `runs` is `true` while the workflow runs
+by itself, and `false` while it waits for a person to start each stage. `at_ms` is when the
+client made the change, in milliseconds since 1970. It is answered with
+`{"reply":"done","text":"the workflow of ankh#6 is kept"}`. A set older than the one kept
+changes nothing and is answered `done` too, with a text that says so. It is refused, with the
+reason, when the sender is an agent or does not carry the person token, when the issue is not
+one the daemon holds, and when the stages take more than 65,536 bytes as JSON; that refusal
+gives their size.
+
+`workflow` reads one issue's workflow, or every one of a project's issues in one answer:
+
+```
+{"reply":"workflow","workflows":[{"issue":{"project":"ankh","key":"6"},"stages":[{"key":"plan"}],"planned":false,"runs":true,"at_ms":1764770000000}]}
+```
+
+The list is empty when none is kept. Anyone who may read the view may read a workflow. Each
+set kept is an event, and a client that follows the view (`watch`) is sent the same reply
+with the one workflow in it.
 
 ## Overturning a decision
 

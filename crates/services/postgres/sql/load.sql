@@ -26,6 +26,7 @@ UNION ALL SELECT 'writes', kind, key, NULL, body::text FROM temet_work.writes
 UNION ALL SELECT 'projects', '', key, NULL, body::text FROM temet_work.projects
 UNION ALL SELECT 'groups', '', key, NULL, body::text FROM temet_work.groups
 UNION ALL SELECT 'folders', kind, key, NULL, body::text FROM temet_work.folders
+UNION ALL SELECT 'workflows', '', key, NULL, body::text FROM temet_work.workflows
 UNION ALL SELECT 'streams', '', s.stream, s.seq, '' FROM temet_work.streams s
 UNION ALL SELECT 'after', '', pg_snapshot_xmin(pg_current_snapshot())::text, NULL, ''
 UNION ALL SELECT 'notes', n.kind, n.id::text, n.round, n.body::text FROM temet_work.notes n

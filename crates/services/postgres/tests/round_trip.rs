@@ -286,3 +286,84 @@ fn a_stage_change_rewrites_neither_the_issues_plan_nor_its_rounds() {
     assert_eq!(positions("plans"), plans, "the plan's row was rewritten");
     assert_eq!(positions("rounds"), rounds, "a round's row was rewritten");
 }
+
+#[test]
+fn workflows_set_before_a_restart_are_read_after_it_and_a_projects_come_in_one_query() {
+    use store::core::model::IssueWorkflow;
+    let db = Db::new();
+    let store = db.store("vimes");
+    let mut events = batches();
+    let synced = |project: &str, key: &str| Event::IssueSynced {
+        issue: IssueId::new(project, key),
+        title: "The bell in the Watch House".into(),
+        milestone: None,
+        depends_on: Vec::new(),
+        order: 9,
+        closed: false,
+    };
+    let set = |project: &str, key: &str, runs: bool, at_ms: u64| Event::WorkflowSet {
+        workflow: IssueWorkflow {
+            issue: IssueId::new(project, key),
+            stages: (project == "ankh")
+                .then(|| vec![serde_json::json!({"key": "plan", "prompt": "Sam Vimes plans"})]),
+            planned: false,
+            runs,
+            at_ms,
+        },
+    };
+    events.push(vec![
+        synced("ankh", "13"),
+        synced("quirm", "1"),
+        set("ankh", "12", true, 1),
+        set("ankh", "13", false, 2),
+        set("quirm", "1", true, 3),
+    ]);
+    // A second set of ankh#12 replaces its row.
+    events.push(vec![set("ankh", "12", false, 4)]);
+    let (made, world) = made(events);
+    assert_eq!(world.workflows.len(), 3, "{:?}", world.workflows);
+    block_on(store.commit(made)).expect("a commit");
+    drop(store);
+
+    // A daemon started again loads them, every project's, in its one load.
+    let again = db.store("vimes");
+    block_on(again.load()).expect("the pools connect");
+    let mut conn = db.conn();
+    db.rt
+        .block_on(sqlx::raw_sql("SELECT pg_stat_statements_reset()").execute(&mut conn))
+        .expect("the counts reset");
+    let kept = loaded(&again).expect("a load");
+    let n: i64 = db
+        .rt
+        .block_on(
+            sqlx::query(
+                "SELECT coalesce(sum(calls), 0)::bigint AS n FROM pg_stat_statements
+                 WHERE dbid = (SELECT oid FROM pg_database WHERE datname = current_database())
+                   AND query NOT LIKE '%pg_stat_statements%'",
+            )
+            .fetch_one(&mut conn),
+        )
+        .expect("the count")
+        .get("n");
+    assert_eq!(n, 1, "the load sent {n} statements");
+    assert_eq!(kept.workflows, world.workflows);
+    let ankh = kept.workflows_of(None, Some(&ProjectId::new("ankh")));
+    assert_eq!(
+        ankh.iter()
+            .map(|w| (w.issue.to_string(), w.runs, w.at_ms))
+            .collect::<Vec<_>>(),
+        vec![
+            ("ankh#12".to_string(), false, 4),
+            ("ankh#13".to_string(), false, 2)
+        ]
+    );
+    let rows: i64 = db
+        .rt
+        .block_on(
+            sqlx::query("SELECT count(*) AS n FROM temet_work.workflows WHERE project = 'ankh'")
+                .fetch_one(&mut conn),
+        )
+        .expect("the rows")
+        .get("n");
+    assert_eq!(rows, 2, "one row for each of ankh's issues");
+}

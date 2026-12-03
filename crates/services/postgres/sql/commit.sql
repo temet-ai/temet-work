@@ -121,6 +121,11 @@ WITH wanted AS (
     SELECT key, kind, body, now(), position, seq FROM puts WHERE tbl = 'folders'
     ON CONFLICT (key) DO UPDATE SET kind = excluded.kind, body = excluded.body,
         updated_at = excluded.updated_at, position = excluded.position, seq = excluded.seq
+), put_workflows AS (
+    INSERT INTO temet_work.workflows (key, body, updated_at, position, seq)
+    SELECT key, body, now(), position, seq FROM puts WHERE tbl = 'workflows'
+    ON CONFLICT (key) DO UPDATE SET body = excluded.body, updated_at = excluded.updated_at,
+        position = excluded.position, seq = excluded.seq
 ), put_notes AS (
     -- A note is written once and never changed: the same id again keeps the first.
     INSERT INTO temet_work.notes (id, issue, kind, stage, round, session, at, body, position, seq)
@@ -152,6 +157,8 @@ WITH wanted AS (
     DELETE FROM temet_work.groups t USING dels d WHERE d.tbl = 'groups' AND t.key = d.key
 ), del_folders AS (
     DELETE FROM temet_work.folders t USING dels d WHERE d.tbl = 'folders' AND t.key = d.key
+), del_workflows AS (
+    DELETE FROM temet_work.workflows t USING dels d WHERE d.tbl = 'workflows' AND t.key = d.key
 )
 SELECT
     (SELECT ok FROM ok) AS ok,
