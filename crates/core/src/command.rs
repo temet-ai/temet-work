@@ -273,7 +273,9 @@ pub enum Command {
     },
     /// Sets an issue's workflow ([`crate::model::IssueWorkflow`]): its stages
     /// and whether it runs. Only a person or an outside client may; a set older
-    /// than the one kept changes nothing.
+    /// than the one kept changes nothing. With `expect`, a compare-and-set: it
+    /// is refused, changing nothing, unless the kept workflow is the one the
+    /// client read.
     SetWorkflow {
         /// The issue.
         issue: IssueId,
@@ -289,6 +291,10 @@ pub enum Command {
         runs: bool,
         /// When the change was made, in milliseconds since 1970.
         at_ms: u64,
+        /// The `at_ms` of the workflow the client read, 0 when it read none:
+        /// the set is refused unless the kept one is still that one.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        expect: Option<u64>,
     },
     /// The workflow kept for one issue, or for every issue of a project.
     Workflow {

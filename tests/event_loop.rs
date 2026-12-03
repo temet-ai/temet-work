@@ -463,6 +463,7 @@ fn a_follower_hears_a_workflow_another_client_set() {
         planned: true,
         runs,
         at_ms,
+        expect: None,
     };
     let (reply, _) = timed(&at, set(true, 20));
     assert_eq!(

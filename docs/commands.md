@@ -1102,6 +1102,20 @@ reason, when the sender is an agent or does not carry the person token, when the
 one the daemon holds, and when the stages take more than 65,536 bytes as JSON; that refusal
 gives their size.
 
+A client that must not overwrite a change it has not seen adds `expect`: the `at_ms` of the
+workflow it read, or `0` when it read none. The set is then kept only while that is still the
+workflow kept. Otherwise nothing changes and the set is refused, naming the `at_ms` of the one
+kept (`0` for none):
+
+```
+{"by":null,"command":{"command":"set_workflow","issue":{"project":"ankh","key":"6"},"stages":null,"planned":false,"runs":false,"at_ms":1764770000500,"expect":1764770000000}}
+{"reply":"refused","why":"the workflow of ankh#6 was set at 1764770000200, not at 1764770000000"}
+```
+
+The client reads the workflow again and decides anew. The daemon that holds the issue's claim
+makes the comparison, against the workflow it holds. A set kept with `expect` that is older
+than the one kept still changes nothing, as without it.
+
 `workflow` reads one issue's workflow, or every one of a project's issues in one answer:
 
 ```

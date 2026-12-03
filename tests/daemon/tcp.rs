@@ -715,6 +715,7 @@ fn one_of_each() -> Vec<Command> {
             planned: false,
             runs: true,
             at_ms: 1,
+            expect: None,
         },
         Command::Workflow {
             issue: Some(IssueId::new("ankh", "1")),

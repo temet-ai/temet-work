@@ -55,6 +55,7 @@ fn set(on: &IssueId, stages: Option<Vec<serde_json::Value>>, runs: bool, at_ms: 
         planned: false,
         runs,
         at_ms,
+        expect: None,
     }
 }
 
@@ -98,6 +99,7 @@ fn a_set_is_kept_and_read_back_and_a_second_replaces_it() {
         planned: true,
         runs: false,
         at_ms: 1_764_770_000_500,
+        expect: None,
     };
     run(&mut w, &second).expect("taken").expect("an event");
     assert_eq!(
@@ -158,6 +160,73 @@ fn an_older_set_changes_nothing_and_says_so() {
         },
     });
     assert_eq!(read(&w, &six), before);
+    // An older set that read the kept one still changes nothing.
+    let read_older = expecting(older, 20);
+    assert_eq!(run(&mut w, &read_older).expect("answered as kept"), None);
+    assert_eq!(read(&w, &six), before);
+}
+
+fn expecting(command: Command, read: u64) -> Command {
+    match command {
+        Command::SetWorkflow {
+            issue,
+            stages,
+            planned,
+            runs,
+            at_ms,
+            ..
+        } => Command::SetWorkflow {
+            issue,
+            stages,
+            planned,
+            runs,
+            at_ms,
+            expect: Some(read),
+        },
+        other => other,
+    }
+}
+
+#[test]
+fn a_set_that_expects_the_kept_workflow_is_kept_and_one_that_read_another_is_refused() {
+    let mut w = world();
+    let six = issue("ankh", "6");
+    // None kept: a set that read none is kept.
+    run(&mut w, &expecting(set(&six, Some(stages()), true, 20), 0)).expect("kept");
+    let first = read(&w, &six);
+    assert_eq!(first[0].at_ms, 20);
+
+    // A set that read the kept one replaces it.
+    let second = expecting(set(&six, None, false, 30), 20);
+    run(&mut w, &second).expect("kept").expect("an event");
+    let kept = read(&w, &six);
+    assert_eq!((kept[0].at_ms, kept[0].runs), (30, false));
+
+    // One that read the first, since replaced, is refused and changes nothing,
+    // newer though it is.
+    let stale = expecting(set(&six, Some(stages()), true, 40), 20);
+    let why = run(&mut w, &stale).expect_err("refused");
+    assert_eq!(why, "the workflow of ankh#6 was set at 30, not at 20");
+    assert_eq!(read(&w, &six), kept);
+    assert_eq!(
+        serde_json::to_string(&Reply::Refused { why }).expect("json"),
+        r#"{"reply":"refused","why":"the workflow of ankh#6 was set at 30, not at 20"}"#
+    );
+
+    // One that read none, while one is kept, is refused too.
+    let none = expecting(set(&six, Some(stages()), true, 50), 0);
+    assert_eq!(
+        run(&mut w, &none).expect_err("refused"),
+        "the workflow of ankh#6 was set at 30, not at 0"
+    );
+    // And one that read a workflow where none is kept.
+    let seven = issue("ankh", "7");
+    assert_eq!(
+        run(&mut w, &expecting(set(&seven, None, true, 60), 30)).expect_err("refused"),
+        "the workflow of ankh#7 was set at 0, not at 30"
+    );
+    assert_eq!(read(&w, &six), kept);
+    assert!(read(&w, &seven).is_empty());
 }
 
 #[test]
@@ -249,11 +318,22 @@ fn the_wire_forms_are_the_contracts() {
             planned: false,
             runs: true,
             at_ms: 1_764_770_000_000,
+            expect: None,
         }
     );
     let none = r#"{"command":"set_workflow","issue":{"project":"p1","key":"6"},"stages":null,"planned":false,"runs":true,"at_ms":1}"#;
     let command: Command = serde_json::from_str(none).expect("a command");
     assert_eq!(serde_json::to_string(&command).expect("json"), none);
+    let compared = r#"{"command":"set_workflow","issue":{"project":"p1","key":"6"},"stages":null,"planned":false,"runs":true,"at_ms":2,"expect":1}"#;
+    let command: Command = serde_json::from_str(compared).expect("a command");
+    assert!(matches!(
+        command,
+        Command::SetWorkflow {
+            expect: Some(1),
+            ..
+        }
+    ));
+    assert_eq!(serde_json::to_string(&command).expect("json"), compared);
     for read in [
         r#"{"command":"workflow","issue":{"project":"p1","key":"6"}}"#,
         r#"{"command":"workflow","project":"p1"}"#,

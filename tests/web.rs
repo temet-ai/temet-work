@@ -543,6 +543,7 @@ fn commands() -> Vec<Command> {
             planned: false,
             runs: true,
             at_ms: 1,
+            expect: None,
         },
         Command::Workflow {
             issue: None,

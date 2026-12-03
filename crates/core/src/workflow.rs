@@ -37,7 +37,8 @@ pub fn read_refusal(issue: Option<&IssueId>, project: Option<&ProjectId>) -> Res
 impl World {
     /// What a `set_workflow` command from `by` does, or why it is refused: an
     /// agent may not set a workflow, the issue must be one this daemon holds,
-    /// and the stages take at most [`WORKFLOW_BYTES`] as JSON.
+    /// the stages take at most [`WORKFLOW_BYTES`] as JSON, and a set with
+    /// `expect` must name the workflow kept: its `at_ms`, or 0 for none.
     pub fn set_workflow(&self, by: Option<&AgentId>, command: &Command) -> Result<Set, String> {
         let Command::SetWorkflow {
             issue,
@@ -45,6 +46,7 @@ impl World {
             planned,
             runs,
             at_ms,
+            expect,
         } = command
         else {
             return Err(format!("{} is not set_workflow", command.name()));
@@ -66,6 +68,21 @@ impl World {
                 ));
             }
         }
+        let kept = self.workflows.get(issue);
+        // A compare-and-set: the client read the workflow set at `expect`, or
+        // none when 0, and it is refused unless that is still the one kept.
+        if let Some(expect) = *expect {
+            let read = match kept {
+                Some(k) => expect != 0 && k.at_ms == expect,
+                None => expect == 0,
+            };
+            if !read {
+                let at = kept.map_or(0, |k| k.at_ms);
+                return Err(format!(
+                    "the workflow of {issue} was set at {at}, not at {expect}"
+                ));
+            }
+        }
         let set = IssueWorkflow {
             issue: issue.clone(),
             stages: stages.clone(),
@@ -73,7 +90,7 @@ impl World {
             runs: *runs,
             at_ms: *at_ms,
         };
-        Ok(match self.workflows.get(issue) {
+        Ok(match kept {
             Some(kept) if kept.at_ms > *at_ms => Set::Older {
                 kept_ms: kept.at_ms,
             },
