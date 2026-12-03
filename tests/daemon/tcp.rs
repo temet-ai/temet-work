@@ -166,7 +166,7 @@ fn a_connection_without_the_right_token_first_is_closed_with_nothing_sent_or_del
 fn a_connection_that_sends_no_first_line_in_time_is_closed_with_nothing_sent() {
     let dir = scratch("silent");
     let (path, _) = token_in(&dir);
-    let (at, requests) = loopback_within(&path, Duration::from_millis(100));
+    let (at, requests) = loopback_within(&path, Duration::from_millis(20));
     let started = Instant::now();
     let mut stream = TcpStream::connect(at).expect("it connects");
     stream
@@ -772,35 +772,6 @@ fn the_same_request_gets_equal_replies_through_the_socket_and_through_tcp() {
     assert!(!host.world().held);
 }
 
-/// The TCP ports the process `pid` listens on, from `/proc`.
-#[cfg(all(target_os = "linux", feature = "store-postgres"))]
-fn listening_ports(pid: u32) -> Vec<u16> {
-    let sockets: std::collections::BTreeSet<String> = std::fs::read_dir(format!("/proc/{pid}/fd"))
-        .expect("its files")
-        .flatten()
-        .filter_map(|fd| std::fs::read_link(fd.path()).ok())
-        .filter_map(|to| {
-            to.to_str()?
-                .strip_prefix("socket:[")?
-                .strip_suffix(']')
-                .map(String::from)
-        })
-        .collect();
-    let mut ports = Vec::new();
-    for table in ["tcp", "tcp6"] {
-        let text = std::fs::read_to_string(format!("/proc/{pid}/net/{table}")).unwrap_or_default();
-        for line in text.lines().skip(1) {
-            let fields: Vec<&str> = line.split_whitespace().collect();
-            // local_address is HEXIP:HEXPORT, st 0A is LISTEN, the inode is field 9.
-            if fields.len() > 9 && fields[3] == "0A" && sockets.contains(fields[9]) {
-                let port = fields[1].rsplit(':').next().expect("a port");
-                ports.push(u16::from_str_radix(port, 16).expect("hex"));
-            }
-        }
-    }
-    ports
-}
-
 /// A `temet-workd` on an empty machine file but `extra`, keeping its state in
 /// the database at `url`, with its socket in `dir` and `dir` as its
 /// `XDG_CONFIG_HOME`.
@@ -824,57 +795,6 @@ fn second_daemon(url: &str, dir: &Path, extra: &str) -> std::process::Child {
         .stderr(std::process::Stdio::piped())
         .spawn()
         .expect("the daemon runs")
-}
-
-/// Waits until `dir`'s daemon answers on its socket.
-#[cfg(all(target_os = "linux", feature = "store-postgres"))]
-fn answering(dir: &Path, daemon: &mut std::process::Child) {
-    let until = Instant::now() + Duration::from_secs(10);
-    while std::os::unix::net::UnixStream::connect(dir.join("d.sock")).is_err() {
-        if let Ok(Some(_)) = daemon.try_wait() {
-            let mut said = String::new();
-            let _ = daemon
-                .stderr
-                .take()
-                .map(|mut e| e.read_to_string(&mut said));
-            panic!("the daemon ended: {said}");
-        }
-        assert!(Instant::now() < until, "the daemon did not answer");
-        std::thread::sleep(Duration::from_millis(5));
-    }
-}
-
-// It reads the daemon's open ports from `/proc`, which only Linux has.
-#[cfg(all(target_os = "linux", feature = "store-postgres"))]
-#[test]
-fn a_daemon_without_listen_opens_no_tcp_port_and_one_with_it_answers_there() {
-    let db = crate::with_database::Database::new();
-    let dir = scratch("daemon-none");
-    let mut daemon = second_daemon(db.url(), &dir, "");
-    answering(&dir, &mut daemon);
-    let ports = listening_ports(daemon.id());
-    let _ = daemon.kill();
-    let _ = daemon.wait();
-    assert_eq!(ports, Vec::<u16>::new());
-
-    // A port that was free a moment ago.
-    let port = TcpListener::bind("127.0.0.1:0")
-        .and_then(|l| l.local_addr())
-        .expect("a port")
-        .port();
-    let dir = scratch("daemon-listen");
-    token_in(&dir);
-    let mut daemon = second_daemon(db.url(), &dir, &format!("listen = \"127.0.0.1:{port}\"\n"));
-    answering(&dir, &mut daemon);
-    let ports = listening_ports(daemon.id());
-    let at: SocketAddr = format!("127.0.0.1:{port}").parse().expect("an address");
-    let out = cli(at, &dir, None, &["status"])
-        .wait_with_output()
-        .expect("it ends");
-    let _ = daemon.kill();
-    let _ = daemon.wait();
-    assert_eq!(ports, vec![port]);
-    assert_eq!(out.status.code(), Some(0), "{out:?}");
 }
 
 #[cfg(feature = "store-postgres")]

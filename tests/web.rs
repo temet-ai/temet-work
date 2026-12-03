@@ -1600,9 +1600,11 @@ fn answering(dir: &std::path::Path, child: &mut std::process::Child) {
     }
 }
 
+// It reads the daemon's open ports from `/proc`, which only Linux has.
 #[cfg(target_os = "linux")]
 #[test]
-fn a_daemon_without_web_opens_no_port_and_one_with_it_serves_the_page_and_refuses_the_tcp_token() {
+fn a_daemon_without_web_or_listen_opens_no_port_and_one_with_both_serves_the_page_answers_over_tcp_and_the_page_refuses_the_tcp_token()
+ {
     let dir = folder("ports");
     // One database for both daemons: the second, under the same name, takes
     // back at once the claims the first held.
@@ -1612,7 +1614,11 @@ fn a_daemon_without_web_opens_no_port_and_one_with_it_serves_the_page_and_refuse
     let none = listening(quiet.id());
     let _ = quiet.kill();
     let _ = quiet.wait();
-    assert_eq!(none, Vec::<String>::new(), "no TCP port without web");
+    assert_eq!(
+        none,
+        Vec::<String>::new(),
+        "no TCP port without web or listen"
+    );
 
     let dir = folder("ports-web");
     let file = dir.join("temet-work").join("web-token");
@@ -1637,6 +1643,16 @@ fn a_daemon_without_web_opens_no_port_and_one_with_it_serves_the_page_and_refuse
     let ports = listening(serving.id());
     let page = get(at, "/view.json", Some(&token));
     let refused = get(at, "/view.json", Some(&tcp_token));
+    // The command line reaches it over TCP with the token from its file.
+    let status = std::process::Command::new(env!("CARGO_BIN_EXE_temet-work"))
+        .arg("status")
+        .env("TEMET_WORK_DAEMON", format!("tcp://{listen}"))
+        .env("XDG_CONFIG_HOME", &dir)
+        .env_remove(temet_work::token::TOKEN_VAR)
+        .env_remove("TEMET_WORK_AGENT")
+        .env_remove(temet_work_core::launch::SECRET_VAR)
+        .output()
+        .expect("it runs");
     let _ = serving.kill();
     let _ = serving.wait();
     assert_eq!(
@@ -1649,4 +1665,5 @@ fn a_daemon_without_web_opens_no_port_and_one_with_it_serves_the_page_and_refuse
         refused.status, 401,
         "the TCP transport's token is not the page's"
     );
+    assert_eq!(status.status.code(), Some(0), "{status:?}");
 }
