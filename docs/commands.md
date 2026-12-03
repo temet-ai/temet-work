@@ -1246,7 +1246,7 @@ holds or when another daemon holds its claim, naming that daemon: `ankh#6 is wor
 vimes, which holds its claim: send this to that daemon`. An import on a done issue goes to
 the daemon that holds its project, and is refused naming another that does. A daemon that
 has paused its work refuses them too. A
-body over 65,536 bytes as JSON is refused with its size. Each start, change, end and loss is an
+body over 1,000,000 bytes as JSON is refused with its size. Each start, change, end and loss is an
 event, and so is each import; a client that follows the view (`watch`) is sent a `steps` reply
 with the one step, or with every step of the issue for an import.
 

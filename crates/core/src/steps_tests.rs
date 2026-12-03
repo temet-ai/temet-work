@@ -403,7 +403,7 @@ fn two_machines_imports_with_colliding_ids_end_numbered_in_started_order() {
 }
 
 #[test]
-fn an_agents_start_is_refused_and_so_is_an_issue_not_held_or_a_body_over_64_kb() {
+fn an_agents_start_is_refused_and_so_is_an_issue_not_held_or_a_body_over_its_cap() {
     let mut w = world();
     let six = issue("ankh", "6");
     let why = w
@@ -449,6 +449,29 @@ fn an_agents_start_is_refused_and_so_is_an_issue_not_held_or_a_body_over_64_kb()
     let why = run(&mut w, &big).expect_err("refused");
     assert!(why.contains(&bytes.to_string()), "{why}");
     assert!(w.steps.is_empty(), "nothing kept");
+}
+
+#[test]
+fn a_step_keeps_a_body_as_large_as_a_stages_gathered_context() {
+    let mut w = world();
+    let six = issue("ankh", "6");
+    // TemeT's largest on one issue: 132 KB, most of it the pieces it named.
+    let gathered = json!({"gathered": {"by_name": "x".repeat(132_000)}, "acted": {"text": "y"}});
+    let step = ImportedStep {
+        body: body(gathered.clone()),
+        ..imported(1, "plan", 100)
+    };
+    let import = Command::ImportSteps {
+        issue: six.clone(),
+        machine: machine("morpork"),
+        steps: vec![step],
+    };
+    assert!(
+        matches!(run(&mut w, &import), Ok(Some(Event::StepsImported { .. }))),
+        "imported"
+    );
+    let kept = w.steps_of(Some(&six), None, false);
+    assert_eq!(Value::Object(kept[0].body.clone()), gathered);
 }
 
 #[test]

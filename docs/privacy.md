@@ -145,7 +145,7 @@ step in `temet_work.steps`: the stage's name, whether it is a session or a comma
 of the machine that runs it, when it started and ended, until when its machine last renewed
 it, how it ended (the id of a note, or that it was lost, stopped or failed, with the reason the
 client gave), its version (a count of its changes, its end and its loss), and the body as the
-client sent and changed it, at most 64 KiB of JSON, whatever it holds. An imported step also
+client sent and changed it, at most 1,000,000 bytes of JSON, whatever it holds. An imported step also
 keeps the machine and number it had there. Each start, change, end and loss is also an event
 in the event log, with the same record. Each `import_steps` is one event, `StepsImported`,
 holding the issue and every step it then has, each with the same record and its old machine
