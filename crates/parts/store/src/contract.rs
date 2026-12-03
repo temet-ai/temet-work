@@ -583,30 +583,21 @@ pub fn checked_claims(
 /// Every stream `batches` write: their events' streams, and those whose rows
 /// their changes write.
 pub fn written(batches: &[Batch]) -> std::collections::BTreeSet<Stream> {
-    batches
-        .iter()
-        .flat_map(|b| {
-            (0..b.events.len())
-                .map(|n| b.stream_of(n))
-                .chain(b.owners.iter().cloned())
-        })
-        .collect()
+    batches.iter().flat_map(Batch::writes).collect()
 }
 
 /// The last number of each stream `batches` write that a commit of them
-/// expects to find: the higher of what `seen` holds for it (what the handle's
-/// last load gave and its own commits wrote) and what the first batch that
-/// writes it says the daemon had applied ([`Batch::applied`]); 0 for none.
+/// expects to find: the higher of what `seen` holds for it (where the
+/// handle's last load or its own commits since left it) and what the first
+/// batch that writes it says the daemon had applied ([`Batch::applied`]); 0
+/// for none.
 pub fn expected(
     batches: &[Batch],
     seen: &std::collections::BTreeMap<Stream, u64>,
 ) -> std::collections::BTreeMap<Stream, u64> {
     let mut out = std::collections::BTreeMap::new();
     for b in batches {
-        let writes = (0..b.events.len())
-            .map(|n| b.stream_of(n))
-            .chain(b.owners.iter().cloned());
-        for s in writes {
+        for s in b.writes() {
             let applied = b.applied.get(&s).copied().unwrap_or_default();
             let mine = seen.get(&s).copied().unwrap_or_default();
             out.entry(s).or_insert(applied.max(mine));
@@ -615,8 +606,8 @@ pub fn expected(
     out
 }
 
-/// Takes `to` into `seen` wherever it is further on: the numbers a load gave
-/// or a commit wrote.
+/// Takes `to` into `seen` wherever it is further on: the numbers a commit
+/// wrote. A load sets `seen` to what it read instead ([`loaded_at`]).
 pub fn saw(
     seen: &mut std::collections::BTreeMap<Stream, u64>,
     to: impl IntoIterator<Item = (Stream, u64)>,
@@ -625,6 +616,16 @@ pub fn saw(
         let last = seen.entry(s).or_default();
         *last = (*last).max(n);
     }
+}
+
+/// Sets `seen` to the numbers a load read, dropping what it held before: a
+/// database restored to an earlier copy holds lower numbers, and a commit
+/// expecting the higher ones would be refused at every try.
+pub fn loaded_at(
+    seen: &mut std::collections::BTreeMap<Stream, u64>,
+    read: &std::collections::BTreeMap<Stream, u64>,
+) {
+    seen.clone_from(read);
 }
 
 /// The refusal of a commit whose written streams `behind` are stale: each

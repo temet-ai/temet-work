@@ -26,7 +26,7 @@ use std::time::{Duration, Instant};
 
 use ::store::contract::{
     Claim, Cursor, Followed, Follower, Held, Holders, Page, Pruned, Retention, Unread,
-    checked_claims, expected, held_by_another, lost_claim, saw, stale,
+    checked_claims, expected, held_by_another, loaded_at, lost_claim, saw, stale,
 };
 use ::store::contract::{Happened, PAGE_ROWS, Paged};
 use ::store::core::ids::{IssueId, ProjectId};
@@ -541,19 +541,14 @@ fn commit_query(
 }
 
 /// Each stream's last number as a commit left it, from its `seqs` column,
-/// each written as `kind:key n`.
-fn last_seqs(row: &sqlx::postgres::PgRow) -> Result<Vec<(Stream, u64)>, StoreError> {
-    let seqs: Option<Vec<String>> = row.try_get("seqs").map_err(db("committing"))?;
+/// each written as `kind:key n`; one it cannot read is left out.
+fn last_seqs(row: &sqlx::postgres::PgRow) -> Vec<(Stream, u64)> {
+    let seqs: Option<Vec<String>> = row.try_get("seqs").unwrap_or_default();
     seqs.unwrap_or_default()
         .iter()
-        .map(|t| {
-            let (stream, n) = t
-                .rsplit_once(' ')
-                .ok_or_else(|| StoreError(format!("the database gave a last number as {t:?}")))?;
-            let n = n
-                .parse()
-                .map_err(|_| StoreError(format!("the database gave a last number as {t:?}")))?;
-            Ok((stream_of(stream)?, n))
+        .filter_map(|t| {
+            let (stream, n) = t.rsplit_once(' ')?;
+            Some((stream_of(stream).ok()?, n.parse().ok()?))
         })
         .collect()
 }
@@ -715,7 +710,7 @@ impl Store for PgStore {
                 .await
                 .map_err(db("loading"))?;
             let loaded = objects_of(rows, "loading")?;
-            saw(&mut me.seen(), loaded.after.seqs.clone());
+            loaded_at(&mut me.seen(), &loaded.after.seqs);
             Ok(loaded)
         })
     }
@@ -833,7 +828,7 @@ impl Store for PgStore {
                         "the database refused a batch of the import, so none of it was kept".into(),
                     ));
                 }
-                saw(&mut seen, last_seqs(&row)?);
+                saw(&mut seen, last_seqs(&row));
             }
             tx.commit().await.map_err(db("importing"))?;
             Ok(())
@@ -898,8 +893,7 @@ impl Store for PgStore {
             };
             let ok: bool = row.try_get("ok").map_err(db("committing"))?;
             if ok {
-                saw(&mut me.seen(), last_seqs(&row)?);
-                let notes: Option<Vec<String>> = row.try_get("notes").map_err(db("committing"))?;
+                let notes: Option<Vec<String>> = row.try_get("notes").unwrap_or_default();
                 if let Some(notes) = notes.filter(|n| !n.is_empty()) {
                     me.sent();
                     // The batches are kept whether or not this reaches the
@@ -910,6 +904,10 @@ impl Store for PgStore {
                         .execute(&me.0.pools.write)
                         .await;
                 }
+                // The commit is kept whatever this reads: a number it cannot
+                // read leaves that stream where it was, so the next commit of
+                // it is refused as stale and the reload that follows reads it.
+                saw(&mut me.seen(), last_seqs(&row));
                 return Ok(());
             }
             let theirs: Option<Vec<String>> = row.try_get("theirs").map_err(db("committing"))?;

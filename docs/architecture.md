@@ -468,15 +468,19 @@ The claim decides who writes; each stream's version guards a handover. A daemon 
 claim over may do so before its follower has brought the old holder's last events, and what it
 decides then rests on a world behind the stream. So each batch carries, for every stream it
 writes, the stream's last number the loop had applied, loaded or followed (`Batch::applied`,
-filled by `Shared::mark`), and the store takes the higher of that and its handle's own last
-commit of the stream (`contract::expected`). In the same statement as the claims, after them,
-`sql/commit.sql` locks the `streams` row of each stream written, in key order, and a stream
-whose last number differs keeps the whole commit out and is named `stale`
-(`contract::stale`). That is a commit that fails like any other: the loop answers the replies
-it holds with the reason and loads the store again, which leaves its claims as they were, and
-it decides anew on the world the load gives. There is no condition per table: a row is written
-only by the stream's writer, and the stream's number says whether that writer has seen
-everything before it. Agent ids carry the daemon's name
+filled by `Shared::mark`), and the store takes the higher of that and where the handle's last
+load or commit left the stream (`contract::expected`). A load sets both to what it read, not
+to the higher, so a database restored to an earlier copy is not expected at numbers it no
+longer has. In the same statement as the claims, after them, `sql/commit.sql` locks the
+`streams` row of each stream written, in key order, and a stream whose last number differs
+keeps the whole commit out and is named `stale` (`contract::stale`). That is a commit that
+fails like any other: the loop answers the replies it holds with the reason and loads the
+store again, which leaves its claims as they were, and it decides anew on the world the load
+gives. There is no condition per table: a row is written only by the stream's writer, and the
+stream's number says whether that writer has seen everything before it. The check is the
+build's, not the database's: an older `temet-workd` on the same database sends the
+`commit.sql` it was built with, which has no expected numbers (`$24`), and its commits are
+checked for claims only. Agent ids carry the daemon's name
 (`author-ankh-3`) and decision numbers fall in a slot of 16 the name picks, so two daemons never
 give out one id. A command about an issue another daemon holds, or one that changes settings,
 holds, projects, filed issues or outside writes on a daemon without `global`, is refused
