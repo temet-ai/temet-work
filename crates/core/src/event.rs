@@ -306,6 +306,34 @@ pub enum Event {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         session_id: Option<String>,
     },
+    /// An agent just started ([`Event::AgentStarted`], in the same batch) is
+    /// under an account the machine file declares, with that account's
+    /// folder, which it keeps while it runs. An agent with none of these is on
+    /// the daemon's own sign-in.
+    AgentAccount {
+        /// The agent.
+        agent: AgentId,
+        /// The account and its folder.
+        account: crate::model::AgentAccount,
+    },
+    /// The machine file declares an account, or changed one: a sign-in of
+    /// `runtime` kept in `folder` on `machine` ([`crate::model::AccountFolder`]).
+    AccountSet {
+        /// Its name.
+        account: String,
+        /// The runtime it is a sign-in of.
+        runtime: String,
+        /// The machine its folder is on.
+        machine: MachineId,
+        /// The folder, a whole path on that machine.
+        folder: String,
+    },
+    /// The machine file no longer declares an account. No new agent starts
+    /// under it; one already running keeps it ([`crate::model::Agent::account`]).
+    AccountRemoved {
+        /// Its name.
+        account: String,
+    },
     /// An agent's state changed.
     AgentChanged {
         /// The agent.
@@ -835,6 +863,9 @@ kinds!(
     IssueSynced,
     MilestoneSynced,
     AgentStarted,
+    AgentAccount,
+    AccountSet,
+    AccountRemoved,
     AgentChanged,
     AgentNotStarted,
     LimitReset,

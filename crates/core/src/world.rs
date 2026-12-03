@@ -229,6 +229,16 @@ pub struct World {
     /// by the window's length in minutes ([`Event::UsageRead`]), so built from
     /// the log and kept in the store ([`crate::usage`]).
     pub usage: BTreeMap<crate::model::Account, crate::usage::Windows>,
+    /// The accounts the machine file declares, by name ([`Event::AccountSet`],
+    /// [`Event::AccountRemoved`]), so built from the log and kept in the
+    /// store. The `account` setting names those an agent may start under
+    /// ([`crate::accounts`]).
+    pub account_folders: BTreeMap<String, crate::model::AccountFolder>,
+    /// The program that checks each declared account's sign-in on its
+    /// machine, for an account whose runtime has a check, put in by the host
+    /// after each batch from what the parts give
+    /// ([`crate::Part::sign_in_programs`]). It is not built from events.
+    pub sign_in_programs: BTreeMap<crate::model::Account, Program>,
     /// The program that reads each account's usage windows on its machine, for
     /// each account with a live agent whose runtime has a reader, put in by
     /// the host after each batch from what the parts give
@@ -928,6 +938,7 @@ impl World {
                         resumed_from: None,
                         not_started: false,
                         heard: 0,
+                        account: None,
                     },
                 );
                 // The issue's first agent starts it, for the group it was
@@ -1061,6 +1072,29 @@ impl World {
                 }
             }
             Event::UsageRead { account, window } => self.keep_usage(account, window),
+            Event::AgentAccount { agent, account } => {
+                if let Some(a) = self.agents.get_mut(agent) {
+                    a.account = Some(account.clone());
+                }
+            }
+            Event::AccountSet {
+                account,
+                runtime,
+                machine,
+                folder,
+            } => {
+                self.account_folders.insert(
+                    account.clone(),
+                    crate::model::AccountFolder {
+                        runtime: runtime.clone(),
+                        machine: machine.clone(),
+                        folder: folder.clone(),
+                    },
+                );
+            }
+            Event::AccountRemoved { account } => {
+                self.account_folders.remove(account);
+            }
             Event::LimitReset { account, opens_ms } => {
                 // A limit recorded after this one was made, that opens later,
                 // stays.
@@ -2585,12 +2619,19 @@ impl World {
         };
         let chosen = self.chosen(group, role, Some(issue));
         let resume = self.resume_of(issue, role, &machine, folder, &chosen);
+        // A resumed session's files are in the lost agent's account folder,
+        // so it carries on under that account, limited or not.
+        let account = match &resume {
+            Some(r) => self.agents.get(&r.from).and_then(|a| a.account.clone()),
+            None => self.start_account(&Scope::Task(issue.clone()), role, &chosen, &machine),
+        };
         Some(Launch {
             agent: self.agent_id(role, n),
             group: group.clone(),
             machine,
             folder: folder.cloned(),
             resume,
+            account,
             brief: {
                 crate::launch::Brief {
                     runtime: chosen.runtime,

@@ -95,6 +95,11 @@ pub const READ_USAGE_EVERY_MS: u64 = 60_000;
 /// over minutes, not seconds.
 pub const READ_DISK_EVERY_MS: u64 = 60_000;
 
+/// How often each declared account's sign-in is checked: ten minutes. A
+/// sign-in is lost or made by a person, rarely, and each check starts the
+/// runtime's own status command on the account's machine.
+pub const CHECK_SIGN_IN_EVERY_MS: u64 = 10 * 60_000;
+
 /// How many times `remind_after` an idle agent is held as starting before it
 /// is listed under Problems as never reported working: thirty minutes at the
 /// default ten. See [`Runners::remind`].
@@ -553,6 +558,12 @@ enum Sending {
 
 /// What a runner call brought back, for [`Part::settled`].
 enum Called {
+    /// What the program that checks an account's sign-in printed, or why it
+    /// could not run.
+    SignIn {
+        account: Account,
+        result: Result<String, RunnerError>,
+    },
     /// A try to open the runner's feed has ended.
     Followed { runner: usize },
     /// An agent's terminal started, or why not.
@@ -613,6 +624,42 @@ enum Called {
         path: String,
         result: Result<String, RunnerError>,
     },
+}
+
+/// A declared account's sign-in check, as [`Runners::check_sign_ins`] keeps it.
+struct SignInCheck {
+    /// When it was last asked.
+    asked_ms: u64,
+    /// The program asked then.
+    program: Program,
+    /// What the last check that came back found: `Err` with the line to list
+    /// under Problems. `None` before the first comes back.
+    found: Option<Result<(), String>>,
+}
+
+/// What an account's sign-in check found, from what its program printed: one
+/// [`temet_work_core::launch::SignIn`] as JSON. Only that answer saying no is
+/// "not signed in"; a program that could not run, as on a machine that cannot
+/// be reached or with a `temet-work` older than this daemon, or that printed
+/// anything else, is a check that could not be made.
+fn sign_in_found(result: Result<String, RunnerError>) -> Result<(), String> {
+    let out = result.map_err(|e| format!("cannot check the sign-in: {e}"))?;
+    let line = out
+        .lines()
+        .rev()
+        .find(|l| !l.trim().is_empty())
+        .unwrap_or("");
+    match serde_json::from_str::<temet_work_core::launch::SignIn>(line.trim()) {
+        Ok(s) if s.signed_in => Ok(()),
+        Ok(s) => Err(s.why.map_or_else(
+            || "not signed in".to_string(),
+            |why| format!("not signed in: {why}"),
+        )),
+        Err(_) => Err(format!(
+            "cannot check the sign-in: its check printed {:?}, not its answer",
+            line.chars().take(120).collect::<String>()
+        )),
+    }
 }
 
 /// A work folder's preparation for an issue that came back: the verdict of
@@ -800,6 +847,13 @@ pub struct Runners {
     limits_at: BTreeMap<Account, u64>,
     /// The accounts whose usage windows a read's work is reading.
     limit_reads: BTreeSet<Account>,
+    /// Each declared account's sign-in check ([`World::sign_in_programs`]):
+    /// when it was last asked, with the program asked, and what the last
+    /// check that came back found. Checked again [`CHECK_SIGN_IN_EVERY_MS`]
+    /// later, or at once when its program changes. Not logged.
+    sign_ins: BTreeMap<Account, SignInCheck>,
+    /// The accounts whose sign-in a check's work is checking.
+    sign_in_reads: BTreeSet<Account>,
     /// When the runtime last gave each account's window, by account and the
     /// window's length in minutes, as the reads found it. Not logged: the log
     /// holds a window only when its figures change.
@@ -1800,8 +1854,7 @@ impl Runners {
                 .filter(|a| {
                     a.state != AgentState::Ended
                         && seen.get(&a.id) != Some(&AgentState::Ended)
-                        && a.machine == account.machine
-                        && a.runtime.as_deref() == Some(account.runtime.as_str())
+                        && world.account_of(a).as_ref() == Some(account)
                 })
                 .find_map(|a| self.terminals.get(&a.id.0).map(|(i, _)| *i))
             else {
@@ -1886,6 +1939,84 @@ impl Runners {
             events,
             effects: Vec::new(),
         }
+    }
+
+    /// Starts each check of a declared account's sign-in that is due: the
+    /// program the world holds for it ([`World::sign_in_programs`]), when it
+    /// is new or changed, and again [`CHECK_SIGN_IN_EVERY_MS`] after the last.
+    /// It runs on the account's machine by the runner that reads that
+    /// machine's disk. One check per account runs at a time; an account no
+    /// longer declared loses its check and its line under Problems.
+    fn check_sign_ins(&mut self, world: &World, now_ms: u64, next: &mut Next) -> Vec<Work> {
+        self.sign_ins
+            .retain(|a, _| world.sign_in_programs.contains_key(a));
+        let mut work = Vec::new();
+        for (account, program) in &world.sign_in_programs {
+            if self.sign_in_reads.contains(account) {
+                continue;
+            }
+            if let Some(check) = self.sign_ins.get(account) {
+                let due = check.asked_ms.saturating_add(CHECK_SIGN_IN_EVERY_MS);
+                if &check.program == program && now_ms < due {
+                    next.at(due);
+                    continue;
+                }
+            }
+            let Ok(runner) = self.disk_runner(world, &account.machine) else {
+                continue;
+            };
+            let found = self
+                .sign_ins
+                .get(account)
+                .filter(|c| &c.program == program)
+                .and_then(|c| c.found.clone());
+            self.sign_ins.insert(
+                account.clone(),
+                SignInCheck {
+                    asked_ms: now_ms,
+                    program: program.clone(),
+                    found,
+                },
+            );
+            next.at(now_ms.saturating_add(CHECK_SIGN_IN_EVERY_MS));
+            self.sign_in_reads.insert(account.clone());
+            let mut program = program.clone();
+            // On this machine the daemon's own `temet-work` checks it, as for
+            // an account's usage; another machine runs its own.
+            if account.machine.0 == LOCAL
+                && let Ok(env) = daemon_env(None, None, self.programs.0.as_deref())
+            {
+                program
+                    .env
+                    .extend(env.into_iter().filter(|(k, _)| k == "PATH"));
+            }
+            let (a, lost) = (account.clone(), account.clone());
+            work.push(self.git_work(
+                runner,
+                &account.machine,
+                None,
+                move |held, on| Called::SignIn {
+                    account: a,
+                    result: held.exec(on, &program),
+                },
+                move |e| Called::SignIn {
+                    account: lost,
+                    result: Err(e),
+                },
+            ));
+        }
+        work
+    }
+
+    /// A line for each declared account whose last check found it not signed
+    /// in, or could not check it.
+    fn sign_in_problems(&self) -> impl Iterator<Item = String> + '_ {
+        self.sign_ins
+            .iter()
+            .filter_map(|(account, check)| match &check.found {
+                Some(Err(why)) => Some(format!("account {account}: {why}")),
+                _ => None,
+            })
     }
 
     /// Starts each read of a machine's work disk that is due: every machine
@@ -2164,8 +2295,16 @@ impl Runners {
             model: brief.model.clone(),
             session_id: brief.session_id.clone(),
         };
+        // The account it starts under, logged with its start.
+        let under = launch.account.clone().map(|account| Event::AgentAccount {
+            agent: launch.agent.clone(),
+            account,
+        });
         Outcome::Later {
-            events: std::iter::once(started).chain(not_resumed).collect(),
+            events: std::iter::once(started)
+                .chain(under)
+                .chain(not_resumed)
+                .collect(),
             work,
         }
     }
@@ -3235,6 +3374,7 @@ impl Part for Runners {
             allowed: self.ids().into_iter().map(String::from).collect(),
             default: self.default_id().map(String::from),
             takes: Default::default(),
+            accounts: Vec::new(),
         }]
     }
 
@@ -3276,6 +3416,7 @@ impl Part for Runners {
                     .map(|(agent, h)| format!("{agent}: {}", h.reason)),
             )
             .chain(self.stuck.values().cloned())
+            .chain(self.sign_in_problems())
             .collect();
         (!problems.is_empty()).then(|| problems.join("; "))
     }
@@ -3554,6 +3695,7 @@ impl Part for Runners {
         work.extend(self.read_usage(world, &seen, now_ms, &mut next));
         work.extend(self.read_limits(world, &seen, now_ms, &mut next));
         work.extend(self.read_disk(world, now_ms, &mut next));
+        work.extend(self.check_sign_ins(world, now_ms, &mut next));
         self.start_failed
             .retain(|_, f| now_ms < f.at_ms.saturating_add(START_AGAIN_MS));
         for f in self.start_failed.values() {
@@ -3735,6 +3877,13 @@ impl Part for Runners {
                 }
             }
             Called::Limits { account, result } => self.after_limits(account, result, world, now_ms),
+            Called::SignIn { account, result } => {
+                self.sign_in_reads.remove(&account);
+                if let Some(check) = self.sign_ins.get_mut(&account) {
+                    check.found = Some(sign_in_found(result));
+                }
+                Outcome::done()
+            }
             Called::Disk {
                 machine,
                 read_ms,
@@ -5990,6 +6139,7 @@ mod tests {
         Account {
             runtime: "fake".into(),
             machine: MachineId::new(LOCAL),
+            name: None,
         }
     }
 
@@ -6045,6 +6195,83 @@ mod tests {
         let _ = handle.prints("account-limits", &limits_line(57.0, AT_1640 + 120_000));
         let changed = due_here(&mut part, &w, AT_1640 + 121_000).events;
         assert_eq!(usage_events(&changed), [(57, AT_1640)]);
+    }
+
+    fn work_account() -> Account {
+        Account {
+            runtime: "fake".into(),
+            machine: MachineId::new(LOCAL),
+            name: Some("work".into()),
+        }
+    }
+
+    fn sign_in_program(folder: &str) -> Program {
+        Program {
+            argv: vec!["temet-work".into(), "signed-in".into(), "fake".into()],
+            env: vec![("FAKE_HOME".into(), folder.into())],
+        }
+    }
+
+    fn sign_in_checks(calls: &fake::Calls) -> usize {
+        calls_of(calls)
+            .iter()
+            .filter(|c| c.contains("signed-in"))
+            .count()
+    }
+
+    #[test]
+    fn an_account_not_signed_in_is_listed_under_problems_until_a_check_finds_it_signed_in() {
+        let fake = FakeRunner::default().prints(
+            "signed-in",
+            "{\"signed_in\":false,\"why\":\"fake says loggedIn is not true\"}\n",
+        );
+        let (calls, handle) = (fake.calls(), fake.clone());
+        let mut part = Runners::default();
+        part.add(Box::new(fake));
+        let mut w = world();
+        run(&mut part, &mut w, &["cat"]);
+        w.sign_in_programs = [(work_account(), sign_in_program("/home/vimes/.fake-work"))].into();
+        due_here(&mut part, &w, AT_1640);
+        assert_eq!(sign_in_checks(&calls), 1);
+        assert_eq!(
+            part.problem().as_deref(),
+            Some("account work (fake on local): not signed in: fake says loggedIn is not true")
+        );
+        // Not again before ten minutes, then again, and a yes clears the line.
+        let _ = handle.clone().prints("signed-in", "{\"signed_in\":true}\n");
+        due_here(&mut part, &w, AT_1640 + CHECK_SIGN_IN_EVERY_MS - 1);
+        assert_eq!(sign_in_checks(&calls), 1);
+        due_here(&mut part, &w, AT_1640 + CHECK_SIGN_IN_EVERY_MS);
+        assert_eq!(sign_in_checks(&calls), 2);
+        assert_eq!(part.problem(), None);
+        // A changed folder is checked at once; an account no longer declared
+        // loses its check and its line.
+        let _ = handle.prints("signed-in", "{\"signed_in\":false}\n");
+        w.sign_in_programs = [(work_account(), sign_in_program("/home/vimes/.fake-new"))].into();
+        due_here(&mut part, &w, AT_1640 + CHECK_SIGN_IN_EVERY_MS + 1);
+        assert_eq!(sign_in_checks(&calls), 3);
+        assert!(part.problem().is_some());
+        w.sign_in_programs.clear();
+        due_here(&mut part, &w, AT_1640 + CHECK_SIGN_IN_EVERY_MS + 2);
+        assert_eq!(part.problem(), None);
+    }
+
+    #[test]
+    fn a_check_that_could_not_run_or_answer_never_says_not_signed_in() {
+        let unreached = sign_in_found(Err(RunnerError::Unreached("no route to lancre".into())));
+        let why = unreached.expect_err("a line");
+        assert!(why.starts_with("cannot check the sign-in: "), "{why}");
+        assert!(why.contains("lancre"), "{why}");
+        let garbled = sign_in_found(Ok("usage: temet-work COMMAND\n".into())).expect_err("a line");
+        assert!(
+            garbled.starts_with("cannot check the sign-in: "),
+            "{garbled}"
+        );
+        assert_eq!(sign_in_found(Ok("{\"signed_in\":true}\n".into())), Ok(()));
+        assert_eq!(
+            sign_in_found(Ok("{\"signed_in\":false}".into())),
+            Err("not signed in".into())
+        );
     }
 
     #[test]

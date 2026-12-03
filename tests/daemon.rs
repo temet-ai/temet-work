@@ -4713,6 +4713,12 @@ mod tcp;
 #[path = "daemon/limits.rs"]
 mod limits;
 
+/// Agents under accounts kept in separate config folders, in a file of its
+/// own.
+#[cfg(all(feature = "harness-claude", feature = "harness-codex"))]
+#[path = "daemon/accounts.rs"]
+mod accounts;
+
 /// Agents on the fake runner and on tmux at once, in a file of its own.
 #[cfg(feature = "runner-tmux")]
 #[path = "daemon/runners.rs"]

@@ -34,7 +34,7 @@ const RESOLVER: &str = "crates/core/src/settings.rs";
 /// read it: an agent's runtime, model and effort, the issue's own over its
 /// group's agent's for the role (`World::chosen`), and a role's brief text
 /// from the project's file (`World::brief_notes`). Each is read for a role.
-const READ_ELSEWHERE: [(&str, &str, &str); 4] = [
+const READ_ELSEWHERE: [(&str, &str, &str); 5] = [
     ("runtime", "crates/core/src/stages.rs", "task(\"runtime\")"),
     ("model", "crates/core/src/stages.rs", "task(\"model\")"),
     ("effort", "crates/core/src/stages.rs", "task(\"effort\")"),
@@ -42,6 +42,11 @@ const READ_ELSEWHERE: [(&str, &str, &str); 4] = [
         "brief",
         "crates/core/src/stages.rs",
         "\"brief\".to_string()",
+    ),
+    (
+        "account",
+        "crates/core/src/accounts.rs",
+        "Some(role), key.to_string()",
     ),
 ];
 

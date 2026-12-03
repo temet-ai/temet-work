@@ -15,6 +15,16 @@
 //! proxy variables and code-host sign-in (`::harness::PASSED_ON`). Codex's own
 //! sign-in stays in `~/.codex` and is not copied.
 //!
+//! An agent under an account the machine file declares runs with `CODEX_HOME`
+//! set to the account's folder, where the person signed in with `CODEX_HOME`
+//! set ([`Codex::account_var`]). Codex asks whether to trust a folder the
+//! first time it runs there, so for such an agent [`Codex::trust`] writes
+//! `[projects."PATH"] trust_level = "trusted"` into `config.toml` in that
+//! folder. An agent on the daemon's own sign-in is not trusted that way:
+//! `~/.codex/config.toml` is the person's own file, which temet-work does not
+//! write. `codex login status` says whether the folder is signed in
+//! ([`Codex::signed_in`]).
+//!
 //! [`Codex::usage`] reads an agent's context and usage from its session's
 //! rollout file ([`usage`]).
 
@@ -176,6 +186,119 @@ impl Harness for Codex {
     fn has_session_program(&self, folder: &Path, id: &str) -> Option<Program> {
         Some(::harness::has_session_program(self.id(), folder, id))
     }
+
+    /// Codex keeps its sign-in in the folder `CODEX_HOME` names.
+    fn account_var(&self) -> Option<String> {
+        Some(ACCOUNT_VAR.into())
+    }
+
+    /// The folder `CODEX_HOME` names, else `~/.codex`.
+    fn home(&self) -> Option<std::path::PathBuf> {
+        usage::home()
+    }
+
+    /// Only an account's folder: `~/.codex/config.toml` is the person's own.
+    fn trusts_only_accounts(&self) -> bool {
+        true
+    }
+
+    /// `[projects."FOLDER"] trust_level = "trusted"` in `config.toml` under
+    /// `home` ([`trust_folder`]).
+    fn trust(&self, folder: &Path, home: &Path) -> Result<(), String> {
+        trust_folder(folder, &home.join("config.toml"))
+    }
+
+    /// `temet-work trust-folder codex PATH`, which runs [`Codex::trust`] on the
+    /// folder's machine, with `CODEX_HOME` set to the agent's account folder.
+    fn trust_program(&self, folder: &Path) -> Option<Program> {
+        Some(::harness::trust_folder_program(self.id(), folder))
+    }
+
+    /// `codex login status` exits 0 when the folder `CODEX_HOME` names is
+    /// signed in; its text is not read, since only the exit is documented.
+    fn signed_in(&self) -> Result<::harness::SignIn, String> {
+        let out = std::process::Command::new("codex")
+            .args(["login", "status"])
+            .stdin(std::process::Stdio::null())
+            .output()
+            .map_err(|e| format!("cannot run codex login status: {e}"))?;
+        if out.status.success() {
+            return Ok(::harness::SignIn::yes());
+        }
+        let said = [&out.stdout, &out.stderr]
+            .iter()
+            .flat_map(|b| {
+                String::from_utf8_lossy(b)
+                    .lines()
+                    .map(|l| l.trim().to_string())
+                    .collect::<Vec<_>>()
+            })
+            .find(|l| !l.is_empty());
+        Ok(::harness::SignIn::no(format!(
+            "codex login status exited {}{}",
+            out.status
+                .code()
+                .map_or_else(|| "on a signal".into(), |c| c.to_string()),
+            said.map_or_else(String::new, |s| format!(": {s}"))
+        )))
+    }
+}
+
+/// The variable that names the folder Codex keeps its sign-in in.
+pub const ACCOUNT_VAR: &str = "CODEX_HOME";
+
+/// Marks `folder` trusted in Codex's `config.toml` at `file`:
+/// `[projects."PATH"] trust_level = "trusted"`, with the folder as the system
+/// resolves it. Only that entry is touched: the file's comments and other keys
+/// stay, a folder already trusted leaves the file as it is, and the file is
+/// replaced whole (a temporary file, then a rename). A file that is not TOML is
+/// an error and is not overwritten.
+pub fn trust_folder(folder: &Path, file: &Path) -> Result<(), String> {
+    use toml_edit::{DocumentMut, Item, Table, value};
+    let key = std::fs::canonicalize(folder)
+        .unwrap_or_else(|_| folder.to_path_buf())
+        .to_string_lossy()
+        .into_owned();
+    let text = match std::fs::read_to_string(file) {
+        Ok(text) => text,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
+        Err(e) => return Err(format!("cannot read {}: {e}", file.display())),
+    };
+    let mut doc: DocumentMut = text
+        .parse()
+        .map_err(|e| format!("{} is not TOML: {e}", file.display()))?;
+    let projects = doc
+        .entry("projects")
+        .or_insert_with(|| {
+            let mut t = Table::new();
+            t.set_implicit(true);
+            Item::Table(t)
+        })
+        .as_table_mut()
+        .ok_or_else(|| format!("\"projects\" in {} is not a table", file.display()))?;
+    let entry = projects
+        .entry(&key)
+        .or_insert_with(|| Item::Table(Table::new()))
+        .as_table_mut()
+        .ok_or_else(|| format!("the folder's entry in {} is not a table", file.display()))?;
+    if entry.get("trust_level").and_then(Item::as_str) == Some("trusted") {
+        return Ok(());
+    }
+    entry.insert("trust_level", value("trusted"));
+    if let Some(dir) = file.parent() {
+        std::fs::create_dir_all(dir).map_err(|e| format!("cannot make {}: {e}", dir.display()))?;
+    }
+    let temp = file.with_extension(format!("toml.tmp{}", std::process::id()));
+    let write = std::fs::write(&temp, doc.to_string()).and_then(|()| {
+        if let Ok(meta) = std::fs::metadata(file) {
+            std::fs::set_permissions(&temp, meta.permissions())?;
+        }
+        std::fs::rename(&temp, file)
+    });
+    write.map_err(|e| {
+        let _ = std::fs::remove_file(&temp);
+        format!("cannot write {}: {e}", file.display())
+    })
 }
 
 /// Codex's accounts are asked of its app server ([`limits`]).
@@ -455,5 +578,74 @@ mod tests {
         );
         let _ = std::fs::remove_dir_all(&home);
         let _ = std::fs::remove_dir_all(&other);
+    }
+}
+
+#[cfg(test)]
+mod trust_tests {
+    use std::path::{Path, PathBuf};
+
+    use super::trust_folder;
+
+    fn temp(name: &str) -> PathBuf {
+        // Under the build folder, which belongs to the person running the tests.
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../../target/tw-test")
+            .join(format!("codex-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("watch")).expect("test dir");
+        dir
+    }
+
+    fn key(dir: &Path) -> String {
+        std::fs::canonicalize(dir.join("watch"))
+            .expect("the folder")
+            .to_string_lossy()
+            .into_owned()
+    }
+
+    #[test]
+    fn a_missing_file_is_made_with_the_folders_entry() {
+        let dir = temp("missing");
+        let file = dir.join("home/config.toml");
+        trust_folder(&dir.join("watch"), &file).expect("trusted");
+        let doc: toml_edit::DocumentMut = std::fs::read_to_string(&file)
+            .expect("written")
+            .parse()
+            .expect("toml");
+        assert_eq!(
+            doc["projects"][key(&dir).as_str()]["trust_level"].as_str(),
+            Some("trusted")
+        );
+    }
+
+    #[test]
+    fn the_persons_comments_and_other_keys_stay_and_a_trusted_folder_is_left_alone() {
+        let dir = temp("kept");
+        let file = dir.join("config.toml");
+        let before = "# Sam's own settings\nmodel = \"gpt-5\"\n\n[projects.\"/home/vimes/rota\"]\ntrust_level = \"untrusted\"\n";
+        std::fs::write(&file, before).expect("written");
+        trust_folder(&dir.join("watch"), &file).expect("trusted");
+        let after = std::fs::read_to_string(&file).expect("read");
+        assert!(after.starts_with(before), "{after}");
+        assert!(
+            after.contains(&format!("[projects.\"{}\"]", key(&dir))),
+            "{after}"
+        );
+        trust_folder(&dir.join("watch"), &file).expect("trusted again");
+        assert_eq!(std::fs::read_to_string(&file).expect("read"), after);
+    }
+
+    #[test]
+    fn a_file_that_is_not_toml_is_refused_and_left_as_it_was() {
+        let dir = temp("broken");
+        let file = dir.join("config.toml");
+        std::fs::write(&file, "model = = \"gpt-5\"\n").expect("written");
+        let why = trust_folder(&dir.join("watch"), &file).expect_err("refused");
+        assert!(why.contains("is not TOML"), "{why}");
+        assert_eq!(
+            std::fs::read_to_string(&file).expect("read"),
+            "model = = \"gpt-5\"\n"
+        );
     }
 }

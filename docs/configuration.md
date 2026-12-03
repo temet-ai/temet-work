@@ -519,10 +519,75 @@ at once, a whole number of at least 1. A machine with no `[[machine]]`, or witho
 two keys, has no limit of that kind. "Keeping a disk from filling" and "Build slots", below,
 say what each limit does.
 
+### Accounts
+
+An `[[account]]` is one sign-in of a runtime, kept in a config folder of its own, so that
+agents can start under more than one subscription and an agent whose account is at its usage
+limit leaves the next agent free to start under another. Claude Code keeps its sign-in,
+settings and sessions in the folder `CLAUDE_CONFIG_DIR` names, and Codex in the folder
+`CODEX_HOME` names; these are the two runtimes that take an account. An account of `gemini`,
+`opencode` or a runtime this build lacks is refused, naming the runtimes that take one.
+
+```toml
+# ~/.config/temet-work/config.toml
+[[account]]
+id = "work"  # a short name the account setting uses
+runtime = "claude"  # the runtime it is a sign-in of
+folder = "/home/vimes/.claude-work"  # the runtime's config folder for this account, a whole path
+
+[[account]]
+id = "home"  # a short name the account setting uses
+runtime = "claude"  # the runtime it is a sign-in of
+folder = "/home/vimes/.claude-home"  # the runtime's config folder for this account, a whole path
+
+[[account]]
+id = "night"  # a short name the account setting uses
+runtime = "codex"  # the runtime it is a sign-in of
+machine = "local"  # local when left out, or the machine of a [[project.checkout]]
+folder = "/home/vimes/.codex-night"  # the runtime's config folder for this account, a whole path
+
+[settings]
+account = ["work", "home", "night"]  # the [[account]]s an agent may start under, first to last
+```
+
+Claude Code agents start under `work`, or under `home` while `work` is at its usage limit;
+Codex agents start under `night`, the one Codex account the list names. A runtime's own list,
+`"account.codex" = ["night"]`, comes before the plain one for that runtime's agents.
+
+`id` is one word, with no comma or space, and an id listed twice is refused. `machine` is
+`local` for the daemon's own machine, or the `machine` of a `[[project.checkout]]`. `folder` is
+a whole path on that machine. Two accounts with the same folder on one machine are refused,
+because one sign-in lives in one folder only. `temet-work check` says when the folder of an
+account on this machine does not exist.
+
+The `account` setting lists the accounts an agent may start under, first to last, and is
+read per role at every level, like `machine` ("Accounts" in `docs/settings.md`). An agent
+starts under the first listed account of its runtime and machine that is not at its usage
+limit, with the account's folder in the runtime's variable in place of the daemon's own.
+When every listed account is limited, the agent waits until the first of them resets. When
+`account` is not set, or lists no account of the agent's runtime and machine, the agent
+starts as before, on the daemon's own sign-in. An agent keeps the account and folder it
+started with: removing an account, or giving it a new folder, changes nothing for an agent
+already running.
+
+You sign in to each account yourself, once, with its variable set to its folder:
+`CLAUDE_CONFIG_DIR=/home/vimes/.claude-work claude`, then `/login`; or
+`CODEX_HOME=/home/vimes/.codex-night codex login`. temet-work never signs in. On macOS a
+Claude Code sign-in made without `CLAUDE_CONFIG_DIR` is kept apart from the folder, so an
+account whose folder is `~/.claude` must be signed in again with
+`CLAUDE_CONFIG_DIR=~/.claude` set. A new folder starts without the settings, hooks, plugins,
+MCP servers, memory and proxy settings you keep in your usual folder, and temet-work copies
+none of them; copy what the agents need into the folder yourself. Every ten minutes the
+daemon checks each account's sign-in on its machine, and `temet-work status` lists an account
+that is not signed in under Problems, such as `account home (claude on local): not signed
+in: ...`. A check that could not be made, as on a machine that cannot be reached, says
+`cannot check the sign-in` and why. An account that is not signed in is still taken; its
+agent stops at the runtime's sign-in screen and is reminded and replaced like any idle agent.
+
 ### Settings
 
 `[settings]` holds the settings of how this daemon runs agents, for every project: `runner`,
-`permission`, `machine`, `remind_after`, `reminders`, `starts`, `sync_every`, `ci_every`,
+`permission`, `machine`, `account`, `remind_after`, `reminders`, `starts`, `sync_every`, `ci_every`,
 `effort_cap`, `compact_at`, `subagent_model`, `fresh_at` and `trial_issues`.
 A table named for a role, such as `[settings.reviewer]`, holds that role's values.
 `[project.settings]`, an area's `[area.settings]` and a `[[milestone]]`'s

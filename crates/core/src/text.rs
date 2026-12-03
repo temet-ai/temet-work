@@ -183,12 +183,20 @@ pub fn account_line(world: &World, account: &crate::model::Account) -> String {
     if parts.is_empty() {
         parts.push("no readings".into());
     }
-    format!(
-        "{} {}: {}",
-        account.runtime,
-        account.machine,
-        parts.join("; ")
-    )
+    match &account.name {
+        Some(name) => format!(
+            "{name} ({} on {}): {}",
+            account.runtime,
+            account.machine,
+            parts.join("; ")
+        ),
+        None => format!(
+            "{} {}: {}",
+            account.runtime,
+            account.machine,
+            parts.join("; ")
+        ),
+    }
 }
 
 /// A window's length as `status` names it: `5h`, `week`, else hours or days.
@@ -402,9 +410,13 @@ pub fn text(world: &World, problems: &BTreeMap<String, String>) -> String {
     let _ = writeln!(out, "Agents");
     for a in world.agents.values().filter(|a| world.open_agent(a)) {
         let stopped = agent_stopped(world, &a.id).map_or_else(String::new, |s| format!("; {s}"));
+        let account = a
+            .account
+            .as_ref()
+            .map_or_else(String::new, |x| format!(", account {}", x.name));
         let _ = writeln!(
             out,
-            "  {}{}: {} (on {}){stopped}",
+            "  {}{}: {} (on {}{account}){stopped}",
             a.id,
             placed(a),
             agent_state(&a.state),
@@ -1379,6 +1391,7 @@ mod settings {
                 allowed: vec!["alpha".into(), "beta".into()],
                 default: Some("alpha".into()),
                 takes: Default::default(),
+                accounts: Vec::new(),
             },
         );
         let id = IssueId::new("radar", "44");
@@ -3100,6 +3113,7 @@ pub(crate) mod stages {
                 allowed: vec!["alpha".into()],
                 default: Some("alpha".into()),
                 takes: Default::default(),
+                accounts: Vec::new(),
             },
         );
         let shown = issue(&old, &rota("12"), &unread).expect("known");

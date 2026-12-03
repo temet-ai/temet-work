@@ -105,6 +105,7 @@ fn hex_on(machine: &str) -> Account {
     Account {
         runtime: "hex".into(),
         machine: MachineId::new(machine),
+        name: None,
     }
 }
 
@@ -356,6 +357,7 @@ fn a_start_waits_on_the_account_of_the_group_its_stage_runs_in() {
         Account {
             runtime: "omnian".into(),
             machine: MachineId::new(LOCAL),
+            name: None,
         },
         Limit {
             resets_ms: AT_1740,
@@ -413,6 +415,7 @@ fn the_account_of_a_start_is_where_its_launch_runs() {
             Some(Account {
                 runtime: launch.brief.runtime.clone().expect("a runtime"),
                 machine: launch.machine.clone(),
+                name: None,
             }),
             "{role:?} in {folder:?}"
         );
@@ -427,6 +430,7 @@ fn the_account_of_a_start_is_where_its_launch_runs() {
         Some(Account {
             runtime: "hex".into(),
             machine: MachineId::new("mac"),
+            name: None,
         })
     );
     // A round told to a running reviewer starts nothing.
@@ -462,6 +466,7 @@ fn status_lists_each_active_limit_in_its_accounts_line() {
         Account {
             runtime: "omnian".into(),
             machine: MachineId::new("mac"),
+            name: None,
         },
         Limit {
             resets_ms: AT_1640 + 80 * MINUTE,
@@ -479,12 +484,14 @@ fn status_lists_each_active_limit_in_its_accounts_line() {
             crate::view::Limit {
                 runtime: "hex".into(),
                 machine: MachineId::new(LOCAL),
+                account: None,
                 resets_ms: AT_1740,
                 opens_ms: AT_1740 + MINUTE,
             },
             crate::view::Limit {
                 runtime: "omnian".into(),
                 machine: MachineId::new("mac"),
+                account: None,
                 resets_ms: AT_1640 + 80 * MINUTE,
                 opens_ms: AT_1640 + 81 * MINUTE,
             },
@@ -564,6 +571,7 @@ fn a_start_on_the_builds_default_runtime_waits_on_that_runtimes_limit() {
             allowed: vec!["hex".into()],
             default: Some("hex".into()),
             takes: BTreeMap::new(),
+            accounts: Vec::new(),
         },
     );
     // A group from an older log, which names no agents.

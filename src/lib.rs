@@ -226,6 +226,24 @@ pub fn trust_folder(runtime: &str, folder: &Path) -> Result<(), String> {
     }
 }
 
+/// Whether the account whose config folder the runtime `runtime`'s variable
+/// names on this machine is signed in, or why it could not be asked.
+/// `temet-work signed-in` runs this; the daemon runs that on an account's
+/// machine.
+#[cfg_attr(not(feature = "harness"), allow(unused_variables))]
+pub fn signed_in(runtime: &str) -> Result<temet_work_core::launch::SignIn, String> {
+    #[cfg(feature = "harness")]
+    {
+        harnesses().signed_in(runtime)
+    }
+    #[cfg(not(feature = "harness"))]
+    {
+        Err(format!(
+            "no runtime \"{runtime}\" in this build: it was built without runtimes"
+        ))
+    }
+}
+
 /// The program the runtime `brief` names (the build's default when it names
 /// none) would start for it, as `temet-work check` prints it.
 #[cfg_attr(not(feature = "harness"), allow(unused_variables))]

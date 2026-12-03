@@ -336,12 +336,14 @@ impl World {
             })
             .collect();
         let chosen = self.chosen(group, Role::Investigator, None);
+        let account = self.start_account(&scope, Role::Investigator, &chosen, &machine);
         Some(Launch {
             agent: investigation.agent.clone(),
             group: group.clone(),
             machine,
             folder: None,
             resume: None,
+            account,
             brief: crate::launch::Brief {
                 runtime: chosen.runtime,
                 model: chosen.model,

@@ -20,7 +20,7 @@ pub const FAMILY: &str = "harness";
 pub const MAJOR: u32 = 1;
 
 /// The contract's minor version.
-pub const MINOR: u32 = 0;
+pub const MINOR: u32 = 1;
 
 /// The trait methods no request names: the runtime's id; whether it is the
 /// build's default, which the build decides; and its input box check, a
@@ -90,6 +90,14 @@ pub enum Request {
         /// The session's id.
         id: String,
     },
+    /// The variable that names the folder of an account's sign-in.
+    AccountVar,
+    /// Where the runtime's user files are on this machine.
+    Home,
+    /// Whether it trusts a folder only for an agent under an account.
+    TrustsOnlyAccounts,
+    /// Whether the account whose folder the variable names is signed in.
+    SignedIn,
 }
 
 /// A runtime's answer to a [`Request`] of the same method.
@@ -120,6 +128,14 @@ pub enum Reply {
     HasSession,
     /// The program, when the runtime resumes sessions.
     HasSessionProgram(Option<Program>),
+    /// The variable, when the runtime takes accounts.
+    AccountVar(Option<String>),
+    /// The folder, when it has one.
+    Home(Option<PathBuf>),
+    /// Whether it trusts only accounts' folders.
+    TrustsOnlyAccounts(bool),
+    /// Whether it is signed in, and why not.
+    SignedIn(crate::SignIn),
 }
 
 /// Calls `adapter`'s method named by `request`: what a bridge does with a
@@ -151,6 +167,10 @@ pub fn answer(adapter: &dyn Harness, request: Request) -> Result<Reply, String> 
         Request::HasSessionProgram { folder, id } => {
             Reply::HasSessionProgram(adapter.has_session_program(&folder, &id))
         }
+        Request::AccountVar => Reply::AccountVar(adapter.account_var()),
+        Request::Home => Reply::Home(adapter.home()),
+        Request::TrustsOnlyAccounts => Reply::TrustsOnlyAccounts(adapter.trusts_only_accounts()),
+        Request::SignedIn => Reply::SignedIn(adapter.signed_in()?),
     })
 }
 

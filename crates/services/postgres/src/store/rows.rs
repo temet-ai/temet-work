@@ -11,8 +11,8 @@ use ::store::core::ids::{
     AgentId, DecisionId, FolderId, GroupId, IssueId, MachineId, MilestoneId, ProjectId, RuleId,
 };
 use ::store::core::model::{
-    Account, Agent, Area, Channel, Decision, DecisionKind, Folder, FolderKind, Group,
-    Investigation, Issue, Limit, Note, Plan, Project, Review, Role, Rule,
+    Account, AccountFolder, Agent, Area, Channel, Decision, DecisionKind, Folder, FolderKind,
+    Group, Investigation, Issue, Limit, Note, Plan, Project, Review, Role, Rule,
 };
 use ::store::core::settings::{Entry, Key, Scope};
 use ::store::core::write::WriteRecord;
@@ -92,6 +92,7 @@ pub(crate) fn place(key: &ObjectKey) -> Place {
             "usage",
             serde_json::to_string(a).unwrap_or_else(|_| String::new()),
         ),
+        ObjectKey::Account(name) => fact("account", name),
         ObjectKey::Group(g) => row("groups", g),
         ObjectKey::Investigation(g) => fact("investigation", g),
         ObjectKey::Agent(a) => row("agents", a),
@@ -176,6 +177,7 @@ pub(crate) fn put(key: &ObjectKey, object: &Object) -> Result<(Place, String), S
         Object::SlotHolder(v) => to(v)?,
         Object::Limit(v) => to(v)?,
         Object::Usage(v) => to(v)?,
+        Object::Account(v) => to(v)?,
         Object::Group(v) => to(v)?,
         Object::Investigation(v) => to(v)?,
         Object::Agent(v) => to(v)?,
@@ -262,6 +264,10 @@ pub(crate) fn get(
                 Object::Usage(from::<::store::core::usage::Windows>(v)?),
             )
         }
+        ("facts", "account") => (
+            ObjectKey::Account(key.to_string()),
+            Object::Account(from::<AccountFolder>(v)?),
+        ),
         ("facts", "investigation") => (
             ObjectKey::Investigation(GroupId::new(key)),
             Object::Investigation(from::<Investigation>(v)?),
@@ -452,6 +458,7 @@ mod tests {
                 ObjectKey::Limit(Account {
                     runtime: "claude".into(),
                     machine: MachineId::new("lamp"),
+                    name: None,
                 }),
                 Object::Limit(Limit {
                     resets_ms: 60_000,
@@ -462,6 +469,7 @@ mod tests {
                 ObjectKey::Usage(Account {
                     runtime: "claude".into(),
                     machine: MachineId::new("lamp"),
+                    name: None,
                 }),
                 Object::Usage(
                     [(
@@ -477,6 +485,14 @@ mod tests {
                     )]
                     .into(),
                 ),
+            ),
+            (
+                ObjectKey::Account("night".into()),
+                Object::Account(AccountFolder {
+                    runtime: "claude".into(),
+                    machine: MachineId::new("lamp"),
+                    folder: "/home/vimes/.claude-night".into(),
+                }),
             ),
             (
                 ObjectKey::PersonStop(AgentId::new("author-1")),

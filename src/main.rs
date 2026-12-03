@@ -25,6 +25,7 @@ fn main() -> ExitCode {
         Some("relay") => return relay(&args[1..]),
         Some("token") => return token(&args[1..]),
         Some("trust-folder") => return trust_folder(&args[1..]),
+        Some("signed-in") => return signed_in(&args[1..]),
         Some("check") => return check(&args[1..]),
         Some("web-token") => return web_token(&args[1..]),
         Some(which @ ("add" | "new")) => return onboard(which, &args[1..]),
@@ -450,6 +451,32 @@ fn trust_folder(args: &[String]) -> ExitCode {
     };
     match temet_work::trust_folder(runtime, std::path::Path::new(path)) {
         Ok(()) => ExitCode::SUCCESS,
+        Err(e) => {
+            eprintln!("{e}");
+            ExitCode::from(1)
+        }
+    }
+}
+
+/// `temet-work signed-in RUNTIME` (hidden): asks the runtime whether the account
+/// whose config folder its variable names here (`CLAUDE_CONFIG_DIR`,
+/// `CODEX_HOME`) is signed in, and prints the answer as one line of JSON,
+/// `{"signed_in":true}` or `{"signed_in":false,"why":"..."}`. Exits 0 when it
+/// could ask, else 1 with why on standard error. The daemon runs it on an
+/// account's machine every ten minutes and lists an account that is not
+/// signed in under Problems.
+fn signed_in(args: &[String]) -> ExitCode {
+    let [runtime] = args else {
+        eprintln!("temet-work signed-in RUNTIME");
+        return ExitCode::from(2);
+    };
+    match temet_work::signed_in(runtime).and_then(|s| {
+        serde_json::to_string(&s).map_err(|e| format!("cannot print the answer: {e}"))
+    }) {
+        Ok(line) => {
+            println!("{line}");
+            ExitCode::SUCCESS
+        }
         Err(e) => {
             eprintln!("{e}");
             ExitCode::from(1)

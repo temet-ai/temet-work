@@ -65,6 +65,7 @@ fn catalog() -> BTreeMap<String, Choice> {
                 ("gamma".to_string(), takes(&[], &[])),
             ]
             .into(),
+            accounts: Vec::new(),
         },
     )]
     .into()

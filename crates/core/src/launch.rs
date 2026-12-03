@@ -116,6 +116,38 @@ pub struct Brief {
     pub subagent_model: Option<String>,
 }
 
+/// One line the program that checks an account's sign-in prints
+/// (`temet-work signed-in RUNTIME`): whether the runtime says the account's
+/// folder is signed in, and why not when it is not.
+#[derive(
+    Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize, schemars::JsonSchema,
+)]
+pub struct SignIn {
+    /// Whether it is signed in.
+    pub signed_in: bool,
+    /// Why not, in the runtime's words, when it is not.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub why: Option<String>,
+}
+
+impl SignIn {
+    /// Signed in.
+    pub fn yes() -> Self {
+        Self {
+            signed_in: true,
+            why: None,
+        }
+    }
+
+    /// Not signed in, and why.
+    pub fn no(why: impl Into<String>) -> Self {
+        Self {
+            signed_in: false,
+            why: Some(why.into()),
+        }
+    }
+}
+
 /// An agent about to start: who it is, where it runs, and its brief. The loop
 /// makes one from its decision to start an agent ([`crate::World::launch`]).
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -137,6 +169,12 @@ pub struct Launch {
     /// with nothing lost.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub resume: Option<Resume>,
+    /// The account it starts under, with the folder its runtime keeps that
+    /// sign-in in ([`crate::accounts`]); none for the daemon's own sign-in. The
+    /// part that makes programs puts the folder in the runtime's own
+    /// variable, in place of the daemon's value.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub account: Option<crate::model::AgentAccount>,
 }
 
 /// The session a new agent is to carry on: that of an agent of the same role

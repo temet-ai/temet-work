@@ -206,6 +206,19 @@ pub fn untrue(
             Ok(_) => {}
         }
     }
+    for a in config
+        .accounts
+        .iter()
+        .filter(|a| a.machine == temet_work_core::world::LOCAL)
+    {
+        if !here.exists(Path::new(&a.folder)) {
+            out.push(format!(
+                "account {}: its folder {} does not exist; sign in there first with its \
+                 runtime's folder variable set to it",
+                a.id, a.folder
+            ));
+        }
+    }
     for a in &config.agents {
         match program(&sample(a, "auto")) {
             Err(e) => out.push(format!("agent {}: {e}", a.id)),
@@ -596,6 +609,7 @@ agents = { reviewer = "wide" }
                     ("gemini".to_string(), Takes::default()),
                 ]
                 .into(),
+                accounts: Vec::new(),
             },
         );
         let file = FILE

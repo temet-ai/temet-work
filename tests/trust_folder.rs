@@ -125,3 +125,41 @@ fn a_runtime_the_build_lacks_or_a_missing_argument_exits_nonzero_saying_why() {
     assert!(!dir.join("home/.claude.json").exists());
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// `trust-folder codex PATH` with `CODEX_HOME` in `dir/config`: the entry goes
+/// into that folder's `config.toml`, and the file's comment and other keys stay.
+#[cfg(feature = "harness-codex")]
+#[test]
+fn codex_trusts_a_folder_in_the_config_toml_codex_home_names() {
+    let dir = scratch("codex");
+    let file = dir.join("config/config.toml");
+    std::fs::write(&file, "# Sam's settings\nmodel = \"gpt-5\"\n").expect("write");
+    let watch = folder(&dir);
+    let out = Command::new(env!("CARGO_BIN_EXE_temet-work"))
+        .args(["trust-folder", "codex", &watch])
+        .env("HOME", dir.join("home"))
+        .env("CODEX_HOME", dir.join("config"))
+        .output()
+        .expect("runs");
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let text = std::fs::read_to_string(&file).expect("read");
+    assert!(
+        text.starts_with("# Sam's settings\nmodel = \"gpt-5\"\n"),
+        "{text}"
+    );
+    assert!(
+        text.contains(&format!(
+            "[projects.\"{watch}\"]\ntrust_level = \"trusted\""
+        )),
+        "{text}"
+    );
+    assert!(
+        !dir.join("home/.codex").exists(),
+        "nothing under HOME when CODEX_HOME is set"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}

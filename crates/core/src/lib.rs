@@ -5,6 +5,7 @@
 //! tests in `tests/parts.rs` check all three. It changes only for something every
 //! part gains.
 
+pub mod accounts;
 pub mod activity;
 mod assign;
 pub mod brief;
@@ -243,6 +244,20 @@ pub trait Part: Send {
     /// ([`World::account_programs`]), for the part that runs programs on
     /// agents' machines.
     fn account_programs(
+        &self,
+        world: &World,
+    ) -> std::collections::BTreeMap<model::Account, launch::Program> {
+        let _ = world;
+        std::collections::BTreeMap::new()
+    }
+
+    /// The program that checks each declared account's sign-in on its machine
+    /// ([`World::account_folders`]), for each account whose runtime has a
+    /// check: it prints one [`launch::SignIn`] as JSON. A harness part gives
+    /// them; it asks nothing of any service. The host puts them in the world
+    /// after each batch ([`World::sign_in_programs`]), for the part that runs
+    /// programs on machines.
+    fn sign_in_programs(
         &self,
         world: &World,
     ) -> std::collections::BTreeMap<model::Account, launch::Program> {

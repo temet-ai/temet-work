@@ -74,6 +74,9 @@ pub enum ObjectKey {
     Limit(crate::model::Account),
     /// An account's usage windows ([`World::usage`]).
     Usage(crate::model::Account),
+    /// An account the machine file declares, by name
+    /// ([`World::account_folders`]).
+    Account(String),
     /// A group.
     Group(GroupId),
     /// A group's investigation.
@@ -152,6 +155,8 @@ pub enum Object {
     Limit(crate::model::Limit),
     /// [`ObjectKey::Usage`]: each window by its length in minutes.
     Usage(crate::usage::Windows),
+    /// [`ObjectKey::Account`].
+    Account(crate::model::AccountFolder),
     /// [`ObjectKey::Group`].
     Group(Group),
     /// [`ObjectKey::Investigation`].
@@ -440,6 +445,7 @@ impl World {
             slot_holders: _,
             limits: _,
             usage: _,
+            account_folders: _,
             channels: _,
             writes: _,
             notes: _,
@@ -460,6 +466,7 @@ impl World {
             disk_limits: _,
             disk_free: _,
             account_programs: _,
+            sign_in_programs: _,
             usage_confirmed: _,
             clock: _,
             claims: _,
@@ -525,6 +532,9 @@ impl World {
         });
         each(&self.usage, &mut o, |k, v| {
             (ObjectKey::Usage(k.clone()), Object::Usage(v.clone()))
+        });
+        each(&self.account_folders, &mut o, |k, v| {
+            (ObjectKey::Account(k.clone()), Object::Account(v.clone()))
         });
         each(&self.groups, &mut o, |k, v| {
             (ObjectKey::Group(k.clone()), Object::Group(v.clone()))
@@ -637,6 +647,9 @@ impl World {
                 }
                 (ObjectKey::Usage(k), Object::Usage(v)) => {
                     w.usage.insert(k, v);
+                }
+                (ObjectKey::Account(k), Object::Account(v)) => {
+                    w.account_folders.insert(k, v);
                 }
                 (ObjectKey::Group(k), Object::Group(v)) => {
                     w.groups.insert(k, v);
@@ -838,6 +851,13 @@ impl Snapshot {
             &now.usage,
             |k| ObjectKey::Usage(k.clone()),
             |v| Object::Usage(v.clone()),
+        );
+        walk(
+            &mut c,
+            &mut old.account_folders,
+            &now.account_folders,
+            |k| ObjectKey::Account(k.clone()),
+            |v| Object::Account(v.clone()),
         );
         walk(
             &mut c,

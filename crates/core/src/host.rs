@@ -477,10 +477,14 @@ impl Host {
         let mut readings = BTreeMap::new();
         let mut disks = BTreeMap::new();
         let mut accounts = BTreeMap::new();
+        let mut sign_ins = BTreeMap::new();
         let mut confirmed = BTreeMap::new();
         for part in &self.parts {
             for (account, program) in part.account_programs(&self.world) {
                 accounts.entry(account).or_insert(program);
+            }
+            for (account, program) in part.sign_in_programs(&self.world) {
+                sign_ins.entry(account).or_insert(program);
             }
             for (window, at) in part.usage_confirmed() {
                 confirmed.entry(window).or_insert(at);
@@ -515,6 +519,7 @@ impl Host {
         self.world.readings = readings;
         self.world.disk_free = disks;
         self.world.account_programs = accounts;
+        self.world.sign_in_programs = sign_ins;
         self.world.usage_confirmed = confirmed;
     }
 
@@ -1313,6 +1318,7 @@ impl Host {
         world.readings = now.readings.clone();
         world.usage_programs = now.usage_programs.clone();
         world.account_programs = now.account_programs.clone();
+        world.sign_in_programs = now.sign_in_programs.clone();
         world.usage_confirmed = now.usage_confirmed.clone();
         world.clock = now.clock;
         world.claims = now.claims.clone();

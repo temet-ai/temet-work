@@ -1,12 +1,14 @@
 //! Usage limits on accounts. Every agent of one runtime on one machine shares
-//! that runtime's sign-in there, so when one agent's turn ends on a usage limit
-//! with a reset time, every other agent there would meet it too. The world
+//! that runtime's sign-in there, or the declared account it was started under
+//! ([`crate::accounts`]), so when one agent's turn ends on a usage limit with a
+//! reset time, every other agent on that account would meet it too. The world
 //! records the limit for the account from the agent's error, starts no agent on
 //! the account until a minute after the reset, and logs the end of the limit
 //! from the clock ([`crate::Event::LimitReset`]). Both times are in the log, so
 //! a replay holds the same limits, and the store keeps them with the world's
 //! other objects.
 
+use crate::accounts::Pick;
 use crate::effect::Effect;
 use crate::event::Event;
 use crate::model::{Account, AgentState, Limit, Role, Step};
@@ -47,12 +49,8 @@ impl World {
         if a.state == AgentState::Ended || state.limit_reset(a.continued).is_none() {
             return;
         }
-        let Some(runtime) = a.runtime.clone() else {
+        let Some(account) = self.account_of(a) else {
             return;
-        };
-        let account = Account {
-            runtime,
-            machine: a.machine.clone(),
         };
         let opens_ms = at_ms
             .map_or(*reset, |at| at.max(*reset))
@@ -76,9 +74,11 @@ impl World {
     /// The account an effect would start an agent on: the runtime the agent
     /// would run ([`World::chosen`], else the build's default) on the machine
     /// it would run on ([`World::start_machine`]), as [`World::launch`] and the
-    /// harness work them out. A review round starts a reviewer only when none
-    /// runs, from the group that reviews the issue. `None` for an effect that
-    /// starts no agent, and for a start whose runtime is not known.
+    /// harness work them out, under the account the `account` setting picks
+    /// ([`World::account_pick`]); with every listed account limited, the first
+    /// of them, so the start waits. A review round starts a reviewer only when
+    /// none runs, from the group that reviews the issue. `None` for an effect
+    /// that starts no agent, and for a start whose runtime is not known.
     pub fn account_of_start(&self, effect: &Effect) -> Option<Account> {
         let (group, role, issue) = match effect {
             Effect::StartAgent {
@@ -99,9 +99,17 @@ impl World {
             .chosen(&group, role, issue)
             .runtime
             .or_else(|| self.catalog.get("runtime").and_then(|c| c.default.clone()))?;
+        let machine = self.start_machine(effect)?;
+        let scope = self.agent_scope(&group, issue);
+        let name = match self.account_pick(&scope, role, &runtime, &machine) {
+            Pick::Own => None,
+            Pick::Take(n) => Some(n),
+            Pick::AllLimited(all) => all.into_iter().next(),
+        };
         Some(Account {
             runtime,
-            machine: self.start_machine(effect)?,
+            machine,
+            name,
         })
     }
 

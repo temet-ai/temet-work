@@ -1180,7 +1180,18 @@ runtime in its user files on the machine it runs on, as the daemon does before a
 starts in a folder on its own machine. For a folder on another machine the daemon runs it
 on that machine through herdr-core. It exits 0 when the folder is trusted or already was,
 and 1 with the reason on one line of standard error otherwise; a runtime that needs no
-folder trusted, such as `codex`, exits 0 and writes nothing.
+folder trusted, such as `gemini`, exits 0 and writes nothing. For `codex` it writes
+`[projects."PATH"] trust_level = "trusted"` into `config.toml` under `CODEX_HOME`, keeping
+the file's comments and other keys; the daemon runs it only for an agent under an
+`[[account]]`, with `CODEX_HOME` set to the account's folder.
+The hidden command `temet-work signed-in RUNTIME` asks the runtime whether the account whose
+folder its variable names on the machine it runs on (`CLAUDE_CONFIG_DIR` for `claude`,
+`CODEX_HOME` for `codex`) is signed in: Claude Code's `claude auth status --json`, or Codex's
+`codex login status`, of which only the exit code is read. It prints one line of JSON,
+`{"signed_in":true}` or `{"signed_in":false,"why":"..."}`, and exits 0; when the runtime could
+not be asked, or the build lacks it, it exits 1 with the reason on standard error. The daemon
+runs it every ten minutes for each `[[account]]`, on the account's machine through
+herdr-core, with the account's folder in that variable.
 The hidden command `temet-work agent-usage RUNTIME [--folder PATH] [--started MS]
 [--task-sha256 HEX] [--session-id ID]` reads an agent's session from the runtime's own files
 on the machine it runs on and prints one line of JSON: `context_tokens`, `context_window` when

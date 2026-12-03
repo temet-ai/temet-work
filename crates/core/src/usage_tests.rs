@@ -23,6 +23,7 @@ fn account(runtime: &str, machine: &str) -> Account {
     Account {
         runtime: runtime.into(),
         machine: MachineId::new(machine),
+        name: None,
     }
 }
 
