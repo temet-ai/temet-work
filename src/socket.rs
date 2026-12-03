@@ -1371,11 +1371,15 @@ fn answer_here(
                     });
                 }
                 temet_work_core::Command::Trial { rule } => {
+                    let trial = host.world().rules.get(rule).and_then(|r| r.trial.as_ref());
                     return Ok(Reply::Done {
-                        text: format!(
-                            "rule {} is on trial; temet-work status says how many issues are left",
-                            rule.0
-                        ),
+                        text: match trial {
+                            Some(t) => format!(
+                                "rule {} is on trial for {} issues of {}",
+                                rule.0, t.size, t.group
+                            ),
+                            None => format!("rule {} is on trial", rule.0),
+                        },
                     });
                 }
                 temet_work_core::Command::Hold => {

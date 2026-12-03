@@ -108,6 +108,12 @@ impl Run {
 
     /// Starts an agent of `role` on `issue` for its project's group.
     fn start(&mut self, role: Role, issue: &IssueId) -> AgentId {
+        self.start_for(role, issue, group_of(&issue.project.0))
+    }
+
+    /// Starts an agent of `role` on `issue` for `group`, as its logged start
+    /// names it.
+    fn start_for(&mut self, role: Role, issue: &IssueId, group: GroupId) -> AgentId {
         self.agents += 1;
         let agent = AgentId::new(format!("{}-{}", role.name(), self.agents));
         let folder = (role == Role::Author)
@@ -115,7 +121,7 @@ impl Run {
             .flatten();
         self.apply(Event::AgentStarted {
             agent: agent.clone(),
-            group: group_of(&issue.project.0),
+            group,
             role,
             issue: Some(issue.clone()),
             machine: MachineId::new("morpork"),
@@ -477,8 +483,27 @@ fn trial_members_come_from_the_logged_start_not_the_configuration() {
     }
     let members = |w: &World| w.rules[&RuleId(1)].trial.clone().expect("trial").issues;
     assert_eq!(members(&run.w), vec![watch("3")]);
+    // night takes watch#4 and watch#5 now. watch#4's logged start names
+    // night, so it does not join core's trial; watch#5's names core, so it
+    // does, though the configuration gives it to night.
+    run.sync(&watch("4"), false);
+    run.sync(&watch("5"), false);
+    assert_eq!(run.w.issues[&watch("5")].group, Some(GroupId::new("night")));
+    run.start_for(Role::Refiner, &watch("4"), GroupId::new("night"));
+    let refiner = run.start_for(Role::Refiner, &watch("5"), core());
+    assert_eq!(members(&run.w), vec![watch("3"), watch("5")]);
+    run.finish(&watch("5"), refiner, 0, 0, false);
+    let ended = run.end_trials();
+    let [Event::RuleTrialEnded { issues, kept, .. }] = ended.as_slice() else {
+        panic!("one end: {ended:?}");
+    };
+    assert_eq!(
+        (issues.clone(), *kept),
+        (vec![watch("3"), watch("5")], true)
+    );
     let (replayed, _) = World::replay(&run.log);
     assert_eq!(replayed.rules, run.w.rules);
+    assert_eq!(replayed.rules[&RuleId(1)].state, RuleState::Kept);
     assert_eq!(
         replayed.issues[&watch("3")]
             .started_by
@@ -610,6 +635,9 @@ fn status_shows_issues_left_on_trial_and_a_finished_trials_numbers() {
         rule: RuleId(1),
         keep: true,
     });
+    let line = " (from decision 3 on watch#1, decided by refiner-1, overturned by person); a person answered it during its trial\n";
+    assert!(status(&run).contains("  1 kept: "), "{}", status(&run));
+    assert!(status(&run).contains(line), "{}", status(&run));
     let mut run = before();
     run.trial(1).expect("a person may");
     run.merged(&watch("3"), 0, 0);

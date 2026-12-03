@@ -122,7 +122,7 @@ itself is in no log, reply, status or issue text.
   whose session has ended is refused too. An agent started before agents had secrets has
   no digest in the log and is taken by its id until it ends.
 - A command that names no agent is a person's. It may read from anywhere. A command that
-  changes something (`rule`, `overturn`, `proposal`, `hold`, `resume`, `move`,
+  changes something (`rule`, `overturn`, `proposal` with `keep`, `drop` or `trial`, `hold`, `resume`, `move`,
   `refine`, `stop`, `start`, `assign`, `unassign`, `set` and `unset`) is refused when it
   carries an agent's secret, and done only when it carries the person token. This holds on
   the local socket, through `temet-work relay` and over TCP, on Linux and on macOS; the

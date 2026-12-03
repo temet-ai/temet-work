@@ -323,6 +323,7 @@ mod tests {
                 rule: RuleId(1),
                 keep: true,
             },
+            Command::Trial { rule: RuleId(1) },
             Command::Refine {
                 issue: issue.clone(),
                 title: Some("The gate shuts at dusk".into()),
