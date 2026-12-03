@@ -149,8 +149,12 @@ fn harnesses() -> harness::Harnesses {
     let mut part = harness::Harnesses::default();
     #[cfg(feature = "harness-claude")]
     part.add(Box::new(claude::harness::Claude));
+    #[cfg(feature = "harness-claude")]
+    part.add_reader(Box::new(claude::harness::Claude));
     #[cfg(feature = "harness-codex")]
     part.add(Box::new(codex::harness::Codex));
+    #[cfg(feature = "harness-codex")]
+    part.add_reader(Box::new(codex::harness::Codex));
     #[cfg(feature = "harness-gemini")]
     part.add(Box::new(gemini::harness::Gemini));
     #[cfg(feature = "harness-opencode")]
@@ -266,6 +270,76 @@ pub fn agent_usage(runtime: &str, session: &AgentSession) -> Result<Option<Strin
             "no runtime \"{runtime}\" in this build: it was built without runtimes"
         ))
     }
+}
+
+/// The folder temet-work keeps its files in on this machine for what agents
+/// and the commands they run share: `$XDG_STATE_HOME/temet-work`, else
+/// `~/.local/state/temet-work`. The readings of an account's usage windows go
+/// in `limits` there.
+pub fn state_dir() -> std::path::PathBuf {
+    std::env::var_os("XDG_STATE_HOME")
+        .filter(|v| !v.is_empty())
+        .map(std::path::PathBuf::from)
+        .or_else(|| {
+            std::env::var_os("HOME").map(|h| std::path::PathBuf::from(h).join(".local/state"))
+        })
+        .unwrap_or_else(|| std::path::PathBuf::from("."))
+        .join("temet-work")
+}
+
+/// The usage windows the runtime `runtime` last reported for the account
+/// signed in on this machine, one JSON line each ([`harness::Harness::limits`]).
+/// `temet-work account-limits` runs this; the daemon runs that on the
+/// account's machine.
+#[cfg_attr(not(feature = "harness"), allow(unused_variables))]
+pub fn account_limits(runtime: &str) -> Result<Vec<String>, String> {
+    #[cfg(feature = "harness")]
+    {
+        harnesses()
+            .limits(runtime, &state_dir(), now_ms())?
+            .iter()
+            .map(|r| serde_json::to_string(r).map_err(|e| e.to_string()))
+            .collect()
+    }
+    #[cfg(not(feature = "harness"))]
+    {
+        Err(format!(
+            "no runtime \"{runtime}\" in this build: it was built without runtimes"
+        ))
+    }
+}
+
+/// What the status line command of the runtime `runtime` gives for `input`:
+/// the person's own command's output and exit code
+/// ([`harness::Harness::status_line`]). `temet-work statusline` runs this.
+#[cfg(feature = "harness")]
+pub fn status_line(runtime: &str, input: &[u8]) -> Result<harness::StatusLine, String> {
+    harnesses().status_line(runtime, input, &state_dir(), now_ms())
+}
+
+/// Without runtimes there is no status line.
+#[cfg(not(feature = "harness"))]
+pub fn status_line(runtime: &str, _input: &[u8]) -> Result<StatusLineOut, String> {
+    Err(format!(
+        "no runtime \"{runtime}\" in this build: it was built without runtimes"
+    ))
+}
+
+/// What a status line command gave, in a build without runtimes.
+#[cfg(not(feature = "harness"))]
+pub struct StatusLineOut {
+    /// Its standard output.
+    pub output: Vec<u8>,
+    /// Its exit code.
+    pub code: i32,
+}
+
+/// This machine's clock, in milliseconds since 1970.
+#[cfg_attr(not(feature = "harness"), allow(dead_code))]
+fn now_ms() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
 }
 
 /// The host on the event log at `path` (or on nothing, in a build without

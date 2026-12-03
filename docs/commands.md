@@ -640,13 +640,43 @@ round after that, in the usual order. Agents of other runtimes, and of the same 
 other machines, start as before. The agent that hit the limit is sent `continue` at the
 same time.
 
-`status` lists each limit on one line after the held line, with the reset time the error
-gave: `Limits: claude on local until 2026-11-27 17:40 UTC`, several joined with `; `.
-Starts resume a minute after the time it shows. `status --json` gives each as `limits`,
-with its `runtime`, `machine`, `resets_ms` and `opens_ms`, the time starts resume. The
-limit is kept in the database with the rest of the state, so a daemon started again during
-it holds it too, and its end is an event (`LimitReset`). An error line with no reset time
-limits no account.
+The daemon also reads each account's usage windows before any agent meets the limit. Once
+a minute while an agent of a Claude Code or Codex account runs, it runs `temet-work
+account-limits RUNTIME` on the account's machine, which prints the windows the runtime last
+reported: for Claude Code the five-hour and seven-day windows its status line was given,
+and for Codex the windows `codex app-server` answers with. A window at 100% holds the
+account as a limit error does, until a minute after the window resets. The daemon logs a
+window only when its percent, its reset or the account's login changed, so the log holds
+each change and a replay keeps the same windows; a newer reading replaces an older one of
+the same window and never the other way round, and a reading of another login drops the
+windows of the login before it. A reading whose percent is not a number or is below 0,
+whose time is more than a minute ahead of the daemon's clock, or whose reset is further
+away than its window and an hour, is refused.
+
+`status` lists each account under `Accounts`, after the agents, on one line each, with the
+times in the daemon's time zone:
+
+```
+Accounts
+  claude local: held until 17:40; 5h 100% until 17:40, week 63% until Tue 09:00
+  codex mac: 5h 17% until 17:00, week 0% until 2026-12-10 08:27
+  claude lancre: no readings
+```
+
+A held account shows the reset it waits for first; starts resume a minute after it. Each
+window is named by its length (`5h`, `week`, else hours or days) with the percent used and
+its reset: the time alone for today, the day and time within six days, else the date. A
+window whose reset has passed shows as `5h reset` until a new reading comes. A window the
+runtime last reported more than ten minutes ago adds its age, `(read 25 min ago)`, since a
+Claude Code status line runs only while its agent works. An account with a live agent and no
+reading yet shows `no readings`, as does a Claude Code account whose status line a managed
+settings file replaces. The section is left out while there is no account to show.
+`status --json` gives each limit as `limits`, with its `runtime`, `machine`, `resets_ms` and
+`opens_ms`, the time starts resume, and each window as `usage`, with its `runtime`,
+`machine`, `mins`, `used`, `resets_ms` and `seen_ms`, the time the runtime last reported it.
+Limits and windows are kept in the database with the rest of the state, so a daemon started
+again holds them too, and a limit's end is an event (`LimitReset`). An error line with no
+reset time limits no account.
 
 ## Moving an issue
 
@@ -1130,6 +1160,26 @@ nothing when the files say nothing about the session, and exits 0 either way; a 
 build lacks exits 1 with the reason on standard error. The daemon runs it once a minute on
 each live agent's machine through herdr-core, and shows what it prints in the view
 (`docs/findings/session-usage.md`).
+The hidden command `temet-work account-limits RUNTIME` prints the usage windows the runtime
+last reported for the account signed in on the machine it runs on, one line of JSON each:
+`window_mins`, `used_percent`, `resets_at_s`, `seen_ms` (when these figures first came),
+`confirmed_ms` (when they last came), `source` and `identity`, a 16-digit digest of the
+login. For `claude` it reads the file the status line keeps, `limits/claude-DIGEST.json`
+under `$XDG_STATE_HOME/temet-work` (else `~/.local/state/temet-work`), where DIGEST is made
+from the Claude home (`CLAUDE_CONFIG_DIR`, else `~/.claude`); for `codex` it starts `codex
+app-server`, asks it for the account's rate limits and its login, and stops it, within 10 s.
+It prints nothing when there is nothing to print and exits 0; a read that fails exits 1 with
+the reason on standard error. The daemon runs it once a minute on each account's machine
+while an agent of the account runs.
+The hidden command `temet-work statusline RUNTIME` is the status line command each Claude
+Code agent starts with (`--settings '{"statusLine":{"type":"command","command":"temet-work
+statusline claude"}}'`). It reads Claude Code's input on standard input, keeps its
+`rate_limits` in the file above, and then runs the person's own status line command with
+the same input: the first `statusLine.command` in the project's `.claude/settings.local.json`,
+its `.claude/settings.json` and `settings.json` in the Claude home, run with `sh -c` in the
+project folder and `TEMET_WORK_STATUSLINE=1` set. It writes that command's output and exits
+with its code, so the person's line looks as before; with no command of the person's it
+writes nothing and exits 0. Run with `TEMET_WORK_STATUSLINE` set, it does nothing.
 The hidden command `temet-work has-session RUNTIME FOLDER ID` says whether the runtime can
 resume its session ID in FOLDER on the machine it runs on: the id is a UUID and the session's
 own file is the one a resume in FOLDER would open, a Claude Code transcript in the folder's own

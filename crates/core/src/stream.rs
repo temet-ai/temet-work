@@ -164,7 +164,8 @@ impl World {
             | E::WriteFailed { .. }
             | E::MachineSet { .. }
             // An account is shared by every issue whose agents run there.
-            | E::LimitReset { .. } => Stream::Global,
+            | E::LimitReset { .. }
+            | E::UsageRead { .. } => Stream::Global,
         }
     }
 }

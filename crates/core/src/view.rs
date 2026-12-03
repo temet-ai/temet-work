@@ -81,12 +81,43 @@ pub struct View {
     /// replayed without times, and in a view from a daemon that does not send it.
     #[serde(default)]
     pub as_of_ms: Option<u64>,
+    /// Each account's limits and usage windows, as the fields `limits` and
+    /// `usage` of the view's JSON. Boxed, since a view travels inside every
+    /// reply: the lists cost a reply one pointer.
+    #[serde(flatten)]
+    pub accounts: Box<Accounts>,
+}
+
+/// The accounts' part of a [`View`].
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Accounts {
     /// Each account whose usage limit has not reset, by account: no agent
     /// starts on it until `opens_ms`. Empty in a view from a daemon that does
-    /// not send it. Boxed, since a view travels inside every reply and limits
-    /// are rare: the list costs a reply one pointer.
+    /// not send it.
     #[serde(default)]
-    pub limits: Box<Vec<Limit>>,
+    pub limits: Vec<Limit>,
+    /// Each account's usage windows as its runtime last reported them
+    /// ([`crate::World::usage`]), by account and length. Empty in a view from a
+    /// daemon that does not send it.
+    #[serde(default)]
+    pub usage: Vec<UsageWindow>,
+}
+
+/// One usage window of an account ([`crate::World::usage`]).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UsageWindow {
+    /// The account's runtime.
+    pub runtime: String,
+    /// The account's machine.
+    pub machine: MachineId,
+    /// The window's length in minutes.
+    pub mins: u32,
+    /// The whole percent used.
+    pub used: u16,
+    /// When it resets, in milliseconds since 1970.
+    pub resets_ms: u64,
+    /// When the runtime last gave these figures, in milliseconds since 1970.
+    pub seen_ms: u64,
 }
 
 /// An account's usage limit ([`crate::World::limits`]).
@@ -717,8 +748,8 @@ impl View {
             held: world.held,
             held_since: world.held_since,
             as_of_ms: world.activity.as_of_ms(),
-            limits: Box::new(
-                world
+            accounts: Box::new(Accounts {
+                limits: world
                     .limits
                     .iter()
                     .map(|(a, l)| Limit {
@@ -728,7 +759,21 @@ impl View {
                         opens_ms: l.opens_ms,
                     })
                     .collect(),
-            ),
+                usage: world
+                    .usage
+                    .iter()
+                    .flat_map(|(a, windows)| {
+                        windows.values().map(|w| UsageWindow {
+                            runtime: a.runtime.clone(),
+                            machine: a.machine.clone(),
+                            mins: w.window_mins,
+                            used: w.used,
+                            resets_ms: w.resets_ms,
+                            seen_ms: world.usage_confirmed_ms(a, w),
+                        })
+                    })
+                    .collect(),
+            }),
         }
     }
 }
@@ -1481,6 +1526,25 @@ mod tests {
             ),
         ]
         .into();
+        // The five-hour window hex's runtime last reported on pseudopolis.
+        w.usage.insert(
+            model::Account {
+                runtime: "hex".into(),
+                machine: MachineId::new("pseudopolis"),
+            },
+            [(
+                300,
+                crate::usage::Window {
+                    window_mins: 300,
+                    used: 42,
+                    resets_ms: 1_795_784_700_000,
+                    seen_ms: 1_795_002_000_000,
+                    source: "lamp".into(),
+                    identity: None,
+                },
+            )]
+            .into(),
+        );
         w
     }
 
@@ -1555,7 +1619,11 @@ mod tests {
             .limit_reset()
             .expect("the errored agent has a reset time");
         assert_eq!(
-            view.limits.iter().map(|l| l.resets_ms).collect::<Vec<_>>(),
+            view.accounts
+                .limits
+                .iter()
+                .map(|l| l.resets_ms)
+                .collect::<Vec<_>>(),
             [reset]
         );
         assert_eq!(json.matches(&reset.to_string()).count(), 1, "{json}");

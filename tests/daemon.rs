@@ -99,6 +99,7 @@ fn replayed(host: &Host) -> World {
     world.catalog = host.world().catalog.clone();
     world.addresses = host.world().addresses.clone();
     world.worktrees = host.world().worktrees.clone();
+    world.clock = host.world().clock;
     world
 }
 
@@ -109,6 +110,7 @@ fn restarted(host: &Host) -> World {
     let mut world = World::from_loaded(now.objects(), now.catalog.clone());
     world.addresses = now.addresses.clone();
     world.worktrees = now.worktrees.clone();
+    world.clock = now.clock;
     world
 }
 

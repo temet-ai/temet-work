@@ -1255,6 +1255,11 @@ path = "/Users/vimes/src/rota"  # the checkout on that machine
 authors = 2  # how many authors work there at once, each in a worktree of that checkout; "main" for one in the checkout itself
 ```
 
+`temet-work` must be on the `PATH` of the other machine, as an agent's own commands run
+there. A Claude Code agent's status line runs `temet-work statusline claude` there too, and
+the daemon runs `temet-work account-limits` there once a minute to read the account's usage
+windows; without it that account shows `no readings` in `status`.
+
 A person who works on the other machine too runs a person's commands from there (`hold`,
 `move` and the rest) with a copy of the daemon's person-token file,
 `~/.config/temet-work/person-token`, mode 0600, at the same path there. Copy it only to

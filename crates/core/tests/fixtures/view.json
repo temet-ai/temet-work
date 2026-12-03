@@ -635,5 +635,15 @@
       "resets_ms": 1795784700123,
       "opens_ms": 1795784760123
     }
+  ],
+  "usage": [
+    {
+      "runtime": "hex",
+      "machine": "pseudopolis",
+      "mins": 300,
+      "used": 42,
+      "resets_ms": 1795784700000,
+      "seen_ms": 1795002000000
+    }
   ]
 }

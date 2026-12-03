@@ -33,6 +33,7 @@ use std::path::Path;
 use ::harness::{Brief, Harness, Program, Reading, Session, Takes};
 
 pub mod input;
+pub mod statusline;
 pub mod usage;
 
 /// The models Claude Code takes: its aliases, and full model names.
@@ -93,6 +94,10 @@ impl Harness for Claude {
             argv.push("--session-id".into());
             argv.push(id.clone());
         }
+        // Its status line keeps the account's usage windows, then runs the
+        // person's own ([`statusline`]).
+        argv.push("--settings".into());
+        argv.push(statusline::settings_arg());
         argv.push(brief.task.clone());
         let mut env = ::harness::passed_on_env();
         env.extend(own_env(brief));
@@ -128,6 +133,8 @@ impl Harness for Claude {
             argv.push("--effort".into());
             argv.push(effort.clone());
         }
+        argv.push("--settings".into());
+        argv.push(statusline::settings_arg());
         argv.push(resume.message.clone());
         let mut env = ::harness::passed_on_env();
         env.extend(own_env(brief));
@@ -169,6 +176,43 @@ impl Harness for Claude {
     /// the folder's machine.
     fn trust_program(&self, folder: &Path) -> Option<Program> {
         Some(::harness::trust_folder_program(self.id(), folder))
+    }
+}
+
+/// Claude Code's accounts are read from the file its agents' status lines keep
+/// ([`statusline`]).
+impl ::harness::AccountReader for Claude {
+    fn id(&self) -> &'static str {
+        "claude"
+    }
+
+    /// The windows the agents' status lines last kept for the Claude home of
+    /// this machine (`CLAUDE_CONFIG_DIR`, else `~/.claude`), under `state`.
+    fn limits(&self, state: &Path, _now_ms: u64) -> Result<Vec<::harness::RawReading>, String> {
+        let home = usage::home().ok_or("neither CLAUDE_CONFIG_DIR nor HOME is set")?;
+        Ok(statusline::read(&statusline::readings_file(state, &home)))
+    }
+
+    /// Keeps the windows of `input` and runs the person's own status line
+    /// command ([`statusline::run`]). The login is read from `.claude.json` in
+    /// the folder `CLAUDE_CONFIG_DIR` names, else in the home folder.
+    fn status_line(
+        &self,
+        input: &[u8],
+        state: &Path,
+        now_ms: u64,
+    ) -> Option<::harness::StatusLine> {
+        let home = usage::home()?;
+        let user = ::harness::user_home()?;
+        let nested = std::env::var_os(statusline::NESTED_VAR).is_some();
+        Some(statusline::run(
+            input,
+            state,
+            &home,
+            &user.join(".claude.json"),
+            nested,
+            now_ms,
+        ))
     }
 }
 
@@ -454,10 +498,21 @@ mod tests {
             };
             assert_eq!(
                 Claude.program(&brief).argv,
-                ["claude", "--permission-mode", permission, "do it"]
+                [
+                    "claude",
+                    "--permission-mode",
+                    permission,
+                    "--settings",
+                    STATUS_LINE,
+                    "do it"
+                ]
             );
         }
     }
+
+    /// The `--settings` every agent starts with: temet-work's status line.
+    const STATUS_LINE: &str =
+        r#"{"statusLine":{"command":"temet-work statusline claude","type":"command"}}"#;
 
     #[test]
     fn the_effort_reaches_the_argv_as_effort() {
@@ -476,6 +531,8 @@ mod tests {
                 "opus",
                 "--effort",
                 "xhigh",
+                "--settings",
+                STATUS_LINE,
                 "do it"
             ]
         );
@@ -517,6 +574,8 @@ mod tests {
                 "opus",
                 "--session-id",
                 "1b4e28ba-2fa1-41d2-883f-0016d3cca427",
+                "--settings",
+                STATUS_LINE,
                 "do it"
             ]
         );
@@ -594,8 +653,11 @@ mod tests {
                 "opus",
                 "--effort",
                 "high",
+                "--settings",
+                STATUS_LINE,
                 "carry on"
-            ]
+            ],
+            "a resumed agent keeps its account's windows read too"
         );
         let check = Claude
             .has_session_program(Path::new("/srv/watch/w1"), SESSION)

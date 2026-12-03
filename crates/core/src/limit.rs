@@ -27,6 +27,10 @@ impl World {
     /// minute. A limit already recorded that opens later stays. An agent with
     /// no recorded runtime, from an older log, records nothing.
     pub(crate) fn record_limit(&mut self, at_ms: Option<u64>, event: &Event) {
+        if let Event::UsageRead { account, window } = event {
+            self.record_full(at_ms, account, window);
+            return;
+        }
         let Event::AgentChanged { agent, state, .. } = event else {
             return;
         };

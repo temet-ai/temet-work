@@ -31,8 +31,9 @@ pub use temet_work_core::ids::{AgentId, IssueId};
 pub use temet_work_core::launch::{Brief, InputBox, InputCheck, Program, Resume};
 
 pub mod input;
-pub use temet_work_core::model::{Reading, Role};
+pub use temet_work_core::model::{Account, Reading, Role};
 pub use temet_work_core::settings::Takes;
+pub use temet_work_core::usage::RawReading;
 
 /// An agent's session, as a reader of its runtime's own files finds it
 /// ([`Harness::usage`]).
@@ -173,6 +174,66 @@ pub trait Harness: Send {
     fn input_check(&self) -> Option<InputCheck> {
         None
     }
+}
+
+/// A runtime's reader of the usage windows of the account signed in on a
+/// machine, beside its [`Harness`]. It runs only inside `temet-work` on the
+/// account's machine, through the command line's hidden commands, so no
+/// request of the harness contract names it; the daemon runs
+/// [`limits_program`] for each runtime that has one ([`Harnesses::add_reader`]).
+pub trait AccountReader: Send {
+    /// The runtime it reads, as its [`Harness::id`].
+    fn id(&self) -> &'static str;
+
+    /// The usage windows the runtime last reported for the account signed in
+    /// on this machine, from its own files or its own server, with `state`,
+    /// the folder temet-work keeps its files in on this machine, and `now_ms`,
+    /// the time of the read. `temet-work account-limits` runs this.
+    fn limits(&self, state: &Path, now_ms: u64) -> Result<Vec<RawReading>, String>;
+
+    /// What its status line command does when the runtime runs it with
+    /// `input` on standard input: keeps the usage windows `input` gives in
+    /// `state`, and runs the person's own status line command, whose output and
+    /// exit code it gives back. `temet-work statusline` runs this. `None`, the
+    /// default, for a runtime that runs no status line of temet-work's.
+    fn status_line(&self, _input: &[u8], _state: &Path, _now_ms: u64) -> Option<StatusLine> {
+        None
+    }
+}
+
+/// What a person's own status line command gave ([`AccountReader::status_line`]): its
+/// standard output and its exit code, passed on as they are.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct StatusLine {
+    /// What it wrote to standard output.
+    pub output: Vec<u8>,
+    /// Its exit code.
+    pub code: i32,
+}
+
+/// The command line's hidden command that prints an account's usage windows
+/// for a harness, `temet-work account-limits RUNTIME`, one JSON line each, with
+/// `CLAUDE_CONFIG_DIR` from the daemon's environment when it is set, as each
+/// agent gets it, so the reader looks where the agents write.
+pub fn limits_program(runtime: &str) -> Program {
+    Program {
+        argv: vec!["temet-work".into(), "account-limits".into(), runtime.into()],
+        env: passed_on_env()
+            .into_iter()
+            .filter(|(k, _)| k == "CLAUDE_CONFIG_DIR")
+            .collect(),
+    }
+}
+
+/// The first 16 hex digits of the SHA-256 of `text`: how a login is recorded
+/// with a usage reading ([`RawReading::identity`]), never the login itself.
+pub fn short_digest(text: &str) -> String {
+    use sha2::Digest as _;
+    sha2::Sha256::digest(text.as_bytes())
+        .iter()
+        .take(8)
+        .map(|b| format!("{b:02x}"))
+        .collect()
 }
 
 /// The command line's hidden command that says whether a session can be
@@ -351,6 +412,8 @@ impl Harness for FakeHarness {
 /// The harness part: the harnesses compiled into this build, in the order they were added.
 pub struct Harnesses {
     adapters: Vec<Box<dyn Harness>>,
+    /// The readers of accounts' usage windows, by runtime.
+    readers: Vec<Box<dyn AccountReader>>,
     /// Where the harnesses' user files are, for [`Harness::trust`].
     home: Option<PathBuf>,
     /// Where fresh session ids come from.
@@ -365,6 +428,7 @@ impl Default for Harnesses {
     fn default() -> Self {
         Self {
             adapters: Vec::new(),
+            readers: Vec::new(),
             home: user_home(),
             ids: SessionIds::default(),
             tasks: BTreeMap::new(),
@@ -431,6 +495,21 @@ impl Harnesses {
         self.adapters.push(adapter);
     }
 
+    /// Adds a runtime's reader of its accounts' usage windows. The root
+    /// package calls this for each compiled-in service that has one.
+    pub fn add_reader(&mut self, reader: Box<dyn AccountReader>) {
+        self.readers.push(reader);
+    }
+
+    /// The reader of the runtime `id`, or why there is none.
+    fn reader(&self, id: &str) -> Result<&dyn AccountReader, String> {
+        self.readers
+            .iter()
+            .find(|r| r.id() == id)
+            .map(AsRef::as_ref)
+            .ok_or_else(|| format!("{id} has no reader of an account's usage windows"))
+    }
+
     /// Marks `folder` trusted for the harness `id`, in its user files under the
     /// home this part was given ([`user_home`] by default). `temet-work
     /// trust-folder` runs this on the machine a folder is on, as the program
@@ -466,6 +545,28 @@ impl Harnesses {
     /// has-session` runs this on the agent's machine.
     pub fn has_session(&self, id: &str, folder: &Path, session_id: &str) -> Result<(), String> {
         self.runtime(id)?.has_session(folder, session_id)
+    }
+
+    /// The usage windows the harness `id` last reported for the account signed
+    /// in on this machine ([`AccountReader::limits`]). `temet-work
+    /// account-limits` runs this on the account's machine.
+    pub fn limits(&self, id: &str, state: &Path, now_ms: u64) -> Result<Vec<RawReading>, String> {
+        self.reader(id)?.limits(state, now_ms)
+    }
+
+    /// What the harness `id`'s status line command gives for `input`
+    /// ([`AccountReader::status_line`]): an error for a runtime that runs
+    /// none. `temet-work statusline` runs this.
+    pub fn status_line(
+        &self,
+        id: &str,
+        input: &[u8],
+        state: &Path,
+        now_ms: u64,
+    ) -> Result<StatusLine, String> {
+        self.reader(id)?
+            .status_line(input, state, now_ms)
+            .ok_or_else(|| format!("{id} runs no status line of temet-work's"))
     }
 
     /// The program the runtime `id` starts for `brief`, as an agent's start
@@ -591,6 +692,27 @@ impl Part for Harnesses {
         self.adapters
             .iter()
             .filter_map(|a| Some((a.id().to_string(), a.input_check()?)))
+            .collect()
+    }
+
+    /// The program that reads each account's usage windows on its machine: for
+    /// each runtime and machine with a live agent, when the runtime has a
+    /// reader. An agent from a log older than runtimes, and one whose runtime
+    /// this build lacks, give none.
+    fn account_programs(&self, world: &World) -> BTreeMap<Account, Program> {
+        world
+            .agents
+            .values()
+            .filter(|a| a.state != AgentState::Ended)
+            .filter_map(|a| {
+                let id = a.runtime.as_deref()?;
+                self.readers.iter().find(|r| r.id() == id)?;
+                let account = Account {
+                    runtime: id.to_string(),
+                    machine: a.machine.clone(),
+                };
+                Some((account, limits_program(id)))
+            })
             .collect()
     }
 
@@ -859,8 +981,65 @@ mod tests {
             true
         }
         fn usage_program(&self, session: &Session) -> Option<Program> {
-            Some(usage_program(self.id(), session))
+            Some(usage_program(Harness::id(self), session))
         }
+    }
+
+    impl AccountReader for Reads {
+        fn id(&self) -> &'static str {
+            "reads"
+        }
+        fn limits(&self, _state: &Path, _now_ms: u64) -> Result<Vec<RawReading>, String> {
+            Ok(Vec::new())
+        }
+    }
+
+    #[test]
+    fn each_account_with_a_live_agent_of_a_runtime_with_a_reader_gets_its_reader() {
+        use temet_work_core::Event;
+        use temet_work_core::ids::{AgentId, GroupId, MachineId};
+        let mut world = world_with_issue();
+        let mut part = Harnesses::default();
+        part.add(Box::new(Reads));
+        part.add_reader(Box::new(Reads));
+        part.add(Box::new(FakeHarness));
+        let started = |agent: &str, runtime: &str, machine: &str| Event::AgentStarted {
+            agent: AgentId::new(agent),
+            group: GroupId::new("watch"),
+            role: Role::Refiner,
+            issue: Some(IssueId::new("ankh", "1")),
+            machine: MachineId::new(machine),
+            folder: None,
+            secret_digest: None,
+            runtime: Some(runtime.into()),
+            model: None,
+            session_id: None,
+        };
+        world.apply(&started("refiner-1", "reads", "lancre"));
+        world.apply(&started("refiner-2", "reads", "lancre"));
+        world.apply(&started("refiner-3", "reads", "local"));
+        world.apply(&started("refiner-4", "fake", "local"));
+        world.apply(&started("refiner-5", "reads", "uberwald"));
+        world.apply(&Event::AgentChanged {
+            agent: AgentId::new("refiner-5"),
+            state: AgentState::Ended,
+            lost: false,
+        });
+        let programs = part.account_programs(&world);
+        let accounts: Vec<String> = programs.keys().map(ToString::to_string).collect();
+        assert_eq!(
+            accounts,
+            ["reads on lancre", "reads on local"],
+            "one per account; the fake runtime has no reader, and uberwald's agent has ended"
+        );
+        assert_eq!(
+            programs.values().next().map(|p| p.argv.clone()),
+            Some(vec![
+                "temet-work".to_string(),
+                "account-limits".into(),
+                "reads".into()
+            ])
+        );
     }
 
     fn launched(part: &mut Harnesses, world: &World, key: &str) -> temet_work_core::launch::Launch {

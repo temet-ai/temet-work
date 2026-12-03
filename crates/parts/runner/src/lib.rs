@@ -23,7 +23,7 @@ use std::time::Duration;
 use temet_work_core::brief;
 use temet_work_core::ids::{AgentId, FolderId, IssueId, MachineId, ProjectId};
 use temet_work_core::launch::{AGENT_VAR, InputCheck, Launch, PERSON_VAR, ResumeRun, SECRET_VAR};
-use temet_work_core::model::{AgentState, DiskReading, FolderKind, Reading, Role};
+use temet_work_core::model::{Account, AgentState, DiskReading, FolderKind, Reading, Role};
 use temet_work_core::sender::Digest;
 use temet_work_core::settings::{Choice, Scope};
 use temet_work_core::world::LOCAL;
@@ -591,6 +591,12 @@ enum Called {
         read_ms: u64,
         result: Result<String, RunnerError>,
     },
+    /// What the program that reads an account's usage windows printed, or why
+    /// it could not run.
+    Limits {
+        account: Account,
+        result: Result<String, RunnerError>,
+    },
     /// A work folder's preparation for an issue.
     Prepared(Prepared),
     /// A main folder's switch back to its default branch: what its program
@@ -789,6 +795,15 @@ pub struct Runners {
     disk_asked: BTreeMap<MachineId, (u64, Option<u64>)>,
     /// The machines whose disk a read's work is reading.
     disk_reads: BTreeSet<MachineId>,
+    /// When each account's usage windows were last asked to be read. The next
+    /// read is asked [`READ_USAGE_EVERY_MS`] later.
+    limits_at: BTreeMap<Account, u64>,
+    /// The accounts whose usage windows a read's work is reading.
+    limit_reads: BTreeSet<Account>,
+    /// When the runtime last gave each account's window, by account and the
+    /// window's length in minutes, as the reads found it. Not logged: the log
+    /// holds a window only when its figures change.
+    confirmed: BTreeMap<(Account, u32), u64>,
     /// The work folders whose preparation is running. A folder is prepared
     /// once at a time: the loop asks again after every batch.
     preparing: BTreeSet<FolderId>,
@@ -1753,6 +1768,124 @@ impl Runners {
             ));
         }
         work
+    }
+
+    /// Starts each read of an account's usage windows that is due: at once for
+    /// an account with a live agent that has not been read in the last
+    /// [`READ_USAGE_EVERY_MS`], then once that has passed, with the program the
+    /// world holds for it ([`World::account_programs`]), run to its end on the
+    /// account's machine by the runner that holds one of its live agents'
+    /// terminals. An account no longer read keeps its windows in the world and
+    /// is asked again at once when an agent runs on it.
+    fn read_limits(
+        &mut self,
+        world: &World,
+        seen: &BTreeMap<AgentId, AgentState>,
+        now_ms: u64,
+        next: &mut Next,
+    ) -> Vec<Work> {
+        self.limits_at
+            .retain(|account, _| world.account_programs.contains_key(account));
+        self.confirmed
+            .retain(|(account, _), _| world.usage.contains_key(account));
+        let mut work = Vec::new();
+        for (account, program) in &world.account_programs {
+            if self.limit_reads.contains(account) {
+                continue;
+            }
+            // The runner that holds a live agent of the account's terminal.
+            let Some(i) = world
+                .agents
+                .values()
+                .filter(|a| {
+                    a.state != AgentState::Ended
+                        && seen.get(&a.id) != Some(&AgentState::Ended)
+                        && a.machine == account.machine
+                        && a.runtime.as_deref() == Some(account.runtime.as_str())
+                })
+                .find_map(|a| self.terminals.get(&a.id.0).map(|(i, _)| *i))
+            else {
+                continue;
+            };
+            if let Some(due) = self
+                .limits_at
+                .get(account)
+                .map(|at| at.saturating_add(READ_USAGE_EVERY_MS))
+                .filter(|due| now_ms < *due)
+            {
+                next.at(due);
+                continue;
+            }
+            self.limits_at.insert(account.clone(), now_ms);
+            next.at(now_ms.saturating_add(READ_USAGE_EVERY_MS));
+            self.limit_reads.insert(account.clone());
+            let machine = Some(account.machine.0.clone()).filter(|m| m != LOCAL);
+            let mut program = program.clone();
+            // On this machine the daemon's own `temet-work` reads it, as for a
+            // session's reading; another machine runs its own.
+            if machine.is_none()
+                && let Ok(env) = daemon_env(None, None, self.programs.0.as_deref())
+            {
+                program
+                    .env
+                    .extend(env.into_iter().filter(|(k, _)| k == "PATH"));
+            }
+            let held = Arc::clone(&self.adapters[i].runner);
+            let (account, lost) = (account.clone(), account.clone());
+            work.push(Work::blocking_or(
+                move || Called::Limits {
+                    account,
+                    result: held.exec(machine.as_deref(), &program),
+                },
+                move |why| Called::Limits {
+                    account: lost,
+                    result: Err(panicked(why)),
+                },
+            ));
+        }
+        work
+    }
+
+    /// Takes in what an account's reader printed: one JSON line for each
+    /// window ([`temet_work_core::usage::RawReading`]). Each is checked at
+    /// `now_ms`, and when its figures are news to the world
+    /// ([`World::usage_news`]) it is logged as [`Event::UsageRead`]; the time
+    /// it was last given is kept either way. A line that does not parse or
+    /// fails the check is left out. A read that failed or printed nothing logs
+    /// nothing and keeps what the world holds.
+    fn after_limits(
+        &mut self,
+        account: Account,
+        result: Result<String, RunnerError>,
+        world: &World,
+        now_ms: u64,
+    ) -> Outcome {
+        self.limit_reads.remove(&account);
+        let mut events = Vec::new();
+        let out = result.unwrap_or_default();
+        for line in out.lines().filter(|l| !l.trim().is_empty()) {
+            let Ok(raw) = serde_json::from_str::<temet_work_core::usage::RawReading>(line) else {
+                continue;
+            };
+            let Ok(window) = temet_work_core::usage::check(&raw, now_ms) else {
+                continue;
+            };
+            let confirmed = self
+                .confirmed
+                .entry((account.clone(), window.window_mins))
+                .or_default();
+            *confirmed = (*confirmed).max(raw.confirmed_ms);
+            if world.usage_news(&account, &window) {
+                events.push(Event::UsageRead {
+                    account: account.clone(),
+                    window,
+                });
+            }
+        }
+        Outcome::Done {
+            events,
+            effects: Vec::new(),
+        }
     }
 
     /// Starts each read of a machine's work disk that is due: every machine
@@ -3413,6 +3546,7 @@ impl Part for Runners {
         work.extend(self.deliver(world, &seen, None, now_ms));
         work.extend(self.follow(now_ms, &mut next));
         work.extend(self.read_usage(world, &seen, now_ms, &mut next));
+        work.extend(self.read_limits(world, &seen, now_ms, &mut next));
         work.extend(self.read_disk(world, now_ms, &mut next));
         self.start_failed
             .retain(|_, f| now_ms < f.at_ms.saturating_add(START_AGAIN_MS));
@@ -3594,6 +3728,7 @@ impl Part for Runners {
                     effects: Vec::new(),
                 }
             }
+            Called::Limits { account, result } => self.after_limits(account, result, world, now_ms),
             Called::Disk {
                 machine,
                 read_ms,
@@ -3639,6 +3774,15 @@ impl Part for Runners {
 
     fn disk_free(&self) -> BTreeMap<MachineId, DiskReading> {
         self.disks.clone()
+    }
+
+    fn usage_confirmed(&self) -> BTreeMap<(Account, u32), u64> {
+        self.confirmed.clone()
+    }
+
+    fn utc_offset_s(&self, now_ms: u64) -> Option<i32> {
+        let at = jiff::Timestamp::from_millisecond(i64::try_from(now_ms).ok()?).ok()?;
+        Some(self.zone.0.to_offset(at).seconds())
     }
 
     fn carry_out(&mut self, effect: &Effect, world: &World, now_ms: u64) -> Outcome {
@@ -5820,6 +5964,133 @@ mod tests {
         due_here(&mut part, &w, 200_000);
         assert_eq!(reads(&calls), 2);
         assert!(part.readings().is_empty());
+    }
+
+    /// 27 November 2026 at 16:40 UTC, in milliseconds since 1970.
+    const AT_1640: u64 = 1_795_797_600_000;
+
+    /// What `temet-work account-limits fake` prints: the five-hour window at
+    /// `used`%, resetting at 17:40, first seen at 16:40 and last given at
+    /// `confirmed_ms`.
+    fn limits_line(used: f64, confirmed_ms: u64) -> String {
+        format!(
+            "{{\"window_mins\":300,\"used_percent\":{used},\"resets_at_s\":1795801200,\
+             \"seen_ms\":{AT_1640},\"confirmed_ms\":{confirmed_ms},\"source\":\"statusline\",\
+             \"identity\":\"a1b2c3d4e5f60718\"}}\n"
+        )
+    }
+
+    fn fake_local() -> Account {
+        Account {
+            runtime: "fake".into(),
+            machine: MachineId::new(LOCAL),
+        }
+    }
+
+    /// The program that reads the fake runtime's account.
+    fn limits_program() -> Program {
+        Program {
+            argv: vec!["temet-work".into(), "account-limits".into(), "fake".into()],
+            env: vec![],
+        }
+    }
+
+    fn limit_reads(calls: &fake::Calls) -> usize {
+        calls_of(calls)
+            .iter()
+            .filter(|c| c.contains("account-limits"))
+            .count()
+    }
+
+    fn usage_events(events: &[Event]) -> Vec<(u16, u64)> {
+        events
+            .iter()
+            .filter_map(|e| match e {
+                Event::UsageRead { window, .. } => Some((window.used, window.seen_ms)),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn an_accounts_windows_are_read_once_a_minute_and_logged_only_when_they_change() {
+        let fake = FakeRunner::default().prints("account-limits", &limits_line(42.0, AT_1640));
+        let (calls, handle) = (fake.calls(), fake.clone());
+        let mut part = Runners::default();
+        part.add(Box::new(fake));
+        let mut w = world();
+        run(&mut part, &mut w, &["cat"]);
+        // Read only for an account whose runtime has a reader: none yet.
+        due_here(&mut part, &w, AT_1640);
+        assert_eq!(limit_reads(&calls), 0);
+        w.account_programs = [(fake_local(), limits_program())].into();
+        let first = due_here(&mut part, &w, AT_1640 + 1_000).events;
+        assert_eq!(limit_reads(&calls), 1);
+        assert_eq!(usage_events(&first), [(42, AT_1640)]);
+        for e in &first {
+            w.apply(e);
+        }
+        // Not again before the minute; at the minute the same figures log
+        // nothing, and a new percent logs a second reading.
+        due_here(&mut part, &w, AT_1640 + 30_000);
+        assert_eq!(limit_reads(&calls), 1);
+        let same = due_here(&mut part, &w, AT_1640 + 61_000).events;
+        assert_eq!((limit_reads(&calls), usage_events(&same)), (2, vec![]));
+        let _ = handle.prints("account-limits", &limits_line(57.0, AT_1640 + 120_000));
+        let changed = due_here(&mut part, &w, AT_1640 + 121_000).events;
+        assert_eq!(usage_events(&changed), [(57, AT_1640)]);
+    }
+
+    #[test]
+    fn a_failed_or_empty_account_read_keeps_nothing_and_logs_nothing() {
+        let fake =
+            FakeRunner::default().exec_fails(RunnerError::Unreached("no route to lancre".into()));
+        let handle = fake.clone();
+        let mut part = Runners::default();
+        part.add(Box::new(fake));
+        let mut w = world();
+        run(&mut part, &mut w, &["cat"]);
+        w.account_programs = [(fake_local(), limits_program())].into();
+        let failed = due_here(&mut part, &w, AT_1640).events;
+        assert!(usage_events(&failed).is_empty());
+        let handle = handle.exec_works().prints("account-limits", "");
+        let empty = due_here(&mut part, &w, AT_1640 + 61_000).events;
+        assert!(usage_events(&empty).is_empty());
+        // A line that fails the check is left out too: a reset in milliseconds.
+        let _ = handle.prints(
+            "account-limits",
+            &limits_line(42.0, AT_1640).replace("1795801200", "1795801200000"),
+        );
+        let refused = due_here(&mut part, &w, AT_1640 + 122_000).events;
+        assert!(usage_events(&refused).is_empty());
+        assert!(w.usage.is_empty() && part.usage_confirmed().is_empty());
+        assert_eq!(
+            temet_work_core::text::accounts(&w).as_deref(),
+            Some("Accounts\n  fake local: no readings\n")
+        );
+    }
+
+    #[test]
+    fn a_file_confirmed_25_minutes_ago_shows_its_age_after_a_read() {
+        let fake = FakeRunner::default().prints("account-limits", &limits_line(42.0, AT_1640));
+        let mut part = Runners::default().zone(jiff::tz::TimeZone::UTC);
+        part.add(Box::new(fake));
+        let mut w = world();
+        run(&mut part, &mut w, &["cat"]);
+        w.account_programs = [(fake_local(), limits_program())].into();
+        let now = AT_1640 + 25 * 60_000;
+        for e in due_here(&mut part, &w, now).events {
+            w.apply(&e);
+        }
+        w.usage_confirmed = part.usage_confirmed();
+        w.clock = temet_work_core::usage::Clock {
+            now_ms: now,
+            offset_s: part.utc_offset_s(now).expect("a zone"),
+        };
+        assert_eq!(
+            temet_work_core::text::account_line(&w, &fake_local()),
+            "fake local: 5h 42% until 17:40 (read 25 min ago)"
+        );
     }
 
     #[test]

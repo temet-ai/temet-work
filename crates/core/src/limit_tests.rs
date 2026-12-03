@@ -448,13 +448,15 @@ fn the_account_of_a_start_is_where_its_launch_runs() {
 }
 
 #[test]
-fn status_lists_each_active_limit() {
+fn status_lists_each_active_limit_in_its_accounts_line() {
     let mut w = world_at(&limited());
+    // The daemon's clock at 16:45 UTC, the day of the limit.
+    w.clock.now_ms = AT_1640 + 5 * MINUTE;
+    let text = crate::text::text(&w, &BTreeMap::new());
+    assert!(text.starts_with("Projects"), "{text}");
     assert!(
-        crate::text::text(&w, &BTreeMap::new())
-            .starts_with("Limits: hex on local until 2026-11-27 17:40 UTC\nProjects"),
-        "{}",
-        crate::text::text(&w, &BTreeMap::new())
+        text.contains("Accounts\n  hex local: held until 17:40\nDecisions"),
+        "{text}"
     );
     w.limits.insert(
         Account {
@@ -467,15 +469,12 @@ fn status_lists_each_active_limit() {
         },
     );
     assert_eq!(
-        crate::text::limits(&w).as_deref(),
-        Some(
-            "Limits: hex on local until 2026-11-27 17:40 UTC; omnian on mac until 2026-11-27 \
-             18:00 UTC"
-        )
+        crate::text::accounts(&w).as_deref(),
+        Some("Accounts\n  hex local: held until 17:40\n  omnian mac: held until 18:00\n")
     );
     let view = crate::view::View::new(&w, &BTreeMap::new());
     assert_eq!(
-        *view.limits,
+        view.accounts.limits,
         [
             crate::view::Limit {
                 runtime: "hex".into(),
@@ -492,8 +491,8 @@ fn status_lists_each_active_limit() {
         ]
     );
     w.limits.clear();
-    assert_eq!(crate::text::limits(&w), None);
-    assert!(crate::text::text(&w, &BTreeMap::new()).starts_with("Projects"));
+    assert_eq!(crate::text::accounts(&w), None);
+    assert!(!crate::text::text(&w, &BTreeMap::new()).contains("Accounts"));
 }
 
 #[test]

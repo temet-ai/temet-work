@@ -129,11 +129,11 @@ fn no_agent_of_a_limited_runtime_starts_before_the_reset() {
     }
     let text = temet_work_core::text::text(host.world(), host.problems());
     assert!(
-        text.contains("Limits: fake on local until 2026-11-27 17:40 UTC"),
+        text.contains("Accounts\n  fake local: held until 17:40\n"),
         "{text}"
     );
     let view = temet_work_core::view::View::new(host.world(), host.problems());
-    assert_eq!(view.limits.len(), 1, "{:?}", view.limits);
+    assert_eq!(view.accounts.limits.len(), 1, "{:?}", view.accounts.limits);
 
     // The first round after the reset ends the limit and starts the refiner
     // ankh#2 waited for, in the same batch.
@@ -153,7 +153,7 @@ fn no_agent_of_a_limited_runtime_starts_before_the_reset() {
     assert!(reset < started, "{batch:?}");
     assert!(host.world().limits.is_empty());
     let text = temet_work_core::text::text(host.world(), host.problems());
-    assert!(!text.contains("Limits:"), "{text}");
+    assert!(!text.contains("held until"), "{text}");
 }
 
 #[test]
@@ -176,4 +176,163 @@ fn a_daemon_started_again_during_a_limit_keeps_it() {
     // The log replays to the same limits as the daemon held, during the limit
     // and after it.
     assert_eq!(replayed(&host).limits, host.world().limits);
+}
+
+/// The fake runtime, with a reader of its account's usage windows.
+struct ReadsLimits;
+
+impl harness::Harness for ReadsLimits {
+    fn id(&self) -> &'static str {
+        "fake"
+    }
+
+    fn is_default(&self) -> bool {
+        true
+    }
+
+    fn takes(&self) -> harness::Takes {
+        FakeHarness.takes()
+    }
+
+    fn program(&self, brief: &harness::Brief) -> harness::Program {
+        FakeHarness.program(brief)
+    }
+
+    fn trust_program(&self, folder: &std::path::Path) -> Option<harness::Program> {
+        FakeHarness.trust_program(folder)
+    }
+}
+
+impl harness::AccountReader for ReadsLimits {
+    fn id(&self) -> &'static str {
+        "fake"
+    }
+
+    fn limits(
+        &self,
+        _state: &std::path::Path,
+        _now_ms: u64,
+    ) -> Result<Vec<harness::RawReading>, String> {
+        Ok(Vec::new())
+    }
+}
+
+#[test]
+fn a_window_read_at_100_holds_back_a_start_until_a_minute_after_its_reset() {
+    let tracker = Titled::default();
+    tracker
+        .fake
+        .lock()
+        .expect("fake")
+        .issues
+        .push(tracked("city/ankh", "1", 1));
+    // The account's reader says its five hours are used up until 17:40.
+    let full = format!(
+        "{{\"window_mins\":300,\"used_percent\":100,\"resets_at_s\":{},\"seen_ms\":{},\
+         \"confirmed_ms\":{},\"source\":\"statusline\"}}\n",
+        nov27(17, 40, 0) / 1000,
+        nov27(16, 30, 0),
+        nov27(16, 30, 0)
+    );
+    let fake = fake_runner().prints("account-limits", &full);
+    let mut runtimes = harness::Harnesses::default();
+    runtimes.add(Box::new(ReadsLimits));
+    runtimes.add_reader(Box::new(ReadsLimits));
+    let mut host = host_running(
+        world(),
+        runtimes,
+        &config(),
+        None,
+        Box::new(tracker.clone()),
+        runner::Runners::default().zone(jiff::tz::TimeZone::UTC),
+        fake.clone(),
+    )
+    .0;
+    host.advance(nov27(16, 30, 0)).expect("advance");
+    assert_eq!(fake_starts(host.logged()), ["refiner-1", "investigator-1"]);
+    host.advance(nov27(16, 31, 0)).expect("advance");
+    let (account, limit) = the_limit();
+    assert_eq!(
+        host.world().limits.get(&account),
+        Some(&limit),
+        "a window at 100% holds the account as a limit error does"
+    );
+    tracker
+        .fake
+        .lock()
+        .expect("fake")
+        .issues
+        .push(tracked("city/ankh", "2", 2));
+    for at in [nov27(16, 45, 0), nov27(17, 40, 0), nov27(17, 40, 59)] {
+        host.advance(at).expect("advance");
+        assert_eq!(
+            fake_starts(host.logged()),
+            ["refiner-1", "investigator-1"],
+            "nothing more starts on fake by {at}"
+        );
+        let text = temet_work_core::text::text(host.world(), host.problems());
+        let shown = if at < nov27(17, 40, 0) {
+            "  fake local: held until 17:40; 5h 100% until 17:40"
+        } else {
+            // The window has reset; starts wait the minute after it.
+            "  fake local: held until 17:40; 5h reset"
+        };
+        assert!(text.contains(shown), "{text}");
+    }
+    host.advance(nov27(17, 41, 0)).expect("advance");
+    assert!(host.world().limits.is_empty());
+    assert_eq!(
+        fake_starts(host.logged()),
+        ["refiner-1", "investigator-1", "refiner-2"],
+        "ankh#2's refiner starts in the first round after the reset"
+    );
+    // The same figures read again log nothing and hold nothing again.
+    let read = host
+        .logged()
+        .iter()
+        .filter(|(_, e)| matches!(e, Event::UsageRead { .. }))
+        .count();
+    assert_eq!(read, 1);
+    assert_eq!(replayed(&host).usage, host.world().usage);
+}
+
+#[test]
+fn a_status_asked_after_a_quiet_stretch_past_the_reset_shows_reset() {
+    use temet_work::socket::{Reply, answer};
+    use temet_work_core::model::Account;
+    use temet_work_core::usage::{RawReading, check};
+    let tracker = Titled::default();
+    let fake = fake_runner();
+    let mut host = limited_host(world(), &tracker, &fake);
+    let account = Account {
+        runtime: "fake".into(),
+        machine: temet_work_core::ids::MachineId::new("local"),
+    };
+    let raw = RawReading {
+        window_mins: 300,
+        used_percent: 42.0,
+        resets_at_s: i64::try_from(nov27(17, 40, 0) / 1000).expect("seconds"),
+        seen_ms: nov27(16, 30, 0),
+        confirmed_ms: nov27(16, 30, 0),
+        source: "statusline".into(),
+        identity: None,
+    };
+    let window = check(&raw, nov27(16, 30, 0)).expect("a window");
+    host.handle(nov27(16, 30, 0), Event::UsageRead { account, window })
+        .expect("logged");
+    host.advance(nov27(16, 30, 0)).expect("advance");
+    let status = |host: &mut Host, at| {
+        let request = temet_work_core::Request::new(None, temet_work_core::Command::Status);
+        match answer(host, at, &request, &temet_work_core::Peer::Person).expect("answer") {
+            Reply::Done { text } => text,
+            other => panic!("{other:?}"),
+        }
+    };
+    assert!(
+        status(&mut host, nov27(16, 31, 0)).contains("  fake local: 5h 42% until 17:40\n"),
+        "before the reset"
+    );
+    // Nothing happens until well past the reset: no batch runs.
+    let text = status(&mut host, nov27(18, 30, 0));
+    assert!(text.contains("  fake local: 5h reset\n"), "{text}");
 }
