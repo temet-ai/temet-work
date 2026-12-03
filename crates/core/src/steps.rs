@@ -221,17 +221,42 @@ impl World {
         self.not_holding(issue)
     }
 
-    /// Why this daemon imports, changes or ends no step of done `issue`, which
-    /// no daemon claims: it does not write its stream ([`World::writes`]), as
-    /// the holder of its project does, or its work is paused. None when it
-    /// writes it.
-    fn not_writing_history(&self, issue: &IssueId) -> Option<String> {
+    /// Whether this daemon keeps `issue`'s steps and their leases: it decides
+    /// for the issue, or the issue is done and it writes its stream
+    /// ([`World::writes`]) with its work there not paused. A done issue's
+    /// steps are the history of its work, which no daemon claims: the holder
+    /// of its project imports, changes and ends them, and ends as lost one
+    /// left open whose machine does not renew it.
+    pub(crate) fn keeps_steps(&self, issue: &IssueId) -> bool {
+        let on = Stream::Issue(issue.clone());
+        if self.decides(&on) {
+            return true;
+        }
+        let done = self
+            .issues
+            .get(issue)
+            .is_some_and(|i| i.stage == Stage::Done);
+        done && self.claims.as_ref().is_none_or(|c| {
+            c.paused.is_none() && !c.paused_projects.contains_key(&issue.project) && c.writes(&on)
+        })
+    }
+
+    /// Why this daemon keeps no step of `issue` ([`World::keeps_steps`]),
+    /// and who does when it knows. None when it keeps them.
+    fn not_keeping(&self, issue: &IssueId) -> Option<String> {
+        if self.keeps_steps(issue) {
+            return None;
+        }
+        if !self
+            .issues
+            .get(issue)
+            .is_some_and(|i| i.stage == Stage::Done)
+        {
+            return self.not_deciding(issue);
+        }
         let claims = self.claims.as_ref()?;
         let on = Stream::Issue(issue.clone());
         let paused = claims.paused.is_some() || claims.paused_projects.contains_key(&issue.project);
-        if !paused && self.writes(&on) {
-            return None;
-        }
         let project = Stream::Project(issue.project.clone());
         match claims
             .others
@@ -282,11 +307,11 @@ impl World {
             return Err(format!("there is no issue {issue}"));
         };
         // A done issue's steps are the history of its work, which no daemon
-        // claims: the one that writes its stream imports, changes and ends
-        // them, as a client moving its records does. No stage starts there.
+        // claims: the one that keeps them imports, changes and ends them, as
+        // a client moving its records does. No stage starts there.
         let history = i.stage == Stage::Done && !matches!(command, Command::StartStep { .. });
         match if history {
-            self.not_writing_history(issue)
+            self.not_keeping(issue)
         } else {
             self.not_deciding(issue)
         } {
@@ -573,7 +598,7 @@ impl World {
         let mut not = Vec::new();
         for r in steps {
             let key = (r.issue.clone(), r.step);
-            if let Some(why) = self.not_deciding(&r.issue) {
+            if let Some(why) = self.not_keeping(&r.issue) {
                 not.push(why);
                 continue;
             }
@@ -634,13 +659,13 @@ impl World {
     }
 
     /// A [`Event::StepLost`] for each step whose lease has passed at
-    /// `now_ms`, on an issue this daemon decides for.
+    /// `now_ms`, on an issue this daemon keeps the steps of.
     pub fn lapsed_steps(&self, now_ms: u64) -> Vec<Event> {
         self.leases
             .passed(now_ms)
             .filter_map(|k| self.steps.get(k))
             .filter(|s| s.is_open())
-            .filter(|s| self.decides(&Stream::Issue(s.issue.clone())))
+            .filter(|s| self.keeps_steps(&s.issue))
             .map(|s| {
                 let mut lost = s.clone();
                 lost.ended_ms = Some(now_ms.max(s.started_ms));
@@ -658,7 +683,7 @@ impl World {
     }
 
     /// Gives each open step under a lease on `issues` (every issue when
-    /// none) that this daemon decides for a lease of at least
+    /// none) that this daemon keeps the steps of a lease of at least
     /// [`STEP_LEASE_MS`] from `now_ms`: the renewals another daemon, or this
     /// one before it stopped, took were kept in its memory alone.
     pub fn raise_leases(&mut self, now_ms: u64, issues: Option<&BTreeSet<IssueId>>) {
@@ -667,7 +692,7 @@ impl World {
             .values()
             .filter(|s| s.is_open() && s.until_ms.is_some())
             .filter(|s| issues.is_none_or(|i| i.contains(&s.issue)))
-            .filter(|s| self.decides(&Stream::Issue(s.issue.clone())))
+            .filter(|s| self.keeps_steps(&s.issue))
             .map(|s| (s.issue.clone(), s.step))
             .collect();
         for k in &keys {
@@ -675,15 +700,17 @@ impl World {
         }
     }
 
-    /// Drops the lease of each step on an issue this daemon no longer
-    /// decides for: its holder keeps it.
+    /// Drops the lease of each step on an issue this daemon no longer keeps
+    /// the steps of: its holder keeps it.
     pub fn drop_undecided_leases(&mut self) {
-        let claims = self.claims.clone();
-        self.leases.retain(|(i, _)| {
-            claims
-                .as_ref()
-                .is_none_or(|c| c.decides(&Stream::Issue(i.clone())))
-        });
+        let kept: BTreeSet<IssueId> = self
+            .steps
+            .keys()
+            .map(|(i, _)| i)
+            .filter(|i| self.keeps_steps(i))
+            .cloned()
+            .collect();
+        self.leases.retain(|(i, _)| kept.contains(i));
     }
 
     /// The leases the steps' records give, for a world loaded from them.
@@ -692,7 +719,7 @@ impl World {
         let keys: Vec<(Key, u64)> = self
             .steps
             .values()
-            .filter(|s| s.is_open() && self.decides(&Stream::Issue(s.issue.clone())))
+            .filter(|s| s.is_open() && self.keeps_steps(&s.issue))
             .filter_map(|s| s.until_ms.map(|u| ((s.issue.clone(), s.step), u)))
             .collect();
         for (k, u) in &keys {
@@ -706,7 +733,7 @@ impl World {
     pub(crate) fn keep_step(&mut self, step: &IssueStep) {
         let key = (step.issue.clone(), step.step);
         match step.until_ms {
-            Some(until) if step.is_open() && self.decides(&Stream::Issue(step.issue.clone())) => {
+            Some(until) if step.is_open() && self.keeps_steps(&step.issue) => {
                 self.leases.raise(&key, until);
             }
             _ => self.leases.remove(&key),

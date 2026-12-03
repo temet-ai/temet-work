@@ -1236,7 +1236,8 @@ so a running client's numbers stay right. The same import sent again changes not
 whose number or record an import changes gets a `version` above any the issue has held, so an `expect`
 read before the import does not match it. An imported step with no result gets a lease of
 three minutes from the import, kept by a later import of it, and ends as `{"lost":null}`
-unless its machine renews it. A step is refused, and nothing is imported, when it
+unless its machine renews it; on a done issue, the daemon that holds its project keeps and
+ends it. A step is refused, and nothing is imported, when it
 names no stage, when it has a result and no `ended_ms` or the other way round, or when its
 note result is not a uuid.
 

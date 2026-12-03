@@ -1224,6 +1224,53 @@ fn an_imported_open_step_holds_a_lease_and_ends_as_lost_when_not_renewed() {
 }
 
 #[test]
+fn an_open_step_on_a_done_issue_ends_as_lost_under_its_projects_holder_alone() {
+    let seven = issue("ankh", "7");
+    let ankh = ProjectId::new("ankh");
+    let mut w = world();
+    w.apply(&Event::IssueSynced {
+        issue: seven.clone(),
+        title: "The lamp on Treacle Mine Road 7".into(),
+        milestone: None,
+        depends_on: Vec::new(),
+        order: 1,
+        closed: true,
+    });
+    let open = ImportedStep {
+        ended_ms: None,
+        result: None,
+        ..imported(1, "plan", 100)
+    };
+    let import = Command::ImportSteps {
+        issue: seven.clone(),
+        machine: machine("morpork"),
+        steps: vec![open],
+    };
+    run(&mut w, &import).expect("taken");
+    let mut host = Host::new(w, Vec::new());
+    // Another daemon holds the project: it ends the step, not this one.
+    host.set_claims(Some(Claims {
+        daemon: "carrot".into(),
+        others: [(Stream::Project(ankh.clone()), "vimes".to_string())].into(),
+        ..Claims::default()
+    }));
+    let (events, _) = flushed(&mut host, T0 + 2 * STEP_LEASE_MS);
+    assert_eq!(lost(&events), 0);
+    // Given the project, this daemon gives the step a whole lease, then
+    // ends it as lost when its machine does not renew it.
+    host.set_claims(Some(Claims {
+        daemon: "carrot".into(),
+        projects: [ankh].into(),
+        ..Claims::default()
+    }));
+    let (events, _) = flushed(&mut host, T0 + 2 * STEP_LEASE_MS + 1);
+    assert_eq!(lost(&events), 0);
+    let (events, _) = flushed(&mut host, T0 + 3 * STEP_LEASE_MS + 1);
+    assert_eq!(lost(&events), 1);
+    assert!(host.world().steps_of(Some(&seven), None, true).is_empty());
+}
+
+#[test]
 fn an_import_that_moves_a_renewed_step_moves_its_lease_with_it() {
     let six = issue("ankh", "6");
     let mut host = Host::new(world(), Vec::new());
