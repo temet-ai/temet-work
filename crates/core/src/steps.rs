@@ -221,9 +221,10 @@ impl World {
         self.not_holding(issue)
     }
 
-    /// Why this daemon imports no step of done `issue`, which no daemon
-    /// claims: it does not write its stream ([`World::writes`]), as the holder
-    /// of its project does, or its work is paused. None when it writes it.
+    /// Why this daemon imports, changes or ends no step of done `issue`, which
+    /// no daemon claims: it does not write its stream ([`World::writes`]), as
+    /// the holder of its project does, or its work is paused. None when it
+    /// writes it.
     fn not_writing_history(&self, issue: &IssueId) -> Option<String> {
         let claims = self.claims.as_ref()?;
         let on = Stream::Issue(issue.clone());
@@ -281,8 +282,9 @@ impl World {
             return Err(format!("there is no issue {issue}"));
         };
         // A done issue's steps are the history of its work, which no daemon
-        // claims: the one that writes its stream imports them.
-        let history = i.stage == Stage::Done && matches!(command, Command::ImportSteps { .. });
+        // claims: the one that writes its stream imports, changes and ends
+        // them, as a client moving its records does. No stage starts there.
+        let history = i.stage == Stage::Done && !matches!(command, Command::StartStep { .. });
         match if history {
             self.not_writing_history(issue)
         } else {
