@@ -697,7 +697,25 @@ impl Host {
                     .filter(|s| gained(s)),
             );
         }
+        // A done issue's open steps go with the claim on its project.
+        let open: BTreeSet<crate::ids::IssueId> = self
+            .world
+            .steps
+            .values()
+            .filter(|s| s.is_open() && s.until_ms.is_some())
+            .map(|s| s.issue.clone())
+            .collect();
+        let kept_before: BTreeSet<crate::ids::IssueId> = open
+            .iter()
+            .filter(|i| self.world.keeps_steps(i))
+            .cloned()
+            .collect();
         self.world.claims = claims;
+        let world = &self.world;
+        self.raise.extend(
+            open.into_iter()
+                .filter(|i| !kept_before.contains(i) && world.keeps_steps(i)),
+        );
         self.world.drop_undecided_leases();
     }
 

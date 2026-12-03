@@ -1236,15 +1236,16 @@ so a running client's numbers stay right. The same import sent again changes not
 whose number or record an import changes gets a `version` above any the issue has held, so an `expect`
 read before the import does not match it. An imported step with no result gets a lease of
 three minutes from the import, kept by a later import of it, and ends as `{"lost":null}`
-unless its machine renews it. A step is refused, and nothing is imported, when it
+unless its machine renews it; on a done issue, the daemon that holds its project keeps and
+ends it. A step is refused, and nothing is imported, when it
 names no stage, when it has a result and no `ended_ms` or the other way round, or when its
 note result is not a uuid.
 
 Each of these but `steps` is refused, with the reason, when the sender is an agent or does not
 carry the person token, and each that names one issue when the issue is not one the daemon
 holds or when another daemon holds its claim, naming that daemon: `ankh#6 is worked by
-vimes, which holds its claim: send this to that daemon`. An import on a done issue goes to
-the daemon that holds its project, and is refused naming another that does. A daemon that
+vimes, which holds its claim: send this to that daemon`. An import, a change or an end on a
+done issue goes to the daemon that holds its project, and is refused naming another that does. A daemon that
 has paused its work refuses them too. A
 body over 1,000,000 bytes as JSON is refused with its size. Each start, change, end and loss is an
 event, and so is each import; a client that follows the view (`watch`) is sent a `steps` reply

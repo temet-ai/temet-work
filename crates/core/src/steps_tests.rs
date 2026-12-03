@@ -900,7 +900,7 @@ fn a_step_written_while_its_issues_events_wait_for_its_rows_is_refused() {
 }
 
 #[test]
-fn a_done_issues_steps_are_imported_under_its_projects_holder_and_none_starts_there() {
+fn a_done_issues_steps_are_imported_and_changed_under_its_projects_holder_and_none_starts_there() {
     let seven = issue("ankh", "7");
     let ankh = ProjectId::new("ankh");
     let mut w = world();
@@ -915,7 +915,15 @@ fn a_done_issues_steps_are_imported_under_its_projects_holder_and_none_starts_th
     let import = Command::ImportSteps {
         issue: seven.clone(),
         machine: machine("morpork"),
-        steps: vec![imported(1, "plan", 100), imported(2, "build", 300)],
+        steps: vec![
+            imported(1, "plan", 100),
+            imported(2, "build", 300),
+            ImportedStep {
+                ended_ms: None,
+                result: None,
+                ..imported(3, "review", 500)
+            },
+        ],
     };
     // Another daemon holds the project, which covers its done issues.
     w.claims = Some(Claims {
@@ -946,7 +954,45 @@ fn a_done_issues_steps_are_imported_under_its_projects_holder_and_none_starts_th
         matches!(run(&mut w, &import), Ok(Some(Event::StepsImported { .. }))),
         "imported"
     );
-    assert_eq!(w.steps_of(Some(&seven), None, false).len(), 2);
+    assert_eq!(w.steps_of(Some(&seven), None, false).len(), 3);
+    // The holder changes and ends them, as a client moving its files does.
+    let change = Command::ChangeStep {
+        issue: seven.clone(),
+        step: 1,
+        set: body(json!({"file": "ankh/7/1-plan.context.md"})),
+        expect: None,
+    };
+    assert!(
+        matches!(run(&mut w, &change), Ok(Some(Event::StepChanged { .. }))),
+        "changed"
+    );
+    assert_eq!(
+        w.steps_of(Some(&seven), None, false)[0].body["file"],
+        json!("ankh/7/1-plan.context.md")
+    );
+    let end = Command::EndStep {
+        issue: seven.clone(),
+        step: 3,
+        result: StepResult::Stopped(()),
+        expect: None,
+    };
+    assert!(
+        matches!(run(&mut w, &end), Ok(Some(Event::StepEnded { .. }))),
+        "ended"
+    );
+    // Under another holder, a change is refused naming it.
+    w.claims = Some(Claims {
+        daemon: "carrot".into(),
+        others: [(Stream::Project(ankh.clone()), "vimes".to_string())].into(),
+        ..Claims::default()
+    });
+    let why = run(&mut w, &change).expect_err("held by vimes");
+    assert!(why.contains("worked by vimes"), "{why}");
+    w.claims = Some(Claims {
+        daemon: "carrot".into(),
+        projects: [ankh.clone()].into(),
+        ..Claims::default()
+    });
     // A stage starts on no done issue, which no daemon decides for.
     let why = run(&mut w, &start(&seven, "plan", "morpork", false)).expect_err("done");
     assert!(why.contains("does not hold the claim on ankh#7"), "{why}");
@@ -1175,6 +1221,53 @@ fn an_imported_open_step_holds_a_lease_and_ends_as_lost_when_not_renewed() {
         matches!(&lapsed[..], [Event::StepLost { step }] if step.step == 1),
         "{lapsed:?}"
     );
+}
+
+#[test]
+fn an_open_step_on_a_done_issue_ends_as_lost_under_its_projects_holder_alone() {
+    let seven = issue("ankh", "7");
+    let ankh = ProjectId::new("ankh");
+    let mut w = world();
+    w.apply(&Event::IssueSynced {
+        issue: seven.clone(),
+        title: "The lamp on Treacle Mine Road 7".into(),
+        milestone: None,
+        depends_on: Vec::new(),
+        order: 1,
+        closed: true,
+    });
+    let open = ImportedStep {
+        ended_ms: None,
+        result: None,
+        ..imported(1, "plan", 100)
+    };
+    let import = Command::ImportSteps {
+        issue: seven.clone(),
+        machine: machine("morpork"),
+        steps: vec![open],
+    };
+    run(&mut w, &import).expect("taken");
+    let mut host = Host::new(w, Vec::new());
+    // Another daemon holds the project: it ends the step, not this one.
+    host.set_claims(Some(Claims {
+        daemon: "carrot".into(),
+        others: [(Stream::Project(ankh.clone()), "vimes".to_string())].into(),
+        ..Claims::default()
+    }));
+    let (events, _) = flushed(&mut host, T0 + 2 * STEP_LEASE_MS);
+    assert_eq!(lost(&events), 0);
+    // Given the project, this daemon gives the step a whole lease, then
+    // ends it as lost when its machine does not renew it.
+    host.set_claims(Some(Claims {
+        daemon: "carrot".into(),
+        projects: [ankh].into(),
+        ..Claims::default()
+    }));
+    let (events, _) = flushed(&mut host, T0 + 2 * STEP_LEASE_MS + 1);
+    assert_eq!(lost(&events), 0);
+    let (events, _) = flushed(&mut host, T0 + 3 * STEP_LEASE_MS + 1);
+    assert_eq!(lost(&events), 1);
+    assert!(host.world().steps_of(Some(&seven), None, true).is_empty());
 }
 
 #[test]
