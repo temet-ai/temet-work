@@ -304,6 +304,10 @@ enum Step {
     /// logged here, and what it leads to carried out where this daemon acts.
     Followed(u64, Event),
     Effect(Effect),
+    /// A stop for an agent of a claim this daemon lost ([`World::let_go`]):
+    /// offered past the claims, and nothing to report when no part holds the
+    /// agent.
+    LetGo(Effect),
     /// A job to run in place and settle: a host that does not defer.
     Settle(Job),
 }
@@ -862,7 +866,11 @@ impl Host {
         self.run(
             now_ms,
             missing.start.into_iter().rev().map(Step::Effect).collect(),
-        )
+        )?;
+        // Asked each round until the agent is heard to have ended: its end is
+        // the new holder's to write.
+        let stops = self.world.let_go();
+        self.run(now_ms, stops.into_iter().rev().map(Step::LetGo).collect())
     }
 
     fn run(&mut self, now_ms: u64, mut stack: Vec<Step>) -> Result<(), String> {
@@ -915,6 +923,16 @@ impl Host {
                         outcome => self.take(&mut stack, part, origin, outcome),
                     }
                 }
+                Step::LetGo(effect) => match self.offer(&effect, now_ms) {
+                    (_, Outcome::NotMine | Outcome::Failed(_)) => {}
+                    (part, outcome) => {
+                        let origin = Origin {
+                            effect: Some(effect.describe()),
+                            ticket: None,
+                        };
+                        self.take(&mut stack, part, origin, outcome);
+                    }
+                },
                 Step::Settle(job) => {
                     let Finished { part, origin, note } = job.run();
                     if let Some(p) = self.parts.iter_mut().find(|p| p.id() == part) {

@@ -185,3 +185,27 @@ fn two_daemons_never_give_out_one_id() {
     assert_ne!(a, b, "each daemon numbers its decisions in its own slot");
     assert_eq!(World::default().next_decision(), 1);
 }
+
+/// A daemon stops the agents it started on an issue another daemon now
+/// holds, and none of the other daemon's, none that ended and none on an
+/// issue it holds. A pause keeps its claims, so it stops nothing.
+#[test]
+fn a_daemon_lets_go_only_of_its_own_agents_on_an_issue_another_daemon_holds() {
+    let mut l = working(&["w1", "w2"]);
+    l.apply_all([
+        started("author-ankh-4", Role::Author, twelve(), None),
+        started("reviewer-ankh-5", Role::Reviewer, twelve(), None),
+        started("author-lancre-1", Role::Author, twelve(), None),
+        started("refiner-ankh-6", Role::Refiner, watch("13"), None),
+        ended("reviewer-ankh-5"),
+    ]);
+    let mut w = l.w;
+    let mut paused = holding("ankh", &[twelve(), watch("13")], &[]);
+    paused.paused = Some("no renewal for 20 s".into());
+    w.claims = Some(paused);
+    assert_eq!(w.let_go(), [], "a pause keeps the claims");
+    w.claims = Some(holding("ankh", &[watch("13")], &[(twelve(), "lancre")]));
+    assert_eq!(w.let_go(), [stop("author-ankh-4")]);
+    w.claims = None;
+    assert_eq!(w.let_go(), [], "a lone daemon holds every issue");
+}

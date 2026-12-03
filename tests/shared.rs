@@ -5,8 +5,8 @@
 //! daemon took over keeps the old holder's commits out.
 #![cfg(feature = "store")]
 
-use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
 
 use store::contract::Cursor;
 use store::{Fake, Store};
@@ -16,7 +16,7 @@ use temet_work_core::event::Event;
 use temet_work_core::ids::{AgentId, FolderId, GroupId, IssueId, MachineId, ProjectId};
 use temet_work_core::model::Role;
 use temet_work_core::work::block_on;
-use temet_work_core::{Host, Stream, World};
+use temet_work_core::{Effect, Host, Outcome, Part, Stream, World};
 
 static CLOCK: AtomicU64 = AtomicU64::new(1_000_000);
 
@@ -85,6 +85,33 @@ fn refiner(id: &str, key: &str) -> Event {
     }
 }
 
+/// A runner that holds every agent: it records each stop it is asked for,
+/// and starts nothing.
+#[derive(Clone, Default)]
+struct Stops(Arc<Mutex<Vec<AgentId>>>);
+
+impl Stops {
+    fn asked(&self) -> Vec<AgentId> {
+        self.0.lock().expect("the stops").clone()
+    }
+}
+
+impl Part for Stops {
+    fn id(&self) -> &'static str {
+        "stops"
+    }
+
+    fn carry_out(&mut self, effect: &Effect, _world: &World, _now_ms: u64) -> Outcome {
+        match effect {
+            Effect::StopAgent { agent } => {
+                self.0.lock().expect("the stops").push(agent.clone());
+                Outcome::done()
+            }
+            _ => Outcome::NotMine,
+        }
+    }
+}
+
 /// A daemon over `store`: its host, loaded from the store, and the loop's
 /// side of the shared store, with the claims its claimer took for `wants`.
 struct Daemon {
@@ -92,6 +119,7 @@ struct Daemon {
     host: Host,
     shared: Shared,
     claimer: Claimer,
+    stops: Stops,
 }
 
 impl Daemon {
@@ -102,7 +130,8 @@ impl Daemon {
         let world = World::from_loaded(loaded, Default::default());
         let mut claimer = Claimer::new(Arc::clone(&store), clock);
         let claims = block_on(claimer.turn(&wants(&world))).expect("claims");
-        let mut host = Host::new(world, Vec::new());
+        let stops = Stops::default();
+        let mut host = Host::new(world, vec![Box::new(stops.clone())]);
         host.rows_left_in_store();
         host.set_claims(Some(claims.clone()));
         // The test turns the claimer itself, as the writer does.
@@ -121,6 +150,7 @@ impl Daemon {
             host,
             shared,
             claimer,
+            stops,
         }
     }
 
@@ -348,6 +378,54 @@ fn a_claim_moves_after_thirty_seconds_lapsed_and_the_old_holder_writes_nothing()
         assert!(vimes.shared.refused(&mut vimes.host, &again));
     }
     assert!(!vimes.host.world().writes(&Stream::Issue(issue("1"))));
+    // Its refiner on the issue, which carrot works now, is stopped at its
+    // next round, and asked again each round until carrot writes its end.
+    assert_eq!(vimes.stops.asked(), []);
+    vimes.host.recover(NOW + 3).expect("a round");
+    assert!(
+        vimes
+            .stops
+            .asked()
+            .contains(&AgentId::new("refiner-vimes-1")),
+        "{:?}",
+        vimes.stops.asked()
+    );
+}
+
+/// A daemon that learns at its renewal that its issue's claim moved stops
+/// the agents it ran there, and leaves the new holder's running. A pause
+/// before it, which keeps the claim, stopped nothing.
+#[test]
+fn a_renewal_without_the_issues_claim_stops_the_old_holders_agents_there() {
+    let fake = store();
+    let (mut vimes, mut carrot) = two(&fake);
+    vimes
+        .host
+        .handle(NOW + 1, refiner("refiner-vimes-1", "1"))
+        .unwrap();
+    vimes.commit().expect("vimes commits its own issue");
+    CLOCK.fetch_add(PAUSE_AFTER_MS + 1, Ordering::SeqCst);
+    vimes.shared.check_pause(&mut vimes.host);
+    vimes.host.recover(NOW + 2).expect("a round");
+    assert_eq!(vimes.stops.asked(), [], "a pause keeps the claim");
+    // Carrot takes the claim over and starts its own refiner there.
+    fake.advance(store::LEASE_MS + 1);
+    carrot.turn();
+    CLOCK.fetch_add(WATCH_LAPSE_MS, Ordering::SeqCst);
+    carrot.turn();
+    assert!(carrot.shared.claims().issues.contains(&issue("1")));
+    carrot
+        .host
+        .handle(NOW + 3, refiner("refiner-carrot-7", "1"))
+        .unwrap();
+    carrot
+        .commit()
+        .expect("carrot commits the issue it took over");
+    vimes.follow(Cursor::default());
+    vimes.turn();
+    assert!(!vimes.shared.claims().issues.contains(&issue("1")));
+    vimes.host.recover(NOW + 4).expect("a round");
+    assert_eq!(vimes.stops.asked(), [AgentId::new("refiner-vimes-1")]);
 }
 
 /// A machine file this build cannot run with stops the start before the
@@ -377,14 +455,14 @@ fn a_start_refused_for_its_machine_file_leaves_no_claim() {
 
 /// A person's command about an issue another daemon holds is refused first
 /// for want of the person token, naming no daemon; with the token, it is
-/// refused naming the holder.
+/// refused naming the holder, and so is a stop of an agent on that issue.
 #[test]
 fn a_command_without_the_person_token_is_refused_for_that_before_the_claim() {
     use temet_work_core::view::StageWord;
     use temet_work_core::{Command, Peer, Request};
 
     let fake = store();
-    let (_vimes, mut carrot) = two(&fake);
+    let (mut vimes, mut carrot) = two(&fake);
     let request = Request {
         by: None,
         secret: None,
@@ -413,6 +491,21 @@ fn a_command_without_the_person_token_is_refused_for_that_before_the_claim() {
         .refusal(carrot.host.world(), &with, &request.command)
         .expect("refused");
     assert!(why.contains("vimes"), "{why}");
+    // A stop of an agent on that issue is refused the same way.
+    vimes
+        .host
+        .handle(NOW + 1, refiner("refiner-vimes-1", "1"))
+        .unwrap();
+    vimes.commit().expect("vimes commits its refiner");
+    carrot.follow(Cursor::default());
+    let stop = Command::Stop {
+        agent: AgentId::new("refiner-vimes-1"),
+    };
+    let why = carrot
+        .shared
+        .refusal(carrot.host.world(), &with, &stop)
+        .expect("refused");
+    assert!(why.contains("watch#1") && why.contains("vimes"), "{why}");
 }
 
 /// A person's command that changes what only the global claim's holder
@@ -661,20 +754,13 @@ fn a_sync_by_the_projects_claimant_reaches_the_daemon_holding_the_issue() {
         .unwrap();
     assert_eq!(vimes.host.logged().len(), 1, "vimes writes the sync");
     vimes.commit().expect("vimes commits the sync");
-    let before: Vec<String> = carrot.host.problems().keys().cloned().collect();
     carrot.follow(from);
     let two = &carrot.host.world().issues[&issue("2")];
     assert_eq!(two.title, "Gaspode's lamp 2, mended");
-    let done: Vec<String> = carrot
-        .host
-        .problems()
-        .keys()
-        .filter(|k| !before.contains(k))
-        .cloned()
-        .collect();
-    assert!(
-        done.iter().any(|k| k.contains("refiner-carrot-1")),
-        "carrot carries out what the close leads to for its refiner: {done:?}"
+    assert_eq!(
+        carrot.stops.asked(),
+        [AgentId::new("refiner-carrot-1")],
+        "carrot carries out what the close leads to for its refiner"
     );
     // Carrot writes watch#2's row with what it heard, so a daemon that loads
     // the store later has the sync though it was on the project's stream.

@@ -319,7 +319,12 @@ impl Shared {
         if reads {
             return None;
         }
-        if let Some(issue) = command.issue() {
+        // A stop is about its agent's issue.
+        let stopped = match command {
+            Command::Stop { agent } => world.agents.get(agent).and_then(|a| a.issue.as_ref()),
+            _ => None,
+        };
+        if let Some(issue) = command.issue().or(stopped) {
             let on = Stream::Issue(issue.clone());
             if !world.writes(&on) {
                 let holder = self.claims.others.get(&on).map_or("another daemon", |d| d);

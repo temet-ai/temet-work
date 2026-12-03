@@ -1679,8 +1679,11 @@ refused with the other daemon's name: send it to that daemon's socket.
 
 A daemon whose claims have not been renewed for 20 s stops starting and merging, says why
 under Problems, and goes on after its next renewal. When a daemon stops, another takes over
-its claims once it has seen them lapsed for 30 s; the stopped daemon's agents keep running and
-the new holder follows them. A daemon that meets an event a newer build wrote stops the work of
+its claims once it has seen them lapsed for 30 s and starts its own agents on their issues.
+The daemon that lost a claim stops the agents it ran on that issue as soon as it learns the
+claim moved: from a commit the store refused, from a renewal that no longer holds it, or, if
+it was not running, when it starts again. Until then its agents run beside the new holder's,
+and their commands to it are refused with the new holder's name. A daemon that meets an event a newer build wrote stops the work of
 that event's project and says so under Problems until it is upgraded.
 
 ## Running the daemon

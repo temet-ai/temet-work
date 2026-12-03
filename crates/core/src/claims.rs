@@ -151,6 +151,40 @@ impl World {
         self.decides(&self.agent_stream(agent))
     }
 
+    /// The stops this daemon owes for agents it started on a stream another
+    /// daemon now holds: an issue's agents once that issue's claim moved, and
+    /// those on no issue once the global claim did. The new holder starts its
+    /// own, so these must not run beside them. A daemon learns that a claim
+    /// moved from a commit the store refused, a renewal that no longer holds
+    /// it, or its first claims after a start; a pause keeps every claim and
+    /// stops nothing. Each is offered to the parts past [`World::acts_on`],
+    /// which leaves a stream to its holder ([`crate::Host::recover`]).
+    pub fn let_go(&self) -> Vec<Effect> {
+        let Some(claims) = &self.claims else {
+            return Vec::new();
+        };
+        self.agents
+            .values()
+            .filter(|a| a.state != crate::model::AgentState::Ended)
+            .filter(|a| claims.others.contains_key(&self.agent_stream(&a.id)))
+            .filter(|a| Self::started_by(claims, a))
+            .map(|a| Effect::StopAgent {
+                agent: a.id.clone(),
+            })
+            .collect()
+    }
+
+    /// Whether the daemon of `claims` gave `agent` its id
+    /// ([`World::agent_id`]).
+    fn started_by(claims: &Claims, agent: &crate::model::Agent) -> bool {
+        !claims.daemon.is_empty()
+            && agent
+                .id
+                .0
+                .strip_prefix(&format!("{}-{}-", agent.role.name(), claims.daemon))
+                .is_some_and(|n| n.parse::<u64>().is_ok())
+    }
+
     fn agent_stream(&self, agent: &crate::ids::AgentId) -> Stream {
         self.agents
             .get(agent)
