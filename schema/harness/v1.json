@@ -409,6 +409,80 @@
             "result"
           ],
           "type": "object"
+        },
+        {
+          "description": "The variable, when the runtime takes accounts.",
+          "properties": {
+            "method": {
+              "const": "account_var",
+              "type": "string"
+            },
+            "result": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "method",
+            "result"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "The folder, when it has one.",
+          "properties": {
+            "method": {
+              "const": "home",
+              "type": "string"
+            },
+            "result": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "method",
+            "result"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Whether it trusts only accounts' folders.",
+          "properties": {
+            "method": {
+              "const": "trusts_only_accounts",
+              "type": "string"
+            },
+            "result": {
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "method",
+            "result"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Whether it is signed in, and why not.",
+          "properties": {
+            "method": {
+              "const": "signed_in",
+              "type": "string"
+            },
+            "result": {
+              "$ref": "#/$defs/SignIn"
+            }
+          },
+          "required": [
+            "method",
+            "result"
+          ],
+          "type": "object"
         }
       ]
     },
@@ -694,6 +768,58 @@
             "params"
           ],
           "type": "object"
+        },
+        {
+          "description": "The variable that names the folder of an account's sign-in.",
+          "properties": {
+            "method": {
+              "const": "account_var",
+              "type": "string"
+            }
+          },
+          "required": [
+            "method"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Where the runtime's user files are on this machine.",
+          "properties": {
+            "method": {
+              "const": "home",
+              "type": "string"
+            }
+          },
+          "required": [
+            "method"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Whether it trusts a folder only for an agent under an account.",
+          "properties": {
+            "method": {
+              "const": "trusts_only_accounts",
+              "type": "string"
+            }
+          },
+          "required": [
+            "method"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Whether the account whose folder the variable names is signed in.",
+          "properties": {
+            "method": {
+              "const": "signed_in",
+              "type": "string"
+            }
+          },
+          "required": [
+            "method"
+          ],
+          "type": "object"
         }
       ]
     },
@@ -786,6 +912,26 @@
       },
       "type": "object"
     },
+    "SignIn": {
+      "description": "One line the program that checks an account's sign-in prints\n(`temet-work signed-in RUNTIME`): whether the runtime says the account's\nfolder is signed in, and why not when it is not.",
+      "properties": {
+        "signed_in": {
+          "description": "Whether it is signed in.",
+          "type": "boolean"
+        },
+        "why": {
+          "description": "Why not, in the runtime's words, when it is not.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "signed_in"
+      ],
+      "type": "object"
+    },
     "Takes": {
       "description": "What one runtime takes: the models, efforts and permissions an agent of it\nmay name. Its harness says so; the core reads it as data.",
       "properties": {
@@ -836,5 +982,5 @@
     "$ref": "#/$defs/Request"
   },
   "title": "temet-work harness contract",
-  "version": "1.0"
+  "version": "1.1"
 }

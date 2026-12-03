@@ -332,3 +332,156 @@ fn a_resume_and_a_found_session_id_survive_a_replay() {
         "the first id found stays"
     );
 }
+
+/// A lost author's session is in the folder of the account it started under,
+/// so the author that carries it on starts under that account, even while
+/// that account is limited and another listed one is free.
+#[test]
+fn a_resumed_session_keeps_the_lost_agents_account_even_when_it_is_limited() {
+    use crate::model::{Account, AgentAccount, Limit};
+    let mut w = planned();
+    for (name, folder) in [
+        ("work", "/home/vimes/.alpha-work"),
+        ("home", "/home/vimes/.alpha-home"),
+    ] {
+        w.apply_at(
+            0,
+            &Event::AccountSet {
+                account: name.into(),
+                runtime: "alpha".into(),
+                machine: MachineId::new("pseudopolis"),
+                folder: folder.into(),
+            },
+        );
+    }
+    w.apply_at(
+        0,
+        &Event::SettingSet {
+            scope: Scope::Global,
+            role: None,
+            key: "account".into(),
+            value: Value::Text("work, home".into()),
+            by: "person".into(),
+        },
+    );
+    w.apply_at(0, &author("author-1", None, Some(SESSION)));
+    let home = AgentAccount {
+        name: "home".into(),
+        folder: "/home/vimes/.alpha-home".into(),
+    };
+    w.apply_at(
+        0,
+        &Event::AgentAccount {
+            agent: agent("author-1"),
+            account: home.clone(),
+        },
+    );
+    w.limits.insert(
+        Account {
+            runtime: "alpha".into(),
+            machine: MachineId::new("pseudopolis"),
+            name: Some("home".into()),
+        },
+        Limit {
+            resets_ms: 3 * HOUR,
+            opens_ms: 3 * HOUR + MINUTE,
+        },
+    );
+    w.apply_at(HOUR, &lost("author-1"));
+    let launch = w
+        .launch(
+            &GroupId::new("watch"),
+            Role::Author,
+            &rota12(),
+            Some(&FolderId::new("w1")),
+        )
+        .expect("a launch");
+    assert!(launch.resume.is_some(), "it carries on author-1's session");
+    assert_eq!(launch.account, Some(home));
+    let start = next_start();
+    assert!(
+        w.waits_for_limit(&start),
+        "the start waits for home, the account it would start under"
+    );
+    w.limits.clear();
+    w.limits.insert(account("alpha", Some("work")), limit());
+    assert!(
+        !w.waits_for_limit(&start),
+        "work's limit does not hold back a start under home"
+    );
+}
+
+/// A lost agent that ran on the daemon's own sign-in carries on there, so it
+/// is not held back while every listed account is limited.
+#[test]
+fn a_resumed_session_on_the_daemons_own_sign_in_does_not_wait_for_the_listed_accounts() {
+    let mut w = with_two_accounts();
+    w.apply_at(0, &author("author-1", None, Some(SESSION)));
+    w.limits.insert(account("alpha", Some("work")), limit());
+    w.limits.insert(account("alpha", Some("home")), limit());
+    w.apply_at(HOUR, &lost("author-1"));
+    assert!(!w.waits_for_limit(&next_start()));
+    let launch = next_author(&w);
+    assert!(launch.resume.is_some(), "it carries on author-1's session");
+    assert_eq!(launch.account, None, "on the daemon's own sign-in");
+    w.limits.insert(account("alpha", None), limit());
+    assert!(
+        w.waits_for_limit(&next_start()),
+        "it waits once its own sign-in is limited"
+    );
+}
+
+fn next_start() -> Effect {
+    Effect::StartAgent {
+        group: GroupId::new("watch"),
+        role: Role::Author,
+        issue: rota12(),
+        folder: Some(FolderId::new("w1")),
+    }
+}
+
+fn account(runtime: &str, name: Option<&str>) -> crate::model::Account {
+    crate::model::Account {
+        runtime: runtime.into(),
+        machine: MachineId::new("pseudopolis"),
+        name: name.map(String::from),
+    }
+}
+
+fn limit() -> crate::model::Limit {
+    crate::model::Limit {
+        resets_ms: 3 * HOUR,
+        opens_ms: 3 * HOUR + MINUTE,
+    }
+}
+
+/// [`planned`], with accounts `work` and `home` of runtime alpha listed in
+/// that order.
+fn with_two_accounts() -> World {
+    let mut w = planned();
+    for (name, folder) in [
+        ("work", "/home/vimes/.alpha-work"),
+        ("home", "/home/vimes/.alpha-home"),
+    ] {
+        w.apply_at(
+            0,
+            &Event::AccountSet {
+                account: name.into(),
+                runtime: "alpha".into(),
+                machine: MachineId::new("pseudopolis"),
+                folder: folder.into(),
+            },
+        );
+    }
+    w.apply_at(
+        0,
+        &Event::SettingSet {
+            scope: Scope::Global,
+            role: None,
+            key: "account".into(),
+            value: Value::Text("work, home".into()),
+            by: "person".into(),
+        },
+    );
+    w
+}

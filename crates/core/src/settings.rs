@@ -169,6 +169,10 @@ pub struct Choice {
     /// What each service takes, for a runtime: its models, efforts and
     /// permissions. A service with no entry takes any.
     pub takes: std::collections::BTreeMap<String, Takes>,
+    /// The services whose agents can start under an account the machine file
+    /// declares, kept in a config folder of their own (`[[account]]`): for a
+    /// runtime, the ones that keep their sign-in in a folder a variable names.
+    pub accounts: Vec<String>,
 }
 
 /// What one runtime takes: the models, efforts and permissions an agent of it
@@ -329,7 +333,7 @@ const PERMISSIONS: &[&str] = &[
 ];
 
 /// Every setting, in the order they are listed.
-pub const SPECS: [Spec; 27] = [
+pub const SPECS: [Spec; 28] = [
     Spec {
         key: "runtime",
         kind: Kind::Text,
@@ -377,6 +381,17 @@ pub const SPECS: [Spec; 27] = [
         about: "the machine an agent runs on, whose work folders an author may take; when none \
                 is set, any machine for an author and the daemon's for any other agent",
         agents: Agents::May,
+        per_role: true,
+        levels: EVERY_LEVEL,
+    },
+    Spec {
+        key: crate::accounts::ACCOUNT,
+        kind: Kind::Text,
+        about: "the accounts an agent may start under, first to last, as names the machine \
+                file's [[account]] gives, separated by commas; account.<runtime> for one \
+                runtime's; the first whose usage limit has not been reached is taken, and the \
+                daemon's own sign-in when none is set",
+        agents: Agents::MayNot("an account is a person's subscription"),
         per_role: true,
         levels: EVERY_LEVEL,
     },
@@ -662,10 +677,13 @@ fn model_runtime(key: &str) -> Option<&str> {
     key.strip_prefix("model.").filter(|r| !r.is_empty())
 }
 
-/// The setting called `key`; a `model.<runtime>` key is `model` for one runtime.
+/// The setting called `key`; a `model.<runtime>` key is `model` for one
+/// runtime, and an `account.<runtime>` key `account`.
 pub fn spec(key: &str) -> Result<&'static Spec, String> {
     let name = if model_runtime(key).is_some() {
         "model"
+    } else if crate::accounts::account_runtime(key).is_some() {
+        crate::accounts::ACCOUNT
     } else {
         key
     };
@@ -844,6 +862,7 @@ impl World {
     /// model for a runtime it does not have, and says which ones it has.
     pub fn check_choice(&self, key: &str, value: &Value) -> Result<(), String> {
         self.check_model_runtime(key)?;
+        self.check_accounts(key, &value.to_string())?;
         if key == EFFORT_CAP {
             return self.check_effort_anywhere(key, value);
         }
@@ -1742,6 +1761,7 @@ mod level {
         assert_eq!(
             keys,
             [
+                "account",
                 "brief",
                 "ci",
                 "compact_at",
@@ -1785,6 +1805,7 @@ mod level {
             "effort",
             "runner",
             "machine",
+            "account",
             "permission",
             "remind_after",
             "reminders",
@@ -2159,6 +2180,7 @@ mod replay {
                     allowed: vec!["alpha".into(), "beta".into()],
                     default: Some("alpha".into()),
                     takes: Default::default(),
+                    accounts: Vec::new(),
                 },
             )]
             .into(),
@@ -2267,6 +2289,7 @@ mod replay {
                     allowed: vec!["alpha".into(), "beta".into()],
                     default: Some("alpha".into()),
                     takes: Default::default(),
+                    accounts: Vec::new(),
                 },
             )]
             .into(),
@@ -2586,6 +2609,7 @@ mod unknown_adapter {
                 allowed: vec!["alpha".into(), "beta".into()],
                 default: Some("alpha".into()),
                 takes: Default::default(),
+                accounts: Vec::new(),
             },
         );
         w

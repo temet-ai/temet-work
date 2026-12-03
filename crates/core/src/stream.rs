@@ -127,7 +127,8 @@ impl World {
             | E::SessionNotResumed { agent: a, .. }
             | E::SessionFound { agent: a, .. }
             | E::Continued { agent: a, .. }
-            | E::AgentStoppedByPerson { agent: a } => agent(a),
+            | E::AgentStoppedByPerson { agent: a }
+            | E::AgentAccount { agent: a, .. } => agent(a),
             E::ProjectFileRead { project: p, .. }
             | E::ProjectRemoved { project: p }
             | E::ProjectAdded { project: p, .. }
@@ -165,7 +166,9 @@ impl World {
             | E::MachineSet { .. }
             // An account is shared by every issue whose agents run there.
             | E::LimitReset { .. }
-            | E::UsageRead { .. } => Stream::Global,
+            | E::UsageRead { .. }
+            | E::AccountSet { .. }
+            | E::AccountRemoved { .. } => Stream::Global,
         }
     }
 }

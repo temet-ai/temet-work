@@ -16,6 +16,7 @@ harness = ["dep:harness"]
 harness = { workspace = true, optional = true }
 jiff.workspace = true
 serde_json.workspace = true
+toml_edit.workspace = true
 
 [lints]
 workspace = true

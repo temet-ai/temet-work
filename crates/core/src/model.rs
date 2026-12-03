@@ -577,6 +577,39 @@ pub struct Agent {
     /// message tells it the notes written on its issue since then.
     #[serde(default, skip_serializing_if = "is_zero_u64")]
     pub heard: u64,
+    /// The account it was started under, with that account's folder as it was
+    /// then ([`crate::Event::AgentStarted`]); none for an agent started with
+    /// the daemon's own sign-in, and in older logs. It keeps this account and
+    /// folder until it ends, whatever the machine file says of the account
+    /// later, since its session's files are in that folder.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub account: Option<AgentAccount>,
+}
+
+/// The account an agent was started under: the account's name and its config
+/// folder on the agent's machine, as they were at the start.
+#[derive(
+    Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize, schemars::JsonSchema,
+)]
+pub struct AgentAccount {
+    /// The account's name, as the machine file's `[[account]]` gives it.
+    pub name: String,
+    /// The folder the runtime keeps that account's sign-in and user files in.
+    pub folder: String,
+}
+
+/// An account the machine file declares (`[[account]]`): a sign-in of one
+/// runtime, kept in its own config folder on one machine. The person signs in
+/// there; temet-work reads, copies and stores no token, and starts an agent
+/// under the account by naming the folder in the runtime's own variable.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct AccountFolder {
+    /// The runtime it is a sign-in of, by its id in this build.
+    pub runtime: String,
+    /// The machine its folder is on: `local` for the daemon's own.
+    pub machine: MachineId,
+    /// The folder, a whole path on that machine.
+    pub folder: String,
 }
 
 fn is_zero_u64(n: &u64) -> bool {
@@ -595,8 +628,10 @@ pub struct DiskReading {
     pub read_ms: u64,
 }
 
-/// Where a runtime's sign-in lives: one runtime on one machine. Every agent of
-/// that runtime on that machine shares its usage limits.
+/// Where a runtime's sign-in lives: one runtime on one machine, and, for an
+/// account the machine file declares ([`AccountFolder`]), that account's name.
+/// Every agent started under the same account shares its usage limits; an
+/// agent started with the daemon's own sign-in shares the account with no name.
 #[derive(
     Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, serde::Serialize, serde::Deserialize,
 )]
@@ -605,11 +640,29 @@ pub struct Account {
     pub runtime: String,
     /// The machine: `local` for the daemon's own.
     pub machine: MachineId,
+    /// The declared account's name; none for the daemon's own sign-in, and in
+    /// older logs.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+}
+
+impl Account {
+    /// The daemon's own sign-in of `runtime` on `machine`, with no name.
+    pub fn of(runtime: impl Into<String>, machine: MachineId) -> Self {
+        Self {
+            runtime: runtime.into(),
+            machine,
+            name: None,
+        }
+    }
 }
 
 impl std::fmt::Display for Account {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "{} on {}", self.runtime, self.machine)
+        match &self.name {
+            Some(name) => write!(f, "{name} ({} on {})", self.runtime, self.machine),
+            None => write!(f, "{} on {}", self.runtime, self.machine),
+        }
     }
 }
 

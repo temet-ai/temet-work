@@ -27,6 +27,13 @@
 //! to give agents that folder. For a folder on another machine the daemon runs
 //! `temet-work trust-folder claude PATH` there, which does the same in that
 //! machine's user file.
+//!
+//! An agent under an account the machine file declares runs with
+//! `CLAUDE_CONFIG_DIR` set to the account's folder, in place of the daemon's
+//! own ([`Claude::account_var`]), so its sign-in, settings and transcripts are
+//! that folder's, and its folder is trusted in that folder's `.claude.json`.
+//! `claude auth status --json` says whether the folder is signed in
+//! ([`judge_auth_status`]).
 
 use std::path::Path;
 
@@ -177,6 +184,50 @@ impl Harness for Claude {
     fn trust_program(&self, folder: &Path) -> Option<Program> {
         Some(::harness::trust_folder_program(self.id(), folder))
     }
+
+    /// Claude Code keeps an account's sign-in, settings and sessions in the
+    /// folder `CLAUDE_CONFIG_DIR` names.
+    fn account_var(&self) -> Option<String> {
+        Some(ACCOUNT_VAR.into())
+    }
+
+    /// `claude auth status --json` with the folder `CLAUDE_CONFIG_DIR` names
+    /// ([`judge_auth_status`]).
+    fn signed_in(&self) -> Result<::harness::SignIn, String> {
+        let out = std::process::Command::new("claude")
+            .args(["auth", "status", "--json"])
+            .stdin(std::process::Stdio::null())
+            .output()
+            .map_err(|e| format!("cannot run claude auth status: {e}"))?;
+        let folder = std::env::var(ACCOUNT_VAR).ok().filter(|v| !v.is_empty());
+        judge_auth_status(&String::from_utf8_lossy(&out.stdout), folder.as_deref())
+    }
+}
+
+/// The variable that names the folder Claude Code keeps a sign-in in.
+pub const ACCOUNT_VAR: &str = "CLAUDE_CONFIG_DIR";
+
+/// Whether `claude auth status --json`'s output says the account in `folder`
+/// is signed in: `loggedIn` is true, and `configDirectory`, which Claude Code
+/// gives from 2.1.268, names that folder when it is given. Its other fields
+/// are not read.
+pub fn judge_auth_status(json: &str, folder: Option<&str>) -> Result<::harness::SignIn, String> {
+    let v: serde_json::Value = serde_json::from_str(json.trim())
+        .map_err(|e| format!("claude auth status printed no JSON: {e}"))?;
+    if v.get("loggedIn") != Some(&serde_json::Value::Bool(true)) {
+        return Ok(::harness::SignIn::no(
+            "claude auth status says loggedIn is not true",
+        ));
+    }
+    let resolve = |p: &str| std::fs::canonicalize(p).unwrap_or_else(|_| Path::new(p).into());
+    if let (Some(said), Some(folder)) = (v.get("configDirectory").and_then(|d| d.as_str()), folder)
+        && resolve(said) != resolve(folder)
+    {
+        return Ok(::harness::SignIn::no(format!(
+            "claude auth status read the sign-in in {said}, not in {folder}"
+        )));
+    }
+    Ok(::harness::SignIn::yes())
 }
 
 /// Claude Code's accounts are read from the file its agents' status lines keep
@@ -704,5 +755,40 @@ mod tests {
         assert_eq!(has_session(&home, folder, SESSION), Ok(()));
         let _ = std::fs::remove_dir_all(&home);
         let _ = std::fs::remove_dir_all(&other_home);
+    }
+}
+
+#[cfg(test)]
+mod sign_in_tests {
+    use super::judge_auth_status;
+
+    #[test]
+    fn signed_in_only_when_logged_in_is_true_in_the_folder_asked_about() {
+        let yes = judge_auth_status(
+            r#"{"loggedIn": true, "authMethod": "claude.ai", "configDirectory": "/home/vimes/.claude-work"}"#,
+            Some("/home/vimes/.claude-work"),
+        );
+        assert_eq!(yes.map(|s| s.signed_in), Ok(true));
+        let no = judge_auth_status(r#"{"loggedIn": false}"#, Some("/home/vimes/.claude-work"))
+            .expect("an answer");
+        assert!(!no.signed_in);
+        assert!(no.why.is_some_and(|w| w.contains("loggedIn")));
+        let elsewhere = judge_auth_status(
+            r#"{"loggedIn": true, "configDirectory": "/home/vimes/.claude"}"#,
+            Some("/home/vimes/.claude-work"),
+        )
+        .expect("an answer");
+        assert!(
+            !elsewhere.signed_in,
+            "the sign-in read was another folder's"
+        );
+        // Before 2.1.268 no folder is given, and loggedIn decides.
+        let older = judge_auth_status(r#"{"loggedIn": true}"#, Some("/home/vimes/.claude-work"));
+        assert_eq!(older.map(|s| s.signed_in), Ok(true));
+    }
+
+    #[test]
+    fn output_that_is_not_json_is_a_check_that_could_not_be_made() {
+        assert!(judge_auth_status("error: unknown command", Some("/x")).is_err());
     }
 }

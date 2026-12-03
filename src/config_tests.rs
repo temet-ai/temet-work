@@ -72,6 +72,7 @@ fn runtimes() -> World {
             .into_iter()
             .map(|(r, t)| (r.to_string(), t))
             .collect(),
+            accounts: Vec::new(),
         },
     );
     w
@@ -752,6 +753,7 @@ impl temet_work_core::Part for Runners {
             allowed: vec!["clacks".into()],
             default: None,
             takes: Default::default(),
+            accounts: Vec::new(),
         }]
     }
 }
@@ -1141,4 +1143,168 @@ fn an_agent_on_a_ladder_is_held_to_its_runtime_and_the_effort_cap_to_an_effort_a
             .check_build(&world)
             .expect(taken);
     }
+}
+
+/// [`ROTA`] with the accounts `work` and `home` of Claude Code and `night` of
+/// Codex, and `extra` after them.
+fn with_accounts(extra: &str) -> String {
+    format!(
+        "{ROTA}\n[[account]]\nid = \"work\"\nruntime = \"claude\"\nfolder = \"/home/vimes/.claude-work\"\n\n\
+         [[account]]\nid = \"home\"\nruntime = \"claude\"\nfolder = \"/home/vimes/.claude-home\"\n\n\
+         [[account]]\nid = \"night\"\nruntime = \"codex\"\nfolder = \"/home/vimes/.codex-night\"\n{extra}"
+    )
+}
+
+/// [`runtimes`], with Claude Code and Codex taking accounts, as the harness
+/// part says.
+fn taking_accounts() -> World {
+    let mut w = runtimes();
+    w.catalog.get_mut("runtime").expect("runtimes").accounts =
+        vec!["claude".into(), "codex".into()];
+    w
+}
+
+#[test]
+fn accounts_are_read_on_this_machine_by_default_and_become_events_once() {
+    let config = Config::parse(&with_accounts("")).expect("parsed");
+    assert_eq!(
+        config.accounts[0],
+        AccountConf {
+            id: "work".into(),
+            runtime: "claude".into(),
+            machine: "local".into(),
+            folder: "/home/vimes/.claude-work".into(),
+        }
+    );
+    let world = world_of(&with_accounts(""));
+    assert_eq!(
+        world.account_folders.keys().collect::<Vec<_>>(),
+        ["home", "night", "work"]
+    );
+    // An account the file no longer declares is removed; one changed is set.
+    let fewer = Config::parse(
+        &with_accounts("").replace("/home/vimes/.claude-home", "/home/vimes/.claude-second"),
+    )
+    .expect("parsed");
+    let fewer = Config {
+        accounts: fewer
+            .accounts
+            .into_iter()
+            .filter(|a| a.id != "night")
+            .collect(),
+        ..fewer
+    };
+    assert_eq!(
+        fewer.events(&world)[..2],
+        [
+            Event::AccountRemoved {
+                account: "night".into()
+            },
+            Event::AccountSet {
+                account: "home".into(),
+                runtime: "claude".into(),
+                machine: MachineId::new(LOCAL),
+                folder: "/home/vimes/.claude-second".into(),
+            },
+        ]
+    );
+}
+
+#[test]
+fn an_account_is_refused_for_a_relative_folder_a_shared_folder_a_twin_or_an_unknown_machine() {
+    let refused = |extra: &str, said: &str| {
+        let why = Config::parse(&with_accounts(extra)).expect_err(said);
+        assert!(why.contains(said), "{why}");
+    };
+    refused(
+        "\n[[account]]\nid = \"spare\"\nruntime = \"claude\"\nfolder = \".claude-spare\"\n",
+        "folder is a whole path",
+    );
+    refused(
+        "\n[[account]]\nid = \"spare\"\nruntime = \"claude\"\nfolder = \"/home/vimes/.claude-work/\"\n",
+        "account work has the folder /home/vimes/.claude-work/ on local already",
+    );
+    refused(
+        "\n[[account]]\nid = \"work\"\nruntime = \"claude\"\nfolder = \"/home/vimes/.other\"\n",
+        "[[account]] work is listed twice",
+    );
+    refused(
+        "\n[[account]]\nid = \"spare\"\nruntime = \"claude\"\nmachine = \"lancre\"\nfolder = \"/x\"\n",
+        "no checkout is on machine lancre",
+    );
+    refused(
+        "\n[[account]]\nid = \"spare\"\nruntime = \"claude\"\nfolder = \"/x\"\ntoken = \"t\"\n",
+        "token",
+    );
+}
+
+#[test]
+fn an_account_of_a_runtime_that_takes_none_or_a_setting_naming_an_undeclared_one_is_refused() {
+    let world = taking_accounts();
+    let gemini = Config::parse(&with_accounts(
+        "\n[[account]]\nid = \"lamp\"\nruntime = \"gemini\"\nfolder = \"/home/vimes/.gemini\"\n",
+    ))
+    .expect("parsed");
+    assert_eq!(
+        gemini.build_refused(&world),
+        [
+            "[[account]] lamp: runtime gemini takes no account; the runtimes that take one are claude, codex"
+        ]
+    );
+    let listed = |settings: &str| {
+        Config::parse(&with_accounts(&format!("\n[settings]\n{settings}\n")))
+            .expect("parsed")
+            .build_refused(&world)
+    };
+    assert_eq!(
+        listed("account = [\"home\", \"night\"]"),
+        Vec::<String>::new()
+    );
+    assert_eq!(listed("account = \"work\""), Vec::<String>::new());
+    let undeclared = listed("account = [\"work\", \"day\"]");
+    assert!(
+        undeclared[0].contains("names account day, which the machine file does not declare"),
+        "{undeclared:?}"
+    );
+    let other = listed("\"account.codex\" = [\"work\"]");
+    assert!(
+        other[0].contains("names account work, which is an account of claude, not codex"),
+        "{other:?}"
+    );
+}
+
+#[test]
+fn an_account_list_is_kept_as_one_value_with_commas() {
+    let world = world_of(&with_accounts(
+        "\n[settings]\naccount = [\"home\", \"work\"]\n",
+    ));
+    assert_eq!(
+        world.settings[&(Scope::Global, None, "account".to_string())]
+            .value
+            .to_string(),
+        "home, work"
+    );
+}
+
+#[test]
+fn an_unquoted_runtimes_list_reads_as_that_runtimes_account_setting() {
+    let world = world_of(&with_accounts(
+        "\n[settings]\naccount.codex = [\"night\"]\n\n[settings.reviewer]\naccount.claude = [\"home\"]\n",
+    ));
+    assert_eq!(
+        world.settings[&(Scope::Global, None, "account.codex".to_string())]
+            .value
+            .to_string(),
+        "night"
+    );
+    assert_eq!(
+        world.settings[&(
+            Scope::Global,
+            Some(Role::Reviewer),
+            "account.claude".to_string()
+        )]
+            .value
+            .to_string(),
+        "home"
+    );
 }

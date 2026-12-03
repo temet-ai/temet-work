@@ -220,6 +220,7 @@ impl World {
             | ObjectKey::MachineSlots(_)
             | ObjectKey::Limit(_)
             | ObjectKey::Usage(_)
+            | ObjectKey::Account(_)
             | ObjectKey::Write(_) => Stream::Global,
             ObjectKey::Project(p)
             | ObjectKey::ProjectFile(p)

@@ -110,6 +110,9 @@ pub struct UsageWindow {
     pub runtime: String,
     /// The account's machine.
     pub machine: MachineId,
+    /// The declared account's name; none for the daemon's own sign-in.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub account: Option<String>,
     /// The window's length in minutes.
     pub mins: u32,
     /// The whole percent used.
@@ -127,6 +130,9 @@ pub struct Limit {
     pub runtime: String,
     /// The account's machine.
     pub machine: MachineId,
+    /// The declared account's name; none for the daemon's own sign-in.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub account: Option<String>,
     /// When the limit resets, as the agent's error line gave it, in
     /// milliseconds since 1970.
     pub resets_ms: u64,
@@ -576,6 +582,10 @@ pub struct Agent {
     /// none for an agent started fresh.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub resumed_from: Option<AgentId>,
+    /// The name of the account it was started under; none for the daemon's own
+    /// sign-in. Its folder is not sent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub account: Option<String>,
     /// Whether a person stopped it (`temet-work stop AGENT`), whatever state it
     /// is in now. False in a view from a daemon that has no stop.
     #[serde(default)]
@@ -755,6 +765,7 @@ impl View {
                     .map(|(a, l)| Limit {
                         runtime: a.runtime.clone(),
                         machine: a.machine.clone(),
+                        account: a.name.clone(),
                         resets_ms: l.resets_ms,
                         opens_ms: l.opens_ms,
                     })
@@ -766,6 +777,7 @@ impl View {
                         windows.values().map(|w| UsageWindow {
                             runtime: a.runtime.clone(),
                             machine: a.machine.clone(),
+                            account: a.name.clone(),
                             mins: w.window_mins,
                             used: w.used,
                             resets_ms: w.resets_ms,
@@ -1001,6 +1013,7 @@ fn agent(world: &World, a: &model::Agent) -> Agent {
         runtime: a.runtime.clone(),
         model: a.model.clone(),
         resumed_from: a.resumed_from.clone(),
+        account: a.account.as_ref().map(|x| x.name.clone()),
         stopped_by_person: world.person_stopped(&a.id).is_some(),
         stopped_at: world.person_stopped(&a.id).flatten(),
         assigned: a.assigned(),
@@ -1531,6 +1544,7 @@ mod tests {
             model::Account {
                 runtime: "hex".into(),
                 machine: MachineId::new("pseudopolis"),
+                name: None,
             },
             [(
                 300,

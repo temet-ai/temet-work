@@ -57,7 +57,8 @@ which is the one in effect.
 | `runtime` | no file: the `[[agent]]` the group names for the role | yes | task | the build's default (`claude`) for an agent no group names | the harness part, which runs the runtime the agent's brief names (`claude`, `codex`, `gemini`, `opencode`, or the id of an `[[extension]]` of the family `runtime`: `docs/configuration.md`, "Runtimes and runners from outside the repository") |
 | `model` | no file: the `[[agent]]` the group names for the role | yes | task | the agent's model | the agent's brief, so the harness. A model belongs to one runtime: `model.<runtime>` names it, and a plain `model` is recorded for the runtime of the issue's agent ("Runtime, model and effort", below) |
 | `effort` | no file: the `[[agent]]` the group names for the role | yes | task | the agent's effort | the harness part, for a runtime that takes one ("What each runtime takes", below) |
-| `runner` | the machine file, `[settings] runner` | yes | every level | `herdr` when the build has it | the runner part, which picks its service by it: `herdr`, or `tmux` for agents in tmux on this machine (`docs/configuration.md`, "Agents in tmux"), or the id of an `[[extension]]` of the family `runner` |
+| `runner` | the machine file, `[settings] runner` | yes | every level | `herdr` when the build has it | the runner part, which picks its service by it: `herdr`, or `tmux` for agents in tmux on this machine (`docs/configuration.md`, "Agents in tmux") |
+| `account` | the machine file, `[settings] account`, a list of `[[account]]` ids | yes | every level | none: every agent starts on the daemon's own sign-in | the loop, when an agent starts: the first listed account of the agent's runtime and machine that is not at its usage limit ("Accounts", below) |
 | `machine` | the machine file, `[settings] machine` | yes | every level | none: an author takes a folder on any machine, any other agent runs on the daemon's | the loop, per issue and role, when it picks an author's folder or where another agent runs (below) |
 | `permission` | the machine file, `[settings] permission` | yes | every level | `auto` (or `default`, `acceptEdits`, `plan`, `dontAsk`, `bypassPermissions`) | the agent's brief; each runtime maps it to its own flags ("What each runtime takes", below) |
 | `review_rounds` | the project file, `[review] rounds` | no | every level | 3 | the loop, per issue |
@@ -303,6 +304,28 @@ covers: its first project, else the first project of its first area. `investigat
 at each project's level, for that project's lines, so one at a task or milestone level is
 refused (The settings, above). A task or milestone value of one of the other settings
 reaches no investigator.
+
+## Accounts
+
+`account` lists the accounts, by the ids of the machine file's `[[account]]` entries, that an
+agent may start under, first to last. The machine file takes a list (`account = ["work",
+"home"]`) or one name; `temet-work set` takes the names with commas between
+(`temet-work set rota account work,home`), and the value is kept that way. Only a person sets
+it, at any level, for every role or for one (`[settings.reviewer]`, `--role reviewer`).
+
+`account.<runtime>`, such as `account.codex`, is the list for agents of that runtime. At each
+level, from the task outwards, the role's own value comes before the value for every role,
+and `account.<runtime>` before plain `account`; the first value found is the list. Of it,
+the agent keeps the accounts of its own runtime and machine, so one plain `account` can list
+both Claude Code and Codex accounts. A value that names an account the machine file does not
+declare is refused, and so is an `account.<runtime>` that names an account of another runtime.
+
+The agent starts under the first of those accounts that is not at its usage limit, which a
+limit error on that account's agents records ("An account at its usage limit" in
+`docs/commands.md`); its account's limit is held apart from the other accounts' and from the
+daemon's own sign-in. When all are limited, the issue waits until the first of them opens.
+With no account left, the agent starts on the daemon's own sign-in. `docs/configuration.md`
+("Accounts") says how an account is declared and signed in.
 
 ## Which machine an agent runs on
 

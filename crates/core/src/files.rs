@@ -214,6 +214,13 @@ pub const KEYS: &[Key] = &[
     setting(
         Machine,
         "settings",
+        "account",
+        "account",
+        "the [[account]]s an agent may start under, first to last",
+    ),
+    setting(
+        Machine,
+        "settings",
         "remind_after",
         "remind_after",
         "minutes an agent its issue waits on may sit idle before it is reminded",
@@ -417,6 +424,30 @@ pub const KEYS: &[Key] = &[
         "milestone",
         "settings",
         "this machine's settings for that milestone's issues, as [settings] holds them",
+    ),
+    key(
+        Machine,
+        "account",
+        "id",
+        "a short name the account setting uses",
+    ),
+    key(
+        Machine,
+        "account",
+        "runtime",
+        "the runtime it is a sign-in of",
+    ),
+    key(
+        Machine,
+        "account",
+        "machine",
+        "local when left out, or the machine of a [[project.checkout]]",
+    ),
+    key(
+        Machine,
+        "account",
+        "folder",
+        "the runtime's config folder for this account, a whole path",
     ),
     key(Machine, "agent", "id", "a short name the groups' roles use"),
     key(

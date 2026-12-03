@@ -31,7 +31,8 @@ pub use temet_work_core::ids::{AgentId, IssueId};
 pub use temet_work_core::launch::{BIN_VAR, Brief, InputBox, InputCheck, Program, Resume};
 
 pub mod input;
-pub use temet_work_core::model::{Account, Reading, Role};
+pub use temet_work_core::launch::SignIn;
+pub use temet_work_core::model::{Account, AgentAccount, Reading, Role};
 pub use temet_work_core::settings::Takes;
 pub use temet_work_core::usage::RawReading;
 
@@ -163,6 +164,39 @@ pub trait Harness: Send {
     /// resumes no session.
     fn has_session_program(&self, _folder: &Path, _id: &str) -> Option<Program> {
         None
+    }
+
+    /// The environment variable that names the folder this runtime keeps its
+    /// sign-in and user files in, such as `CLAUDE_CONFIG_DIR`, for a runtime
+    /// whose agents can start under an account the machine file declares
+    /// ([`temet_work_core::launch::Launch::account`]): the part sets it to the account's folder in every
+    /// program it gives for such an agent, in place of the daemon's own value.
+    /// `None`, the default, for a runtime that takes no account.
+    fn account_var(&self) -> Option<String> {
+        None
+    }
+
+    /// Where this runtime's user files are on this machine, as the process
+    /// that asks finds it: the folder [`Harness::trust`] is given. The default
+    /// is [`user_home`].
+    fn home(&self) -> Option<PathBuf> {
+        user_home()
+    }
+
+    /// Whether this runtime trusts a folder only for an agent under an
+    /// account: the person's own user files are never written for an agent
+    /// on the daemon's own sign-in. False, the default: every agent's folder
+    /// is trusted when [`Harness::trust_program`] gives a program.
+    fn trusts_only_accounts(&self) -> bool {
+        false
+    }
+
+    /// Whether the account whose folder this runtime's variable names on this
+    /// machine ([`Harness::account_var`]) is signed in, as the runtime says,
+    /// or `Err` with why the runtime could not be asked. `temet-work
+    /// signed-in` runs this on the account's machine. The default says yes.
+    fn signed_in(&self) -> Result<SignIn, String> {
+        Ok(SignIn::yes())
     }
 
     /// This runtime's check of what an agent's input box shows, from the
@@ -384,6 +418,24 @@ pub fn trust_folder_program(runtime: &str, folder: &Path) -> Program {
     }
 }
 
+/// The command line's hidden command that checks an account's sign-in for a
+/// harness, `temet-work signed-in RUNTIME`, with `var`, the runtime's
+/// [`Harness::account_var`], set to the account's `folder`. It prints one
+/// [`temet_work_core::launch::SignIn`] as JSON.
+pub fn signed_in_program(runtime: &str, var: &str, folder: &str) -> Program {
+    Program {
+        argv: vec!["temet-work".into(), "signed-in".into(), runtime.into()],
+        env: vec![(var.to_string(), folder.to_string())],
+    }
+}
+
+/// Sets `var` to `folder` in `program`'s environment, in place of any value it
+/// had: how an agent's programs reach the account it started under.
+pub fn with_account(program: &mut Program, var: &str, folder: &str) {
+    program.env.retain(|(k, _)| k != var);
+    program.env.push((var.to_string(), folder.to_string()));
+}
+
 /// Where a harness's user files are: the folder `CLAUDE_CONFIG_DIR` names when it
 /// is set, else the person's home folder.
 pub fn user_home() -> Option<PathBuf> {
@@ -471,11 +523,13 @@ impl Harness for FakeHarness {
 }
 
 /// The harness part: the harnesses compiled into this build, in the order they were added.
+#[derive(Default)]
 pub struct Harnesses {
     adapters: Vec<Box<dyn Harness>>,
     /// The readers of accounts' usage windows, by runtime.
     readers: Vec<Box<dyn AccountReader>>,
-    /// Where the harnesses' user files are, for [`Harness::trust`].
+    /// Where the harnesses' user files are, for [`Harness::trust`], when a test
+    /// gives one; each runtime's own [`Harness::home`] otherwise.
     home: Option<PathBuf>,
     /// Where fresh session ids come from.
     ids: SessionIds,
@@ -491,20 +545,6 @@ pub struct Harnesses {
     /// starts nothing more, and the entry goes when the work comes back,
     /// whatever it brought.
     starting: std::collections::BTreeSet<String>,
-}
-
-impl Default for Harnesses {
-    fn default() -> Self {
-        Self {
-            adapters: Vec::new(),
-            readers: Vec::new(),
-            home: user_home(),
-            ids: SessionIds::default(),
-            tasks: BTreeMap::new(),
-            blocking: Vec::new(),
-            starting: std::collections::BTreeSet::new(),
-        }
-    }
 }
 
 /// Fresh session ids, as random version 4 UUIDs. 256 bits are read from the
@@ -591,16 +631,28 @@ impl Harnesses {
     }
 
     /// Marks `folder` trusted for the harness `id`, in its user files under the
-    /// home this part was given ([`user_home`] by default). `temet-work
-    /// trust-folder` runs this on the machine a folder is on, as the program
-    /// each start runs first.
+    /// home this part was given, else the runtime's own ([`Harness::home`]).
+    /// `temet-work trust-folder` runs this on the machine a folder is on, as
+    /// the program each start runs first.
     pub fn trust(&self, id: &str, folder: &Path) -> Result<(), String> {
         let runtime = self.runtime(id)?;
         let home = self
             .home
-            .as_ref()
-            .ok_or("neither CLAUDE_CONFIG_DIR nor HOME is set, so there are no user files")?;
-        runtime.trust(folder, home)
+            .clone()
+            .or_else(|| runtime.home())
+            .ok_or_else(|| {
+                format!(
+                    "{id} finds no user files here: neither its folder variable nor HOME is set"
+                )
+            })?;
+        runtime.trust(folder, &home)
+    }
+
+    /// Whether the account signed in where the harness `id`'s user files are
+    /// on this machine is signed in ([`Harness::signed_in`]). `temet-work
+    /// signed-in` runs this on the account's machine.
+    pub fn signed_in(&self, id: &str) -> Result<SignIn, String> {
+        self.runtime(id)?.signed_in()
     }
 
     /// The latest reading of `session` for the harness `id`, from its own
@@ -676,6 +728,16 @@ impl Harnesses {
                     list(&self.ids())
                 )
             })
+    }
+
+    /// Puts the folder of `account`, the account an agent of the runtime `id`
+    /// started under, in that runtime's variable in `program`
+    /// ([`Harness::account_var`]). An agent on the daemon's own sign-in, and a
+    /// runtime that takes no account, leave the program as it is.
+    fn under_account(&self, id: &str, account: Option<&AgentAccount>, program: &mut Program) {
+        if let Ok(runtime) = self.runtime(id) {
+            put_account(runtime, account, program);
+        }
     }
 
     /// The ids of the harnesses in this build.
@@ -764,6 +826,12 @@ impl Part for Harnesses {
                 .iter()
                 .map(|a| (a.id().to_string(), a.takes()))
                 .collect(),
+            accounts: self
+                .adapters
+                .iter()
+                .filter(|a| a.account_var().is_some())
+                .map(|a| a.id().to_string())
+                .collect(),
         }]
     }
 
@@ -787,19 +855,40 @@ impl Part for Harnesses {
             .filter_map(|a| {
                 let id = a.runtime.as_deref()?;
                 self.readers.iter().find(|r| r.id() == id)?;
+                let account = world.account_of(a)?;
+                let mut program = limits_program(id);
+                self.under_account(id, a.account.as_ref(), &mut program);
+                Some((account, program))
+            })
+            .collect()
+    }
+
+    /// The program that checks each declared account's sign-in on its
+    /// machine, for an account whose runtime takes accounts
+    /// ([`Harness::account_var`]): `temet-work signed-in RUNTIME` with the
+    /// account's folder in the runtime's variable.
+    fn sign_in_programs(&self, world: &World) -> BTreeMap<Account, Program> {
+        world
+            .account_folders
+            .iter()
+            .filter_map(|(name, a)| {
+                let runtime = self.adapters.iter().find(|h| h.id() == a.runtime)?;
+                let var = runtime.account_var()?;
                 let account = Account {
-                    runtime: id.to_string(),
+                    runtime: a.runtime.clone(),
                     machine: a.machine.clone(),
+                    name: Some(name.clone()),
                 };
-                Some((account, limits_program(id)))
+                Some((account, signed_in_program(&a.runtime, &var, &a.folder)))
             })
             .collect()
     }
 
     /// The program that reads each live agent's session on its machine, from
-    /// the runtime it was started with, when that runtime has a reader. An
-    /// ended agent, an agent from a log older than runtimes, and one whose
-    /// runtime this build lacks or has no reader get none.
+    /// the runtime it was started with, when that runtime has a reader, in the
+    /// folder of the account it started under. An ended agent, an agent from a
+    /// log older than runtimes, and one whose runtime this build lacks or has
+    /// no reader get none.
     fn usage_programs(&self, world: &World) -> BTreeMap<AgentId, Program> {
         world
             .agents
@@ -814,9 +903,9 @@ impl Part for Harnesses {
                     task_sha256: self.tasks.get(&a.id).cloned(),
                     session_id: a.session_id.clone(),
                 };
-                runtime
-                    .usage_program(&session)
-                    .map(|program| (a.id.clone(), program))
+                let mut program = runtime.usage_program(&session)?;
+                self.under_account(id, a.account.as_ref(), &mut program);
+                Some((a.id.clone(), program))
             })
             .collect()
     }
@@ -964,7 +1053,13 @@ fn starting_what(launch: &temet_work_core::launch::Launch) -> String {
 
 /// The run of `program` for `launch` with `runtime`: the program run first in
 /// its folder, and how a lost agent's session is resumed.
-fn run(runtime: &dyn Harness, program: Program, launch: temet_work_core::launch::Launch) -> Effect {
+fn run(
+    runtime: &dyn Harness,
+    mut program: Program,
+    launch: temet_work_core::launch::Launch,
+) -> Effect {
+    let account = launch.account.as_ref();
+    put_account(runtime, account, &mut program);
     // An agent that holds no work folder, a reader, runs in its readers'
     // folder, which is made before it starts. An author's work folder is a
     // checkout that is already there, and is never made. Making and trusting
@@ -974,7 +1069,17 @@ fn run(runtime: &dyn Harness, program: Program, launch: temet_work_core::launch:
     let readers = launch.folder.is_none();
     let before = match &launch.brief.folder {
         Some(dir) => {
-            let trust = runtime.trust_program(dir);
+            // A folder is trusted in the user files the agent reads: its
+            // account's, else the daemon's own, which a runtime that trusts
+            // only accounts' folders leaves alone.
+            let trust = if account.is_none() && runtime.trusts_only_accounts() {
+                None
+            } else {
+                runtime.trust_program(dir).map(|mut p| {
+                    put_account(runtime, account, &mut p);
+                    p
+                })
+            };
             if readers {
                 Some(made_then(dir, trust))
             } else {
@@ -983,16 +1088,29 @@ fn run(runtime: &dyn Harness, program: Program, launch: temet_work_core::launch:
         }
         None => None,
     };
-    let resume = launch
-        .resume
-        .as_ref()
-        .map(|r| Box::new(resume_run(runtime, &launch.brief, r)));
+    let resume = launch.resume.as_ref().map(|r| {
+        let mut run = resume_run(runtime, &launch.brief, r);
+        if let ResumeRun::Try { check, program, .. } = &mut run {
+            put_account(runtime, account, check);
+            put_account(runtime, account, program);
+        }
+        Box::new(run)
+    });
     Effect::Run {
         launch: Box::new(launch),
         runtime: runtime.id().to_string(),
         program,
         before,
         resume,
+    }
+}
+
+/// Sets `runtime`'s account variable ([`Harness::account_var`]) in `program`
+/// to `account`'s folder, for an agent that starts under an account and a
+/// runtime that names one.
+fn put_account(runtime: &dyn Harness, account: Option<&AgentAccount>, program: &mut Program) {
+    if let (Some(account), Some(var)) = (account, runtime.account_var()) {
+        with_account(program, &var, &account.folder);
     }
 }
 
@@ -2429,5 +2547,319 @@ mod tests {
         };
         part.settled(work.wait(), &world, 0);
         assert_eq!(asked(&n), 1);
+    }
+}
+
+#[cfg(test)]
+mod account_tests {
+    //! An agent under an account the machine file declares: the part puts the
+    //! account's folder in the runtime's variable in every program it gives
+    //! for that agent, and leaves an agent on the daemon's own sign-in as it
+    //! was.
+
+    use super::*;
+    use temet_work_core::Event;
+    use temet_work_core::ids::{FolderId, GroupId, MachineId, ProjectId};
+    use temet_work_core::settings::{Scope, Value};
+    use temet_work_core::world::LOCAL;
+
+    const WORK: &str = "/home/vimes/.hex-work";
+
+    /// A runtime that keeps its sign-in in the folder `HEX_HOME` names, and
+    /// that trusts only accounts' folders when told to.
+    struct Hex(bool);
+
+    impl Harness for Hex {
+        fn id(&self) -> &'static str {
+            "hex"
+        }
+        fn is_default(&self) -> bool {
+            true
+        }
+        fn program(&self, brief: &Brief) -> Program {
+            Program {
+                argv: vec!["hex".into(), brief.task.clone()],
+                env: vec![("HEX_HOME".into(), "/home/daemon/.hex".into())],
+            }
+        }
+        fn trust_program(&self, folder: &Path) -> Option<Program> {
+            Some(trust_folder_program(self.id(), folder))
+        }
+        fn usage_program(&self, session: &Session) -> Option<Program> {
+            Some(usage_program(self.id(), session))
+        }
+        fn account_var(&self) -> Option<String> {
+            Some("HEX_HOME".into())
+        }
+        fn trusts_only_accounts(&self) -> bool {
+            self.0
+        }
+        fn resume_program(&self, brief: &Brief, resume: &Resume) -> Option<Program> {
+            let mut p = self.program(brief);
+            p.argv = vec!["hex".into(), "resume".into(), resume.session_id.clone()];
+            Some(p)
+        }
+        fn has_session_program(&self, folder: &Path, id: &str) -> Option<Program> {
+            Some(has_session_program(self.id(), folder, id))
+        }
+    }
+
+    fn part(trusts_only_accounts: bool) -> Harnesses {
+        let mut part = Harnesses::default();
+        part.add(Box::new(Hex(trusts_only_accounts)));
+        part
+    }
+
+    /// ankh#1 with a folder on this machine, the account `work` declared, and
+    /// `account = "work"` set for every role when `listed`.
+    fn world(part: &Harnesses, listed: bool) -> World {
+        let mut w = World::default();
+        for c in part.choices() {
+            w.catalog.insert(c.key.clone(), c);
+        }
+        w.apply(&Event::IssueSynced {
+            issue: IssueId::new("ankh", "1"),
+            title: "issue 1".into(),
+            milestone: None,
+            depends_on: vec![],
+            order: 1,
+            closed: false,
+        });
+        w.apply(&Event::FolderAdded {
+            folder: FolderId::new("f1"),
+            project: ProjectId::new("ankh"),
+            machine: MachineId::new(LOCAL),
+            path: "/work/a".into(),
+            kind: Default::default(),
+        });
+        w.apply(&Event::AccountSet {
+            account: "work".into(),
+            runtime: "hex".into(),
+            machine: MachineId::new(LOCAL),
+            folder: WORK.into(),
+        });
+        if listed {
+            w.apply(&Event::SettingSet {
+                scope: Scope::Global,
+                role: None,
+                key: "account".into(),
+                value: Value::Text("work".into()),
+                by: "person".into(),
+            });
+        }
+        w
+    }
+
+    fn run(
+        part: &mut Harnesses,
+        world: &World,
+    ) -> (temet_work_core::launch::Launch, Program, Option<Program>) {
+        let start = Effect::StartAgent {
+            group: GroupId::new("watch"),
+            role: Role::Author,
+            issue: IssueId::new("ankh", "1"),
+            folder: Some(FolderId::new("f1")),
+        };
+        let Outcome::Done { effects, .. } = part.carry_out(&start, world, 0) else {
+            panic!("not done");
+        };
+        let [
+            Effect::Run {
+                launch,
+                program,
+                before,
+                ..
+            },
+        ] = effects.as_slice()
+        else {
+            panic!("{effects:?}");
+        };
+        ((**launch).clone(), program.clone(), before.clone())
+    }
+
+    fn var(program: &Program) -> Vec<&str> {
+        program
+            .env
+            .iter()
+            .filter(|(k, _)| k == "HEX_HOME")
+            .map(|(_, v)| v.as_str())
+            .collect()
+    }
+
+    #[test]
+    fn an_agent_under_an_account_runs_and_is_trusted_with_the_accounts_folder() {
+        let mut part = part(false);
+        let world = world(&part, true);
+        let (launch, program, before) = run(&mut part, &world);
+        assert_eq!(
+            launch
+                .account
+                .as_ref()
+                .map(|a| (a.name.as_str(), a.folder.as_str())),
+            Some(("work", WORK))
+        );
+        assert_eq!(var(&program), [WORK], "the daemon's own value is replaced");
+        let before = before.expect("the folder is trusted first");
+        assert_eq!(before.argv[..2], ["temet-work", "trust-folder"]);
+        assert_eq!(var(&before), [WORK]);
+    }
+
+    #[test]
+    fn with_no_account_set_the_programs_are_as_before() {
+        let mut part = part(false);
+        let world = world(&part, false);
+        let (launch, program, before) = run(&mut part, &world);
+        assert_eq!(launch.account, None);
+        assert_eq!(var(&program), ["/home/daemon/.hex"]);
+        assert_eq!(var(&before.expect("trusted")), Vec::<&str>::new());
+    }
+
+    #[test]
+    fn a_runtime_that_trusts_only_accounts_leaves_the_daemons_own_files_alone() {
+        let mut part = part(true);
+        let (own, listed) = (world(&part, false), world(&part, true));
+        let (_, _, before) = run(&mut part, &own);
+        assert_eq!(before, None, "no trust step on the daemon's own sign-in");
+        let (_, _, before) = run(&mut part, &listed);
+        assert_eq!(var(&before.expect("trusted")), [WORK]);
+    }
+
+    #[test]
+    fn each_declared_account_of_a_runtime_that_takes_one_is_checked_in_its_folder() {
+        let part = part(false);
+        let mut world = world(&part, false);
+        world.apply(&Event::AccountSet {
+            account: "elsewhere".into(),
+            runtime: "nosuch".into(),
+            machine: MachineId::new(LOCAL),
+            folder: "/home/vimes/.nosuch".into(),
+        });
+        let programs = part.sign_in_programs(&world);
+        let account = Account {
+            runtime: "hex".into(),
+            machine: MachineId::new(LOCAL),
+            name: Some("work".into()),
+        };
+        assert_eq!(programs.keys().collect::<Vec<_>>(), [&account]);
+        let program = &programs[&account];
+        assert_eq!(program.argv, ["temet-work", "signed-in", "hex"]);
+        assert_eq!(var(program), [WORK]);
+        let choice = &part.choices()[0];
+        assert_eq!(choice.accounts, ["hex"], "the catalog says hex takes one");
+    }
+
+    #[test]
+    fn a_running_agent_keeps_the_folder_it_started_with_after_its_account_changes() {
+        let part = part(false);
+        let mut world = world(&part, true);
+        let author = AgentId::new("author-1");
+        world.apply(&Event::AgentStarted {
+            agent: author.clone(),
+            group: GroupId::new("watch"),
+            role: Role::Author,
+            issue: Some(IssueId::new("ankh", "1")),
+            machine: MachineId::new(LOCAL),
+            folder: Some(FolderId::new("f1")),
+            secret_digest: None,
+            runtime: Some("hex".into()),
+            model: None,
+            session_id: Some("s-1".into()),
+        });
+        world.apply(&Event::AgentAccount {
+            agent: author.clone(),
+            account: AgentAccount {
+                name: "work".into(),
+                folder: WORK.into(),
+            },
+        });
+        world.apply(&Event::AccountSet {
+            account: "work".into(),
+            runtime: "hex".into(),
+            machine: MachineId::new(LOCAL),
+            folder: "/home/vimes/.hex-moved".into(),
+        });
+        assert_eq!(var(&part.usage_programs(&world)[&author]), [WORK]);
+        world.apply(&Event::AccountRemoved {
+            account: "work".into(),
+        });
+        assert_eq!(var(&part.usage_programs(&world)[&author]), [WORK]);
+    }
+
+    #[test]
+    fn a_lost_agents_session_is_checked_and_resumed_in_its_accounts_folder() {
+        let mut part = part(false);
+        let mut world = world(&part, true);
+        world.apply(&Event::GroupCreated {
+            group: GroupId::new("watch"),
+            name: "Night watch".into(),
+            projects: vec![ProjectId::new("ankh")],
+            areas: Vec::new(),
+            milestones: Vec::new(),
+            refining_at_once: 1,
+            model: None,
+            queue_low: None,
+            investigate_every: None,
+            does: None,
+            agents: Default::default(),
+        });
+        world.apply(&Event::PlanWritten {
+            issue: IssueId::new("ankh", "1"),
+            plan: Default::default(),
+        });
+        let author = AgentId::new("author-1");
+        world.apply(&Event::AgentStarted {
+            agent: author.clone(),
+            group: GroupId::new("watch"),
+            role: Role::Author,
+            issue: Some(IssueId::new("ankh", "1")),
+            machine: MachineId::new(LOCAL),
+            folder: Some(FolderId::new("f1")),
+            secret_digest: None,
+            runtime: Some("hex".into()),
+            model: None,
+            session_id: Some("1b4e28ba-2fa1-41d2-883f-0016d3cca427".into()),
+        });
+        world.apply(&Event::AgentAccount {
+            agent: author.clone(),
+            account: AgentAccount {
+                name: "home".into(),
+                folder: "/home/vimes/.hex-home".into(),
+            },
+        });
+        world.apply(&Event::AgentChanged {
+            agent: author,
+            state: AgentState::Ended,
+            lost: true,
+        });
+        let start = Effect::StartAgent {
+            group: GroupId::new("watch"),
+            role: Role::Author,
+            issue: IssueId::new("ankh", "1"),
+            folder: Some(FolderId::new("f1")),
+        };
+        let Outcome::Done { effects, .. } = part.carry_out(&start, &world, 0) else {
+            panic!("not done");
+        };
+        let [
+            Effect::Run {
+                program,
+                resume: Some(resume),
+                ..
+            },
+        ] = effects.as_slice()
+        else {
+            panic!("{effects:?}");
+        };
+        let ResumeRun::Try {
+            check,
+            program: resumed,
+            ..
+        } = resume.as_ref()
+        else {
+            panic!("{resume:?}");
+        };
+        for p in [program, check, resumed] {
+            assert_eq!(var(p), ["/home/vimes/.hex-home"], "{:?}", p.argv);
+        }
     }
 }

@@ -64,6 +64,7 @@ fn the_limit() -> (Account, Limit) {
         Account {
             runtime: "fake".into(),
             machine: temet_work_core::ids::MachineId::new("local"),
+            name: None,
         },
         Limit {
             resets_ms: nov27(17, 40, 0),
@@ -307,6 +308,7 @@ fn a_status_asked_after_a_quiet_stretch_past_the_reset_shows_reset() {
     let account = Account {
         runtime: "fake".into(),
         machine: temet_work_core::ids::MachineId::new("local"),
+        name: None,
     };
     let raw = RawReading {
         window_mins: 300,

@@ -1,12 +1,14 @@
 //! Usage limits on accounts. Every agent of one runtime on one machine shares
-//! that runtime's sign-in there, so when one agent's turn ends on a usage limit
-//! with a reset time, every other agent there would meet it too. The world
+//! that runtime's sign-in there, or the declared account it was started under
+//! ([`crate::accounts`]), so when one agent's turn ends on a usage limit with a
+//! reset time, every other agent on that account would meet it too. The world
 //! records the limit for the account from the agent's error, starts no agent on
 //! the account until a minute after the reset, and logs the end of the limit
 //! from the clock ([`crate::Event::LimitReset`]). Both times are in the log, so
 //! a replay holds the same limits, and the store keeps them with the world's
 //! other objects.
 
+use crate::accounts::Pick;
 use crate::effect::Effect;
 use crate::event::Event;
 use crate::model::{Account, AgentState, Limit, Role, Step};
@@ -47,12 +49,8 @@ impl World {
         if a.state == AgentState::Ended || state.limit_reset(a.continued).is_none() {
             return;
         }
-        let Some(runtime) = a.runtime.clone() else {
+        let Some(account) = self.account_of(a) else {
             return;
-        };
-        let account = Account {
-            runtime,
-            machine: a.machine.clone(),
         };
         let opens_ms = at_ms
             .map_or(*reset, |at| at.max(*reset))
@@ -76,32 +74,58 @@ impl World {
     /// The account an effect would start an agent on: the runtime the agent
     /// would run ([`World::chosen`], else the build's default) on the machine
     /// it would run on ([`World::start_machine`]), as [`World::launch`] and the
-    /// harness work them out. A review round starts a reviewer only when none
-    /// runs, from the group that reviews the issue. `None` for an effect that
-    /// starts no agent, and for a start whose runtime is not known.
+    /// harness work them out, under the account the `account` setting picks
+    /// ([`World::account_pick`]); with every listed account limited, the first
+    /// of them, so the start waits. A start that carries on a lost agent's
+    /// session ([`World::resume_of`]) is under that agent's own account, as
+    /// [`World::launch`] starts it, so it waits for that account's reset only.
+    /// A review round starts a reviewer only when none runs, from the group
+    /// that reviews the issue. `None` for an effect that starts no agent, and
+    /// for a start whose runtime is not known.
     pub fn account_of_start(&self, effect: &Effect) -> Option<Account> {
-        let (group, role, issue) = match effect {
+        let (group, role, issue, folder) = match effect {
             Effect::StartAgent {
-                group, role, issue, ..
-            } => (group.clone(), *role, Some(issue)),
+                group,
+                role,
+                issue,
+                folder,
+            } => (group.clone(), *role, Some(issue), folder.as_ref()),
             Effect::StartReview { issue, .. } if self.running(issue, Role::Reviewer).is_none() => {
                 let i = self.issues.get(issue)?;
                 (
                     self.stage_group(i, Step::Review)?,
                     Role::Reviewer,
                     Some(issue),
+                    None,
                 )
             }
-            Effect::Investigate { group } => (group.clone(), Role::Investigator, None),
+            Effect::Investigate { group } => (group.clone(), Role::Investigator, None, None),
             _ => return None,
         };
-        let runtime = self
-            .chosen(&group, role, issue)
+        let machine = self.start_machine(effect)?;
+        let chosen = self.chosen(&group, role, issue);
+        if let Some(resume) = issue
+            .filter(|_| role != Role::Investigator)
+            .and_then(|i| self.resume_of(i, role, &machine, folder, &chosen))
+        {
+            return self
+                .agents
+                .get(&resume.from)
+                .and_then(|a| self.account_of(a));
+        }
+        let runtime = chosen
             .runtime
             .or_else(|| self.catalog.get("runtime").and_then(|c| c.default.clone()))?;
+        let scope = self.agent_scope(&group, issue);
+        let name = match self.account_pick(&scope, role, &runtime, &machine) {
+            Pick::Own => None,
+            Pick::Take(n) => Some(n),
+            Pick::AllLimited(all) => all.into_iter().next(),
+        };
         Some(Account {
             runtime,
-            machine: self.start_machine(effect)?,
+            machine,
+            name,
         })
     }
 

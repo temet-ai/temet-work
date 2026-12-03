@@ -18,6 +18,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
+use temet_work_core::accounts;
 use temet_work_core::files::{self, Authors, File};
 use temet_work_core::ids::{FolderId, GroupId, MachineId, MilestoneId, ProjectId};
 use temet_work_core::model::{AgentSpec, FolderKind, INVESTIGATE_EVERY, Role, Step};
@@ -60,6 +61,8 @@ pub struct Config {
     /// daemon starts and speaks to through a bridge. Read when the daemon
     /// starts.
     pub extensions: Vec<ExtensionConf>,
+    /// The accounts agents may start under, each a runtime's config folder.
+    pub accounts: Vec<AccountConf>,
 }
 
 /// One `[[extension]]`: a runtime or a runner from outside the repository,
@@ -72,6 +75,20 @@ pub struct ExtensionConf {
     pub id: String,
     /// The program and its arguments.
     pub command: Vec<String>,
+}
+
+/// One `[[account]]`: a runtime's sign-in, kept in a config folder of its own
+/// on one machine, which the `account` setting names.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct AccountConf {
+    /// The name the `account` setting uses.
+    pub id: String,
+    /// The runtime it is a sign-in of.
+    pub runtime: String,
+    /// `local`, or the `machine` of a `[[project.checkout]]`.
+    pub machine: String,
+    /// The runtime's config folder for it, a whole path on that machine.
+    pub folder: String,
 }
 
 /// One `[[machine]]`: this machine (`local`) or another with a checkout, the
@@ -149,6 +166,124 @@ impl Config {
             });
         }
         Ok(out)
+    }
+
+    /// Reads the `[[account]]` tables, refusing an unknown key, a duplicate
+    /// or unusable id, a machine that is neither `local` nor a checkout's, a
+    /// folder that is not a whole path, and two accounts in one folder on one
+    /// machine, since one sign-in lives in one folder only.
+    fn accounts(table: &toml::Table, projects: &[ProjectConf]) -> Result<Vec<AccountConf>, String> {
+        let mut known: Vec<&str> = vec![LOCAL];
+        for c in projects.iter().flat_map(|p| &p.checkouts) {
+            if !known.contains(&c.machine.as_str()) {
+                known.push(&c.machine);
+            }
+        }
+        let mut out: Vec<AccountConf> = Vec::new();
+        for a in entries(table, "account")? {
+            let id = id_of(a, "account")?;
+            let at = format!("[[account]] {id}");
+            only(a, "account", &["id", "runtime", "machine", "folder"], &at)?;
+            if id.is_empty() || id.contains(|c: char| c == ',' || c.is_whitespace()) {
+                return Err(format!(
+                    "{at}: an account's id is one word, with no comma or space"
+                ));
+            }
+            if out.iter().any(|o| o.id == id) {
+                return Err(format!("{at} is listed twice"));
+            }
+            let machine = a
+                .get("machine")
+                .map(|v| word(v, &format!("{at} machine")))
+                .transpose()?
+                .unwrap_or_else(|| LOCAL.to_string());
+            if !known.contains(&machine.as_str()) {
+                return Err(format!(
+                    "{at}: no checkout is on machine {machine}; an account's machine is {}",
+                    known.join(", ")
+                ));
+            }
+            let folder = needed(a, "account", "folder", &at)?;
+            if !Path::new(&folder).is_absolute() {
+                return Err(format!(
+                    "{at}: folder is a whole path, such as /home/vimes/.claude-work, not \"{folder}\""
+                ));
+            }
+            let trimmed = |f: &str| f.trim_end_matches('/').to_string();
+            if let Some(o) = out
+                .iter()
+                .find(|o| o.machine == machine && trimmed(&o.folder) == trimmed(&folder))
+            {
+                return Err(format!(
+                    "{at}: account {} has the folder {folder} on {machine} already; one \
+                     sign-in lives in one folder only",
+                    o.id
+                ));
+            }
+            out.push(AccountConf {
+                runtime: needed(a, "account", "runtime", &at)?,
+                id,
+                machine,
+                folder,
+            });
+        }
+        Ok(out)
+    }
+
+    /// The events that bring the world's accounts in line with the file: one
+    /// for each account that is new or changed, and one for each the world
+    /// holds that the file no longer declares. An agent already running keeps
+    /// the account and folder it started with.
+    fn account_events(&self, world: &World) -> Vec<Event> {
+        let mut out: Vec<Event> = world
+            .account_folders
+            .keys()
+            .filter(|name| !self.accounts.iter().any(|a| &a.id == *name))
+            .map(|name| Event::AccountRemoved {
+                account: name.clone(),
+            })
+            .collect();
+        for a in &self.accounts {
+            let now = temet_work_core::model::AccountFolder {
+                runtime: a.runtime.clone(),
+                machine: MachineId::new(&a.machine),
+                folder: a.folder.clone(),
+            };
+            if world.account_folders.get(&a.id) != Some(&now) {
+                out.push(Event::AccountSet {
+                    account: a.id.clone(),
+                    runtime: now.runtime,
+                    machine: now.machine,
+                    folder: now.folder,
+                });
+            }
+        }
+        out
+    }
+
+    /// Each `[[account]]` whose runtime this build lacks or takes no account.
+    fn accounts_refused(&self, runtimes: &settings::Choice) -> Vec<String> {
+        let taking: Vec<&str> = runtimes.accounts.iter().map(String::as_str).collect();
+        self.accounts
+            .iter()
+            .filter(|a| !taking.contains(&a.runtime.as_str()))
+            .map(|a| {
+                let why = if runtimes.allowed.contains(&a.runtime) {
+                    format!("runtime {} takes no account", a.runtime)
+                } else {
+                    format!("runtime {} is not in this build", a.runtime)
+                };
+                format!(
+                    "[[account]] {}: {why}; the runtimes that take one are {}",
+                    a.id,
+                    if taking.is_empty() {
+                        "none in this build".to_string()
+                    } else {
+                        taking.join(", ")
+                    }
+                )
+            })
+            .collect()
     }
 
     /// The events that bring the world's build slots in line with the file:
@@ -681,6 +816,14 @@ fn read_settings(table: &toml::Table, scope: &Scope, out: &mut Wanted) -> Result
         Ok::<(), String>(())
     };
     for (key, value) in table {
+        // `account.codex = [...]` unquoted is TOML's table `account`; it
+        // means the key `account.codex`, as the quoted form does.
+        if let (accounts::ACCOUNT, toml::Value::Table(inner)) = (key.as_str(), value) {
+            for (runtime, value) in inner {
+                read(None, &format!("{key}.{runtime}"), value)?;
+            }
+            continue;
+        }
         if let toml::Value::Table(inner) = value {
             let role = Role::parse(key).map_err(|_| {
                 format!(
@@ -690,7 +833,14 @@ fn read_settings(table: &toml::Table, scope: &Scope, out: &mut Wanted) -> Result
                 )
             })?;
             for (key, value) in inner {
-                read(Some(role), key, value)?;
+                match (key.as_str(), value) {
+                    (accounts::ACCOUNT, toml::Value::Table(lists)) => {
+                        for (runtime, value) in lists {
+                            read(Some(role), &format!("{key}.{runtime}"), value)?;
+                        }
+                    }
+                    _ => read(Some(role), key, value)?,
+                }
             }
             continue;
         }
@@ -731,6 +881,15 @@ fn value_of(key: &str, value: &toml::Value) -> Result<Value, String> {
             Value::Number(u64::try_from(*n).map_err(|_| format!("{key} cannot be {n}"))?)
         }
         toml::Value::String(t) => Value::Text(t.clone()),
+        // A list of account names, kept as one value with commas between.
+        toml::Value::Array(items) if key.split('.').next() == Some(accounts::ACCOUNT) => {
+            let names = items
+                .iter()
+                .map(|v| v.as_str().map(str::to_string))
+                .collect::<Option<Vec<_>>>()
+                .ok_or_else(|| format!("{key} takes a list of account names"))?;
+            Value::Text(names.join(", "))
+        }
         other => return Err(format!("{key} takes a single value, not {other}")),
     };
     settings::check_value(key, &value)?;
@@ -775,7 +934,8 @@ impl Config {
                             .clone(),
                     );
                 }
-                "project" | "area" | "milestone" | "agent" | "group" | "machine" | "extension" => {}
+                "project" | "area" | "milestone" | "agent" | "group" | "machine" | "extension"
+                | "account" => {}
                 other => return Err(files::unknown(File::Machine, "", other)),
             }
         }
@@ -834,6 +994,7 @@ impl Config {
         }
         config.machines = Self::machines(&table, &config.projects)?;
         config.extensions = Self::extensions(&table)?;
+        config.accounts = Self::accounts(&table, &config.projects)?;
         config.check()?;
         Ok(config)
     }
@@ -1544,6 +1705,12 @@ impl Config {
             Ok(w) => w,
             Err(e) => return vec![e],
         };
+        // A setting may name an account the file declares and the world has
+        // not taken in yet.
+        let mut world = world.clone();
+        for e in self.account_events(&world) {
+            world.apply(&e);
+        }
         let mut out: Vec<String> = wanted
             .iter()
             .filter_map(|((scope, _, key), value)| {
@@ -1556,6 +1723,7 @@ impl Config {
         if let Some(c) = world.catalog.get("runtime") {
             out.extend(self.agents.iter().flat_map(|a| agent_refused(a, c)));
             out.extend(self.permissions_refused(&wanted, c));
+            out.extend(self.accounts_refused(c));
         }
         out
     }
@@ -1606,6 +1774,8 @@ impl Config {
         // author, so a value changed while the daemon was stopped holds from
         // the first placement.
         let mut out = self.slot_events(world);
+        // The accounts before the settings that name them.
+        out.extend(self.account_events(world));
         // First, so an issue in the loop of a project removed is never out of
         // its group's scope while the group's new list leaves the project out.
         let groups: BTreeSet<&str> = self.groups.iter().map(|g| g.id.as_str()).collect();

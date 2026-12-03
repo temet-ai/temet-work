@@ -171,6 +171,7 @@ fn an_accounts_usage_limit_is_kept_and_its_end_removes_it() {
     let account = Account {
         runtime: "hex".into(),
         machine: MachineId::new("local"),
+        name: None,
     };
     let mut events = batches();
     // An arbiter on hex whose turn ends on its usage limit: the account is
