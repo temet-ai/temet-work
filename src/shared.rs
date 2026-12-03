@@ -78,10 +78,10 @@ impl Shared {
             .find(|f| f.kind == FOLLOWED && f.key == daemon)?
             .body
             .as_ref()?;
-        let (xid, position) = body.split_once(' ')?;
+        let at: serde_json::Value = serde_json::from_str(body).ok()?;
         Some(Cursor {
-            xid: xid.parse().ok()?,
-            position: position.parse().ok()?,
+            xid: at.get("xid")?.as_u64()?,
+            position: at.get("position")?.as_u64()?,
         })
     }
 
@@ -95,10 +95,14 @@ impl Shared {
         facts.push(Fact {
             kind: FOLLOWED.into(),
             key: self.claims.daemon.clone(),
-            body: Some(format!(
-                "{} {}",
-                self.followed_to.xid, self.followed_to.position
-            )),
+            // JSON, as the store keeps every fact's body.
+            body: Some(
+                serde_json::json!({
+                    "xid": self.followed_to.xid,
+                    "position": self.followed_to.position,
+                })
+                .to_string(),
+            ),
         });
     }
 
