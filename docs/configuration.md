@@ -526,7 +526,9 @@ agents can start under more than one subscription and an agent whose account is 
 limit leaves the next agent free to start under another. Claude Code keeps its sign-in,
 settings and sessions in the folder `CLAUDE_CONFIG_DIR` names, and Codex in the folder
 `CODEX_HOME` names; these are the two runtimes that take an account. An account of `gemini`,
-`opencode` or a runtime this build lacks is refused, naming the runtimes that take one.
+`opencode` or a runtime this build lacks is refused, naming the runtimes that take one. A
+runtime from an `[[extension]]` takes no account either, so an account of one is refused the
+same way.
 
 ```toml
 # ~/.config/temet-work/config.toml

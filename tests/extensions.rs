@@ -119,3 +119,34 @@ fn the_machine_file_reads_an_extension_and_refuses_a_wrong_one() {
         .starts_with("[[extension]] nobby")
     );
 }
+
+/// A runtime from an extension names no config folder variable, so an
+/// `[[account]]` of it is refused when the file is read, never ignored.
+#[test]
+fn an_account_of_a_runtime_from_an_extension_is_refused() {
+    use temet_work::config::Config;
+    let started = temet_work::ext::start(&[runtime("nobby", &[])]).expect("it starts");
+    let parts = temet_work::parts_with_extensions(None, &started).expect("the parts");
+    let world = temet_work_core::world::World {
+        catalog: temet_work_core::host::catalog(&parts),
+        ..Default::default()
+    };
+    assert!(
+        !world.catalog["runtime"]
+            .accounts
+            .contains(&"nobby".to_string()),
+        "{:?}",
+        world.catalog["runtime"].accounts
+    );
+    let file = Config::parse(
+        "[[account]]\nid = \"bursar\"\nruntime = \"nobby\"\nfolder = \"/home/vimes/.nobby-bursar\"\n",
+    )
+    .expect("it parses");
+    let refused = file.build_refused(&world);
+    assert!(
+        refused
+            .iter()
+            .any(|r| r.starts_with("[[account]] bursar: runtime nobby takes no account")),
+        "{refused:?}"
+    );
+}
