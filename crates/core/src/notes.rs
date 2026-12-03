@@ -70,9 +70,8 @@ impl World {
         }
         if text.len() > NOTE_BYTES {
             return Err(format!(
-                "a note holds at most {NOTE_BYTES} bytes and this one has {}: write what you \
-                 found and point at the code with temet-work show PROJECT PATH or temet-work \
-                 search PROJECT PATTERN instead of pasting it",
+                "a note holds at most {NOTE_BYTES} bytes, what the database can index, and this \
+                 one has {}",
                 text.len()
             ));
         }

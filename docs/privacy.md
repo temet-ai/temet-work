@@ -118,7 +118,7 @@ problem line goes: standard error, `status`, the desktop app and, when a project
 A note (`temet-work note`, `docs/commands.md`) is stored in the database with its issue, kind,
 the stage and review round it was written in, the writer's agent id and Claude Code session
 id, and the commit at the head of each of the issue's pull requests then. Its text holds what
-the writer wrote, at most 16,000 bytes. A note is never changed or deleted; a later note may
+the writer wrote, at most 1,000,000 bytes. A note is never changed or deleted; a later note may
 replace it, and reads leave the replaced one out. It goes to the agents that need it in their
 briefs and messages, and so to their model's provider, and to whoever runs `temet-work notes`
 or `temet-work issue` on the issue, or searches the notes, on the daemon's socket or through

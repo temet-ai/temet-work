@@ -430,9 +430,7 @@ fn recording_notes(issue: &IssueId, role: Role) -> Vec<Part> {
          on standard input:\n\
          temet-work note {issue} --kind result|finding|tried|handoff - <<'NOTE'\n\
          <the note>\n\
-         NOTE\n\
-         A note holds at most 16,000 bytes: point at code with temet-work show or temet-work \
-         search instead of pasting it.\n"
+         NOTE\n"
     ))]
 }
 
