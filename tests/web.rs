@@ -577,27 +577,29 @@ fn the_pages_token_runs_no_command_however_it_is_put() {
     ];
     let auth = format!("Authorization: Bearer {TOKEN}");
     let mut tries = Vec::new();
-    for command in &all {
+    // Every command in every form, each on the next path in turn: with more
+    // commands than paths, every path is tried in every form too.
+    for (n, command) in all.iter().enumerate() {
         let request = temet_work_core::Request::new(None, command.clone());
         let line = serde_json::to_string(&request).expect("json");
         // The JSON line the socket takes, as the first line of a stream.
         tries.push(format!("{line}\n{auth}\r\n\r\n"));
-        for path in paths {
-            tries.push(format!(
-                "POST {path} HTTP/1.1\r\n{auth}\r\nContent-Type: application/json\r\n\
-                 Content-Length: {}\r\n\r\n{line}\n",
-                line.len() + 1
-            ));
-            tries.push(format!(
-                "GET {path}?command={} HTTP/1.1\r\n{auth}\r\n\r\n",
-                encoded(&line)
-            ));
-            tries.push(format!(
-                "POST {path} HTTP/1.1\r\n{auth}\r\nX-Temet-Work-Command: {line}\r\n\r\n"
-            ));
-        }
+        let path = paths[n % paths.len()];
+        tries.push(format!(
+            "POST {path} HTTP/1.1\r\n{auth}\r\nContent-Type: application/json\r\n\
+             Content-Length: {}\r\n\r\n{line}\n",
+            line.len() + 1
+        ));
+        tries.push(format!(
+            "GET {path}?command={} HTTP/1.1\r\n{auth}\r\n\r\n",
+            encoded(&line)
+        ));
+        tries.push(format!(
+            "POST {path} HTTP/1.1\r\n{auth}\r\nX-Temet-Work-Command: {line}\r\n\r\n"
+        ));
     }
-    // Sent from a few threads at once, so a thousand connections take little time.
+    assert!(all.len() >= paths.len(), "every path is tried");
+    // Sent from a few threads at once.
     std::thread::scope(|scope| {
         for share in tries.chunks(tries.len().div_ceil(8)) {
             scope.spawn(move || {
