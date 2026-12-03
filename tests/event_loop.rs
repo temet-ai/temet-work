@@ -658,3 +658,66 @@ fn a_daemon_with_no_store_refuses_a_record_it_could_not_read_back() {
         assert!(why.contains("keeps no store"), "{why}");
     }
 }
+
+#[test]
+fn a_follower_hears_a_lease_that_was_not_renewed_lapse() {
+    use temet_work_core::ids::{MachineId, ProjectId};
+    use temet_work_core::model::{ClientLease, LeaseHolder};
+    let at = path("leases");
+    let ankh = ProjectId::new("ankh");
+    let added = Event::ProjectAdded {
+        project: ankh.clone(),
+        tracker: "fake".into(),
+        name: "ankh-morpork/watch".into(),
+        code_host: None,
+        repo: None,
+    };
+    start_on(&at, World::replay([&added]).0, vec![]);
+    let mut follower = watch(&at);
+    // Taken for 50 ms, and never renewed.
+    let (reply, _) = timed(
+        &at,
+        Command::TakeLease {
+            project: ankh.clone(),
+            kind: "drive".into(),
+            key: "morpork".into(),
+            holder: LeaseHolder {
+                machine: MachineId::new("morpork"),
+                pid: 4242,
+            },
+            for_ms: 50,
+        },
+    );
+    let Reply::Leases { leases } = &reply else {
+        panic!("{reply:?}")
+    };
+    let taken = leases[0].clone();
+    assert_eq!(taken.epoch, 1);
+    // The follower hears the take, then, once its term passes, the lapse:
+    // the lease with no holder, at the term it passed.
+    let lapsed = Reply::Leases {
+        leases: vec![ClientLease {
+            holder: None,
+            ..taken.clone()
+        }],
+    };
+    let until = Instant::now() + Duration::from_secs(2);
+    let mut heard: Vec<Reply> = Vec::new();
+    while !heard.contains(&lapsed) {
+        let Some(line) = line_within(
+            &mut follower,
+            until.saturating_duration_since(Instant::now()),
+        ) else {
+            break;
+        };
+        heard.push(serde_json::from_str(&line).expect("a reply"));
+    }
+    let take_at = heard.iter().position(|r| *r == reply);
+    let lapse_at = heard.iter().position(|r| *r == lapsed);
+    assert!(
+        matches!((take_at, lapse_at), (Some(t), Some(l)) if t < l),
+        "{heard:?}"
+    );
+    let (now, _) = timed(&at, Command::Leases { project: ankh });
+    assert_eq!(now, Reply::Leases { leases: vec![] });
+}

@@ -78,6 +78,13 @@ pub enum Reply {
         /// The text; none when there is none, and in the news of a keep.
         text: Option<String>,
     },
+    /// Leases, for `take_lease`, `renew_lease` and `leases`; a client that
+    /// follows the view is sent one, with the lease alone, for each lease
+    /// taken, given or lapsed, the last two with no holder ([`news`]).
+    Leases {
+        /// The leases, by kind and key; empty when there are none.
+        leases: Vec<crate::model::ClientLease>,
+    },
 }
 
 /// What a client that follows the view hears of `event` once it is kept,
@@ -96,6 +103,11 @@ pub fn news(event: &crate::Event) -> Option<Reply> {
         }),
         crate::Event::StepsImported { steps, .. } => Some(Reply::Steps {
             steps: steps.clone(),
+        }),
+        crate::Event::LeaseTaken { lease }
+        | crate::Event::LeaseGiven { lease }
+        | crate::Event::LeaseLapsed { lease } => Some(Reply::Leases {
+            leases: vec![lease.clone()],
         }),
         _ => crate::records::news(event),
     }

@@ -191,6 +191,10 @@ impl Command {
             Self::Records { .. } => "records",
             Self::KeepText { .. } => "keep_text",
             Self::Text { .. } => "text",
+            Self::TakeLease { .. } => "take_lease",
+            Self::RenewLease { .. } => "renew_lease",
+            Self::GiveLease { .. } => "give_lease",
+            Self::Leases { .. } => "leases",
             Self::Timeline { .. } => "timeline",
             Self::Decisions { .. } => "decisions",
             Self::Overturn { .. } => "overturn",
@@ -232,6 +236,7 @@ impl Command {
                 | Self::Steps { .. }
                 | Self::Records { .. }
                 | Self::Text { .. }
+                | Self::Leases { .. }
                 | Self::Timeline { .. }
                 | Self::Decisions { .. }
         )

@@ -126,6 +126,9 @@ impl World {
             E::RecordRemoved { project: p, .. } | E::TextKept { project: p, .. } => {
                 crate::records::stream_of(p)
             }
+            E::LeaseTaken { lease } | E::LeaseGiven { lease } | E::LeaseLapsed { lease } => {
+                project(&lease.project)
+            }
             E::DecisionOverturned { decision, .. } => self
                 .decisions
                 .get(decision)

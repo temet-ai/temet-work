@@ -41,36 +41,51 @@ type Key = (IssueId, u32);
 /// and by when it passes, so the lease loop reads only those that passed.
 /// It is not built from events alone: a renewal moves a lease on in memory
 /// and writes nothing, so a step's record keeps the lease of its start or
-/// its last change.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct Leases {
-    until: BTreeMap<Key, u64>,
-    due: BTreeSet<(u64, Key)>,
+/// its last change. A project's client leases are kept the same way, by
+/// their own key ([`crate::leases::Terms`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Leases<K = Key> {
+    until: BTreeMap<K, u64>,
+    due: BTreeSet<(u64, K)>,
 }
 
-impl Leases {
+impl<K> Default for Leases<K> {
+    fn default() -> Self {
+        Self {
+            until: BTreeMap::new(),
+            due: BTreeSet::new(),
+        }
+    }
+}
+
+impl<K: Ord + Clone> Leases<K> {
     /// The lease of `key`, if it has one.
-    pub fn of(&self, key: &Key) -> Option<u64> {
+    pub fn of(&self, key: &K) -> Option<u64> {
         self.until.get(key).copied()
     }
 
     /// Moves the lease of `key` on to `until`, or keeps it when it runs
     /// later already.
-    fn raise(&mut self, key: &Key, until: u64) {
+    pub(crate) fn raise(&mut self, key: &K, until: u64) {
         let at = self.of(key).map_or(until, |kept| kept.max(until));
-        self.remove(key);
-        self.until.insert(key.clone(), at);
-        self.due.insert((at, key.clone()));
+        self.set(key, at);
     }
 
-    fn remove(&mut self, key: &Key) {
+    /// Sets the lease of `key` to `until`, earlier or later than it was.
+    pub(crate) fn set(&mut self, key: &K, until: u64) {
+        self.remove(key);
+        self.until.insert(key.clone(), until);
+        self.due.insert((until, key.clone()));
+    }
+
+    pub(crate) fn remove(&mut self, key: &K) {
         if let Some(at) = self.until.remove(key) {
             self.due.remove(&(at, key.clone()));
         }
     }
 
-    /// The steps whose lease passed by `now_ms`, first passed first.
-    fn passed(&self, now_ms: u64) -> impl Iterator<Item = &Key> {
+    /// The keys whose lease passed by `now_ms`, first passed first.
+    pub(crate) fn passed(&self, now_ms: u64) -> impl Iterator<Item = &K> {
         self.due
             .iter()
             .take_while(move |(at, _)| *at <= now_ms)
@@ -78,13 +93,13 @@ impl Leases {
     }
 
     /// When the next lease after `now_ms` passes.
-    fn next_after(&self, now_ms: u64) -> Option<u64> {
+    pub(crate) fn next_after(&self, now_ms: u64) -> Option<u64> {
         self.due.iter().map(|(at, _)| *at).find(|at| *at > now_ms)
     }
 
-    /// Keeps only the leases of the steps `keep` is true for.
-    fn retain(&mut self, keep: impl Fn(&Key) -> bool) {
-        let gone: Vec<Key> = self.until.keys().filter(|k| !keep(k)).cloned().collect();
+    /// Keeps only the leases of the keys `keep` is true for.
+    pub(crate) fn retain(&mut self, keep: impl Fn(&K) -> bool) {
+        let gone: Vec<K> = self.until.keys().filter(|k| !keep(k)).cloned().collect();
         for k in &gone {
             self.remove(k);
         }
@@ -242,7 +257,7 @@ impl World {
 
     /// Whether this daemon's work on `project` goes on: nothing paused it,
     /// there or everywhere.
-    fn works_on(&self, project: &ProjectId) -> bool {
+    pub(crate) fn works_on(&self, project: &ProjectId) -> bool {
         self.claims
             .as_ref()
             .is_none_or(|c| c.paused.is_none() && !c.paused_projects.contains_key(project))

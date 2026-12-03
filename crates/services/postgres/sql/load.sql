@@ -36,6 +36,7 @@ UNION ALL SELECT 'record_versions', '', project, NULL, version::text
     FROM temet_work.record_versions
 UNION ALL SELECT 'texts', '', project || ' ' || key, NULL, json_build_object('project', project,
     'key', key, 'version', version, 'at_ms', at_ms, 'text', NULL)::text FROM temet_work.texts
+UNION ALL SELECT 'leases', kind, project || '#' || key, NULL, body::text FROM temet_work.leases
 UNION ALL SELECT 'streams', '', s.stream, s.seq, '' FROM temet_work.streams s
 UNION ALL SELECT 'after', '', pg_snapshot_xmin(pg_current_snapshot())::text, NULL, ''
 UNION ALL SELECT 'notes', n.kind, n.id::text, n.round, n.body::text FROM temet_work.notes n

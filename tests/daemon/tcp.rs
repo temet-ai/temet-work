@@ -541,11 +541,15 @@ fn variant(command: &Command) -> usize {
         Command::Records { .. } => 49,
         Command::KeepText { .. } => 50,
         Command::Text { .. } => 51,
+        Command::TakeLease { .. } => 52,
+        Command::RenewLease { .. } => 53,
+        Command::GiveLease { .. } => 54,
+        Command::Leases { .. } => 55,
     }
 }
 
 /// How many variants [`variant`] numbers.
-const VARIANTS: usize = 52;
+const VARIANTS: usize = 56;
 
 /// One command of each variant, in [`variant`]'s order. Each is one that a
 /// second sending answers as the first did: a read, or a change refiner-1 may
@@ -796,6 +800,32 @@ fn one_of_each() -> Vec<Command> {
         Command::Text {
             project: ankh.clone(),
             key: "step/6/1/gathered".into(),
+        },
+        Command::TakeLease {
+            project: ProjectId::new("ankh"),
+            kind: "drive".into(),
+            key: "morpork".into(),
+            holder: temet_work_core::model::LeaseHolder {
+                machine: temet_work_core::ids::MachineId::new("morpork"),
+                pid: 4242,
+            },
+            for_ms: 180_000,
+        },
+        Command::RenewLease {
+            project: ProjectId::new("ankh"),
+            kind: "drive".into(),
+            key: "morpork".into(),
+            epoch: 1,
+            for_ms: 180_000,
+        },
+        Command::GiveLease {
+            project: ProjectId::new("ankh"),
+            kind: "drive".into(),
+            key: "morpork".into(),
+            epoch: 1,
+        },
+        Command::Leases {
+            project: ProjectId::new("ankh"),
         },
     ];
     assert_eq!(

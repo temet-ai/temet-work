@@ -182,6 +182,17 @@ WITH wanted AS (
     ON CONFLICT (project, key) DO UPDATE SET version = excluded.version,
         at_ms = excluded.at_ms, text = coalesce(excluded.text, temet_work.texts.text),
         updated_at = excluded.updated_at, position = excluded.position, seq = excluded.seq
+), put_leases AS (
+    INSERT INTO temet_work.leases (project, kind, key, machine, pid, epoch, until_ms, body,
+        updated_at, position, seq)
+    SELECT body ->> 'project', body ->> 'kind', body ->> 'key', body -> 'holder' ->> 'machine',
+        (body -> 'holder' ->> 'pid')::bigint, (body ->> 'epoch')::bigint,
+        (body ->> 'until_ms')::bigint, body, now(), position, seq
+    FROM puts WHERE tbl = 'leases'
+    ON CONFLICT (project, kind, key) DO UPDATE SET machine = excluded.machine,
+        pid = excluded.pid, epoch = excluded.epoch, until_ms = excluded.until_ms,
+        body = excluded.body, updated_at = excluded.updated_at, position = excluded.position,
+        seq = excluded.seq
 ), put_notes AS (
     -- A note is written once and never changed: the same id again keeps the first.
     INSERT INTO temet_work.notes (id, issue, kind, stage, round, session, at, body, position, seq)
@@ -231,6 +242,9 @@ WITH wanted AS (
     DELETE FROM temet_work.texts t USING dels d
     WHERE d.tbl = 'texts' AND t.project = regexp_replace(d.key, ' [^ ]*$', '')
         AND t.key = substring(d.key FROM '[^ ]*$')
+), del_leases AS (
+    DELETE FROM temet_work.leases t USING dels d
+    WHERE d.tbl = 'leases' AND t.kind = d.kind AND t.project || '#' || t.key = d.key
 )
 SELECT
     (SELECT ok FROM ok) AS ok,

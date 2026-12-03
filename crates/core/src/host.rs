@@ -388,6 +388,11 @@ pub struct Host {
     /// check: this daemon came to decide for them, and their last holder kept
     /// its renewals in its memory alone.
     raise: BTreeSet<crate::ids::IssueId>,
+    /// The projects whose held client leases are to be given a whole term
+    /// at the next lease check: this daemon came to keep their leases, and
+    /// their last keeper kept the renewals in its memory alone
+    /// ([`World::raise_client_leases`]). `raise_all` raises every project's.
+    raise_projects: BTreeSet<crate::ids::ProjectId>,
     /// The streams this daemon gained the claim on since the last batch,
     /// whose rows the next batch writes whole: the daemon that held them
     /// before may have stopped before it wrote its last changes.
@@ -479,6 +484,7 @@ impl Host {
             followed_parked: Vec::new(),
             raise_all: true,
             raise: BTreeSet::new(),
+            raise_projects: BTreeSet::new(),
             gained: BTreeSet::new(),
         };
         host.notices = host.parts.iter().any(|p| p.delivers_notices());
@@ -579,6 +585,17 @@ impl Host {
         &self.world
     }
 
+    /// The world, for a command that changes what it keeps in memory alone,
+    /// as a lease's renewal does.
+    pub(crate) fn world_mut(&mut self) -> &mut World {
+        &mut self.world
+    }
+
+    /// Moves the world's clock on to `now_ms`, never back.
+    pub(crate) fn at_least(&mut self, now_ms: u64) {
+        self.world.clock.now_ms = self.world.clock.now_ms.max(now_ms);
+    }
+
     /// Renews the lease of each of `steps` that `machine` runs
     /// ([`World::renew_steps`]), in memory: it logs no event and writes no
     /// row.
@@ -650,11 +667,31 @@ impl Host {
         if self.raise_all {
             self.raise_all = false;
             self.raise.clear();
+            self.raise_projects.clear();
             self.world.raise_leases(now_ms, None);
-        } else if !self.raise.is_empty() {
+            self.world.raise_client_leases(now_ms, None);
+            return;
+        }
+        if !self.raise.is_empty() {
             let issues = std::mem::take(&mut self.raise);
             self.world.raise_leases(now_ms, Some(&issues));
         }
+        if !self.raise_projects.is_empty() {
+            let projects = std::mem::take(&mut self.raise_projects);
+            self.world.raise_client_leases(now_ms, Some(&projects));
+        }
+    }
+
+    /// Ends each client lease whose term passed by `now_ms`
+    /// ([`World::lapsed_leases`]), after giving a whole term to each held
+    /// lease this daemon has just loaded or come to keep.
+    pub(crate) fn lapse_leases(&mut self, now_ms: u64) -> Result<(), String> {
+        self.raise_leases(now_ms);
+        let lapsed = self.world.lapsed_leases(now_ms);
+        if lapsed.is_empty() {
+            return Ok(());
+        }
+        self.run(now_ms, lapsed.into_iter().rev().map(Step::Event).collect())
     }
 
     /// Ends as lost each step whose lease passed by `now_ms`
@@ -731,13 +768,31 @@ impl Host {
             .filter(|i| self.world.keeps_steps(i))
             .cloned()
             .collect();
+        // So do the held leases of each project it now keeps the leases of.
+        let held: BTreeSet<crate::ids::ProjectId> = self
+            .world
+            .client_leases
+            .values()
+            .filter(|l| l.holder.is_some())
+            .map(|l| l.project.clone())
+            .collect();
+        let leases_before: BTreeSet<crate::ids::ProjectId> = held
+            .iter()
+            .filter(|p| self.world.keeps_leases(p))
+            .cloned()
+            .collect();
         self.world.claims = claims;
         let world = &self.world;
         self.raise.extend(
             open.into_iter()
                 .filter(|i| !kept_before.contains(i) && world.keeps_steps(i)),
         );
+        self.raise_projects.extend(
+            held.into_iter()
+                .filter(|p| !leases_before.contains(p) && world.keeps_leases(p)),
+        );
         self.world.drop_undecided_leases();
+        self.world.drop_unkept_lease_terms();
     }
 
     /// Applies `event`, which another daemon committed at `at_ms`, without
@@ -923,7 +978,7 @@ impl Host {
     /// Logs and applies `event`, then carries out everything it leads to, and
     /// ends the investigations that it ended (`World::investigation_events`).
     pub fn handle(&mut self, now_ms: u64, event: Event) -> Result<(), String> {
-        self.world.clock.now_ms = self.world.clock.now_ms.max(now_ms);
+        self.at_least(now_ms);
         self.run(now_ms, vec![Step::Event(event)])?;
         self.investigations(now_ms, false)
     }
@@ -1390,6 +1445,7 @@ impl Host {
             self.investigations(now_ms, false)?;
         }
         self.lapse_steps(now_ms)?;
+        self.lapse_leases(now_ms)?;
         self.recover(now_ms)?;
         self.report_blocked();
         self.report_parts();
@@ -1411,6 +1467,7 @@ impl Host {
             .chain(self.world.investigation_due_ms(now_ms))
             .chain(self.world.limit_due_ms(now_ms))
             .chain(self.world.step_due_ms(now_ms))
+            .chain(self.world.lease_due_ms(now_ms))
             .min();
         Ok(Flushed {
             batch,
@@ -1495,6 +1552,7 @@ impl Host {
         world.clock = now.clock;
         world.claims = now.claims.clone();
         world.drop_undecided_leases();
+        world.drop_unkept_lease_terms();
         self.raise_all = true;
         self.snapshot = Snapshot::of(&world);
         self.world = world;
