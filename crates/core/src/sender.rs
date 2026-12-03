@@ -180,6 +180,12 @@ impl Command {
             Self::Notes { .. } => "notes",
             Self::SetWorkflow { .. } => "set_workflow",
             Self::Workflow { .. } => "workflow",
+            Self::StartStep { .. } => "start_step",
+            Self::ChangeStep { .. } => "change_step",
+            Self::EndStep { .. } => "end_step",
+            Self::RenewSteps { .. } => "renew_steps",
+            Self::Steps { .. } => "steps",
+            Self::ImportSteps { .. } => "import_steps",
             Self::Timeline { .. } => "timeline",
             Self::Decisions { .. } => "decisions",
             Self::Overturn { .. } => "overturn",
@@ -218,6 +224,7 @@ impl Command {
                 | Self::Settings { .. }
                 | Self::Notes { .. }
                 | Self::Workflow { .. }
+                | Self::Steps { .. }
                 | Self::Timeline { .. }
                 | Self::Decisions { .. }
         )

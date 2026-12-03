@@ -140,6 +140,20 @@ whoever sends `workflow` on the daemon's socket, through `temet-work relay` or o
 the token, and to every client that follows the view (`watch`) when it is set. No agent's
 brief or message carries it, and the view does not.
 
+An issue's steps (`start_step`, `docs/commands.md`) are stored in the database, one row per
+step in `temet_work.steps`: the stage's name, whether it is a session or a command, the name
+of the machine that runs it, when it started and ended, until when its machine last renewed
+it, how it ended (the id of a note, or that it was lost, stopped or failed, with the reason the
+client gave), and the body as the client sent and changed it, at most 64 KiB of JSON, whatever
+it holds. An imported step also keeps the machine and number it had there. Each start, change,
+end and loss is also an event in the event log, with the same record; a renewal is not. The
+core reads none of the body. Nothing deletes a step except a later `import_steps` for the same
+issue, which numbers the imported ones again. Every daemon on the database loads every issue's
+steps and keeps them in memory. They go to whoever sends `steps` on the daemon's socket,
+through `temet-work relay` or over TCP with the token, and to every client that follows the
+view (`watch`) when one is started, changed, ended or lost. No agent's brief or message carries
+them, and the view does not.
+
 The database has a schema of views, `temet_work_read`, for the role `temet_work_read`, which
 may read them and nothing else: each issue's stage and title, each note with its text, each
 decision, and each event's time, stream, kind, project, issue and agent without its body. A

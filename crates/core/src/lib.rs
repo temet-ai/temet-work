@@ -35,6 +35,7 @@ pub mod sender;
 pub mod settings;
 pub mod socket;
 mod stages;
+pub mod steps;
 pub mod stream;
 pub mod text;
 pub mod trial;

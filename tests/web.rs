@@ -372,6 +372,12 @@ fn index(c: &Command) -> usize {
         Command::Decisions { .. } => 38,
         Command::SetWorkflow { .. } => 39,
         Command::Workflow { .. } => 40,
+        Command::StartStep { .. } => 41,
+        Command::ChangeStep { .. } => 42,
+        Command::EndStep { .. } => 43,
+        Command::RenewSteps { .. } => 44,
+        Command::Steps { .. } => 45,
+        Command::ImportSteps { .. } => 46,
     }
 }
 
@@ -548,6 +554,38 @@ fn commands() -> Vec<Command> {
         Command::Workflow {
             issue: None,
             project: Some(watch()),
+        },
+        Command::StartStep {
+            issue: issue(),
+            stage: "plan".into(),
+            kind: temet_work_core::model::StepKind::Session,
+            machine: temet_work_core::ids::MachineId::new("morpork"),
+            body: serde_json::Map::new(),
+            again: false,
+        },
+        Command::ChangeStep {
+            issue: issue(),
+            step: 1,
+            set: serde_json::Map::new(),
+        },
+        Command::EndStep {
+            issue: issue(),
+            step: 1,
+            result: temet_work_core::model::StepResult::Stopped(()),
+        },
+        Command::RenewSteps {
+            machine: temet_work_core::ids::MachineId::new("morpork"),
+            steps: Vec::new(),
+        },
+        Command::Steps {
+            issue: None,
+            project: Some(watch()),
+            open: true,
+        },
+        Command::ImportSteps {
+            issue: issue(),
+            machine: temet_work_core::ids::MachineId::new("morpork"),
+            steps: Vec::new(),
         },
     ]
 }

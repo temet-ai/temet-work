@@ -12,7 +12,8 @@ use ::store::core::ids::{
 };
 use ::store::core::model::{
     Account, AccountFolder, Agent, Area, Channel, Decision, DecisionKind, Folder, FolderKind,
-    Group, Investigation, Issue, IssueWorkflow, Limit, Note, Plan, Project, Review, Role, Rule,
+    Group, Investigation, Issue, IssueStep, IssueWorkflow, Limit, Note, Plan, Project, Review,
+    Role, Rule,
 };
 use ::store::core::settings::{Entry, Key, Scope};
 use ::store::core::write::WriteRecord;
@@ -108,6 +109,12 @@ pub(crate) fn place(key: &ObjectKey) -> Place {
         ObjectKey::Write(id) => row("writes", id),
         ObjectKey::Note(id) => row("notes", id),
         ObjectKey::Workflow(i) => row("workflows", i),
+        ObjectKey::Step(i, n) => Place {
+            table: "steps",
+            kind: String::new(),
+            key: i.to_string(),
+            round: Some(i64::from(*n)),
+        },
     }
 }
 
@@ -194,6 +201,7 @@ pub(crate) fn put(key: &ObjectKey, object: &Object) -> Result<(Place, String), S
             to(v)?
         }
         Object::Workflow(v) => to(v)?,
+        Object::Step(v) => to(v)?,
     };
     Ok((at, body.to_string()))
 }
@@ -330,6 +338,13 @@ pub(crate) fn get(
         ("workflows", _) => (
             ObjectKey::Workflow(issue_id(key)?),
             Object::Workflow(from::<IssueWorkflow>(v)?),
+        ),
+        ("steps", _) => (
+            ObjectKey::Step(
+                issue_id(key)?,
+                u32::try_from(round.ok_or_else(bad)?).map_err(|e| e.to_string())?,
+            ),
+            Object::Step(from::<IssueStep>(v)?),
         ),
         ("rules", _) => (
             ObjectKey::Rule(RuleId(key.parse().map_err(|_| bad())?)),
@@ -512,6 +527,31 @@ mod tests {
                     planned: true,
                     runs: true,
                     at_ms: 1_764_770_000_000,
+                }),
+            ),
+            (
+                ObjectKey::Step(twelve.clone(), 3),
+                Object::Step(IssueStep {
+                    issue: twelve.clone(),
+                    step: 3,
+                    stage: "plan".into(),
+                    kind: ::store::core::model::StepKind::Session,
+                    machine: MachineId::new("lamp"),
+                    started_ms: 1_764_770_000_000,
+                    ended_ms: Some(1_764_770_060_000),
+                    until_ms: Some(1_764_770_180_000),
+                    result: Some(::store::core::model::StepResult::Failed(
+                        "the clacks went down".into(),
+                    )),
+                    again: true,
+                    was: Some(::store::core::model::WasStep {
+                        machine: MachineId::new("mac"),
+                        step: 9,
+                    }),
+                    body: json!({"tab": 3, "prompt": "Ring the bell"})
+                        .as_object()
+                        .cloned()
+                        .unwrap_or_default(),
                 }),
             ),
             (

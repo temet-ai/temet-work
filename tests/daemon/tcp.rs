@@ -530,11 +530,17 @@ fn variant(command: &Command) -> usize {
         Command::Decisions { .. } => 38,
         Command::SetWorkflow { .. } => 39,
         Command::Workflow { .. } => 40,
+        Command::StartStep { .. } => 41,
+        Command::ChangeStep { .. } => 42,
+        Command::EndStep { .. } => 43,
+        Command::RenewSteps { .. } => 44,
+        Command::Steps { .. } => 45,
+        Command::ImportSteps { .. } => 46,
     }
 }
 
 /// How many variants [`variant`] numbers.
-const VARIANTS: usize = 41;
+const VARIANTS: usize = 47;
 
 /// One command of each variant, in [`variant`]'s order. Each is one that a
 /// second sending answers as the first did: a read, or a change refiner-1 may
@@ -720,6 +726,38 @@ fn one_of_each() -> Vec<Command> {
         Command::Workflow {
             issue: Some(IssueId::new("ankh", "1")),
             project: None,
+        },
+        Command::StartStep {
+            issue: IssueId::new("ankh", "1"),
+            stage: "plan".into(),
+            kind: temet_work_core::model::StepKind::Session,
+            machine: temet_work_core::ids::MachineId::new("morpork"),
+            body: serde_json::Map::new(),
+            again: false,
+        },
+        Command::ChangeStep {
+            issue: IssueId::new("ankh", "1"),
+            step: 1,
+            set: serde_json::Map::new(),
+        },
+        Command::EndStep {
+            issue: IssueId::new("ankh", "1"),
+            step: 1,
+            result: temet_work_core::model::StepResult::Stopped(()),
+        },
+        Command::RenewSteps {
+            machine: temet_work_core::ids::MachineId::new("morpork"),
+            steps: Vec::new(),
+        },
+        Command::Steps {
+            issue: None,
+            project: Some(ProjectId::new("ankh")),
+            open: true,
+        },
+        Command::ImportSteps {
+            issue: IssueId::new("ankh", "1"),
+            machine: temet_work_core::ids::MachineId::new("morpork"),
+            steps: Vec::new(),
         },
     ];
     assert_eq!(

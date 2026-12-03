@@ -258,7 +258,9 @@ while they do not. Each follower's first view is built for its own request; the 
 slowly gets the latest view, not each one in between. The desktop app follows the view this
 way; the command line has no `watch`. Between the views, a follower is sent a `workflow`
 reply holding the one workflow each time a client sets an issue's workflow (see "An issue's
-workflow"), whichever daemon on the database kept it. A follower so slow that it misses one
+workflow"), and a `steps` reply holding the one step each time a step is started, changed,
+ended or lost (see "An issue's steps"), whichever daemon on the database kept it. A follower
+so slow that it misses one
 has its connection closed, and follows again from a new view.
 
 `temet-work mcp [--allow read|act]` serves the same views and commands as MCP tools over
@@ -1136,6 +1138,71 @@ reading the workflow.
 The list is empty when none is kept. Anyone who may read the view may read a workflow. Each
 set kept is an event, and a client that follows the view (`watch`) is sent the same reply
 with the one workflow in it.
+
+## An issue's steps
+
+A step is one run of a stage of an issue's workflow: one session or one command. An outside
+client such as a terminal front end starts and ends steps through the daemon, so every machine
+that reaches it sees one numbering and no stage runs twice at once. The daemon keeps each
+step's `body` as the client sent it and reads none of it. None of these commands is on the
+command line or in `temet-work mcp`; a client sends them on the socket, through `temet-work
+relay`, or over TCP with the token. Times are in milliseconds since 1970.
+
+```
+{"by":null,"command":{"command":"start_step","issue":{"project":"ankh","key":"6"},"stage":"plan","kind":"session","machine":"morpork","body":{"tab":3},"again":false}}
+{"by":null,"command":{"command":"change_step","issue":{"project":"ankh","key":"6"},"step":1,"set":{"acted":true,"tab":null}}}
+{"by":null,"command":{"command":"end_step","issue":{"project":"ankh","key":"6"},"step":1,"result":{"note":"0193a0c4-5b6e-7f00-8000-000000000001"}}}
+{"by":null,"command":{"command":"renew_steps","machine":"morpork","steps":[{"issue":{"project":"ankh","key":"6"},"step":1}]}}
+{"by":null,"command":{"command":"steps","issue":{"project":"ankh","key":"6"}}}
+{"by":null,"command":{"command":"steps","project":"ankh"}}
+{"by":null,"command":{"command":"steps","project":"ankh","open":true}}
+```
+
+`start_step` gives the step the issue's next number, from 1, and answers it:
+
+```
+{"reply":"steps","steps":[{"issue":{"project":"ankh","key":"6"},"step":1,"stage":"plan","kind":"session","machine":"morpork","started_ms":1764770000000,"ended_ms":null,"until_ms":1764770180000,"result":null,"again":false,"was":null,"body":{"tab":3}}]}
+```
+
+`stage` is the client's own name for the stage, compared as it is. `kind` is `session` or
+`command`. `again` is `true` when a person asked to run the stage again. A start is refused,
+naming the step in the way (`step 1`), while a step of the same stage on the issue has no
+result and its `until_ms` has not passed; and, unless `again`, when the stage's last step
+started under 60 s ago. A new step's `until_ms` is its start plus three minutes.
+
+`change_step` sets top-level fields of the step's body; `null` removes one, and a field it does
+not name stays. It still applies after the step has ended. `end_step` ends the step with its
+result: `{"note":"<id>"}`, `{"lost":null}`, `{"stopped":null}` or `{"failed":"why"}`. A step ends
+once; the same result again changes nothing, and another is refused. Both answer a `steps`
+reply with the one step.
+
+`renew_steps` is the machine's word that it still runs the steps it names. It sets each one's
+`until_ms` three minutes on, answers `done` naming the steps it renewed and why it renewed any
+other, and makes no event. A step on another machine, a step that has ended, and a step of an
+issue another daemon on the database holds are not renewed. The daemon ends a step whose
+`until_ms` has passed as `{"lost":null}`.
+
+`steps` reads one issue's steps, every step of a project's issues, or with `open` only those
+with no result, in one `steps` reply, from the daemon's memory. Anyone who may read the view
+may read steps.
+
+`import_steps` is for the one-time move of the steps each machine kept before the daemon
+did:
+
+```
+{"by":null,"command":{"command":"import_steps","issue":{"project":"ankh","key":"6"},"machine":"morpork","steps":[{"step":4,"stage":"plan","kind":"command","started_ms":1764770000000,"ended_ms":1764770060000,"result":{"failed":"why"},"body":{}}]}}
+```
+
+It merges the machine's steps with those already imported for the issue, replacing that
+machine's earlier import, numbers them all again from 1 in order of `started_ms`, and answers
+every step of the issue. Each keeps where it came from in `was`, as `{"machine":"morpork",
+"step":4}`. It is refused once the issue has a step started on the daemon.
+
+Each of these but `steps` is refused, with the reason, when the sender is an agent or does not
+carry the person token, and each that names one issue when the issue is not one the daemon
+holds. A
+body over 65,536 bytes as JSON is refused with its size. Each start, change, end and loss is an
+event, and a client that follows the view (`watch`) is sent a `steps` reply with the one step.
 
 ## Overturning a decision
 

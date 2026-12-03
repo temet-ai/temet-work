@@ -557,6 +557,28 @@ impl Host {
         &self.world
     }
 
+    /// Renews the lease of each of `steps` that `machine` runs
+    /// ([`World::renew_steps`]). It logs no event: the next batch writes the
+    /// steps' rows.
+    pub fn renew_steps(
+        &mut self,
+        now_ms: u64,
+        machine: &crate::ids::MachineId,
+        steps: &[crate::model::StepRef],
+    ) -> String {
+        self.world.renew_steps(now_ms, machine, steps)
+    }
+
+    /// Ends as lost each step whose lease passed by `now_ms`
+    /// ([`World::lapsed_steps`]).
+    fn lapse_steps(&mut self, now_ms: u64) -> Result<(), String> {
+        let lapsed = self.world.lapsed_steps(now_ms);
+        if lapsed.is_empty() {
+            return Ok(());
+        }
+        self.run(now_ms, lapsed.into_iter().rev().map(Step::Event).collect())
+    }
+
     /// What is wrong now, by where it came from: a part whose last poll failed,
     /// or an effect that no part carried out.
     pub fn problems(&self) -> &BTreeMap<String, String> {
@@ -1239,6 +1261,7 @@ impl Host {
             self.run(now_ms, jobs.into_iter().rev().map(Step::Settle).collect())?;
             self.investigations(now_ms, false)?;
         }
+        self.lapse_steps(now_ms)?;
         self.recover(now_ms)?;
         self.report_blocked();
         self.report_parts();
@@ -1259,6 +1282,7 @@ impl Host {
             .copied()
             .chain(self.world.investigation_due_ms(now_ms))
             .chain(self.world.limit_due_ms(now_ms))
+            .chain(self.world.step_due_ms(now_ms))
             .min();
         Ok(Flushed {
             batch,

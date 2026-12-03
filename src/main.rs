@@ -130,15 +130,18 @@ fn main() -> ExitCode {
             }
         },
         // No command line sends these; a reply that holds one is shown whole.
-        Ok(reply @ (Reply::Repo { .. } | Reply::Write { .. } | Reply::Workflow { .. })) => {
-            match serde_json::to_string(&reply) {
-                Ok(json) => output(&json),
-                Err(e) => {
-                    eprintln!("the reply cannot be written as JSON: {e}");
-                    ExitCode::from(2)
-                }
+        Ok(
+            reply @ (Reply::Repo { .. }
+            | Reply::Write { .. }
+            | Reply::Workflow { .. }
+            | Reply::Steps { .. }),
+        ) => match serde_json::to_string(&reply) {
+            Ok(json) => output(&json),
+            Err(e) => {
+                eprintln!("the reply cannot be written as JSON: {e}");
+                ExitCode::from(2)
             }
-        }
+        },
         Err(e) => {
             eprintln!("{e}");
             ExitCode::from(2)

@@ -516,3 +516,126 @@ fn a_commit_waits_on_a_stream_another_writer_holds_and_reads_its_number_after() 
         "{refused}"
     );
 }
+
+#[test]
+fn steps_survive_a_restart_and_a_projects_open_steps_come_in_one_query() {
+    use store::core::ids::MachineId;
+    use store::core::model::{IssueStep, StepKind, StepResult};
+    let db = Db::new();
+    let store = db.store("vimes");
+    let mut events = batches();
+    let synced = |project: &str, key: &str| Event::IssueSynced {
+        issue: IssueId::new(project, key),
+        title: "The bell in the Watch House".into(),
+        milestone: None,
+        depends_on: Vec::new(),
+        order: 9,
+        closed: false,
+    };
+    let step = |project: &str, key: &str, n: u32, stage: &str| IssueStep {
+        issue: IssueId::new(project, key),
+        step: n,
+        stage: stage.into(),
+        kind: StepKind::Session,
+        machine: MachineId::new("morpork"),
+        started_ms: 1_764_770_000_000 + u64::from(n),
+        ended_ms: None,
+        until_ms: Some(1_764_770_180_000 + u64::from(n)),
+        result: None,
+        again: false,
+        was: None,
+        body: serde_json::json!({"prompt": "Sam Vimes walks the beat"})
+            .as_object()
+            .cloned()
+            .unwrap_or_default(),
+    };
+    let mut ended = step("ankh", "12", 1, "plan");
+    ended.ended_ms = Some(1_764_770_060_000);
+    ended.result = Some(StepResult::Note(
+        "0193a0c4-5b6e-7f00-8000-000000000001".into(),
+    ));
+    let mut changed = ended.clone();
+    changed.body.insert("acted".into(), serde_json::json!(true));
+    let mut lost = step("quirm", "1", 1, "plan");
+    lost.ended_ms = Some(1_764_770_180_001);
+    lost.result = Some(StepResult::Lost(()));
+    events.push(vec![
+        synced("ankh", "13"),
+        synced("quirm", "1"),
+        Event::StepStarted {
+            step: step("ankh", "12", 1, "plan"),
+        },
+        Event::StepStarted {
+            step: step("ankh", "12", 2, "build"),
+        },
+        Event::StepStarted {
+            step: step("ankh", "13", 1, "plan"),
+        },
+        Event::StepStarted {
+            step: step("quirm", "1", 1, "plan"),
+        },
+    ]);
+    // A later batch ends, changes and loses steps, so their rows are written
+    // again.
+    events.push(vec![
+        Event::StepEnded { step: ended },
+        Event::StepChanged { step: changed },
+        Event::StepLost { step: lost },
+    ]);
+    let (made, world) = made(events);
+    assert_eq!(world.steps.len(), 4, "{:?}", world.steps);
+    block_on(store.commit(made)).expect("a commit");
+    drop(store);
+
+    // A daemon started again loads them, every project's, in its one load.
+    let again = db.store("vimes");
+    block_on(again.load()).expect("the pools connect");
+    let mut conn = db.conn();
+    db.rt
+        .block_on(sqlx::raw_sql("SELECT pg_stat_statements_reset()").execute(&mut conn))
+        .expect("the counts reset");
+    let kept = loaded(&again).expect("a load");
+    let n: i64 = db
+        .rt
+        .block_on(
+            sqlx::query(
+                "SELECT coalesce(sum(calls), 0)::bigint AS n FROM pg_stat_statements
+                 WHERE dbid = (SELECT oid FROM pg_database WHERE datname = current_database())
+                   AND query NOT LIKE '%pg_stat_statements%'",
+            )
+            .fetch_one(&mut conn),
+        )
+        .expect("the count")
+        .get("n");
+    assert_eq!(n, 1, "the load sent {n} statements");
+    assert_eq!(kept.steps, world.steps);
+    let open = kept.steps_of(None, Some(&ProjectId::new("ankh")), true);
+    assert_eq!(
+        open.iter()
+            .map(|s| (s.issue.to_string(), s.step))
+            .collect::<Vec<_>>(),
+        vec![("ankh#12".to_string(), 2), ("ankh#13".to_string(), 1)]
+    );
+    // The columns beside the body say the same, and a project's open steps
+    // are one query on them.
+    let rows: Vec<(String, i64, String)> = db
+        .rt
+        .block_on(
+            sqlx::query(
+                "SELECT issue, step, stage FROM temet_work.steps
+                 WHERE project = 'ankh' AND ended_ms IS NULL ORDER BY issue, step",
+            )
+            .fetch_all(&mut conn),
+        )
+        .expect("the rows")
+        .into_iter()
+        .map(|r| (r.get("issue"), r.get("step"), r.get("stage")))
+        .collect();
+    assert_eq!(
+        rows,
+        vec![
+            ("ankh#12".to_string(), 2, "build".to_string()),
+            ("ankh#13".to_string(), 1, "plan".to_string())
+        ]
+    );
+}

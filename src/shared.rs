@@ -332,6 +332,7 @@ impl Shared {
                 | Command::Timeline { .. }
                 | Command::Decisions { .. }
                 | Command::Workflow { .. }
+                | Command::Steps { .. }
         );
         if reads {
             return None;
@@ -387,6 +388,12 @@ fn ignored(world: &World, event: &Event) -> bool {
             .workflows
             .get(&workflow.issue)
             .is_some_and(|kept| kept.at_ms > workflow.at_ms),
+        Event::StepStarted { step }
+        | Event::StepChanged { step }
+        | Event::StepEnded { step }
+        | Event::StepLost { step } => {
+            world.steps.get(&(step.issue.clone(), step.step)) != Some(step)
+        }
         _ => false,
     }
 }

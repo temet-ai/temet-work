@@ -146,6 +146,16 @@ WITH wanted AS (
     SELECT key, body, now(), position, seq FROM puts WHERE tbl = 'workflows'
     ON CONFLICT (key) DO UPDATE SET body = excluded.body, updated_at = excluded.updated_at,
         position = excluded.position, seq = excluded.seq
+), put_steps AS (
+    INSERT INTO temet_work.steps (issue, step, stage, machine, started_ms, ended_ms, until_ms,
+        body, updated_at, position, seq)
+    SELECT key, n, body ->> 'stage', body ->> 'machine', (body ->> 'started_ms')::bigint,
+        (body ->> 'ended_ms')::bigint, (body ->> 'until_ms')::bigint, body, now(), position, seq
+    FROM puts WHERE tbl = 'steps'
+    ON CONFLICT (issue, step) DO UPDATE SET stage = excluded.stage, machine = excluded.machine,
+        started_ms = excluded.started_ms, ended_ms = excluded.ended_ms,
+        until_ms = excluded.until_ms, body = excluded.body, updated_at = excluded.updated_at,
+        position = excluded.position, seq = excluded.seq
 ), put_notes AS (
     -- A note is written once and never changed: the same id again keeps the first.
     INSERT INTO temet_work.notes (id, issue, kind, stage, round, session, at, body, position, seq)
@@ -179,6 +189,9 @@ WITH wanted AS (
     DELETE FROM temet_work.folders t USING dels d WHERE d.tbl = 'folders' AND t.key = d.key
 ), del_workflows AS (
     DELETE FROM temet_work.workflows t USING dels d WHERE d.tbl = 'workflows' AND t.key = d.key
+), del_steps AS (
+    DELETE FROM temet_work.steps t USING dels d
+    WHERE d.tbl = 'steps' AND t.issue = d.key AND t.step = d.n
 )
 SELECT
     (SELECT ok FROM ok) AS ok,

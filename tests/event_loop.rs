@@ -511,3 +511,48 @@ fn a_follower_hears_a_workflow_another_client_set() {
         }
     );
 }
+
+#[test]
+fn a_follower_hears_a_step_another_client_started() {
+    use temet_work_core::ids::{IssueId, MachineId};
+    use temet_work_core::model::StepKind;
+    let at = path("steps");
+    let six = IssueId::new("ankh", "6");
+    let synced = Event::IssueSynced {
+        issue: six.clone(),
+        title: "The lamp on Treacle Mine Road".into(),
+        milestone: None,
+        depends_on: Vec::new(),
+        order: 1,
+        closed: false,
+    };
+    start_on(&at, World::replay([&synced]).0, vec![]);
+    let mut follower = watch(&at);
+    let start = |machine: &str| Command::StartStep {
+        issue: six.clone(),
+        stage: "plan".into(),
+        kind: StepKind::Session,
+        machine: MachineId::new(machine),
+        body: serde_json::Map::new(),
+        again: false,
+    };
+    let (reply, _) = timed(&at, start("morpork"));
+    let Reply::Steps { steps } = &reply else {
+        panic!("{reply:?}")
+    };
+    assert_eq!(steps.iter().map(|s| s.step).collect::<Vec<_>>(), vec![1]);
+    // The view of the change and the step itself, in either order.
+    let heard: Vec<Reply> = (0..2)
+        .filter_map(|_| line_within(&mut follower, Duration::from_secs(2)))
+        .map(|l| serde_json::from_str(&l).expect("a reply"))
+        .collect();
+    assert!(heard.contains(&reply), "{heard:?}");
+    // A second machine's start of the stage is refused, names the step, and
+    // is not heard.
+    let (refused, _) = timed(&at, start("pseudopolis"));
+    let Reply::Refused { why } = refused else {
+        panic!("{refused:?}")
+    };
+    assert!(why.contains("step 1"), "{why}");
+    assert_eq!(line_within(&mut follower, QUIET), None);
+}

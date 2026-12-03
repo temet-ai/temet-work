@@ -1452,6 +1452,37 @@ fn answer_here(
             temet_work_core::Command::Workflow { issue, project } => Reply::Workflow {
                 workflows: host.world().workflows_of(issue.as_ref(), project.as_ref()),
             },
+            // Every issue's steps are in the world, a done issue's too.
+            temet_work_core::Command::Steps {
+                issue,
+                project,
+                open,
+            } => Reply::Steps {
+                steps: host
+                    .world()
+                    .steps_of(issue.as_ref(), project.as_ref(), *open),
+            },
+            // A change or an end that changes nothing: the step as it is.
+            temet_work_core::Command::ChangeStep { .. } => {
+                match host.world().change_step(None, &request.command) {
+                    Ok(same) => Reply::Steps {
+                        steps: vec![same.step()],
+                    },
+                    Err(why) => Reply::Refused { why },
+                }
+            }
+            temet_work_core::Command::EndStep { .. } => {
+                match host.world().end_step(None, &request.command) {
+                    Ok(same) => Reply::Steps {
+                        steps: vec![same.step()],
+                    },
+                    Err(why) => Reply::Refused { why },
+                }
+            }
+            // A renewal makes no event: the next batch writes the steps' rows.
+            temet_work_core::Command::RenewSteps { machine, steps } => Reply::Done {
+                text: host.renew_steps(now_ms, machine, steps),
+            },
             temet_work_core::Command::Decisions { issue, .. } => {
                 let made: Vec<temet_work_core::model::Decision> = host
                     .world()
@@ -1480,6 +1511,13 @@ fn answer_here(
             let moved = assignment(host.world(), &request.command);
             let decided = events.iter().find_map(|e| match e {
                 temet_work_core::Event::DecisionMade { decision } => Some(decision.id),
+                _ => None,
+            });
+            // The number of the step the command started, changed or ended.
+            let stepped = events.iter().find_map(|e| match e {
+                temet_work_core::Event::StepStarted { step }
+                | temet_work_core::Event::StepChanged { step }
+                | temet_work_core::Event::StepEnded { step } => Some(step.step),
                 _ => None,
             });
             for event in events {
@@ -1532,6 +1570,26 @@ fn answer_here(
                 temet_work_core::Command::SetWorkflow { issue, .. } => {
                     return Ok(Reply::Done {
                         text: temet_work_core::workflow::kept(issue),
+                    });
+                }
+                // The step as the world kept it, or, for an import, every step
+                // of the issue.
+                temet_work_core::Command::StartStep { issue, .. }
+                | temet_work_core::Command::ChangeStep { issue, .. }
+                | temet_work_core::Command::EndStep { issue, .. }
+                | temet_work_core::Command::ImportSteps { issue, .. } => {
+                    let wanted = match (&request.command, &stepped) {
+                        (temet_work_core::Command::ImportSteps { .. }, _) => None,
+                        (_, Some(n)) => Some(*n),
+                        (_, None) => None,
+                    };
+                    return Ok(Reply::Steps {
+                        steps: host
+                            .world()
+                            .steps_on(issue)
+                            .filter(|s| wanted.is_none_or(|n| s.step == n))
+                            .cloned()
+                            .collect(),
                     });
                 }
                 temet_work_core::Command::Hold => {
@@ -1775,12 +1833,23 @@ pub fn request_line(request: &Request, reply: &Reply) -> Option<String> {
                 .unwrap_or_default();
             format!("write {id} {state}")
         }
+        Reply::Steps { steps } if request.command.changes() => {
+            let named: Vec<String> = steps
+                .iter()
+                .map(|s| format!("{} step {}", s.issue, s.step))
+                .collect();
+            format!("steps {}", named.join(", "))
+        }
         Reply::Done { .. } | Reply::View { .. } | Reply::Repo { .. } | Reply::Workflow { .. }
             if request.command.changes() =>
         {
             "done".to_string()
         }
-        Reply::Done { .. } | Reply::View { .. } | Reply::Repo { .. } | Reply::Workflow { .. } => {
+        Reply::Done { .. }
+        | Reply::View { .. }
+        | Reply::Repo { .. }
+        | Reply::Workflow { .. }
+        | Reply::Steps { .. } => {
             return None;
         }
     };

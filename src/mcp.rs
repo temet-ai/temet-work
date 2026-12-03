@@ -784,7 +784,10 @@ pub fn handle(
                     Ok(Reply::View { view }) => tool_text(json!(view).to_string(), false),
                     // Nor for a repository's state or a write; shown the same way.
                     Ok(
-                        reply @ (Reply::Repo { .. } | Reply::Write { .. } | Reply::Workflow { .. }),
+                        reply @ (Reply::Repo { .. }
+                        | Reply::Write { .. }
+                        | Reply::Workflow { .. }
+                        | Reply::Steps { .. }),
                     ) => tool_text(json!(reply).to_string(), false),
                     Err(e) => tool_text(e, true),
                 },
