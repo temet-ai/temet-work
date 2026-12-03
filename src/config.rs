@@ -172,8 +172,12 @@ pub struct ProjectConf {
     pub host: String,
     /// The code host's name for it (`ankh-morpork/rota`).
     pub name: String,
-    /// The person's own checkout on this machine.
+    /// Its checkout on this machine: the person's own (`path`), or
+    /// `<folders_in>/<id>`, which the daemon clones when it is not there.
     pub path: String,
+    /// Whether the file gave `folders_in` instead of `path`, so the daemon
+    /// clones the checkout when it is not there yet.
+    pub clones: bool,
     /// How it is worked on this machine.
     pub authors: Authors,
     /// The address its webhook deliveries stream from.
@@ -192,8 +196,10 @@ pub struct ProjectConf {
 pub struct CheckoutConf {
     /// The machine.
     pub machine: String,
-    /// The checkout there.
+    /// The checkout there: the given `path`, or `<folders_in>/<id>`.
     pub path: String,
+    /// Whether the file gave `folders_in` instead of `path`.
+    pub clones: bool,
     /// How it is worked there.
     pub authors: Authors,
 }
@@ -285,6 +291,9 @@ pub struct FolderSpec {
     pub path: String,
     /// What kind it is.
     pub kind: FolderKind,
+    /// Whether its checkout is cloned when it is not there yet: the file gave
+    /// `folders_in` for it.
+    pub clones: bool,
 }
 
 /// The daemon's worktrees folder when the world names none:
@@ -569,6 +578,39 @@ fn needed(entry: &toml::Table, table: &str, key: &str, at: &str) -> Result<Strin
         .and_then(|v| word(v, &format!("{at} {key}")))
 }
 
+/// The checkout a `[[project]]` or `[[project.checkout]]` `entry` of project
+/// `id` names, and whether the daemon clones it when it is missing: its
+/// `path`, which must exist, or `<folders_in>/<id>`, which the daemon clones.
+/// Exactly one of the two is given; `folders_in` is a whole path.
+fn checkout_path(entry: &toml::Table, id: &str, at: &str) -> Result<(String, bool), String> {
+    match (entry.get("path"), entry.get("folders_in")) {
+        (Some(path), None) => Ok((word(path, &format!("{at} path"))?, false)),
+        (None, Some(folders_in)) => {
+            let folders_in = word(folders_in, &format!("{at} folders_in"))?;
+            if !Path::new(&folders_in).is_absolute() {
+                return Err(format!(
+                    "{at} folders_in {folders_in} is not a whole path; it starts at /"
+                ));
+            }
+            let parent = match folders_in.trim_end_matches('/') {
+                "" => "/",
+                trimmed => trimmed,
+            };
+            let path = Path::new(parent).join(id).to_string_lossy().into_owned();
+            Ok((path, true))
+        }
+        (Some(_), Some(_)) => Err(format!(
+            "{at} has both path and folders_in: give path for a checkout that exists, or \
+             folders_in for one the daemon clones, not both"
+        )),
+        (None, None) => Err(format!(
+            "{at} has neither path nor folders_in: path is {}; folders_in is {}",
+            files::comment(File::Machine, "project", "path"),
+            files::comment(File::Machine, "project", "folders_in")
+        )),
+    }
+}
+
 /// Reads the settings table `table` of the file at `scope`: scalars are the
 /// settings for every role, a table named for a role holds that role's. A
 /// setting whose home is the project file, or that no file holds, is refused
@@ -755,6 +797,7 @@ impl Config {
                 "id",
                 "repo",
                 "path",
+                "folders_in",
                 "authors",
                 "webhook_channel",
                 "notify",
@@ -776,15 +819,22 @@ impl Config {
         let mut checkouts = Vec::new();
         for c in entries(p, "checkout")? {
             let cat = format!("{at}, a [[project.checkout]]");
-            only(c, "project.checkout", &["machine", "path", "authors"], &cat)?;
+            only(
+                c,
+                "project.checkout",
+                &["machine", "path", "folders_in", "authors"],
+                &cat,
+            )?;
             let machine = needed(c, "project.checkout", "machine", &cat)?;
             if machine == LOCAL {
                 return Err(format!(
                     "{cat}: machine {LOCAL} is this one, whose checkout is the project's path"
                 ));
             }
+            let (path, clones) = checkout_path(c, &id, &format!("{cat} on {machine}"))?;
             checkouts.push(CheckoutConf {
-                path: needed(c, "project.checkout", "path", &cat)?,
+                path,
+                clones,
                 authors: c
                     .get("authors")
                     .map(|v| authors(v, &format!("{cat} on {machine}")))
@@ -793,10 +843,12 @@ impl Config {
                 machine,
             });
         }
+        let (path, clones) = checkout_path(p, &id, &at)?;
         Ok(ProjectConf {
             host: host.to_string(),
             name: name.to_string(),
-            path: needed(p, "project", "path", &at)?,
+            path,
+            clones,
             authors: p
                 .get("authors")
                 .map(|v| authors(v, &at))
@@ -1147,16 +1199,23 @@ impl Config {
     pub fn folders(&self, root: &Path) -> Vec<FolderSpec> {
         let mut out = Vec::new();
         for p in &self.projects {
-            let here = (LOCAL.to_string(), p.path.clone(), p.authors, String::new());
+            let here = (
+                LOCAL.to_string(),
+                p.path.clone(),
+                p.authors,
+                String::new(),
+                p.clones,
+            );
             let there = p.checkouts.iter().map(|c| {
                 (
                     c.machine.clone(),
                     c.path.clone(),
                     c.authors,
                     format!("@{}", c.machine),
+                    c.clones,
                 )
             });
-            for (machine, path, authors, at) in std::iter::once(here).chain(there) {
+            for (machine, path, authors, at, clones) in std::iter::once(here).chain(there) {
                 match authors {
                     Authors::Main => out.push(FolderSpec {
                         id: format!("{}{at}/main", p.id),
@@ -1164,6 +1223,7 @@ impl Config {
                         machine,
                         path,
                         kind: FolderKind::Main,
+                        clones,
                     }),
                     Authors::Worktrees(n) => {
                         for k in 1..=n {
@@ -1179,6 +1239,7 @@ impl Config {
                                 kind: FolderKind::Worktree {
                                     checkout: path.clone(),
                                 },
+                                clones,
                             });
                         }
                     }
@@ -1527,11 +1588,19 @@ impl Config {
             });
             if !same {
                 out.push(Event::FolderAdded {
-                    folder: id,
+                    folder: id.clone(),
                     project: ProjectId::new(&f.project),
                     machine: MachineId::new(&f.machine),
                     path: f.path.clone(),
                     kind: f.kind.clone(),
+                });
+            }
+            // A new folder starts as one whose checkout must exist.
+            let clones = world.folders.get(&id).is_some_and(|w| w.clones);
+            if clones != f.clones {
+                out.push(Event::FolderClones {
+                    folder: id,
+                    clones: f.clones,
                 });
             }
         }

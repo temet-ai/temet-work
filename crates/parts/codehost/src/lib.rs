@@ -205,6 +205,12 @@ pub trait CodeHost: Send + Sync {
     /// host nothing.
     fn clone_address(&self, repo: &str) -> Option<String>;
 
+    /// [`CodeHost::clone_address`] for the daemon's loop, which never waits on
+    /// a call: none while one holds the service, so the part asks again later.
+    fn clone_address_now(&self, repo: &str) -> Option<String> {
+        self.clone_address(repo)
+    }
+
     /// The ref the code host keeps the head of pull request `number` under, which
     /// a fetch from [`CodeHost::clone_address`] reads, such as
     /// `refs/pull/57/head`.
@@ -441,6 +447,11 @@ impl<T: BlockingCodeHost> CodeHost for Blocked<T> {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .clone_address(repo)
+    }
+
+    /// None while a call holds the host, as [`CodeHost::address`].
+    fn clone_address_now(&self, repo: &str) -> Option<String> {
+        self.host.try_lock().ok()?.clone_address(repo)
     }
 
     fn pull_ref(&self, number: &str) -> String {
@@ -1153,6 +1164,8 @@ struct Adapter {
     /// The template of each repository's pull requests' addresses, as the
     /// service gave it.
     pull_addresses: Mutex<BTreeMap<String, String>>,
+    /// The address each repository is cloned from, as the service gave it.
+    clone_addresses: Mutex<BTreeMap<String, String>>,
     /// Where the service hears that a repository changed, if it can.
     channel: Option<Arc<dyn Channel>>,
 }
@@ -1165,7 +1178,23 @@ impl Adapter {
             host,
             addresses: Mutex::default(),
             pull_addresses: Mutex::default(),
+            clone_addresses: Mutex::default(),
         }
+    }
+
+    /// The address `repo` is cloned from, asked of the service until it gives
+    /// one, and kept, as [`Adapter::address`].
+    fn clone_address(&self, repo: &str) -> Option<String> {
+        let mut kept = self
+            .clone_addresses
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        if let Some(a) = kept.get(repo) {
+            return Some(a.clone());
+        }
+        let given = self.host.clone_address_now(repo)?;
+        kept.insert(repo.to_string(), given.clone());
+        Some(given)
     }
 
     /// The template of `repo`'s pull requests' addresses, asked of the service
@@ -2900,6 +2929,19 @@ impl Part for CodeHosts {
             })
             .collect()
     }
+
+    /// The address git clones each project's repository from, from the code
+    /// host it names: a work folder whose checkout is missing is cloned from it.
+    fn clone_addresses(&self, world: &World) -> BTreeMap<ProjectId, String> {
+        world
+            .projects
+            .values()
+            .filter_map(|p| {
+                let host = self.adapters.iter().find(|a| a.id == p.code_host)?;
+                Some((p.id.clone(), host.clone_address(&p.repo)?))
+            })
+            .collect()
+    }
 }
 
 #[cfg(test)]
@@ -4053,6 +4095,27 @@ mod tests {
         // A code host this build lacks gives none.
         assert_eq!(code("lancre"), None);
         assert!(addresses.values().all(|a| a.issues.is_none()));
+    }
+
+    #[test]
+    fn each_projects_clone_address_is_the_one_its_own_code_host_gives() {
+        let mut w = on_two_hosts();
+        add_in_review(&mut w, "lancre", "hills/lancre", Some("gitea"));
+        let part = part_of(two(&REPOS).map(|mut h| {
+            for repo in ["city/ankh", "desert/klatch", "hills/lancre"] {
+                let at = format!("/srv/{}/{repo}.git", h.id);
+                h.clones.insert(repo.to_string(), at);
+            }
+            h
+        }));
+        let clones = part.clone_addresses(&w);
+        let clone = |id: &str| clones.get(&ProjectId::new(id)).map(String::as_str);
+        assert_eq!(clone("ankh"), Some("/srv/fake/city/ankh.git"));
+        assert_eq!(clone("klatch"), Some("/srv/other/desert/klatch.git"));
+        // A code host this build lacks gives none.
+        assert!(!clones.contains_key(&ProjectId::new("lancre")));
+        // Asked again, the kept address is given.
+        assert_eq!(part.clone_addresses(&w), clones);
     }
 
     /// A project on tracker "fake" whose issue 1 is in review with pull request 1.

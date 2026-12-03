@@ -30,6 +30,8 @@ pub trait Here {
     /// after a fetch, and its `.temet-work/config.toml` there, none when it has
     /// none; with the text of each file `paths` names at that commit.
     fn project_file(&self, path: &Path) -> Result<(String, Option<String>), String>;
+    /// Whether anything is at `path`.
+    fn exists(&self, path: &Path) -> bool;
 }
 
 /// This machine.
@@ -56,6 +58,10 @@ fn git(path: &Path, args: &[&str]) -> Result<String, String> {
 }
 
 impl Here for Local {
+    fn exists(&self, path: &Path) -> bool {
+        path.exists() || path.is_symlink()
+    }
+
     fn origin(&self, path: &Path) -> Result<String, String> {
         if !path.is_dir() {
             return Err("is not there".into());
@@ -186,6 +192,11 @@ pub fn untrue(
 ) -> Vec<String> {
     let mut out = Vec::new();
     for p in &config.projects {
+        // A checkout the daemon clones may be missing; once there, it is held
+        // to the project's repository like any other.
+        if p.clones && !here.exists(Path::new(&p.path)) {
+            continue;
+        }
         match here.origin(Path::new(&p.path)) {
             Err(e) => out.push(format!("project {}: {} {e}", p.id, p.path)),
             Ok(url) if !same_repo(&url, &p.name) => out.push(format!(
@@ -242,13 +253,15 @@ pub fn check(
     let mut text = String::from("Projects\n");
     for p in &config.projects {
         text.push_str(&format!("  {}: {}:{}\n", p.id, p.host, p.name));
-        let mut places = vec![("this machine".to_string(), &p.path, p.authors)];
+        let mut places = vec![("this machine".to_string(), &p.path, p.authors, p.clones)];
         places.extend(
             p.checkouts
                 .iter()
-                .map(|c| (c.machine.clone(), &c.path, c.authors)),
+                .map(|c| (c.machine.clone(), &c.path, c.authors, c.clones)),
         );
-        for (machine, path, authors) in places {
+        // Only this machine's checkout can be looked at from here.
+        let missing = p.clones && !here.exists(Path::new(&p.path));
+        for (n, (machine, path, authors, clones)) in places.into_iter().enumerate() {
             let how = match authors {
                 Authors::Main => "one author in it, while it is clean on its default branch".into(),
                 Authors::Worktrees(n) => format!(
@@ -257,7 +270,21 @@ pub fn check(
                     root.join(&p.id).display()
                 ),
             };
-            text.push_str(&format!("    {path} on {machine}: {how}\n"));
+            let clone = match (clones, n == 0 && missing) {
+                (true, true) => format!(
+                    "; not there yet: the daemon clones {}:{} into it before the first author",
+                    p.host, p.name
+                ),
+                (true, false) => format!(
+                    "; the daemon clones {}:{} into it when it is not there",
+                    p.host, p.name
+                ),
+                _ => String::new(),
+            };
+            text.push_str(&format!("    {path} on {machine}: {how}{clone}\n"));
+        }
+        if missing {
+            continue;
         }
         match here.project_file(Path::new(&p.path)) {
             Err(e) => text.push_str(&format!("    its own file: not read: {e}\n")),
@@ -371,6 +398,10 @@ mod tests {
     }
 
     impl Here for Fake {
+        fn exists(&self, path: &Path) -> bool {
+            self.checkouts
+                .contains_key(path.to_str().unwrap_or_default())
+        }
         fn origin(&self, path: &Path) -> Result<String, String> {
             self.checkouts
                 .get(path.to_str().unwrap_or_default())
@@ -487,6 +518,43 @@ agents = { reviewer = "wide" }
         assert_eq!(
             r.untrue,
             ["project rota: /home/vimes/src/rota is not there"]
+        );
+    }
+
+    #[test]
+    fn a_missing_checkout_the_daemon_clones_is_not_refused_and_one_there_is_checked() {
+        let file = FILE.replace(
+            "path = \"/home/vimes/src/rota\"",
+            "folders_in = \"/home/vimes/src\"",
+        );
+        let gone = Fake {
+            checkouts: BTreeMap::new(),
+            programs: vec!["claude", "gemini"],
+            file: Some("[checks]\nretries = 2\n"),
+        };
+        let r = check(&file, &world(), &gone, &program);
+        assert!(r.untrue.is_empty(), "{:?}", r.untrue);
+        assert!(
+            r.text.contains(
+                "/home/vimes/src/rota on this machine: 3 authors, each in a worktree of it under \
+                 /srv/worktrees/rota; not there yet: the daemon clones \
+                 github:ankh-morpork/rota into it before the first author"
+            ),
+            "{}",
+            r.text
+        );
+        // Once there, it is held to the project's repository like any other.
+        let other = Fake {
+            checkouts: [("/home/vimes/src/rota", "https://github.com/klatch/rota")].into(),
+            programs: vec!["claude", "gemini"],
+            file: None,
+        };
+        let r = check(&file, &world(), &other, &program);
+        assert_eq!(
+            r.untrue,
+            [
+                "project rota: /home/vimes/src/rota is a checkout of https://github.com/klatch/rota, not of github:ankh-morpork/rota"
+            ]
         );
     }
 

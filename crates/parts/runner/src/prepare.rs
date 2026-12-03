@@ -124,6 +124,41 @@ run "git clean -fd in $path" git -C "$path" clean -fdq
 echo done
 "#;
 
+/// Clones the repository at `$4` into the checkout `$1` when nothing is there,
+/// then runs the project's setup `$5` in a new clone. The clone is made in the
+/// working folder `$3` beside it in `$2` (`folders_in`), marked to be set up
+/// and only then moved into place, so the checkout path holds a whole clone or
+/// nothing: one ended part way leaves the working folder, which the next try
+/// removes. The working folder is `.<id>.cloning` directly in `$2`, a name no
+/// project id has, so the removal reaches nothing else. A clone that still carries the marker, its setup not yet passed,
+/// is set up before anything else; the marker goes once the setup passes. A
+/// checkout that was there with no marker is used as it is.
+const CLONE: &str = r#"checkout=$1
+folders_in=$2
+work=$3
+address=$4
+setup=$5
+if [ ! -e "$checkout" ] && [ ! -L "$checkout" ]; then
+	echo "cloning $address into $checkout" >&2
+	run "mkdir -p $folders_in" mkdir -p "$folders_in"
+	if [ -L "$work" ]; then fail "refusing to remove $work: it is a symbolic link"; fi
+	if [ -e "$work" ]; then run "rm -rf $work" rm -rf -- "$work"; fi
+	run "git clone $address into $checkout" git clone --quiet -- "$address" "$work"
+	run "mark $checkout to be set up" touch "$work/.git/temet-work-setup"
+	run "mv $work $checkout" mv -- "$work" "$checkout"
+fi
+marker=$checkout/.git/temet-work-setup
+if [ -f "$marker" ]; then
+	if [ -n "$setup" ]; then
+		echo "running the setup of $checkout: $setup" >&2
+		cd "$checkout" 2>/dev/null || fail "cannot enter $checkout to run its setup"
+		run "setup \`$setup\` in $checkout" sh -c "$setup"
+	fi
+	run "rm $marker" rm -f -- "$marker"
+fi
+echo done
+"#;
+
 /// Checks the person's own checkout at `$1`: clean and on its default branch,
 /// or it waits. It changes nothing there.
 const MAIN: &str = r#"path=$1
@@ -216,6 +251,36 @@ pub fn worktree(checkout: &str, path: &str, worktrees: &str) -> Program {
 /// The program that checks the main folder at `path`.
 pub fn main_folder(path: &str) -> Program {
     script(MAIN, &[path], true)
+}
+
+/// The working folder a clone into `checkout` is made in before it is moved
+/// there: `.<name>.cloning` beside it, which no project id can name.
+pub fn cloning(checkout: &str) -> String {
+    let path = std::path::Path::new(checkout.trim_end_matches('/'));
+    let name = path
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    path.with_file_name(format!(".{name}.cloning"))
+        .to_string_lossy()
+        .into_owned()
+}
+
+/// The program that clones the repository at `address` into `checkout` when
+/// nothing is there, and runs `setup` in a new clone before anything else
+/// uses it.
+pub fn clone(checkout: &str, address: &str, setup: Option<&str>) -> Program {
+    let checkout = checkout.trim_end_matches('/');
+    let folders_in = std::path::Path::new(checkout)
+        .parent()
+        .map(|p| p.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let work = cloning(checkout);
+    script(
+        CLONE,
+        &[checkout, &folders_in, &work, address, setup.unwrap_or("")],
+        true,
+    )
 }
 
 /// The program that runs the setup command `command` in `path`.

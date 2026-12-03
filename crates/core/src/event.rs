@@ -37,6 +37,16 @@ pub enum Event {
         #[serde(default, skip_serializing_if = "FolderKind::is_clone")]
         kind: FolderKind,
     },
+    /// Whether a work folder's checkout may be cloned by the daemon when it is
+    /// not there yet: the machine file gave `folders_in` for it instead of a
+    /// `path` ([`crate::model::Folder::clones`]). Logged after the folder's
+    /// [`Event::FolderAdded`] whenever it differs from what the world holds.
+    FolderClones {
+        /// The folder.
+        folder: FolderId,
+        /// Whether its checkout is cloned when missing.
+        clones: bool,
+    },
     /// A worktree or main folder was made ready for an issue's author: a
     /// worktree fetched, put at the default branch's head with nothing
     /// uncommitted and set up, a main folder found clean on its default branch

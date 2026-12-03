@@ -232,6 +232,108 @@ fn a_checkout_on_another_machine_gets_its_worktrees_there() {
     );
 }
 
+#[test]
+fn folders_in_gives_the_checkout_at_folders_in_slash_id_cloned_when_missing() {
+    let text = ROTA
+        .replace(
+            "path = \"/home/vimes/src/rota\"\nauthors = 2",
+            "folders_in = \"/home/vimes/src/\"\nauthors = 3",
+        )
+        .replace(
+            "authors = 3\n",
+            "authors = 3\n\n[[project.checkout]]\nmachine = \"mac\"\nfolders_in = \"/Users/vimes/src\"\nauthors = 1\n",
+        );
+    let config = Config::parse(&text).expect("parse");
+    let p = &config.projects[0];
+    assert_eq!((p.path.as_str(), p.clones), ("/home/vimes/src/rota", true));
+    let specs = config.folders(Path::new("/srv/worktrees"));
+    let here = FolderKind::Worktree {
+        checkout: "/home/vimes/src/rota".into(),
+    };
+    let there = FolderKind::Worktree {
+        checkout: "/Users/vimes/src/rota".into(),
+    };
+    let got: Vec<(&str, &FolderKind, bool)> = specs
+        .iter()
+        .map(|f| (f.id.as_str(), &f.kind, f.clones))
+        .collect();
+    assert_eq!(
+        got,
+        [
+            ("rota/1", &here, true),
+            ("rota/2", &here, true),
+            ("rota/3", &here, true),
+            ("rota@mac/1", &there, true),
+        ]
+    );
+    // The world holds the flag, logged once; the same file again logs nothing.
+    let w = world_of(&text);
+    assert!(w.folders.values().all(|f| f.clones));
+    let events = config.events(&world());
+    assert_eq!(
+        events
+            .iter()
+            .filter(|e| matches!(e, Event::FolderClones { clones: true, .. }))
+            .count(),
+        4
+    );
+    // A path given instead turns it off.
+    let given = Config::parse(ROTA).expect("parse");
+    let (w, _) = world().replay_onto(&config.events(&world()));
+    assert!(given.events(&w).contains(&Event::FolderClones {
+        folder: FolderId::new("rota/1"),
+        clones: false,
+    }));
+    // A checkout given by path is not cloned.
+    assert!(
+        Config::parse(ROTA)
+            .expect("parse")
+            .folders(Path::new("/srv/worktrees"))
+            .iter()
+            .all(|f| !f.clones)
+    );
+}
+
+#[test]
+fn path_and_folders_in_together_or_neither_are_refused() {
+    let both = ROTA.replace(
+        "authors = 2\n",
+        "authors = 2\nfolders_in = \"/home/vimes/src\"\n",
+    );
+    let why = Config::parse(&both).expect_err("both");
+    assert!(
+        why.contains("[[project]] rota has both path and folders_in"),
+        "{why}"
+    );
+    let neither = ROTA.replace("path = \"/home/vimes/src/rota\"\n", "");
+    let why = Config::parse(&neither).expect_err("neither");
+    assert!(
+        why.contains("[[project]] rota has neither path nor folders_in"),
+        "{why}"
+    );
+    let checkout = ROTA.replace(
+        "authors = 2\n",
+        "authors = 2\n\n[[project.checkout]]\nmachine = \"mac\"\npath = \"/Users/vimes/rota\"\nfolders_in = \"/Users/vimes/src\"\n",
+    );
+    let why = Config::parse(&checkout).expect_err("both in a checkout");
+    assert!(
+        why.contains(
+            "[[project]] rota, a [[project.checkout]] on mac has both path and folders_in"
+        ),
+        "{why}"
+    );
+}
+
+#[test]
+fn a_folders_in_that_is_not_a_whole_path_is_refused() {
+    let text = ROTA.replace("path = \"/home/vimes/src/rota\"", "folders_in = \"src\"");
+    let why = Config::parse(&text).expect_err("relative");
+    assert!(
+        why.contains("[[project]] rota folders_in src is not a whole path"),
+        "{why}"
+    );
+}
+
 /// The machine file as this machine had it before #271, in its parts.
 const OLD: &str = r#"
 [[project]]

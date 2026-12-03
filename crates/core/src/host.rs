@@ -422,6 +422,7 @@ impl Host {
     /// winning.
     fn put_addresses(&mut self) {
         let mut all: BTreeMap<crate::ids::ProjectId, crate::model::Addresses> = BTreeMap::new();
+        let mut clones = BTreeMap::new();
         let mut programs = BTreeMap::new();
         let mut readings = BTreeMap::new();
         let mut disks = BTreeMap::new();
@@ -432,6 +433,9 @@ impl Host {
                 a.code = a.code.take().or(given.code);
                 a.issue = a.issue.take().or(given.issue);
                 a.pull = a.pull.take().or(given.pull);
+            }
+            for (id, address) in part.clone_addresses(&self.world) {
+                clones.entry(id).or_insert(address);
             }
             for (agent, program) in part.usage_programs(&self.world) {
                 programs.entry(agent).or_insert(program);
@@ -448,6 +452,7 @@ impl Host {
         let machines = self.world.disk_machines();
         disks.retain(|m, _| machines.contains(m));
         self.world.addresses = all;
+        self.world.clone_addresses = clones;
         self.world.usage_programs = programs;
         self.world.readings = readings;
         self.world.disk_free = disks;

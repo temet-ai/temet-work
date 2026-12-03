@@ -180,6 +180,15 @@ pub trait Part: Send {
         std::collections::BTreeMap::new()
     }
 
+    /// The address git clones each project's repository from, for the
+    /// projects this part's services hold: a code-host part gives them. It asks
+    /// nothing of any service. The host puts them in the world after each
+    /// batch ([`World::clone_addresses`]).
+    fn clone_addresses(&self, world: &World) -> std::collections::BTreeMap<ids::ProjectId, String> {
+        let _ = world;
+        std::collections::BTreeMap::new()
+    }
+
     /// The program that reads each live agent's session on the agent's
     /// machine, for each agent whose runtime has a reader: it prints one line,
     /// a [`model::Reading`] as JSON, or nothing. A harness part gives them; it

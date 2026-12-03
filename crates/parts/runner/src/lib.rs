@@ -2347,12 +2347,44 @@ impl Runners {
                 prepare::worktree(checkout, &f.path, &worktrees_of(world)),
                 Some(checkout.as_str()),
             ),
-            FolderKind::Main => (prepare::main_folder(&f.path), None),
+            FolderKind::Main => (
+                prepare::main_folder(&f.path),
+                f.clones.then_some(f.path.as_str()),
+            ),
         };
-        let setup = world
+        let command = world
             .text_at(&Scope::Project(f.project.clone()), None, "setup")
-            .filter(|s| !s.trim().is_empty())
-            .map(|s| prepare::setup(&f.path, &s));
+            .filter(|s| !s.trim().is_empty());
+        // A checkout the daemon clones when it is missing is cloned, and set
+        // up, before the folder's own steps. Neither refusal is kept for a
+        // minute: the core asks again after the event that ends it.
+        let clone = if f.clones {
+            let checkout = checkout.unwrap_or(&f.path);
+            let Some(address) = world.clone_addresses.get(&f.project) else {
+                return Outcome::Failed(format!(
+                    "cannot clone {checkout}{}: the code host gives no clone address for {}",
+                    place(&f.machine),
+                    f.project
+                ));
+            };
+            if !world.project_files.contains_key(&f.project) {
+                return Outcome::Failed(format!(
+                    "{issue} waits for {}'s {} to be read before it may clone {checkout}{}",
+                    f.project,
+                    temet_work_core::files::File::Project.path(),
+                    place(&f.machine)
+                ));
+            }
+            // A main folder's own setup runs in the same folder straight after.
+            let base = match f.kind {
+                FolderKind::Main => None,
+                _ => command.as_deref(),
+            };
+            Some(prepare::clone(checkout, address, base))
+        } else {
+            None
+        };
+        let setup = command.map(|s| prepare::setup(&f.path, &s));
         let runner = match self.pick(world, &Scope::Task(issue.clone()), Role::Author) {
             Ok(i) => i,
             Err(e) => return Outcome::Failed(e),
@@ -2372,8 +2404,19 @@ impl Runners {
             &machine,
             checkout,
             move |held, on| {
-                let git = held.exec_within(on, &git, prepare::WITHIN);
-                let result = match git.map(|out| prepare::said(&out)) {
+                let cloned = match &clone {
+                    Some(clone) => held
+                        .exec_within(on, clone, prepare::WITHIN)
+                        .map(|out| prepare::said(&out)),
+                    None => Ok(Some(prepare::Said::Done)),
+                };
+                let git = match cloned {
+                    Ok(Some(prepare::Said::Done)) => held
+                        .exec_within(on, &git, prepare::WITHIN)
+                        .map(|out| prepare::said(&out)),
+                    other => other,
+                };
+                let result = match git {
                     Ok(Some(prepare::Said::Done)) => match &setup {
                         Some(setup) => held
                             .exec_within(on, setup, prepare::WITHIN)
