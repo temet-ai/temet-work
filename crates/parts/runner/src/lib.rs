@@ -45,8 +45,9 @@ pub const CONTINUE: &str = "continue";
 
 /// How long after the reset time an error line gives the daemon sends
 /// [`CONTINUE`]. The line gives minutes only and clocks drift, and a continue
-/// sent too early comes straight back with the same error.
-pub const CONTINUE_AFTER_MS: u64 = 60_000;
+/// sent too early comes straight back with the same error. New agents start on
+/// the limited account after the same time ([`temet_work_core::limit`]).
+pub const CONTINUE_AFTER_MS: u64 = temet_work_core::limit::RESET_GRACE_MS;
 
 /// How long the runner part waits after a failed stop before it tries again:
 /// a stop the loop asked for ([`Effect::StopAgent`]), the stop after an agent's

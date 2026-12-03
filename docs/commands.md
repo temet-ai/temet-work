@@ -627,6 +627,26 @@ or `null`. A `hold` while the daemon is held, and a `resume` while it is not, ar
 with the reason. On `resume` the loop takes issues and places authors at once, and the
 next round starts what each issue's stage needs.
 
+## An account at its usage limit
+
+An account is one runtime on one machine, such as `claude on local`, since that is where
+the runtime's sign-in lives. When an agent's turn ends on a usage limit whose error line
+gives a reset time, every other agent of that runtime on that machine would meet the same
+limit, so the daemon starts no agent there until a minute after the reset, or a minute
+after the error when the reset it gave has already passed. An issue that would start one
+keeps its place, its refining slot or its work folder, and its agent starts at the first
+round after that, in the usual order. Agents of other runtimes, and of the same runtime on
+other machines, start as before. The agent that hit the limit is sent `continue` at the
+same time.
+
+`status` lists each limit on one line after the held line, with the reset time the error
+gave: `Limits: claude on local until 2026-11-27 17:40 UTC`, several joined with `; `.
+Starts resume a minute after the time it shows. `status --json` gives each as `limits`,
+with its `runtime`, `machine`, `resets_ms` and `opens_ms`, the time starts resume. The
+limit is kept in the database with the rest of the state, so a daemon started again during
+it holds it too, and its end is an event (`LimitReset`). An error line with no reset time
+limits no account.
+
 ## Moving an issue
 
 `temet-work move ISSUE STAGE` moves an issue back to an earlier stage, as the window's

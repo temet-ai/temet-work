@@ -126,6 +126,22 @@ pub fn held(world: &World) -> Option<String> {
     })
 }
 
+/// The line that lists each account whose usage limit has not reset, with the
+/// reset its agent's error gave: `Limits: claude on local until 2026-11-27
+/// 17:40 UTC`. No agent starts on one until a minute after that time. None
+/// while no account is limited.
+pub fn limits(world: &World) -> Option<String> {
+    if world.limits.is_empty() {
+        return None;
+    }
+    let each: Vec<String> = world
+        .limits
+        .iter()
+        .map(|(account, l)| format!("{account} until {}", crate::investigation::utc(l.resets_ms)))
+        .collect();
+    Some(format!("Limits: {}", each.join("; ")))
+}
+
 /// What an agent's line says when a person stopped it, whatever state it is
 /// in: `stopped by a person at TIME`; none when no person did.
 pub fn agent_stopped(world: &World, agent: &crate::ids::AgentId) -> Option<String> {
@@ -155,6 +171,9 @@ pub fn issue_stopped(world: &World, issue: &Issue) -> Option<String> {
 pub fn text(world: &World, problems: &BTreeMap<String, String>) -> String {
     let mut out = String::new();
     if let Some(line) = held(world) {
+        let _ = writeln!(out, "{line}");
+    }
+    if let Some(line) = limits(world) {
         let _ = writeln!(out, "{line}");
     }
     let _ = writeln!(out, "Projects");

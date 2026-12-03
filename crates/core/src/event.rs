@@ -329,6 +329,16 @@ pub enum Event {
         /// Why its terminal did not start, as the runner said.
         why: String,
     },
+    /// An account's usage limit is over: agents start on it again. Made from
+    /// the clock once the time it opens has come ([`crate::World::limit_events`]);
+    /// the limit was recorded from the agent's error ([`Event::AgentChanged`]).
+    LimitReset {
+        /// The account: a runtime on a machine.
+        account: crate::model::Account,
+        /// When it opened, in milliseconds since 1970. A limit recorded later,
+        /// that opens after this, stays.
+        opens_ms: u64,
+    },
     /// An agent started in place of one whose program was lost carries on that
     /// agent's session: its program resumed `session_id` rather than starting
     /// a fresh one, so it has what the lost one had read and done.
@@ -816,6 +826,7 @@ kinds!(
     AgentStarted,
     AgentChanged,
     AgentNotStarted,
+    LimitReset,
     SessionResumed,
     SessionNotResumed,
     SessionFound,

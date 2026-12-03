@@ -70,6 +70,8 @@ pub enum ObjectKey {
     MachineSlots(MachineId),
     /// The machine an issue holds a build slot on ([`World::slot_holders`]).
     SlotHolder(IssueId),
+    /// An account's usage limit ([`World::limits`]).
+    Limit(crate::model::Account),
     /// A group.
     Group(GroupId),
     /// A group's investigation.
@@ -144,6 +146,8 @@ pub enum Object {
     MachineSlots(usize),
     /// [`ObjectKey::SlotHolder`]: the machine.
     SlotHolder(MachineId),
+    /// [`ObjectKey::Limit`].
+    Limit(crate::model::Limit),
     /// [`ObjectKey::Group`].
     Group(Group),
     /// [`ObjectKey::Investigation`].
@@ -430,6 +434,7 @@ impl World {
             stopped_issues: _,
             slots: _,
             slot_holders: _,
+            limits: _,
             channels: _,
             writes: _,
             notes: _,
@@ -506,6 +511,9 @@ impl World {
                 ObjectKey::SlotHolder(k.clone()),
                 Object::SlotHolder(v.clone()),
             )
+        });
+        each(&self.limits, &mut o, |k, v| {
+            (ObjectKey::Limit(k.clone()), Object::Limit(*v))
         });
         each(&self.groups, &mut o, |k, v| {
             (ObjectKey::Group(k.clone()), Object::Group(v.clone()))
@@ -612,6 +620,9 @@ impl World {
                 }
                 (ObjectKey::SlotHolder(k), Object::SlotHolder(v)) => {
                     w.slot_holders.insert(k, v);
+                }
+                (ObjectKey::Limit(k), Object::Limit(v)) => {
+                    w.limits.insert(k, v);
                 }
                 (ObjectKey::Group(k), Object::Group(v)) => {
                     w.groups.insert(k, v);
@@ -799,6 +810,13 @@ impl Snapshot {
             &now.slot_holders,
             |k| ObjectKey::SlotHolder(k.clone()),
             |v| Object::SlotHolder(v.clone()),
+        );
+        walk(
+            &mut c,
+            &mut old.limits,
+            &now.limits,
+            |k| ObjectKey::Limit(k.clone()),
+            |v| Object::Limit(*v),
         );
         walk(
             &mut c,

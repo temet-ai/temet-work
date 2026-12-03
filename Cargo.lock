@@ -1742,6 +1742,7 @@ dependencies = [
  "gitlab",
  "harness",
  "herdr",
+ "jiff",
  "jira",
  "jsonl",
  "listenfd",

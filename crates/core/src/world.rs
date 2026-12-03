@@ -220,6 +220,11 @@ pub struct World {
     /// the parts give. It is not built from events and is not logged. Below its
     /// limit a machine starts no new agent ([`World::waits_for_disk`]).
     pub disk_free: BTreeMap<MachineId, crate::model::DiskReading>,
+    /// The usage limits accounts have hit, by account: recorded from an
+    /// agent's limit error ([`Event::AgentChanged`]) and ended by
+    /// [`Event::LimitReset`], so built from the log and kept in the store. No
+    /// agent starts on a limited account ([`World::waits_for_limit`]).
+    pub limits: BTreeMap<crate::model::Account, crate::model::Limit>,
     /// Each machine's build slots, from the machine file's `[[machine]]`
     /// ([`Event::MachineSet`]): the most issues whose author or reviewer builds
     /// there at once. A machine not listed has no limit.
@@ -377,6 +382,7 @@ impl World {
     /// Applies one event and returns what the daemon must do. It gives no issue
     /// a time it changed: [`World::apply_at`] does.
     pub fn apply(&mut self, event: &Event) -> Vec<Effect> {
+        self.record_limit(None, event);
         let out = self.change(event);
         self.updated.note(&self.issues, None);
         self.note_activity(event, None);
@@ -395,6 +401,7 @@ impl World {
             }
             _ => None,
         };
+        self.record_limit(Some(at_ms), event);
         let mut out = self.change(event);
         self.updated.note(&self.issues, Some(at_ms));
         self.note_activity(event, Some(at_ms));
@@ -1033,6 +1040,17 @@ impl World {
                         doing: String::new(),
                     };
                     a.continued = Some(*resets_ms);
+                }
+            }
+            Event::LimitReset { account, opens_ms } => {
+                // A limit recorded after this one was made, that opens later,
+                // stays.
+                if self
+                    .limits
+                    .get(account)
+                    .is_some_and(|l| l.opens_ms <= *opens_ms)
+                {
+                    self.limits.remove(account);
                 }
             }
             Event::PlanWritten { issue, plan } => {
@@ -1781,6 +1799,7 @@ impl World {
                 && !self.waits_for_unassigned(e)
                 && !self.waits_for_disk(e)
                 && !self.waits_for_slot(e)
+                && !self.waits_for_limit(e)
         });
         let mut out = self.retarget(out);
         self.follow_scope();
@@ -1793,14 +1812,19 @@ impl World {
                 .filter_map(|f| self.folders.get(f))
                 .map(Self::switch_back),
         );
-        // An issue is taken or placed whatever the disks hold, since they are
-        // not in the log and a replay must place it alike; only the start on a
-        // machine short of disk waits, and `missing` asks for it again. The
-        // fixes and review rounds waiting for a build slot take a free one
+        // An issue is taken or placed whatever the disks and usage limits
+        // hold: the disks are not in the log, and a replay must place it
+        // alike; only the start on a machine short of disk, or on an account
+        // whose limit has not reset, waits, and `missing` asks for it again.
+        // The fixes and review rounds waiting for a build slot take a free one
         // before a new author does; a placed author holds its slot already.
         self.settle_slots();
         let placed = self.place();
-        out.extend(placed.into_iter().filter(|e| !self.waits_for_disk(e)));
+        out.extend(
+            placed
+                .into_iter()
+                .filter(|e| !self.waits_for_disk(e) && !self.waits_for_limit(e)),
+        );
         out
     }
 
@@ -2365,6 +2389,7 @@ impl World {
                 && !self.waits_for_unassigned(e)
                 && !self.waits_for_disk(e)
                 && !self.waits_for_slot(e)
+                && !self.waits_for_limit(e)
         });
         out.start = self.retarget(std::mem::take(&mut out.start));
         out
