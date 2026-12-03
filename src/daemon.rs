@@ -284,12 +284,20 @@ impl Daemon {
         let path = watched.path.clone();
         let before = crate::config::Config::parse(&watched.applied).ok();
         let listened = before.as_ref().and_then(|c| c.listen);
+        let extended = before.as_ref().map(|c| c.extensions.clone());
         let stored = before.and_then(|c| c.store_database);
         match crate::config::prepare(self.host.world(), &path, &text) {
             Ok(prepared) => {
                 if prepared.config().listen != listened {
                     eprintln!(
                         "temet-workd: listen changed in {}; it applies when the daemon starts again",
+                        path.display()
+                    );
+                }
+                if extended.is_some_and(|e| e != prepared.config().extensions) {
+                    eprintln!(
+                        "temet-workd: extension changed in {}; it applies when the daemon starts \
+                         again",
                         path.display()
                     );
                 }
@@ -592,12 +600,14 @@ impl Daemon {
         // to the same number.
         self.viewed = None;
         for job in jobs {
-            let (_, back) = job.split();
+            // Its part hears through the work's own fallback when it has one,
+            // so it frees what it held in flight.
+            let (work, back) = job.split();
             let part = back.part();
-            let note = Box::new(temet_work_core::work::Lost(format!(
+            let note = work.lose(format!(
                 "the work of {part} was not started, because the store did not keep the change \
                  it rests on: {why}"
-            )));
+            ));
             self.take(now_ms, Input::Finished(back.with(note)), replies)?;
         }
         Ok(())

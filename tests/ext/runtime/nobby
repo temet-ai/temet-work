@@ -1,0 +1,104 @@
+#!/usr/bin/env python3
+"""nobby, an example runtime extension of temet-work.
+
+It answers the harness contract (schema/harness/v1.json) in JSON-RPC 2.0
+lines on its standard input and output, as docs/extensions.md says, and
+exits at the end of its input. Its agents run `nobby-agent [--model M]
+[--effort E] --permission P [--session-id ID] TASK`; it takes the efforts low
+and high, and a session id.
+
+Flags that make it misbehave, for temet-work's own tests:
+  --drop-model        leaves the brief's model out of the program
+  --protocol P        says it speaks P in discover, such as harness/2.0
+  --extra             adds fields and features temet-work does not know
+  --fail-program      answers each program request with an error
+  --noise             writes a line that is not JSON-RPC before each answer
+  --exit-after N      exits after answering N requests
+"""
+
+import json
+import sys
+
+args = sys.argv[1:]
+PROTOCOL = args[args.index("--protocol") + 1] if "--protocol" in args else "harness/1.0"
+DROP_MODEL = "--drop-model" in args
+EXTRA = "--extra" in args
+FAIL_PROGRAM = "--fail-program" in args
+NOISE = "--noise" in args
+EXIT_AFTER = int(args[args.index("--exit-after") + 1]) if "--exit-after" in args else None
+
+
+class Refused(Exception):
+    """A request the runtime answers with an error."""
+
+
+def program(brief):
+    if FAIL_PROGRAM:
+        raise Refused("nobby cannot find its agent today")
+    argv = ["nobby-agent"]
+    if brief.get("model") and not DROP_MODEL:
+        argv += ["--model", brief["model"]]
+    if brief.get("effort"):
+        argv += ["--effort", brief["effort"]]
+    argv += ["--permission", brief.get("permission", "auto")]
+    if brief.get("session_id"):
+        argv += ["--session-id", brief["session_id"]]
+    argv.append(brief["task"])
+    return {"argv": argv, "env": []}
+
+
+def answer(method, params):
+    if method == "discover":
+        found = {"family": "harness", "protocol": PROTOCOL, "features": []}
+        if EXTRA:
+            found["features"] = ["octarine"]
+            found["colour"] = "octarine"
+        return found
+    if method == "harness.program":
+        return program(params["brief"])
+    if method == "harness.takes":
+        takes = {"models": [], "efforts": ["low", "high"], "permissions": []}
+        if EXTRA:
+            takes["luggage"] = "sapient pearwood"
+        return takes
+    if method == "harness.takes_session_id":
+        return True
+    if method == "harness.trust_program":
+        return {"argv": ["nobby-trust", params["folder"]], "env": []}
+    if method == "harness.trust":
+        return None
+    if method in ("harness.usage", "harness.usage_program", "harness.found_session_id",
+                  "harness.resume_program", "harness.has_session_program"):
+        return None
+    if method == "harness.has_session":
+        raise Refused("nobby resumes no session")
+    raise LookupError(method)
+
+
+def main():
+    answered = 0
+    for line in sys.stdin:
+        if EXIT_AFTER is not None and answered >= EXIT_AFTER:
+            return
+        line = line.strip()
+        if not line:
+            continue
+        request = json.loads(line)
+        params = request.get("params") or {}
+        params.pop("_meta", None)
+        reply = {"jsonrpc": "2.0", "id": request["id"]}
+        try:
+            reply["result"] = answer(request["method"], params)
+        except Refused as why:
+            reply["error"] = {"code": -32000, "message": str(why), "data": str(why)}
+        except LookupError as method:
+            reply["error"] = {"code": -32601, "message": f"no method {method}"}
+        if NOISE:
+            print("Ook. Ook ook.", flush=True)
+        print(json.dumps(reply), flush=True)
+        answered += 1
+        if EXIT_AFTER is not None and answered >= EXIT_AFTER:
+            return
+
+
+main()

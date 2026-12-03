@@ -54,10 +54,10 @@ which is the one in effect.
 
 | Setting | Written in | Per role | Read at | Built in | Read by |
 |---|---|---|---|---|---|
-| `runtime` | no file: the `[[agent]]` the group names for the role | yes | task | the build's default (`claude`) for an agent no group names | the harness part, which runs the runtime the agent's brief names (`claude`, `codex`, `gemini`, `opencode`) |
+| `runtime` | no file: the `[[agent]]` the group names for the role | yes | task | the build's default (`claude`) for an agent no group names | the harness part, which runs the runtime the agent's brief names (`claude`, `codex`, `gemini`, `opencode`, or the id of an `[[extension]]` of the family `runtime`: `docs/configuration.md`, "Runtimes and runners from outside the repository") |
 | `model` | no file: the `[[agent]]` the group names for the role | yes | task | the agent's model | the agent's brief, so the harness. A model belongs to one runtime: `model.<runtime>` names it, and a plain `model` is recorded for the runtime of the issue's agent ("Runtime, model and effort", below) |
 | `effort` | no file: the `[[agent]]` the group names for the role | yes | task | the agent's effort | the harness part, for a runtime that takes one ("What each runtime takes", below) |
-| `runner` | the machine file, `[settings] runner` | yes | every level | `herdr` when the build has it | the runner part, which picks its service by it: `herdr`, or `tmux` for agents in tmux on this machine (`docs/configuration.md`, "Agents in tmux") |
+| `runner` | the machine file, `[settings] runner` | yes | every level | `herdr` when the build has it | the runner part, which picks its service by it: `herdr`, or `tmux` for agents in tmux on this machine (`docs/configuration.md`, "Agents in tmux"), or the id of an `[[extension]]` of the family `runner` |
 | `machine` | the machine file, `[settings] machine` | yes | every level | none: an author takes a folder on any machine, any other agent runs on the daemon's | the loop, per issue and role, when it picks an author's folder or where another agent runs (below) |
 | `permission` | the machine file, `[settings] permission` | yes | every level | `auto` (or `default`, `acceptEdits`, `plan`, `dontAsk`, `bypassPermissions`) | the agent's brief; each runtime maps it to its own flags ("What each runtime takes", below) |
 | `review_rounds` | the project file, `[review] rounds` | no | every level | 3 | the loop, per issue |
@@ -137,6 +137,13 @@ The gemini and opencode programs are written from each CLI's `--help` and its ow
 from #294's branch started an opencode investigator on `openrouter/~google/gemini-pro-latest`
 with effort `high`, and its screen showed that model at that effort through OpenRouter. No
 gemini agent has been started: its CLI has no version set on this machine.
+
+A runtime from outside the repository, an `[[extension]]` of the family `runtime`, says what
+it takes itself: the daemon asks it for its models, efforts and `permission` values when it
+starts, and for each agent's program, through the subprocess bridge
+(`docs/extensions.md`, "The subprocess bridge"). The example `tests/ext/runtime/nobby`
+takes any model, the efforts `low` and `high`, and every `permission` value, and starts
+`nobby-agent [--model M] [--effort E] --permission P [--session-id ID] TASK`.
 
 How each `permission` value reaches each runtime:
 
@@ -585,7 +592,8 @@ Spaces at the end of such a line are not printed.
   else the build's default, and the runner part picks its service by `runner`. The
   harness part's `runtime` choice carries what each runtime takes (`Harness::takes`,
   "What each runtime takes", above). The build has four harnesses: `claude`, `codex`,
-  `gemini` and `opencode`.
+  `gemini` and `opencode`; each runtime `[[extension]]` the daemon started is a fifth or
+  more, through `bridge::harness`.
 - Every part is tested with two services compiled in at once, so "the first one wins"
   cannot come back unnoticed.
 - A value in a file does not overwrite one a person or an agent has set since, and a value

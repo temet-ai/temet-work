@@ -13,7 +13,9 @@
 //! Each family's wire types and schema are in its own crate
 //! (`<family>::wire`); [`schema`] compares two versions of a schema, and its
 //! tests check that the committed `schema/<family>/v<major>.json` is the one
-//! the types make. Nothing in temet-work depends on this crate.
+//! the types make. Only the root package depends on this crate, for
+//! `temet-work ext test`, which runs these checks through the subprocess
+//! bridge against an extension outside the repository.
 
 pub mod codehost;
 pub mod harness;

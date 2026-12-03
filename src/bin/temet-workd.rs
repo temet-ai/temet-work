@@ -120,12 +120,16 @@ fn run() -> Result<(), String> {
     if let Some(command) = command {
         return database_command(&command, &parsed, &config_path, &log_path);
     }
+    // Each extension is started and asked what it is before the log is
+    // opened: one that cannot start, or speaks another family or major
+    // version, stops the start here. They start only at a start; a save that
+    // changes them applies when the daemon starts again.
+    let extensions = temet_work::ext::start(&parsed.extensions)
+        .map_err(|e| format!("{}: {e}", config_path.display()))?;
     let untrue = if temet_work::check::checks_here() {
-        temet_work::check::untrue(
-            &parsed,
-            &temet_work::check::Local,
-            &temet_work::agent_program,
-        )
+        temet_work::check::untrue(&parsed, &temet_work::check::Local, &|brief| {
+            temet_work::agent_program_with(&extensions, brief)
+        })
     } else {
         Vec::new()
     };
@@ -178,7 +182,8 @@ fn run() -> Result<(), String> {
     let entered = runtime.enter();
     // The code-host part keeps its copies of the repositories in the state
     // folder, next to where the log was.
-    let parts = temet_work::parts_with(Some(&log_path));
+    let parts = temet_work::parts_with_extensions(Some(&log_path), &extensions)
+        .map_err(|e| format!("{}: {e}", config_path.display()))?;
     let keep = runtime.block_on(store_for(&parsed, &config_path))?;
     // A file this build cannot run with stops the start here, before the
     // daemon claims or logs anything; on a reload it changes nothing.

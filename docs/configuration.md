@@ -1650,6 +1650,57 @@ WantedBy=default.target
 The `keep` session holds the server open while no agent runs; the daemon reads only the
 sessions it started.
 
+## Runtimes and runners from outside the repository
+
+A runtime or a runner that is not built into temet-work can be a program of your own,
+named in the machine file as an `[[extension]]`. Its id becomes a value of the `runtime`
+setting (for an `[[agent]]`) or the `runner` setting, beside the ones the build has:
+
+```toml
+# ~/.config/temet-work/config.toml
+[[extension]]
+family = "runtime"  # runtime or runner: the setting whose value its id becomes
+id = "nobby"  # a short name, a value of the runtime or runner setting; not the id of one of this build's own runtimes or runners
+command = ["/home/vimes/bin/nobby"]  # the program and its arguments, started when the daemon starts and spoken to in JSON-RPC lines on its standard input and output
+
+[[agent]]
+id = "constable"  # a short name the groups' roles use
+runtime = "nobby"  # the runtime that runs it, by its id in this build; temet-work parts lists them
+model = "hex"  # the model, as the runtime names it; a runtime that reaches other providers takes provider/model
+effort = "high"  # how hard it thinks, as the runtime names it; left out for a runtime that takes none (docs/settings.md lists each runtime's)
+```
+
+The daemon starts each extension once, when it starts, and asks it what it is (the
+`discover` call in `docs/extensions.md`, "The subprocess bridge"). An extension that cannot
+be started, that says it is of the other family, or that speaks a major version of its
+family's contract this build does not speak stops the daemon's start with one line naming
+it and both versions, such as `extension nobby speaks harness/2.0; this build speaks
+harness/1`. An id that is one of the build's own runtimes, for a runtime extension, or one
+of its own runners, for a runner extension (`claude`, `herdr`), also stops the start, with
+`[[extension]] ID: ID is a FAMILY of this build's own; give the extension another id. This
+build has: ...`. `temet-work check` starts the extensions too and prints the same lines. Extensions are read only at a start: a save that changes `[[extension]]` prints
+`extension changed in PATH; it applies when the daemon starts again`, and an `[[agent]]` that
+names an extension the daemon did not start is refused, naming the runtimes it has.
+
+The program runs as you, in your home folder, with only `PATH`, `HOME`, `LANG`, `TMPDIR`
+and `XDG_RUNTIME_DIR` from the daemon's environment. Its standard error goes to the
+daemon's. A runtime extension is asked for each agent's program away from the daemon's
+loop, so a slow one delays only that agent's start; one that fails or does not answer
+within 10 seconds lists the reason under Problems, and the next round asks again. A
+program that exits is started again at the next call.
+
+A runner extension's terminals are its own. When its program exits while the daemon runs,
+each terminal it had started and not ended is reported lost, and its agent carries on as
+after any lost terminal; the runner part starts the program again when it follows the runner
+again, waiting longer after each try that fails. When the daemon starts again, the new program's first full list
+lacks the terminals the old one held, unless the extension keeps them outside its own
+process as herdr-core does; their agents then end, and count as started.
+
+Before naming an extension here, check it with `temet-work ext test PROGRAM [ARG...]`
+(`docs/commands.md`), which runs its family's contract checks through the same bridge with no
+daemon. `tests/ext/runtime/nobby` and `tests/ext/runner/colon` in this repository are small
+examples of each family, in Python.
+
 ## The database
 
 The daemon keeps everything in a PostgreSQL database and does not start without one. The

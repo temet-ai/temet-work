@@ -506,6 +506,86 @@ fn a_reviewer_whose_agent_runs_codex_starts_the_codex_program() {
     assert!(author.contains("$ fake-agent "), "{author}");
 }
 
+/// An issue's author runs through `nobby`, the example runtime extension in
+/// `tests/ext/runtime`, which the machine file names in an `[[extension]]`:
+/// its program is made by the extension, away from the loop, and the agent's
+/// start names it.
+#[cfg(feature = "harness-bridge")]
+#[test]
+fn an_issues_author_runs_through_the_example_runtime() {
+    use temet_work::socket::{Reply, answer};
+    use temet_work_core::Event;
+    use temet_work_core::model::{Check, Plan};
+
+    let nobby = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/ext/runtime/nobby");
+    let config = CONFIG.replace(
+        "agent = \"clerk\"\n",
+        "agent = \"clerk\"\nagents = { author = \"nobby\" }\n",
+    ) + &format!(
+        "\n[[agent]]\nid = \"nobby\"\nruntime = \"nobby\"\nmodel = \"hex\"\neffort = \"high\"\n\
+         \n[[extension]]\nfamily = \"runtime\"\nid = \"nobby\"\ncommand = [\"{nobby}\"]\n"
+    );
+    let parsed = Config::parse(&config).expect("the file parses");
+    assert_eq!(parsed.extensions[0].command, [nobby]);
+    let mut runtimes = harness::Harnesses::default();
+    runtimes.add(Box::new(FakeHarness));
+    let bridged = bridge::harness::start("nobby", parsed.extensions[0].command.clone())
+        .expect("nobby starts");
+    runtimes.add_blocking(std::sync::Arc::new(bridged));
+    let (mut host, starts) = host_on(runtimes, &config, None);
+    host.advance(0).expect("sync");
+    let issue = IssueId::new("ankh", "1");
+    let plan = Plan {
+        repos: Vec::new(),
+        settings: Default::default(),
+        checks: vec![Check {
+            done_when: "the clock strikes thirteen".into(),
+            proven_by: "listening at midnight".into(),
+            state: None,
+        }],
+    };
+    let request = from(&starts, Some("refiner-1"), Command::Plan { issue, plan });
+    match answer(&mut host, 1, &request, &Peer::Person).expect("answer") {
+        Reply::Done { .. } => {}
+        other => panic!("{other:?}"),
+    }
+    assert!(host.problems().is_empty(), "{:?}", host.problems());
+    let started = kept(&host).into_iter().find_map(|e| match e {
+        Event::AgentStarted {
+            agent,
+            runtime,
+            model,
+            ..
+        } if agent == AgentId::new("author-1") => Some((runtime, model)),
+        _ => None,
+    });
+    assert_eq!(
+        started,
+        Some((Some("nobby".into()), Some("hex".into()))),
+        "the author is started with nobby"
+    );
+    let argv = starts
+        .lock()
+        .expect("starts")
+        .iter()
+        .find(|s| s.labels.get("agent").map(String::as_str) == Some("author-1"))
+        .map(|s| s.program.argv.clone())
+        .expect("the author was started");
+    assert_eq!(
+        argv[..7],
+        [
+            "nobby-agent",
+            "--model",
+            "hex",
+            "--effort",
+            "high",
+            "--permission",
+            "auto"
+        ]
+    );
+    assert_eq!(argv[7], "--session-id", "nobby takes a session id");
+}
+
 /// A person keeps the project's agents in plan mode. A refiner cannot move the
 /// issue to Codex, whose plan mode is its own read-only sandbox, not Claude
 /// Code's, so the author runs Claude in it.

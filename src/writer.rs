@@ -285,7 +285,7 @@ impl Starter {
                 tokio::spawn(async move {
                     let _permit = permits.acquire_owned().await;
                     let part = back.part();
-                    let note = match tokio::task::spawn_blocking(f).await {
+                    let note = match tokio::task::spawn_blocking(move || f.run()).await {
                         Ok(note) => note,
                         Err(e) => Box::new(temet_work_core::work::Lost(format!(
                             "the work of {part} ended without an answer: {e}"
@@ -311,14 +311,15 @@ impl Starter {
     }
 
     /// Settles `job` as lost for `why`, without starting it: its part hears
-    /// that it never ran.
+    /// that it never ran, through its work's own fallback when it has one
+    /// ([`temet_work_core::Work::lose`]).
     pub async fn lose(&self, job: Job, why: &str) {
-        let (_, back) = job.split();
+        let (work, back) = job.split();
         let part = back.part();
-        let note = Box::new(temet_work_core::work::Lost(format!(
+        let note = work.lose(format!(
             "the work of {part} was not started, because the store did not keep the change it \
              rests on: {why}"
-        )));
+        ));
         let _ = self.inbox.send(Input::Finished(back.with(note))).await;
     }
 }

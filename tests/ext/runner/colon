@@ -1,0 +1,232 @@
+#!/usr/bin/env python3
+"""colon, an example runner extension of temet-work.
+
+It answers the runner contract (schema/runner/v1.json) in JSON-RPC 2.0 lines
+on its standard input and output, as docs/extensions.md says, and exits at the
+end of its input, stopping every program it started. A terminal is a child
+process with pipes: what it writes is its screen, a send writes to its
+standard input, and a stop kills it. It runs programs on this machine only,
+and its terminals end with it, so a daemon that starts it again finds none.
+
+For temet-work's own tests, `--exit-after N` makes it exit after answering N
+requests, as a runner that crashes would, and `--hold-listed MS` makes it hold
+its answer to `runner.listed`, made when the request came, until it has
+answered the next request or MS milliseconds have passed, as a runner that
+answers requests at once would.
+"""
+
+import json
+import os
+import subprocess
+import sys
+import threading
+import time
+
+lock = threading.Lock()
+terminals = {}
+queued = []
+listed_once = [True]
+started = [0]
+
+
+def update(tid, status):
+    t = terminals[tid]
+    return {"terminal": tid, "labels": t["labels"], "status": status, "doing": None, "turns": None}
+
+
+class Refused(Exception):
+    """A request the runner answers with an error: data is the RunnerError."""
+
+    def __init__(self, data, message):
+        super().__init__(message)
+        self.data = data
+
+
+def known(tid):
+    t = terminals.get(tid)
+    if t is None:
+        raise Refused({"Unknown": tid}, f"no terminal {tid}")
+    return t
+
+
+def read(tid, stream):
+    for chunk in iter(lambda: stream.read1(4096), b""):
+        with lock:
+            terminals[tid]["screen"] += chunk.decode(errors="replace")
+    with lock:
+        t = terminals[tid]
+        if not t["gone"]:
+            t["gone"] = True
+            queued.append(update(tid, "Gone"))
+
+
+def start(params):
+    if params.get("machine") not in (None, "local"):
+        raise Refused({"NotBuilt": "programs on another machine"}, "colon runs programs here only")
+    program = params["program"]
+    env = dict(os.environ)
+    env.update(dict(program.get("env", [])))
+    child = subprocess.Popen(program["argv"], cwd=params["cwd"], env=env,
+                             stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                             stderr=subprocess.STDOUT)
+    with lock:
+        started[0] += 1
+        # The process id keeps a terminal's id unique after colon is started
+        # again: the daemon still holds the ids of the terminals it lost.
+        tid = f"colon-{os.getpid()}-{started[0]}"
+        terminals[tid] = {"child": child, "labels": params.get("labels", {}), "screen": "",
+                          "gone": False, "sent": 0.0}
+        queued.append(update(tid, "Unknown"))
+    threading.Thread(target=read, args=(tid, child.stdout), daemon=True).start()
+    return tid
+
+
+def send(params, text):
+    with lock:
+        t = known(params["terminal"])
+        if t["gone"]:
+            raise Refused("Gone", "the terminal's program has ended")
+        t["sent"] = time.monotonic()
+        child = t["child"]
+    try:
+        child.stdin.write(text.encode())
+        child.stdin.flush()
+    except OSError:
+        raise Refused("Gone", "the terminal's program has ended")
+
+
+def screen(params):
+    with lock:
+        sent = known(params["terminal"])["sent"]
+    # What was just sent has a moment to come back.
+    wait = sent + 0.1 - time.monotonic()
+    if wait > 0:
+        time.sleep(wait)
+    with lock:
+        return known(params["terminal"])["screen"]
+
+
+def stop(params):
+    tid = params["terminal"]
+    with lock:
+        t = known(tid)
+        child = t["child"]
+    child.kill()
+    child.wait()
+    with lock:
+        if not t["gone"]:
+            t["gone"] = True
+            queued.append(update(tid, "Gone"))
+
+
+def execute(params):
+    if params.get("machine") not in (None, "local"):
+        raise Refused({"NotBuilt": "programs on another machine"}, "colon runs programs here only")
+    program = params["program"]
+    env = dict(os.environ)
+    env.update(dict(program.get("env", [])))
+    limit = params.get("limit_ms")
+    try:
+        # Its standard input is not colon's, which carries the JSON-RPC lines.
+        done = subprocess.run(program["argv"], env=env, capture_output=True,
+                              stdin=subprocess.DEVNULL,
+                              timeout=limit / 1000 if limit else None)
+    except FileNotFoundError:
+        raise Refused({"Other": f"{program['argv'][0]} is not on PATH"}, "not found")
+    except subprocess.TimeoutExpired:
+        raise Refused({"Other": f"{program['argv'][0]} ran out of time"}, "timed out")
+    if done.returncode != 0:
+        first = (done.stderr.decode(errors="replace").splitlines() or [""])[0]
+        why = f"{program['argv'][0]} exited {done.returncode}: {first}".rstrip(": ")
+        raise Refused({"Other": why}, why)
+    return done.stdout.decode(errors="replace")
+
+
+def answer(method, params):
+    if method == "discover":
+        return {"family": "runner", "protocol": "runner/1.0", "features": []}
+    if method == "runner.start":
+        return start(params)
+    if method == "runner.exec":
+        return execute(params)
+    if method == "runner.send":
+        send(params, params["text"] + "\n")
+        return "Unknown"
+    if method == "runner.enter":
+        send(params, "\n")
+        return None
+    if method == "runner.screen":
+        return screen(params)
+    if method == "runner.stop":
+        stop(params)
+        return None
+    if method == "runner.follow":
+        return None
+    if method == "runner.updates":
+        with lock:
+            out = list(queued)
+            queued.clear()
+        return out
+    if method == "runner.listed":
+        with lock:
+            if not listed_once[0]:
+                return None
+            listed_once[0] = False
+            return [update(tid, "Unknown") for tid, t in terminals.items() if not t["gone"]]
+    if method == "runner.latest":
+        with lock:
+            mine = [u["status"] for u in queued if u["terminal"] == params["terminal"]]
+        ended = [s for s in mine if s in ("Gone", "Lost")]
+        return (ended or mine or [None])[-1 if not ended else 0]
+    if method == "runner.problem":
+        return None
+    if method == "runner.following":
+        return True
+    raise LookupError(method)
+
+
+def main():
+    args = sys.argv[1:]
+    exit_after = int(args[args.index("--exit-after") + 1]) if "--exit-after" in args else None
+    hold = int(args[args.index("--hold-listed") + 1]) / 1000 if "--hold-listed" in args else None
+    held = []
+    out = threading.Lock()
+
+    def emit(reply):
+        with out:
+            if reply is not None:
+                print(json.dumps(reply), flush=True)
+            while held:
+                print(json.dumps(held.pop(0)), flush=True)
+
+    answered = 0
+    for line in sys.stdin:
+        line = line.strip()
+        if not line:
+            continue
+        request = json.loads(line)
+        params = request.get("params") or {}
+        params.pop("_meta", None)
+        reply = {"jsonrpc": "2.0", "id": request["id"]}
+        try:
+            reply["result"] = answer(request["method"], params)
+        except Refused as why:
+            reply["error"] = {"code": -32000, "message": str(why), "data": why.data}
+        except LookupError as method:
+            reply["error"] = {"code": -32601, "message": f"no method {method}"}
+        if hold is not None and request["method"] == "runner.listed":
+            with out:
+                held.append(reply)
+            threading.Timer(hold, emit, args=(None,)).start()
+        else:
+            emit(reply)
+        answered += 1
+        if exit_after is not None and answered >= exit_after:
+            break
+    emit(None)
+    for t in terminals.values():
+        if not t["gone"]:
+            t["child"].kill()
+
+
+main()

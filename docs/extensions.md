@@ -169,6 +169,66 @@ booleans and maps of strings, which map to WIT directly. Making WIT the source w
 the adapters in this repository, which implement Rust traits, behind a code generator,
 while the subprocess bridges speak JSON first.
 
+## The subprocess bridge
+
+Built for issue #81, in `crates/services/bridge`. A runtime or a runner from outside the
+repository is a program that the machine file names in an `[[extension]]`
+(`docs/configuration.md`, "Runtimes and runners from outside the repository"). The daemon
+starts it once and keeps it running, and speaks JSON-RPC 2.0 to it, one message per line on
+its standard input and output. The program exits at the end of its input.
+
+Each request's method is the family's name and the wire method, joined by a dot, as the
+family's `Request` tags it:
+
+| Family | Methods |
+|---|---|
+| any | `discover` |
+| runtime (`harness`) | `harness.program`, `harness.takes`, `harness.takes_session_id`, `harness.trust`, `harness.trust_program`, `harness.resume_program`, `harness.has_session`, `harness.has_session_program`, `harness.usage`, `harness.usage_program`, `harness.found_session_id` |
+| runner | `runner.start`, `runner.exec`, `runner.send`, `runner.enter`, `runner.screen`, `runner.stop`, `runner.follow`, `runner.updates`, `runner.listed`, `runner.latest`, `runner.problem`, `runner.following` |
+
+The bridge does not call `harness.usage`, `harness.usage_program` or
+`harness.found_session_id` yet, so a bridged runtime has no usage reader and no finder of a
+session's id; an extension may answer them, and nothing asks.
+
+The params are the `params` of the family's `Request` for that method, and the answer's
+`result` is the `result` of its `Reply`; both are in `schema/<family>/v1.json`, so a
+renamed method or field is a major change there. Each request's params also carry `_meta`
+with the protocol the host speaks (`harness/1.0`) and the features it uses. A failure is a
+JSON-RPC error whose `data` is the family's error type (`RunnerError` for a runner; a
+string for a runtime). Requests are stateless: there is no handshake.
+
+`discover` comes first and answers `{"family": "harness", "protocol": "harness/1.0",
+"features": [...]}`. Unknown fields and features are ignored and missing ones take their
+defaults. An extension of the other family, or of a major version the build does not
+speak, is refused at the daemon's start with a line naming both versions. A runtime
+extension is then asked what it takes (`harness.takes`), and that answer is the one the
+build reports for its id.
+
+The runner contract has no notifications, so a bridged runner's feed is pulled: once the
+runner part follows it, a thread of the bridge asks for `runner.updates`, `runner.listed`,
+`runner.problem` and `runner.following` every 250 ms and wakes the part when there is news.
+When the program exits, each terminal it started and did not end is reported lost, and the
+feed reads as not following, with a problem saying so; the poll does not start the program
+again. The runner part's next `follow`, which it retries with a growing wait, starts it. A
+runtime's program, or a runner's on any other call, is started again at the next call,
+including a call that finds it exited before its reader saw the end of its output. A line on its standard output that is not
+JSON-RPC is skipped and named on the daemon's standard error. A call waits 10 seconds for
+its answer, `runner.send` a minute, and `runner.exec` two minutes, or its own limit plus 10
+seconds when the runner part gives one.
+
+The examples are `tests/ext/runtime/nobby` and `tests/ext/runner/colon`, in Python with the
+standard library only. `nobby` takes flags that make it misbehave, for the tests:
+`--drop-model` fails the contract, `--protocol harness/2.0` is refused, `--extra` adds
+unknown fields and features, `--fail-program` answers `harness.program` with an error,
+`--noise` writes a line that is not JSON-RPC before each answer, and `--exit-after N` exits
+after N calls. `temet-work ext test PROGRAM [ARG...]` runs the family's checks from
+`temet-work-conformance` through the bridge; `crates/conformance/tests/bridge.rs` runs them
+against both examples and checks every line they exchange against the committed schema.
+
+Not built yet: grants and the narrowing of an extension's environment and folder (#83,
+with manifests), and a usage reader for a bridged runtime, which has none, as Gemini CLI
+and opencode have none.
+
 ## Still unknown
 
 - Whether Wasmtime 46 shipped with WASI 0.3 on by default, and whether jco's default-on

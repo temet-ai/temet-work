@@ -22,7 +22,7 @@ use std::path::{Path, PathBuf};
 use temet_work_core::launch::ResumeRun;
 use temet_work_core::model::AgentState;
 use temet_work_core::settings::Choice;
-use temet_work_core::{Effect, Outcome, Part, World};
+use temet_work_core::{Effect, Note, Outcome, Part, Work, World};
 
 pub mod wire;
 
@@ -236,6 +236,67 @@ pub fn short_digest(text: &str) -> String {
         .collect()
 }
 
+/// A harness whose answers come from another process, such as a runtime from
+/// outside the repository that a bridge speaks to: asking it waits on that
+/// process, so the part asks for its programs away from the daemon's loop
+/// ([`Harnesses::add_blocking`]), and only [`Harness::id`], [`Harness::takes`]
+/// and [`Harness::takes_session_id`] are read on the loop.
+pub trait Blocking: Harness + Sync {
+    /// The program that starts an agent with this brief, as
+    /// [`Harness::program`] gives it, or why there is none in one line: the
+    /// other process could not be reached or answered with an error.
+    fn try_program(&self, brief: &Brief) -> Result<Program, String>;
+}
+
+/// A [`Blocking`] harness shared with the work that asks it, as the part holds
+/// it among the others.
+struct Shared(std::sync::Arc<dyn Blocking>);
+
+impl Harness for Shared {
+    fn id(&self) -> &'static str {
+        self.0.id()
+    }
+    fn is_default(&self) -> bool {
+        self.0.is_default()
+    }
+    fn program(&self, brief: &Brief) -> Program {
+        self.0.program(brief)
+    }
+    fn takes(&self) -> Takes {
+        self.0.takes()
+    }
+    fn trust(&self, folder: &Path, home: &Path) -> Result<(), String> {
+        self.0.trust(folder, home)
+    }
+    fn trust_program(&self, folder: &Path) -> Option<Program> {
+        self.0.trust_program(folder)
+    }
+    fn takes_session_id(&self) -> bool {
+        self.0.takes_session_id()
+    }
+    fn usage(&self, session: &Session) -> Option<Reading> {
+        self.0.usage(session)
+    }
+    fn usage_program(&self, session: &Session) -> Option<Program> {
+        self.0.usage_program(session)
+    }
+    fn found_session_id(&self, session: &Session) -> Option<String> {
+        self.0.found_session_id(session)
+    }
+    fn resume_program(&self, brief: &Brief, resume: &Resume) -> Option<Program> {
+        self.0.resume_program(brief, resume)
+    }
+    fn has_session(&self, folder: &Path, id: &str) -> Result<(), String> {
+        self.0.has_session(folder, id)
+    }
+    fn has_session_program(&self, folder: &Path, id: &str) -> Option<Program> {
+        self.0.has_session_program(folder, id)
+    }
+    fn input_check(&self) -> Option<InputCheck> {
+        self.0.input_check()
+    }
+}
+
 /// The command line's hidden command that says whether a session can be
 /// resumed in a folder, `temet-work has-session RUNTIME FOLDER ID`, with
 /// `CLAUDE_CONFIG_DIR` from the daemon's environment when it is set, as each
@@ -422,6 +483,14 @@ pub struct Harnesses {
     /// ended, for its reader ([`Session::task_sha256`]). It is not logged, so
     /// an agent started before a restart has none.
     tasks: BTreeMap<AgentId, String>,
+    /// The harnesses whose programs are made away from the loop
+    /// ([`Blocking`]), also among `adapters`.
+    blocking: Vec<std::sync::Arc<dyn Blocking>>,
+    /// The starts whose program is being made away from the loop, by
+    /// [`starting_key`]: a start offered again while its program is made
+    /// starts nothing more, and the entry goes when the work comes back,
+    /// whatever it brought.
+    starting: std::collections::BTreeSet<String>,
 }
 
 impl Default for Harnesses {
@@ -432,6 +501,8 @@ impl Default for Harnesses {
             home: user_home(),
             ids: SessionIds::default(),
             tasks: BTreeMap::new(),
+            blocking: Vec::new(),
+            starting: std::collections::BTreeSet::new(),
         }
     }
 }
@@ -508,6 +579,15 @@ impl Harnesses {
             .find(|r| r.id() == id)
             .map(AsRef::as_ref)
             .ok_or_else(|| format!("{id} has no reader of an account's usage windows"))
+    }
+
+    /// Adds a harness whose answers come from another process: the part makes
+    /// its agents' programs as work, away from the loop ([`Blocking`]). The
+    /// root package calls this once per runtime extension.
+    pub fn add_blocking(&mut self, adapter: std::sync::Arc<dyn Blocking>) {
+        self.adapters
+            .push(Box::new(Shared(std::sync::Arc::clone(&adapter))));
+        self.blocking.push(adapter);
     }
 
     /// Marks `folder` trusted for the harness `id`, in its user files under the
@@ -787,27 +867,16 @@ impl Part for Harnesses {
             Ok(r) => r,
             Err(e) => return Outcome::Failed(e),
         };
-        // An agent that holds no work folder, a reader, runs in its readers'
-        // folder, which is made before it starts. An author's work folder is a
-        // checkout that is already there, and is never made. Making and trusting
-        // a folder is file work, so none of it happens here on the loop: the
-        // runner runs a program first, on the folder's machine, this one or
-        // another, and starts the agent when that has finished.
-        let readers = launch.folder.is_none();
-        let before = match &launch.brief.folder {
-            Some(dir) => {
-                let trust = runtime.trust_program(dir);
-                if readers {
-                    Some(made_then(dir, trust))
-                } else {
-                    trust
-                }
-            }
-            None => None,
-        };
-        let mut launch = launch;
         let takes_id = runtime.takes_session_id();
         let id = runtime.id();
+        // A runtime from another process makes the program away from the loop;
+        // a start offered again while it does starts nothing more.
+        let away = self.blocking.iter().find(|b| b.id() == id).cloned();
+        let key = starting_key(&launch);
+        if away.is_some() && self.starting.contains(&key) {
+            return Outcome::done();
+        }
+        let mut launch = launch;
         if takes_id {
             launch.brief.session_id = self.ids.next();
         }
@@ -822,24 +891,108 @@ impl Part for Harnesses {
         });
         self.tasks
             .insert(launch.agent.clone(), task_sha256(&launch.brief.task));
+        if let Some(away) = away {
+            self.starting.insert(key.clone());
+            let what = starting_what(&launch);
+            let lost = key.clone();
+            return Outcome::later(Work::blocking_or(
+                move || Made {
+                    key,
+                    made: away
+                        .try_program(&launch.brief)
+                        .map(|program| run(away.as_ref(), program, launch))
+                        .map_err(|why| {
+                            format!("runtime {id} could not make the program of {what}: {why}")
+                        }),
+                },
+                move |why| Made {
+                    key: lost,
+                    made: Err(format!("runtime {id}: {why}")),
+                },
+            ));
+        }
         let Some(runtime) = self.adapters.iter().find(|a| a.id() == id) else {
             return Outcome::Failed(format!("no runtime \"{id}\" in this build"));
         };
         let program = runtime.program(&launch.brief);
-        let resume = launch
-            .resume
-            .as_ref()
-            .map(|r| Box::new(resume_run(runtime.as_ref(), &launch.brief, r)));
         Outcome::Done {
             events: Vec::new(),
-            effects: vec![Effect::Run {
-                launch: Box::new(launch),
-                runtime: id.to_string(),
-                program,
-                before,
-                resume,
-            }],
+            effects: vec![run(runtime.as_ref(), program, launch)],
         }
+    }
+
+    /// Takes back a program made away from the loop: the start is no longer in
+    /// flight, whatever the work brought, and what it made is run.
+    fn settled(&mut self, note: Note, _world: &World, _now_ms: u64) -> Outcome {
+        let Ok(made) = note.downcast::<Made>() else {
+            return Outcome::done();
+        };
+        self.starting.remove(&made.key);
+        match made.made {
+            Ok(effect) => Outcome::Done {
+                events: Vec::new(),
+                effects: vec![effect],
+            },
+            Err(why) => Outcome::Failed(why),
+        }
+    }
+}
+
+/// What the work that makes a [`Blocking`] runtime's program brings back.
+struct Made {
+    /// The start it was for ([`starting_key`]).
+    key: String,
+    /// The run, or why there is none.
+    made: Result<Effect, String>,
+}
+
+/// The start a launch is: its issue's role, or its group's investigator.
+fn starting_key(launch: &temet_work_core::launch::Launch) -> String {
+    match &launch.brief.issue {
+        Some(issue) => format!("{issue} {}", launch.brief.role.name()),
+        None => format!("{} {}", launch.group, launch.brief.role.name()),
+    }
+}
+
+/// The agent a launch starts, in words: `watch#12's author`.
+fn starting_what(launch: &temet_work_core::launch::Launch) -> String {
+    match &launch.brief.issue {
+        Some(issue) => format!("{issue}'s {}", launch.brief.role.name()),
+        None => format!("{}'s {}", launch.group, launch.brief.role.name()),
+    }
+}
+
+/// The run of `program` for `launch` with `runtime`: the program run first in
+/// its folder, and how a lost agent's session is resumed.
+fn run(runtime: &dyn Harness, program: Program, launch: temet_work_core::launch::Launch) -> Effect {
+    // An agent that holds no work folder, a reader, runs in its readers'
+    // folder, which is made before it starts. An author's work folder is a
+    // checkout that is already there, and is never made. Making and trusting
+    // a folder is file work, so none of it happens on the loop: the runner
+    // runs a program first, on the folder's machine, this one or another, and
+    // starts the agent when that has finished.
+    let readers = launch.folder.is_none();
+    let before = match &launch.brief.folder {
+        Some(dir) => {
+            let trust = runtime.trust_program(dir);
+            if readers {
+                Some(made_then(dir, trust))
+            } else {
+                trust
+            }
+        }
+        None => None,
+    };
+    let resume = launch
+        .resume
+        .as_ref()
+        .map(|r| Box::new(resume_run(runtime, &launch.brief, r)));
+    Effect::Run {
+        launch: Box::new(launch),
+        runtime: runtime.id().to_string(),
+        program,
+        before,
+        resume,
     }
 }
 
@@ -2128,5 +2281,153 @@ mod tests {
             ];
             assert_eq!(before.as_ref().map(|b| b.argv.clone()), Some(trust));
         }
+    }
+
+    /// A runtime in another process, as a bridge to an extension is: it counts
+    /// the programs it is asked for, and fails each when `fail`.
+    struct Away {
+        asked: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+        fail: bool,
+    }
+
+    impl Harness for Away {
+        fn id(&self) -> &'static str {
+            "away"
+        }
+        fn is_default(&self) -> bool {
+            true
+        }
+        fn program(&self, brief: &Brief) -> Program {
+            self.try_program(brief).unwrap_or_default()
+        }
+    }
+
+    impl Blocking for Away {
+        fn try_program(&self, brief: &Brief) -> Result<Program, String> {
+            self.asked.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            if self.fail {
+                return Err("the octarine grass is out".into());
+            }
+            Ok(Program {
+                argv: vec!["away-agent".into(), brief.task.clone()],
+                env: Vec::new(),
+            })
+        }
+    }
+
+    fn away(fail: bool) -> (Harnesses, std::sync::Arc<std::sync::atomic::AtomicUsize>) {
+        let asked = std::sync::Arc::default();
+        let mut part = Harnesses::default();
+        part.add_blocking(std::sync::Arc::new(Away {
+            asked: std::sync::Arc::clone(&asked),
+            fail,
+        }));
+        (part, asked)
+    }
+
+    fn asked(n: &std::sync::atomic::AtomicUsize) -> usize {
+        n.load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    #[test]
+    fn a_runtime_that_blocks_makes_its_program_as_work_and_settles_into_a_run() {
+        let world = world_with_issue();
+        let (mut part, n) = away(false);
+        let Outcome::Later { events, work } = part.carry_out(&start(Role::Author, "1"), &world, 0)
+        else {
+            panic!("a program from another process is made as work");
+        };
+        assert!(events.is_empty());
+        assert_eq!(asked(&n), 0, "nothing is asked on the loop");
+        let Outcome::Done { effects, .. } = part.settled(work.wait(), &world, 0) else {
+            panic!("settles into a run");
+        };
+        let [
+            Effect::Run {
+                program, runtime, ..
+            },
+        ] = effects.as_slice()
+        else {
+            panic!("{effects:?}");
+        };
+        assert_eq!(runtime, "away");
+        assert_eq!(program.argv[0], "away-agent");
+        assert_eq!(asked(&n), 1);
+        assert_eq!(part.choices()[0].allowed, ["away"], "its id is a runtime");
+    }
+
+    #[test]
+    fn a_start_in_flight_is_not_made_twice() {
+        let world = world_with_issue();
+        let (mut part, n) = away(false);
+        let Outcome::Later { work, .. } = part.carry_out(&start(Role::Author, "1"), &world, 0)
+        else {
+            panic!("work");
+        };
+        let again = part.carry_out(&start(Role::Author, "1"), &world, 0);
+        assert!(
+            matches!(&again, Outcome::Done { events, effects } if events.is_empty() && effects.is_empty()),
+            "{again:?}"
+        );
+        // Another issue's start is its own.
+        assert!(matches!(
+            part.carry_out(&start(Role::Author, "2"), &world, 0),
+            Outcome::Later { .. }
+        ));
+        part.settled(work.wait(), &world, 0);
+        assert_eq!(asked(&n), 1);
+        assert!(matches!(
+            part.carry_out(&start(Role::Author, "1"), &world, 0),
+            Outcome::Later { .. }
+        ));
+    }
+
+    #[test]
+    fn a_failed_bridged_program_frees_the_start_so_the_next_batch_asks_again() {
+        let world = world_with_issue();
+        let (mut part, n) = away(true);
+        let Outcome::Later { work, .. } = part.carry_out(&start(Role::Author, "1"), &world, 0)
+        else {
+            panic!("work");
+        };
+        assert_eq!(
+            part.settled(work.wait(), &world, 0),
+            Outcome::Failed(
+                "runtime away could not make the program of ankh#1's author: the octarine \
+                 grass is out"
+                    .into()
+            )
+        );
+        let Outcome::Later { work, .. } = part.carry_out(&start(Role::Author, "1"), &world, 0)
+        else {
+            panic!("asked again, since the failed start is no longer in flight");
+        };
+        part.settled(work.wait(), &world, 0);
+        assert_eq!(asked(&n), 2);
+    }
+
+    /// A start whose work never ran, as when the store did not keep the
+    /// change it rests on, frees the start: the next start of the issue's
+    /// author makes its program.
+    #[test]
+    fn a_start_whose_work_is_lost_frees_the_start() {
+        let world = world_with_issue();
+        let (mut part, n) = away(false);
+        let Outcome::Later { work, .. } = part.carry_out(&start(Role::Author, "1"), &world, 0)
+        else {
+            panic!("work");
+        };
+        let outcome = part.settled(work.lose("the store is gone".into()), &world, 0);
+        assert!(
+            matches!(&outcome, Outcome::Failed(why) if why.contains("the store is gone")),
+            "{outcome:?}"
+        );
+        assert_eq!(asked(&n), 0, "the lost work made no program");
+        let Outcome::Later { work, .. } = part.carry_out(&start(Role::Author, "1"), &world, 0)
+        else {
+            panic!("asked again, since the lost start is no longer in flight");
+        };
+        part.settled(work.wait(), &world, 0);
+        assert_eq!(asked(&n), 1);
     }
 }

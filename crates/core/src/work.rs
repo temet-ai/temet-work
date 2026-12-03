@@ -10,7 +10,7 @@
 use std::any::Any;
 use std::future::Future;
 use std::pin::Pin;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
 use std::task::{Context, Poll, Waker};
 
 use crate::event::Event;
@@ -22,51 +22,127 @@ pub type Note = Box<dyn Any + Send>;
 /// I/O a part asked for.
 pub enum Work {
     /// A call that blocks, such as a child process the service waits on. The
-    /// daemon runs it on a thread of its pool.
-    Blocking(Box<dyn FnOnce() -> Note + Send>),
+    /// daemon runs it on a thread of its pool ([`Call::run`]).
+    Blocking(Call),
     /// A future. The daemon runs it on its runtime, where waiting holds no
     /// thread.
-    Future(Pin<Box<dyn Future<Output = Note> + Send>>),
+    Future(Later),
+}
+
+/// What work made with [`Work::blocking_or`] or [`Work::future_or`] brings
+/// back when it does not bring its own, whether it panicked or never ran. It is
+/// taken once.
+type Fallback = Arc<Mutex<Option<Box<dyn FnOnce(String) -> Note + Send>>>>;
+
+fn fallback<T: Any + Send>(lost: impl FnOnce(String) -> T + Send + 'static) -> Fallback {
+    Arc::new(Mutex::new(Some(Box::new(move |why| {
+        Box::new(lost(why)) as Note
+    }))))
+}
+
+/// The part's own note from `fallback`, or [`Lost`] with `why` when there is
+/// none.
+fn lost_with(fallback: Option<&Fallback>, why: String) -> Note {
+    let taken = fallback.and_then(|f| f.lock().unwrap_or_else(PoisonError::into_inner).take());
+    match taken {
+        Some(lost) => lost(why),
+        None => Box::new(Lost(why)),
+    }
+}
+
+/// A blocking call, and what it brings back when it never runs.
+pub struct Call {
+    run: Box<dyn FnOnce() -> Note + Send>,
+    lost: Option<Fallback>,
+}
+
+impl Call {
+    /// Runs it on this thread, to its end.
+    pub fn run(self) -> Note {
+        (self.run)()
+    }
+}
+
+/// A future, and what it brings back when it never runs.
+pub struct Later {
+    future: Pin<Box<dyn Future<Output = Note> + Send>>,
+    lost: Option<Fallback>,
+}
+
+impl Future for Later {
+    type Output = Note;
+
+    fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Note> {
+        self.future.as_mut().poll(cx)
+    }
 }
 
 impl Work {
     /// Work that blocks until `f` returns, bringing back `lost` with the reason
-    /// when `f` panics, so a part that holds something in flight for it always
-    /// hears back.
+    /// when `f` panics or the work is never run ([`Work::lose`]), so a part that
+    /// holds something in flight for it always hears back.
     pub fn blocking_or<T: Any + Send>(
         f: impl FnOnce() -> T + Send + 'static,
         lost: impl FnOnce(String) -> T + Send + 'static,
     ) -> Self {
-        Self::Blocking(Box::new(move || {
-            let brought = std::panic::catch_unwind(std::panic::AssertUnwindSafe(f))
-                .unwrap_or_else(|panic| lost(panic_text(panic.as_ref())));
-            Box::new(brought) as Note
-        }))
+        let lose = fallback(lost);
+        let kept = Arc::clone(&lose);
+        Self::Blocking(Call {
+            run: Box::new(move || {
+                match std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)) {
+                    Ok(brought) => Box::new(brought) as Note,
+                    Err(panic) => lost_with(Some(&kept), panic_text(panic.as_ref())),
+                }
+            }),
+            lost: Some(lose),
+        })
     }
 
     /// Work that ends when `f` does, bringing back `lost` with the reason when
-    /// `f` panics.
+    /// `f` panics or the work is never run.
     pub fn future_or<T: Any + Send>(
         f: impl Future<Output = T> + Send + 'static,
         lost: impl FnOnce(String) -> T + Send + 'static,
     ) -> Self {
-        Self::Future(Box::pin(async move {
-            let brought = match caught(f).await {
-                Ok(value) => value,
-                Err(why) => lost(why),
-            };
-            Box::new(brought) as Note
-        }))
+        let lose = fallback(lost);
+        let kept = Arc::clone(&lose);
+        Self::Future(Later {
+            future: Box::pin(async move {
+                match caught(f).await {
+                    Ok(brought) => Box::new(brought) as Note,
+                    Err(why) => lost_with(Some(&kept), why),
+                }
+            }),
+            lost: Some(lose),
+        })
     }
 
     /// Work that blocks until `f` returns.
     pub fn blocking<T: Any + Send>(f: impl FnOnce() -> T + Send + 'static) -> Self {
-        Self::Blocking(Box::new(move || Box::new(f()) as Note))
+        Self::Blocking(Call {
+            run: Box::new(move || Box::new(f()) as Note),
+            lost: None,
+        })
     }
 
     /// Work that ends when `f` does.
     pub fn future<T: Any + Send>(f: impl Future<Output = T> + Send + 'static) -> Self {
-        Self::Future(Box::pin(async move { Box::new(f.await) as Note }))
+        Self::Future(Later {
+            future: Box::pin(async move { Box::new(f.await) as Note }),
+            lost: None,
+        })
+    }
+
+    /// What it brings back without being run, as when the store did not keep
+    /// the change it rests on: the part's own note for work made with
+    /// [`Work::blocking_or`] or [`Work::future_or`], so the part frees what it
+    /// held in flight for it, else [`Lost`] with `why`.
+    pub fn lose(self, why: String) -> Note {
+        let lost = match &self {
+            Self::Blocking(c) => c.lost.as_ref(),
+            Self::Future(l) => l.lost.as_ref(),
+        };
+        lost_with(lost, why)
     }
 
     /// Runs it here, to its end, and returns what it brought back: for tests and
@@ -74,7 +150,7 @@ impl Work {
     /// runtime of its own cannot run here.
     pub fn wait(self) -> Note {
         match self {
-            Self::Blocking(f) => f(),
+            Self::Blocking(c) => c.run(),
             Self::Future(f) => block_on(f),
         }
     }
@@ -90,10 +166,10 @@ impl std::fmt::Debug for Work {
 }
 
 /// The note a part gets back when work made with [`Work::blocking`] or
-/// [`Work::future`] ended without bringing anything, as when it panicked: the
-/// reason. Work a part holds something in flight for is made with
-/// [`Work::blocking_or`] or [`Work::future_or`], which bring back the part's own
-/// note instead.
+/// [`Work::future`] ended without bringing anything, as when it panicked or
+/// was never run: the reason. Work a part holds something in flight for is
+/// made with [`Work::blocking_or`] or [`Work::future_or`], which bring back the
+/// part's own note instead.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Lost(pub String);
 

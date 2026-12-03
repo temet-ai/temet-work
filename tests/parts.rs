@@ -4,8 +4,9 @@
 //!   in `crates/services/<name>`, or the conformance crate, in
 //!   `crates/conformance`;
 //! - the conformance crate depends on the core and the parts, tests the parts
-//!   and services, and nothing depends on it or turns on a service's stand-ins
-//!   (its `fixture` feature) in a build;
+//!   and services, and nothing but the root package, for `temet-work ext
+//!   test`, depends on it; no build turns on a service's stand-ins (its
+//!   `fixture` feature);
 //! - no part depends on another part or on a service, and the core depends on
 //!   none;
 //! - a service depends on the parts it serves only, and serves each from a
@@ -631,7 +632,12 @@ fn the_conformance_crate_tests_the_parts_and_services_and_nothing_uses_it() {
             ));
         }
     }
-    for k in ws.iter().filter(|k| k.deps.contains(&c.name)) {
+    // The root package alone may take its checks, for `temet-work ext test`,
+    // which runs them through the bridge against an extension.
+    for k in ws
+        .iter()
+        .filter(|k| k.deps.contains(&c.name) && k.name != APP)
+    {
         found.push(format!("{} depends on {}", k.name, c.name));
     }
     let manifest = std::fs::read_to_string(root().join("Cargo.toml")).expect("Cargo.toml");
