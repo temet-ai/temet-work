@@ -162,7 +162,9 @@ impl World {
             | E::WriteAsked { .. }
             | E::WriteDone { .. }
             | E::WriteFailed { .. }
-            | E::MachineSet { .. } => Stream::Global,
+            | E::MachineSet { .. }
+            // An account is shared by every issue whose agents run there.
+            | E::LimitReset { .. } => Stream::Global,
         }
     }
 }

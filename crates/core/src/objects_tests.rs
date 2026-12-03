@@ -20,7 +20,33 @@ fn logs() -> Vec<Vec<Event>> {
         Event::Resumed,
         Event::IssueStartedByPerson { issue: twelve() },
     ]);
+    // An agent on hex whose turn ends on a usage limit: its account is
+    // limited.
+    let mut limited = in_review().log;
+    limited.extend([
+        Event::AgentStarted {
+            agent: agent("arbiter-9"),
+            group: crate::ids::GroupId::new("watch"),
+            role: crate::model::Role::Arbiter,
+            issue: Some(twelve()),
+            machine: crate::ids::MachineId::new(crate::world::LOCAL),
+            folder: None,
+            secret_digest: None,
+            runtime: Some("hex".into()),
+            model: None,
+            session_id: None,
+        },
+        Event::AgentChanged {
+            agent: agent("arbiter-9"),
+            state: crate::model::AgentState::Errored {
+                line: "You've hit your 5-hour limit · resets 5:40pm".into(),
+                resets_ms: Some(1_700_000_600_000),
+            },
+            lost: false,
+        },
+    ]);
     vec![
+        limited,
         refining().log,
         ready().log,
         working(&["w1", "w2"]).log,

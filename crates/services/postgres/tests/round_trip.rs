@@ -163,6 +163,57 @@ fn a_reader_never_passes_an_event_whose_transaction_is_still_open() {
 }
 
 #[test]
+fn an_accounts_usage_limit_is_kept_and_its_end_removes_it() {
+    use store::core::ids::{AgentId, GroupId, MachineId};
+    use store::core::model::{Account, AgentState, Role};
+    let db = Db::new();
+    let store = db.store("vimes");
+    let account = Account {
+        runtime: "hex".into(),
+        machine: MachineId::new("local"),
+    };
+    let mut events = batches();
+    // An arbiter on hex whose turn ends on its usage limit: the account is
+    // limited until a minute after the reset.
+    events.push(vec![
+        Event::AgentStarted {
+            agent: AgentId::new("arbiter-1"),
+            group: GroupId::new("watch"),
+            role: Role::Arbiter,
+            issue: Some(IssueId::new("ankh", "12")),
+            machine: account.machine.clone(),
+            folder: None,
+            secret_digest: None,
+            runtime: Some(account.runtime.clone()),
+            model: None,
+            session_id: None,
+        },
+        Event::AgentChanged {
+            agent: AgentId::new("arbiter-1"),
+            state: AgentState::Errored {
+                line: "You've hit your 5-hour limit · resets 5:40pm".into(),
+                resets_ms: Some(1_700_000_600_000),
+            },
+            lost: false,
+        },
+    ]);
+    let (limited, world) = made(events.clone());
+    assert!(world.limits.contains_key(&account), "{:?}", world.limits);
+    block_on(store.commit(limited)).expect("a commit with a limit");
+    let kept = loaded(&store).expect("a load");
+    assert_eq!(kept.limits, world.limits);
+    assert_eq!(kept, world);
+
+    // Its end, logged once the account opens, removes the row.
+    let opens_ms = world.limits[&account].opens_ms;
+    events.push(vec![Event::LimitReset { account, opens_ms }]);
+    let (mut ended, world) = made(events);
+    assert!(world.limits.is_empty());
+    block_on(store.commit(vec![ended.pop().expect("the end")])).expect("a commit of the end");
+    assert_eq!(loaded(&store).expect("a load"), world);
+}
+
+#[test]
 fn a_stage_change_rewrites_neither_the_issues_plan_nor_its_rounds() {
     let db = Db::new();
     let store = db.store("vimes");

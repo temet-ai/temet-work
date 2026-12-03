@@ -11,8 +11,8 @@ use ::store::core::ids::{
     AgentId, DecisionId, FolderId, GroupId, IssueId, MachineId, MilestoneId, ProjectId, RuleId,
 };
 use ::store::core::model::{
-    Agent, Area, Channel, Decision, DecisionKind, Folder, FolderKind, Group, Investigation, Issue,
-    Note, Plan, Project, Review, Role, Rule,
+    Account, Agent, Area, Channel, Decision, DecisionKind, Folder, FolderKind, Group,
+    Investigation, Issue, Limit, Note, Plan, Project, Review, Role, Rule,
 };
 use ::store::core::settings::{Entry, Key, Scope};
 use ::store::core::write::WriteRecord;
@@ -84,6 +84,10 @@ pub(crate) fn place(key: &ObjectKey) -> Place {
         ObjectKey::StoppedIssue(i) => fact("stopped_issue", i),
         ObjectKey::MachineSlots(m) => fact("machine_slots", m),
         ObjectKey::SlotHolder(i) => fact("slot_holder", i),
+        ObjectKey::Limit(a) => fact(
+            "limit",
+            serde_json::to_string(a).unwrap_or_else(|_| String::new()),
+        ),
         ObjectKey::Group(g) => row("groups", g),
         ObjectKey::Investigation(g) => fact("investigation", g),
         ObjectKey::Agent(a) => row("agents", a),
@@ -166,6 +170,7 @@ pub(crate) fn put(key: &ObjectKey, object: &Object) -> Result<(Place, String), S
         Object::StoppedIssue(v) => to(v)?,
         Object::MachineSlots(v) => to(v)?,
         Object::SlotHolder(v) => to(v)?,
+        Object::Limit(v) => to(v)?,
         Object::Group(v) => to(v)?,
         Object::Investigation(v) => to(v)?,
         Object::Agent(v) => to(v)?,
@@ -241,6 +246,10 @@ pub(crate) fn get(
             ObjectKey::SlotHolder(issue_id(key)?),
             Object::SlotHolder(from::<MachineId>(v)?),
         ),
+        ("facts", "limit") => {
+            let account: Account = serde_json::from_str(key).map_err(|e| e.to_string())?;
+            (ObjectKey::Limit(account), Object::Limit(from::<Limit>(v)?))
+        }
         ("facts", "investigation") => (
             ObjectKey::Investigation(GroupId::new(key)),
             Object::Investigation(from::<Investigation>(v)?),
@@ -426,6 +435,16 @@ mod tests {
             (
                 ObjectKey::SlotHolder(twelve.clone()),
                 Object::SlotHolder(MachineId::new("lamp")),
+            ),
+            (
+                ObjectKey::Limit(Account {
+                    runtime: "claude".into(),
+                    machine: MachineId::new("lamp"),
+                }),
+                Object::Limit(Limit {
+                    resets_ms: 60_000,
+                    opens_ms: 120_000,
+                }),
             ),
             (
                 ObjectKey::PersonStop(AgentId::new("author-1")),

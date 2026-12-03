@@ -81,6 +81,26 @@ pub struct View {
     /// replayed without times, and in a view from a daemon that does not send it.
     #[serde(default)]
     pub as_of_ms: Option<u64>,
+    /// Each account whose usage limit has not reset, by account: no agent
+    /// starts on it until `opens_ms`. Empty in a view from a daemon that does
+    /// not send it. Boxed, since a view travels inside every reply and limits
+    /// are rare: the list costs a reply one pointer.
+    #[serde(default)]
+    pub limits: Box<Vec<Limit>>,
+}
+
+/// An account's usage limit ([`crate::World::limits`]).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Limit {
+    /// The account's runtime.
+    pub runtime: String,
+    /// The account's machine.
+    pub machine: MachineId,
+    /// When the limit resets, as the agent's error line gave it, in
+    /// milliseconds since 1970.
+    pub resets_ms: u64,
+    /// When agents start on the account again, in milliseconds since 1970.
+    pub opens_ms: u64,
 }
 
 /// A project.
@@ -697,6 +717,18 @@ impl View {
             held: world.held,
             held_since: world.held_since,
             as_of_ms: world.activity.as_of_ms(),
+            limits: Box::new(
+                world
+                    .limits
+                    .iter()
+                    .map(|(a, l)| Limit {
+                        runtime: a.runtime.clone(),
+                        machine: a.machine.clone(),
+                        resets_ms: l.resets_ms,
+                        opens_ms: l.opens_ms,
+                    })
+                    .collect(),
+            ),
         }
     }
 }
@@ -1489,7 +1521,7 @@ mod tests {
     const READERS_PATH: &str = "/srv/pseudopolis-yard/readers";
 
     #[test]
-    fn the_json_holds_no_digest_reset_time_path_fix_or_setting() {
+    fn the_json_holds_no_digest_path_fix_or_setting() {
         let host = ticked();
         for (key, path) in [
             ("blocked: reviewer-3", READERS_PATH),
@@ -1517,15 +1549,21 @@ mod tests {
             .map(|a| a.secret_digest.clone().expect("every agent has one").0)
             .collect();
         assert_eq!(digests.len(), 5);
+        // The reset time is sent once, with the account it limits, not with
+        // the agent.
         let reset = w.agents[&AgentId::new("author-4")]
             .limit_reset()
             .expect("the errored agent has a reset time");
+        assert_eq!(
+            view.limits.iter().map(|l| l.resets_ms).collect::<Vec<_>>(),
+            [reset]
+        );
+        assert_eq!(json.matches(&reset.to_string()).count(), 1, "{json}");
         // A plan's checks are in it; its settings are not.
         for line in ["the clock strikes thirteen", "listening at midnight"] {
             assert!(json.contains(line), "{line} is not in {json}");
         }
         let left_out = [
-            reset.to_string(),
             CONTINUED_MS.to_string(),
             FOLDER_PATH.into(),
             READERS_PATH.into(),

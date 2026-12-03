@@ -218,6 +218,7 @@ impl World {
             | ObjectKey::Investigation(_)
             | ObjectKey::Setting(_)
             | ObjectKey::MachineSlots(_)
+            | ObjectKey::Limit(_)
             | ObjectKey::Write(_) => Stream::Global,
             ObjectKey::Project(p)
             | ObjectKey::ProjectFile(p)

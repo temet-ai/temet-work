@@ -819,7 +819,9 @@ impl Host {
     /// investigation whose investigator is done, and, when `start`, the start of
     /// one for each group short of work. It also ends each rule's trial whose
     /// issues have all merged (`World::trial_events`), so a trial ends in the
-    /// batch of its last merge.
+    /// batch of its last merge, and each account's usage limit whose time to
+    /// open has come (`World::limit_events`), so the starts that waited on it
+    /// go in the same batch.
     fn investigations(&mut self, now_ms: u64, start: bool) -> Result<(), String> {
         // Investigations and rule trials are the global stream's: its holder
         // alone decides.
@@ -828,6 +830,7 @@ impl Host {
         }
         let mut due = self.world.investigation_events(now_ms, start);
         due.extend(self.world.trial_events());
+        due.extend(self.world.limit_events(now_ms));
         if due.is_empty() {
             return Ok(());
         }
@@ -1209,6 +1212,7 @@ impl Host {
             .values()
             .copied()
             .chain(self.world.investigation_due_ms(now_ms))
+            .chain(self.world.limit_due_ms(now_ms))
             .min();
         Ok(Flushed {
             batch,

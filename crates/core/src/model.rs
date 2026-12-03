@@ -595,6 +595,36 @@ pub struct DiskReading {
     pub read_ms: u64,
 }
 
+/// Where a runtime's sign-in lives: one runtime on one machine. Every agent of
+/// that runtime on that machine shares its usage limits.
+#[derive(
+    Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, serde::Serialize, serde::Deserialize,
+)]
+pub struct Account {
+    /// The runtime, by its id in this build.
+    pub runtime: String,
+    /// The machine: `local` for the daemon's own.
+    pub machine: MachineId,
+}
+
+impl std::fmt::Display for Account {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{} on {}", self.runtime, self.machine)
+    }
+}
+
+/// A usage limit an account hit: no agent starts on it until `opens_ms`
+/// ([`crate::World::limits`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct Limit {
+    /// When the limit resets, as the agent's error line gave it, in
+    /// milliseconds since 1970.
+    pub resets_ms: u64,
+    /// When agents may start on the account again: a minute past the later of
+    /// the reset and the error ([`crate::limit::RESET_GRACE_MS`]).
+    pub opens_ms: u64,
+}
+
 /// The latest reading of an agent's session, from its runtime's own file on the
 /// agent's machine: how full its context is and what it has used. The host puts
 /// each live agent's latest reading in the world ([`crate::World::readings`]);

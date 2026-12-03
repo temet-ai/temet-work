@@ -607,7 +607,9 @@ that machine, in its user file ("A checkout on another machine", below). An agen
 a prompt the daemon cannot answer is listed under Problems with its name, its folder and the
 prompt, and the line goes when the agent goes on or ends. An agent whose turn ended in an
 error, such as a usage limit, is listed the same way with the line its turn ended on
-(`docs/architecture.md`, "Who coordinates").
+(`docs/architecture.md`, "Who coordinates"). When that line gives a reset time, no new
+agent starts on that runtime on that machine until a minute after the reset
+(`docs/commands.md`, "An account at its usage limit").
 
 Before the daemon types a message into a Claude Code or Codex agent, it reads the agent's
 screen. While the input box holds text that was not sent, such as a prompt an interrupt put

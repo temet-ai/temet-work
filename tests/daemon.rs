@@ -247,10 +247,31 @@ fn host_with_tracker(
     daemon_host: Option<&str>,
     tracker: Box<dyn tracker::BlockingTracker>,
 ) -> (Host, Starts) {
+    host_running(
+        world,
+        runtimes,
+        config,
+        daemon_host,
+        tracker,
+        runner::Runners::default(),
+        fake_runner(),
+    )
+}
+
+/// A host on `world`, with every part's fake but the tracker, which is
+/// `tracker`, and the runner part, which is `runners` running `fake`. A clone
+/// of `fake` kept by the test shares its terminals.
+fn host_running(
+    world: World,
+    runtimes: harness::Harnesses,
+    config: &str,
+    daemon_host: Option<&str>,
+    tracker: Box<dyn tracker::BlockingTracker>,
+    mut runners: runner::Runners,
+    fake: FakeRunner,
+) -> (Host, Starts) {
     let mut trackers = tracker::Trackers::default();
     trackers.add(tracker);
-    let mut runners = runner::Runners::default();
-    let fake = fake_runner();
     let starts = fake.starts();
     runners.add(Box::new(fake));
     let mut code_hosts = codehost::CodeHosts::default().every(0);
@@ -4604,6 +4625,11 @@ fn a_refused_close_clears_at_the_next_sync_when_the_tracker_closed_the_issue_mea
 /// The daemon over TCP, in a file of its own.
 #[path = "daemon/tcp.rs"]
 mod tcp;
+
+/// An account's usage limit holds back new agents until its reset, in a file
+/// of its own.
+#[path = "daemon/limits.rs"]
+mod limits;
 
 /// Agents on the fake runner and on tmux at once, in a file of its own.
 #[cfg(feature = "runner-tmux")]

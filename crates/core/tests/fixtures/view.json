@@ -627,5 +627,13 @@
   },
   "held": false,
   "held_since": null,
-  "as_of_ms": 1795002040000
+  "as_of_ms": 1795002040000,
+  "limits": [
+    {
+      "runtime": "hex",
+      "machine": "pseudopolis",
+      "resets_ms": 1795784700123,
+      "opens_ms": 1795784760123
+    }
+  ]
 }
