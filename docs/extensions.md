@@ -132,6 +132,9 @@ cross a process boundary, tagged by the method's name as the trait spells it
 answer (`{"method": "issues", "result": [...]}`); the family's error type; `MAJOR` and
 `MINOR`; and `IN_PROCESS`, the trait methods that stay in the host's process, such as an
 adapter's id. The JSON-RPC method string, `tracker.issues`, is the transport's to build.
+Each module also has `answer`, which calls the family's trait with a request and gives the
+reply: the adapter's side of a bridge. It matches every request and field, so a trait
+signature that changes does not compile until its wire types change with it.
 The schema document records the family, its `"version"` as `MAJOR.MINOR`, the methods kept
 in process, and the request, reply and error, each type defined once under `$defs`.
 

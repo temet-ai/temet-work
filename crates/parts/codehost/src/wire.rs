@@ -9,7 +9,7 @@
 //! changing a field's type raises [`MAJOR`]; adding a method or an optional
 //! field raises [`MINOR`] (`docs/extensions.md`, "The contracts").
 
-use crate::{CheckRun, Checks, CodeHostError, Pull};
+use crate::{CheckRun, Checks, CodeHost, CodeHostError, Pull};
 
 /// The family, as its schema folder names it.
 pub const FAMILY: &str = "codehost";
@@ -120,6 +120,34 @@ pub enum Reply {
     CloneAddress(Option<String>),
     /// The ref, such as `refs/pull/57/head`.
     PullRef(String),
+}
+
+/// Calls `adapter`'s method named by `request`: what a bridge does with a
+/// request on the adapter's side. The match names every request and field, so
+/// a trait method whose parameters or answer change does not compile until its
+/// request or reply changes too, which changes the schema.
+pub async fn answer(adapter: &dyn CodeHost, request: Request) -> Result<Reply, CodeHostError> {
+    Ok(match request {
+        Request::Pull { repo, number, ci } => Reply::Pull(adapter.pull(&repo, &number, ci).await?),
+        Request::Merge {
+            repo,
+            number,
+            how,
+            head,
+        } => {
+            adapter.merge(&repo, &number, &how, head.as_deref()).await?;
+            Reply::Merge
+        }
+        Request::MainPipeline { repo, number } => {
+            Reply::MainPipeline(adapter.main_pipeline(&repo, &number).await?)
+        }
+        Request::Ci { repo, number } => Reply::Ci(adapter.ci(&repo, &number).await?),
+        Request::Logs { repo, runs } => Reply::Logs(adapter.logs(&repo, runs).await?),
+        Request::Address { repo } => Reply::Address(adapter.address(&repo)),
+        Request::PullAddress { repo } => Reply::PullAddress(adapter.pull_address(&repo)),
+        Request::CloneAddress { repo } => Reply::CloneAddress(adapter.clone_address(&repo)),
+        Request::PullRef { number } => Reply::PullRef(adapter.pull_ref(&number)),
+    })
 }
 
 /// The contract as one JSON Schema document.

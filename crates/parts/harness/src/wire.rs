@@ -11,7 +11,7 @@
 
 use std::path::PathBuf;
 
-use crate::{Brief, Program, Reading, Resume, Session, Takes};
+use crate::{Brief, Harness, Program, Reading, Resume, Session, Takes};
 
 /// The family, as its schema folder names it.
 pub const FAMILY: &str = "harness";
@@ -119,6 +119,38 @@ pub enum Reply {
     HasSession,
     /// The program, when the runtime resumes sessions.
     HasSessionProgram(Option<Program>),
+}
+
+/// Calls `adapter`'s method named by `request`: what a bridge does with a
+/// request on the adapter's side. The match names every request and field, so
+/// a trait method whose parameters or answer change does not compile until its
+/// request or reply changes too, which changes the schema.
+pub fn answer(adapter: &dyn Harness, request: Request) -> Result<Reply, String> {
+    Ok(match request {
+        Request::Program { brief } => Reply::Program(adapter.program(&brief)),
+        Request::Takes => Reply::Takes(adapter.takes()),
+        Request::Trust { folder, home } => {
+            adapter.trust(&folder, &home)?;
+            Reply::Trust
+        }
+        Request::TrustProgram { folder } => Reply::TrustProgram(adapter.trust_program(&folder)),
+        Request::TakesSessionId => Reply::TakesSessionId(adapter.takes_session_id()),
+        Request::Usage { session } => Reply::Usage(adapter.usage(&session)),
+        Request::UsageProgram { session } => Reply::UsageProgram(adapter.usage_program(&session)),
+        Request::FoundSessionId { session } => {
+            Reply::FoundSessionId(adapter.found_session_id(&session))
+        }
+        Request::ResumeProgram { brief, resume } => {
+            Reply::ResumeProgram(adapter.resume_program(&brief, &resume))
+        }
+        Request::HasSession { folder, id } => {
+            adapter.has_session(&folder, &id)?;
+            Reply::HasSession
+        }
+        Request::HasSessionProgram { folder, id } => {
+            Reply::HasSessionProgram(adapter.has_session_program(&folder, &id))
+        }
+    })
 }
 
 /// The contract as one JSON Schema document.

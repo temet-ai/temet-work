@@ -266,3 +266,15 @@ fn tmux_passes_the_runner_contract_against_the_tmux_on_this_machine() {
     let _ = std::fs::remove_dir_all(&folder);
     assert_eq!(result, Ok(()));
 }
+
+/// A request as it arrives, answered by the fake, as it leaves.
+#[test]
+fn a_runner_request_in_json_is_answered_by_the_fake_in_json() {
+    use ::runner::wire::{Request, answer};
+    let request: Request = serde_json::from_str(r#"{"method": "following"}"#).expect("a request");
+    let reply = answer(&FakeRunner::default(), request).expect("an answer");
+    assert_eq!(
+        serde_json::to_value(reply).expect("a reply"),
+        serde_json::json!({"method": "following", "result": true})
+    );
+}

@@ -166,3 +166,21 @@ impl std::fmt::Debug for On {
         )
     }
 }
+
+/// A request as it arrives, answered by the fake, as it leaves.
+#[test]
+fn a_tracker_request_in_json_is_answered_by_the_fake_in_json() {
+    use ::tracker::wire::{Request, answer};
+    let request: Request =
+        serde_json::from_str(r#"{"method": "address", "params": {"project": "ankh/morpork"}}"#)
+            .expect("a request");
+    let reply = temet_work_core::work::block_on(answer(
+        &::tracker::Blocked::new(FakeTracker::default()),
+        request,
+    ))
+    .expect("an answer");
+    assert_eq!(
+        serde_json::to_value(reply).expect("a reply"),
+        serde_json::json!({"method": "address", "result": "https://fake.example.com/ankh/morpork/issues"})
+    );
+}

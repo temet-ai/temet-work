@@ -138,3 +138,21 @@ fn gitlab_passes_the_code_host_contract_on_recorded_output() {
     };
     assert_eq!(check_blocking(&mut host, &project), Ok(()));
 }
+
+/// A request as it arrives, answered by the fake, as it leaves.
+#[test]
+fn a_codehost_request_in_json_is_answered_by_the_fake_in_json() {
+    use ::codehost::wire::{Request, answer};
+    let request: Request =
+        serde_json::from_str(r#"{"method": "pull_ref", "params": {"number": "57"}}"#)
+            .expect("a request");
+    let reply = temet_work_core::work::block_on(answer(
+        &::codehost::Blocked::new(FakeCodeHost::default()),
+        request,
+    ))
+    .expect("an answer");
+    assert_eq!(
+        serde_json::to_value(reply).expect("a reply"),
+        serde_json::json!({"method": "pull_ref", "result": "refs/pull/57/head"})
+    );
+}

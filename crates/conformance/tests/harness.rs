@@ -273,3 +273,16 @@ fn the_contract_rejects_a_trust_program_that_drops_the_folder() {
         Err("the program that trusts a folder on another machine names it".into())
     );
 }
+
+/// A request as it arrives, answered by the fake, as it leaves.
+#[test]
+fn a_harness_request_in_json_is_answered_by_the_fake_in_json() {
+    use ::harness::wire::{Request, answer};
+    let request: Request =
+        serde_json::from_str(r#"{"method": "takes_session_id"}"#).expect("a request");
+    let reply = answer(&FakeHarness, request).expect("an answer");
+    assert_eq!(
+        serde_json::to_value(reply).expect("a reply"),
+        serde_json::json!({"method": "takes_session_id", "result": false})
+    );
+}

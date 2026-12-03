@@ -9,7 +9,9 @@
 //! changing a field's type raises [`MAJOR`]; adding a method or an optional
 //! field raises [`MINOR`] (`docs/extensions.md`, "The contracts").
 
-use crate::{Program, RunnerError, Start, Status, TerminalId, Update};
+use std::time::Duration;
+
+use crate::{Program, Runner, RunnerError, Start, Status, TerminalId, Update};
 
 /// The family, as its schema folder names it.
 pub const FAMILY: &str = "runner";
@@ -108,6 +110,48 @@ pub enum Reply {
     Problem(Option<String>),
     /// Whether its updates are coming in.
     Following(bool),
+}
+
+/// Calls `adapter`'s method named by `request`: what a bridge does with a
+/// request on the adapter's side. The match names every request and field, so
+/// a trait method whose parameters or answer change does not compile until its
+/// request or reply changes too, which changes the schema.
+pub fn answer(adapter: &dyn Runner, request: Request) -> Result<Reply, RunnerError> {
+    Ok(match request {
+        Request::Start(start) => Reply::Start(adapter.start(&start)?),
+        Request::Exec {
+            machine,
+            program,
+            limit_ms,
+        } => Reply::Exec(match limit_ms {
+            Some(ms) => {
+                adapter.exec_within(machine.as_deref(), &program, Duration::from_millis(ms))?
+            }
+            None => adapter.exec(machine.as_deref(), &program)?,
+        }),
+        Request::Send {
+            terminal,
+            text,
+            only_if_idle,
+        } => {
+            adapter.send(&terminal, &text, only_if_idle)?;
+            Reply::Send
+        }
+        Request::Screen { terminal } => Reply::Screen(adapter.screen(&terminal)?),
+        Request::Stop { terminal } => {
+            adapter.stop(&terminal)?;
+            Reply::Stop
+        }
+        Request::Follow => {
+            adapter.follow()?;
+            Reply::Follow
+        }
+        Request::Updates => Reply::Updates(adapter.feed().updates()),
+        Request::Listed => Reply::Listed(adapter.feed().listed()),
+        Request::Latest { terminal } => Reply::Latest(adapter.feed().latest(&terminal)),
+        Request::Problem => Reply::Problem(adapter.feed().problem()),
+        Request::Following => Reply::Following(adapter.feed().following()),
+    })
 }
 
 /// The contract as one JSON Schema document.

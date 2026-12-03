@@ -8,7 +8,7 @@
 //! changing a field's type raises [`MAJOR`]; adding a method or an optional
 //! field raises [`MINOR`] (`docs/extensions.md`, "The contracts").
 
-use crate::{TrackedIssue, TrackedMilestone, TrackerError};
+use crate::{TrackedIssue, TrackedMilestone, Tracker, TrackerError};
 
 /// The family, as its schema folder names it.
 pub const FAMILY: &str = "tracker";
@@ -129,6 +129,50 @@ pub enum Reply {
     Address(Option<String>),
     /// The template of an issue's address, when the service can say.
     IssueAddress(Option<String>),
+}
+
+/// Calls `adapter`'s method named by `request`: what a bridge does with a
+/// request on the adapter's side. The match names every request and field, so
+/// a trait method whose parameters or answer change does not compile until its
+/// request or reply changes too, which changes the schema.
+pub async fn answer(adapter: &dyn Tracker, request: Request) -> Result<Reply, TrackerError> {
+    Ok(match request {
+        Request::Issues { project } => Reply::Issues(adapter.issues(&project).await?),
+        Request::Milestones { project } => Reply::Milestones(adapter.milestones(&project).await?),
+        Request::Closed { project, key } => Reply::Closed(adapter.closed(&project, &key).await?),
+        Request::Comment { project, key, text } => {
+            adapter.comment(&project, &key, &text).await?;
+            Reply::Comment
+        }
+        Request::Close { project, key } => {
+            adapter.close(&project, &key).await?;
+            Reply::Close
+        }
+        Request::Reopen { project, key } => {
+            adapter.reopen(&project, &key).await?;
+            Reply::Reopen
+        }
+        Request::Retitle {
+            project,
+            key,
+            title,
+        } => {
+            adapter.retitle(&project, &key, &title).await?;
+            Reply::Retitle
+        }
+        Request::Create {
+            project,
+            title,
+            body,
+            milestone,
+        } => Reply::Create(
+            adapter
+                .create(&project, &title, &body, milestone.as_deref())
+                .await?,
+        ),
+        Request::Address { project } => Reply::Address(adapter.address(&project)),
+        Request::IssueAddress { project } => Reply::IssueAddress(adapter.issue_address(&project)),
+    })
 }
 
 /// The contract as one JSON Schema document.
