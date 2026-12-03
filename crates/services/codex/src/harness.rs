@@ -22,6 +22,7 @@ use std::path::Path;
 
 use ::harness::{Brief, Harness, Program, Reading, Session, Takes};
 
+pub mod input;
 pub mod usage;
 
 /// The models Codex takes, as patterns.
@@ -119,6 +120,11 @@ impl Harness for Codex {
             argv: Self::argv(brief),
             env: ::harness::passed_on_env(),
         }
+    }
+
+    /// What Codex's input box shows ([`input::input_box`]).
+    fn input_check(&self) -> Option<::harness::InputCheck> {
+        Some(::harness::InputCheck(input::input_box))
     }
 
     /// The context and usage in the session's rollout, under the folder

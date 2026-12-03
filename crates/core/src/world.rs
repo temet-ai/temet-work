@@ -121,6 +121,10 @@ pub struct World {
     /// What the build's services offer for the settings that name one, put in by
     /// the host. It is not built from events.
     pub catalog: BTreeMap<String, crate::settings::Choice>,
+    /// Each runtime's check of what an agent's input box shows, by runtime id,
+    /// for the runtimes that have one, put in by the host. It is not built from
+    /// events.
+    pub input_checks: BTreeMap<String, crate::launch::InputCheck>,
     /// The open milestones each project's or area's tracker last listed, with
     /// each one's due date as `YYYY-MM-DD` when the tracker gives one.
     pub milestones: BTreeMap<ProjectId, BTreeMap<MilestoneId, Option<String>>>,

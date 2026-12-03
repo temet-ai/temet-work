@@ -1,6 +1,6 @@
 //! What a stop and a send take from the event subscription instead of asking
-//! the core again, against a stand-in core on a Unix socket in a temporary
-//! folder.
+//! the core again, and what an Enter press asks of it, against a stand-in core
+//! on a Unix socket in a temporary folder.
 
 use std::io::{BufRead, BufReader, Write};
 use std::os::unix::fs::DirBuilderExt;
@@ -10,7 +10,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use herdr::runner::Herdr;
-use runner::{Runner, RunnerError, TerminalId};
+use runner::{Delivery, Runner, RunnerError, TerminalId};
 use serde_json::{Value, json};
 
 /// What the stand-in has been asked, and how it answers.
@@ -26,6 +26,8 @@ struct Core {
     events: Mutex<Option<UnixStream>>,
     /// What the stand-in does after it first refuses `terminal.rm` as live.
     after_live: Mutex<Option<Ending>>,
+    /// The params of each `terminal.keys`.
+    keys: Mutex<Vec<Value>>,
 }
 
 #[derive(Clone, Copy)]
@@ -59,6 +61,13 @@ fn answer(stream: UnixStream, core: &Core) {
             }
             "terminal.send" => {
                 core.sends.fetch_add(1, Ordering::SeqCst);
+                json!({"status": "idle", "turn": 0, "started": true})
+            }
+            "terminal.keys" => {
+                core.keys
+                    .lock()
+                    .expect("lock")
+                    .push(request["params"].clone());
                 json!({})
             }
             "terminal.rm" => {
@@ -150,7 +159,20 @@ fn a_send_only_if_idle_reads_the_status_the_subscription_holds() {
     let idle = herdr.send(&TerminalId("t8".into()), "go on", true);
     let _ = std::fs::remove_dir_all(&folder);
     assert_eq!(busy, Err(RunnerError::Busy));
-    assert_eq!(idle, Ok(()));
+    assert_eq!(idle, Ok(Delivery::Started));
     assert_eq!(core.sends.load(Ordering::SeqCst), 1);
     assert_eq!(core.gets.load(Ordering::SeqCst), 0, "no terminal.get");
+}
+
+#[test]
+fn an_enter_press_asks_the_core_for_the_one_key_enter_and_types_nothing() {
+    let (folder, core, herdr) = stand_in("enter");
+    let pressed = herdr.enter(&TerminalId("t8".into()));
+    let _ = std::fs::remove_dir_all(&folder);
+    assert_eq!(pressed, Ok(()));
+    assert_eq!(
+        *core.keys.lock().expect("lock"),
+        vec![json!({"terminal": "t8", "keys": ["enter"]})]
+    );
+    assert_eq!(core.sends.load(Ordering::SeqCst), 0, "no terminal.send");
 }

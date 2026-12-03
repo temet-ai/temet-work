@@ -420,6 +420,7 @@ impl Host {
     /// A host over `world`, as its store last kept it.
     pub fn new(mut world: World, parts: Vec<Box<dyn Part>>) -> Self {
         world.catalog = catalog(&parts);
+        world.input_checks = parts.iter().flat_map(|p| p.input_checks()).collect();
         let snapshot = Snapshot::of(&world);
         let mut host = Self {
             world,
@@ -1266,14 +1267,16 @@ impl Host {
 
     /// Starts again from `world`, as the store gave it back after a commit
     /// failed: the batches decided since were not kept, so what they applied
-    /// is dropped. What no event carries (the catalog, the addresses, the
-    /// readings, the daemon's folders and host name) stays as it was. Returns
+    /// is dropped. What no event carries (the catalog, the runtimes' input box
+    /// checks, the addresses, the readings, the daemon's folders and host
+    /// name) stays as it was. Returns
     /// the work decided on since the last flush, which must not run: the
     /// daemon tells each part its work was lost, so a part that holds
     /// something in flight hears back.
     pub fn reload(&mut self, mut world: World) -> Vec<Job> {
         let now = &self.world;
         world.catalog = now.catalog.clone();
+        world.input_checks = now.input_checks.clone();
         world.addresses = now.addresses.clone();
         world.readers = now.readers.clone();
         world.worktrees = now.worktrees.clone();

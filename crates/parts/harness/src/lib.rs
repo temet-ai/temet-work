@@ -24,7 +24,9 @@ use temet_work_core::{Effect, Outcome, Part, World};
 
 /// The core types this contract uses, re-exported so services need no other crate.
 pub use temet_work_core::ids::{AgentId, IssueId};
-pub use temet_work_core::launch::{Brief, Program, Resume};
+pub use temet_work_core::launch::{Brief, InputBox, InputCheck, Program, Resume};
+
+pub mod input;
 pub use temet_work_core::model::{Reading, Role};
 pub use temet_work_core::settings::Takes;
 
@@ -153,6 +155,16 @@ pub trait Harness: Send {
     /// before a resume starts there. `None`, the default, for a runtime that
     /// resumes no session.
     fn has_session_program(&self, _folder: &Path, _id: &str) -> Option<Program> {
+        None
+    }
+
+    /// This runtime's check of what an agent's input box shows, from the
+    /// text of its terminal's screen: empty, a draft not yet sent, a dialog in
+    /// its place, or a screen it does not recognise. The part that runs
+    /// terminals calls it before and after it types into an agent of this
+    /// runtime. `None`, the default, for a runtime with no check: its agents
+    /// are typed into without one.
+    fn input_check(&self) -> Option<InputCheck> {
         None
     }
 }
@@ -727,6 +739,14 @@ impl Part for Harnesses {
         }]
     }
 
+    /// The check of each runtime that has one, by its id.
+    fn input_checks(&self) -> BTreeMap<String, InputCheck> {
+        self.adapters
+            .iter()
+            .filter_map(|a| Some((a.id().to_string(), a.input_check()?)))
+            .collect()
+    }
+
     /// The program that reads each live agent's session on its machine, from
     /// the runtime it was started with, when that runtime has a reader. An
     /// ended agent, an agent from a log older than runtimes, and one whose
@@ -883,6 +903,31 @@ fn resume_run(runtime: &dyn Harness, brief: &Brief, resume: &Resume) -> ResumeRu
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A runtime that reads its input box: an empty box is all it knows.
+    struct Checked;
+
+    impl Harness for Checked {
+        fn id(&self) -> &'static str {
+            "checked"
+        }
+        fn program(&self, brief: &Brief) -> Program {
+            FakeHarness.program(brief)
+        }
+        fn input_check(&self) -> Option<InputCheck> {
+            Some(InputCheck(|_| InputBox::Empty))
+        }
+    }
+
+    #[test]
+    fn each_runtime_with_a_check_lists_it_under_its_id_and_one_without_is_left_out() {
+        let mut part = Harnesses::default();
+        part.add(Box::new(FakeHarness));
+        part.add(Box::new(Checked));
+        let checks = Part::input_checks(&part);
+        assert_eq!(checks.keys().collect::<Vec<_>>(), vec!["checked"]);
+        assert_eq!(checks["checked"].read("any screen"), InputBox::Empty);
+    }
 
     #[test]
     fn turns_a_start_into_a_program_to_run() {

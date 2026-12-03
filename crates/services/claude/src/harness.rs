@@ -32,6 +32,7 @@ use std::path::Path;
 
 use ::harness::{Brief, Harness, Program, Reading, Session, Takes};
 
+pub mod input;
 pub mod usage;
 
 /// The models Claude Code takes: its aliases, and full model names.
@@ -100,6 +101,11 @@ impl Harness for Claude {
 
     fn takes_session_id(&self) -> bool {
         true
+    }
+
+    /// What Claude Code's input box shows ([`input::input_box`]).
+    fn input_check(&self) -> Option<::harness::InputCheck> {
+        Some(::harness::InputCheck(input::input_box))
     }
 
     /// `claude --resume ID --permission-mode P [--model M] [--effort E]

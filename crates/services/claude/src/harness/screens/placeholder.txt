@@ -1,0 +1,13 @@
+# Written by hand: Claude Code 2.1.334 showed no placeholder in an empty box on this machine; the line follows starfane's recorded `Try "…"` placeholder (crates/starfane-tmux/src/gate.rs, commit 0909c72), in the layout of empty.txt.
+
+ ▐▛███▛█   Claude Code v2.1.334
+▝▜██████▀  Haiku 5.5 · Claude Ultra
+ ▝▝   ▝▝   /home/vimes/src/watch · /rc
+
+
+
+────────────────────────────────────────────────────────────────────────────────
+❯ Try "fix the clock in the Watch House"
+────────────────────────────────────────────────────────────────────────────────
+  8a419993-5b3e-4b96-9475-6d841ce2ab9f   SV   $0.00
+  ⏵⏵ auto mode on (shift+tab to cycle) · ← for agents

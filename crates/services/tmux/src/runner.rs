@@ -28,7 +28,9 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
-use ::runner::{Feed, Program, Runner, RunnerError, Start, Status, TerminalId, Update, Wake};
+use ::runner::{
+    Delivery, Feed, Program, Runner, RunnerError, Start, Status, TerminalId, Update, Wake,
+};
 
 use crate::screen::Classified;
 use crate::server::{Server, ServerError, Session};
@@ -554,12 +556,14 @@ impl Runner for Tmux {
     /// Reads the screen first: at a prompt nothing is typed. With
     /// `only_if_idle`, a screen in a turn, or one the runner cannot read, is
     /// refused as busy, since it may be a prompt the runner does not know.
+    /// tmux waits for no turn after the Enter, so whether one started is
+    /// [`Delivery::Unknown`] and the caller reads the input box again.
     fn send(
         &self,
         terminal: &TerminalId,
         text: &str,
         only_if_idle: bool,
-    ) -> Result<(), RunnerError> {
+    ) -> Result<Delivery, RunnerError> {
         if let Some(e) = self.refused() {
             return Err(e);
         }
@@ -576,6 +580,17 @@ impl Runner for Tmux {
         }
         server
             .send(&terminal.0, text)
+            .map(|()| Delivery::Unknown)
+            .map_err(|e| mapped(terminal, e))
+    }
+
+    /// `send-keys Enter`, typing nothing else.
+    fn enter(&self, terminal: &TerminalId) -> Result<(), RunnerError> {
+        if let Some(e) = self.refused() {
+            return Err(e);
+        }
+        self.server()
+            .send_keys(&terminal.0, &["Enter"])
             .map_err(|e| mapped(terminal, e))
     }
 
@@ -909,7 +924,8 @@ mod tests {
     }
 
     #[test]
-    fn a_send_reads_the_screen_first_and_types_nothing_into_a_prompt_or_a_screen_it_cannot_read() {
+    fn a_send_reads_the_screen_first_types_nothing_into_a_prompt_or_a_screen_it_cannot_read_and_cannot_tell_a_turn()
+     {
         let (runner, tmux) = emulated("send");
         let t = runner
             .start(&start_of("author-1", &["claude"]))
@@ -922,10 +938,26 @@ mod tests {
         tmux.set_screen("author-1-1", "  esc to interrupt\n");
         assert_eq!(runner.send(&t, "fix it", true), Err(RunnerError::Busy));
         tmux.set_screen("author-1-1", "❯ \n");
-        runner.send(&t, "fix it\nand test it", true).expect("send");
+        assert_eq!(
+            runner.send(&t, "fix it\nand test it", true),
+            Ok(Delivery::Unknown),
+            "tmux waits for no turn, so it cannot tell whether one started"
+        );
         assert_eq!(
             tmux.screen("author-1-1").as_deref(),
             Some("❯ \nfix it\nand test it\n")
+        );
+        // An Enter on its own, for text a send left in the box: one key, no text.
+        assert_eq!(runner.enter(&t), Ok(()));
+        let calls = tmux.calls();
+        let last = calls.last().expect("a call");
+        assert!(
+            last.ends_with(&["send-keys", "-t", "=author-1-1:", "Enter"].map(String::from)),
+            "{last:?}"
+        );
+        assert_eq!(
+            tmux.screen("author-1-1").as_deref(),
+            Some("❯ \nfix it\nand test it\n\n")
         );
         runner.stop(&t).expect("stop");
         assert_eq!(

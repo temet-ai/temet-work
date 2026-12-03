@@ -1,0 +1,11 @@
+# Written by hand: a paste whose Enter was taken as part of it cannot be made on demand; the badge is Codex's `[Pasted Content N chars]`, as starfane records it (crates/starfane-tmux/src/gate.rs, commit 0909c72), in the layout of quoted-dialog.txt.
+
+› Check the rota for the night watch.
+
+• The rota has Nobby on nights all week.
+
+  Worked for 3s • 23:41
+
+› [Pasted Content 1532 chars]
+
+  GPT-6-Astra xhigh · /home/vimes/src/pseudopolis

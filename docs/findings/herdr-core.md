@@ -31,7 +31,12 @@ killing and the documents all worked. It has to handle these itself:
 
 - A finished turn is usually `done`, and `send` with `if: "idle"` refuses it.
 - `terminal.interrupt` leaves the interrupted prompt in Claude Code's input box when it had produced
-  nothing yet, and the next send is glued to it.
+  nothing yet, and the next send is glued to it. Pressing Esc does the same: on 2 December 2026 Claude
+  Code 2.1.334 put the prompt back in its box (`crates/services/claude/src/harness/screens/interrupted.txt`).
+  The daemon now reads the box before each send and holds the message while the box holds text
+  (temet-work#220).
+- Codex 0.172.0's update dialog reports no status at all, not `blocked`, so a send with `if: "idle"`
+  would type into it; the daemon tells it apart by its words instead.
 - Requests on one connection are answered one after another, so a `terminal.wait` blocks every call behind it.
 - `terminal.wait` with `output` only sees text printed after the wait began.
 - A subscriber that stops reading gets `missed`, and after a longer stall the core closes the connection.

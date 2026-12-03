@@ -378,6 +378,14 @@ fn a_reload_drops_the_batch_and_hands_back_the_work_it_decided_on() {
     let slow = Slow::default();
     let mut h = deferred(&slow);
     let kept = World::from_loaded(h.world().objects(), BTreeMap::new());
+    assert!(
+        h.world().input_checks.contains_key("slow"),
+        "the host puts each part's input box checks in the world"
+    );
+    assert!(
+        kept.input_checks.is_empty(),
+        "a store keeps no input box check"
+    );
     h.handle(1, synced("1")).expect("sync");
     assert!(h.world().agents.contains_key(&AgentId::new("refiner-1")));
     let dropped = h.reload(kept.clone());
@@ -387,6 +395,11 @@ fn a_reload_drops_the_batch_and_hands_back_the_work_it_decided_on() {
     assert!(
         !h.world().catalog.is_empty() || kept.catalog.is_empty(),
         "the build's catalog stays"
+    );
+    assert_eq!(
+        h.world().input_checks.keys().collect::<Vec<_>>(),
+        vec!["slow"],
+        "the runtimes' input box checks stay, so a send still reads the box"
     );
     assert!(
         h.take_batch().changes.is_empty(),
@@ -697,6 +710,12 @@ struct Slow {
 impl Part for Slow {
     fn id(&self) -> &'static str {
         "slow"
+    }
+    fn input_checks(&self) -> BTreeMap<String, crate::launch::InputCheck> {
+        BTreeMap::from([(
+            "slow".to_string(),
+            crate::launch::InputCheck(|_| crate::launch::InputBox::Empty),
+        )])
     }
     fn carry_out(&mut self, effect: &Effect, _world: &World, _now_ms: u64) -> Outcome {
         match effect {

@@ -117,7 +117,7 @@ impl Runner for Local {
         )))
     }
 
-    fn send(&self, _: &TerminalId, _: &str, _: bool) -> Result<(), RunnerError> {
+    fn send(&self, _: &TerminalId, _: &str, _: bool) -> Result<runner::Delivery, RunnerError> {
         Err(RunnerError::NotBuilt("terminals".into()))
     }
 
