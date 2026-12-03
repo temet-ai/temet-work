@@ -31,6 +31,7 @@ pub mod settings;
 pub mod socket;
 mod stages;
 pub mod text;
+pub mod trial;
 pub mod view;
 pub mod work;
 pub mod world;

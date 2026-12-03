@@ -323,7 +323,7 @@ const PERMISSIONS: &[&str] = &[
 ];
 
 /// Every setting, in the order they are listed.
-pub const SPECS: [Spec; 24] = [
+pub const SPECS: [Spec; 25] = [
     Spec {
         key: "runtime",
         kind: Kind::Text,
@@ -517,6 +517,19 @@ pub const SPECS: [Spec; 24] = [
         levels: EVERY_LEVEL,
     },
     Spec {
+        key: "trial_issues",
+        kind: Kind::Count(1),
+        about: "how many issues a rule on trial ends the briefs of, merged, before it is kept or \
+                reverted by how they compare with as many issues its group merged before the \
+                trial; read for the rule's issue when the trial starts",
+        agents: Agents::MayNot(
+            "it decides how long a rule an agent did not choose is tried on later agents, and \
+             what its outcome is measured against",
+        ),
+        per_role: false,
+        levels: EVERY_LEVEL,
+    },
+    Spec {
         key: "investigate",
         kind: Kind::Text,
         about: "lines added to the investigator's brief under the project's name, such as \
@@ -688,6 +701,7 @@ pub fn builtin(key: &str) -> Option<Value> {
         "ci_every" => Value::Number(30),
         "effort_cap" => Value::Text("high".into()),
         "fresh_at" => Value::Number(200_000),
+        "trial_issues" => Value::Number(5),
         _ => return None,
     })
 }
@@ -1706,6 +1720,7 @@ mod level {
                 "runtime",
                 "setup",
                 "subagent_model",
+                "trial_issues",
                 "webhook_channel",
             ]
         );
@@ -1749,6 +1764,7 @@ mod level {
             "ci_every",
             "effort_cap",
             "fresh_at",
+            "trial_issues",
             "investigate",
             "setup",
             "webhook_channel",

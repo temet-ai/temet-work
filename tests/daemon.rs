@@ -3108,6 +3108,7 @@ agent = "clerk"
                     decided_by: AgentId::new("author-1"),
                     overturned_by: "person".into(),
                     state: RuleState::Proposed,
+                    trial: None,
                 },
             });
         }

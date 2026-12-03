@@ -360,6 +360,7 @@ fn index(c: &Command) -> usize {
         Command::Unassign { .. } => 31,
         Command::Repo { .. } => 32,
         Command::Write { .. } => 33,
+        Command::Trial { .. } => 34,
     }
 }
 
@@ -501,6 +502,7 @@ fn commands() -> Vec<Command> {
                 sha: None,
             },
         },
+        Command::Trial { rule: RuleId(1) },
     ]
 }
 

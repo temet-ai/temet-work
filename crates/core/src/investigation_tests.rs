@@ -1801,6 +1801,7 @@ fn keep_rules(w: &mut World, texts: &[String]) {
                 overturned_by: "person".into(),
                 text: text.clone(),
                 state: RuleState::Kept,
+                trial: None,
             },
         );
     }

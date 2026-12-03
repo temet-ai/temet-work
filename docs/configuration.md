@@ -519,7 +519,7 @@ say what each limit does.
 
 `[settings]` holds the settings of how this daemon runs agents, for every project: `runner`,
 `permission`, `machine`, `remind_after`, `reminders`, `starts`, `sync_every`, `ci_every`,
-`effort_cap`, `compact_at`, `subagent_model` and `fresh_at`.
+`effort_cap`, `compact_at`, `subagent_model`, `fresh_at` and `trial_issues`.
 A table named for a role, such as `[settings.reviewer]`, holds that role's values.
 `[project.settings]`, an area's `[area.settings]` and a `[[milestone]]`'s
 `[milestone.settings]` hold the same keys for that project, area or milestone. `docs/settings.md`

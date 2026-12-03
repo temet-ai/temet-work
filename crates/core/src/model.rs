@@ -222,6 +222,23 @@ pub struct Issue {
     /// step over for good. None before any, and in older logs.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub renewed_at: Option<u64>,
+    /// The group its first agent was started for, and when. Set once from the
+    /// logged start, never from the configuration. None before any agent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub started_by: Option<Start>,
+    /// Its numbers as they stood when it merged everywhere, which a rule's
+    /// trial compares; none until then, and again after a reopen.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub measured: Option<Measured>,
+}
+
+impl Issue {
+    /// Its review rounds: the distinct rounds its reviews finished in, so a
+    /// review again in the same round, as after a failed check, counts once.
+    pub fn rounds(&self) -> u64 {
+        let rounds: std::collections::BTreeSet<u8> = self.reviews.iter().map(|r| r.round).collect();
+        rounds.len() as u64
+    }
 }
 
 fn is_zero(n: &u8) -> bool {
@@ -1123,21 +1140,128 @@ impl Addresses {
 pub enum RuleState {
     /// Made from an overturn; a person has not answered yet. Not in any brief.
     Proposed,
-    /// A person kept it: every brief written from now on holds it.
+    /// A person kept it, or its trial ended with the measure no worse: every
+    /// brief written from now on holds it.
     Kept,
     /// A person dropped it.
     Dropped,
+    /// A person put it on trial ([`Trial`]): it ends every brief of the issues
+    /// its group starts while the trial takes them.
+    OnTrial,
+    /// Its trial ended with the measure worse than before it. Not in any brief.
+    Reverted,
 }
 
 impl RuleState {
-    /// The state in one lower-case word.
+    /// The state in lower-case words.
     pub fn name(self) -> &'static str {
         match self {
             Self::Proposed => "proposed",
             Self::Kept => "kept",
             Self::Dropped => "dropped",
+            Self::OnTrial => "on trial",
+            Self::Reverted => "reverted",
         }
     }
+}
+
+/// What a rule's trial is measured by.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub enum Measure {
+    /// Decisions overturned and review rounds per issue: what a rule made from
+    /// an overturn is meant to reduce.
+    OverturnsAndRounds,
+    /// A measure this build does not know, from a later build's log.
+    #[serde(other)]
+    Unknown,
+}
+
+impl Measure {
+    /// The measure in words.
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::OverturnsAndRounds => "decisions overturned and review rounds per issue",
+            Self::Unknown => "a measure this build does not know",
+        }
+    }
+}
+
+/// The issues a measure was taken over, and what they came to together.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct Tally {
+    /// How many issues.
+    pub issues: u64,
+    /// The decisions on them that were overturned before each merged.
+    pub overturned: u64,
+    /// Their review rounds.
+    pub rounds: u64,
+}
+
+impl Tally {
+    /// Whether neither count per issue is higher here than in `before`.
+    pub fn not_worse(&self, before: &Tally) -> bool {
+        let per = |mine: u64, theirs: u64| {
+            u128::from(mine) * u128::from(before.issues)
+                <= u128::from(theirs) * u128::from(self.issues)
+        };
+        per(self.overturned, before.overturned) && per(self.rounds, before.rounds)
+    }
+}
+
+/// How a rule's trial came out.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct TrialResult {
+    /// The issues it was measured against.
+    pub before: Tally,
+    /// The issues of the trial.
+    pub during: Tally,
+    /// Whether the rule was kept: the measure did not get worse.
+    pub kept: bool,
+}
+
+/// A rule's trial: the next issues its group starts get it in their briefs,
+/// and are measured against as many issues the group merged before it.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct Trial {
+    /// The group whose issues it takes: the one that started the rule's issue.
+    pub group: GroupId,
+    /// How many merged issues it measures (`trial_issues`).
+    pub size: u64,
+    /// When it started: how many events the loop had applied by then.
+    pub at: u64,
+    /// What it is measured by.
+    pub measure: Measure,
+    /// The issues it is measured against, latest merge first.
+    pub before: Vec<IssueId>,
+    /// The issues that joined it, in the order they joined. One closed without
+    /// a merge gives up its place to the next.
+    pub issues: Vec<IssueId>,
+    /// How it came out, once it ended.
+    pub result: Option<TrialResult>,
+    /// Whether a person kept or dropped the rule after it began: the person's
+    /// answer stands, and an end that comes later changes nothing.
+    pub answered: bool,
+}
+
+/// Which group started an issue, and when: its first agent's start
+/// ([`crate::Event::AgentStarted`]).
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct Start {
+    /// The group the first agent was started for.
+    pub group: GroupId,
+    /// How many events the loop had applied by then.
+    pub at: u64,
+}
+
+/// An issue's numbers, taken once when it merged everywhere.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct Measured {
+    /// Its decisions a person had overturned by then.
+    pub overturned: u64,
+    /// Its review rounds: the rounds its reviews were in, each counted once.
+    pub rounds: u64,
+    /// When: how many events the loop had applied by then.
+    pub at: u64,
 }
 
 /// A line agents are to work by, proposed from a decision a person overturned.
@@ -1157,4 +1281,15 @@ pub struct Rule {
     pub overturned_by: String,
     /// Where it is.
     pub state: RuleState,
+    /// Its trial, once a person put it on one; none before, and in older logs.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub trial: Option<Trial>,
+}
+
+impl Rule {
+    /// Whether a person may keep or drop it: it is proposed, or it went on
+    /// trial and no person has answered since, whether the trial ended or not.
+    pub fn open_to_person(&self) -> bool {
+        self.state == RuleState::Proposed || self.trial.as_ref().is_some_and(|t| !t.answered)
+    }
 }

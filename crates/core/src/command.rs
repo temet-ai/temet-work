@@ -248,6 +248,13 @@ pub enum Command {
         /// True to keep it, false to drop it.
         keep: bool,
     },
+    /// A person's trial of a proposed rule: it ends the briefs of the next
+    /// `trial_issues` issues its group starts, then is kept or reverted by how
+    /// they compare with as many the group merged before.
+    Trial {
+        /// The rule, as `status` lists it.
+        rule: RuleId,
+    },
     /// An investigator files an issue in the tracker of a project or area its
     /// group takes issues from. The reply names the new issue.
     File {
@@ -402,6 +409,7 @@ impl Command {
             | Self::Settings { .. }
             | Self::Overturn { .. }
             | Self::Proposal { .. }
+            | Self::Trial { .. }
             | Self::File { .. }
             | Self::Investigated { .. }
             | Self::Hold
@@ -573,6 +581,7 @@ impl World {
             decided_by: d.by.clone(),
             overturned_by: by.to_string(),
             state: RuleState::Proposed,
+            trial: None,
         })
     }
 
@@ -1741,9 +1750,10 @@ impl World {
                     .rules
                     .get(rule)
                     .ok_or_else(|| format!("there is no rule {}", rule.0))?;
-                if r.state != RuleState::Proposed {
+                if !r.open_to_person() {
                     return Err(format!(
-                        "rule {} is {}, not proposed; only a proposed rule can be kept or dropped",
+                        "rule {} is {}, not proposed; only a proposed rule, or one put on trial \
+                         that no person has kept or dropped since, can be kept or dropped",
                         rule.0,
                         r.state.name()
                     ));
@@ -1752,6 +1762,15 @@ impl World {
                     rule: *rule,
                     keep: *keep,
                 }
+            }
+            Command::Trial { rule } => {
+                if let Some(by) = by {
+                    return Err(format!(
+                        "trial is a person's: {by} is an agent; a rule reaches its brief only \
+                         through a person"
+                    ));
+                }
+                self.trial_start(*rule)?
             }
             Command::Rule {
                 issue,
@@ -3782,8 +3801,8 @@ mod plan_settings {
         assert!(
             task.contains(
                 "Only a person sets runtime, runner, permission, review_rounds, ci, merged_by, effort_cap, \
-                 compact_at, subagent_model, fresh_at, investigate, setup, brief, webhook_channel, \
-                 notify:"
+                 compact_at, subagent_model, fresh_at, trial_issues, investigate, setup, brief, \
+                 webhook_channel, notify:"
             ),
             "{task}"
         );

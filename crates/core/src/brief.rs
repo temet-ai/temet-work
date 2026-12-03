@@ -3288,6 +3288,7 @@ pub(crate) mod tests {
                 decided_by: AgentId::new("refiner-1"),
                 overturned_by: "person".into(),
                 state: crate::model::RuleState::Kept,
+                trial: None,
             },
         );
         let view = crate::text::issue(&world, &id, &Err("not read here".into())).expect("known");

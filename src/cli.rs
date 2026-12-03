@@ -53,7 +53,9 @@ temet-work choose ISSUE --question TEXT --option TEXT --option TEXT [--option TE
 temet-work overturn DECISION OPTION REASON
                                             a person's: choose another option of a decision, as
                                             `status` numbers them; REASON is required
-temet-work proposal RULE keep|drop          a person's: keep or drop a rule proposed from an overturn
+temet-work proposal RULE keep|drop|trial    a person's: keep or drop a rule proposed from an overturn,
+                                            or try it on the next trial_issues issues its group
+                                            starts, after which it is kept or reverted
 temet-work refine ISSUE [--title TEXT] [--check TEXT [--proven-by TEXT]]... [--no-checks] [--send]
                                             a person's: write the issue's title to its tracker and
                                             set the checks a person holds it to, each --check
@@ -572,19 +574,22 @@ pub fn request(
                 reason: args.get(3..).unwrap_or_default().join(" "),
             }
         }
-        "proposal" => Command::Proposal {
-            rule: {
+        "proposal" => {
+            let rule = {
                 let s = arg(1, "RULE")?;
                 RuleId(s.parse().map_err(|_| {
                     format!("{s} is not a rule number; `status` lists them under Rules")
                 })?)
-            },
-            keep: match arg(2, "keep or drop")? {
-                "keep" => true,
-                "drop" => false,
-                other => return Err(format!("proposal takes keep or drop, not {other}")),
-            },
-        },
+            };
+            match arg(2, "keep, drop or trial")? {
+                "keep" => Command::Proposal { rule, keep: true },
+                "drop" => Command::Proposal { rule, keep: false },
+                "trial" => Command::Trial { rule },
+                other => {
+                    return Err(format!("proposal takes keep, drop or trial, not {other}"));
+                }
+            }
+        }
         "set" => Command::Set {
             target: Target::parse(arg(1, "TARGET")?),
             role,
@@ -1335,6 +1340,8 @@ pub(crate) mod tests {
             drop.command,
             Command::Proposal { keep: false, .. }
         ));
+        let trial = request(&args("proposal 3 trial"), None, no_files).expect("request");
+        assert_eq!(trial.command, Command::Trial { rule: RuleId(3) });
         assert!(request(&args("proposal 2 maybe"), None, no_files).is_err());
         assert!(request(&args("overturn x 1 why"), None, no_files).is_err());
         assert!(request(&args("overturn 7"), None, no_files).is_err());

@@ -222,11 +222,11 @@ fn tools() -> Vec<Tool> {
         },
         Tool {
             name: "proposal",
-            description: "A person's: keep or drop a rule proposed from an overturned decision. A kept rule ends every brief written afterwards.",
+            description: "A person's: keep or drop a rule proposed from an overturned decision, or put it on trial. A kept rule ends every brief written afterwards. A rule on trial ends the briefs of the next trial_issues issues its group starts, and is kept when they merge with no more overturned decisions and review rounds per issue than as many issues before it, else reverted. A rule on trial, or whose trial ended, can still be kept or dropped.",
             acts: true,
             schema: json!({"type": "object", "properties": {
                 "rule": {"type": "integer", "description": "The rule's number, as status lists it under Rules."},
-                "action": {"type": "string", "enum": ["keep", "drop"]}
+                "action": {"type": "string", "enum": ["keep", "drop", "trial"]}
             }, "required": ["rule", "action"]}),
         },
         Tool {
@@ -545,14 +545,15 @@ fn command(name: &str, args: &Value) -> Result<Command, String> {
             issue: issue(args)?,
             stage: StageWord::parse(&text(args, "stage")?)?,
         },
-        "proposal" => Command::Proposal {
-            rule: RuleId(number(args, "rule")?),
-            keep: match text(args, "action")?.as_str() {
-                "keep" => true,
-                "drop" => false,
-                other => return Err(format!("action is keep or drop, not {other}")),
-            },
-        },
+        "proposal" => {
+            let rule = RuleId(number(args, "rule")?);
+            match text(args, "action")?.as_str() {
+                "keep" => Command::Proposal { rule, keep: true },
+                "drop" => Command::Proposal { rule, keep: false },
+                "trial" => Command::Trial { rule },
+                other => return Err(format!("action is keep, drop or trial, not {other}")),
+            }
+        }
         "settings" => Command::Settings {
             target: target(args)?,
             role: role(args)?,
@@ -931,6 +932,12 @@ mod tests {
             json!({"rule": 2, "action": "drop"}),
             &mut sent,
         );
+        call(
+            Level::Act,
+            "proposal",
+            json!({"rule": 3, "action": "trial"}),
+            &mut sent,
+        );
         let commands: Vec<_> = sent.iter().map(|r| r.command.clone()).collect();
         assert_eq!(
             commands,
@@ -943,7 +950,8 @@ mod tests {
                 Command::Proposal {
                     rule: RuleId(2),
                     keep: false
-                }
+                },
+                Command::Trial { rule: RuleId(3) }
             ]
         );
         assert!(names(Level::Act).contains(&"overturn".to_string()));

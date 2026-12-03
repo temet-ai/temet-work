@@ -178,6 +178,7 @@ impl Command {
             Self::Choose { .. } => "choose",
             Self::Overturn { .. } => "overturn",
             Self::Proposal { .. } => "proposal",
+            Self::Trial { .. } => "trial",
             Self::File { .. } => "file",
             Self::Investigated { .. } => "investigated",
             Self::Refine { .. } => "refine",
@@ -322,6 +323,7 @@ mod tests {
                 rule: RuleId(1),
                 keep: true,
             },
+            Command::Trial { rule: RuleId(1) },
             Command::Refine {
                 issue: issue.clone(),
                 title: Some("The gate shuts at dusk".into()),
