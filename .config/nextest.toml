@@ -17,7 +17,8 @@ path = "junit.xml"
 # side by side with the rest of the workspace on CI's few cores, they wait on
 # each other, and each one's time, which scripts/test-budget adds up per crate,
 # grows with its neighbours' rather than its own work. They run at most two at a
-# time.
+# time. The root package's tests that read code through git, the daemon's
+# `reads::` and the socket's `ready_waits_…`, are in the group too.
 [test-groups]
 git = { max-threads = 2 }
 # The postgres service's tests share one test server. A reader there waits for every
@@ -46,9 +47,9 @@ filter = 'package(temet-work) & (binary(/^(start|old_shape|database)$/) | (binar
 test-group = 'postgres-server'
 
 [[profile.default.overrides]]
-filter = '(package(codehost) | package(runner) | package(temet-work)) & binary(/^(reads|prepare|onboard|old_shape)$/)'
+filter = '((package(codehost) | package(runner) | package(temet-work)) & binary(/^(reads|prepare|onboard|old_shape)$/)) | (package(temet-work) & ((binary(daemon) & test(/^reads::/)) | (kind(lib) & test(=socket::tests::ready_waits_on_the_code_host_which_refuses_a_change_to_the_projects_configuration))))'
 test-group = 'git'
 
 [[profile.ci.overrides]]
-filter = '(package(codehost) | package(runner) | package(temet-work)) & binary(/^(reads|prepare|onboard|old_shape)$/)'
+filter = '((package(codehost) | package(runner) | package(temet-work)) & binary(/^(reads|prepare|onboard|old_shape)$/)) | (package(temet-work) & ((binary(daemon) & test(/^reads::/)) | (kind(lib) & test(=socket::tests::ready_waits_on_the_code_host_which_refuses_a_change_to_the_projects_configuration))))'
 test-group = 'git'

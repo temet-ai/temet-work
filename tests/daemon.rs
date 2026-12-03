@@ -3213,11 +3213,14 @@ agent = "clerk"
             let mut refused = Vec::new();
             let mut done = Vec::new();
             for via in ["socket", "ssh", "tcp"] {
+                // Each command with the variable empty, as an agent has it;
+                // one with it not set at all, which the command line sends
+                // the same way.
                 for args in NAMED {
-                    for token in [Token::Empty, Token::Unset] {
-                        refused.push((via, args, token, run(via, args, token)));
-                    }
+                    refused.push((via, args, Token::Empty, run(via, args, Token::Empty)));
                 }
+                let args = NAMED[0];
+                refused.push((via, args, Token::Unset, run(via, args, Token::Unset)));
                 for args in [&["hold"][..], &["resume"]] {
                     done.push((via, args, run(via, args, Token::Is(&person))));
                 }
@@ -3234,7 +3237,7 @@ agent = "clerk"
             }
         }
         let (refused, done) = client.join().expect("client");
-        assert_eq!(refused.len(), 36);
+        assert_eq!(refused.len(), 21);
         for (via, args, token, got) in &refused {
             let name = args[0];
             assert_eq!(got.0, Some(1), "{via} {args:?} {token:?}: {got:?}");
@@ -3507,8 +3510,22 @@ mod reads {
     }
 
     /// A bare origin for city/ankh: main with a README, and pull request 57
-    /// adding a clock. Gives the origin and the first commit's id.
+    /// adding a clock. Gives the origin and the first commit's id. It is
+    /// copied from a template made once per build of this test program
+    /// ([`crate::git_template`]).
     fn origin(dir: &Path) -> (PathBuf, String) {
+        let made = crate::git_template::template("reads-ankh", |t| {
+            let (_, first) = made(t);
+            std::fs::write(t.join("first"), first).expect("the first commit");
+        });
+        let bare = dir.join("ankh.git");
+        crate::git_template::copy(&made.join("ankh.git"), &bare);
+        let first = std::fs::read_to_string(made.join("first")).expect("the first commit");
+        (bare, first)
+    }
+
+    /// Makes [`origin`]'s template in `dir`, with a work tree beside it.
+    fn made(dir: &Path) -> (PathBuf, String) {
         let bare = dir.join("ankh.git");
         let work = dir.join("ankh-work");
         for d in [&bare, &work] {
@@ -4595,6 +4612,9 @@ fn a_refused_close_clears_at_the_next_sync_when_the_tracker_closed_the_issue_mea
 /// The daemon over TCP, in a file of its own.
 #[path = "daemon/tcp.rs"]
 mod tcp;
+
+/// Git repositories copied from templates.
+mod git_template;
 
 /// Agents on the fake runner and on tmux at once, in a file of its own.
 #[cfg(feature = "runner-tmux")]
