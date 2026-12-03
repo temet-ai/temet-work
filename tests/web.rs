@@ -1605,7 +1605,7 @@ fn answering(dir: &std::path::Path, child: &mut std::process::Child) {
 // It reads the daemon's open ports from `/proc`, which only Linux has.
 #[cfg(target_os = "linux")]
 #[test]
-fn a_daemon_without_web_or_listen_opens_no_port_and_one_with_both_serves_the_page_answers_over_tcp_and_the_page_refuses_the_tcp_token()
+fn a_daemon_without_web_or_listen_opens_no_port_and_one_with_both_serves_the_page_answers_status_with_its_database_over_tcp_and_the_page_refuses_the_tcp_token()
  {
     let dir = folder("ports");
     // One database for both daemons: the second, under the same name, takes
@@ -1668,4 +1668,8 @@ fn a_daemon_without_web_or_listen_opens_no_port_and_one_with_both_serves_the_pag
         "the TCP transport's token is not the page's"
     );
     assert_eq!(status.status.code(), Some(0), "{status:?}");
+    // Status on a running daemon shows its database's figures.
+    let text = String::from_utf8_lossy(&status.stdout);
+    assert!(text.contains("Database\n  database round trip: "), "{text}");
+    assert!(text.contains("  statements "), "{text}");
 }

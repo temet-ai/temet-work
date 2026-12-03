@@ -39,11 +39,11 @@ test-group = 'postgres-server'
 # (tests/with_database): every test of three files, and those of `web` and
 # `daemon` that do.
 [[profile.default.overrides]]
-filter = 'package(temet-work) & (binary(/^(start|old_shape|database)$/) | (binary(web) & test(=a_daemon_without_web_opens_no_port_and_one_with_it_serves_the_page_and_refuses_the_tcp_token)) | (binary(daemon) & test(/^(moves::a_move_through_a_second_daemon|tcp::a_daemon_with)/)))'
+filter = 'package(temet-work) & (binary(/^(start|old_shape|database)$/) | (binary(web) & test(/^a_daemon_without_web/)) | (binary(daemon) & test(/^(moves::a_move_through_a_second_daemon|tcp::a_daemon_with_listen)/)))'
 test-group = 'postgres-server'
 
 [[profile.ci.overrides]]
-filter = 'package(temet-work) & (binary(/^(start|old_shape|database)$/) | (binary(web) & test(=a_daemon_without_web_opens_no_port_and_one_with_it_serves_the_page_and_refuses_the_tcp_token)) | (binary(daemon) & test(/^(moves::a_move_through_a_second_daemon|tcp::a_daemon_with)/)))'
+filter = 'package(temet-work) & (binary(/^(start|old_shape|database)$/) | (binary(web) & test(/^a_daemon_without_web/)) | (binary(daemon) & test(/^(moves::a_move_through_a_second_daemon|tcp::a_daemon_with_listen)/)))'
 test-group = 'postgres-server'
 
 [[profile.default.overrides]]

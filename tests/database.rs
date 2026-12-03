@@ -1,8 +1,9 @@
 //! The daemon keeps its state in PostgreSQL: it does not start without
 //! `[store] database` or on a database that lacks a migration, and says what
 //! to do; `temet-workd import` moves an event log in and `verify` agrees with
-//! it; a daemon starts from what the database holds without reading its
-//! events; and `temet-work status` shows the database's figures.
+//! it; and a daemon starts from what the database holds without reading its
+//! events. That `temet-work status` shows the database's figures is checked
+//! on the running daemon of `tests/web.rs`.
 
 #![cfg(all(feature = "store-jsonl", feature = "store-postgres"))]
 
@@ -152,53 +153,3 @@ fn an_imported_log_verifies_a_second_import_is_refused_and_a_start_reads_none_of
     );
 }
 
-#[test]
-fn status_on_a_running_daemon_shows_the_databases_figures() {
-    let db = Database::new();
-    let dir = dir("database-status");
-    std::fs::write(dir.join("config.toml"), with_database::with_store("")).expect("a config");
-    // A short path, since a socket's is capped at about a hundred bytes, in a
-    // folder only this user may enter, made new here.
-    let private = std::env::temp_dir().join(format!("tw-db-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&private);
-    std::os::unix::fs::DirBuilderExt::mode(&mut std::fs::DirBuilder::new(), 0o700)
-        .create(&private)
-        .expect("a private folder");
-    let socket = private.join("d.sock");
-    let mut daemon = db
-        .on(&mut Command::new(env!("CARGO_BIN_EXE_temet-workd")))
-        .arg("--config")
-        .arg(dir.join("config.toml"))
-        .arg("--log")
-        .arg(dir.join("events.jsonl"))
-        .arg("--hold")
-        .env("TEMET_WORK_SOCKET", &socket)
-        .env("TEMET_WORK_SANDBOX", "1")
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .spawn()
-        .expect("the daemon runs");
-    let until = Instant::now() + Duration::from_secs(10);
-    while std::os::unix::net::UnixStream::connect(&socket).is_err() {
-        if let Ok(Some(ended)) = daemon.try_wait() {
-            panic!("the daemon ended: {ended}");
-        }
-        assert!(Instant::now() < until, "the daemon did not answer");
-        std::thread::sleep(Duration::from_millis(5));
-    }
-    let status = Command::new(env!("CARGO_BIN_EXE_temet-work"))
-        .arg("status")
-        .env("TEMET_WORK_SOCKET", &socket)
-        .env_remove("TEMET_WORK_DAEMON")
-        .env_remove("TEMET_WORK_AGENT")
-        .env_remove(temet_work_core::launch::SECRET_VAR)
-        .output()
-        .expect("runs");
-    let _ = daemon.kill();
-    let _ = daemon.wait();
-    let _ = std::fs::remove_dir_all(&private);
-    assert!(status.status.success(), "{status:?}");
-    let text = String::from_utf8_lossy(&status.stdout);
-    assert!(text.contains("Database\n  database round trip: "), "{text}");
-    assert!(text.contains("  statements "), "{text}");
-}
