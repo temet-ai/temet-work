@@ -11,7 +11,6 @@ pub mod daemon;
 #[cfg(feature = "store-postgres")]
 pub mod database;
 #[cfg(feature = "mirror")]
-pub mod global_writes;
 pub mod history;
 pub mod mcp;
 #[cfg(feature = "mike")]
@@ -109,7 +108,7 @@ pub fn parts_with(log: Option<&Path>) -> Vec<Box<dyn Part>> {
     {
         #[cfg(feature = "mirror-github")]
         let service = std::sync::Arc::new(github.mirror());
-        parts.push(Box::new(global_writes::GlobalWrites::new(move || {
+        parts.push(Box::new(mirror::global::GlobalWrites::new(move || {
             #[allow(unused_mut)]
             let mut part = mirror::Mirrors::default();
             #[cfg(feature = "mirror-github")]

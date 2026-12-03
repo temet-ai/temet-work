@@ -32,6 +32,7 @@ use temet_work_core::{Answer, Command, Due, Event, Note, Outcome, Part, Work, Wo
 
 pub mod contract;
 pub mod fake;
+pub mod global;
 
 #[cfg(test)]
 mod tests;

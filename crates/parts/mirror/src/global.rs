@@ -1,10 +1,10 @@
-//! The mirror part on a daemon that may share its store with others. The
+//! The part on a daemon that may share its store with others. The
 //! writes outside clients ask for are global rows, so only the daemon holding
 //! the global claim carries them out; on any other the part reads for its
 //! clients and sends no write. A daemon that gains the global claim, at start
 //! or by taking it over, starts the part afresh, so every write asked for
 //! before is one an earlier holder may have sent and is looked for before it
-//! is sent again ([`mirror::Mirrors`]), and it sends nothing until
+//! is sent again ([`Mirrors`]), and it sends nothing until
 //! [`WRITE_TIMEOUT_MS`] after the latest of them was asked: the daemon that
 //! asked has had its answer or given up by then. A pause, which keeps the
 //! claim, sends nothing and is no new start. A daemon without the claim still
@@ -17,6 +17,8 @@ use temet_work_core::{
     Answer, Command, Due, Effect, Fact, IssueText, Note, Outcome, Part, Stream, Wake, World,
 };
 
+use crate::Mirrors;
+
 /// How long after a write was asked for a daemon that took the global claim
 /// over waits before it touches it: past any service's limit on one request
 /// (GitHub's is 20 s), so the daemon that asked has had its answer.
@@ -24,8 +26,8 @@ pub const WRITE_TIMEOUT_MS: u64 = 60_000;
 
 /// The mirror part, carrying writes out only under the global claim.
 pub struct GlobalWrites {
-    make: Box<dyn Fn() -> mirror::Mirrors + Send>,
-    inner: mirror::Mirrors,
+    make: Box<dyn Fn() -> Mirrors + Send>,
+    inner: Mirrors,
     wake: Option<Wake>,
     /// When the daemon gained the global claim it holds, at the first call
     /// that saw it; None while it does not hold it.
@@ -37,7 +39,7 @@ pub struct GlobalWrites {
 impl GlobalWrites {
     /// The part `make` makes, made again each time the daemon gains the
     /// global claim.
-    pub fn new(make: impl Fn() -> mirror::Mirrors + Send + 'static) -> Self {
+    pub fn new(make: impl Fn() -> Mirrors + Send + 'static) -> Self {
         Self {
             inner: make(),
             make: Box::new(make),
@@ -167,8 +169,8 @@ impl Part for GlobalWrites {
 mod tests {
     use std::sync::Arc;
 
-    use mirror::fake::FakeMirror;
-    use mirror::{Mirror, Write};
+    use crate::fake::FakeMirror;
+    use crate::{Mirror, Write};
     use temet_work_core::work::block_on;
     use temet_work_core::{Claims, Event};
 
@@ -209,7 +211,7 @@ mod tests {
         let fake = Arc::new(FakeMirror::default());
         let service = Arc::clone(&fake);
         let mut part = GlobalWrites::new(move || {
-            let mut m = mirror::Mirrors::default();
+            let mut m = Mirrors::default();
             m.add(service.clone());
             m
         });
@@ -253,7 +255,7 @@ mod tests {
         let fake = Arc::new(FakeMirror::default());
         let service = Arc::clone(&fake);
         let mut part = GlobalWrites::new(move || {
-            let mut m = mirror::Mirrors::default();
+            let mut m = Mirrors::default();
             m.add(service.clone());
             m
         });
@@ -299,7 +301,7 @@ mod tests {
         let fake = Arc::new(FakeMirror::default());
         let service = Arc::clone(&fake);
         let mut part = GlobalWrites::new(move || {
-            let mut m = mirror::Mirrors::default();
+            let mut m = Mirrors::default();
             m.add(service.clone());
             m
         });
