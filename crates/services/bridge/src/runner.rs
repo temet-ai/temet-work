@@ -10,7 +10,7 @@
 //! following, and the runner part's next `follow` (or any other call) does.
 
 use std::collections::BTreeMap;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 use std::time::Duration;
 
@@ -45,6 +45,9 @@ struct Inner {
     fed: Arc<Fed>,
 }
 
+/// A live terminal's labels, and the generation of the program that holds it.
+type Held = (BTreeMap<String, String>, u64);
+
 /// What the feed holds between the poll that fills it and the part that
 /// reads it.
 #[derive(Default)]
@@ -55,12 +58,13 @@ struct Fed {
     following: AtomicBool,
     polling: AtomicBool,
     wake: Mutex<Wake>,
-    /// The terminals reported and not reported ended, with their labels.
-    live: Mutex<BTreeMap<TerminalId, BTreeMap<String, String>>>,
-    /// The program's exits already turned into lost terminals.
-    exits: AtomicU64,
+    /// The terminals reported and not reported ended, with their labels and
+    /// the generation of the program that reported them ([`Rpc::generation`]).
+    live: Mutex<BTreeMap<TerminalId, Held>>,
     /// Held for a whole poll, so polls run one at a time: a poll that returns
-    /// has kept what any poll running when it began was answered.
+    /// has kept what any poll running when it began was answered. A start
+    /// holds it too, so its terminal is not dropped by a list asked for
+    /// before it and kept after.
     polling_now: Mutex<()>,
 }
 
@@ -84,7 +88,7 @@ fn runner_error(failed: Failed) -> RunnerError {
         Failed::Answered { message, data } => data
             .and_then(|d| serde_json::from_value::<RunnerError>(d).ok())
             .unwrap_or(RunnerError::Other(message)),
-        Failed::Unanswered(why) => RunnerError::Other(why),
+        Failed::Unanswered(why) | Failed::Stopped(why) => RunnerError::Other(why),
     }
 }
 
@@ -94,32 +98,102 @@ impl Bridged {
         &self.inner.rpc
     }
 
-    fn ask_within(&self, request: &Request, wait: Duration) -> Result<Reply, RunnerError> {
+    /// Sends `request`, starting the program again first when `restart` and
+    /// it has exited, and gives the reply with the generation of the program
+    /// that answered.
+    fn ask_on(
+        &self,
+        request: &Request,
+        wait: Duration,
+        restart: bool,
+    ) -> Result<(Reply, u64), Failed> {
         let id = self.inner.rpc.id();
-        let (method, params) = rpc::split(request).map_err(RunnerError::Other)?;
-        let result = self
-            .inner
-            .rpc
-            .call(&method, params, wait)
-            .map_err(runner_error)?;
-        rpc::joined(&method, result).map_err(|e| RunnerError::Other(format!("extension {id}: {e}")))
+        let (method, params) = rpc::split(request).map_err(Failed::Unanswered)?;
+        let (result, generation) = self.inner.rpc.call_on(&method, params, wait, restart)?;
+        let reply = rpc::joined(&method, result)
+            .map_err(|e| Failed::Unanswered(format!("extension {id}: {e}")))?;
+        Ok((reply, generation))
+    }
+
+    fn ask_within(&self, request: &Request, wait: Duration) -> Result<Reply, RunnerError> {
+        self.ask_on(request, wait, true)
+            .map(|(reply, _)| reply)
+            .map_err(runner_error)
     }
 
     fn ask(&self, request: &Request) -> Result<Reply, RunnerError> {
         self.ask_within(request, rpc::WAIT)
     }
 
-    fn wrong(&self, method: &str, reply: &Reply) -> RunnerError {
-        RunnerError::Other(format!(
+    fn wrong_text(&self, method: &str, reply: &Reply) -> String {
+        format!(
             "extension {}: {method} was answered as another method: {reply:?}",
             self.inner.rpc.id()
-        ))
+        )
+    }
+
+    fn wrong(&self, method: &str, reply: &Reply) -> RunnerError {
+        RunnerError::Other(self.wrong_text(method, reply))
+    }
+
+    /// Asks a running program for its feed and keeps each answer as it comes,
+    /// so a program that exits part way loses none it gave. A program that is
+    /// not running is not started again: that is [`Failed::Stopped`].
+    fn ask_feed(&self, news: &mut bool) -> Result<(), Failed> {
+        let fed = &self.inner.fed;
+        let ask = |request: &Request| self.ask_on(request, rpc::WAIT, false);
+        let (updates, generation) = match ask(&Request::Updates)? {
+            (Reply::Updates(u), g) => (u, g),
+            (other, _) => return Err(Failed::Unanswered(self.wrong_text("updates", &other))),
+        };
+        {
+            let mut live = lock(&fed.live);
+            for u in &updates {
+                if matches!(u.status, Status::Gone | Status::Lost) {
+                    live.remove(&u.terminal);
+                } else {
+                    live.insert(u.terminal.clone(), (u.labels.clone(), generation));
+                }
+            }
+        }
+        *news |= !updates.is_empty();
+        lock(&fed.updates).extend(updates);
+        let (listed, generation) = match ask(&Request::Listed)? {
+            (Reply::Listed(l), g) => (l, g),
+            (other, _) => return Err(Failed::Unanswered(self.wrong_text("listed", &other))),
+        };
+        if let Some(list) = &listed {
+            // The list is the whole of what this program holds; terminals of
+            // an earlier program stay, to be reported lost.
+            let mut live = lock(&fed.live);
+            live.retain(|_, (_, g)| *g != generation);
+            live.extend(
+                list.iter()
+                    .map(|u| (u.terminal.clone(), (u.labels.clone(), generation))),
+            );
+            *news = true;
+            *lock(&fed.listed) = listed;
+        }
+        let problem = match ask(&Request::Problem)? {
+            (Reply::Problem(p), _) => p,
+            (other, _) => return Err(Failed::Unanswered(self.wrong_text("problem", &other))),
+        };
+        let following = match ask(&Request::Following)? {
+            (Reply::Following(f), _) => f,
+            (other, _) => return Err(Failed::Unanswered(self.wrong_text("following", &other))),
+        };
+        *lock(&fed.problem) = problem;
+        fed.following.store(following, Ordering::SeqCst);
+        Ok(())
     }
 
     /// Asks the extension for its feed once and keeps what it answers: what
     /// the feed's thread does every [`POLL`], and what a test calls to read
-    /// what was just done. Terminals of a program that exited since the last
-    /// poll are reported lost first. A program that is not running is not
+    /// what was just done. The terminals of each program that has exited are
+    /// reported lost first: a terminal is known with the generation of the
+    /// program that started or reported it, and program `g` has exited once
+    /// [`Rpc::exits`] reaches `g`, so a terminal of a program started since is
+    /// kept. A program that is not running, or exits during the poll, is not
     /// started again here: the feed reads as not following, and the runner
     /// part's next `follow`, with its backoff, starts it.
     pub fn poll(&self) {
@@ -128,84 +202,47 @@ impl Bridged {
         // updates that thread was answered are kept before this poll returns.
         let _turn = lock(&fed.polling_now);
         let mut news = false;
-        // Read before the exits: a program that reads as stopped has had its
-        // exit counted.
-        let running = self.inner.rpc.running();
         let exits = self.inner.rpc.exits();
-        if fed.exits.swap(exits, Ordering::SeqCst) != exits {
-            let lost = std::mem::take(&mut *lock(&fed.live));
-            news |= !lost.is_empty();
-            lock(&fed.updates).extend(lost.into_iter().map(|(terminal, labels)| Update {
-                terminal,
-                labels,
-                status: Status::Lost,
-                doing: None,
-                turns: None,
-            }));
+        {
+            let mut live = lock(&fed.live);
+            let ended: Vec<TerminalId> = live
+                .iter()
+                .filter(|(_, (_, g))| *g <= exits)
+                .map(|(t, _)| t.clone())
+                .collect();
+            let mut updates = lock(&fed.updates);
+            for terminal in ended {
+                if let Some((labels, _)) = live.remove(&terminal) {
+                    news = true;
+                    updates.push(Update {
+                        terminal,
+                        labels,
+                        status: Status::Lost,
+                        doing: None,
+                        turns: None,
+                    });
+                }
+            }
         }
-        if !running {
-            news |= fed.following.swap(false, Ordering::SeqCst);
-            let mut problem = lock(&fed.problem);
-            if problem.is_none() {
-                *problem = Some(format!(
-                    "runner {}: its program is not running; it is started again when the \
-                     runner is followed again",
-                    self.inner.rpc.id()
-                ));
+        match self.ask_feed(&mut news) {
+            Ok(()) => {}
+            Err(Failed::Stopped(_)) => {
+                news |= fed.following.swap(false, Ordering::SeqCst);
+                let mut problem = lock(&fed.problem);
+                if problem.is_none() {
+                    *problem = Some(format!(
+                        "runner {}: its program is not running; it is started again when the \
+                         runner is followed again",
+                        self.inner.rpc.id()
+                    ));
+                    news = true;
+                }
+            }
+            Err(e) => {
+                *lock(&fed.problem) = Some(format!("runner {}: {e}", self.inner.rpc.id()));
+                fed.following.store(false, Ordering::SeqCst);
                 news = true;
             }
-            drop(problem);
-            if news {
-                lock(&fed.wake).wake();
-            }
-            return;
-        }
-        let asked = (|| -> Result<(), RunnerError> {
-            let updates = match self.ask(&Request::Updates)? {
-                Reply::Updates(u) => u,
-                other => return Err(self.wrong("updates", &other)),
-            };
-            let listed = match self.ask(&Request::Listed)? {
-                Reply::Listed(l) => l,
-                other => return Err(self.wrong("listed", &other)),
-            };
-            let problem = match self.ask(&Request::Problem)? {
-                Reply::Problem(p) => p,
-                other => return Err(self.wrong("problem", &other)),
-            };
-            let following = match self.ask(&Request::Following)? {
-                Reply::Following(f) => f,
-                other => return Err(self.wrong("following", &other)),
-            };
-            {
-                let mut live = lock(&fed.live);
-                if let Some(list) = &listed {
-                    *live = list
-                        .iter()
-                        .map(|u| (u.terminal.clone(), u.labels.clone()))
-                        .collect();
-                }
-                for u in &updates {
-                    if matches!(u.status, Status::Gone | Status::Lost) {
-                        live.remove(&u.terminal);
-                    } else {
-                        live.insert(u.terminal.clone(), u.labels.clone());
-                    }
-                }
-            }
-            news |= !updates.is_empty() || listed.is_some();
-            lock(&fed.updates).extend(updates);
-            if listed.is_some() {
-                *lock(&fed.listed) = listed;
-            }
-            *lock(&fed.problem) = problem;
-            fed.following.store(following, Ordering::SeqCst);
-            Ok(())
-        })();
-        if let Err(e) = asked {
-            *lock(&fed.problem) = Some(format!("runner {}: {e}", self.inner.rpc.id()));
-            fed.following.store(false, Ordering::SeqCst);
-            news = true;
         }
         if news {
             lock(&fed.wake).wake();
@@ -239,14 +276,20 @@ impl Runner for Bridged {
     }
 
     fn start(&self, start: &Start) -> Result<TerminalId, RunnerError> {
-        match self.ask(&Request::Start(start.clone()))? {
-            Reply::Start(t) => {
-                // Known at once, so a program that exits before the next poll
-                // still reports this terminal lost.
-                lock(&self.inner.fed.live).insert(t.clone(), start.labels.clone());
+        // Not while a poll is between asking for the list and keeping it,
+        // which would drop this terminal.
+        let _turn = lock(&self.inner.fed.polling_now);
+        match self
+            .ask_on(&Request::Start(start.clone()), rpc::WAIT, true)
+            .map_err(runner_error)?
+        {
+            (Reply::Start(t), generation) => {
+                // Known at once, with the program that holds it, so a program
+                // that exits before the next poll still reports it lost.
+                lock(&self.inner.fed.live).insert(t.clone(), (start.labels.clone(), generation));
                 Ok(t)
             }
-            other => Err(self.wrong("start", &other)),
+            (other, _) => Err(self.wrong("start", &other)),
         }
     }
 

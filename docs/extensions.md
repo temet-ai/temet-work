@@ -183,8 +183,12 @@ family's `Request` tags it:
 | Family | Methods |
 |---|---|
 | any | `discover` |
-| runtime (`harness`) | `harness.program`, `harness.takes`, `harness.takes_session_id`, `harness.trust`, `harness.trust_program`, `harness.resume_program`, `harness.has_session`, `harness.has_session_program` |
+| runtime (`harness`) | `harness.program`, `harness.takes`, `harness.takes_session_id`, `harness.trust`, `harness.trust_program`, `harness.resume_program`, `harness.has_session`, `harness.has_session_program`, `harness.usage`, `harness.usage_program`, `harness.found_session_id` |
 | runner | `runner.start`, `runner.exec`, `runner.send`, `runner.enter`, `runner.screen`, `runner.stop`, `runner.follow`, `runner.updates`, `runner.listed`, `runner.latest`, `runner.problem`, `runner.following` |
+
+The bridge does not call `harness.usage`, `harness.usage_program` or
+`harness.found_session_id` yet, so a bridged runtime has no usage reader and no finder of a
+session's id; an extension may answer them, and nothing asks.
 
 The params are the `params` of the family's `Request` for that method, and the answer's
 `result` is the `result` of its `Reply`; both are in `schema/<family>/v1.json`, so a

@@ -9,7 +9,10 @@ standard input, and a stop kills it. It runs programs on this machine only,
 and its terminals end with it, so a daemon that starts it again finds none.
 
 For temet-work's own tests, `--exit-after N` makes it exit after answering N
-requests, as a runner that crashes would.
+requests, as a runner that crashes would, and `--hold-listed MS` makes it hold
+its answer to `runner.listed`, made when the request came, until it has
+answered the next request or MS milliseconds have passed, as a runner that
+answers requests at once would.
 """
 
 import json
@@ -68,7 +71,9 @@ def start(params):
                              stderr=subprocess.STDOUT)
     with lock:
         started[0] += 1
-        tid = f"colon-{started[0]}"
+        # The process id keeps a terminal's id unique after colon is started
+        # again: the daemon still holds the ids of the terminals it lost.
+        tid = f"colon-{os.getpid()}-{started[0]}"
         terminals[tid] = {"child": child, "labels": params.get("labels", {}), "screen": "",
                           "gone": False, "sent": 0.0}
         queued.append(update(tid, "Unknown"))
@@ -183,6 +188,17 @@ def answer(method, params):
 def main():
     args = sys.argv[1:]
     exit_after = int(args[args.index("--exit-after") + 1]) if "--exit-after" in args else None
+    hold = int(args[args.index("--hold-listed") + 1]) / 1000 if "--hold-listed" in args else None
+    held = []
+    out = threading.Lock()
+
+    def emit(reply):
+        with out:
+            if reply is not None:
+                print(json.dumps(reply), flush=True)
+            while held:
+                print(json.dumps(held.pop(0)), flush=True)
+
     answered = 0
     for line in sys.stdin:
         line = line.strip()
@@ -198,10 +214,16 @@ def main():
             reply["error"] = {"code": -32000, "message": str(why), "data": why.data}
         except LookupError as method:
             reply["error"] = {"code": -32601, "message": f"no method {method}"}
-        print(json.dumps(reply), flush=True)
+        if hold is not None and request["method"] == "runner.listed":
+            with out:
+                held.append(reply)
+            threading.Timer(hold, emit, args=(None,)).start()
+        else:
+            emit(reply)
         answered += 1
         if exit_after is not None and answered >= exit_after:
             break
+    emit(None)
     for t in terminals.values():
         if not t["gone"]:
             t["child"].kill()

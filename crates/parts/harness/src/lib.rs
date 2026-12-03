@@ -2405,4 +2405,29 @@ mod tests {
         part.settled(work.wait(), &world, 0);
         assert_eq!(asked(&n), 2);
     }
+
+    /// A start whose work never ran, as when the store did not keep the
+    /// change it rests on, frees the start: the next start of the issue's
+    /// author makes its program.
+    #[test]
+    fn a_start_whose_work_is_lost_frees_the_start() {
+        let world = world_with_issue();
+        let (mut part, n) = away(false);
+        let Outcome::Later { work, .. } = part.carry_out(&start(Role::Author, "1"), &world, 0)
+        else {
+            panic!("work");
+        };
+        let outcome = part.settled(work.lose("the store is gone".into()), &world, 0);
+        assert!(
+            matches!(&outcome, Outcome::Failed(why) if why.contains("the store is gone")),
+            "{outcome:?}"
+        );
+        assert_eq!(asked(&n), 0, "the lost work made no program");
+        let Outcome::Later { work, .. } = part.carry_out(&start(Role::Author, "1"), &world, 0)
+        else {
+            panic!("asked again, since the lost start is no longer in flight");
+        };
+        part.settled(work.wait(), &world, 0);
+        assert_eq!(asked(&n), 1);
+    }
 }

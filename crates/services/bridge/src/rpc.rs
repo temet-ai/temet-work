@@ -71,15 +71,20 @@ pub enum Failed {
         /// The error's `data`.
         data: Option<Value>,
     },
-    /// No answer came: the program could not be started, exited, or did not
-    /// answer in time. The text says which.
+    /// No answer came: the program could not be started or did not answer in
+    /// time. The text says which.
     Unanswered(String),
+    /// The program was not running, or exited before it answered, and the
+    /// call was not to start it again. The text says which.
+    Stopped(String),
 }
 
 impl std::fmt::Display for Failed {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::Answered { message, .. } | Self::Unanswered(message) => f.write_str(message),
+            Self::Answered { message, .. } | Self::Unanswered(message) | Self::Stopped(message) => {
+                f.write_str(message)
+            }
         }
     }
 }
@@ -100,11 +105,16 @@ struct Inner {
     live: Mutex<Option<Live>>,
     next: AtomicU64,
     exits: Arc<AtomicU64>,
+    /// How many children have been started: the generation of the newest.
+    spawns: AtomicU64,
     recorded: Mutex<Option<Vec<Value>>>,
 }
 
 /// The running child.
 struct Live {
+    /// Which child it is, counting from 1: child `g` has exited once
+    /// [`Rpc::exits`] reaches `g`, since each is stopped before the next starts.
+    generation: u64,
     child: Child,
     stdin: Arc<Mutex<ChildStdin>>,
     pending: Arc<Mutex<HashMap<u64, mpsc::Sender<Value>>>>,
@@ -150,6 +160,7 @@ impl Rpc {
                 live: Mutex::new(None),
                 next: AtomicU64::new(1),
                 exits: Arc::new(AtomicU64::new(0)),
+                spawns: AtomicU64::new(0),
                 recorded: Mutex::new(None),
             }),
         }
@@ -237,8 +248,23 @@ impl Rpc {
     }
 
     /// Calls the family's `method` with `params` and waits up to `wait` for
-    /// the answer's `result`.
+    /// the answer's `result`, starting the program again first when it has
+    /// exited.
     pub fn call(&self, method: &str, params: Value, wait: Duration) -> Result<Value, Failed> {
+        self.call_on(method, params, wait, true)
+            .map(|(result, _)| result)
+    }
+
+    /// [`Rpc::call`], also giving which child answered ([`Rpc::generation`]).
+    /// With `restart` false a program that has exited is not started again:
+    /// the call fails as [`Failed::Stopped`].
+    pub fn call_on(
+        &self,
+        method: &str,
+        params: Value,
+        wait: Duration,
+        restart: bool,
+    ) -> Result<(Value, u64), Failed> {
         let name = if method == "discover" {
             method.to_string()
         } else {
@@ -257,10 +283,10 @@ impl Rpc {
         sent["_meta"] = json!({ "protocol": self.protocol(), "features": [] });
         let n = self.inner.next.fetch_add(1, Ordering::SeqCst);
         let line = json!({ "jsonrpc": "2.0", "id": n, "method": name, "params": sent });
-        let answer = self.send(n, &line, wait);
+        let answer = self.send(n, &line, wait, restart);
         if let Some(calls) = lock(&self.inner.recorded).as_mut() {
             let mut call = json!({ "method": method, "params": kept });
-            if let Ok(v) = &answer {
+            if let Ok((v, _)) = &answer {
                 match v.get("error") {
                     Some(e) => call["error"] = e.get("data").cloned().unwrap_or(Value::Null),
                     None => call["result"] = v.get("result").cloned().unwrap_or(Value::Null),
@@ -268,7 +294,7 @@ impl Rpc {
             }
             calls.push(call);
         }
-        let answer = answer?;
+        let (answer, generation) = answer?;
         if let Some(error) = answer.get("error") {
             return Err(Failed::Answered {
                 message: error
@@ -279,55 +305,76 @@ impl Rpc {
                 data: error.get("data").cloned(),
             });
         }
-        Ok(answer.get("result").cloned().unwrap_or(Value::Null))
+        Ok((
+            answer.get("result").cloned().unwrap_or(Value::Null),
+            generation,
+        ))
     }
 
-    /// The running child's input, its calls waiting for answers and whether
-    /// it has exited; a child that has exited, though its reader may not have
-    /// seen it yet, is replaced by a new one first.
-    fn running_child(&self) -> Result<Handles, Failed> {
+    /// How many children have been started: the newest one's generation.
+    pub fn generation(&self) -> u64 {
+        self.inner.spawns.load(Ordering::SeqCst)
+    }
+
+    /// The running child's input, its calls waiting for answers, whether it
+    /// has exited, and its generation. A child that has exited, though its
+    /// reader may not have seen it yet, is replaced by a new one first, or,
+    /// without `restart`, is [`Failed::Stopped`].
+    fn running_child(&self, restart: bool) -> Result<(Handles, u64), Failed> {
         let mut live = lock(&self.inner.live);
         let fresh = match live.take() {
             Some(mut l) => {
                 let exited =
                     l.gone.load(Ordering::SeqCst) || !matches!(l.child.try_wait(), Ok(None));
-                if exited {
+                if !exited {
+                    l
+                } else if restart {
                     let _ = l.child.kill();
                     let _ = l.child.wait();
                     self.spawn()?
                 } else {
-                    l
+                    *live = Some(l);
+                    return Err(self.not_running());
                 }
             }
-            None => self.spawn()?,
+            None if restart => self.spawn()?,
+            None => return Err(self.not_running()),
         };
         let handles = (
             Arc::clone(&fresh.stdin),
             Arc::clone(&fresh.pending),
             Arc::clone(&fresh.gone),
         );
+        let generation = fresh.generation;
         *live = Some(fresh);
-        Ok(handles)
+        Ok((handles, generation))
     }
 
-    /// Writes `line` and waits for the answer with id `n`. A child found to
-    /// have exited before the line reached it is started again and the line
-    /// written to the new one, up to [`TRIES`] times.
-    fn send(&self, n: u64, line: &Value, wait: Duration) -> Result<Value, Failed> {
+    /// Writes `line` and waits for the answer with id `n`, giving it with the
+    /// generation of the child that answered. A child found to have exited
+    /// before the line reached it is started again and the line written to the
+    /// new one, up to [`TRIES`] times; without `restart` the call fails.
+    fn send(
+        &self,
+        n: u64,
+        line: &Value,
+        wait: Duration,
+        restart: bool,
+    ) -> Result<(Value, u64), Failed> {
         let (tx, rx) = mpsc::channel();
         let mut text = line.to_string();
         text.push('\n');
         let mut tried = 0;
-        let pending = loop {
+        let (pending, generation) = loop {
             tried += 1;
-            let (stdin, pending, gone) = self.running_child()?;
+            let ((stdin, pending, gone), generation) = self.running_child(restart)?;
             {
                 // The reader marks the child gone and drops the waiting calls
                 // under this lock, so a call put in after that never waits
                 // for an answer no reader will give.
                 let mut waiting = lock(&pending);
                 if gone.load(Ordering::SeqCst) {
-                    if tried < TRIES {
+                    if restart && tried < TRIES {
                         continue;
                     }
                     return Err(self.exited());
@@ -341,13 +388,13 @@ impl Rpc {
                     .and_then(|()| stdin.flush())
             };
             match written {
-                Ok(()) => break pending,
+                Ok(()) => break (pending, generation),
                 Err(e) => {
                     lock(&pending).remove(&n);
                     // Its input is closed: the next try starts it again.
                     gone.store(true, Ordering::SeqCst);
-                    if tried >= TRIES {
-                        return Err(Failed::Unanswered(format!(
+                    if !restart || tried >= TRIES {
+                        return Err(Failed::Stopped(format!(
                             "extension {}: cannot write to its program: {e}",
                             self.inner.id
                         )));
@@ -359,7 +406,7 @@ impl Rpc {
         // the child's exit ends the wait.
         drop(tx);
         match rx.recv_timeout(wait) {
-            Ok(answer) => Ok(answer),
+            Ok(answer) => Ok((answer, generation)),
             Err(mpsc::RecvTimeoutError::Timeout) => {
                 lock(&pending).remove(&n);
                 Err(Failed::Unanswered(format!(
@@ -373,8 +420,15 @@ impl Rpc {
     }
 
     fn exited(&self) -> Failed {
-        Failed::Unanswered(format!(
+        Failed::Stopped(format!(
             "extension {}: its program exited before it answered",
+            self.inner.id
+        ))
+    }
+
+    fn not_running(&self) -> Failed {
+        Failed::Stopped(format!(
+            "extension {}: its program is not running",
             self.inner.id
         ))
     }
@@ -430,6 +484,7 @@ impl Rpc {
             .spawn(move || reader.read(stdout))
             .map_err(|e| Failed::Unanswered(format!("extension {}: {e}", inner.id)))?;
         Ok(Live {
+            generation: inner.spawns.fetch_add(1, Ordering::SeqCst) + 1,
             child,
             stdin: Arc::new(Mutex::new(stdin)),
             pending,

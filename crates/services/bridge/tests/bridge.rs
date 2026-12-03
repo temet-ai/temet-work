@@ -256,6 +256,86 @@ fn a_terminal_started_just_before_its_program_exits_is_lost_and_the_poll_starts_
     colon.follow().expect("follow starts it again");
 }
 
+/// The terminals reported lost so far, by `feed`.
+fn lost(feed: &std::sync::Arc<dyn runner::Feed>) -> Vec<TerminalId> {
+    feed.updates()
+        .into_iter()
+        .filter(|u| u.status == Status::Lost)
+        .map(|u| u.terminal)
+        .collect()
+}
+
+#[test]
+fn a_program_that_exits_during_a_poll_is_not_started_again_and_its_terminals_are_lost() {
+    // discover, start and the poll's updates, then it exits before the list.
+    let colon = bridge::runner::start("colon", colon(&["--exit-after", "3"])).expect("starts");
+    let t = colon.start(&start("watch#15")).expect("a terminal");
+    let feed = colon.feed();
+    colon.poll();
+    assert_eq!(
+        colon.rpc().generation(),
+        1,
+        "the poll started no second program"
+    );
+    assert!(!feed.following());
+    until_stopped(&colon);
+    colon.poll();
+    assert_eq!(lost(&feed), [t], "the terminal is lost once");
+    assert_eq!(colon.rpc().generation(), 1);
+}
+
+#[test]
+fn a_terminal_of_a_program_started_since_is_not_lost_with_the_old_ones() {
+    // Each program answers two requests: the first discover and start, the
+    // second a start and one poll's updates.
+    let colon = bridge::runner::start("colon", colon(&["--exit-after", "2"])).expect("starts");
+    let old = colon.start(&start("watch#16")).expect("a terminal");
+    until_stopped(&colon);
+    let new = colon
+        .start(&start("watch#17"))
+        .expect("a terminal of a new program");
+    assert_eq!(colon.rpc().generation(), 2);
+    let feed = colon.feed();
+    colon.poll();
+    assert_eq!(
+        lost(&feed),
+        [old],
+        "only the old program's terminal is lost"
+    );
+    until_stopped(&colon);
+    colon.poll();
+    assert_eq!(
+        lost(&feed),
+        [new],
+        "the new one is lost when its program exits"
+    );
+}
+
+#[test]
+fn a_terminal_started_while_a_poll_waits_for_the_list_is_kept() {
+    // discover, the poll's four calls and the start, then it exits. colon
+    // makes its list when asked and holds it back until it has answered the
+    // next request, or 300 ms: a start sent while the poll waits for the list
+    // is answered before it, and the list lacks its terminal.
+    let colon = bridge::runner::start(
+        "colon",
+        colon(&["--hold-listed", "300", "--exit-after", "6"]),
+    )
+    .expect("starts");
+    let feed = colon.feed();
+    let polled = colon.clone();
+    let polling = std::thread::spawn(move || polled.poll());
+    std::thread::sleep(Duration::from_millis(100));
+    let t = colon.start(&start("watch#18")).expect("a terminal");
+    polling.join().expect("the poll ends");
+    until_stopped(&colon);
+    colon.poll();
+    assert!(
+        lost(&feed).contains(&t),
+        "the terminal is lost with its program"
+    );
+}
+
 #[test]
 fn a_program_run_to_its_end_does_not_read_the_runners_input() {
     let colon = bridge::runner::start("colon", colon(&[])).expect("starts");

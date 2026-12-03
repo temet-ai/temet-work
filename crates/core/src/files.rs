@@ -471,7 +471,7 @@ pub const KEYS: &[Key] = &[
         Machine,
         "extension",
         "id",
-        "a short name, a value of the runtime or runner setting; no runtime or runner of this build's",
+        "a short name, a value of the runtime or runner setting; not the id of one of this build's own runtimes or runners",
     ),
     key(
         Machine,

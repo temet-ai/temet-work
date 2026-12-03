@@ -600,12 +600,14 @@ impl Daemon {
         // to the same number.
         self.viewed = None;
         for job in jobs {
-            let (_, back) = job.split();
+            // Its part hears through the work's own fallback when it has one,
+            // so it frees what it held in flight.
+            let (work, back) = job.split();
             let part = back.part();
-            let note = Box::new(temet_work_core::work::Lost(format!(
+            let note = work.lose(format!(
                 "the work of {part} was not started, because the store did not keep the change \
                  it rests on: {why}"
-            )));
+            ));
             self.take(now_ms, Input::Finished(back.with(note)), replies)?;
         }
         Ok(())

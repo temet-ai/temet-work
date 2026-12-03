@@ -1660,7 +1660,7 @@ setting (for an `[[agent]]`) or the `runner` setting, beside the ones the build 
 # ~/.config/temet-work/config.toml
 [[extension]]
 family = "runtime"  # runtime or runner: the setting whose value its id becomes
-id = "nobby"  # a short name, a value of the runtime or runner setting; no runtime or runner of this build's
+id = "nobby"  # a short name, a value of the runtime or runner setting; not the id of one of this build's own runtimes or runners
 command = ["/home/vimes/bin/nobby"]  # the program and its arguments, started when the daemon starts and spoken to in JSON-RPC lines on its standard input and output
 
 [[agent]]
@@ -1675,9 +1675,10 @@ The daemon starts each extension once, when it starts, and asks it what it is (t
 be started, that says it is of the other family, or that speaks a major version of its
 family's contract this build does not speak stops the daemon's start with one line naming
 it and both versions, such as `extension nobby speaks harness/2.0; this build speaks
-harness/1`. An id that is one of the build's own runtimes or runners (`claude`, `herdr`) is
-refused the same way. `temet-work check` starts the extensions too and prints the same
-lines. Extensions are read only at a start: a save that changes `[[extension]]` prints
+harness/1`. An id that is one of the build's own runtimes, for a runtime extension, or one
+of its own runners, for a runner extension (`claude`, `herdr`), also stops the start, with
+`[[extension]] ID: ID is a FAMILY of this build's own; give the extension another id. This
+build has: ...`. `temet-work check` starts the extensions too and prints the same lines. Extensions are read only at a start: a save that changes `[[extension]]` prints
 `extension changed in PATH; it applies when the daemon starts again`, and an `[[agent]]` that
 names an extension the daemon did not start is refused, naming the runtimes it has.
 

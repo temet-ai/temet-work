@@ -68,7 +68,7 @@ impl Bridged {
                 Some(Value::String(why)) => format!("extension {id}: {method}: {why}"),
                 _ => format!("extension {id}: {method}: {message}"),
             }),
-            Err(Failed::Unanswered(why)) => Err(why),
+            Err(Failed::Unanswered(why) | Failed::Stopped(why)) => Err(why),
         }
     }
 
