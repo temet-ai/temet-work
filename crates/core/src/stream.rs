@@ -92,7 +92,6 @@ impl World {
         };
         match event {
             E::FolderPrepared { issue: i, .. }
-            | E::IssueSynced { issue: i, .. }
             | E::PlanWritten { issue: i, .. }
             | E::Refined { issue: i, .. }
             | E::PullRequestReady { issue: i, .. }
@@ -134,6 +133,10 @@ impl World {
             | E::ProjectAdded { project: p, .. }
             | E::ProjectCommandsSet { project: p, .. }
             | E::MilestoneSynced { project: p, .. }
+            | E::IssueSynced {
+                issue: IssueId { project: p, .. },
+                ..
+            }
             | E::ChannelChanged { project: p, .. } => project(p),
             E::FolderAdded { .. }
             | E::FolderRemoved { .. }

@@ -151,7 +151,9 @@ impl Shared {
                     .insert(f.stream.clone(), f.daemon.clone());
                 learned = true;
             }
-            host.follow(f.at_ms, &f.event);
+            if let Err(why) = host.follow(f.at_ms, &f.event) {
+                host.set_problem("follow", Some(why));
+            }
         }
         if learned {
             host.set_claims(Some(self.claims.clone()));

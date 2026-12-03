@@ -449,7 +449,10 @@ issues under `global`; worktree upkeep under the folder's project (`World::acts_
 runner reminds, stops and continues after a usage limit only the agents of issues its daemon
 decides for (`World::looks_after`), though it sees every agent waiting. An event
 whose stream another daemon holds is dropped where it is reported: that daemon reports it from
-its own parts. A batch keeps only the rows of the streams the daemon writes (`World::writes`,
+its own parts. Only a project's claimant asks its tracker, and only the global claimant an
+area's, so daemons without the claim make no request to it; an issue's sync goes on its
+project's stream (`IssueSynced`), so the claimant writes it for every issue of the project and
+the issue's holder hears it from that daemon. A batch keeps only the rows of the streams the daemon writes (`World::writes`,
 `World::owner`): those it holds, an issue no daemon holds of a project it holds, and a project
 no daemon holds when it holds `global`, as a new one its configuration adds. The rows of each
 stream it gains go whole in its next batch. A store refuses a commit that writes a stream
@@ -462,7 +465,10 @@ with the holder's name.
 A follower task reads what other daemons commit from where the load left off (`Loaded::after`:
 each stream's last number and the oldest transaction then running) and the loop applies each
 event once (`Host::follow`): it passes over its own events and every event whose number its
-stream has reached. An event whose kind this build cannot read stops the follower in front of
+stream has reached. Of what a followed event leads to, the loop carries out what it acts on,
+such as stopping its agents when another daemon's sync closed their issue; the daemon that
+committed the event carried out the rest. A followed event that reopens a done issue loaded
+without its rows waits, as the daemon's own would, until they are read from the store. An event whose kind this build cannot read stops the follower in front of
 it (`Page::unread`) and pauses the work of its project, or of every project for one under
 none, until the daemon is upgraded; it is listed under Problems.
 

@@ -16,7 +16,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use temet_work_core::ids::{IssueId, MilestoneId, ProjectId};
 use temet_work_core::model::{Addresses, Channel as ChannelState, Issue, Stage};
 use temet_work_core::settings::Scope;
-use temet_work_core::{Due, Effect, Event, IssueText, Note, Outcome, Part, Work, World};
+use temet_work_core::{Due, Effect, Event, IssueText, Note, Outcome, Part, Stream, Work, World};
 
 pub use channel::{Channel, FakeChannel, Heard, Wake};
 
@@ -1271,7 +1271,20 @@ fn to_sync(world: &World) -> Vec<(ProjectId, String, String)> {
     sources(world)
         .into_iter()
         .filter(|(id, _, _)| !world.projects.get(id).is_some_and(|p| p.leaving))
+        .filter(|(id, _, _)| world.decides(&claimed_by(world, id)))
         .collect()
+}
+
+/// The claim whose holder reads a source's tracker: a project's own, and the
+/// global one for an area, whose tracker serves several projects. Of daemons
+/// sharing a store, only that holder asks the tracker; the others hear what it
+/// read as its events.
+fn claimed_by(world: &World, source: &ProjectId) -> Stream {
+    if world.areas.contains_key(source) {
+        Stream::Global
+    } else {
+        Stream::Project(source.clone())
+    }
 }
 
 /// The issues that `open`, the open issues of `project`, depend on and that are
@@ -2357,6 +2370,41 @@ mod tests {
         next.seed(&kept);
         due_here(&mut next, &w, 0);
         assert_eq!(conditional.load(std::sync::atomic::Ordering::SeqCst), 1);
+    }
+
+    /// Of two daemons sharing a store, only the one holding a project's claim
+    /// asks its tracker; the other hears what it read as its events.
+    #[test]
+    fn only_the_daemon_holding_a_projects_claim_reads_its_tracker() {
+        use temet_work_core::Claims;
+        let w = configured();
+        let project = w.projects.keys().next().expect("a project").clone();
+        let as_daemon = |name: &str, holds: bool| {
+            let mut w = w.clone();
+            let mut claims = Claims {
+                daemon: name.into(),
+                ..Claims::default()
+            };
+            if holds {
+                claims.projects.insert(project.clone());
+            } else {
+                claims
+                    .others
+                    .insert(Stream::Project(project.clone()), "vimes".into());
+            }
+            w.claims = Some(claims);
+            w
+        };
+        let mut vimes = Trackers::default();
+        vimes.add(Box::new(fake()));
+        let read = due_here(&mut vimes, &as_daemon("vimes", true), 0);
+        assert!(vimes.synced_at.contains_key(&project));
+        assert!(!read.events.is_empty());
+        let mut carrot = Trackers::default();
+        carrot.add(Box::new(fake()));
+        let read = due_here(&mut carrot, &as_daemon("carrot", false), 0);
+        assert!(carrot.synced_at.is_empty(), "carrot asks no tracker");
+        assert!(read.events.is_empty());
     }
 
     #[test]

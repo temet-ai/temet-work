@@ -467,3 +467,55 @@ fn a_done_issue_another_daemon_reopens_comes_back_with_the_rows_its_store_keeps(
         vimes.host.world().issues[&three]
     );
 }
+
+/// The project's claimant reads its tracker for every issue of the project,
+/// so a change to an issue another daemon holds reaches that daemon as the
+/// claimant's event, and the holder carries out what it leads to.
+#[test]
+fn a_sync_by_the_projects_claimant_reaches_the_daemon_holding_the_issue() {
+    let fake = store();
+    let (mut vimes, mut carrot) = two(&fake);
+    assert_eq!(carrot.starts(), ["start a refiner on watch#2"]);
+    carrot
+        .host
+        .handle(NOW + 1, refiner("refiner-carrot-1", "2"))
+        .unwrap();
+    carrot.commit().expect("carrot commits its own issue");
+    let from = Cursor {
+        xid: 2,
+        position: 0,
+    };
+    vimes.follow(from);
+    // Closed in the tracker, which vimes reads as the project's claimant.
+    vimes
+        .host
+        .handle(
+            NOW + 2,
+            Event::IssueSynced {
+                issue: issue("2"),
+                title: "Gaspode's lamp 2, mended".into(),
+                milestone: None,
+                depends_on: vec![],
+                order: 2,
+                closed: true,
+            },
+        )
+        .unwrap();
+    assert_eq!(vimes.host.logged().len(), 1, "vimes writes the sync");
+    vimes.commit().expect("vimes commits the sync");
+    let before: Vec<String> = carrot.host.problems().keys().cloned().collect();
+    carrot.follow(from);
+    let two = &carrot.host.world().issues[&issue("2")];
+    assert_eq!(two.title, "Gaspode's lamp 2, mended");
+    let done: Vec<String> = carrot
+        .host
+        .problems()
+        .keys()
+        .filter(|k| !before.contains(k))
+        .cloned()
+        .collect();
+    assert!(
+        done.iter().any(|k| k.contains("refiner-carrot-1")),
+        "carrot carries out what the close leads to for its refiner: {done:?}"
+    );
+}

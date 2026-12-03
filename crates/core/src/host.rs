@@ -300,6 +300,9 @@ pub const MAX_STEPS: usize = 10_000;
 
 enum Step {
     Event(Event),
+    /// An event another daemon committed, at its time: applied without being
+    /// logged here, and what it leads to carried out where this daemon acts.
+    Followed(u64, Event),
     Effect(Effect),
     /// A job to run in place and settle: a host that does not defer.
     Settle(Job),
@@ -542,17 +545,20 @@ impl Host {
     }
 
     /// Applies `event`, which another daemon committed at `at_ms`, without
-    /// logging it or carrying out what it leads to: that daemon did. The rows
-    /// it changes that this daemon writes go in the next batch. One that
-    /// reopens a done issue loaded without its rows, or follows such an event
-    /// on its stream, waits for them as this daemon's own would
-    /// ([`Host::rows_read`]).
-    pub fn follow(&mut self, at_ms: u64, event: &Event) {
+    /// logging it. Of what it leads to, this daemon carries out what it acts
+    /// on ([`World::acts_on`]), as about an issue it holds when the event was
+    /// its project's claimant's, as a tracker's sync is; the daemon that
+    /// committed it carried out the rest. The rows it changes that this
+    /// daemon writes go in the next batch. One that reopens a done issue
+    /// loaded without its rows, or follows such an event on its stream, waits
+    /// for them as this daemon's own would ([`Host::rows_read`]). The error
+    /// stops the daemon: an event could not be logged.
+    pub fn follow(&mut self, at_ms: u64, event: &Event) -> Result<(), String> {
         if self.parks(event) {
             self.followed_parked.push((at_ms, event.clone()));
-            return;
+            return Ok(());
         }
-        let _ = self.world.apply_at(at_ms, event);
+        self.run(at_ms, vec![Step::Followed(at_ms, event.clone())])
     }
 
     /// Gives each part the kept answers a store gave back ([`Part::kept`]).
@@ -662,20 +668,30 @@ impl Host {
             .into_iter()
             .partition(|(_, e)| self.issue_of(e).as_ref() == Some(issue));
         self.followed_parked = rest;
-        for (at_ms, event) in mine {
-            let _ = self.world.apply_at(at_ms, &event);
-        }
+        let followed: Vec<Step> = mine
+            .into_iter()
+            .map(|(at_ms, e)| Step::Followed(at_ms, e))
+            .collect();
         let parked = std::mem::take(&mut self.parked);
         let (mine, rest): (Vec<Event>, Vec<Event>) = parked
             .into_iter()
             .partition(|e| self.issue_of(e).as_ref() == Some(issue));
         self.parked = rest;
-        self.run(now_ms, mine.into_iter().rev().map(Step::Event).collect())?;
+        // The other daemons' events first, as they were committed before.
+        let steps = followed
+            .into_iter()
+            .chain(mine.into_iter().map(Step::Event));
+        self.run(now_ms, steps.rev().collect())?;
         self.investigations(now_ms, false)
     }
 
     /// The issue whose stream `event` is on, if any.
     fn issue_of(&self, event: &Event) -> Option<crate::ids::IssueId> {
+        // A sync goes on its project's stream, which its claimant writes, but
+        // it is about its issue.
+        if let Event::IssueSynced { issue, .. } = event {
+            return Some(issue.clone());
+        }
         match self.world.stream(event) {
             crate::Stream::Issue(id) => Some(id),
             _ => None,
@@ -864,6 +880,10 @@ impl Host {
                 // own parts report: this daemon hears it from that one.
                 Step::Event(e) if !self.world.writes(&self.world.stream(&e)) => {}
                 Step::Effect(effect) if !self.world.acts_on(&effect) => {}
+                Step::Followed(at_ms, e) => {
+                    let effects = self.world.apply_at(at_ms, &e);
+                    stack.extend(effects.into_iter().rev().map(Step::Effect));
+                }
                 Step::Event(e) => {
                     self.logged.push((now_ms, e.clone()));
                     let before = self.stages();

@@ -92,14 +92,21 @@ fn a_paused_daemon_or_project_starts_nothing() {
 }
 
 #[test]
-fn an_event_on_another_daemons_issue_is_left_to_it() {
+fn an_event_on_another_daemons_issue_is_left_to_it_but_its_projects_sync_is_not() {
     let mut claims = holding("ankh", &[], &[(watch("13"), "lancre")]);
     claims.projects.insert(pid("watch"));
     let mut h = host(both_waiting(), Some(claims));
-    h.handle(NOW, synced(watch("13"), 9)).unwrap();
+    h.handle(
+        NOW,
+        started("author-ankh-9", Role::Author, watch("13"), Some("w1")),
+    )
+    .unwrap();
     assert!(h.logged().is_empty(), "lancre writes watch#13");
+    // The project's claimant reads its tracker, so the sync of an issue
+    // lancre holds is ankh's to write, as is a new issue's.
+    h.handle(NOW, synced(watch("13"), 9)).unwrap();
     h.handle(NOW, synced(watch("14"), 9)).unwrap();
-    assert_eq!(h.logged().len(), 1, "a new issue of its project is ankh's");
+    assert_eq!(h.logged().len(), 2);
 }
 
 #[test]
@@ -117,7 +124,7 @@ fn a_followed_event_brings_both_worlds_to_the_same_objects() {
 
     let event = started("author-ankh-2", Role::Author, twelve(), Some("w1"));
     ankh.handle(NOW, event.clone()).unwrap();
-    lancre.follow(NOW, &event);
+    lancre.follow(NOW, &event).unwrap();
     assert_eq!(ankh.world().objects(), lancre.world().objects());
 
     let ours = ankh.take_batch();

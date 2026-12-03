@@ -1672,7 +1672,8 @@ stream: it applies its machine file's settings, groups, projects and folders, an
 investigations. A daemon that starts while another holds it says so and applies none of its
 machine file's, so keep those in one machine file, the global holder's. Each daemon takes its
 share of the open issues no daemon holds, and starts agents, reviews and merges only for its
-own; its agents' ids carry its name (`author-ankh-3`). A command about an issue another daemon
+own; its agents' ids carry its name (`author-ankh-3`). Only the daemon holding a project reads
+its tracker, and the others hear what it read. A command about an issue another daemon
 works, or a `set`, `hold` or `resume` on a daemon that does not hold the global stream, is
 refused with the other daemon's name: send it to that daemon's socket.
 
