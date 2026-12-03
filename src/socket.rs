@@ -1393,6 +1393,10 @@ fn answer_here(
     if let Some(reply) = host.step_command(now_ms, request.by.as_ref(), &request.command) {
         return reply;
     }
+    // A note on a done issue waits for the notes its store keeps of it.
+    if let Some(why) = host.rows_wait(request.by.as_ref(), &request.command) {
+        return Ok(Reply::Refused { why });
+    }
     match host.world().events(request.by.as_ref(), &request.command) {
         Err(why) => Ok(Reply::Refused { why }),
         Ok(events) if events.is_empty() => Ok(match &request.command {
