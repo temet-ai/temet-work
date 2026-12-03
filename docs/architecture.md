@@ -710,7 +710,7 @@ runs the same checks as a service in this repository, from `temet-work-conforman
 
 In the crate layout each transport is a service of the parts it serves: a Wasm loader
 serving the tracker (and checks, once they exist), and a subprocess bridge serving the
-runner and the harness. Wasmtime is compiled only into the Wasm loaders, behind their
+runner and the harness, and the tracker until a Wasm loader is built. Wasmtime is compiled only into the Wasm loaders, behind their
 features.
 
 The subprocess bridge is built (`crates/services/bridge`, issue #81). Each `[[extension]]`

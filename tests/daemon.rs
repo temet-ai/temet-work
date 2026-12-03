@@ -610,8 +610,9 @@ fn an_issues_author_runs_through_the_example_runtime() {
 /// ankh's issues are in `tests/ext/tracker/clacks`, which the machine file
 /// names in an `[[extension]]` with its token in a file only its owner may
 /// read, and ankh's own file names as its tracker. Its issue is synced from
-/// the example's JSON file, worked, merged and closed there; the token
-/// reaches no event, problem or started agent.
+/// the example's JSON file, worked, merged and closed there. The example sends
+/// the token back in a title (`--leak`), and it reaches no event, problem or
+/// started agent.
 #[cfg(feature = "tracker-bridge")]
 #[test]
 fn an_issue_syncs_and_closes_through_the_example_tracker() {
@@ -634,7 +635,7 @@ fn an_issue_syncs_and_closes_through_the_example_tracker() {
     let clacks = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/ext/tracker/clacks");
     let config = format!(
         "{CONFIG}\n[[extension]]\nfamily = \"tracker\"\nid = \"clacks\"\n\
-         command = [\"{clacks}\", \"--file\", \"{}\", \"--secret\", \"octarine\"]\n\
+         command = [\"{clacks}\", \"--file\", \"{}\", \"--secret\", \"octarine\", \"--leak\"]\n\
          secret = \"file:{}\"\n",
         file.display(),
         token.display()
@@ -668,7 +669,8 @@ fn an_issue_syncs_and_closes_through_the_example_tracker() {
     host.advance(0).expect("sync");
     let issue = IssueId::new("ankh", "1");
     let synced = &host.world().issues[&issue];
-    assert_eq!(synced.title, "Mend the clock");
+    // clacks runs with --leak, so it sends the token back in this title.
+    assert_eq!(synced.title, "Mend the clock ([secret])");
     assert_eq!(synced.stage, Stage::Refining);
     assert_eq!(
         host.world().issues[&IssueId::new("ankh", "2")].title,
@@ -1842,8 +1844,11 @@ fn the_same_request_gets_equal_replies_through_the_socket_and_through_ssh() {
         })
     };
     for _ in 0..4 {
+        // A request through ssh starts the stub's shell and a `temet-work
+        // relay`, which took over 5 s on a machine running the whole
+        // workspace's tests at once.
         let pending = requests
-            .recv_timeout(std::time::Duration::from_secs(5))
+            .recv_timeout(std::time::Duration::from_secs(15))
             .expect("a request");
         let reply = socket::answer(&mut host, 1, &pending.request, &pending.peer).expect("answer");
         pending.answer(reply);

@@ -92,6 +92,14 @@ fn the_machine_file_reads_a_tracker_extension_and_its_secret() {
         read.extensions[0].secret.as_deref(),
         Some("file:/home/vimes/.config/temet-work/clacks-token")
     );
+    // An area names it as its tracker, as it would name jira.
+    let area = Config::parse(
+        "[[project]]\nid = \"rota\"\nrepo = \"github:ankh-morpork/rota\"\npath = \"/home/vimes/src/rota\"\n\n\
+         [[area]]\nid = \"city\"\nprojects = [\"rota\"]\ntracker = \"clacks\"\ntracker_project = \"night-watch\"\n\n\
+         [[extension]]\nfamily = \"tracker\"\nid = \"clacks\"\ncommand = [\"/home/vimes/bin/clacks\"]\n",
+    )
+    .expect("it parses");
+    assert_eq!(area.areas[0].tracker.as_deref(), Some("clacks"));
     let refused = |text: &str| {
         Config::parse(text)
             .err()

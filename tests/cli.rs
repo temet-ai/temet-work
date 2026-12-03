@@ -397,3 +397,14 @@ fn ext_test_needs_a_project_for_a_tracker_and_none_for_a_runtime() {
         "{said}"
     );
 }
+
+#[test]
+fn ext_test_with_an_option_and_no_program_is_a_wrong_command_line() {
+    for args in [
+        &["ext", "test", "--project", "night-watch"][..],
+        &["ext", "test", "--project"][..],
+    ] {
+        let out = temet_work(args).output().expect("runs");
+        assert_eq!(out.status.code(), Some(2), "{args:?}: {out:?}");
+    }
+}

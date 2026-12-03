@@ -179,8 +179,8 @@ fn ext(args: &[String]) -> ExitCode {
         eprintln!("{}", temet_work::ext::USAGE);
         return ExitCode::from(2);
     };
-    if command.is_empty() {
-        eprintln!("{}", temet_work::ext::USAGE);
+    if let Some(why) = temet_work::ext::wrong_command_line(command) {
+        eprintln!("{why}");
         return ExitCode::from(2);
     }
     match temet_work::ext::test(command) {

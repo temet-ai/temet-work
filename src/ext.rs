@@ -106,6 +106,12 @@ struct Options {
     secret: Option<String>,
 }
 
+/// Why `args`, what follows `ext test`, is not a command line `ext test`
+/// takes, in the usage's words: a wrong command line, which exits 2.
+pub fn wrong_command_line(args: &[String]) -> Option<String> {
+    options(args).err()
+}
+
 /// The options before the program, and the program with its arguments.
 fn options(args: &[String]) -> Result<(Options, &[String]), String> {
     let mut found = Options::default();
@@ -131,13 +137,23 @@ fn options(args: &[String]) -> Result<(Options, &[String]), String> {
 
 /// The tracker contract's project and the issue it may change, from the
 /// options.
-#[cfg(all(feature = "ext-test", feature = "tracker-bridge"))]
+#[cfg(all(
+    feature = "ext-test",
+    feature = "harness-bridge",
+    feature = "runner-bridge",
+    feature = "tracker-bridge"
+))]
 struct Given {
     project: String,
     writable: Option<String>,
 }
 
-#[cfg(all(feature = "ext-test", feature = "tracker-bridge"))]
+#[cfg(all(
+    feature = "ext-test",
+    feature = "harness-bridge",
+    feature = "runner-bridge",
+    feature = "tracker-bridge"
+))]
 impl temet_work_conformance::tracker::Harness for Given {
     fn project(&self) -> String {
         self.project.clone()
