@@ -1285,3 +1285,26 @@ fn an_account_list_is_kept_as_one_value_with_commas() {
         "home, work"
     );
 }
+
+#[test]
+fn an_unquoted_runtimes_list_reads_as_that_runtimes_account_setting() {
+    let world = world_of(&with_accounts(
+        "\n[settings]\naccount.codex = [\"night\"]\n\n[settings.reviewer]\naccount.claude = [\"home\"]\n",
+    ));
+    assert_eq!(
+        world.settings[&(Scope::Global, None, "account.codex".to_string())]
+            .value
+            .to_string(),
+        "night"
+    );
+    assert_eq!(
+        world.settings[&(
+            Scope::Global,
+            Some(Role::Reviewer),
+            "account.claude".to_string()
+        )]
+            .value
+            .to_string(),
+        "home"
+    );
+}

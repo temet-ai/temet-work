@@ -418,3 +418,14 @@ fn status_names_each_limited_account_with_its_reset() {
         "{text}"
     );
 }
+
+#[test]
+fn the_project_file_refuses_an_account_and_the_account_setting() {
+    let table = crate::files::parse_project(
+        "[[account]]\nid = \"work\"\nruntime = \"hex\"\nfolder = \"/home/vimes/.hex-work\"\n",
+    );
+    assert!(table.is_err(), "{table:?}");
+    let setting =
+        crate::files::parse_project("[settings]\naccount = \"work\"\n").expect_err("refused");
+    assert!(setting.contains("machine file"), "{setting}");
+}

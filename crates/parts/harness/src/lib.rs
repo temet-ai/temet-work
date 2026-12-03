@@ -2594,6 +2594,14 @@ mod account_tests {
         fn trusts_only_accounts(&self) -> bool {
             self.0
         }
+        fn resume_program(&self, brief: &Brief, resume: &Resume) -> Option<Program> {
+            let mut p = self.program(brief);
+            p.argv = vec!["hex".into(), "resume".into(), resume.session_id.clone()];
+            Some(p)
+        }
+        fn has_session_program(&self, folder: &Path, id: &str) -> Option<Program> {
+            Some(has_session_program(self.id(), folder, id))
+        }
     }
 
     fn part(trusts_only_accounts: bool) -> Harnesses {
@@ -2775,5 +2783,83 @@ mod account_tests {
             account: "work".into(),
         });
         assert_eq!(var(&part.usage_programs(&world)[&author]), [WORK]);
+    }
+
+    #[test]
+    fn a_lost_agents_session_is_checked_and_resumed_in_its_accounts_folder() {
+        let mut part = part(false);
+        let mut world = world(&part, true);
+        world.apply(&Event::GroupCreated {
+            group: GroupId::new("watch"),
+            name: "Night watch".into(),
+            projects: vec![ProjectId::new("ankh")],
+            areas: Vec::new(),
+            milestones: Vec::new(),
+            refining_at_once: 1,
+            model: None,
+            queue_low: None,
+            investigate_every: None,
+            does: None,
+            agents: Default::default(),
+        });
+        world.apply(&Event::PlanWritten {
+            issue: IssueId::new("ankh", "1"),
+            plan: Default::default(),
+        });
+        let author = AgentId::new("author-1");
+        world.apply(&Event::AgentStarted {
+            agent: author.clone(),
+            group: GroupId::new("watch"),
+            role: Role::Author,
+            issue: Some(IssueId::new("ankh", "1")),
+            machine: MachineId::new(LOCAL),
+            folder: Some(FolderId::new("f1")),
+            secret_digest: None,
+            runtime: Some("hex".into()),
+            model: None,
+            session_id: Some("1b4e28ba-2fa1-41d2-883f-0016d3cca427".into()),
+        });
+        world.apply(&Event::AgentAccount {
+            agent: author.clone(),
+            account: AgentAccount {
+                name: "home".into(),
+                folder: "/home/vimes/.hex-home".into(),
+            },
+        });
+        world.apply(&Event::AgentChanged {
+            agent: author,
+            state: AgentState::Ended,
+            lost: true,
+        });
+        let start = Effect::StartAgent {
+            group: GroupId::new("watch"),
+            role: Role::Author,
+            issue: IssueId::new("ankh", "1"),
+            folder: Some(FolderId::new("f1")),
+        };
+        let Outcome::Done { effects, .. } = part.carry_out(&start, &world, 0) else {
+            panic!("not done");
+        };
+        let [
+            Effect::Run {
+                program,
+                resume: Some(resume),
+                ..
+            },
+        ] = effects.as_slice()
+        else {
+            panic!("{effects:?}");
+        };
+        let ResumeRun::Try {
+            check,
+            program: resumed,
+            ..
+        } = resume.as_ref()
+        else {
+            panic!("{resume:?}");
+        };
+        for p in [program, check, resumed] {
+            assert_eq!(var(p), ["/home/vimes/.hex-home"], "{:?}", p.argv);
+        }
     }
 }

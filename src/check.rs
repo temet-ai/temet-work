@@ -503,6 +503,36 @@ agents = { reviewer = "wide" }
     }
 
     #[test]
+    fn names_an_accounts_folder_that_is_not_on_this_machine() {
+        let file = format!(
+            "{FILE}\n[[account]]\nid = \"work\"\nruntime = \"claude\"\nfolder = \"/home/vimes/.claude-work\"\n\n\
+             [[account]]\nid = \"far\"\nruntime = \"claude\"\nmachine = \"lancre\"\nfolder = \"/home/vimes/.claude-far\"\n"
+        )
+        .replace(
+            "authors = 3\n",
+            "authors = 3\n\n[[project.checkout]]\nmachine = \"lancre\"\npath = \"/srv/rota\"\n",
+        );
+        let here = Fake {
+            checkouts: [(
+                "/home/vimes/src/rota",
+                "git@github.com:ankh-morpork/rota.git",
+            )]
+            .into(),
+            programs: vec!["claude", "gemini"],
+            file: None,
+        };
+        let r = check(&file, &world(), &here, &program);
+        assert_eq!(
+            r.untrue,
+            [
+                "account work: its folder /home/vimes/.claude-work does not exist; sign in there \
+              first with its runtime's folder variable set to it"
+            ],
+            "an account on another machine is not looked for here"
+        );
+    }
+
+    #[test]
     fn names_a_missing_or_wrong_checkout_and_a_program_that_does_not_run() {
         let here = Fake {
             checkouts: [("/home/vimes/src/rota", "https://github.com/klatch/rota")].into(),

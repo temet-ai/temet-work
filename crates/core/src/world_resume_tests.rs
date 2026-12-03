@@ -332,3 +332,70 @@ fn a_resume_and_a_found_session_id_survive_a_replay() {
         "the first id found stays"
     );
 }
+
+/// A lost author's session is in the folder of the account it started under,
+/// so the author that carries it on starts under that account, even while
+/// that account is limited and another listed one is free.
+#[test]
+fn a_resumed_session_keeps_the_lost_agents_account_even_when_it_is_limited() {
+    use crate::model::{Account, AgentAccount, Limit};
+    let mut w = planned();
+    for (name, folder) in [
+        ("work", "/home/vimes/.alpha-work"),
+        ("home", "/home/vimes/.alpha-home"),
+    ] {
+        w.apply_at(
+            0,
+            &Event::AccountSet {
+                account: name.into(),
+                runtime: "alpha".into(),
+                machine: MachineId::new("pseudopolis"),
+                folder: folder.into(),
+            },
+        );
+    }
+    w.apply_at(
+        0,
+        &Event::SettingSet {
+            scope: Scope::Global,
+            role: None,
+            key: "account".into(),
+            value: Value::Text("work, home".into()),
+            by: "person".into(),
+        },
+    );
+    w.apply_at(0, &author("author-1", None, Some(SESSION)));
+    let home = AgentAccount {
+        name: "home".into(),
+        folder: "/home/vimes/.alpha-home".into(),
+    };
+    w.apply_at(
+        0,
+        &Event::AgentAccount {
+            agent: agent("author-1"),
+            account: home.clone(),
+        },
+    );
+    w.limits.insert(
+        Account {
+            runtime: "alpha".into(),
+            machine: MachineId::new("pseudopolis"),
+            name: Some("home".into()),
+        },
+        Limit {
+            resets_ms: 3 * HOUR,
+            opens_ms: 3 * HOUR + MINUTE,
+        },
+    );
+    w.apply_at(HOUR, &lost("author-1"));
+    let launch = w
+        .launch(
+            &GroupId::new("watch"),
+            Role::Author,
+            &rota12(),
+            Some(&FolderId::new("w1")),
+        )
+        .expect("a launch");
+    assert!(launch.resume.is_some(), "it carries on author-1's session");
+    assert_eq!(launch.account, Some(home));
+}

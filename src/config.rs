@@ -816,6 +816,14 @@ fn read_settings(table: &toml::Table, scope: &Scope, out: &mut Wanted) -> Result
         Ok::<(), String>(())
     };
     for (key, value) in table {
+        // `account.codex = [...]` unquoted is TOML's table `account`; it
+        // means the key `account.codex`, as the quoted form does.
+        if let (accounts::ACCOUNT, toml::Value::Table(inner)) = (key.as_str(), value) {
+            for (runtime, value) in inner {
+                read(None, &format!("{key}.{runtime}"), value)?;
+            }
+            continue;
+        }
         if let toml::Value::Table(inner) = value {
             let role = Role::parse(key).map_err(|_| {
                 format!(
@@ -825,7 +833,14 @@ fn read_settings(table: &toml::Table, scope: &Scope, out: &mut Wanted) -> Result
                 )
             })?;
             for (key, value) in inner {
-                read(Some(role), key, value)?;
+                match (key.as_str(), value) {
+                    (accounts::ACCOUNT, toml::Value::Table(lists)) => {
+                        for (runtime, value) in lists {
+                            read(Some(role), &format!("{key}.{runtime}"), value)?;
+                        }
+                    }
+                    _ => read(Some(role), key, value)?,
+                }
             }
             continue;
         }
