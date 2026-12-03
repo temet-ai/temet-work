@@ -11,8 +11,6 @@ publish.workspace = true
 [features]
 default = ["runner"]
 runner = ["dep:runner"]
-# Runs tests/contract.rs against the herdr-core on this machine.
-live = []
 
 [dependencies]
 runner = { workspace = true, optional = true }

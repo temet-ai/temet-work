@@ -394,7 +394,17 @@ impl Issue {
 
 /// What an agent does.
 #[derive(
-    Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, serde::Serialize, serde::Deserialize,
+    Clone,
+    Copy,
+    Debug,
+    PartialEq,
+    Eq,
+    PartialOrd,
+    Ord,
+    Hash,
+    serde::Serialize,
+    serde::Deserialize,
+    schemars::JsonSchema,
 )]
 pub enum Role {
     /// Writes an issue's plan.
@@ -589,7 +599,9 @@ pub struct DiskReading {
 /// agent's machine: how full its context is and what it has used. The host puts
 /// each live agent's latest reading in the world ([`crate::World::readings`]);
 /// none is logged, so a restart reads them again.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[derive(
+    Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize, schemars::JsonSchema,
+)]
 pub struct Reading {
     /// The tokens in its context now: what its last model call took in and
     /// gave out.

@@ -13,7 +13,6 @@
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
-use crate::contract::Harness;
 use temet_work_core::launch::{InputBox, InputCheck};
 
 use crate::{Delivery, Feed, Program, Runner, RunnerError, Start, Status, TerminalId, Update};
@@ -757,30 +756,3 @@ pub const PROMPT_PROGRAM: &str = "fake-prompt";
 
 /// A program the fake runs to a nonzero exit, as `false` does everywhere.
 pub const FAIL_PROGRAM: &str = "false";
-
-/// The contract harness for [`FakeRunner`].
-pub struct FakeHarness;
-
-impl Harness for FakeHarness {
-    fn folder(&self) -> std::path::PathBuf {
-        std::path::PathBuf::from(".")
-    }
-
-    fn echo_program(&self) -> Vec<String> {
-        vec!["cat".into()]
-    }
-
-    fn prompt_program(&self) -> Option<Vec<String>> {
-        Some(vec![PROMPT_PROGRAM.into()])
-    }
-
-    fn machine(&self) -> Option<String> {
-        Some("elsewhere".into())
-    }
-
-    fn reached(&self, machine: &str, terminal: &TerminalId) -> bool {
-        terminal.0.starts_with(&format!("{machine}/"))
-    }
-
-    fn settle(&mut self, _runner: &dyn Runner) {}
-}

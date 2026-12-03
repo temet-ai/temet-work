@@ -219,11 +219,6 @@ mod tests {
     }
 
     #[test]
-    fn passes_the_runtime_contract() {
-        assert_eq!(::harness::contract::check(&Codex), Ok(()));
-    }
-
-    #[test]
     fn argv_without_and_with_a_model() {
         let mut brief = brief();
         assert_eq!(

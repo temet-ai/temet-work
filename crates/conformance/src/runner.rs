@@ -1,12 +1,12 @@
-//! The contract every runner service runs: the same steps against the fake in
-//! this crate, against each service in this repository, and against a runner
-//! outside it through its bridge.
+//! The contract every runner runs: the same steps against the fake, against
+//! each service in this repository, and against a runner outside it through
+//! its bridge.
 
 use std::collections::BTreeMap;
 
 use temet_work_core::launch::Program;
 
-use crate::{Runner, RunnerError, Start, Status, TerminalId};
+use ::runner::{Runner, RunnerError, Start, Status, TerminalId};
 
 /// What a runner's tests supply so the contract can drive it.
 pub trait Harness {

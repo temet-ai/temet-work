@@ -1,0 +1,716 @@
+{
+  "$defs": {
+    "CheckRun": {
+      "description": "One check of a pull request's CI, as `temet-work ci` prints it.",
+      "properties": {
+        "address": {
+          "description": "Its web address, when the code host gives one.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "log": {
+          "description": "For a failing check, the output of its failed steps, whole, as the code\nhost gives it; none when the code host keeps no log of it, as for a check\nan outside app reports.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "name": {
+          "description": "Its name.",
+          "type": "string"
+        },
+        "state": {
+          "$ref": "#/$defs/RunState",
+          "description": "What it says now."
+        },
+        "summary": {
+          "description": "What the check says of itself, such as an outside app's summary; empty\nwhen it says nothing.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "name",
+        "state",
+        "summary"
+      ],
+      "type": "object"
+    },
+    "Checks": {
+      "description": "What a pull request's CI says about its latest commit.",
+      "oneOf": [
+        {
+          "const": "Pending",
+          "description": "Some are still running.",
+          "type": "string"
+        },
+        {
+          "const": "Passed",
+          "description": "Every one passed, or was skipped.",
+          "type": "string"
+        },
+        {
+          "additionalProperties": false,
+          "description": "These failed.",
+          "properties": {
+            "Failed": {
+              "properties": {
+                "failing": {
+                  "description": "Their names.",
+                  "items": {
+                    "type": "string"
+                  },
+                  "type": "array"
+                }
+              },
+              "required": [
+                "failing"
+              ],
+              "type": "object"
+            }
+          },
+          "required": [
+            "Failed"
+          ],
+          "type": "object"
+        },
+        {
+          "const": "None",
+          "description": "The repository runs none.",
+          "type": "string"
+        }
+      ]
+    },
+    "CodeHostError": {
+      "description": "Why a code-host call failed.",
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "description": "No such repository or pull request.",
+          "properties": {
+            "NotFound": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "NotFound"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Signed out, or not allowed.",
+          "properties": {
+            "Denied": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "Denied"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Anything else, as the code host reported it.",
+          "properties": {
+            "Other": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "Other"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "Pull": {
+      "description": "A pull request as its code host reports it.",
+      "properties": {
+        "branch": {
+          "description": "The branch it merges from; empty when the code host gave none.",
+          "type": "string"
+        },
+        "checks": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Checks"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Its CI, when the read asked for it ([`CodeHost::pull`]); none when it\ndid not, as once its CI has been reported."
+        },
+        "conflicting": {
+          "description": "Whether it conflicts with the branch it merges into.",
+          "type": "boolean"
+        },
+        "draft": {
+          "description": "Whether it is a draft, which its code host will not merge until its author\nmarks it ready for review.",
+          "type": "boolean"
+        },
+        "head": {
+          "description": "The commit at its head; empty when the code host gave none.",
+          "type": "string"
+        },
+        "number": {
+          "description": "Its number.",
+          "type": "string"
+        },
+        "runs": {
+          "description": "Each check of its head commit, without logs, when the read asked for its\nCI and the code host gives them with it; none otherwise. The part keeps\nthem to answer `ci` without asking again ([`CodeHost::logs`]).",
+          "items": {
+            "$ref": "#/$defs/CheckRun"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        },
+        "state": {
+          "$ref": "#/$defs/PullState",
+          "description": "Whether it is open."
+        }
+      },
+      "required": [
+        "number",
+        "state",
+        "conflicting",
+        "draft",
+        "branch",
+        "head"
+      ],
+      "type": "object"
+    },
+    "PullState": {
+      "description": "Whether a pull request is open.",
+      "oneOf": [
+        {
+          "const": "Open",
+          "description": "Open.",
+          "type": "string"
+        },
+        {
+          "const": "Merged",
+          "description": "Merged.",
+          "type": "string"
+        },
+        {
+          "const": "Closed",
+          "description": "Closed without merging.",
+          "type": "string"
+        }
+      ]
+    },
+    "Reply": {
+      "description": "A code host's answer to a [`Request`] of the same method.",
+      "oneOf": [
+        {
+          "description": "The pull request.",
+          "properties": {
+            "method": {
+              "const": "pull",
+              "type": "string"
+            },
+            "result": {
+              "$ref": "#/$defs/Pull"
+            }
+          },
+          "required": [
+            "method",
+            "result"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "It merged.",
+          "properties": {
+            "method": {
+              "const": "merge",
+              "type": "string"
+            }
+          },
+          "required": [
+            "method"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "The default branch's CI at that commit.",
+          "properties": {
+            "method": {
+              "const": "main_pipeline",
+              "type": "string"
+            },
+            "result": {
+              "$ref": "#/$defs/Checks"
+            }
+          },
+          "required": [
+            "method",
+            "result"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "The checks, with failing ones' logs.",
+          "properties": {
+            "method": {
+              "const": "ci",
+              "type": "string"
+            },
+            "result": {
+              "items": {
+                "$ref": "#/$defs/CheckRun"
+              },
+              "type": "array"
+            }
+          },
+          "required": [
+            "method",
+            "result"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "The checks, with failing ones' logs.",
+          "properties": {
+            "method": {
+              "const": "logs",
+              "type": "string"
+            },
+            "result": {
+              "items": {
+                "$ref": "#/$defs/CheckRun"
+              },
+              "type": "array"
+            }
+          },
+          "required": [
+            "method",
+            "result"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "The web address of the repository's code, when the service can say.",
+          "properties": {
+            "method": {
+              "const": "address",
+              "type": "string"
+            },
+            "result": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "method",
+            "result"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "The template of a pull request's address, when the service can say.",
+          "properties": {
+            "method": {
+              "const": "pull_address",
+              "type": "string"
+            },
+            "result": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "method",
+            "result"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "The clone address, when the service can say.",
+          "properties": {
+            "method": {
+              "const": "clone_address",
+              "type": "string"
+            },
+            "result": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "method",
+            "result"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "The ref, such as `refs/pull/57/head`.",
+          "properties": {
+            "method": {
+              "const": "pull_ref",
+              "type": "string"
+            },
+            "result": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "method",
+            "result"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "Request": {
+      "description": "A call to a code host, by its method's name.",
+      "oneOf": [
+        {
+          "description": "A pull request, with its CI when `ci` is true.",
+          "properties": {
+            "method": {
+              "const": "pull",
+              "type": "string"
+            },
+            "params": {
+              "properties": {
+                "ci": {
+                  "description": "Whether to read its CI too.",
+                  "type": "boolean"
+                },
+                "number": {
+                  "description": "The pull request's number.",
+                  "type": "string"
+                },
+                "repo": {
+                  "description": "The code host's name for the repository.",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "repo",
+                "number",
+                "ci"
+              ],
+              "type": "object"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Merges a pull request.",
+          "properties": {
+            "method": {
+              "const": "merge",
+              "type": "string"
+            },
+            "params": {
+              "properties": {
+                "head": {
+                  "description": "The head commit it merges only while it is still at.",
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "how": {
+                  "description": "How: `squash`, `merge` or `rebase`.",
+                  "type": "string"
+                },
+                "number": {
+                  "description": "The pull request's number.",
+                  "type": "string"
+                },
+                "repo": {
+                  "description": "The code host's name for the repository.",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "repo",
+                "number",
+                "how"
+              ],
+              "type": "object"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "The CI of the default branch at the commit a merged pull request made.",
+          "properties": {
+            "method": {
+              "const": "main_pipeline",
+              "type": "string"
+            },
+            "params": {
+              "properties": {
+                "number": {
+                  "description": "The merged pull request's number.",
+                  "type": "string"
+                },
+                "repo": {
+                  "description": "The code host's name for the repository.",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "repo",
+                "number"
+              ],
+              "type": "object"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Every check of a pull request's latest commit, with failing ones' logs.",
+          "properties": {
+            "method": {
+              "const": "ci",
+              "type": "string"
+            },
+            "params": {
+              "properties": {
+                "number": {
+                  "description": "The pull request's number.",
+                  "type": "string"
+                },
+                "repo": {
+                  "description": "The code host's name for the repository.",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "repo",
+                "number"
+              ],
+              "type": "object"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "The checks a read gave, with failing ones' logs.",
+          "properties": {
+            "method": {
+              "const": "logs",
+              "type": "string"
+            },
+            "params": {
+              "properties": {
+                "repo": {
+                  "description": "The code host's name for the repository.",
+                  "type": "string"
+                },
+                "runs": {
+                  "description": "The checks, as the read gave them.",
+                  "items": {
+                    "$ref": "#/$defs/CheckRun"
+                  },
+                  "type": "array"
+                }
+              },
+              "required": [
+                "repo",
+                "runs"
+              ],
+              "type": "object"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "The web address of the repository's code.",
+          "properties": {
+            "method": {
+              "const": "address",
+              "type": "string"
+            },
+            "params": {
+              "properties": {
+                "repo": {
+                  "description": "The code host's name for the repository.",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "repo"
+              ],
+              "type": "object"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Where one of the repository's pull requests is on the web, `{}` for\nits number.",
+          "properties": {
+            "method": {
+              "const": "pull_address",
+              "type": "string"
+            },
+            "params": {
+              "properties": {
+                "repo": {
+                  "description": "The code host's name for the repository.",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "repo"
+              ],
+              "type": "object"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "The address git clones and fetches the repository from.",
+          "properties": {
+            "method": {
+              "const": "clone_address",
+              "type": "string"
+            },
+            "params": {
+              "properties": {
+                "repo": {
+                  "description": "The code host's name for the repository.",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "repo"
+              ],
+              "type": "object"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "The ref the head of a pull request is kept under.",
+          "properties": {
+            "method": {
+              "const": "pull_ref",
+              "type": "string"
+            },
+            "params": {
+              "properties": {
+                "number": {
+                  "description": "The pull request's number.",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "number"
+              ],
+              "type": "object"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "RunState": {
+      "description": "What one check of a pull request's CI says now.",
+      "oneOf": [
+        {
+          "const": "Passed",
+          "description": "It passed.",
+          "type": "string"
+        },
+        {
+          "const": "Failed",
+          "description": "It failed.",
+          "type": "string"
+        },
+        {
+          "const": "Running",
+          "description": "It is queued or running.",
+          "type": "string"
+        },
+        {
+          "const": "Waiting",
+          "description": "It waits for a person, such as a job started by hand.",
+          "type": "string"
+        },
+        {
+          "const": "Skipped",
+          "description": "It was skipped.",
+          "type": "string"
+        },
+        {
+          "const": "Cancelled",
+          "description": "It was cancelled.",
+          "type": "string"
+        }
+      ]
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "error": {
+    "$ref": "#/$defs/CodeHostError"
+  },
+  "family": "codehost",
+  "in_process": [
+    "id",
+    "channel",
+    "blocks",
+    "clone_address_now"
+  ],
+  "reply": {
+    "$ref": "#/$defs/Reply"
+  },
+  "request": {
+    "$ref": "#/$defs/Request"
+  },
+  "title": "temet-work codehost contract",
+  "version": "1.0"
+}

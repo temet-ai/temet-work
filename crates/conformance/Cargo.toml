@@ -1,0 +1,39 @@
+[package]
+name = "temet-work-conformance"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[features]
+# Runs tests/live.rs, and tmux's live run in tests/runner.rs, against the real
+# services: GitHub, Jira, GitLab, herdr-core and tmux on this machine.
+live = []
+
+# The checks themselves, which a bridge to an outside adapter can run, need the
+# core and the four families only.
+[dependencies]
+temet-work-core.workspace = true
+tracker.workspace = true
+codehost.workspace = true
+runner.workspace = true
+harness.workspace = true
+serde_json.workspace = true
+
+# Every adapter in this repository, each with the stand-in it is checked on
+# (its `fixture` feature). No crate depends on this one, so no build of
+# temet-work has a stand-in in it.
+[dev-dependencies]
+github = { workspace = true, features = ["tracker", "codehost", "fixture"] }
+jira = { workspace = true, features = ["tracker", "fixture"] }
+gitlab = { workspace = true, features = ["codehost", "fixture"] }
+herdr = { workspace = true, features = ["runner"] }
+tmux = { workspace = true, features = ["runner"] }
+claude = { workspace = true, features = ["harness"] }
+codex = { workspace = true, features = ["harness"] }
+gemini = { workspace = true, features = ["harness"] }
+opencode = { workspace = true, features = ["harness"] }
+
+[lints]
+workspace = true

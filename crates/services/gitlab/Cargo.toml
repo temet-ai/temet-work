@@ -11,8 +11,9 @@ publish.workspace = true
 [features]
 default = ["codehost"]
 codehost = ["dep:codehost"]
-# Runs tests/contract.rs against GitLab (read only).
-live = []
+# The recorded `glab` the service's tests and the conformance crate run the
+# code host against (src/fixture.rs). Never on in a build of temet-work.
+fixture = ["codehost"]
 
 [dependencies]
 codehost = { workspace = true, optional = true }

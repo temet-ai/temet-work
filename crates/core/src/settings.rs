@@ -173,7 +173,9 @@ pub struct Choice {
 
 /// What one runtime takes: the models, efforts and permissions an agent of it
 /// may name. Its harness says so; the core reads it as data.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(
+    Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize, schemars::JsonSchema,
+)]
 pub struct Takes {
     /// The models it takes, as patterns where `*` stands for any run of
     /// characters (`model-*`, `*/*`); empty for any.

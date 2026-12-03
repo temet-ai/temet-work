@@ -2,7 +2,8 @@
 //! `curl`. The site and the sign-in come from the environment, never from the
 //! configuration: `JIRA_URL` (`https://your-site.atlassian.net`), `JIRA_USER`
 //! (the account's email) and `JIRA_TOKEN` (an API token). Tests replay recorded
-//! JSON through [`Transport`]; the live test reads one project and never writes.
+//! JSON through [`Transport`] (`crate::fixture`); the conformance crate's live
+//! run reads one project and never writes.
 //!
 //! While `TEMET_WORK_SANDBOX` is set to anything but empty, as it is in every
 //! test run, the real transport runs nothing.
@@ -638,189 +639,23 @@ const ISSUE_TYPE: &str = "Task";
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::fixture::{Recorded, SITE, Writing, reply};
     use std::sync::{Arc, Mutex};
 
-    const SEARCH: &str = include_str!("../tests/fixtures/demo-search.json");
-    const VERSIONS: &str = include_str!("../tests/fixtures/demo-versions.json");
-    const TRANSITIONS: &str = include_str!("../tests/fixtures/demo-transitions.json");
-    const DONE_TRANSITIONS: &str = include_str!("../tests/fixtures/demo-transitions-done.json");
-
-    fn reply(status: u16, body: &str) -> Result<Reply, TrackerError> {
-        Ok(Reply {
-            status,
-            body: body.into(),
-        })
-    }
-
-    /// Replays Jira output recorded from a made-up project, DEMO, and notes each request.
-    /// An issue filed through it is listed afterwards, as Jira lists it.
-    #[derive(Clone, Default)]
-    struct Recorded {
-        sent: Arc<Mutex<Vec<Request>>>,
-        /// Whether an open issue's transitions lead to no Done status.
-        no_done_transition: bool,
-        /// Whether DEMO-99, which is done, has no transition out of Done.
-        no_way_out_of_done: bool,
-        /// The fields of the issue filed, once one is.
-        filed: Arc<Mutex<Option<Value>>>,
-    }
-
-    impl Transport for Recorded {
-        fn send(&mut self, r: &Request) -> Result<Reply, TrackerError> {
-            self.sent.lock().expect("lock").push(r.clone());
-            let path = r.path.as_str();
-            match (r.method, path) {
-                ("POST", "/rest/api/3/issue") => {
-                    let body: Value =
-                        serde_json::from_str(r.body.as_deref().unwrap_or("{}")).expect("json");
-                    *self.filed.lock().expect("lock") = Some(body["fields"].clone());
-                    reply(201, r#"{"id":"10042","key":"DEMO-42"}"#)
-                }
-                ("POST", "/rest/api/3/search/jql") => {
-                    let Some(fields) = self.filed.lock().expect("lock").clone() else {
-                        return reply(200, SEARCH);
-                    };
-                    let mut page: Value = serde_json::from_str(SEARCH).expect("json");
-                    if let Some(issues) = page["issues"].as_array_mut() {
-                        issues.push(json!({"key": "DEMO-42", "fields": fields}));
-                    }
-                    reply(200, &page.to_string())
-                }
-                ("GET", "/rest/api/3/project/DEMO/versions") => reply(200, VERSIONS),
-                ("GET", p) if p.starts_with("/rest/api/3/issue/DEMO-99?") => reply(
-                    200,
-                    r#"{"fields":{"status":{"statusCategory":{"key":"done"}}}}"#,
-                ),
-                ("GET", "/rest/api/3/issue/DEMO-99/transitions") => {
-                    if self.no_way_out_of_done {
-                        reply(
-                            200,
-                            r#"{"transitions":[{"id":"51","name":"Archive","to":{"statusCategory":{"key":"done"}}}]}"#,
-                        )
-                    } else {
-                        reply(200, DONE_TRANSITIONS)
-                    }
-                }
-                ("GET", p)
-                    if p.starts_with("/rest/api/3/issue/DEMO-") && p.contains("/transitions") =>
-                {
-                    if self.no_done_transition {
-                        reply(
-                            200,
-                            r#"{"transitions":[{"id":"11","name":"Start","to":{"statusCategory":{"key":"indeterminate"}}}]}"#,
-                        )
-                    } else {
-                        reply(200, TRANSITIONS)
-                    }
-                }
-                ("GET", p)
-                    if ["41", "12", "20"]
-                        .iter()
-                        .any(|n| p.starts_with(&format!("/rest/api/3/issue/DEMO-{n}?"))) =>
-                {
-                    reply(
-                        200,
-                        r#"{"fields":{"status":{"statusCategory":{"key":"new"}}}}"#,
-                    )
-                }
-                ("GET", _) => reply(404, r#"{"errorMessages":["Issue does not exist"]}"#),
-                ("POST", _) => reply(201, "{}"),
-                _ => reply(500, ""),
-            }
-        }
-    }
-
-    /// [`Recorded`], with a PUT of an issue's summary and the transitions of a
-    /// close and a reopen answered as Jira answers them, each change shown by
-    /// later reads and searches.
-    #[derive(Clone, Default)]
-    struct Writing {
-        recorded: Recorded,
-        titles: Arc<Mutex<std::collections::BTreeMap<String, String>>>,
-        closed: Arc<Mutex<std::collections::BTreeSet<String>>>,
-    }
-
-    impl Transport for Writing {
-        fn send(&mut self, r: &Request) -> Result<Reply, TrackerError> {
-            let key = r
-                .path
-                .strip_prefix("/rest/api/3/issue/")
-                .and_then(|rest| rest.split(['/', '?']).next())
-                .unwrap_or_default()
-                .to_string();
-            let known = ["DEMO-41", "DEMO-12", "DEMO-20"].contains(&key.as_str());
-            let closed = self.closed.lock().expect("lock").contains(&key);
-            match (r.method, r.path.as_str()) {
-                ("PUT", _) => {
-                    self.recorded.sent.lock().expect("lock").push(r.clone());
-                    if !known {
-                        return reply(
-                            404,
-                            r#"{"errorMessages":["Issue does not exist or you do not have permission to see it."],"errors":{}}"#,
-                        );
-                    }
-                    let body: Value =
-                        serde_json::from_str(r.body.as_deref().unwrap_or("{}")).expect("json");
-                    let summary = body["fields"]["summary"].as_str().unwrap_or_default();
-                    self.titles
-                        .lock()
-                        .expect("lock")
-                        .insert(key, summary.into());
-                    reply(204, "")
-                }
-                ("GET", p) if closed && p.ends_with("?fields=status") => reply(
-                    200,
-                    r#"{"fields":{"status":{"statusCategory":{"key":"done"}}}}"#,
-                ),
-                ("POST", p) if known && p.ends_with("/transitions") => {
-                    let mut set = self.closed.lock().expect("lock");
-                    if !set.remove(&key) {
-                        set.insert(key);
-                    }
-                    reply(204, "")
-                }
-                ("POST", "/rest/api/3/search/jql") => {
-                    let found = self.recorded.send(r)?;
-                    let mut page: Value = serde_json::from_str(&found.body).expect("json");
-                    let titles = self.titles.lock().expect("lock");
-                    let closed = self.closed.lock().expect("lock");
-                    if let Some(issues) = page["issues"].as_array_mut() {
-                        issues.retain(|i| !closed.contains(i["key"].as_str().unwrap_or_default()));
-                        for i in issues.iter_mut() {
-                            if let Some(t) = titles.get(i["key"].as_str().unwrap_or_default()) {
-                                i["fields"]["summary"] = t.clone().into();
-                            }
-                        }
-                    }
-                    reply(200, &page.to_string())
-                }
-                _ => self.recorded.send(r),
-            }
-        }
-    }
-
-    struct MayWrite;
-
-    impl ::tracker::contract::Harness for MayWrite {
-        fn project(&self) -> String {
-            "DEMO".into()
-        }
-        fn writable_issue(&self) -> Option<String> {
-            Some("DEMO-12".into())
-        }
-        fn may_create(&self) -> bool {
-            false
-        }
-    }
-
     #[test]
-    fn retitles_with_a_put_of_the_summary_and_passes_the_contracts_writes_on_recorded_output() {
+    fn retitles_with_a_put_of_the_summary_and_lists_the_new_title_on_recorded_output() {
         let writing = Writing::default();
         let sent = writing.recorded.sent.clone();
-        let mut jira = Jira::with(Box::new(writing)).site("https://demo.invalid");
+        let mut jira = Jira::with(Box::new(writing)).site(SITE);
         assert_eq!(
-            ::tracker::contract::check_blocking(&mut jira, &MayWrite),
+            jira.retitle("DEMO", "DEMO-12", "Contract check: a new title"),
             Ok(())
+        );
+        assert!(
+            jira.issues("DEMO")
+                .expect("issues")
+                .iter()
+                .any(|i| i.key == "DEMO-12" && i.title == "Contract check: a new title")
         );
         let put = sent
             .lock()
@@ -842,53 +677,14 @@ mod tests {
         assert!(jira.retitle("DEMO", "not a key", "A lamp").is_err());
     }
 
-    struct ReadOnly;
-
-    impl ::tracker::contract::Harness for ReadOnly {
-        fn project(&self) -> String {
-            "DEMO".into()
-        }
-        fn writable_issue(&self) -> Option<String> {
-            None
-        }
-    }
-
     fn jira() -> (Jira, Arc<Mutex<Vec<Request>>>) {
         let t = Recorded::default();
         let sent = t.sent.clone();
-        (Jira::with(Box::new(t)).site("https://demo.invalid"), sent)
-    }
-
-    #[test]
-    fn passes_the_tracker_contract_on_recorded_output() {
-        let (mut jira, _) = jira();
-        assert_eq!(
-            ::tracker::contract::check_blocking(&mut jira, &ReadOnly),
-            Ok(())
-        );
-    }
-
-    struct MayFile;
-
-    impl ::tracker::contract::Harness for MayFile {
-        fn project(&self) -> String {
-            "DEMO".into()
-        }
-        fn writable_issue(&self) -> Option<String> {
-            None
-        }
-        fn may_create(&self) -> bool {
-            true
-        }
+        (Jira::with(Box::new(t)).site(SITE), sent)
     }
 
     #[test]
     fn creates_a_task_with_its_fix_version_on_recorded_output() {
-        let (mut checked, _) = jira();
-        assert_eq!(
-            ::tracker::contract::check_blocking(&mut checked, &MayFile),
-            Ok(())
-        );
         let (mut filing, sent) = jira();
         let created = filing
             .create(

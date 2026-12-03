@@ -20,6 +20,12 @@ pub mod mirror;
 #[cfg(feature = "tracker")]
 pub mod tracker;
 
+#[cfg(all(
+    any(test, feature = "fixture"),
+    any(feature = "tracker", feature = "codehost")
+))]
+pub mod fixture;
+
 pub use channel::Channels;
 pub use rest::Api;
 

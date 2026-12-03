@@ -6532,6 +6532,7 @@ dependencies = [
 name = "temet-work-core"
 version = "0.0.1"
 dependencies = [
+ "schemars",
  "serde",
  "serde_json",
  "toml 1.2.3+spec-1.1.0",

@@ -1,7 +1,11 @@
 //! The boundary rules, checked:
 //!
-//! - every crate but the core is a part, in `crates/parts/<name>`, or a service,
-//!   in `crates/services/<name>`;
+//! - every crate but the core is a part, in `crates/parts/<name>`, a service,
+//!   in `crates/services/<name>`, or the conformance crate, in
+//!   `crates/conformance`;
+//! - the conformance crate depends on the core and the parts, tests the parts
+//!   and services, and nothing depends on it or turns on a service's stand-ins
+//!   (its `fixture` feature) in a build;
 //! - no part depends on another part or on a service, and the core depends on
 //!   none;
 //! - a service depends on the parts it serves only, and serves each from a
@@ -71,6 +75,8 @@ enum Kind {
     Core,
     Part,
     Service,
+    /// The crate that runs each family's contract against every adapter.
+    Conformance,
     /// The root package, or a crate in no folder of its own kind.
     Other,
 }
@@ -79,13 +85,22 @@ struct Krate {
     name: String,
     dir: PathBuf,
     kind: Kind,
+    /// Every dependency, of any kind.
     deps: Vec<String>,
+    /// The dependencies a build of it links: not its dev or build ones.
+    normal_deps: Vec<String>,
+    /// Its dev-dependencies, which only its tests link.
+    dev_deps: Vec<String>,
     /// For a service, the parts it serves: the features it turns on by default.
     serves: Vec<String>,
 }
 
 fn core() -> String {
     format!("{APP}-core")
+}
+
+fn conformance() -> String {
+    format!("{APP}-conformance")
 }
 
 fn root() -> &'static Path {
@@ -152,6 +167,8 @@ fn workspace() -> Vec<Krate> {
             let folder = dir.parent().unwrap_or(&dir).to_path_buf();
             let kind = if name == core() {
                 Kind::Core
+            } else if name == conformance() {
+                Kind::Conformance
             } else if folder == root().join("crates/parts") {
                 Kind::Part
             } else if folder == root().join("crates/services") {
@@ -159,27 +176,33 @@ fn workspace() -> Vec<Krate> {
             } else {
                 Kind::Other
             };
-            let mut tables: Vec<&toml::Table> =
-                ["dependencies", "dev-dependencies", "build-dependencies"]
-                    .iter()
-                    .filter_map(|t| m.get(*t).and_then(toml::Value::as_table))
-                    .collect();
-            for target in m
-                .get("target")
-                .and_then(toml::Value::as_table)
-                .into_iter()
-                .flat_map(|t| t.values())
-            {
-                for t in ["dependencies", "dev-dependencies", "build-dependencies"] {
-                    tables.extend(target.get(t).and_then(toml::Value::as_table));
-                }
-            }
-            Krate {
-                deps: tables
+            // A table of dependencies, for every target and for each one.
+            let tables_of = |table: &str| -> Vec<&toml::Table> {
+                let targets = m.get("target").and_then(toml::Value::as_table);
+                std::iter::once(m.get(table))
+                    .chain(
+                        targets
+                            .into_iter()
+                            .flat_map(|t| t.values())
+                            .map(|target| target.get(table)),
+                    )
+                    .filter_map(|t| t.and_then(toml::Value::as_table))
+                    .collect()
+            };
+            let deps_of = |table: &str| -> Vec<String> {
+                tables_of(table)
                     .into_iter()
                     .flatten()
                     .map(|(n, spec)| package_of(n, spec))
-                    .collect(),
+                    .collect()
+            };
+            let (normal_deps, dev_deps) = (deps_of("dependencies"), deps_of("dev-dependencies"));
+            let mut deps = deps_of("build-dependencies");
+            deps.extend(normal_deps.iter().chain(&dev_deps).cloned());
+            Krate {
+                deps,
+                normal_deps,
+                dev_deps,
                 serves: m
                     .get("features")
                     .and_then(|f| f.get("default"))
@@ -308,6 +331,12 @@ fn every_crate_is_the_core_a_part_or_a_service_in_its_folder() {
                 k.name, k.name
             )),
             Kind::Part | Kind::Service => {}
+            Kind::Conformance if k.dir == root().join("crates/conformance") => {}
+            Kind::Conformance => found.push(format!(
+                "{} is in {}, not in crates/conformance",
+                k.name,
+                k.dir.display()
+            )),
             Kind::Other if k.name == APP => {}
             Kind::Other => found.push(format!(
                 "{} is in {}, not in crates/parts or crates/services",
@@ -522,6 +551,8 @@ fn a_part_that_depends_on_a_database_driver_is_found() {
         dir: root().join("crates/parts").join(name),
         kind,
         deps: deps.iter().map(|d| d.to_string()).collect(),
+        normal_deps: Vec::new(),
+        dev_deps: Vec::new(),
         serves: Vec::new(),
     };
     let ws = [
@@ -573,6 +604,79 @@ fn the_root_registers_each_part_and_service_behind_its_feature() {
             "src/lib.rs: {feature} is not registered behind `#[cfg(feature = \"{feature}\")]`"
         );
     }
+}
+
+#[test]
+fn the_conformance_crate_tests_the_parts_and_services_and_nothing_uses_it() {
+    let ws = workspace();
+    let kind_of = |name: &str| ws.iter().find(|k| k.name == name).map(|k| &k.kind);
+    let c = ws
+        .iter()
+        .find(|k| k.kind == Kind::Conformance)
+        .expect("the conformance crate");
+    let mut found = Vec::new();
+    for d in &c.normal_deps {
+        if matches!(kind_of(d), Some(k) if !matches!(k, Kind::Core | Kind::Part)) {
+            found.push(format!(
+                "{} depends on {d}: its checks use the core and the parts only",
+                c.name
+            ));
+        }
+    }
+    for d in &c.dev_deps {
+        if matches!(kind_of(d), Some(k) if !matches!(k, Kind::Core | Kind::Part | Kind::Service)) {
+            found.push(format!(
+                "{} dev-depends on {d}: its tests run the parts and services only",
+                c.name
+            ));
+        }
+    }
+    for k in ws.iter().filter(|k| k.deps.contains(&c.name)) {
+        found.push(format!("{} depends on {}", k.name, c.name));
+    }
+    let manifest = std::fs::read_to_string(root().join("Cargo.toml")).expect("Cargo.toml");
+    let table: toml::Table = manifest.parse().expect("Cargo.toml is TOML");
+    let features = table.get("features").and_then(toml::Value::as_table);
+    for (feature, turns_on) in features.into_iter().flatten() {
+        for f in turns_on
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|f| f.as_str())
+        {
+            if f.ends_with("/fixture") {
+                found.push(format!("Cargo.toml: the feature {feature} turns on {f}"));
+            }
+        }
+    }
+    let tables = [
+        table.get("dependencies"),
+        table.get("workspace").and_then(|w| w.get("dependencies")),
+    ];
+    for deps in tables
+        .into_iter()
+        .flatten()
+        .filter_map(toml::Value::as_table)
+    {
+        for (name, spec) in deps {
+            let on = spec.get("features").and_then(toml::Value::as_array);
+            if on
+                .into_iter()
+                .flatten()
+                .any(|f| f.as_str() == Some("fixture"))
+            {
+                found.push(format!(
+                    "Cargo.toml: {name} is taken with its fixture feature"
+                ));
+            }
+        }
+    }
+    assert!(
+        found.is_empty(),
+        "the conformance crate depends on the core and the parts, tests the parts and \
+         services, and no build of temet-work has a stand-in in it:\n{}",
+        found.join("\n")
+    );
 }
 
 #[test]

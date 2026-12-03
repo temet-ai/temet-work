@@ -277,11 +277,6 @@ fn trust_folder(folder: &Path, file: &Path) -> Result<(), String> {
 mod tests {
     use super::*;
 
-    #[test]
-    fn passes_the_runtime_contract() {
-        assert_eq!(::harness::contract::check(&Claude), Ok(()));
-    }
-
     fn temp_home(name: &str) -> std::path::PathBuf {
         // Under the build folder, which belongs to the person running the tests,
         // not under a temp folder every user can write to.

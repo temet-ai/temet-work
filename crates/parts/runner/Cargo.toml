@@ -11,6 +11,9 @@ temet-work-core.workspace = true
 sha2.workspace = true
 jiff.workspace = true
 serde_json.workspace = true
+# The wire types and their schema (src/wire.rs).
+serde.workspace = true
+schemars.workspace = true
 
 [lints]
 workspace = true

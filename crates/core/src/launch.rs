@@ -43,7 +43,9 @@ pub fn person_token_path(
 /// A program to start: its arguments, first the program itself, and the
 /// environment variables it adds. Its `Debug` form hides the value of
 /// [`SECRET_VAR`].
-#[derive(Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[derive(
+    Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize, schemars::JsonSchema,
+)]
 pub struct Program {
     /// The program and its arguments.
     pub argv: Vec<String>,
@@ -69,7 +71,9 @@ impl std::fmt::Debug for Program {
 }
 
 /// What an agent is started with.
-#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[derive(
+    Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize, schemars::JsonSchema,
+)]
 pub struct Brief {
     /// What the agent does.
     pub role: Role,
@@ -131,7 +135,9 @@ pub struct Launch {
 
 /// The session a new agent is to carry on: that of an agent of the same role
 /// on the same issue whose program was lost.
-#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[derive(
+    Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize, schemars::JsonSchema,
+)]
 pub struct Resume {
     /// The agent whose program was lost.
     pub from: crate::ids::AgentId,

@@ -12,8 +12,6 @@ publish.workspace = true
 [features]
 default = ["runner"]
 runner = ["dep:runner"]
-# Runs tests/contract.rs against the tmux on this machine and records it.
-live = []
 
 [dependencies]
 runner = { workspace = true, optional = true }
@@ -21,11 +19,3 @@ serde_json.workspace = true
 
 [lints]
 workspace = true
-
-[dev-dependencies]
-runner.workspace = true
-
-# The contract runs the runner, so a build without it has no contract test.
-[[test]]
-name = "contract"
-required-features = ["runner"]

@@ -14,6 +14,8 @@ or REV) and the working tree, untracked files included. Each file counts as foll
 - a shared file (the root Cargo.toml, Cargo.lock, .cargo/, .config/, deny.toml, CI and the
   check scripts): the whole workspace, its mixes, cargo deny and the desktop app;
 - a file in a crate's folder: that crate, and the workspace crates that depend on it;
+- a file under schema/, the families' committed contracts: the conformance crate, whose
+  tests check them;
 - src/, tests/ or build.rs: the root package, the integration layer.
 
 The root package is checked when its own files change or the core does, not for a change
@@ -41,6 +43,9 @@ SHARED_DIRS = (".cargo/", ".config/")
 DATABASE_CRATE = "postgres"
 DATABASE_SCRIPTS = ("scripts/test-postgres", "scripts/postgres-server")
 ROOT_INPUTS = ("src/", "tests/", "build.rs")
+# The families' committed contracts, which the conformance crate's tests check.
+SCHEMA_DIR = "schema/"
+CONFORMANCE = "crates/conformance/"
 
 
 def git(*args):
@@ -99,6 +104,8 @@ def plan(files, crates, integration=False):
             owner = DATABASE_CRATE
         if owner is None and f.startswith(ROOT_INPUTS):
             owner = root
+        if owner is None and f.startswith(SCHEMA_DIR):
+            owner = next((n for n, c in crates.items() if c["folder"] == CONFORMANCE), None)
         if owner is None:
             continue
         touched.add(owner)
