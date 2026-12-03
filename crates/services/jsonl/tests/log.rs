@@ -198,7 +198,7 @@ fn replaying_the_log_gives_the_same_rules_section_after_a_restart() {
     assert_eq!(replayed.rules[&RuleId(1)].state, RuleState::Kept);
     assert_eq!(replayed.rules[&RuleId(2)].state, RuleState::Reverted);
     assert!(
-        temet_work_core::text::text(&replayed, &Default::default()).contains(
+        store::core::text::text(&replayed, &Default::default()).contains(
             "; trial over 1 issues: 1 overturned and 3 review rounds, against 1 and 1 in the 1 before"
         )
     );

@@ -152,6 +152,8 @@ impl World {
             | E::GroupCreated { .. }
             | E::RuleProposed { .. }
             | E::RuleAnswered { .. }
+            | E::RuleTrialStarted { .. }
+            | E::RuleTrialEnded { .. }
             | E::Held
             | E::Resumed
             | E::InvestigationStarted { .. }

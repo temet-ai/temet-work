@@ -831,6 +831,8 @@ kinds!(
     DecisionOverturned,
     RuleProposed,
     RuleAnswered,
+    RuleTrialStarted,
+    RuleTrialEnded,
     Merged,
     Deployed,
     Verified,
