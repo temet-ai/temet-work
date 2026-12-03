@@ -1,5 +1,25 @@
 {
   "$defs": {
+    "Delivery": {
+      "description": "What a send that typed its text and pressed Enter saw the program do.",
+      "oneOf": [
+        {
+          "const": "Started",
+          "description": "The program started a turn.",
+          "type": "string"
+        },
+        {
+          "const": "NotStarted",
+          "description": "The program did not start a turn within the runner's wait: the text may\nstill be in its input box.",
+          "type": "string"
+        },
+        {
+          "const": "Unknown",
+          "description": "The program reports no status, so the runner cannot tell.",
+          "type": "string"
+        }
+      ]
+    },
     "Program": {
       "description": "A program to start: its arguments, first the program itself, and the\nenvironment variables it adds. Its `Debug` form hides the value of\n[`SECRET_VAR`].",
       "properties": {
@@ -72,10 +92,27 @@
           "type": "object"
         },
         {
-          "description": "The text was typed.",
+          "description": "The text was typed, and what the program did next.",
           "properties": {
             "method": {
               "const": "send",
+              "type": "string"
+            },
+            "result": {
+              "$ref": "#/$defs/Delivery"
+            }
+          },
+          "required": [
+            "method",
+            "result"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Enter was pressed.",
+          "properties": {
+            "method": {
+              "const": "enter",
               "type": "string"
             }
           },
@@ -321,6 +358,32 @@
                 "terminal",
                 "text",
                 "only_if_idle"
+              ],
+              "type": "object"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Presses Enter in a terminal, typing nothing else.",
+          "properties": {
+            "method": {
+              "const": "enter",
+              "type": "string"
+            },
+            "params": {
+              "properties": {
+                "terminal": {
+                  "$ref": "#/$defs/TerminalId",
+                  "description": "The terminal."
+                }
+              },
+              "required": [
+                "terminal"
               ],
               "type": "object"
             }

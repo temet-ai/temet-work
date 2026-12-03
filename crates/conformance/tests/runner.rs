@@ -20,7 +20,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use ::runner::fake::{FakeRunner, PROMPT_PROGRAM};
-use ::runner::{Feed, Program, Runner, RunnerError, Start, TerminalId};
+use ::runner::{Delivery, Feed, Program, Runner, RunnerError, Start, TerminalId};
 use temet_work_conformance::runner::{Harness, check};
 use tmux::runner::Tmux;
 use tmux::shell::{Placeholders, Recorded};
@@ -75,7 +75,7 @@ impl Runner for IgnoresMachine {
         terminal: &TerminalId,
         text: &str,
         only_if_idle: bool,
-    ) -> Result<(), RunnerError> {
+    ) -> Result<Delivery, RunnerError> {
         self.0.send(terminal, text, only_if_idle)
     }
     fn screen(&self, terminal: &TerminalId) -> Result<String, RunnerError> {
@@ -114,9 +114,9 @@ impl Runner for TypesIntoPrompts {
         terminal: &TerminalId,
         text: &str,
         only_if_idle: bool,
-    ) -> Result<(), RunnerError> {
+    ) -> Result<Delivery, RunnerError> {
         match self.0.send(terminal, text, only_if_idle) {
-            Err(RunnerError::Blocked) => Ok(()),
+            Err(RunnerError::Blocked) => Ok(Delivery::Started),
             other => other,
         }
     }

@@ -188,7 +188,9 @@ pub struct Update {
 }
 
 /// What a send that typed its text and pressed Enter saw the program do.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(
+    Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize, schemars::JsonSchema,
+)]
 pub enum Delivery {
     /// The program started a turn.
     Started,

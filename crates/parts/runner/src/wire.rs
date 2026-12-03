@@ -11,7 +11,7 @@
 
 use std::time::Duration;
 
-use crate::{Program, Runner, RunnerError, Start, Status, TerminalId, Update};
+use crate::{Delivery, Program, Runner, RunnerError, Start, Status, TerminalId, Update};
 
 /// The family, as its schema folder names it.
 pub const FAMILY: &str = "runner";
@@ -55,6 +55,11 @@ pub enum Request {
         /// Whether a terminal in a turn refuses it.
         only_if_idle: bool,
     },
+    /// Presses Enter in a terminal, typing nothing else.
+    Enter {
+        /// The terminal.
+        terminal: TerminalId,
+    },
     /// The terminal's visible screen.
     Screen {
         /// The terminal.
@@ -92,8 +97,10 @@ pub enum Reply {
     Start(TerminalId),
     /// What the program wrote to standard output.
     Exec(String),
-    /// The text was typed.
-    Send,
+    /// The text was typed, and what the program did next.
+    Send(Delivery),
+    /// Enter was pressed.
+    Enter,
     /// The screen, as text.
     Screen(String),
     /// The terminal is stopped.
@@ -133,9 +140,10 @@ pub fn answer(adapter: &dyn Runner, request: Request) -> Result<Reply, RunnerErr
             terminal,
             text,
             only_if_idle,
-        } => {
-            adapter.send(&terminal, &text, only_if_idle)?;
-            Reply::Send
+        } => Reply::Send(adapter.send(&terminal, &text, only_if_idle)?),
+        Request::Enter { terminal } => {
+            adapter.enter(&terminal)?;
+            Reply::Enter
         }
         Request::Screen { terminal } => Reply::Screen(adapter.screen(&terminal)?),
         Request::Stop { terminal } => {

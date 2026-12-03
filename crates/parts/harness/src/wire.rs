@@ -22,9 +22,10 @@ pub const MAJOR: u32 = 1;
 /// The contract's minor version.
 pub const MINOR: u32 = 0;
 
-/// The trait methods no request names: the runtime's id, and whether it is
-/// the build's default, which the build decides.
-pub const IN_PROCESS: &[&str] = &["id", "is_default"];
+/// The trait methods no request names: the runtime's id; whether it is the
+/// build's default, which the build decides; and its input box check, a
+/// function the part that runs terminals calls on a screen's text.
+pub const IN_PROCESS: &[&str] = &["id", "is_default", "input_check"];
 
 /// A call to a runtime, by its method's name.
 #[derive(

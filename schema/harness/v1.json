@@ -826,7 +826,8 @@
   "family": "harness",
   "in_process": [
     "id",
-    "is_default"
+    "is_default",
+    "input_check"
   ],
   "reply": {
     "$ref": "#/$defs/Reply"
