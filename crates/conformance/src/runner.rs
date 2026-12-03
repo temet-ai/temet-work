@@ -34,6 +34,43 @@ pub trait Harness {
     fn settle(&mut self, runner: &dyn Runner);
 }
 
+/// What the contract drives a runner on this machine with when the runner
+/// says nothing of its own: `cat` as the echo program, no prompt program, no
+/// other machine, and `settle` to read what was just done. A runner from
+/// outside the repository is checked through its bridge with this.
+pub struct Plain<S: FnMut()> {
+    /// The folder the terminals start in.
+    pub folder: std::path::PathBuf,
+    /// Brings in the runner's updates, such as a bridge's poll.
+    pub settle: S,
+}
+
+impl<S: FnMut()> Harness for Plain<S> {
+    fn folder(&self) -> std::path::PathBuf {
+        self.folder.clone()
+    }
+
+    fn echo_program(&self) -> Vec<String> {
+        vec!["cat".into()]
+    }
+
+    fn prompt_program(&self) -> Option<Vec<String>> {
+        None
+    }
+
+    fn machine(&self) -> Option<String> {
+        None
+    }
+
+    fn reached(&self, _machine: &str, _terminal: &TerminalId) -> bool {
+        true
+    }
+
+    fn settle(&mut self, _runner: &dyn Runner) {
+        (self.settle)();
+    }
+}
+
 fn start(argv: Vec<String>, item: &str, cwd: std::path::PathBuf, machine: Option<String>) -> Start {
     Start {
         program: Program {

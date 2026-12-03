@@ -535,6 +535,37 @@ exits 2, naming the reason, on a wrong command line or a machine file it cannot 
 daemon refuses a machine file with any of these at start and on each save, except the
 project file: one that does not read is listed as a problem, and its last good values stay.
 
+`check` starts each `[[extension]]` of the machine file and asks it what it is, as the
+daemon does at a start, so an extension's id counts as a runtime or a runner of this
+machine. One that cannot start, or that speaks another family or another major version, is
+named under `Not true of this machine:` and `check` exits 1.
+
+### temet-work ext test
+
+```
+temet-work ext test PROGRAM [ARG...]
+```
+
+`ext test` checks a runtime or a runner from outside the repository before a machine file
+names it (`docs/configuration.md`, "Runtimes and runners from outside the repository"). It
+starts `PROGRAM` with its arguments, asks it what it is (`discover`), and runs that family's
+contract checks from `temet-work-conformance` through the subprocess bridge, as the daemon
+would speak to it. The checks bring their own briefs and starts; no daemon, tracker,
+herdr-core or network is used. A runner is checked in the current folder, with `cat` as the
+program it starts.
+
+```text
+$ temet-work ext test tests/ext/runtime/nobby
+pass: tests/ext/runtime/nobby, harness/1.0
+$ temet-work ext test tests/ext/runtime/nobby --drop-model
+fail: harness contract: the brief's model reaches the program
+```
+
+It prints `pass:` and exits 0 when every check passes. It prints `fail:` on standard error
+and exits 1 naming the check's step that failed, or why the program could not be checked: it
+did not start, did not answer `discover`, or speaks a major version this build does not.
+It exits 2 on a wrong command line.
+
 ## The status page
 
 The daemon serves a read-only page for the people who filed the issues when the machine file

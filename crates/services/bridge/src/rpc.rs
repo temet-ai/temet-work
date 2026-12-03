@@ -1,0 +1,484 @@
+//! The transport every bridge speaks: one child process per extension, and
+//! JSON-RPC 2.0 lines over its standard input and output.
+//!
+//! A request names its method as `FAMILY.METHOD` (`harness.program`), the
+//! method as the family's wire `Request` tags it, and carries that request's
+//! params with `_meta` added: the protocol the host speaks
+//! (`harness/1.0`) and the features it uses. The answer's `result` is the
+//! wire `Reply`'s; a failure is a JSON-RPC error whose `data` is the family's
+//! error type. Requests are stateless: there is no handshake, and `discover`,
+//! the first request, only asks the extension what it is. Unknown fields and
+//! features are ignored, missing ones take their defaults.
+//!
+//! The child is started when the bridge is made, and again on the next call
+//! after it exits. Calls may run at once: each waits for the answer with its
+//! own id. A line on standard output that is not JSON-RPC is skipped and
+//! named on the daemon's standard error; the child's own standard error is
+//! the daemon's. The child's standard input closes when the bridge is dropped
+//! or the daemon's process ends, however it ends, and an extension exits at
+//! the end of its input; the bridge also kills it when it is dropped.
+
+use std::collections::{BTreeSet, HashMap};
+use std::io::{BufRead, BufReader, Write};
+use std::process::{Child, ChildStdin, Command, Stdio};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::mpsc;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::time::Duration;
+
+use serde_json::{Value, json};
+
+/// How long a call waits for its answer, unless it says otherwise.
+pub const WAIT: Duration = Duration::from_secs(10);
+
+/// The variables an extension's program is started with, when the daemon has
+/// them; every other variable of the daemon's is left out.
+pub const PASSED_ON: &[&str] = &["PATH", "HOME", "LANG", "TMPDIR", "XDG_RUNTIME_DIR"];
+
+/// What `discover` answers: what the extension is.
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct Discovered {
+    /// Its family, as the family's schema folder names it: `harness` or
+    /// `runner`.
+    pub family: String,
+    /// The contract it speaks, as `FAMILY/MAJOR.MINOR` (`harness/1.0`).
+    pub protocol: String,
+    /// The features it has; one this build does not know is ignored.
+    #[serde(default)]
+    pub features: Vec<String>,
+}
+
+/// Why a call failed.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Failed {
+    /// The extension answered with an error: its message, and its `data`, the
+    /// family's error type, when it gave one.
+    Answered {
+        /// The error's message.
+        message: String,
+        /// The error's `data`.
+        data: Option<Value>,
+    },
+    /// No answer came: the program could not be started, exited, or did not
+    /// answer in time. The text says which.
+    Unanswered(String),
+}
+
+impl std::fmt::Display for Failed {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Answered { message, .. } | Self::Unanswered(message) => f.write_str(message),
+        }
+    }
+}
+
+/// One extension's child process and the calls waiting on it. Cloning shares
+/// the child.
+#[derive(Clone)]
+pub struct Rpc {
+    inner: Arc<Inner>,
+}
+
+struct Inner {
+    id: &'static str,
+    family: &'static str,
+    major: u32,
+    minor: u32,
+    command: Vec<String>,
+    live: Mutex<Option<Live>>,
+    next: AtomicU64,
+    exits: Arc<AtomicU64>,
+    recorded: Mutex<Option<Vec<Value>>>,
+}
+
+/// The running child.
+struct Live {
+    child: Child,
+    stdin: Arc<Mutex<ChildStdin>>,
+    pending: Arc<Mutex<HashMap<u64, mpsc::Sender<Value>>>>,
+    gone: Arc<AtomicBool>,
+}
+
+fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// `id` as a `&'static str`, which the runtime and runner traits give as their
+/// id. Each distinct id is kept once for the life of the process; the ids come
+/// from the machine file at start, a handful at most.
+pub fn intern(id: &str) -> &'static str {
+    static IDS: Mutex<BTreeSet<&'static str>> = Mutex::new(BTreeSet::new());
+    let mut ids = lock(&IDS);
+    if let Some(found) = ids.get(id) {
+        return found;
+    }
+    let leaked: &'static str = Box::leak(id.to_string().into_boxed_str());
+    ids.insert(leaked);
+    leaked
+}
+
+impl Rpc {
+    /// The bridge to the extension `id` of `family`, whose contract this build
+    /// speaks at `major.minor`, run as `command`. Nothing is started until the
+    /// first call.
+    pub fn new(
+        id: &str,
+        family: &'static str,
+        major: u32,
+        minor: u32,
+        command: Vec<String>,
+    ) -> Self {
+        Self {
+            inner: Arc::new(Inner {
+                id: intern(id),
+                family,
+                major,
+                minor,
+                command,
+                live: Mutex::new(None),
+                next: AtomicU64::new(1),
+                exits: Arc::new(AtomicU64::new(0)),
+                recorded: Mutex::new(None),
+            }),
+        }
+    }
+
+    /// The extension's id.
+    pub fn id(&self) -> &'static str {
+        self.inner.id
+    }
+
+    /// The protocol this build speaks for the family, as `_meta` names it.
+    pub fn protocol(&self) -> String {
+        format!(
+            "{}/{}.{}",
+            self.inner.family, self.inner.major, self.inner.minor
+        )
+    }
+
+    /// How many times the child has exited since the bridge was made.
+    pub fn exits(&self) -> u64 {
+        self.inner.exits.load(Ordering::SeqCst)
+    }
+
+    /// Whether the child is running now.
+    pub fn running(&self) -> bool {
+        lock(&self.inner.live)
+            .as_ref()
+            .is_some_and(|l| !l.gone.load(Ordering::SeqCst))
+    }
+
+    /// From now on, keeps each call: its method, the params sent and what came
+    /// back, for a test that checks them against the schema ([`Rpc::recorded`]).
+    pub fn record(&self) {
+        *lock(&self.inner.recorded) = Some(Vec::new());
+    }
+
+    /// The calls kept since [`Rpc::record`], each as `{"method", "params",
+    /// "result"}` or `{"method", "params", "error"}`.
+    pub fn recorded(&self) -> Vec<Value> {
+        lock(&self.inner.recorded).clone().unwrap_or_default()
+    }
+
+    /// Asks the extension what it is, and refuses one of another family or of a
+    /// major version this build does not speak, naming both.
+    pub fn discover(&self) -> Result<Discovered, String> {
+        let id = self.inner.id;
+        let found = self.discovered()?;
+        let (family, version) = found
+            .protocol
+            .split_once('/')
+            .unwrap_or((found.protocol.as_str(), ""));
+        if found.family != self.inner.family || family != self.inner.family {
+            return Err(format!(
+                "extension {id} is a {} extension speaking {}; it is configured as a {} \
+                 extension, which this build speaks as {}/{}",
+                found.family,
+                found.protocol,
+                self.inner.family,
+                self.inner.family,
+                self.inner.major
+            ));
+        }
+        let major = version
+            .split('.')
+            .next()
+            .and_then(|m| m.parse::<u32>().ok());
+        if major != Some(self.inner.major) {
+            return Err(format!(
+                "extension {id} speaks {}; this build speaks {}/{}",
+                found.protocol, self.inner.family, self.inner.major
+            ));
+        }
+        Ok(found)
+    }
+
+    /// What the extension says it is, whatever its family and version: what
+    /// `temet-work ext test` asks first, to pick the contract it runs.
+    pub fn discovered(&self) -> Result<Discovered, String> {
+        let id = self.inner.id;
+        let answer = self
+            .call("discover", Value::Null, WAIT)
+            .map_err(|e| format!("extension {id}: discover: {e}"))?;
+        serde_json::from_value(answer)
+            .map_err(|e| format!("extension {id}: discover's answer is not what it gives: {e}"))
+    }
+
+    /// Calls the family's `method` with `params` and waits up to `wait` for
+    /// the answer's `result`.
+    pub fn call(&self, method: &str, params: Value, wait: Duration) -> Result<Value, Failed> {
+        let name = if method == "discover" {
+            method.to_string()
+        } else {
+            format!("{}.{method}", self.inner.family)
+        };
+        let mut sent = match params {
+            Value::Null => json!({}),
+            Value::Object(o) => Value::Object(o),
+            other => {
+                return Err(Failed::Unanswered(format!(
+                    "{name}: the params are not an object: {other}"
+                )));
+            }
+        };
+        let kept = sent.clone();
+        sent["_meta"] = json!({ "protocol": self.protocol(), "features": [] });
+        let n = self.inner.next.fetch_add(1, Ordering::SeqCst);
+        let line = json!({ "jsonrpc": "2.0", "id": n, "method": name, "params": sent });
+        let answer = self.send(n, &line, wait);
+        if let Some(calls) = lock(&self.inner.recorded).as_mut() {
+            let mut call = json!({ "method": method, "params": kept });
+            if let Ok(v) = &answer {
+                match v.get("error") {
+                    Some(e) => call["error"] = e.get("data").cloned().unwrap_or(Value::Null),
+                    None => call["result"] = v.get("result").cloned().unwrap_or(Value::Null),
+                }
+            }
+            calls.push(call);
+        }
+        let answer = answer?;
+        if let Some(error) = answer.get("error") {
+            return Err(Failed::Answered {
+                message: error
+                    .get("message")
+                    .and_then(Value::as_str)
+                    .unwrap_or("the extension gave an error with no message")
+                    .to_string(),
+                data: error.get("data").cloned(),
+            });
+        }
+        Ok(answer.get("result").cloned().unwrap_or(Value::Null))
+    }
+
+    /// Writes `line` and waits for the answer with id `n`.
+    fn send(&self, n: u64, line: &Value, wait: Duration) -> Result<Value, Failed> {
+        let (tx, rx) = mpsc::channel();
+        let (stdin, pending) = {
+            let mut live = lock(&self.inner.live);
+            let fresh = match live.take() {
+                Some(l) if !l.gone.load(Ordering::SeqCst) => l,
+                Some(mut old) => {
+                    let _ = old.child.kill();
+                    let _ = old.child.wait();
+                    self.spawn()?
+                }
+                None => self.spawn()?,
+            };
+            let handles = (Arc::clone(&fresh.stdin), Arc::clone(&fresh.pending));
+            *live = Some(fresh);
+            handles
+        };
+        lock(&pending).insert(n, tx);
+        let mut text = line.to_string();
+        text.push('\n');
+        let written = {
+            let mut stdin = lock(&stdin);
+            stdin
+                .write_all(text.as_bytes())
+                .and_then(|()| stdin.flush())
+        };
+        if let Err(e) = written {
+            lock(&pending).remove(&n);
+            return Err(Failed::Unanswered(format!(
+                "extension {}: cannot write to its program: {e}",
+                self.inner.id
+            )));
+        }
+        match rx.recv_timeout(wait) {
+            Ok(answer) => Ok(answer),
+            Err(mpsc::RecvTimeoutError::Timeout) => {
+                lock(&pending).remove(&n);
+                Err(Failed::Unanswered(format!(
+                    "extension {}: no answer within {} s",
+                    self.inner.id,
+                    wait.as_secs()
+                )))
+            }
+            Err(mpsc::RecvTimeoutError::Disconnected) => Err(Failed::Unanswered(format!(
+                "extension {}: its program exited before it answered",
+                self.inner.id
+            ))),
+        }
+    }
+
+    /// Starts the child, with the variables [`PASSED_ON`] only, in the home
+    /// folder, and the thread that reads its answers.
+    fn spawn(&self) -> Result<Live, Failed> {
+        let inner = &self.inner;
+        let Some((program, args)) = inner.command.split_first() else {
+            return Err(Failed::Unanswered(format!(
+                "extension {}: its command is empty",
+                inner.id
+            )));
+        };
+        let mut command = Command::new(program);
+        command
+            .args(args)
+            .env_clear()
+            .envs(
+                PASSED_ON
+                    .iter()
+                    .filter_map(|k| Some((*k, std::env::var_os(k)?))),
+            )
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::inherit());
+        if let Some(home) = std::env::var_os("HOME") {
+            command.current_dir(home);
+        }
+        let mut child = command.spawn().map_err(|e| {
+            Failed::Unanswered(format!(
+                "extension {}: cannot start {program}: {e}",
+                inner.id
+            ))
+        })?;
+        let (Some(stdin), Some(stdout)) = (child.stdin.take(), child.stdout.take()) else {
+            let _ = child.kill();
+            return Err(Failed::Unanswered(format!(
+                "extension {}: its program has no pipes",
+                inner.id
+            )));
+        };
+        let pending: Arc<Mutex<HashMap<u64, mpsc::Sender<Value>>>> = Arc::default();
+        let gone = Arc::new(AtomicBool::new(false));
+        let reader = Reader {
+            id: inner.id,
+            pending: Arc::clone(&pending),
+            gone: Arc::clone(&gone),
+            exits: Arc::clone(&self.inner.exits),
+        };
+        std::thread::Builder::new()
+            .name(format!("extension {}", inner.id))
+            .spawn(move || reader.read(stdout))
+            .map_err(|e| Failed::Unanswered(format!("extension {}: {e}", inner.id)))?;
+        Ok(Live {
+            child,
+            stdin: Arc::new(Mutex::new(stdin)),
+            pending,
+            gone,
+        })
+    }
+}
+
+/// The thread that reads a child's standard output.
+struct Reader {
+    id: &'static str,
+    pending: Arc<Mutex<HashMap<u64, mpsc::Sender<Value>>>>,
+    gone: Arc<AtomicBool>,
+    exits: Arc<AtomicU64>,
+}
+
+impl Reader {
+    fn read(self, stdout: std::process::ChildStdout) {
+        for line in BufReader::new(stdout).lines() {
+            let Ok(line) = line else { break };
+            if line.trim().is_empty() {
+                continue;
+            }
+            let answer = serde_json::from_str::<Value>(&line).ok().filter(|v| {
+                v.get("jsonrpc").and_then(Value::as_str) == Some("2.0")
+                    && (v.get("result").is_some() || v.get("error").is_some())
+            });
+            let Some(answer) = answer else {
+                let first: String = line.chars().take(200).collect();
+                eprintln!(
+                    "extension {}: skipped a line that is not JSON-RPC: {first}",
+                    self.id
+                );
+                continue;
+            };
+            let Some(n) = answer.get("id").and_then(Value::as_u64) else {
+                eprintln!("extension {}: skipped an answer with no id", self.id);
+                continue;
+            };
+            if let Some(tx) = lock(&self.pending).remove(&n) {
+                let _ = tx.send(answer);
+            }
+        }
+        // The calls still waiting hear that it exited.
+        self.gone.store(true, Ordering::SeqCst);
+        lock(&self.pending).clear();
+        self.exits.fetch_add(1, Ordering::SeqCst);
+    }
+}
+
+impl Drop for Inner {
+    fn drop(&mut self) {
+        if let Some(mut live) = lock(&self.live).take() {
+            let _ = live.child.kill();
+            let _ = live.child.wait();
+        }
+    }
+}
+
+/// The method a wire request names and its params, as the family's `Request`
+/// serializes: `{"method": M, "params": P}`, with no params for a method that
+/// takes none.
+pub fn split<T: serde::Serialize>(request: &T) -> Result<(String, Value), String> {
+    let value = serde_json::to_value(request).map_err(|e| e.to_string())?;
+    let method = match &value {
+        Value::String(m) => m.clone(),
+        v => v
+            .get("method")
+            .and_then(Value::as_str)
+            .ok_or("a wire request names its method")?
+            .to_string(),
+    };
+    let params = value.get("params").cloned().unwrap_or(Value::Null);
+    Ok((method, params))
+}
+
+/// The family's `Reply` to `method`, from the `result` it answered. A method
+/// whose reply carries nothing answers `null`, which JSON-RPC needs, and is
+/// read as the reply with no result.
+pub fn joined<T: serde::de::DeserializeOwned>(method: &str, result: Value) -> Result<T, String> {
+    let null = result.is_null();
+    serde_json::from_value(json!({ "method": method, "result": result }))
+        .or_else(|e| {
+            if null {
+                serde_json::from_value(json!({ "method": method }))
+            } else {
+                Err(e)
+            }
+        })
+        .map_err(|e| format!("{method}'s answer is not what it gives: {e}"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_id_is_kept_once() {
+        let a = intern("vimes-runtime");
+        let b = intern(&String::from("vimes-runtime"));
+        assert!(std::ptr::eq(a, b));
+    }
+
+    #[test]
+    fn a_program_that_cannot_start_is_named() {
+        let rpc = Rpc::new("ghost", "harness", 1, 0, vec!["/nonexistent/ghost".into()]);
+        let e = rpc.discover().expect_err("no such program");
+        assert!(e.contains("cannot start /nonexistent/ghost"), "{e}");
+    }
+}

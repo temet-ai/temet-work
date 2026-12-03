@@ -32,6 +32,7 @@ fn main() -> ExitCode {
         Some("account-limits") => return account_limits(&args[1..]),
         Some("statusline") => return statusline(&args[1..]),
         Some("has-session") => return has_session(&args[1..]),
+        Some("ext") => return ext(&args[1..]),
         Some("--version") => {
             return output(&format!(
                 "temet-work {} ({})",
@@ -169,6 +170,26 @@ fn web_token(args: &[String]) -> ExitCode {
     }
 }
 
+/// `temet-work ext test PROGRAM [ARG...]`: runs the contract checks of the
+/// program's family through the bridge, with no daemon (`temet_work::ext::test`).
+fn ext(args: &[String]) -> ExitCode {
+    let Some(("test", command)) = args.split_first().map(|(a, rest)| (a.as_str(), rest)) else {
+        eprintln!("usage: temet-work ext test PROGRAM [ARG...]");
+        return ExitCode::from(2);
+    };
+    if command.is_empty() {
+        eprintln!("usage: temet-work ext test PROGRAM [ARG...]");
+        return ExitCode::from(2);
+    }
+    match temet_work::ext::test(command) {
+        Ok(line) => output(&line),
+        Err(line) => {
+            eprintln!("{line}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
 fn check(args: &[String]) -> ExitCode {
     let path = match args {
         [] => temet_work::config::default_config(),
@@ -185,17 +206,32 @@ fn check(args: &[String]) -> ExitCode {
             return ExitCode::from(2);
         }
     };
+    // The file's extensions are started, as the daemon starts them, so their
+    // ids are runtimes and runners here too; one that is refused is said as
+    // the daemon would say it.
+    let configured = temet_work::config::Config::parse(&text)
+        .map(|c| c.extensions)
+        .unwrap_or_default();
+    let extensions = temet_work::ext::start(&configured);
+    let parts = extensions.as_ref().map_or_else(
+        |_| Ok(temet_work::parts()),
+        |e| temet_work::parts_with_extensions(None, e),
+    );
+    let (extensions, parts) = match (extensions, parts) {
+        (Ok(e), Ok(p)) => (e, p),
+        (Err(why), _) | (_, Err(why)) => {
+            println!("{}: Not true of this machine:\n  - {why}", path.display());
+            return ExitCode::from(1);
+        }
+    };
     let world = temet_work_core::World {
-        catalog: temet_work_core::host::catalog(&temet_work::parts()),
+        catalog: temet_work_core::host::catalog(&parts),
         worktrees: Some(temet_work::config::default_worktrees()),
         ..temet_work_core::World::default()
     };
-    let report = temet_work::check::check(
-        &text,
-        &world,
-        &temet_work::check::Local,
-        &temet_work::agent_program,
-    );
+    let report = temet_work::check::check(&text, &world, &temet_work::check::Local, &|brief| {
+        temet_work::agent_program_with(&extensions, brief)
+    });
     print!("{}: {}", path.display(), report.text);
     if report.untrue.is_empty() {
         ExitCode::SUCCESS

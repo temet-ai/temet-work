@@ -1,0 +1,26 @@
+[package]
+name = "bridge"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+# A runtime or a runner from outside the repository: a program the machine file
+# names, started as a child process and spoken to in JSON-RPC lines over its
+# standard input and output (docs/extensions.md). The parts this service serves,
+# each its module of the same name; the root package turns each on with its own
+# feature.
+[features]
+default = ["harness", "runner"]
+harness = ["dep:harness"]
+runner = ["dep:runner"]
+
+[dependencies]
+harness = { workspace = true, optional = true }
+runner = { workspace = true, optional = true }
+serde.workspace = true
+serde_json.workspace = true
+
+[lints]
+workspace = true

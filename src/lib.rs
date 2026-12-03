@@ -10,6 +10,7 @@ pub mod config;
 pub mod daemon;
 #[cfg(feature = "store-postgres")]
 pub mod database;
+pub mod ext;
 pub mod history;
 pub mod mcp;
 #[cfg(feature = "mike")]
@@ -36,14 +37,24 @@ pub fn parts() -> Vec<Box<dyn Part>> {
     parts_with(None)
 }
 
+/// [`parts_with_extensions`] with no extension, which cannot fail.
+pub fn parts_with(log: Option<&Path>) -> Vec<Box<dyn Part>> {
+    parts_with_extensions(log, &ext::Extensions::none()).unwrap_or_default()
+}
+
 /// The id of this build: the commit it was built from, `-dirty` when the
 /// checkout had changes, or `unknown` outside a git checkout.
 pub const BUILD: &str = env!("TEMET_WORK_BUILD");
 
 /// The parts, with `log`, the daemon's event log, beside which the code-host
-/// part keeps its one copy of each repository (`copies`).
+/// part keeps its one copy of each repository (`copies`), and the runtimes
+/// and runners of `extensions` beside the compiled-in ones. An extension whose
+/// id is one of this build's own is refused, naming it.
 #[cfg_attr(not(feature = "codehost"), allow(unused_variables))]
-pub fn parts_with(log: Option<&Path>) -> Vec<Box<dyn Part>> {
+pub fn parts_with_extensions(
+    log: Option<&Path>,
+    extensions: &ext::Extensions,
+) -> Result<Vec<Box<dyn Part>>, String> {
     #[allow(unused_mut)]
     let mut parts: Vec<Box<dyn Part>> = Vec::new();
     // One GitHub for its tracker and code host: one client, one store of
@@ -81,10 +92,19 @@ pub fn parts_with(log: Option<&Path>) -> Vec<Box<dyn Part>> {
                 .scripts(&log.with_file_name("tmux")),
             None => tmux::runner::Tmux::default(),
         }));
+        // Runners from outside the repository, each through its bridge.
+        #[cfg(feature = "runner-bridge")]
+        for r in &extensions.runners {
+            let id = runner::Runner::id(r);
+            if part.ids().contains(&id) {
+                return Err(taken("runner", id, &part.ids()));
+            }
+            part.add(Box::new(r.clone()));
+        }
         parts.push(Box::new(part));
     }
     #[cfg(feature = "harness")]
-    parts.push(Box::new(harnesses()));
+    parts.push(Box::new(harnesses_with(extensions)?));
     #[cfg(feature = "codehost")]
     {
         #[allow(unused_mut)]
@@ -125,7 +145,17 @@ pub fn parts_with(log: Option<&Path>) -> Vec<Box<dyn Part>> {
         part.add(std::sync::Arc::new(webhook::notify::Webhook::default()));
         parts.push(Box::new(part));
     }
-    parts
+    Ok(parts)
+}
+
+/// Why an extension may not have `id`: it is one of this build's own.
+#[cfg(any(feature = "harness-bridge", feature = "runner-bridge"))]
+fn taken(family: &str, id: &str, ids: &[&str]) -> String {
+    format!(
+        "[[extension]] {id}: {id} is a {family} of this build's own; give the extension another \
+         id. This build has: {}",
+        ids.join(", ")
+    )
 }
 
 /// What this build's runtimes offer, from the harness part alone: the
@@ -145,6 +175,14 @@ pub fn runtimes() -> Catalog {
 /// The harness part, with each harness compiled into this build.
 #[cfg(feature = "harness")]
 fn harnesses() -> harness::Harnesses {
+    harnesses_with(&ext::Extensions::none()).unwrap_or_default()
+}
+
+/// The harness part, with each harness compiled into this build and each
+/// runtime of `extensions`, whose programs it makes away from the loop.
+#[cfg(feature = "harness")]
+#[cfg_attr(not(feature = "harness-bridge"), allow(unused_variables))]
+fn harnesses_with(extensions: &ext::Extensions) -> Result<harness::Harnesses, String> {
     #[allow(unused_mut)]
     let mut part = harness::Harnesses::default();
     #[cfg(feature = "harness-claude")]
@@ -159,7 +197,15 @@ fn harnesses() -> harness::Harnesses {
     part.add(Box::new(gemini::harness::Gemini));
     #[cfg(feature = "harness-opencode")]
     part.add(Box::new(opencode::harness::Opencode));
-    part
+    #[cfg(feature = "harness-bridge")]
+    for r in &extensions.runtimes {
+        let id = harness::Harness::id(r);
+        if part.ids().contains(&id) {
+            return Err(taken("runtime", id, &part.ids()));
+        }
+        part.add_blocking(std::sync::Arc::new(r.clone()));
+    }
+    Ok(part)
 }
 
 /// Marks `folder` trusted for the runtime `runtime` in its user files on this
@@ -186,9 +232,18 @@ pub fn trust_folder(runtime: &str, folder: &Path) -> Result<(), String> {
 pub fn agent_program(
     brief: &temet_work_core::launch::Brief,
 ) -> Result<temet_work_core::launch::Program, String> {
+    agent_program_with(&ext::Extensions::none(), brief)
+}
+
+/// [`agent_program`], with the runtimes of `extensions` too.
+#[cfg_attr(not(feature = "harness"), allow(unused_variables))]
+pub fn agent_program_with(
+    extensions: &ext::Extensions,
+    brief: &temet_work_core::launch::Brief,
+) -> Result<temet_work_core::launch::Program, String> {
     #[cfg(feature = "harness")]
     {
-        let part = harnesses();
+        let part = harnesses_with(extensions)?;
         let id = brief
             .runtime
             .clone()

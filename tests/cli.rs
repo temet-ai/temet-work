@@ -208,3 +208,76 @@ fn help_lists_the_reads_and_a_read_it_cannot_send_exits_2() {
         assert_eq!(out.status.code(), Some(2), "{args:?}: {out:?}");
     }
 }
+
+/// `temet-work ext test` on an example extension in `tests/ext/`, with the
+/// daemon's socket pointing at nothing and no folder on `PATH` that holds
+/// herdr-core's `hc`: a check that needed a daemon or a terminal service would
+/// fail.
+#[cfg(all(
+    feature = "ext-test",
+    feature = "harness-bridge",
+    feature = "runner-bridge"
+))]
+fn ext_test(example: &str, flags: &[&str]) -> std::process::Output {
+    let program = format!("{}/tests/ext/{example}", env!("CARGO_MANIFEST_DIR"));
+    let path = std::env::var_os("PATH").unwrap_or_default();
+    let without_hc: Vec<_> = std::env::split_paths(&path)
+        .filter(|dir| !dir.join("hc").exists())
+        .collect();
+    let mut args = vec!["ext", "test", program.as_str()];
+    args.extend(flags);
+    temet_work(&args)
+        .env("PATH", std::env::join_paths(without_hc).expect("a PATH"))
+        .output()
+        .expect("runs")
+}
+
+#[cfg(all(
+    feature = "ext-test",
+    feature = "harness-bridge",
+    feature = "runner-bridge"
+))]
+#[test]
+fn ext_test_passes_the_example_runtime() {
+    let out = ext_test("runtime/nobby", &[]);
+    let said = String::from_utf8_lossy(&out.stdout);
+    assert!(out.status.success(), "{out:?}");
+    assert!(
+        said.starts_with("pass: ") && said.trim_end().ends_with("nobby, harness/1.0"),
+        "{said}"
+    );
+}
+
+#[cfg(all(
+    feature = "ext-test",
+    feature = "harness-bridge",
+    feature = "runner-bridge"
+))]
+#[test]
+fn ext_test_passes_the_example_runner() {
+    let out = ext_test("runner/colon", &[]);
+    let said = String::from_utf8_lossy(&out.stdout);
+    assert!(out.status.success(), "{out:?}");
+    assert!(said.trim_end().ends_with("colon, runner/1.0"), "{said}");
+}
+
+#[cfg(all(
+    feature = "ext-test",
+    feature = "harness-bridge",
+    feature = "runner-bridge"
+))]
+#[test]
+fn ext_test_fails_a_broken_runtime_naming_the_test() {
+    let out = ext_test("runtime/nobby", &["--drop-model"]);
+    assert_eq!(out.status.code(), Some(1), "{out:?}");
+    assert_eq!(
+        String::from_utf8_lossy(&out.stderr).trim_end(),
+        "fail: harness contract: the brief's model reaches the program"
+    );
+    let refused = ext_test("runtime/nobby", &["--protocol", "harness/2.0"]);
+    assert_eq!(refused.status.code(), Some(1), "{refused:?}");
+    assert_eq!(
+        String::from_utf8_lossy(&refused.stderr).trim_end(),
+        "fail: extension nobby speaks harness/2.0; this build speaks harness/1"
+    );
+}

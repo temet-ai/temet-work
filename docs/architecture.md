@@ -72,7 +72,8 @@ two parts, so `github::tracker` and `github::codehost` share one crate and its R
 `github::rest`. No part depends on another part or on a service, and no service on another
 service. One more crate, `temet-work-conformance` (`crates/conformance`), holds the contract
 checks of the four families an outside extension can serve (tracker, code host, runner, runtime)
-and runs them against every adapter in this repository; nothing depends on it. This table is the design; the one after it says what each crate holds today.
+and runs them against every adapter in this repository; only the root package depends on it,
+for `temet-work ext test`. This table is the design; the one after it says what each crate holds today.
 
 | Crate | Depends on | Holds |
 |---|---|---|
@@ -98,6 +99,7 @@ and runs them against every adapter in this repository; nothing depends on it. T
 | `codex` | harness | Codex. |
 | `gemini` | harness | Gemini CLI. |
 | `opencode` | harness | opencode, which reaches OpenRouter and its other providers. |
+| `bridge` | harness, runner | The subprocess bridge to a runtime or a runner from outside the repository: a program the machine file's `[[extension]]` names, spoken to in JSON-RPC lines over its standard input and output (`bridge::rpc`), as `bridge::harness` and `bridge::runner`. |
 | `temet-work`, the root package | core, and each part behind its own feature | Wiring only: `src/lib.rs` registers the compiled-in parts. |
 
 The desktop app will be the one front-end crate. It may depend on the core only, and it
@@ -710,6 +712,18 @@ In the crate layout each transport is a service of the parts it serves: a Wasm l
 serving the tracker (and checks, once they exist), and a subprocess bridge serving the
 runner and the harness. Wasmtime is compiled only into the Wasm loaders, behind their
 features.
+
+The subprocess bridge is built (`crates/services/bridge`, issue #81). Each `[[extension]]`
+of the machine file is one long-lived child the daemon starts at its start; the root
+package adds it to the harness part (`Harnesses::add_blocking`) or the runner part beside
+the compiled-in adapters, behind the features `harness-bridge` and `runner-bridge`. The
+loop does no I/O, so a runtime whose program takes a call to make (`harness::Blocking`)
+has it made as work: `Harnesses::carry_out` answers a start with `Outcome::Later`, keeps
+the start in flight by issue and role, and `Harnesses::settled` turns the answer into the
+same `Effect::Run`, or a problem, and frees the start either way. A bridged runner's feed
+is polled by a thread of the bridge's own every 250 ms, which wakes the runner part when
+there is news. `temet-work ext test` runs the conformance checks through the same bridge;
+it is the one reason the root package depends on `temet-work-conformance`.
 
 ## Tests
 

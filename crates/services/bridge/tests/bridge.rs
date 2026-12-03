@@ -1,0 +1,217 @@
+//! The bridges against the example extensions in `tests/ext/`: `nobby`, a
+//! runtime, and `colon`, a runner, both Python 3 with the standard library
+//! only. The family contracts through the bridges are run by the conformance
+//! crate (`crates/conformance/tests/bridge.rs`).
+
+use std::path::PathBuf;
+use std::time::{Duration, Instant};
+
+use bridge::rpc::Rpc;
+use harness::{Blocking, Brief, Harness, Role};
+use runner::{Program, Runner, RunnerError, Start, Status, TerminalId};
+
+fn example(path: &str) -> String {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../../../tests/ext")
+        .join(path)
+        .to_string_lossy()
+        .into_owned()
+}
+
+fn nobby(flags: &[&str]) -> Vec<String> {
+    let mut command = vec![example("runtime/nobby")];
+    command.extend(flags.iter().map(|f| f.to_string()));
+    command
+}
+
+fn colon(flags: &[&str]) -> Vec<String> {
+    let mut command = vec![example("runner/colon")];
+    command.extend(flags.iter().map(|f| f.to_string()));
+    command
+}
+
+fn brief() -> Brief {
+    Brief {
+        role: Role::Author,
+        issue: Some(harness::IssueId::new("watch", "12")),
+        task: "Mend the clock on the Watch House.".into(),
+        runtime: Some("nobby".into()),
+        model: Some("hex".into()),
+        effort: Some("high".into()),
+        permission: "auto".into(),
+        folder: None,
+        session_id: None,
+        compact_at: None,
+        subagent_model: None,
+    }
+}
+
+#[test]
+fn discover_gives_the_family_version_and_features() {
+    let rpc = Rpc::new("nobby", "harness", 1, 0, nobby(&[]));
+    let found = rpc.discover().expect("nobby discovers");
+    assert_eq!(found.family, "harness");
+    assert_eq!(found.protocol, "harness/1.0");
+    assert!(found.features.is_empty());
+}
+
+#[test]
+fn unknown_fields_and_features_are_ignored() {
+    let nobby = bridge::harness::start("nobby", nobby(&["--extra"])).expect("starts");
+    assert_eq!(nobby.features(), ["octarine"]);
+    assert_eq!(nobby.takes().efforts, ["low", "high"]);
+}
+
+#[test]
+fn a_major_version_the_build_lacks_is_refused_naming_both() {
+    let refused = bridge::harness::start("nobby", nobby(&["--protocol", "harness/2.0"]))
+        .err()
+        .expect("refused");
+    assert_eq!(
+        refused,
+        "extension nobby speaks harness/2.0; this build speaks harness/1"
+    );
+}
+
+#[test]
+fn an_extension_of_the_other_family_is_refused() {
+    let refused = bridge::harness::start("colon", colon(&[]))
+        .err()
+        .expect("refused");
+    assert!(
+        refused.contains("extension colon is a runner extension speaking runner/1.0")
+            && refused.contains("configured as a harness extension"),
+        "{refused}"
+    );
+}
+
+#[test]
+fn the_runtime_makes_its_program_with_the_briefs_model_and_effort() {
+    let nobby = bridge::harness::start("nobby", nobby(&[])).expect("starts");
+    assert_eq!(nobby.id(), "nobby");
+    assert!(nobby.takes_session_id());
+    let program = nobby.try_program(&brief()).expect("a program");
+    assert_eq!(
+        program.argv,
+        [
+            "nobby-agent",
+            "--model",
+            "hex",
+            "--effort",
+            "high",
+            "--permission",
+            "auto",
+            "Mend the clock on the Watch House."
+        ]
+    );
+}
+
+#[test]
+fn a_runtimes_error_comes_back_with_its_reason() {
+    let nobby = bridge::harness::start("nobby", nobby(&["--fail-program"])).expect("starts");
+    let why = nobby.try_program(&brief()).expect_err("refused");
+    assert_eq!(
+        why,
+        "extension nobby: program: nobby cannot find its agent today"
+    );
+    assert!(nobby.program(&brief()).argv.is_empty());
+}
+
+#[test]
+fn a_line_that_is_not_json_rpc_is_skipped_and_the_next_answer_still_arrives() {
+    let nobby = bridge::harness::start("nobby", nobby(&["--noise"])).expect("starts");
+    assert!(nobby.try_program(&brief()).is_ok());
+}
+
+#[test]
+fn a_child_that_exits_is_started_again_on_the_next_call() {
+    // discover, takes and takes_session_id, then it exits.
+    let nobby = bridge::harness::start("nobby", nobby(&["--exit-after", "3"])).expect("starts");
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while nobby.rpc().running() && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert!(!nobby.rpc().running(), "nobby exited");
+    assert_eq!(nobby.rpc().exits(), 1);
+    assert!(nobby.try_program(&brief()).is_ok());
+    assert!(nobby.rpc().running());
+}
+
+fn start(item: &str) -> Start {
+    Start {
+        program: Program {
+            argv: vec!["cat".into()],
+            env: Vec::new(),
+        },
+        // cat writes nothing where it starts; the crate's own folder is one
+        // no other user makes.
+        cwd: PathBuf::from(env!("CARGO_MANIFEST_DIR")),
+        labels: [("item".to_string(), item.to_string())].into(),
+        machine: None,
+    }
+}
+
+#[test]
+fn a_runner_error_comes_back_as_the_runner_error() {
+    let colon = bridge::runner::start("colon", colon(&[])).expect("starts");
+    let t = TerminalId("colon-99".into());
+    assert_eq!(
+        colon.send(&t, "Ook.", false),
+        Err(RunnerError::Unknown(t.clone()))
+    );
+    let program = Program {
+        argv: vec!["false".into()],
+        env: Vec::new(),
+    };
+    assert_eq!(
+        colon.exec(None, &program),
+        Err(RunnerError::Other("false exited 1".into()))
+    );
+}
+
+#[test]
+fn the_feed_brings_a_terminals_updates_once_the_runner_is_followed() {
+    let colon = bridge::runner::start("colon", colon(&[])).expect("starts");
+    let feed = colon.feed();
+    assert!(!feed.following(), "nothing is followed before follow");
+    colon.follow().expect("follows");
+    assert!(feed.following());
+    assert_eq!(feed.listed(), Some(Vec::new()), "the first list is whole");
+    let t = colon.start(&start("watch#12")).expect("a terminal");
+    colon.poll();
+    let updates = feed.updates();
+    assert!(
+        updates.iter().any(
+            |u| u.terminal == t && u.labels.get("item").map(String::as_str) == Some("watch#12")
+        ),
+        "{updates:?}"
+    );
+    colon.stop(&t).expect("stopped");
+    colon.poll();
+    assert_eq!(feed.latest(&t), Some(Status::Gone));
+}
+
+#[test]
+fn a_runner_child_that_exits_reports_its_terminals_lost() {
+    // discover, start and one poll's four calls, then it exits. Nothing
+    // follows, so no thread polls between them.
+    let colon = bridge::runner::start("colon", colon(&["--exit-after", "6"])).expect("starts");
+    let t = colon.start(&start("watch#13")).expect("a terminal");
+    colon.poll();
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while colon.rpc().running() && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    colon.poll();
+    let feed = colon.feed();
+    let lost: Vec<_> = feed
+        .updates()
+        .into_iter()
+        .filter(|u| u.terminal == t && u.status == Status::Lost)
+        .collect();
+    assert_eq!(lost.len(), 1, "the terminal is lost once");
+    assert_eq!(
+        lost[0].labels.get("item").map(String::as_str),
+        Some("watch#13")
+    );
+}

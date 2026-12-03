@@ -62,6 +62,7 @@ opencode = { path = "crates/services/opencode", default-features = false }
 webhook = { path = "crates/services/webhook", default-features = false }
 jsonl = { path = "crates/services/jsonl", default-features = false }
 postgres = { path = "crates/services/postgres", default-features = false }
+bridge = { path = "crates/services/bridge", default-features = false }
 
 [workspace.lints.rust]
 unsafe_code = "forbid"
@@ -84,7 +85,7 @@ publish.workspace = true
 # (`github::tracker`). `cargo run --no-default-features --features tracker`
 # builds one part alone; scripts/check-mixes builds every mix that matters.
 [features]
-default = ["tracker", "runner", "harness", "codehost", "store", "store-jsonl", "store-postgres", "mike", "tracker-github", "tracker-jira", "tracker-gitlab", "runner-herdr", "runner-tmux", "harness-claude", "harness-codex", "harness-gemini", "harness-opencode", "codehost-github", "codehost-gitlab", "notify", "notify-webhook", "mirror", "mirror-github"]
+default = ["tracker", "runner", "harness", "codehost", "store", "store-jsonl", "store-postgres", "mike", "tracker-github", "tracker-jira", "tracker-gitlab", "runner-herdr", "runner-tmux", "harness-claude", "harness-codex", "harness-gemini", "harness-opencode", "codehost-github", "codehost-gitlab", "notify", "notify-webhook", "mirror", "mirror-github", "harness-bridge", "runner-bridge", "ext-test"]
 tracker = ["dep:tracker"]
 runner = ["dep:runner"]
 harness = ["dep:harness"]
@@ -111,6 +112,13 @@ store-jsonl = ["store", "jsonl/store"]
 # The daemon keeps its state in PostgreSQL.
 store-postgres = ["store", "postgres/store"]
 mirror-github = ["mirror", "github/mirror"]
+# Runtimes and runners from outside the repository: each `[[extension]]` of the
+# machine file, a program spoken to through the subprocess bridge.
+harness-bridge = ["harness", "bridge/harness"]
+runner-bridge = ["runner", "bridge/runner"]
+# `temet-work ext test`, which runs a family's contract checks through the
+# bridge against an extension.
+ext-test = ["dep:temet-work-conformance"]
 
 [dependencies]
 temet-work-core.workspace = true
@@ -142,6 +150,10 @@ opencode = { workspace = true, optional = true }
 webhook = { workspace = true, optional = true }
 jsonl = { workspace = true, optional = true }
 postgres = { workspace = true, optional = true }
+bridge = { workspace = true, optional = true }
+# The contract checks `temet-work ext test` runs; the conformance crate depends
+# on the core and the parts only, and turns on no service's stand-ins.
+temet-work-conformance = { path = "crates/conformance", optional = true }
 # waitid, to stop a child that runs too long while another thread waits on it.
 # uname, for the machine's name, which names the daemon in its database.
 rustix = { workspace = true, features = ["process", "system", "time"] }

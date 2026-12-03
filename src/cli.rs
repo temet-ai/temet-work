@@ -114,9 +114,14 @@ temet-work new REPOSITORY --path P [...]     a person's: creates the repository 
                                             .temet-work/config.toml as the first commit, then
                                             adds it as add does
 temet-work check [--config FILE]            reads the machine file and each project's own file,
-                                            starts nothing, and prints each project, agent and
+                                            starts no agent, and prints each project, agent and
                                             group as it would run; exits 1 naming each value not
-                                            true of this machine
+                                            true of this machine. Its [[extension]] programs are
+                                            started and asked what they are, as at a start
+temet-work ext test PROGRAM [ARG...]        runs the contract checks of the program's family,
+                                            runtime or runner, through the subprocess bridge,
+                                            with no daemon; prints pass, or exits 1 naming the
+                                            check that failed
 temet-work token [--new]                    a person's, on the daemon's machine: make the token a
                                             client presents over TCP (listen in the machine file)
                                             and print its file's path; --new replaces one

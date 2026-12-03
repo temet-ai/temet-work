@@ -34,6 +34,11 @@ claude = { workspace = true, features = ["harness"] }
 codex = { workspace = true, features = ["harness"] }
 gemini = { workspace = true, features = ["harness"] }
 opencode = { workspace = true, features = ["harness"] }
+# The bridge to an extension outside the repository, run against the examples
+# in tests/ext/ (tests/bridge.rs), and the check of each line it exchanges
+# against the committed schema.
+bridge = { workspace = true, features = ["harness", "runner"] }
+jsonschema = { version = "0.33", default-features = false }
 
 [lints]
 workspace = true

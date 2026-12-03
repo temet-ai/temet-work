@@ -461,6 +461,24 @@ pub const KEYS: &[Key] = &[
         "slots",
         "the most issues whose author or reviewer builds there at once; the others wait; no limit when left out",
     ),
+    key(
+        Machine,
+        "extension",
+        "family",
+        "runtime or runner: the setting whose value its id becomes",
+    ),
+    key(
+        Machine,
+        "extension",
+        "id",
+        "a short name, a value of the runtime or runner setting; no runtime or runner of this build's",
+    ),
+    key(
+        Machine,
+        "extension",
+        "command",
+        "the program and its arguments, started when the daemon starts and spoken to in JSON-RPC lines on its standard input and output",
+    ),
     key(Machine, "group", "id", "a short name"),
     key(
         Machine,

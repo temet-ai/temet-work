@@ -19,6 +19,11 @@ const LIVE_ONLY: [(&str, &str); 1] = [
     ("herdr", "runner"),
 ];
 
+/// The services whose runs of both its families' contracts are in a file of
+/// their own, with the file: the subprocess bridge, run against the example
+/// extensions with each line it exchanges checked against the schema.
+const OWN_FILE: [(&str, &str); 1] = [("bridge", "bridge.rs")];
+
 #[test]
 fn every_service_runs_the_contract_of_each_family_it_serves() {
     let cargo = std::env::var("CARGO").unwrap_or_else(|_| "cargo".into());
@@ -49,6 +54,8 @@ fn every_service_runs_the_contract_of_each_family_it_serves() {
             pairs += 1;
             let file = if LIVE_ONLY.contains(&(name, family)) {
                 "live.rs".to_string()
+            } else if let Some((_, own)) = OWN_FILE.iter().find(|(s, _)| *s == name) {
+                own.to_string()
             } else {
                 format!("{family}.rs")
             };

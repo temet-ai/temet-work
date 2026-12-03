@@ -56,6 +56,22 @@ pub struct Config {
     pub settings: Option<toml::Table>,
     /// Machines with a limit on their work disk or their build slots.
     pub machines: Vec<MachineConf>,
+    /// Runtimes and runners from outside the repository, each a program the
+    /// daemon starts and speaks to through a bridge. Read when the daemon
+    /// starts.
+    pub extensions: Vec<ExtensionConf>,
+}
+
+/// One `[[extension]]`: a runtime or a runner from outside the repository,
+/// whose id becomes a value of the `runtime` or `runner` setting.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ExtensionConf {
+    /// `runtime` or `runner`.
+    pub family: String,
+    /// Its id, a plain name.
+    pub id: String,
+    /// The program and its arguments.
+    pub command: Vec<String>,
 }
 
 /// One `[[machine]]`: this machine (`local`) or another with a checkout, the
@@ -759,7 +775,7 @@ impl Config {
                             .clone(),
                     );
                 }
-                "project" | "area" | "milestone" | "agent" | "group" | "machine" => {}
+                "project" | "area" | "milestone" | "agent" | "group" | "machine" | "extension" => {}
                 other => return Err(files::unknown(File::Machine, "", other)),
             }
         }
@@ -817,8 +833,65 @@ impl Config {
             config.groups.push(Self::group(g)?);
         }
         config.machines = Self::machines(&table, &config.projects)?;
+        config.extensions = Self::extensions(&table)?;
         config.check()?;
         Ok(config)
+    }
+
+    /// The `[[extension]]` entries: a family of `runtime` or `runner`, a plain
+    /// id given once, and a command of at least the program.
+    fn extensions(table: &toml::Table) -> Result<Vec<ExtensionConf>, String> {
+        let mut out: Vec<ExtensionConf> = Vec::new();
+        for e in entries(table, "extension")? {
+            let id = id_of(e, "extension")?;
+            let at = format!("[[extension]] {id}");
+            only(e, "extension", &["family", "id", "command"], &at)?;
+            if !plain_name(&id) {
+                return Err(format!(
+                    "{at}: the id is not a plain name: it is a value of the runtime or runner \
+                     setting, so it takes letters, digits, -, _ and ., and starts with a letter \
+                     or digit"
+                ));
+            }
+            if out.iter().any(|o| o.id == id) {
+                return Err(format!("{at} is listed twice"));
+            }
+            let family = needed(e, "extension", "family", &at)?;
+            if !matches!(family.as_str(), "runtime" | "runner") {
+                return Err(format!(
+                    "{at} family is runtime or runner, not \"{family}\""
+                ));
+            }
+            let command: Vec<String> = match e.get("command") {
+                Some(toml::Value::Array(items)) => items
+                    .iter()
+                    .map(|v| {
+                        v.as_str()
+                            .map(String::from)
+                            .ok_or_else(|| format!("{at} command is a list of strings"))
+                    })
+                    .collect::<Result<_, _>>()?,
+                Some(_) => return Err(format!("{at} command is a list of strings")),
+                None => {
+                    return Err(format!(
+                        "{at} has no command: {}",
+                        files::comment(File::Machine, "extension", "command")
+                    ));
+                }
+            };
+            if command.first().is_none_or(|p| p.is_empty()) {
+                return Err(format!(
+                    "{at} command names no program: it is the program and its arguments, \
+                     such as [\"/home/vimes/bin/nobby\"]"
+                ));
+            }
+            out.push(ExtensionConf {
+                family,
+                id,
+                command,
+            });
+        }
+        Ok(out)
     }
 
     fn project(p: &toml::Table) -> Result<ProjectConf, String> {
