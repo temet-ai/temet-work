@@ -171,11 +171,9 @@ fn imported_refusal(machine: &MachineId, s: &ImportedStep) -> Result<(), String>
 
 /// Whether `a` and `b` are one step but for their version.
 fn same_but_version(a: &IssueStep, b: &IssueStep) -> bool {
-    a.version == b.version || {
-        let mut a = a.clone();
-        a.version = b.version;
-        a == *b
-    }
+    let mut a = a.clone();
+    a.version = b.version;
+    a == *b
 }
 
 /// Why a change or an end with `expect` is refused: the step is no longer
@@ -677,15 +675,34 @@ impl World {
         self.steps.insert(key, step.clone());
     }
 
-    /// Keeps every step of `issue` as an import gave them: the leases of
-    /// those still open stay as they were.
+    /// Keeps every step of `issue` as an import gave them. The lease this
+    /// daemon holds of each open step goes with it to its new number: an
+    /// imported step's by the machine and number it had there (`was`), and a
+    /// step started on the daemon's by its number, which no import changes.
     pub(crate) fn keep_imported(&mut self, issue: &IssueId, steps: &[IssueStep]) {
+        let held: Vec<(Option<WasStep>, u32, u64)> = self
+            .steps_on(issue)
+            .filter_map(|s| {
+                let lease = self.leases.of(&(issue.clone(), s.step))?;
+                Some((s.was.clone(), s.step, lease))
+            })
+            .collect();
         self.steps.retain(|(i, _), _| i != issue);
-        let numbers: BTreeSet<u32> = steps.iter().map(|s| s.step).collect();
-        self.leases
-            .retain(|(i, n)| i != issue || numbers.contains(n));
+        self.leases.retain(|(i, _)| i != issue);
         for s in steps {
             self.keep_step(s);
+            let key = (issue.clone(), s.step);
+            if self.leases.of(&key).is_none() {
+                continue;
+            }
+            let kept = held.iter().find(|(was, n, _)| match (&s.was, was) {
+                (Some(now), Some(before)) => now == before,
+                (None, None) => *n == s.step,
+                _ => false,
+            });
+            if let Some((_, _, lease)) = kept {
+                self.leases.raise(&key, *lease);
+            }
         }
     }
 }

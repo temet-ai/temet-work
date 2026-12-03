@@ -1036,10 +1036,25 @@ fn an_import_that_numbers_a_step_again_gives_it_a_version_no_earlier_read_matche
         &import("pseudopolis", vec![imported(1, "build", 200)]),
     )
     .expect("taken");
+    // Morpork's step is changed once, so both are at version 2.
+    run(
+        &mut w,
+        &Command::ChangeStep {
+            issue: six.clone(),
+            step: 1,
+            set: body(json!({"acted": true})),
+            expect: None,
+        },
+    )
+    .expect("changed");
     let read: Vec<(u32, u64)> = w.steps_on(&six).map(|s| (s.step, s.version)).collect();
-    assert_eq!(read.len(), 2);
-    // Quirm's earlier step moves morpork's to 2 and pseudopolis's to 3.
+    assert_eq!(read, vec![(1, 2), (2, 2)]);
+    // Quirm's earlier step moves morpork's to 2 and pseudopolis's to 3, each
+    // at a version above every one read.
     run(&mut w, &import("quirm", vec![imported(1, "refine", 50)])).expect("taken");
+    for s in w.steps_on(&six) {
+        assert!(s.version > 2, "step {} at version {}", s.step, s.version);
+    }
     for (step, version) in read {
         let why = run(
             &mut w,
@@ -1084,4 +1099,60 @@ fn an_imported_open_step_holds_a_lease_and_ends_as_lost_when_not_renewed() {
         matches!(&lapsed[..], [Event::StepLost { step }] if step.step == 1),
         "{lapsed:?}"
     );
+}
+
+#[test]
+fn an_import_that_moves_a_renewed_step_moves_its_lease_with_it() {
+    let six = issue("ankh", "6");
+    let mut host = Host::new(world(), Vec::new());
+    let import = |from: &str, step: ImportedStep| Command::ImportSteps {
+        issue: six.clone(),
+        machine: machine(from),
+        steps: vec![step],
+    };
+    let mut open = imported(1, "plan", 100);
+    open.ended_ms = None;
+    open.result = None;
+    let answer = |host: &mut Host, now_ms: u64, command: &Command| {
+        host.step_command(now_ms, None, command)
+            .expect("a step command")
+            .expect("logged")
+    };
+    answer(&mut host, T0, &import("morpork", open));
+    flushed(&mut host, T0);
+    // Renewed at two minutes, its lease runs to five; its record says three.
+    host.renew_steps(
+        T0 + 120_000,
+        &machine("morpork"),
+        &[StepRef {
+            issue: six.clone(),
+            step: 1,
+        }],
+    )
+    .expect("renewed");
+    // Quirm's earlier step moves it to number 2.
+    answer(
+        &mut host,
+        T0 + 150_000,
+        &import("quirm", imported(7, "refine", 50)),
+    );
+    let w = host.world();
+    assert_eq!(w.steps[&(six.clone(), 2)].stage, "plan");
+    assert_eq!(
+        w.steps[&(six.clone(), 2)].until_ms,
+        Some(T0 + STEP_LEASE_MS)
+    );
+    assert_eq!(
+        w.leases.of(&(six.clone(), 2)),
+        Some(T0 + 120_000 + STEP_LEASE_MS)
+    );
+    assert_eq!(
+        w.leases.of(&(six.clone(), 1)),
+        None,
+        "quirm's step has none"
+    );
+    // Past the record's lease and inside the renewed one, nothing is lost.
+    let (events, _) = flushed(&mut host, T0 + 240_000);
+    assert_eq!(lost(&events), 0, "{events:?}");
+    assert!(host.world().steps[&(six, 2)].is_open());
 }
