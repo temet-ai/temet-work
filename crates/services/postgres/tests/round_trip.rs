@@ -518,6 +518,61 @@ fn a_commit_waits_on_a_stream_another_writer_holds_and_reads_its_number_after() 
 }
 
 #[test]
+fn a_step_written_on_an_issue_another_daemon_wrote_past_keeps_no_row() {
+    use store::core::ids::MachineId;
+    use store::core::model::{IssueStep, StepKind};
+    let db = Db::new();
+    let vimes = db.store("vimes");
+    let carrot = db.store("carrot");
+    let twelve = IssueId::new("ankh", "12");
+    let started = IssueStep {
+        issue: twelve.clone(),
+        step: 1,
+        stage: "plan".into(),
+        kind: StepKind::Session,
+        machine: MachineId::new("morpork"),
+        started_ms: 1_764_770_000_000,
+        ended_ms: None,
+        until_ms: Some(1_764_770_180_000),
+        result: None,
+        version: 1,
+        again: false,
+        was: None,
+        body: serde_json::Map::new(),
+    };
+    let mut changed = started.clone();
+    changed.body.insert("acted".into(), serde_json::json!(true));
+    changed.version = 2;
+    let (made, _) = made(vec![
+        vec![Event::StepStarted { step: started }],
+        vec![Event::StepChanged { step: changed }],
+    ]);
+    // Both start on the empty store; vimes writes the step, and carrot, which
+    // has not applied it, changes it: the steps row is written by the same
+    // statement as the event, behind the issue stream's number.
+    block_on(carrot.load()).expect("a load");
+    block_on(vimes.commit(made[..1].to_vec())).expect("the start");
+    let refused = block_on(carrot.commit(made[1..].to_vec())).expect_err("a stale commit");
+    assert!(
+        refused.0.contains("stale") && refused.0.contains("issue ankh#12 is at 1, not at 0"),
+        "{refused}"
+    );
+    let mut conn = db.conn();
+    let version: i64 = db
+        .rt
+        .block_on(
+            sqlx::query(
+                "SELECT (body ->> 'version')::bigint AS v FROM temet_work.steps
+                 WHERE issue = 'ankh#12' AND step = 1",
+            )
+            .fetch_one(&mut conn),
+        )
+        .expect("the row")
+        .get("v");
+    assert_eq!(version, 1, "a stale commit wrote the steps row");
+}
+
+#[test]
 fn steps_survive_a_restart_and_a_projects_open_steps_come_in_one_query() {
     use store::core::ids::MachineId;
     use store::core::model::{IssueStep, StepKind, StepResult};
@@ -542,6 +597,7 @@ fn steps_survive_a_restart_and_a_projects_open_steps_come_in_one_query() {
         ended_ms: None,
         until_ms: Some(1_764_770_180_000 + u64::from(n)),
         result: None,
+        version: 1,
         again: false,
         was: None,
         body: serde_json::json!({"prompt": "Sam Vimes walks the beat"})

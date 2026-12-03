@@ -1525,6 +1525,10 @@ pub struct IssueStep {
     pub until_ms: Option<u64>,
     /// How it ended; none while it runs.
     pub result: Option<StepResult>,
+    /// 1 at its start, and one more at each change, its end and its loss;
+    /// a renewal leaves it. A client that must not overwrite what it has
+    /// not read sends the one it read as `expect`.
+    pub version: u64,
     /// Whether a person asked to run the stage again.
     #[serde(default)]
     pub again: bool,

@@ -543,6 +543,7 @@ mod tests {
                     result: Some(::store::core::model::StepResult::Failed(
                         "the clacks went down".into(),
                     )),
+                    version: 1,
                     again: true,
                     was: Some(::store::core::model::WasStep {
                         machine: MachineId::new("mac"),

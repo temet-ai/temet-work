@@ -535,6 +535,7 @@ fn a_follower_hears_a_step_another_client_started() {
         machine: MachineId::new(machine),
         body: serde_json::Map::new(),
         again: false,
+        expect: None,
     };
     let (reply, _) = timed(&at, start("morpork"));
     let Reply::Steps { steps } = &reply else {

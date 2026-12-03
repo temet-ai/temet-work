@@ -327,6 +327,10 @@ pub enum Command {
         /// Whether a person asked to run the stage again.
         #[serde(default)]
         again: bool,
+        /// The number of the stage's last step the client read, 0 for none:
+        /// the start is refused unless it is still the stage's last.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        expect: Option<u32>,
     },
     /// Sets top-level fields of a step's body; `null` removes one, and a
     /// field it does not name stays. It applies after the step has ended too.
@@ -337,6 +341,10 @@ pub enum Command {
         step: u32,
         /// The fields to set, or to remove with `null`.
         set: serde_json::Map<String, serde_json::Value>,
+        /// The step's `version` the client read: the change is refused
+        /// unless the step is still at it.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        expect: Option<u64>,
     },
     /// Ends a step with its result.
     EndStep {
@@ -346,6 +354,10 @@ pub enum Command {
         step: u32,
         /// How it ended.
         result: crate::model::StepResult,
+        /// The step's `version` the client read: the end is refused unless
+        /// the step is still at it.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        expect: Option<u64>,
     },
     /// Renews the lease of each step a machine still runs, three minutes on
     /// from now. It makes no event.

@@ -75,6 +75,18 @@ fn body_refusal(body: &Map<String, Value>) -> Result<(), String> {
     Ok(())
 }
 
+/// Why a change or an end with `expect` is refused: the step is no longer
+/// at the version the client read.
+fn version_refusal(kept: &IssueStep, expect: Option<u64>) -> Result<(), String> {
+    match expect {
+        Some(expect) if expect != kept.version => Err(format!(
+            "step {} of {} is at version {}, not {expect}",
+            kept.step, kept.issue, kept.version
+        )),
+        _ => Ok(()),
+    }
+}
+
 /// The name a refusal gives a step.
 fn named(step: &IssueStep) -> String {
     format!(
@@ -122,6 +134,7 @@ impl World {
             machine,
             body,
             again,
+            expect,
         } = command
         else {
             return Err(format!("{} is not start_step", command.name()));
@@ -133,6 +146,16 @@ impl World {
         body_refusal(body)?;
         let now_ms = self.clock.now_ms;
         let of_stage = || self.steps_on(issue).filter(|s| s.stage == *stage);
+        // A compare-and-set: the client read the stage's last step as
+        // `expect`, or none when 0, and the start is refused unless it still is.
+        let last = of_stage().map(|s| s.step).max().unwrap_or(0);
+        if let Some(expect) = *expect
+            && expect != last
+        {
+            return Err(format!(
+                "the last step of stage {stage} on {issue} is {last}, not {expect}"
+            ));
+        }
         if let Some(running) = of_stage().find(|s| s.holds(now_ms)) {
             return Err(format!(
                 "{} runs, and its lease holds until {}: a stage runs one step at a time",
@@ -160,6 +183,7 @@ impl World {
             ended_ms: None,
             until_ms: Some(now_ms + STEP_LEASE_MS),
             result: None,
+            version: 1,
             again: *again,
             was: None,
             body: body.clone(),
@@ -169,11 +193,18 @@ impl World {
     /// What a `change_step` from `by` makes of its step, or why it is
     /// refused.
     pub fn change_step(&self, by: Option<&AgentId>, command: &Command) -> Result<Changed, String> {
-        let Command::ChangeStep { issue, step, set } = command else {
+        let Command::ChangeStep {
+            issue,
+            step,
+            set,
+            expect,
+        } = command
+        else {
             return Err(format!("{} is not change_step", command.name()));
         };
         self.step_write_refusal(by, command, issue)?;
         let kept = self.step_on(issue, *step)?;
+        version_refusal(kept, *expect)?;
         let mut changed = kept.clone();
         for (k, v) in set {
             if v.is_null() {
@@ -186,6 +217,7 @@ impl World {
         Ok(if changed == *kept {
             Changed::Same(changed)
         } else {
+            changed.version += 1;
             Changed::Kept(changed)
         })
     }
@@ -198,12 +230,14 @@ impl World {
             issue,
             step,
             result,
+            expect,
         } = command
         else {
             return Err(format!("{} is not end_step", command.name()));
         };
         self.step_write_refusal(by, command, issue)?;
         let kept = self.step_on(issue, *step)?;
+        version_refusal(kept, *expect)?;
         match &kept.result {
             Some(r) if r == result => Ok(Changed::Same(kept.clone())),
             Some(r) => Err(format!(
@@ -215,6 +249,7 @@ impl World {
                 let mut ended = kept.clone();
                 ended.ended_ms = Some(self.clock.now_ms.max(kept.started_ms));
                 ended.result = Some(result.clone());
+                ended.version += 1;
                 Ok(Changed::Kept(ended))
             }
         }
@@ -260,6 +295,7 @@ impl World {
                 ended_ms: s.ended_ms,
                 until_ms: None,
                 result: s.result.clone(),
+                version: 1,
                 again: false,
                 was: Some(WasStep {
                     machine: machine.clone(),
@@ -358,6 +394,7 @@ impl World {
                 let mut lost = s.clone();
                 lost.ended_ms = Some(now_ms.max(s.started_ms));
                 lost.result = Some(StepResult::Lost(()));
+                lost.version += 1;
                 Event::StepLost { step: lost }
             })
             .collect()

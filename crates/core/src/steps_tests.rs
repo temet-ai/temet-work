@@ -64,6 +64,7 @@ fn start(on: &IssueId, stage: &str, from: &str, again: bool) -> Command {
         machine: machine(from),
         body: body(json!({"prompt": "Sam Vimes walks the beat", "tab": 3})),
         again,
+        expect: None,
     }
 }
 
@@ -112,6 +113,7 @@ fn a_start_within_a_minute_of_the_stages_last_is_refused_unless_again() {
             issue: six.clone(),
             step: one.step,
             result: StepResult::Failed("the clacks went down".into()),
+            expect: None,
         },
     )
     .expect("ended");
@@ -165,6 +167,7 @@ fn a_change_to_one_field_keeps_the_others_and_applies_after_the_end() {
         issue: six.clone(),
         step: one.step,
         set: body(set),
+        expect: None,
     };
     let Some(Event::StepChanged { step }) =
         run(&mut w, &change(json!({"stale": true}))).expect("taken")
@@ -188,6 +191,7 @@ fn a_change_to_one_field_keeps_the_others_and_applies_after_the_end() {
             issue: six.clone(),
             step: one.step,
             result: StepResult::Note("0193a0c4-5b6e-7f00-8000-000000000001".into()),
+            expect: None,
         },
     )
     .expect("ended");
@@ -209,6 +213,7 @@ fn a_change_to_one_field_keeps_the_others_and_applies_after_the_end() {
         issue: six.clone(),
         step: one.step,
         result,
+        expect: None,
     };
     assert_eq!(
         run(&mut w, &end(kept.result.clone().expect("a result"))).expect("taken"),
@@ -249,6 +254,7 @@ fn a_step_not_renewed_for_three_minutes_ends_as_lost() {
     let mut lost = left.clone();
     lost.ended_ms = Some(T0 + STEP_LEASE_MS);
     lost.result = Some(StepResult::Lost(()));
+    lost.version = 2;
     assert_eq!(lapsed, vec![Event::StepLost { step: lost.clone() }]);
     for e in &lapsed {
         w.apply(e);
@@ -408,6 +414,7 @@ fn an_agents_start_is_refused_and_so_is_an_issue_not_held_or_a_body_over_64_kb()
         machine: machine("morpork"),
         body: body(json!({"prompt": "x".repeat(STEP_BODY_BYTES)})),
         again: false,
+        expect: None,
     };
     let bytes = STEP_BODY_BYTES + r#"{"prompt":""}"#.len();
     let why = run(&mut w, &big).expect_err("refused");
@@ -430,6 +437,7 @@ fn a_projects_open_steps_are_read_in_one_answer() {
             issue: issue("ankh", "7"),
             step: 1,
             result: StepResult::Stopped(()),
+            expect: None,
         },
     )
     .expect("ended");
@@ -506,6 +514,7 @@ fn the_wire_forms_are_the_contracts() {
         ended_ms: None,
         until_ms: Some(180_001),
         result: None,
+        version: 1,
         again: false,
         was: Some(WasStep {
             machine: machine("mac"),
@@ -517,7 +526,7 @@ fn the_wire_forms_are_the_contracts() {
         steps: vec![step.clone()],
     };
     let text = format!(
-        r#"{{"reply":"steps","steps":[{{"issue":{i},"step":2,"stage":"plan","kind":"session","machine":"omit","started_ms":1,"ended_ms":null,"until_ms":180001,"result":null,"again":false,"was":{{"machine":"mac","step":7}},"body":{{"tab":3}}}}]}}"#
+        r#"{{"reply":"steps","steps":[{{"issue":{i},"step":2,"stage":"plan","kind":"session","machine":"omit","started_ms":1,"ended_ms":null,"until_ms":180001,"result":null,"version":1,"again":false,"was":{{"machine":"mac","step":7}},"body":{{"tab":3}}}}]}}"#
     );
     assert_eq!(serde_json::to_string(&reply).expect("json"), text);
     let back: Reply = serde_json::from_str(&text).expect("a reply");
@@ -532,4 +541,85 @@ fn the_wire_forms_are_the_contracts() {
     ] {
         assert_eq!(news(&e), Some(reply.clone()));
     }
+}
+
+#[test]
+fn a_start_is_refused_unless_the_stages_last_step_is_the_one_the_client_read() {
+    let mut w = world();
+    let six = issue("ankh", "6");
+    let with = |expect: u32, again: bool| {
+        let mut c = start(&six, "plan", "morpork", again);
+        if let Command::StartStep { expect: e, .. } = &mut c {
+            *e = Some(expect);
+        }
+        c
+    };
+    let one = started(&mut w, &with(0, false));
+    run(
+        &mut w,
+        &Command::EndStep {
+            issue: six.clone(),
+            step: one.step,
+            result: StepResult::Stopped(()),
+            expect: None,
+        },
+    )
+    .expect("ended");
+    // Another stage's step is not the plan stage's last.
+    started(&mut w, &start(&six, "review", "morpork", false));
+    let steps = w.steps.clone();
+    let why = run(&mut w, &with(0, true)).expect_err("refused");
+    assert_eq!(why, "the last step of stage plan on ankh#6 is 1, not 0");
+    assert_eq!(w.steps, steps, "a refused start changes nothing");
+    assert_eq!(started(&mut w, &with(1, true)).step, 3);
+}
+
+#[test]
+fn a_change_or_an_end_is_refused_unless_the_step_is_at_the_version_the_client_read() {
+    let mut w = world();
+    let six = issue("ankh", "6");
+    let one = started(&mut w, &start(&six, "plan", "morpork", false));
+    assert_eq!(one.version, 1);
+    let change = |expect: u64| Command::ChangeStep {
+        issue: six.clone(),
+        step: one.step,
+        set: body(json!({"stale": true})),
+        expect: Some(expect),
+    };
+    let Some(Event::StepChanged { step }) = run(&mut w, &change(1)).expect("taken") else {
+        panic!("no change")
+    };
+    assert_eq!(step.version, 2);
+    let steps = w.steps.clone();
+    let why = run(&mut w, &change(1)).expect_err("refused");
+    assert_eq!(why, "step 1 of ankh#6 is at version 2, not 1");
+    let end = |expect: u64| Command::EndStep {
+        issue: six.clone(),
+        step: one.step,
+        result: StepResult::Stopped(()),
+        expect: Some(expect),
+    };
+    let why = run(&mut w, &end(1)).expect_err("refused");
+    assert_eq!(why, "step 1 of ankh#6 is at version 2, not 1");
+    assert_eq!(w.steps, steps, "a refused change or end changes nothing");
+    let Some(Event::StepEnded { step }) = run(&mut w, &end(2)).expect("taken") else {
+        panic!("no end")
+    };
+    assert_eq!(step.version, 3);
+    // A renewal leaves the version; a loss moves it on.
+    let two = started(&mut w, &start(&six, "review", "morpork", false));
+    w.renew_steps(
+        T0 + 60_000,
+        &machine("morpork"),
+        &[StepRef {
+            issue: six.clone(),
+            step: two.step,
+        }],
+    );
+    assert_eq!(w.steps[&(six.clone(), two.step)].version, 1);
+    let lost = w.lapsed_steps(T0 + 60_000 + STEP_LEASE_MS);
+    assert!(
+        matches!(&lost[..], [Event::StepLost { step }] if step.version == 2),
+        "{lost:?}"
+    );
 }

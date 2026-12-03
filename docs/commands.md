@@ -1161,20 +1161,36 @@ relay`, or over TCP with the token. Times are in milliseconds since 1970.
 `start_step` gives the step the issue's next number, from 1, and answers it:
 
 ```
-{"reply":"steps","steps":[{"issue":{"project":"ankh","key":"6"},"step":1,"stage":"plan","kind":"session","machine":"morpork","started_ms":1764770000000,"ended_ms":null,"until_ms":1764770180000,"result":null,"again":false,"was":null,"body":{"tab":3}}]}
+{"reply":"steps","steps":[{"issue":{"project":"ankh","key":"6"},"step":1,"stage":"plan","kind":"session","machine":"morpork","started_ms":1764770000000,"ended_ms":null,"until_ms":1764770180000,"result":null,"version":1,"again":false,"was":null,"body":{"tab":3}}]}
 ```
 
 `stage` is the client's own name for the stage, compared as it is. `kind` is `session` or
 `command`. `again` is `true` when a person asked to run the stage again. A start is refused,
 naming the step in the way (`step 1`), while a step of the same stage on the issue has no
 result and its `until_ms` has not passed; and, unless `again`, when the stage's last step
-started under 60 s ago. A new step's `until_ms` is its start plus three minutes.
+started under 60 s ago. A new step's `until_ms` is its start plus three minutes. `version` is
+1 at the start and goes up by one at each change, at the end and at a loss; a renewal leaves it.
 
 `change_step` sets top-level fields of the step's body; `null` removes one, and a field it does
 not name stays. It still applies after the step has ended. `end_step` ends the step with its
 result: `{"note":"<id>"}`, `{"lost":null}`, `{"stopped":null}` or `{"failed":"why"}`. A step ends
 once; the same result again changes nothing, and another is refused. Both answer a `steps`
 reply with the one step.
+
+A client that must not overwrite what it has not read adds `expect`. On `change_step` and
+`end_step` it is the `version` of the step the client read; on `start_step` it is the number
+of the stage's last step the client read, or `0` for none. When that is no longer so, nothing
+changes and the command is refused with what changed:
+
+```
+{"by":null,"command":{"command":"change_step","issue":{"project":"ankh","key":"6"},"step":1,"set":{"acted":true},"expect":1}}
+{"reply":"refused","why":"step 1 of ankh#6 is at version 2, not 1"}
+{"by":null,"command":{"command":"start_step","issue":{"project":"ankh","key":"6"},"stage":"plan","kind":"session","machine":"morpork","body":{},"again":true,"expect":0}}
+{"reply":"refused","why":"the last step of stage plan on ankh#6 is 1, not 0"}
+```
+
+Without `expect` the rules above hold as they are. The daemon that holds the issue's claim
+makes the comparison, against the steps it holds.
 
 `renew_steps` is the machine's word that it still runs the steps it names. It sets each one's
 `until_ms` three minutes on, answers `done` naming the steps it renewed and why it renewed any

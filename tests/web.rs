@@ -562,16 +562,19 @@ fn commands() -> Vec<Command> {
             machine: temet_work_core::ids::MachineId::new("morpork"),
             body: serde_json::Map::new(),
             again: false,
+            expect: None,
         },
         Command::ChangeStep {
             issue: issue(),
             step: 1,
             set: serde_json::Map::new(),
+            expect: None,
         },
         Command::EndStep {
             issue: issue(),
             step: 1,
             result: temet_work_core::model::StepResult::Stopped(()),
+            expect: None,
         },
         Command::RenewSteps {
             machine: temet_work_core::ids::MachineId::new("morpork"),
