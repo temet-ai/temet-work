@@ -1617,8 +1617,11 @@ pub struct ImportedStep {
     pub body: serde_json::Map<String, serde_json::Value>,
 }
 
-/// The most bytes a step's body takes, as JSON.
-pub const STEP_BODY_BYTES: usize = 64 * 1024;
+/// The most bytes a step's body takes, as JSON: as many as a note's text
+/// ([`NOTE_BYTES`]), since a body holds what its client keeps of the step,
+/// such as the context a stage was started with. The cap was 64 KiB until
+/// 3 Dec 2026, and TemeT's steps of 69 to 132 KB were refused under it.
+pub const STEP_BODY_BYTES: usize = NOTE_BYTES;
 
 /// How long a step's lease runs from its start or its last renewal.
 pub const STEP_LEASE_MS: u64 = 3 * 60 * 1000;
