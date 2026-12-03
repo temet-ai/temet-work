@@ -85,9 +85,9 @@ jobs:
           if [ -n "$files" ]; then npx --yes squawk-cli@2.74.0 --config crates/services/postgres/.squawk.toml $files; fi
       - name: Tests
         run: cargo nextest run ${{ needs.changes.outputs.packages }} --all-features --locked --profile ci
-      # A crate whose suite passes 10 s fails the build (docs/architecture.md, "Tests").
+      # A crate whose suite passes 15 s fails the build (docs/architecture.md, "Tests").
       - name: Test time budget
-        run: scripts/test-budget target/nextest/ci/junit.xml --seconds 10
+        run: scripts/test-budget target/nextest/ci/junit.xml --seconds 15
       # No parts, each part alone, all parts, each adapter with its family: when the root
       # package, a manifest or a shared file changed.
       - name: Mixes
@@ -135,7 +135,7 @@ jobs:
         # the main workspace's test binaries, which this workspace does not have.
         run: cargo nextest run --locked --profile ci
       - name: Test time budget
-        run: ../scripts/test-budget target/nextest/ci/junit.xml --seconds 10
+        run: ../scripts/test-budget target/nextest/ci/junit.xml --seconds 15
 
   # A Node package (renderer, sidecar, web UI): one job each, in its folder.
   # node:

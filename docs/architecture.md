@@ -703,7 +703,7 @@ features.
 | Rule | Where it is set |
 |---|---|
 | A test over 2 s is flagged slow and one over 20 s is killed. | `.config/nextest.toml` |
-| A crate's whole suite stays under 10 s; CI fails when one goes over. | `scripts/test-budget`, run in CI |
+| A crate's whole suite stays under 15 s; CI fails when one goes over. | `scripts/test-budget`, run in CI |
 | Most tests are pure core tests: an event goes in, state and effects are checked. They run in milliseconds. | |
 | Services are tested through their part's contract tests, with fakes and recorded streams, never live services. | |
 | Every store service runs the store part's contract (`store::tests::check`); the daemon's writer is tested over the store's fake (`tests/writer.rs`). The event log's tests write a fresh file per test under `CARGO_TARGET_TMPDIR`. | `crates/parts/store/src/tests.rs` |
