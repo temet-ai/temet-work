@@ -127,7 +127,7 @@ pub fn held(world: &World) -> Option<String> {
 }
 
 /// The line that lists each account whose usage limit has not reset, with the
-/// reset its agent's error gave: `Limits: claude on local until 2026-11-27
+/// reset its agent's error gave: `Limits: hex on local until 2026-11-27
 /// 17:40 UTC`. No agent starts on one until a minute after that time. None
 /// while no account is limited.
 pub fn limits(world: &World) -> Option<String> {

@@ -95,18 +95,18 @@ fn errored(agent: &str, resets_ms: Option<u64>) -> Event {
     }
 }
 
-fn claude_on(machine: &str) -> Account {
+fn hex_on(machine: &str) -> Account {
     Account {
-        runtime: "claude".into(),
+        runtime: "hex".into(),
         machine: MachineId::new(machine),
     }
 }
 
-/// The watch's refiner on ankh#1, running claude on this machine, whose turn
+/// The watch's refiner on ankh#1, running hex on this machine, whose turn
 /// ended on the limit at 16:40; the events, each at its time.
 fn limited() -> Vec<(u64, Event)> {
     vec![
-        (AT_1640 - 10 * MINUTE, group("watch", "ankh", "claude")),
+        (AT_1640 - 10 * MINUTE, group("watch", "ankh", "hex")),
         (AT_1640 - 10 * MINUTE, sync("ankh", "1", 1)),
         (
             AT_1640 - 10 * MINUTE,
@@ -115,7 +115,7 @@ fn limited() -> Vec<(u64, Event)> {
                 "watch",
                 Role::Refiner,
                 issue("ankh", "1"),
-                "claude",
+                "hex",
                 LOCAL,
             ),
         ),
@@ -150,17 +150,17 @@ fn a_limit_error_limits_its_runtime_on_its_machine() {
     assert_eq!(
         w.limits,
         BTreeMap::from([(
-            claude_on(LOCAL),
+            hex_on(LOCAL),
             Limit {
                 resets_ms: AT_1740,
                 opens_ms: AT_1740 + MINUTE,
             }
         )])
     );
-    // Other runtimes here and claude elsewhere are not limited.
+    // Other runtimes here and hex elsewhere are not limited.
     for (agent, runtime, machine, key) in [
-        ("refiner-2", "codex", LOCAL, "2"),
-        ("refiner-3", "claude", "mac", "3"),
+        ("refiner-2", "omnian", LOCAL, "2"),
+        ("refiner-3", "hex", "mac", "3"),
     ] {
         w.apply_at(AT_1640, &sync("ankh", key, 2));
         w.apply_at(
@@ -182,19 +182,19 @@ fn a_limit_error_limits_its_runtime_on_its_machine() {
     // A second error with an earlier reset keeps the later opening.
     w.apply_at(AT_1640 + MINUTE, &errored("refiner-3", Some(AT_1640)));
     assert_eq!(
-        w.limits[&claude_on("mac")].opens_ms,
+        w.limits[&hex_on("mac")].opens_ms,
         AT_1640 + 2 * MINUTE,
         "the error came after its reset: a minute from the error"
     );
     w.apply_at(AT_1640 + MINUTE, &errored("refiner-1", Some(AT_1640)));
-    assert_eq!(w.limits[&claude_on(LOCAL)].opens_ms, AT_1740 + MINUTE);
+    assert_eq!(w.limits[&hex_on(LOCAL)].opens_ms, AT_1740 + MINUTE);
     // Once the agent was continued after this reset, the same limit coming
     // back records nothing.
     let mut w = world_at(&limited());
     w.apply_at(
         AT_1740 + MINUTE,
         &Event::LimitReset {
-            account: claude_on(LOCAL),
+            account: hex_on(LOCAL),
             opens_ms: AT_1740 + MINUTE,
         },
     );
@@ -216,22 +216,22 @@ fn a_reset_already_passed_holds_the_account_a_minute_from_the_error() {
     let late = AT_1740 + MINUTE / 2;
     events.push((late, errored("refiner-1", Some(AT_1740))));
     let w = world_at(&events);
-    assert_eq!(w.limits[&claude_on(LOCAL)].opens_ms, late + MINUTE);
+    assert_eq!(w.limits[&hex_on(LOCAL)].opens_ms, late + MINUTE);
     // Without a time, the opening is a minute from the reset.
     let mut w = World::default();
     for (_, e) in &events {
         w.apply(e);
     }
-    assert_eq!(w.limits[&claude_on(LOCAL)].opens_ms, AT_1740 + MINUTE);
+    assert_eq!(w.limits[&hex_on(LOCAL)].opens_ms, AT_1740 + MINUTE);
 }
 
 #[test]
 fn starts_on_a_limited_account_wait_for_the_reset() {
     let mut events = limited();
-    events.push((AT_1640, group("klatch", "klatch", "codex")));
+    events.push((AT_1640, group("klatch", "klatch", "omnian")));
     let mut w = world_at(&events);
-    // ankh#2 is taken for refining, but its claude refiner waits; klatch#1's
-    // codex refiner starts.
+    // ankh#2 is taken for refining, but its hex refiner waits; klatch#1's
+    // omnian refiner starts.
     let taken = w.apply_at(AT_1640 + MINUTE, &sync("ankh", "2", 2));
     assert_eq!(refiners(&taken), Vec::<IssueId>::new());
     assert_eq!(w.issues[&issue("ankh", "2")].stage, Stage::Refining);
@@ -271,7 +271,7 @@ fn starts_on_a_limited_account_wait_for_the_reset() {
     assert_eq!(
         ends,
         [Event::LimitReset {
-            account: claude_on(LOCAL),
+            account: hex_on(LOCAL),
             opens_ms: AT_1740 + MINUTE,
         }]
     );
@@ -297,11 +297,11 @@ fn a_limit_recorded_after_the_reset_was_made_stays() {
     w.apply_at(
         AT_1740 + 2 * MINUTE,
         &Event::LimitReset {
-            account: claude_on(LOCAL),
+            account: hex_on(LOCAL),
             opens_ms: AT_1740 + MINUTE,
         },
     );
-    assert_eq!(w.limits[&claude_on(LOCAL)].opens_ms, AT_1740 + 31 * MINUTE);
+    assert_eq!(w.limits[&hex_on(LOCAL)].opens_ms, AT_1740 + 31 * MINUTE);
 }
 
 #[test]
@@ -347,7 +347,7 @@ fn the_account_of_a_start_is_where_its_launch_runs() {
             folder: Some(mac),
         }),
         Some(Account {
-            runtime: "claude".into(),
+            runtime: "hex".into(),
             machine: MachineId::new("mac"),
         })
     );
@@ -357,7 +357,7 @@ fn the_account_of_a_start_is_where_its_launch_runs() {
         "watch",
         Role::Reviewer,
         one.clone(),
-        "claude",
+        "hex",
         LOCAL,
     ));
     assert_eq!(
@@ -374,13 +374,13 @@ fn status_lists_each_active_limit() {
     let mut w = world_at(&limited());
     assert!(
         crate::text::text(&w, &BTreeMap::new())
-            .starts_with("Limits: claude on local until 2026-11-27 17:40 UTC\nProjects"),
+            .starts_with("Limits: hex on local until 2026-11-27 17:40 UTC\nProjects"),
         "{}",
         crate::text::text(&w, &BTreeMap::new())
     );
     w.limits.insert(
         Account {
-            runtime: "codex".into(),
+            runtime: "omnian".into(),
             machine: MachineId::new("mac"),
         },
         Limit {
@@ -391,22 +391,22 @@ fn status_lists_each_active_limit() {
     assert_eq!(
         crate::text::limits(&w).as_deref(),
         Some(
-            "Limits: claude on local until 2026-11-27 17:40 UTC; codex on mac until 2026-11-27 \
+            "Limits: hex on local until 2026-11-27 17:40 UTC; omnian on mac until 2026-11-27 \
              18:00 UTC"
         )
     );
     let view = crate::view::View::new(&w, &BTreeMap::new());
     assert_eq!(
-        view.limits,
+        *view.limits,
         [
             crate::view::Limit {
-                runtime: "claude".into(),
+                runtime: "hex".into(),
                 machine: MachineId::new(LOCAL),
                 resets_ms: AT_1740,
                 opens_ms: AT_1740 + MINUTE,
             },
             crate::view::Limit {
-                runtime: "codex".into(),
+                runtime: "omnian".into(),
                 machine: MachineId::new("mac"),
                 resets_ms: AT_1640 + 80 * MINUTE,
                 opens_ms: AT_1640 + 81 * MINUTE,
@@ -427,11 +427,11 @@ fn a_restart_or_a_replay_during_a_limit_holds_the_same_limits() {
     for (at, e) in &events {
         live.apply_at(*at, e);
     }
-    let key = ObjectKey::Limit(claude_on(LOCAL));
+    let key = ObjectKey::Limit(hex_on(LOCAL));
     let changes = snapshot.diff(&live);
     assert_eq!(
         changes.put.get(&key),
-        Some(&Object::Limit(live.limits[&claude_on(LOCAL)])),
+        Some(&Object::Limit(live.limits[&hex_on(LOCAL)])),
         "the batch puts the limit"
     );
 
@@ -455,6 +455,60 @@ fn a_restart_or_a_replay_during_a_limit_holds_the_same_limits() {
     let mut all = events.clone();
     all.push((AT_1740 + MINUTE, end[0].clone()));
     assert!(world_at(&all).limits.is_empty());
+}
+
+#[test]
+fn the_daemon_is_called_when_the_account_opens() {
+    let mut host = crate::Host::new(world_at(&limited()), Vec::new());
+    let flushed = host.flush(AT_1640 + MINUTE).expect("flush");
+    assert_eq!(flushed.next_ms, Some(AT_1740 + MINUTE));
+    // At the opening the limit's end is logged, and nothing more is due.
+    let flushed = host.flush(AT_1740 + MINUTE).expect("flush");
+    assert!(host.world().limits.is_empty());
+    assert!(
+        flushed
+            .batch
+            .events
+            .iter()
+            .any(|(_, e)| matches!(e, Event::LimitReset { .. })),
+        "{:?}",
+        flushed.batch.events
+    );
+    assert_eq!(flushed.next_ms, None);
+}
+
+#[test]
+fn a_start_on_the_builds_default_runtime_waits_on_that_runtimes_limit() {
+    let mut w = world_at(&limited());
+    w.catalog.insert(
+        "runtime".into(),
+        crate::settings::Choice {
+            key: "runtime".into(),
+            allowed: vec!["hex".into()],
+            default: Some("hex".into()),
+            takes: BTreeMap::new(),
+        },
+    );
+    // A group from an older log, which names no agents.
+    w.apply(&Event::GroupCreated {
+        group: GroupId::new("old"),
+        name: "The old watch".into(),
+        projects: vec![ProjectId::new("ankh")],
+        areas: Vec::new(),
+        milestones: Vec::new(),
+        refining_at_once: 1,
+        model: None,
+        queue_low: Some(0),
+        investigate_every: None,
+        does: None,
+        agents: BTreeMap::new(),
+    });
+    assert!(w.waits_for_limit(&Effect::StartAgent {
+        group: GroupId::new("old"),
+        role: Role::Refiner,
+        issue: issue("ankh", "1"),
+        folder: None,
+    }));
 }
 
 use crate::objects::{Object, ObjectKey};

@@ -83,9 +83,10 @@ pub struct View {
     pub as_of_ms: Option<u64>,
     /// Each account whose usage limit has not reset, by account: no agent
     /// starts on it until `opens_ms`. Empty in a view from a daemon that does
-    /// not send it.
+    /// not send it. Boxed, since a view travels inside every reply and limits
+    /// are rare: the list costs a reply one pointer.
     #[serde(default)]
-    pub limits: Vec<Limit>,
+    pub limits: Box<Vec<Limit>>,
 }
 
 /// An account's usage limit ([`crate::World::limits`]).
@@ -716,16 +717,18 @@ impl View {
             held: world.held,
             held_since: world.held_since,
             as_of_ms: world.activity.as_of_ms(),
-            limits: world
-                .limits
-                .iter()
-                .map(|(a, l)| Limit {
-                    runtime: a.runtime.clone(),
-                    machine: a.machine.clone(),
-                    resets_ms: l.resets_ms,
-                    opens_ms: l.opens_ms,
-                })
-                .collect(),
+            limits: Box::new(
+                world
+                    .limits
+                    .iter()
+                    .map(|(a, l)| Limit {
+                        runtime: a.runtime.clone(),
+                        machine: a.machine.clone(),
+                        resets_ms: l.resets_ms,
+                        opens_ms: l.opens_ms,
+                    })
+                    .collect(),
+            ),
         }
     }
 }

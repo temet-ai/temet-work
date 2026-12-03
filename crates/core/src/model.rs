@@ -601,7 +601,7 @@ pub struct DiskReading {
     Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, serde::Serialize, serde::Deserialize,
 )]
 pub struct Account {
-    /// The runtime, by its id in this build, such as `claude`.
+    /// The runtime, by its id in this build.
     pub runtime: String,
     /// The machine: `local` for the daemon's own.
     pub machine: MachineId,

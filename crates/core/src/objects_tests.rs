@@ -20,7 +20,7 @@ fn logs() -> Vec<Vec<Event>> {
         Event::Resumed,
         Event::IssueStartedByPerson { issue: twelve() },
     ]);
-    // An agent on claude whose turn ends on a usage limit: its account is
+    // An agent on hex whose turn ends on a usage limit: its account is
     // limited.
     let mut limited = in_review().log;
     limited.extend([
@@ -32,7 +32,7 @@ fn logs() -> Vec<Vec<Event>> {
             machine: crate::ids::MachineId::new(crate::world::LOCAL),
             folder: None,
             secret_digest: None,
-            runtime: Some("claude".into()),
+            runtime: Some("hex".into()),
             model: None,
             session_id: None,
         },
