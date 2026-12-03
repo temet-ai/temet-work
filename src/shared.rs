@@ -8,7 +8,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use store::contract::{Cursor, Page};
-use temet_work_core::{AfterLoad, Claims, Command, Host, Stream, World};
+use temet_work_core::{AfterLoad, Claims, Command, Host, Sender, Stream, World};
 use tokio::sync::watch;
 
 use crate::claimer::{Claimer, PAUSE_AFTER_MS, Wants};
@@ -170,9 +170,15 @@ impl Shared {
         });
     }
 
-    /// Why `command` is refused here: it changes an issue another daemon
-    /// holds, or what only the holder of the global stream changes.
-    pub fn refusal(&self, world: &World, command: &Command) -> Option<String> {
+    /// Why `command` from `sender` is refused here: it changes an issue
+    /// another daemon holds, or what only the holder of the global stream
+    /// changes. None for a sender the command is not for, such as a person's
+    /// command without the person token: the loop's own check refuses it
+    /// ([`World::admit`]) without naming any daemon.
+    pub fn refusal(&self, world: &World, sender: &Sender, command: &Command) -> Option<String> {
+        if world.admit(sender, command).is_err() {
+            return None;
+        }
         let reads = matches!(
             command,
             Command::Issue { .. }

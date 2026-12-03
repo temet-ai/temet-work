@@ -1207,7 +1207,7 @@ fn after(
 }
 
 /// Who sent `request`, and whether it proved it came from the person (`peer`).
-fn sender_of(request: &Request, peer: &Peer) -> temet_work_core::Sender {
+pub fn sender_of(request: &Request, peer: &Peer) -> temet_work_core::Sender {
     temet_work_core::Sender {
         by: request.by.clone(),
         proof: request

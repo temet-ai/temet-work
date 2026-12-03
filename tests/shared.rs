@@ -328,3 +328,43 @@ fn a_start_refused_for_its_machine_file_leaves_no_claim() {
     let held = block_on(fake.claims()).expect("the claims").held;
     assert!(held.is_empty(), "{held:?}");
 }
+
+/// A person's command about an issue another daemon holds is refused first
+/// for want of the person token, naming no daemon; with the token, it is
+/// refused naming the holder.
+#[test]
+fn a_command_without_the_person_token_is_refused_for_that_before_the_claim() {
+    use temet_work_core::view::StageWord;
+    use temet_work_core::{Command, Peer, Request};
+
+    let fake = store();
+    let (_vimes, mut carrot) = two(&fake);
+    let request = Request {
+        by: None,
+        secret: None,
+        person: None,
+        relayed: false,
+        command: Command::Move {
+            issue: issue("1"),
+            stage: StageWord::Ready,
+        },
+    };
+    let without = temet_work::socket::sender_of(&request, &Peer::NONE);
+    assert_eq!(
+        carrot
+            .shared
+            .refusal(carrot.host.world(), &without, &request.command),
+        None
+    );
+    let reply = temet_work::socket::answer(&mut carrot.host, NOW, &request, &Peer::NONE)
+        .expect("an answer");
+    let text = format!("{reply:?}");
+    assert!(text.contains("person token"), "{text}");
+    assert!(!text.contains("vimes"), "{text}");
+    let with = temet_work::socket::sender_of(&request, &Peer::Person);
+    let why = carrot
+        .shared
+        .refusal(carrot.host.world(), &with, &request.command)
+        .expect("refused");
+    assert!(why.contains("vimes"), "{why}");
+}

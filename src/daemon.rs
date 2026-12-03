@@ -587,11 +587,10 @@ impl Daemon {
                     self.host.set_problem(PERSON_TOKEN_PROBLEM, None);
                 }
                 #[cfg(feature = "store")]
-                if let Some(why) = self
-                    .shared
-                    .as_ref()
-                    .and_then(|s| s.refusal(self.host.world(), &pending.request.command))
-                {
+                if let Some(why) = self.shared.as_ref().and_then(|s| {
+                    let sender = socket::sender_of(&pending.request, &pending.peer);
+                    s.refusal(self.host.world(), &sender, &pending.request.command)
+                }) {
                     self.answered(pending, Answered::Now(Reply::Refused { why }), replies);
                     return Ok(());
                 }
