@@ -1,6 +1,9 @@
 //! The contract every store runs: the same steps against the fake in this
 //! crate and against each store service in this repository. The batches come
 //! from the core's own host, so their changes are the ones the daemon commits.
+//! [`check`] runs its four parts in turn: [`kept`], [`shared`], [`history`]
+//! and [`notes`]. A store whose parts take long, as one on a server does, runs
+//! each as a test of its own, so they run side by side.
 
 use std::sync::Arc;
 use std::task::Poll;
@@ -187,6 +190,16 @@ pub fn loaded(store: &dyn Store) -> Result<World, String> {
 
 /// Runs the contract. Returns the first step that failed, in words.
 pub fn check(harness: &mut dyn Harness) -> Result<(), String> {
+    kept(harness)?;
+    shared(harness)?;
+    history(harness)?;
+    notes(harness)
+}
+
+/// What a store keeps: the batches it was given, in order; nothing of a
+/// failed commit; the same when it is opened again; and its events read back
+/// a page at a time.
+pub fn kept(harness: &mut dyn Harness) -> Result<(), String> {
     let store = harness.empty();
     ensure(
         loaded(store.as_ref())? == World::default(),
@@ -236,14 +249,7 @@ pub fn check(harness: &mut dyn Harness) -> Result<(), String> {
         loaded(again.as_ref())? == whole,
         "an empty batch changed what is kept",
     )?;
-    reads(again.as_ref())?;
-    drop(again);
-    if harness.second().is_some() {
-        shared(harness)?;
-    }
-    history(harness)?;
-    notes(harness)?;
-    Ok(())
+    reads(again.as_ref())
 }
 
 /// Note `n` on watch#12, by a person: the first says the oil is watered, the
@@ -279,7 +285,7 @@ fn lamp_note(n: u32) -> Event {
 /// Notes on an issue that is then done: the load leaves them out, and the
 /// history reads give them back a page at a time, by kind and by their words,
 /// with the issue's timeline and decisions.
-fn notes(harness: &mut dyn Harness) -> Result<(), String> {
+pub fn notes(harness: &mut dyn Harness) -> Result<(), String> {
     let store = harness.empty();
     let mut events: Vec<Event> = done_history(1_700_000_000_000)
         .into_iter()
@@ -393,7 +399,7 @@ pub fn done_history(from_ms: u64) -> Vec<(u64, Event)> {
 
 /// An older history moved in whole, checked against its events, read an
 /// issue at a time, and pruned.
-fn history(harness: &mut dyn Harness) -> Result<(), String> {
+pub fn history(harness: &mut dyn Harness) -> Result<(), String> {
     let store = harness.empty();
     let from_ms = 1_700_000_000_000;
     let events = done_history(from_ms);
@@ -590,10 +596,13 @@ fn both<A, B>(mut a: Call<'_, A>, mut b: Call<'_, B>) -> (A, B) {
     (ra.expect("a is done"), rb.expect("b is done"))
 }
 
-/// Claims and following, on a store two daemons share.
-fn shared(harness: &mut dyn Harness) -> Result<(), String> {
+/// Claims and following, on a store two daemons share. A store that no
+/// second daemon opens ([`Harness::second`]) has none of it to keep.
+pub fn shared(harness: &mut dyn Harness) -> Result<(), String> {
     let a = harness.empty();
-    let b = harness.second().expect("a second daemon's handle");
+    let Some(b) = harness.second() else {
+        return Ok(());
+    };
     let project = Stream::Project(ankh());
     let events = batches();
     let first = |e: &Event| e.clone();
