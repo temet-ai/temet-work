@@ -20,6 +20,8 @@ Flags, for temet-work's own tests:
   --print-env         lists one issue, whose title is the names of the
                       variables in its environment
   --drop-milestones   lists no milestones
+  --protocol VERSION  says it speaks VERSION, such as tracker/1.0, instead of
+                      tracker/1.1, as an older extension does
 """
 
 import json
@@ -40,6 +42,7 @@ LEAK = "--leak" in args
 EXIT_AFTER = int(flag("--exit-after")) if "--exit-after" in args else None
 PRINT_ENV = "--print-env" in args
 DROP_MILESTONES = "--drop-milestones" in args
+PROTOCOL = flag("--protocol") or "tracker/1.1"
 
 SOURCE = FILE or os.path.join(os.path.dirname(os.path.abspath(__file__)), "watch.json")
 with open(SOURCE, encoding="utf-8") as f:
@@ -86,7 +89,7 @@ def depends_on(body):
 
 def answer(method, params, sent):
     if method == "discover":
-        return {"family": "tracker", "protocol": "tracker/1.0", "features": []}
+        return {"family": "tracker", "protocol": PROTOCOL, "features": []}
     if SECRET is not None and sent != SECRET:
         why = f"the token {sent} was refused" if LEAK else "the token was refused"
         raise Refused("Denied", why)
@@ -115,6 +118,8 @@ def answer(method, params, sent):
                 for m in found["milestones"]]
     if method == "tracker.closed":
         return issue(found, params["key"])["closed"]
+    if method == "tracker.issue":
+        return next((dict(i) for i in found["issues"] if i["key"] == params["key"]), None)
     if method == "tracker.comment":
         issue(found, params["key"])
         found.setdefault("comments", {}).setdefault(params["key"], []).append(params["text"])

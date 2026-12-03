@@ -74,6 +74,14 @@ pub enum Effect {
         /// The issue.
         issue: IssueId,
     },
+    /// Read one issue from its tracker and take it in as the tracker has it,
+    /// closed or open: the history a client moves in names an issue this
+    /// daemon never took in, such as one closed before it started
+    /// ([`crate::World::unread_issue`]).
+    ReadIssue {
+        /// The issue.
+        issue: IssueId,
+    },
     /// The folder is free for the next issue.
     ReleaseFolder {
         /// The folder.
@@ -189,6 +197,7 @@ impl Effect {
             Self::StartReview { issue, round } => format!("start review round {round} of {issue}"),
             Self::Merge { issue } => format!("merge {issue}"),
             Self::Close { issue } => format!("close {issue} in its tracker"),
+            Self::ReadIssue { issue } => format!("read {issue} from its tracker"),
             Self::ReleaseFolder { folder } => format!("release folder {folder}"),
             Self::Run { launch, .. } => format!("run {}", launch.agent),
             Self::StopAgent { agent } => format!("stop {agent}"),

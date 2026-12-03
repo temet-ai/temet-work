@@ -1240,6 +1240,32 @@ fn after(
     }
 }
 
+/// Answers `request` once `read` has taken its issue in from its tracker
+/// ([`temet_work_core::World::unread_issue`]), as a request on an issue the
+/// daemon had. An issue its tracker has none of stays unknown, and the world
+/// refuses the request; a read that failed refuses it with why. In a build
+/// with no tracker it is answered as before.
+fn read_issue_first(
+    host: &mut Host,
+    now_ms: u64,
+    request: &Request,
+    peer: &Peer,
+    read: &temet_work_core::Effect,
+) -> Result<Answered, String> {
+    let no_part = temet_work_core::host::no_part(read);
+    let performed = host.perform(now_ms, read)?;
+    let (request, peer) = (request.clone(), peer.clone());
+    after(
+        host,
+        now_ms,
+        performed,
+        Box::new(move |host, now_ms, result| match result {
+            Err(why) if why != no_part => Ok(Answered::Now(Reply::Refused { why })),
+            _ => answer_here(host, now_ms, &request, &peer).map(Answered::Now),
+        }),
+    )
+}
+
 /// Who sent `request`, and whether it proved it came from the person (`peer`).
 pub fn sender_of(request: &Request, peer: &Peer) -> temet_work_core::Sender {
     temet_work_core::Sender {
@@ -1319,6 +1345,20 @@ pub fn answer_or_defer(
             temet_work_core::Command::Ready { .. } => ready(host, now_ms, request, peer),
             _ => refine(host, now_ms, request),
         };
+    }
+    // History that names an issue the daemon never took in, as one closed
+    // before it started, waits for the issue to be read from its tracker.
+    if let Some(read) = host
+        .world()
+        .unread_issue(request.by.as_ref(), &request.command)
+    {
+        if let Err(why) = host
+            .world()
+            .admit(&sender_of(request, peer), &request.command)
+        {
+            return refused(why);
+        }
+        return read_issue_first(host, now_ms, request, peer, &read);
     }
     // A screen asks the terminal's runner, so it is read away from the loop
     // like code is.
@@ -2896,6 +2936,67 @@ mod tests {
             };
             answered = then(host, 1, result).expect("logged");
         }
+    }
+
+    #[test]
+    #[cfg(feature = "tracker")]
+    fn history_naming_an_issue_never_taken_in_waits_for_it_to_be_read_from_its_tracker() {
+        use temet_work_core::Command;
+        use temet_work_core::ids::{IssueId, MachineId};
+        use temet_work_core::model::{ImportedStep, Stage, StepKind, StepResult};
+
+        let mut fake = tracker::FakeTracker::default();
+        fake.issues.push((
+            "ankh-morpork/watch".into(),
+            tracker::TrackedIssue {
+                key: "3".into(),
+                title: "Light the lamps".into(),
+                body: String::new(),
+                milestone: None,
+                depends_on: Vec::new(),
+                order: 3,
+                closed: true,
+            },
+        ));
+        let mut part = tracker::Trackers::default();
+        part.add(Box::new(fake));
+        let mut host = Host::new(working(), vec![Box::new(part)]).defer();
+        let import = |key: &str| {
+            Request::new(
+                None,
+                Command::ImportSteps {
+                    issue: IssueId::new("watch", key),
+                    machine: MachineId::new("ankh"),
+                    steps: vec![ImportedStep {
+                        step: 1,
+                        stage: "plan".into(),
+                        kind: StepKind::Session,
+                        started_ms: 1,
+                        ended_ms: Some(2),
+                        result: Some(StepResult::Note(
+                            "0193a0c4-5b6e-7f00-8000-000000000001".into(),
+                        )),
+                        body: Default::default(),
+                    }],
+                },
+            )
+        };
+        let reply = as_the_daemon(&mut host, &import("3"));
+        assert!(
+            matches!(reply, Reply::Steps { ref steps } if steps.len() == 1),
+            "{reply:?}"
+        );
+        let three = &host.world().issues[&IssueId::new("watch", "3")];
+        assert_eq!(
+            (three.title.as_str(), three.stage),
+            ("Light the lamps", Stage::Done)
+        );
+        assert_eq!(
+            as_the_daemon(&mut host, &import("4")),
+            Reply::Refused {
+                why: "there is no issue watch#4".into()
+            }
+        );
     }
 
     #[test]

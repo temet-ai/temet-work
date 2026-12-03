@@ -127,6 +127,8 @@ impl World {
             Effect::RemoveWorktree { project, .. } => {
                 self.decides(&Stream::Project(project.clone()))
             }
+            // Its sync goes on its project's stream.
+            Effect::ReadIssue { issue } => self.writes(&Stream::Project(issue.project.clone())),
             Effect::SwitchBack { machine, path } => self.decides(
                 &self
                     .folders

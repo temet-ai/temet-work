@@ -295,6 +295,17 @@ impl Tracker for GitHub {
         })
     }
 
+    fn issue<'a>(&'a self, project: &'a str, key: &'a str) -> Call<'a, Option<TrackedIssue>> {
+        Box::pin(async move {
+            // A pull request's number reads as an issue too, and is none.
+            let issue = self
+                .api()?
+                .get(&format!("/repos/{project}/issues/{key}"))
+                .await?;
+            Ok(issue_of(&issue))
+        })
+    }
+
     fn comment<'a>(&'a self, project: &'a str, key: &'a str, text: &'a str) -> Call<'a, ()> {
         Box::pin(async move {
             self.api()?
@@ -551,6 +562,55 @@ mod tests {
         assert_eq!(wait(gh.closed("temet-ai/radar", "44")), Ok(false), "open");
         assert!(matches!(
             wait(gh.closed("temet-ai/radar", "999999999")),
+            Err(TrackerError::NotFound(_))
+        ));
+    }
+
+    #[test]
+    fn reads_one_issue_closed_or_open_and_a_pull_requests_number_is_none() {
+        let fake = Fake::new();
+        {
+            let mut state = fake.state.lock().expect("state");
+            state.issues.push(json!({
+                "number": 46, "title": "Mend the clock", "body": "Depends on #44",
+                "state": "closed", "milestone": { "title": "Slack sign-in rework" },
+            }));
+            state.issues.push(json!({
+                "number": 47, "title": "Wind the clock", "body": "", "state": "closed",
+                "milestone": null, "pull_request": {},
+            }));
+        }
+        let gh = fake.github();
+        let read = wait(gh.issue("temet-ai/radar", "46"))
+            .expect("read")
+            .expect("an issue");
+        assert_eq!(
+            (
+                read.key.as_str(),
+                read.title.as_str(),
+                read.closed,
+                read.milestone.as_deref(),
+                read.depends_on.as_slice()
+            ),
+            (
+                "46",
+                "Mend the clock",
+                true,
+                Some("Slack sign-in rework"),
+                ["44".to_string()].as_slice()
+            )
+        );
+        let open = wait(gh.issue("temet-ai/radar", "44"))
+            .expect("read")
+            .expect("an issue");
+        assert!(!open.closed, "open");
+        assert_eq!(
+            wait(gh.issue("temet-ai/radar", "47")),
+            Ok(None),
+            "a pull request"
+        );
+        assert!(matches!(
+            wait(gh.issue("temet-ai/radar", "999999999")),
             Err(TrackerError::NotFound(_))
         ));
     }
