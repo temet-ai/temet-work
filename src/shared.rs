@@ -286,23 +286,18 @@ impl Shared {
     /// writes, loaded or followed, which the store checks the stream is still
     /// at ([`temet_work_core::Batch::applied`]).
     pub fn mark(&self, batch: &mut temet_work_core::Batch) {
-        let writes = (0..batch.events.len())
-            .map(|n| batch.stream_of(n))
-            .chain(batch.owners.iter().cloned())
-            .collect::<Vec<_>>();
-        for s in writes {
+        for s in batch.writes() {
             let n = self.seqs.get(&s).copied().unwrap_or_default();
             batch.applied.insert(s, n);
         }
     }
 
-    /// Takes the numbers a load after a failed commit gives, so an event it
-    /// already holds is not applied again.
+    /// Takes the numbers a load after a failed commit gives, in place of what
+    /// it held: the world is the load's, so an event it already holds is not
+    /// applied again, and a database restored to lower numbers is not
+    /// expected at the higher ones.
     pub fn loaded(&mut self, after: &AfterLoad) {
-        for (s, n) in &after.seqs {
-            let last = self.seqs.entry(s.clone()).or_default();
-            *last = (*last).max(*n);
-        }
+        self.seqs.clone_from(&after.seqs);
         // The commit that failed may have carried the last stamp.
         self.stamped = None;
     }
@@ -382,11 +377,16 @@ impl Shared {
     }
 }
 
-/// Whether the world passed over `event` when it followed it: a workflow set
-/// older than the one kept, which no follower of the view hears.
+/// Whether the world passes over `event` when it follows it: a workflow set
+/// older than the one kept, which no follower of the view hears. A set that
+/// waits for its issue's rows is not yet in the world, and is heard: it
+/// applies once they are read, as nothing newer is kept.
 fn ignored(world: &World, event: &Event) -> bool {
     match event {
-        Event::WorkflowSet { workflow } => world.workflows.get(&workflow.issue) != Some(workflow),
+        Event::WorkflowSet { workflow } => world
+            .workflows
+            .get(&workflow.issue)
+            .is_some_and(|kept| kept.at_ms > workflow.at_ms),
         _ => false,
     }
 }

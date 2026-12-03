@@ -16,7 +16,7 @@ use temet_work_core::{Batch, Event, Loaded, Object, ObjectKey, Stream};
 
 use crate::contract::{
     Claim, Cursor, Followed, Follower, Held, Holders, Page, Pruned, Retention, Unread,
-    checked_claims, expected, held_by_another, lost_claim, saw, stale, written,
+    checked_claims, expected, held_by_another, loaded_at, lost_claim, saw, stale, written,
 };
 use crate::{Call, Store, StoreError};
 
@@ -76,6 +76,8 @@ struct Inner {
     now_ms: u64,
     /// How many batches each commit carried, in the order they were called.
     commits: Vec<usize>,
+    /// How many loads each daemon's handles called.
+    loads: BTreeMap<String, usize>,
     /// Whether commits wait until [`Fake::release`].
     held: bool,
     /// The commits waiting while it is held.
@@ -142,6 +144,16 @@ impl Fake {
     /// commit counts once it is called.
     pub fn commits(&self) -> Vec<usize> {
         self.inner().commits.clone()
+    }
+
+    /// How many loads the handles of this one's daemon called: a daemon
+    /// loads at its start and again after each commit that fails.
+    pub fn loads(&self) -> usize {
+        self.inner()
+            .loads
+            .get(&self.daemon)
+            .copied()
+            .unwrap_or_default()
     }
 
     /// Every event committed, with its time, in order.
@@ -254,7 +266,8 @@ impl Store for Fake {
 
     fn load(&self) -> Call<'_, Result<Loaded, StoreError>> {
         // As a database does, it holds back the plan and rounds of a done issue.
-        let inner = self.inner();
+        let mut inner = self.inner();
+        *inner.loads.entry(self.daemon.clone()).or_default() += 1;
         let mut objects = inner.objects.clone().without_done_plans();
         objects.after = temet_work_core::AfterLoad {
             seqs: inner.seqs.clone(),
@@ -262,7 +275,7 @@ impl Store for Fake {
             facts: inner.facts.values().cloned().collect(),
         };
         drop(inner);
-        saw(&mut self.seen(), objects.after.seqs.clone());
+        loaded_at(&mut self.seen(), &objects.after.seqs);
         Box::pin(async move { Ok(objects) })
     }
 
