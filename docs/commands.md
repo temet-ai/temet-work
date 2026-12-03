@@ -1062,7 +1062,8 @@ replaces, and reads leave the replaced one out.
 
 An agent may note only on the open issue it works on, and not the same text twice; a person
 or an outside client may note on any open issue. A done issue takes no notes. A note holds at
-most 16,000 bytes of text: for code or output, point at it with `temet-work show` or `search`.
+most 1,000,000 bytes of text, what the database's search index takes; a brief cuts a long note
+short and names the command that prints it whole.
 The daemon refuses a note it cannot keep and says why.
 
 `notes` prints an issue's notes in the order they were written, done or open, with each one's

@@ -148,7 +148,7 @@ fn a_note_it_cannot_keep_is_refused_with_the_reason() {
         (
             "author-1",
             note("1", 4, "finding", &long),
-            "temet-work show",
+            "at most 1000000 bytes",
         ),
         (
             "author-1",

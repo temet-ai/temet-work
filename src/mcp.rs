@@ -132,7 +132,7 @@ fn tools() -> Vec<Tool> {
         },
         Tool {
             name: "note",
-            description: "Records a note on the open issue you work on, which reaches whoever works on it next on any machine: a result before your stage's last command, a finding the next agent should know, tried for an approach you dropped and why, or a handoff saying where the work stands before your session stops. At most 16,000 bytes: point at code with show or search instead of pasting it.",
+            description: "Records a note on the open issue you work on, which reaches whoever works on it next on any machine: a result before your stage's last command, a finding the next agent should know, tried for an approach you dropped and why, or a handoff saying where the work stands before your session stops.",
             acts: true,
             schema: json!({"type": "object", "properties": {
                 "issue": issue_field(),

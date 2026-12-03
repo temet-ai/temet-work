@@ -1454,10 +1454,13 @@ pub struct Note {
     pub text: String,
 }
 
-/// The most bytes a note's text holds: about 4,000 tokens, under 2% of a
-/// 200,000-token context. Anything longer is code or output, which a note
-/// points at with `show` and `search`.
-pub const NOTE_BYTES: usize = 16_000;
+/// The most bytes a note's text holds: what the database's search index of a
+/// note (a tsvector, at most 1 MB) takes. A note is as long as its writer needs:
+/// a brief or a message cuts a long one at [`fit::ITEM_CHARS`](crate::fit::ITEM_CHARS)
+/// and names the command that prints it whole, so it costs no agent its context.
+/// The cap was 16,000 bytes until 3 Dec 2026, and plans of 18 to 49 KB were
+/// refused under it.
+pub const NOTE_BYTES: usize = 1_000_000;
 
 impl Note {
     /// The note's role, when a loop agent's step wrote it.
