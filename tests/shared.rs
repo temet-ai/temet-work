@@ -13,7 +13,7 @@ use store::{Fake, Store};
 use temet_work::claimer::{Claimer, PAUSE_AFTER_MS, WATCH_LAPSE_MS, Wants};
 use temet_work::shared::Shared;
 use temet_work_core::event::Event;
-use temet_work_core::ids::{AgentId, GroupId, IssueId, MachineId, ProjectId};
+use temet_work_core::ids::{AgentId, FolderId, GroupId, IssueId, MachineId, ProjectId};
 use temet_work_core::model::Role;
 use temet_work_core::work::block_on;
 use temet_work_core::{Host, Stream, World};
@@ -415,12 +415,67 @@ fn a_command_without_the_person_token_is_refused_for_that_before_the_claim() {
     assert!(why.contains("vimes"), "{why}");
 }
 
-/// A done issue another daemon reopens is applied, here too, once its rows
-/// are read from the store: its earlier notes come back, and both worlds
+/// A person's command that changes what only the global claim's holder
+/// writes, the review rounds here, is refused on a daemon without that claim,
+/// naming the holder; the holder takes it and writes it.
+#[test]
+fn a_setting_sent_to_a_daemon_without_the_global_claim_is_refused_naming_the_holder() {
+    use temet_work_core::settings::Target;
+    use temet_work_core::{Command, Peer, Request};
+
+    let fake = store();
+    let (mut vimes, carrot) = two(&fake);
+    assert!(!carrot.shared.claims().global);
+    let request = Request {
+        by: None,
+        secret: None,
+        person: None,
+        relayed: false,
+        command: Command::Set {
+            target: Target::Global,
+            role: None,
+            key: "review_rounds".into(),
+            value: "3".into(),
+        },
+    };
+    let person = temet_work::socket::sender_of(&request, &Peer::Person);
+    let why = carrot
+        .shared
+        .refusal(carrot.host.world(), &person, &request.command)
+        .expect("refused");
+    assert!(
+        why.contains("vimes") && why.contains("global claim"),
+        "{why}"
+    );
+    // The loop answers a refusal without passing the command on
+    // (`src/daemon.rs`), so the store holds no setting until the holder sets it.
+    let settings = |w: &World| w.settings.len();
+    let loaded = World::from_loaded(block_on(fake.load()).unwrap(), Default::default());
+    assert_eq!(settings(&loaded), 0);
+    // The holder takes the same command and writes it.
+    assert_eq!(
+        vimes
+            .shared
+            .refusal(vimes.host.world(), &person, &request.command),
+        None
+    );
+    let reply =
+        temet_work::socket::answer(&mut vimes.host, NOW, &request, &Peer::Person).expect("set");
+    assert!(!format!("{reply:?}").contains("Refused"), "{reply:?}");
+    vimes.commit().expect("vimes commits the setting");
+    let loaded = World::from_loaded(block_on(fake.load()).unwrap(), Default::default());
+    assert_eq!(settings(&loaded), 1);
+}
+
+/// A done issue's plan, review round and notes are held out of a daemon's
+/// load and read back from the store to show the issue. Another daemon's
+/// reopen is applied here once its rows are read: the reopen drops the plan
+/// and rounds, here and in the store, its notes come back, and both worlds
 /// agree on it.
 #[test]
 fn a_done_issue_another_daemon_reopens_comes_back_with_the_rows_its_store_keeps() {
-    use temet_work_core::model::{Note, NoteKind};
+    use temet_work_core::event::Verdict;
+    use temet_work_core::model::{Note, NoteKind, Plan};
 
     let fake = store();
     let three = issue("3");
@@ -449,28 +504,110 @@ fn a_done_issue_another_daemon_reopens_comes_back_with_the_rows_its_store_keeps(
     {
         let loaded = block_on(fake.load()).expect("a load");
         let mut lone = Host::new(World::from_loaded(loaded, Default::default()), Vec::new());
+        let started = |id: &str, role| Event::AgentStarted {
+            agent: AgentId::new(id),
+            group: GroupId::new("watch"),
+            role,
+            issue: Some(three.clone()),
+            machine: MachineId::new("morpork"),
+            folder: None,
+            secret_digest: None,
+            runtime: None,
+            model: None,
+            session_id: None,
+        };
+        let plan = |issue: IssueId| Event::PlanWritten {
+            issue,
+            plan: Plan {
+                repos: vec![watch()],
+                ..Plan::default()
+            },
+        };
+        let folder = |id: &str| Event::FolderAdded {
+            folder: FolderId::new(id),
+            project: watch(),
+            machine: MachineId::new("morpork"),
+            path: format!("/srv/watch/{id}"),
+            kind: Default::default(),
+        };
+        // The first issue's plan makes room for the third to be refined; each
+        // has a folder to be built in, and the third is reviewed once before
+        // its tracker closes it.
         for e in [
+            plan(issue("1")),
+            folder("watch-1"),
+            folder("watch-3"),
             synced(false),
+            started("refiner-lone-3", Role::Refiner),
+            plan(three.clone()),
+            started("author-lone-3", Role::Author),
+            Event::PullRequestReady {
+                issue: three.clone(),
+                pull: Some("53".into()),
+                pulls: Default::default(),
+                replies: Vec::new(),
+            },
+            Event::PullHead {
+                issue: three.clone(),
+                repo: watch(),
+                number: "53".into(),
+                head: "c0ffee".into(),
+            },
+            started("reviewer-lone-3", Role::Reviewer),
+            Event::ReviewFinished {
+                issue: three.clone(),
+                round: 1,
+                verdict: Verdict::Approve,
+                failed: Some(Vec::new()),
+                open: Some(Vec::new()),
+            },
             Event::NoteWritten { note: note.clone() },
             synced(true),
         ] {
             lone.handle(NOW, e).expect("an event");
         }
+        let done = &lone.world().issues[&three];
+        assert!(done.plan.is_some() && done.reviews.len() == 1, "{done:?}");
         block_on(fake.commit(vec![lone.take_batch()])).expect("a commit");
     }
     let (mut vimes, mut carrot) = two(&fake);
+    let held_out = carrot.host.world();
     assert!(
-        !carrot.host.world().notes.contains_key(&note.id),
+        !held_out.notes.contains_key(&note.id)
+            && held_out.issues[&three].plan.is_none()
+            && held_out.issues[&three].reviews.is_empty(),
         "held out at the load"
     );
+    // `temet-work issue` on the done issue shows its plan, its round and its
+    // note, read from the store's rows of it.
+    let rows = block_on(carrot.store.issue(three.clone())).expect("a read");
+    let mut shown = held_out.clone();
+    shown.with_held_out(&three, rows);
+    assert_eq!(
+        shown.issues[&three].plan.as_ref().map(|p| p.repos.clone()),
+        Some(vec![watch()])
+    );
+    assert_eq!(shown.issues[&three].reviews.len(), 1);
+    assert!(shown.notes.contains_key(&note.id));
     let from = Cursor {
         xid: 3,
         position: 0,
     };
-    // Vimes, which holds the project, hears the reopen from its tracker.
+    // Vimes, which holds the project, hears the reopen from its tracker. A
+    // reopen in the tracker starts the issue over: its plan and rounds go,
+    // here and in the store, and its notes stay.
     vimes.host.handle(NOW + 1, synced(false)).unwrap();
     vimes.read_rows();
     vimes.commit().expect("vimes commits the reopen");
+    let rows = block_on(vimes.store.issue(three.clone())).expect("a read");
+    assert!(
+        !rows.objects.keys().any(|k| matches!(
+            k,
+            temet_work_core::ObjectKey::Plan(_) | temet_work_core::ObjectKey::Round(..)
+        )),
+        "{:?}",
+        rows.objects.keys().collect::<Vec<_>>()
+    );
     carrot.follow(from);
     assert_eq!(carrot.host.wanted_rows(), [three.clone()].into());
     carrot.read_rows();
@@ -481,6 +618,8 @@ fn a_done_issue_another_daemon_reopens_comes_back_with_the_rows_its_store_keeps(
         .get(&note.id)
         .expect("the note is back");
     assert_eq!(back.text, note.text);
+    let reopened = &carrot.host.world().issues[&three];
+    assert!(reopened.plan.is_none() && reopened.reviews.is_empty());
     assert_eq!(
         carrot.host.world().issues[&three],
         vimes.host.world().issues[&three]
