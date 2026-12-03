@@ -1258,7 +1258,10 @@ fn reviewing_two() -> World {
         model: None,
         session_id: None,
     });
-    w.apply(&Event::Told { issue: gld() });
+    w.apply(&Event::Told {
+        issue: gld(),
+        upto: 0,
+    });
     assert_eq!(w.issues[&gld()].stage, Stage::InReview { round: 1 });
     w
 }
