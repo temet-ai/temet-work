@@ -70,6 +70,13 @@ Stage 2: an issue that changes several repositories.
   when the plan names one repository. `temet-work issue` lists each with its repository
   and whether it merged. Event logs from stage 1 replay: their single pull request is the
   first repository's.
+- The reviewer and the arbiter are told every pull request, each with its repository and
+  number, in the plan's merge order. The reviewer reads the ones that have not merged from
+  the code host with `temet-work change ISSUE`, which prints each in that order, or one
+  with `temet-work change ISSUE REPO`. One that merged already is on the default branch and
+  is not reviewed again. An approve covers every pull request that has not merged. A block
+  point that starts with a repository's id and a colon, `api: ...`, reaches the author as
+  `api (group/api): ...`.
 - CI must pass on every pull request, and a failure or a conflict names its repository.
   Each repository's own `ci` setting says whether it runs any.
 - They merge in the plan's order, each after the previous repository's main pipeline has
@@ -88,5 +95,3 @@ Stage 2: an issue that changes several repositories.
   An author started again on the issue is told to open none there.
 - Once one has merged, closing the issue in the tracker no longer drops the rest, since a
   pull request that closes its issue on merge would otherwise do so.
-
-Not built: a reviewer reads the other repositories' changes from the code host.

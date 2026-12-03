@@ -58,6 +58,16 @@ pub struct Pulled {
     /// Whether a person closed it without merging, so it takes no more pushes:
     /// the author reopens it or opens another in its repository.
     pub closed: bool,
+    /// Whether its issue changes several repositories
+    /// ([`crate::World::changes_several`]), the same for each of the issue's
+    /// pull requests. A reviewer of such an issue is told how to read each one,
+    /// that its approve covers them all, and how a point names its repository.
+    pub several: bool,
+}
+
+/// Whether the issue of `pulls` changes several repositories.
+fn several(pulls: &[Pulled]) -> bool {
+    pulls.iter().any(|p| p.several)
 }
 
 /// An issue's pull requests, one per line, each with its branch when one is on
@@ -89,9 +99,25 @@ fn pull_list(pulls: &[Pulled]) -> String {
 /// issue's pull requests, that is not closed, for one repository as for
 /// several. One a person closed is not named. The reader may have been working
 /// with it, so it is told that a pull request not listed is no part of the
-/// change. Empty when there is none to list.
-fn to_review(pulls: &[Pulled]) -> String {
+/// change. Empty when there is none to list. For an issue that changes several
+/// repositories, it says how to read each one from the code host and that an
+/// approve covers every one that has not merged.
+fn to_review(id: &IssueId, pulls: &[Pulled]) -> String {
     let listed: Vec<Pulled> = pulls.iter().filter(|p| !p.closed).cloned().collect();
+    if listed.is_empty() {
+        return String::new();
+    }
+    if several(pulls) {
+        return format!(
+            "It changes several repositories. Review every pull request listed here, in this order. \
+             `temet-work change {id}` prints the change of each one that has not merged, in this \
+             order, from the code host; `temet-work change {id} REPO`, with REPO one of the ids \
+             listed, prints one of them. One marked merged already is on the default branch and is \
+             not reviewed again. Your approve covers every one that has not merged, so approve only \
+             when each of them holds. A pull request not listed is not part of the change:\n{}",
+            pull_list(&listed)
+        );
+    }
     let which = match listed.len() {
         0 => return String::new(),
         1 => "Review the pull request listed here",
@@ -511,7 +537,7 @@ fn role_parts(
         format!(" {}", reply_flags(block.points.len()))
     });
     let (work, ready) = authors_work(id, held, pulls);
-    let to_review = to_review(pulls);
+    let to_review = to_review(id, pulls);
     match role {
         Role::Refiner => {
             let mut parts = vec![Part::Whole(format!(
@@ -598,7 +624,12 @@ fn role_parts(
                 hold = hold_to_the_issue(id),
             )));
             parts.push(Part::Whole(record_choices(id)));
-            parts.push(Part::Command(how_to_judge(issue, round, "<what to fix>")));
+            parts.push(Part::Command(how_to_judge(
+                issue,
+                round,
+                "<what to fix>",
+                several(pulls),
+            )));
             parts
         }
         Role::Arbiter => {
@@ -1250,8 +1281,10 @@ fn to_judge(issue: &Issue, round: u8, pointer: &str) -> Vec<Part> {
 }
 
 /// How a reviewer of round `round` of `issue` gives its verdict, with
-/// `what` as the placeholder for a block's first point.
-fn how_to_judge(issue: &Issue, round: u8, what: &str) -> String {
+/// `what` as the placeholder for a block's first point. On an issue that changes
+/// `several` repositories, a point may start with the id of the repository it
+/// is about.
+fn how_to_judge(issue: &Issue, round: u8, what: &str, several: bool) -> String {
     let id = &issue.id;
     let before = issue
         .round_before(round)
@@ -1270,11 +1303,20 @@ fn how_to_judge(issue: &Issue, round: u8, what: &str) -> String {
         ),
         None => ("", String::new(), " and takes no --failed"),
     };
+    let repo = if several {
+        format!(
+            " A point about one repository's pull request starts with that repository's id and a \
+             colon, as in \"REPO: {what}\" with REPO one of the ids listed, and the author hears \
+             it with that repository."
+        )
+    } else {
+        String::new()
+    };
     format!(
         "Then run: temet-work review {id} approve\n\
          or: temet-work review {id} block \"{what}\" [\"<what else>\" ...] [--failed N ...]{open_flag}\n\
          On a block, give --failed N for each check that does not hold; a check you leave unnamed \
-         counts as passed.{open} An approve passes every check{neither}."
+         counts as passed.{open} An approve passes every check{neither}.{repo}"
     )
 }
 
@@ -1294,7 +1336,7 @@ pub fn next_round(
         "The author pushed fixes for {id}; this is review round {round}. Review the whole change again, \
          not only the new commits. The issue's text may have changed since the last round, so read it again.\n\
          {to_review}",
-        to_review = to_review(pulls),
+        to_review = to_review(id, pulls),
     ))];
     parts.extend(to_judge(issue, round, &cut_pointer(id)));
     parts.push(Part::Whole(format!(
@@ -1307,6 +1349,7 @@ pub fn next_round(
         issue,
         round,
         "<what is still wrong>",
+        several(pulls),
     )));
     fit::laid_out(parts)
 }
@@ -2279,6 +2322,7 @@ pub(crate) mod tests {
                 merged: *merged,
                 branch: None,
                 closed: false,
+                several: pulls.len() > 1,
             })
             .collect();
         author_task_of(stage, held, &pulls)
@@ -2526,6 +2570,7 @@ pub(crate) mod tests {
             merged: false,
             branch: branch.map(Into::into),
             closed: false,
+            several: false,
         }
     }
 
@@ -3040,7 +3085,7 @@ pub(crate) mod tests {
             (
                 "reviewer",
                 &reviewer,
-                how_to_judge(&reviewed, 2, "<what to fix>"),
+                how_to_judge(&reviewed, 2, "<what to fix>", false),
             ),
             (
                 "arbiter",

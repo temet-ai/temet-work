@@ -1804,6 +1804,13 @@ impl World {
         repos
     }
 
+    /// Whether an issue changes several repositories ([`Self::repos_of`]). Its
+    /// reviewer is told so, and a review point that starts with one of them
+    /// names the repository it is about.
+    pub fn changes_several(&self, issue: &Issue) -> bool {
+        self.repos_of(issue).len() > 1
+    }
+
     /// An issue's pull requests by repository, in the order they merge; one for a
     /// repository it no longer names comes after those.
     pub(crate) fn pulls_of<'a>(&self, issue: &'a Issue) -> Vec<(&'a ProjectId, &'a String)> {
@@ -1819,6 +1826,7 @@ impl World {
     /// repository's place, as closed.
     pub fn pulled(&self, issue: &Issue) -> Vec<brief::Pulled> {
         let order = self.repos_of(issue);
+        let several = self.changes_several(issue);
         order
             .iter()
             .chain(issue.pulls.keys().filter(|r| !order.contains(r)))
@@ -1841,6 +1849,7 @@ impl World {
                         merged: issue.merged.contains(r),
                         branch: issue.branches.get(r).cloned(),
                         closed: false,
+                        several,
                     });
                 }
                 let closed = issue.closed.get(r)?;
@@ -1851,6 +1860,7 @@ impl World {
                     merged: false,
                     branch: closed.branch.clone(),
                     closed: true,
+                    several,
                 })
             })
             .collect()

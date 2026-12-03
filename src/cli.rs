@@ -39,7 +39,9 @@ temet-work review ISSUE approve
 temet-work review ISSUE block POINT...      what to fix, one argument each; --failed N
                                             for each check that does not hold, and
                                             --open N for each point of the round before
-                                            still not dealt with, each counted from 1
+                                            still not dealt with, each counted from 1; on
+                                            an issue that changes several repositories,
+                                            a point may start with REPO: to name its own
 temet-work rule ISSUE approve REASON
 temet-work rule ISSUE fix REASON
 temet-work choose ISSUE --question TEXT --option TEXT --option TEXT [--option TEXT...]
