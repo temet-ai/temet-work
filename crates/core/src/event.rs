@@ -795,6 +795,7 @@ macro_rules! kinds {
 
 kinds!(
     FolderAdded,
+    FolderClones,
     FolderPrepared,
     ProjectFileRead,
     FolderRemoved,

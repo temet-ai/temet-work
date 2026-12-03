@@ -139,6 +139,7 @@ impl World {
             }
             | E::ChannelChanged { project: p, .. } => project(p),
             E::FolderAdded { .. }
+            | E::FolderClones { .. }
             | E::FolderRemoved { .. }
             | E::WorktreeRemoved { .. }
             | E::WorktreeLeft { .. }

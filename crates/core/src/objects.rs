@@ -440,6 +440,7 @@ impl World {
             // and the paths the daemon puts in at start.
             catalog: _,
             addresses: _,
+            clone_addresses: _,
             readers: _,
             worktrees: _,
             daemon_host: _,
