@@ -78,7 +78,8 @@ until the agent ends or the daemon stops, and reads them again after a restart. 
 into the database, and the command writes nothing.
 
 Each Claude Code agent starts with `--settings` naming `temet-work statusline claude` as its
-status line. Claude Code runs that command with JSON on standard input, which holds the
+status line, run by the path in `TEMET_WORK_BIN`, which the daemon sets to its own
+`temet-work` for an agent on its machine. Claude Code runs that command with JSON on standard input, which holds the
 session's folders, model and cost and, for a subscription login, `rate_limits`: the percent of
 the five-hour and seven-day windows used and when each resets. The command keeps only those
 windows, with a digest of the login, in `limits/claude-DIGEST.json` under

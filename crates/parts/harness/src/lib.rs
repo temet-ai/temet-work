@@ -28,7 +28,7 @@ pub mod wire;
 
 /// The core types this contract uses, re-exported so services need no other crate.
 pub use temet_work_core::ids::{AgentId, IssueId};
-pub use temet_work_core::launch::{Brief, InputBox, InputCheck, Program, Resume};
+pub use temet_work_core::launch::{BIN_VAR, Brief, InputBox, InputCheck, Program, Resume};
 
 pub mod input;
 pub use temet_work_core::model::{Account, Reading, Role};

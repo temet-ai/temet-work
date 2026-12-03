@@ -23,7 +23,19 @@ use ::harness::{RawReading, StatusLine};
 use serde_json::Value;
 
 /// The status line command each agent is started with.
-pub const COMMAND: &str = "temet-work statusline claude";
+/// It names the daemon's own `temet-work` through `TEMET_WORK_BIN`
+/// ([`::harness::BIN_VAR`]), since Claude Code runs it through the person's
+/// login shell, which rebuilds `PATH`; an agent on another machine has no such
+/// variable and runs the `temet-work` on that machine's `PATH`.
+pub const COMMAND: &str = r#""${TEMET_WORK_BIN:-temet-work}" statusline claude"#;
+
+/// Whether `command` is a status line command of temet-work's, which the
+/// person's own is never taken to be.
+pub fn is_ours(command: &str) -> bool {
+    command == COMMAND
+        || command.starts_with("temet-work statusline")
+        || command.contains(::harness::BIN_VAR)
+}
 
 /// The variable set for the person's own command, so a command that runs
 /// temet-work's again runs nothing.
@@ -131,6 +143,16 @@ pub fn keep(input: &Value, file: &Path, identity: Option<&str>, now_ms: u64) -> 
         })
 }
 
+/// The Claude user file that names the login, from the environment `get`
+/// reads: `.claude.json` in the folder `CLAUDE_CONFIG_DIR` names, where Claude
+/// Code keeps it when that is set, else in the home folder.
+pub fn claude_json(get: impl Fn(&str) -> Option<String>) -> Option<PathBuf> {
+    get("CLAUDE_CONFIG_DIR")
+        .filter(|v| !v.is_empty())
+        .or_else(|| get("HOME"))
+        .map(|d| PathBuf::from(d).join(".claude.json"))
+}
+
 /// A digest of the login in the Claude user file `claude_json`
 /// (`oauthAccount.accountUuid`), never the login itself; none when it names
 /// none.
@@ -168,7 +190,7 @@ pub fn person_command(input: &Value, claude_dir: &Path) -> Option<(String, PathB
             .to_string();
         (!c.is_empty()).then_some(c)
     })?;
-    if command.starts_with("temet-work statusline") {
+    if is_ours(&command) {
         return None;
     }
     let dir = project
@@ -401,12 +423,106 @@ mod tests {
         );
         assert_eq!(none, StatusLine::default());
         assert_eq!(read(&readings_file(&state, &home)).len(), 1, "still kept");
-        std::fs::write(
-            home.join("settings.json"),
-            format!(r#"{{"statusLine":{{"type":"command","command":"{COMMAND}"}}}}"#),
-        )
-        .expect("settings");
-        assert_eq!(person_command(&json(WEEK), &home), None);
+        for ours in [COMMAND, "temet-work statusline claude"] {
+            std::fs::write(home.join("settings.json"), settings_with(ours)).expect("settings");
+            assert_eq!(person_command(&json(WEEK), &home), None, "{ours}");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A settings file whose status line runs `command`.
+    fn settings_with(command: &str) -> String {
+        serde_json::json!({"statusLine": {"type": "command", "command": command}}).to_string()
+    }
+
+    #[test]
+    fn the_command_runs_the_temet_work_the_daemon_names_whatever_path_the_shell_has() {
+        let dir = temp("bin");
+        // The daemon's build, which says what it was asked; another on PATH
+        // fails as an older build without the command does.
+        let bin = dir.join("daemon-temet-work");
+        std::fs::write(&bin, "#!/bin/sh\necho \"daemon's build: $*\"\n").expect("bin");
+        let old = dir.join("old");
+        std::fs::create_dir_all(&old).expect("old");
+        std::fs::write(old.join("temet-work"), "#!/bin/sh\nexit 2\n").expect("old bin");
+        for f in [&bin, &old.join("temet-work")] {
+            use std::os::unix::fs::PermissionsExt as _;
+            std::fs::set_permissions(f, std::fs::Permissions::from_mode(0o755)).expect("mode");
+        }
+        let run = |with_bin: bool| {
+            let mut c = std::process::Command::new("sh");
+            c.arg("-c")
+                .arg(COMMAND)
+                .env("PATH", format!("{}:/bin:/usr/bin", old.display()));
+            if with_bin {
+                c.env(::harness::BIN_VAR, &bin);
+            } else {
+                c.env_remove(::harness::BIN_VAR);
+            }
+            c.output().expect("ran")
+        };
+        let named = run(true);
+        assert_eq!(
+            String::from_utf8_lossy(&named.stdout),
+            "daemon's build: statusline claude\n"
+        );
+        // With no variable, as on another machine, the one on PATH runs.
+        assert_eq!(run(false).status.code(), Some(2));
+        assert!(
+            settings_arg().contains("TEMET_WORK_BIN"),
+            "{}",
+            settings_arg()
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_login_is_read_from_the_config_folder_when_one_is_named() {
+        let env = |config: Option<&'static str>| {
+            move |k: &str| match k {
+                "CLAUDE_CONFIG_DIR" => config.map(String::from),
+                "HOME" => Some("/home/vimes".to_string()),
+                _ => None,
+            }
+        };
+        assert_eq!(
+            claude_json(env(Some("/home/vimes/.claude-watch"))),
+            Some(PathBuf::from("/home/vimes/.claude-watch/.claude.json"))
+        );
+        assert_eq!(
+            claude_json(env(Some(""))),
+            Some(PathBuf::from("/home/vimes/.claude.json")),
+            "an empty variable names no folder"
+        );
+        assert_eq!(
+            claude_json(env(None)),
+            Some(PathBuf::from("/home/vimes/.claude.json"))
+        );
+        // Two homes with two logins give two digests.
+        let dir = temp("login");
+        for (name, id) in [
+            ("a", "00000000-0000-4000-8000-0000000000aa"),
+            ("b", "00000000-0000-4000-8000-0000000000bb"),
+        ] {
+            std::fs::create_dir_all(dir.join(name)).expect("home");
+            std::fs::write(
+                dir.join(name).join(".claude.json"),
+                serde_json::json!({"oauthAccount": {"accountUuid": id}}).to_string(),
+            )
+            .expect("user file");
+        }
+        let second = dir.join("b").to_string_lossy().into_owned();
+        let in_b = claude_json(|k: &str| match k {
+            "CLAUDE_CONFIG_DIR" => Some(second.clone()),
+            _ => Some(dir.join("a").to_string_lossy().into_owned()),
+        })
+        .expect("a file");
+        assert_eq!(
+            identity(&in_b),
+            Some(::harness::short_digest(
+                "00000000-0000-4000-8000-0000000000bb"
+            ))
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

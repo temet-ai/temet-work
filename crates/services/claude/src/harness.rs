@@ -203,15 +203,10 @@ impl ::harness::AccountReader for Claude {
         now_ms: u64,
     ) -> Option<::harness::StatusLine> {
         let home = usage::home()?;
-        let user = ::harness::user_home()?;
+        let user_file = statusline::claude_json(|k| std::env::var(k).ok())?;
         let nested = std::env::var_os(statusline::NESTED_VAR).is_some();
         Some(statusline::run(
-            input,
-            state,
-            &home,
-            &user.join(".claude.json"),
-            nested,
-            now_ms,
+            input, state, &home, &user_file, nested, now_ms,
         ))
     }
 }
@@ -511,8 +506,7 @@ mod tests {
     }
 
     /// The `--settings` every agent starts with: temet-work's status line.
-    const STATUS_LINE: &str =
-        r#"{"statusLine":{"command":"temet-work statusline claude","type":"command"}}"#;
+    const STATUS_LINE: &str = r#"{"statusLine":{"command":"\"${TEMET_WORK_BIN:-temet-work}\" statusline claude","type":"command"}}"#;
 
     #[test]
     fn the_effort_reaches_the_argv_as_effort() {

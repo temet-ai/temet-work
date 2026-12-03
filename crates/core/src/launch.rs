@@ -23,6 +23,12 @@ pub const SECRET_VAR: &str = "TEMET_WORK_AGENT_TOKEN";
 /// in an agent's shell and must not read the file.
 pub const PERSON_VAR: &str = "TEMET_WORK_PERSON_TOKEN";
 
+/// The environment variable that gives an agent on the daemon's machine the
+/// absolute path of the daemon's own `temet-work`. A command the runtime runs
+/// through the person's login shell, such as a status line, which rebuilds
+/// `PATH`, still runs the daemon's build through it.
+pub const BIN_VAR: &str = "TEMET_WORK_BIN";
+
 /// The person-token file, from the values of `XDG_CONFIG_HOME` and `HOME`, each
 /// `None` when unset; an empty value counts as unset:
 /// `$XDG_CONFIG_HOME/temet-work/person-token`, else

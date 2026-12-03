@@ -90,15 +90,22 @@ pub fn from_app_server(
 /// `now_ms`. Fails when it cannot be started, ends before it answers, or does
 /// not answer within [`DEADLINE`]; it is stopped in each case.
 pub fn read(now_ms: u64) -> Result<Vec<RawReading>, String> {
-    let mut child = Command::new("codex")
+    let child = Command::new("codex")
         .arg("app-server")
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
         .spawn()
         .map_err(|e| format!("cannot start codex app-server: {e}"))?;
-    let mut stdin = child.stdin.take().ok_or("codex app-server has no input")?;
+    // Stopped on every way out of this function, an early one too.
+    let mut child = Stopped(child);
+    let mut stdin = child
+        .0
+        .stdin
+        .take()
+        .ok_or("codex app-server has no input")?;
     let stdout = child
+        .0
         .stdout
         .take()
         .ok_or("codex app-server has no output")?;
@@ -134,9 +141,18 @@ pub fn read(now_ms: u64) -> Result<Vec<RawReading>, String> {
         })
     });
     drop(stdin);
-    let _ = child.kill();
-    let _ = child.wait();
+    drop(child);
     from_app_server(lines?, now_ms).ok_or_else(|| "codex app-server gave no rate limits".into())
+}
+
+/// A child that is killed and waited for when it is dropped.
+struct Stopped(std::process::Child);
+
+impl Drop for Stopped {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
 }
 
 #[cfg(test)]

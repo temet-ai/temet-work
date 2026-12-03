@@ -3145,7 +3145,9 @@ fn limit_reset(
 
 /// What an agent needs to reach the daemon that started it. A local agent gets
 /// the folder of the daemon's own programs first on `PATH`, so `temet-work` is the
-/// matching command line, and the daemon's socket when it was given one. An agent
+/// matching command line, the path of that `temet-work` in `TEMET_WORK_BIN` for
+/// what runs through a login shell that rebuilds `PATH` (a Claude Code status
+/// line), and the daemon's socket when it was given one. An agent
 /// on another machine gets `TEMET_WORK_DAEMON=ssh://HOST` instead: a path on the
 /// daemon's machine means nothing there, and the other machine needs `temet-work`
 /// on its own `PATH`.
@@ -3173,6 +3175,10 @@ fn daemon_env(
     if let Some(dir) = programs {
         let path = std::env::var("PATH").unwrap_or_default();
         env.push(("PATH".to_string(), format!("{}:{path}", dir.display())));
+        env.push((
+            temet_work_core::launch::BIN_VAR.to_string(),
+            dir.join("temet-work").to_string_lossy().into_owned(),
+        ));
     }
     if let Some(socket) = std::env::var_os("TEMET_WORK_SOCKET").filter(|s| !s.is_empty()) {
         env.push((
@@ -6326,6 +6332,30 @@ mod tests {
                 "TEMET_WORK_DAEMON".to_string(),
                 "ssh://omit/run/user/1000/temet-work/daemon.sock".to_string()
             )])
+        );
+    }
+
+    #[test]
+    fn a_local_agent_gets_the_daemons_own_temet_work_by_its_path() {
+        let env = daemon_env(None, None, Some(Path::new("/opt/watch/bin"))).expect("env");
+        assert!(
+            env.contains(&(
+                "TEMET_WORK_BIN".to_string(),
+                "/opt/watch/bin/temet-work".to_string()
+            )),
+            "{env:?}"
+        );
+        assert!(
+            env.iter()
+                .any(|(k, v)| k == "PATH" && v.starts_with("/opt/watch/bin:")),
+            "{env:?}"
+        );
+        // An agent on another machine runs the `temet-work` on its own PATH.
+        let remote =
+            daemon_env(Some("omit"), None, Some(Path::new("/opt/watch/bin"))).expect("env");
+        assert!(
+            remote.iter().all(|(k, _)| k != "TEMET_WORK_BIN"),
+            "{remote:?}"
         );
     }
 

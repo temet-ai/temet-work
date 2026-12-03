@@ -1172,8 +1172,11 @@ It prints nothing when there is nothing to print and exits 0; a read that fails 
 the reason on standard error. The daemon runs it once a minute on each account's machine
 while an agent of the account runs.
 The hidden command `temet-work statusline RUNTIME` is the status line command each Claude
-Code agent starts with (`--settings '{"statusLine":{"type":"command","command":"temet-work
-statusline claude"}}'`). It reads Claude Code's input on standard input, keeps its
+Code agent starts with, given through `--settings` as `"${TEMET_WORK_BIN:-temet-work}"
+statusline claude`. Claude Code runs a status line through the person's login shell, which
+builds `PATH` again, so the daemon gives each agent on its own machine the path of its own
+`temet-work` in `TEMET_WORK_BIN`; an agent on another machine runs the `temet-work` on that
+machine's `PATH`. The command reads Claude Code's input on standard input, keeps its
 `rate_limits` in the file above, and then runs the person's own status line command with
 the same input: the first `statusLine.command` in the project's `.claude/settings.local.json`,
 its `.claude/settings.json` and `settings.json` in the Claude home, run with `sh -c` in the
