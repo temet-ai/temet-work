@@ -84,6 +84,11 @@ pub enum TrackerError {
     Other(String),
 }
 
+/// What a tracker that reads no single issue answers when asked for one.
+fn no_single_read(id: &str) -> TrackerError {
+    TrackerError::Other(format!("the {id} tracker reads no single issue"))
+}
+
 impl fmt::Display for TrackerError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
@@ -130,6 +135,14 @@ pub trait Tracker: Send + Sync {
     /// Whether the issue is closed. An error, `NotFound` among them, when the
     /// tracker cannot say.
     fn closed<'a>(&'a self, project: &'a str, key: &'a str) -> Call<'a, bool>;
+
+    /// One issue as the tracker has it, open or closed; none when the
+    /// project has no issue `key`. A tracker that reads no single issue says
+    /// so as an error.
+    fn issue<'a>(&'a self, project: &'a str, key: &'a str) -> Call<'a, Option<TrackedIssue>> {
+        let _ = (project, key);
+        Box::pin(async move { Err(no_single_read(self.id())) })
+    }
 
     /// Adds a comment to an issue.
     fn comment<'a>(&'a self, project: &'a str, key: &'a str, text: &'a str) -> Call<'a, ()>;
@@ -218,6 +231,14 @@ pub trait BlockingTracker: Send {
     /// tracker cannot say.
     fn closed(&mut self, project: &str, key: &str) -> Result<bool, TrackerError>;
 
+    /// One issue as the tracker has it, open or closed; none when the
+    /// project has no issue `key`. A tracker that reads no single issue says
+    /// so as an error.
+    fn issue(&mut self, project: &str, key: &str) -> Result<Option<TrackedIssue>, TrackerError> {
+        let _ = (project, key);
+        Err(no_single_read(self.id()))
+    }
+
     /// Adds a comment to an issue.
     fn comment(&mut self, project: &str, key: &str, text: &str) -> Result<(), TrackerError>;
 
@@ -277,6 +298,9 @@ impl<T: BlockingTracker + ?Sized> BlockingTracker for Box<T> {
     fn closed(&mut self, project: &str, key: &str) -> Result<bool, TrackerError> {
         (**self).closed(project, key)
     }
+    fn issue(&mut self, project: &str, key: &str) -> Result<Option<TrackedIssue>, TrackerError> {
+        (**self).issue(project, key)
+    }
     fn comment(&mut self, project: &str, key: &str, text: &str) -> Result<(), TrackerError> {
         (**self).comment(project, key, text)
     }
@@ -327,6 +351,9 @@ impl<T: BlockingTracker + ?Sized> BlockingTracker for &mut T {
     }
     fn closed(&mut self, project: &str, key: &str) -> Result<bool, TrackerError> {
         (**self).closed(project, key)
+    }
+    fn issue(&mut self, project: &str, key: &str) -> Result<Option<TrackedIssue>, TrackerError> {
+        (**self).issue(project, key)
     }
     fn comment(&mut self, project: &str, key: &str, text: &str) -> Result<(), TrackerError> {
         (**self).comment(project, key, text)
@@ -416,6 +443,10 @@ impl<T: BlockingTracker> Tracker for Blocked<T> {
 
     fn closed<'a>(&'a self, project: &'a str, key: &'a str) -> Call<'a, bool> {
         Box::pin(async move { self.now(|t| t.closed(project, key)) })
+    }
+
+    fn issue<'a>(&'a self, project: &'a str, key: &'a str) -> Call<'a, Option<TrackedIssue>> {
+        Box::pin(async move { self.now(|t| t.issue(project, key)) })
     }
 
     fn comment<'a>(&'a self, project: &'a str, key: &'a str, text: &'a str) -> Call<'a, ()> {
@@ -657,6 +688,17 @@ impl BlockingTracker for FakeTracker {
             .find(|(p, i)| p == project && i.key == key)
             .map(|(_, i)| i.closed)
             .ok_or_else(|| TrackerError::NotFound(format!("{project}#{key}")))
+    }
+
+    fn issue(&mut self, project: &str, key: &str) -> Result<Option<TrackedIssue>, TrackerError> {
+        if !self.issues.iter().any(|(p, _)| p == project) {
+            return Err(TrackerError::NotFound(project.to_string()));
+        }
+        Ok(self
+            .issues
+            .iter()
+            .find(|(p, i)| p == project && i.key == key)
+            .map(|(_, i)| i.clone()))
     }
 
     fn comment(&mut self, project: &str, key: &str, text: &str) -> Result<(), TrackerError> {
@@ -927,6 +969,10 @@ enum Called {
     Closed {
         issue: IssueId,
         result: Result<(), TrackerError>,
+    },
+    IssueRead {
+        issue: IssueId,
+        result: Result<Option<TrackedIssue>, TrackerError>,
     },
     Retitled {
         issue: IssueId,
@@ -1599,7 +1645,9 @@ impl Part for Trackers {
 
     fn carry_out(&mut self, effect: &Effect, world: &World, _now_ms: u64) -> Outcome {
         let source = match effect {
-            Effect::Close { issue } | Effect::Retitle { issue, .. } => &issue.project,
+            Effect::Close { issue }
+            | Effect::ReadIssue { issue }
+            | Effect::Retitle { issue, .. } => &issue.project,
             Effect::File { source, .. } => source,
             _ => return Outcome::NotMine,
         };
@@ -1695,6 +1743,20 @@ impl Part for Trackers {
                         Called::Closed { issue, result }
                     },
                     move |why| Called::Closed {
+                        issue: lost,
+                        result: Err(TrackerError::Other(why)),
+                    },
+                )
+            }
+            Effect::ReadIssue { issue } => {
+                let lost = issue.clone();
+                work(
+                    blocks,
+                    async move {
+                        let result = tracker.issue(&name, &issue.key).await;
+                        Called::IssueRead { issue, result }
+                    },
+                    move |why| Called::IssueRead {
                         issue: lost,
                         result: Err(TrackerError::Other(why)),
                     },
@@ -1975,6 +2037,23 @@ impl Trackers {
                     self.failed_closes.insert(issue);
                     Outcome::Failed(e.to_string())
                 }
+            },
+            // Taken in as the tracker has it, closed or open, unless the world
+            // took it in meanwhile. An issue the tracker has none of leaves
+            // the world as it is: the write that waited for it is refused.
+            Called::IssueRead { issue, result } => match result {
+                Ok(Some(t)) if !world.issues.contains_key(&issue) => {
+                    let mut event = synced(world, &issue.project, &t);
+                    if let Event::IssueSynced { closed, .. } = &mut event {
+                        *closed = t.closed;
+                    }
+                    Outcome::Done {
+                        events: vec![event],
+                        effects: Vec::new(),
+                    }
+                }
+                Ok(_) | Err(TrackerError::NotFound(_)) => Outcome::done(),
+                Err(e) => Outcome::Failed(format!("reading {issue} from its tracker: {e}")),
             },
             Called::Retitled {
                 issue,
@@ -2686,6 +2765,49 @@ mod tests {
             carry_out_here(&mut part, &unknown, &w, 0),
             Outcome::Failed(_)
         ));
+    }
+
+    #[test]
+    fn reads_an_issue_never_taken_in_as_its_tracker_has_it_closed_or_open() {
+        let w = configured();
+        let two = IssueId::new("ankh", "2");
+        assert!(!w.issues.contains_key(&two));
+        let mut tracker = fake();
+        tracker.issues[1].1.closed = true;
+        let mut part = Trackers::default();
+        part.add(Box::new(tracker));
+        let read = |key: &str| Effect::ReadIssue {
+            issue: IssueId::new("ankh", key),
+        };
+        let events = |outcome: Outcome| match outcome {
+            Outcome::Done { events, .. } => events,
+            other => panic!("{other:?}"),
+        };
+        let closed = events(carry_out_here(&mut part, &read("2"), &w, 0));
+        assert!(
+            matches!(closed.as_slice(), [Event::IssueSynced { issue, closed: true, .. }] if *issue == two),
+            "{closed:?}"
+        );
+        let open = events(carry_out_here(&mut part, &read("1"), &w, 0));
+        assert!(
+            matches!(
+                open.as_slice(),
+                [Event::IssueSynced { closed: false, milestone: Some(m), .. }] if m.0 == "Watch"
+            ),
+            "{open:?}"
+        );
+        // An issue its tracker has none of, or one the world took in
+        // meanwhile, leaves the world as it is.
+        assert_eq!(
+            carry_out_here(&mut part, &read("404"), &w, 0),
+            Outcome::done()
+        );
+        let mut known = w.clone();
+        known.apply(&closed[0]);
+        assert_eq!(
+            carry_out_here(&mut part, &read("2"), &known, 0),
+            Outcome::done()
+        );
     }
 
     fn refusing_close(closed: bool) -> FakeTracker {

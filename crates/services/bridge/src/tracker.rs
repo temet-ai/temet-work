@@ -38,6 +38,9 @@ pub struct Bridged {
     /// Where its token is, `env:NAME` or `file:PATH`; never the token.
     secret: Option<String>,
     addresses: Arc<Mutex<BTreeMap<String, Addresses>>>,
+    /// The minor version of the contract the program says it speaks: the
+    /// bridge calls no method added after it (`docs/extensions.md`).
+    minor: u32,
 }
 
 /// Starts the tracker extension `id` as `command` and asks it what it is: an
@@ -45,11 +48,17 @@ pub struct Bridged {
 /// both. `secret` says where its token is, read at each call.
 pub fn start(id: &str, command: Vec<String>, secret: Option<String>) -> Result<Bridged, String> {
     let rpc = Rpc::new(id, wire::FAMILY, wire::MAJOR, wire::MINOR, command);
-    rpc.discover()?;
+    let minor = rpc
+        .discover()?
+        .protocol
+        .rsplit_once('.')
+        .and_then(|(_, m)| m.parse().ok())
+        .unwrap_or(0);
     Ok(Bridged {
         rpc,
         secret,
         addresses: Arc::default(),
+        minor,
     })
 }
 
@@ -262,6 +271,34 @@ impl Tracker for Bridged {
                 },
                 |r| match r {
                     Reply::Closed(c) => Some(c),
+                    _ => None,
+                },
+            )
+        })
+    }
+
+    /// Asked only of a program that speaks tracker 1.1 or later, which added
+    /// it.
+    fn issue<'a>(&'a self, project: &'a str, key: &'a str) -> Call<'a, Option<TrackedIssue>> {
+        Box::pin(async move {
+            if self.minor < 1 {
+                return Err(TrackerError::Other(format!(
+                    "extension {} speaks {}/{}.{}, which reads no single issue; {}/{}.1 added it",
+                    self.rpc.id(),
+                    wire::FAMILY,
+                    wire::MAJOR,
+                    self.minor,
+                    wire::FAMILY,
+                    wire::MAJOR
+                )));
+            }
+            self.ask_for(
+                &Request::Issue {
+                    project: project.into(),
+                    key: key.into(),
+                },
+                |r| match r {
+                    Reply::Issue(i) => Some(i),
                     _ => None,
                 },
             )

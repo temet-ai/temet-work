@@ -61,6 +61,30 @@
           "type": "object"
         },
         {
+          "description": "The issue as the tracker has it; none when the project has no such\nissue.",
+          "properties": {
+            "method": {
+              "const": "issue",
+              "type": "string"
+            },
+            "result": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/TrackedIssue"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          },
+          "required": [
+            "method",
+            "result"
+          ],
+          "type": "object"
+        },
+        {
           "description": "The comment was added.",
           "properties": {
             "method": {
@@ -231,6 +255,37 @@
           "properties": {
             "method": {
               "const": "closed",
+              "type": "string"
+            },
+            "params": {
+              "properties": {
+                "key": {
+                  "description": "The issue's key.",
+                  "type": "string"
+                },
+                "project": {
+                  "description": "The tracker's name for the project.",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "project",
+                "key"
+              ],
+              "type": "object"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "One issue, open or closed.",
+          "properties": {
+            "method": {
+              "const": "issue",
               "type": "string"
             },
             "params": {
@@ -629,5 +684,5 @@
     "$ref": "#/$defs/Request"
   },
   "title": "temet-work tracker contract",
-  "version": "1.0"
+  "version": "1.1"
 }

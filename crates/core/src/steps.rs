@@ -23,6 +23,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use serde_json::{Map, Value};
 
 use crate::command::Command;
+use crate::effect::Effect;
 use crate::event::Event;
 use crate::ids::{AgentId, IssueId, MachineId, ProjectId};
 use crate::model::{
@@ -236,9 +237,50 @@ impl World {
             .issues
             .get(issue)
             .is_some_and(|i| i.stage == Stage::Done);
-        done && self.claims.as_ref().is_none_or(|c| {
-            c.paused.is_none() && !c.paused_projects.contains_key(&issue.project) && c.writes(&on)
-        })
+        done && self.works_on(&issue.project) && self.writes(&on)
+    }
+
+    /// Whether this daemon's work on `project` goes on: nothing paused it,
+    /// there or everywhere.
+    fn works_on(&self, project: &ProjectId) -> bool {
+        self.claims
+            .as_ref()
+            .is_none_or(|c| c.paused.is_none() && !c.paused_projects.contains_key(project))
+    }
+
+    /// The read from its tracker that a write of history from `by` waits for:
+    /// a person's or outside client's note, or a change, end or import of
+    /// steps, naming an issue this daemon never took in, as one closed before
+    /// it started, of a project or area with a tracker. Only the daemon that
+    /// takes in the project's issues reads it, with its work there not paused.
+    /// None for any other command, or when the world has the issue.
+    pub fn unread_issue(&self, by: Option<&AgentId>, command: &Command) -> Option<Effect> {
+        let (
+            None,
+            Command::Note { issue, .. }
+            | Command::ChangeStep { issue, .. }
+            | Command::EndStep { issue, .. }
+            | Command::ImportSteps { issue, .. },
+        ) = (by, command)
+        else {
+            return None;
+        };
+        let tracked = self
+            .projects
+            .get(&issue.project)
+            .is_some_and(|p| !p.tracker.is_empty())
+            || self
+                .areas
+                .get(&issue.project)
+                .is_some_and(|a| !a.tracker.is_empty());
+        let read = Effect::ReadIssue {
+            issue: issue.clone(),
+        };
+        (tracked
+            && !self.issues.contains_key(issue)
+            && self.works_on(&issue.project)
+            && self.acts_on(&read))
+        .then_some(read)
     }
 
     /// Why this daemon keeps no step of `issue` ([`World::keeps_steps`]),

@@ -1325,3 +1325,73 @@ fn an_import_that_moves_a_renewed_step_moves_its_lease_with_it() {
     assert_eq!(lost(&events), 0, "{events:?}");
     assert!(host.world().steps[&(six, 2)].is_open());
 }
+
+#[test]
+fn history_naming_an_issue_never_taken_in_asks_for_its_read_from_the_projects_tracker() {
+    use crate::effect::Effect;
+
+    let ankh = ProjectId::new("ankh");
+    let mut w = world();
+    w.apply(&Event::ProjectAdded {
+        project: ankh.clone(),
+        tracker: "fake".into(),
+        name: "ankh-morpork/watch".into(),
+        code_host: None,
+        repo: None,
+    });
+    let nine = issue("ankh", "9");
+    let import = |on: &IssueId| Command::ImportSteps {
+        issue: on.clone(),
+        machine: machine("morpork"),
+        steps: vec![imported(1, "plan", 100)],
+    };
+    let note = Command::Note {
+        issue: nine.clone(),
+        id: "0193a1b2-7c3d-7e4f-8a5b-6c7d8e9f0a1b".into(),
+        kind: "finding".into(),
+        text: "The lamp was out before the watch came".into(),
+        replaces: None,
+    };
+    let read = Some(Effect::ReadIssue {
+        issue: nine.clone(),
+    });
+    let agent = AgentId::new("author-1");
+    assert_eq!(w.unread_issue(None, &import(&nine)), read);
+    assert_eq!(w.unread_issue(None, &note), read);
+    assert_eq!(w.unread_issue(Some(&agent), &note), None, "an agent's");
+    assert_eq!(
+        w.unread_issue(None, &start(&nine, "plan", "morpork", false)),
+        None,
+        "a start"
+    );
+    assert_eq!(
+        w.unread_issue(None, &import(&issue("ankh", "7"))),
+        None,
+        "known"
+    );
+    assert_eq!(
+        w.unread_issue(None, &import(&issue("quirm", "2"))),
+        None,
+        "no tracker"
+    );
+    // Only the daemon that takes in the project's issues reads one, and not
+    // while its work there is paused.
+    let holds = Claims {
+        daemon: "carrot".into(),
+        projects: [ankh.clone()].into(),
+        ..Claims::default()
+    };
+    w.claims = Some(holds.clone());
+    assert_eq!(w.unread_issue(None, &import(&nine)), read);
+    w.claims = Some(Claims {
+        paused_projects: [(ankh.clone(), "Dorfl".to_string())].into(),
+        ..holds
+    });
+    assert_eq!(w.unread_issue(None, &import(&nine)), None, "paused");
+    w.claims = Some(Claims {
+        daemon: "carrot".into(),
+        others: [(Stream::Project(ankh), "vimes".to_string())].into(),
+        ..Claims::default()
+    });
+    assert_eq!(w.unread_issue(None, &import(&nine)), None, "another's");
+}

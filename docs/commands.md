@@ -1069,7 +1069,8 @@ replaces, and reads leave the replaced one out.
 An agent may note only on the open issue it works on, and not the same text twice; a person
 or an outside client may note on any issue, a done one too, as the history of its work. A
 note on a done issue whose notes the daemon has not read from the database is refused until
-they are read, so its id is checked against them: send it again a moment later. A note holds at
+they are read, so its id is checked against them: send it again a moment later. A note on an
+issue the daemon never took in waits for it to be read from its tracker, as an import does. A note holds at
 most 1,000,000 bytes of text, what the database's search index takes; a brief cuts a long note
 short and names the command that prints it whole.
 The daemon refuses a note it cannot keep and says why.
@@ -1240,6 +1241,12 @@ unless its machine renews it; on a done issue, the daemon that holds its project
 ends it. A step is refused, and nothing is imported, when it
 names no stage, when it has a result and no `ended_ms` or the other way round, or when its
 note result is not a uuid.
+
+An import, a change or an end, or a person's or outside client's note, that names an issue
+the daemon never took in, such as one closed before it started, waits while the daemon that
+takes in its project's issues reads that one issue from its tracker. The issue is then kept
+as its tracker has it, done when it is closed, and the command goes on. One its tracker has
+none of is refused: `there is no issue ankh#9`.
 
 Each of these but `steps` is refused, with the reason, when the sender is an agent or does not
 carry the person token, and each that names one issue when the issue is not one the daemon

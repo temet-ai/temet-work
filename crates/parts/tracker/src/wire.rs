@@ -17,7 +17,7 @@ pub const FAMILY: &str = "tracker";
 pub const MAJOR: u32 = 1;
 
 /// The contract's minor version.
-pub const MINOR: u32 = 0;
+pub const MINOR: u32 = 1;
 
 /// The trait methods no request names: the service's id, its channel, which
 /// hands back a live object, whether its calls block this process's threads,
@@ -43,6 +43,13 @@ pub enum Request {
     },
     /// Whether the issue is closed.
     Closed {
+        /// The tracker's name for the project.
+        project: String,
+        /// The issue's key.
+        key: String,
+    },
+    /// One issue, open or closed.
+    Issue {
         /// The tracker's name for the project.
         project: String,
         /// The issue's key.
@@ -115,6 +122,9 @@ pub enum Reply {
     Milestones(Vec<TrackedMilestone>),
     /// Whether the issue is closed.
     Closed(bool),
+    /// The issue as the tracker has it; none when the project has no such
+    /// issue.
+    Issue(Option<TrackedIssue>),
     /// The comment was added.
     Comment,
     /// The issue is closed.
@@ -140,6 +150,7 @@ pub async fn answer(adapter: &dyn Tracker, request: Request) -> Result<Reply, Tr
         Request::Issues { project } => Reply::Issues(adapter.issues(&project).await?),
         Request::Milestones { project } => Reply::Milestones(adapter.milestones(&project).await?),
         Request::Closed { project, key } => Reply::Closed(adapter.closed(&project, &key).await?),
+        Request::Issue { project, key } => Reply::Issue(adapter.issue(&project, &key).await?),
         Request::Comment { project, key, text } => {
             adapter.comment(&project, &key, &text).await?;
             Reply::Comment
