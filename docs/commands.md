@@ -260,10 +260,11 @@ way; the command line has no `watch`.
 
 `temet-work mcp [--allow read|act]` serves the same views and commands as MCP tools over
 standard input and output, for an agent's MCP client. At `read`, the default, it offers
-`status`, `issue`, `closed`, `screen`, `settings`, `change`, `show`, `search` and `ci`, each
-answering with its command's text; `act` adds `plan`, `ready`, `review`, `rule`,
-`choose`, `overturn`, `proposal`, `hold`, `resume`, `move`, `refine`, `stop`, `start`,
-`assign`, `unassign`, `file`, `investigated`, `set` and `unset`. A tool above the server's level is not listed, and calling it is refused.
+`status`, `issue`, `closed`, `screen`, `settings`, `timeline`, `decisions`, `notes`,
+`change`, `show`, `search` and `ci`, each answering with its command's text; `act` adds
+`note`, `plan`, `ready`, `review`, `rule`, `choose`, `overturn`, `proposal`, `hold`, `resume`,
+`move`, `refine`, `stop`, `start`, `assign`, `unassign`, `file`, `investigated`, `set` and
+`unset`. A tool above the server's level is not listed, and calling it is refused.
 
 `temet-work parts` prints the version and the parts compiled in, without asking the
 daemon.
