@@ -4083,7 +4083,7 @@ mod moves {
         let world = db.world();
         let one = &world.issues[&IssueId::new("ankh", "1")];
         assert_eq!(
-            StageWord::from(one.stage.clone()),
+            StageWord::from(one.stage),
             StageWord::New,
             "{:?}",
             one.stage

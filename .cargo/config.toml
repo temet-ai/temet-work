@@ -1,6 +1,7 @@
 # Every cargo test (and `cargo run`) is sandboxed: temet-work starts no browser,
 # clipboard, notification, terminal, editor or third-party sign-in while
-# TEMET_WORK_SANDBOX is set. `TEMET_WORK_SANDBOX= cargo run` for a live run. The Mac has a
+# TEMET_WORK_SANDBOX is set, and flushes neither its event log nor a token it writes to
+# disk. `TEMET_WORK_SANDBOX= cargo run` for a live run. The Mac has a
 # desktop in every test run; Linux CI does not, which hides a test that opens one.
 [env]
 TEMET_WORK_SANDBOX = "1"

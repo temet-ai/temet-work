@@ -85,6 +85,14 @@ pub struct Log {
     unsynced: bool,
 }
 
+/// Whether a sync puts the log on disk. Under `TEMET_WORK_SANDBOX`, which the
+/// tests run with (`.cargo/config.toml`), it does not: no test checks what a
+/// crash leaves, and the flushes were much of the root package's test time.
+fn durable() -> bool {
+    static DURABLE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *DURABLE.get_or_init(|| std::env::var_os("TEMET_WORK_SANDBOX").is_none_or(|v| v.is_empty()))
+}
+
 impl Log {
     /// Opens the log at `path`, making it if it does not exist, and returns it
     /// with the entries already in it.
@@ -177,7 +185,9 @@ impl Log {
     /// Puts every entry written so far on disk. Nothing to sync costs nothing.
     pub fn sync(&mut self) -> Result<(), LogError> {
         if self.unsynced {
-            self.file.sync_data()?;
+            if durable() {
+                self.file.sync_data()?;
+            }
             self.unsynced = false;
         }
         Ok(())
