@@ -152,4 +152,3 @@ fn an_imported_log_verifies_a_second_import_is_refused_and_a_start_reads_none_of
         temet_work_core::model::Stage::Done
     );
 }
-

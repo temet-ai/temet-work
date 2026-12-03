@@ -3,9 +3,9 @@
 //! it has. It names once a model set before #271 that it no longer reads.
 //! `--hold` starts it held. A start here runs in the test's process, as
 //! `temet-workd --once` runs it ([`temet_work::starting`]), on an event log in
-//! the test's folder; what a start keeps through restarts, and a start by the
-//! service manager, run `temet-workd` on a database of the test's own
-//! (`tests/with_database`).
+//! the test's folder, or, for what a start keeps through restarts, on a
+//! database of the test's own (`tests/with_database`); a start by the service
+//! manager runs `temet-workd` on one.
 
 #![cfg(all(
     feature = "harness-claude",
@@ -17,8 +17,6 @@
 
 mod in_process;
 mod with_database;
-
-use std::path::Path;
 
 use in_process::{round_here, written};
 use temet_work_core::Event;
@@ -32,14 +30,6 @@ const ANKH: &str = "[[project]]\nid = \"ankh\"\nrepo = \"github:ankh-morpork/wat
 /// An agent this build runs.
 const DEEP: &str =
     "[[agent]]\nid = \"deep\"\nruntime = \"claude\"\nmodel = \"opus\"\neffort = \"high\"\n";
-
-/// One round of the daemon with `flags`, on the configuration `config` and
-/// `db`, with its state folder `dir`.
-fn once(db: &Database, dir: &Path, config: &str, flags: &[&str]) -> std::process::Output {
-    let mut args = vec!["--once"];
-    args.extend(flags);
-    db.workd(dir, config, &args)
-}
 
 /// The line `status` prints for ankh#1 after one round on a log that holds
 /// it as a new issue, with a configuration whose group would take it, held
@@ -86,11 +76,9 @@ fn hold_is_logged_before_the_configuration_places_work() {
 fn hold_starts_the_daemon_held_and_its_store_keeps_one_hold_through_restarts() {
     let db = Database::new();
     let dir = dir("start-hold");
-    for flags in [&["--hold"][..], &[], &["--hold"]] {
-        let out = once(&db, &dir, "", flags);
-        assert!(out.status.success(), "{out:?}");
-        let status = String::from_utf8_lossy(&out.stdout);
-        assert!(status.starts_with("Held since "), "{flags:?}: {status}");
+    for hold in [true, false, true] {
+        let status = db.round_here(&dir, "", hold).expect("a round");
+        assert!(status.starts_with("Held since "), "hold {hold}: {status}");
     }
     assert_eq!(db.events_of("Held"), 1);
 }

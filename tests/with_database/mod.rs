@@ -123,6 +123,34 @@ impl Database {
             .unwrap_or_else(|e| panic!("{e}"));
     }
 
+    /// One round of a daemon on this database in the test's process, as
+    /// `temet-workd --once` runs it and through the same functions, on the
+    /// machine file `config` in `dir`, held when `hold`: what `status` prints
+    /// after it, or why the start was refused.
+    pub fn round_here(&self, dir: &Path, config: &str, hold: bool) -> Result<String, String> {
+        // The parts' services and the store run on the runtime, as in the daemon.
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(2)
+            .enable_all()
+            .build()
+            .expect("a runtime");
+        let _in = runtime.enter();
+        std::fs::create_dir_all(dir).expect("a folder");
+        let log = dir.join("events.jsonl");
+        let file = dir.join("config.toml");
+        let text = with_store(config);
+        std::fs::write(&file, &text).expect("a config");
+        let options: postgres::store::PgConnectOptions =
+            self.url.parse().map_err(|e| format!("{e}"))?;
+        let store = runtime.block_on(temet_work::database::open(&options, "test"))?;
+        let keep = temet_work::Keep::store(std::sync::Arc::new(store));
+        let parts = temet_work::parts_with(Some(&log));
+        let starting = temet_work::starting(&keep, &log, parts, &file, &text)?;
+        let now = temet_work::daemon::now_ms();
+        let (mut host, _) = starting.begin(true, hold, &file, now)?;
+        temet_work::round(&mut host, &keep, now)
+    }
+
     /// The world a daemon starts from on it, with every done issue's plan and
     /// rounds read back.
     pub fn world(&self) -> temet_work_core::World {
