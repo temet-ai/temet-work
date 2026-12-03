@@ -173,7 +173,7 @@ fn start_with(serving: web::Serving) -> Running {
     let began = Instant::now();
     while view_with(&running, &token).projects.is_empty() {
         assert!(began.elapsed() < Duration::from_secs(5), "no first view");
-        std::thread::sleep(Duration::from_millis(10));
+        std::thread::sleep(Duration::from_millis(1));
     }
     // The full view goes out once its batch is kept, after the public one.
     while running.full.borrow().is_none() {
@@ -181,7 +181,7 @@ fn start_with(serving: web::Serving) -> Running {
             began.elapsed() < Duration::from_secs(5),
             "no first full view"
         );
-        std::thread::sleep(Duration::from_millis(5));
+        std::thread::sleep(Duration::from_millis(1));
     }
     running
 }
@@ -637,7 +637,7 @@ fn the_pages_token_runs_no_command_however_it_is_put() {
             began.elapsed() < Duration::from_secs(5),
             "the mark is applied"
         );
-        std::thread::sleep(Duration::from_millis(5));
+        std::thread::sleep(Duration::from_millis(1));
     }
     let since = r.applied()[applied.len()..].to_vec();
     assert_eq!(since, [mark], "only the mark was applied");
@@ -931,7 +931,7 @@ fn an_issue_done_15_days_ago_leaves_an_idle_page() {
     let began = Instant::now();
     while view(&r).projects[0].done.is_empty() {
         assert!(began.elapsed() < Duration::from_secs(5), "watch#3 is done");
-        std::thread::sleep(Duration::from_millis(5));
+        std::thread::sleep(Duration::from_millis(1));
     }
     let mut stream = Stream::open(r.at);
     let first = stream.next(Duration::from_secs(5)).expect("the page");
@@ -1108,7 +1108,7 @@ fn the_stream_sends_the_page_again_when_an_issue_moves_and_not_when_nothing_chan
             began.elapsed() < Duration::from_secs(5),
             "the setting is applied"
         );
-        std::thread::sleep(Duration::from_millis(5));
+        std::thread::sleep(Duration::from_millis(1));
     }
     let began = Instant::now();
     r.news(Event::PullRequestReady {
@@ -1598,7 +1598,7 @@ fn answering(dir: &std::path::Path, child: &mut std::process::Child) {
             panic!("the daemon ended: {status}: {err}");
         }
         assert!(began.elapsed() < Duration::from_secs(10), "no socket");
-        std::thread::sleep(Duration::from_millis(5));
+        std::thread::sleep(Duration::from_millis(1));
     }
 }
 
@@ -1607,20 +1607,11 @@ fn answering(dir: &std::path::Path, child: &mut std::process::Child) {
 #[test]
 fn a_daemon_without_web_or_listen_opens_no_port_and_one_with_both_serves_the_page_answers_status_with_its_database_over_tcp_and_the_page_refuses_the_tcp_token()
  {
-    let dir = folder("ports");
-    // One database for both daemons: the second, under the same name, takes
-    // back at once the claims the first held.
+    // One database for both daemons, which start at once under names of
+    // their own.
     let db = Database::new();
-    let mut quiet = daemon(db.url(), &dir, "");
-    answering(&dir, &mut quiet);
-    let none = listening(quiet.id());
-    let _ = quiet.kill();
-    let _ = quiet.wait();
-    assert_eq!(
-        none,
-        Vec::<String>::new(),
-        "no TCP port without web or listen"
-    );
+    let quiet_dir = folder("ports");
+    let mut quiet = daemon(db.url(), &quiet_dir, "daemon_host = \"quirm\"\n");
 
     let dir = folder("ports-web");
     let file = dir.join("temet-work").join("web-token");
@@ -1639,7 +1630,16 @@ fn a_daemon_without_web_or_listen_opens_no_port_and_one_with_both_serves_the_pag
     let mut serving = daemon(
         db.url(),
         &dir,
-        &format!("web = \"{at}\"\nlisten = \"{listen}\"\n"),
+        &format!("daemon_host = \"pseudopolis\"\nweb = \"{at}\"\nlisten = \"{listen}\"\n"),
+    );
+    answering(&quiet_dir, &mut quiet);
+    let none = listening(quiet.id());
+    let _ = quiet.kill();
+    let _ = quiet.wait();
+    assert_eq!(
+        none,
+        Vec::<String>::new(),
+        "no TCP port without web or listen"
     );
     answering(&dir, &mut serving);
     let ports = listening(serving.id());

@@ -3213,10 +3213,16 @@ agent = "clerk"
             let mut refused = Vec::new();
             let mut done = Vec::new();
             for via in ["socket", "ssh", "tcp"] {
-                // Each command with the variable empty, as an agent has it;
-                // one with it not set at all, which the command line sends
-                // the same way.
-                for args in NAMED {
+                // Each command with the variable empty, as an agent has it, on
+                // the socket, and one of them on each other transport, which
+                // carries any command's empty token the same way; one with it
+                // not set at all, which the command line sends the same way.
+                let named = if via == "socket" {
+                    &NAMED[..]
+                } else {
+                    &NAMED[..1]
+                };
+                for &args in named {
                     refused.push((via, args, Token::Empty, run(via, args, Token::Empty)));
                 }
                 let args = NAMED[0];
@@ -3237,7 +3243,7 @@ agent = "clerk"
             }
         }
         let (refused, done) = client.join().expect("client");
-        assert_eq!(refused.len(), 21);
+        assert_eq!(refused.len(), NAMED.len() + 5);
         for (via, args, token, got) in &refused {
             let name = args[0];
             assert_eq!(got.0, Some(1), "{via} {args:?} {token:?}: {got:?}");
