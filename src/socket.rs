@@ -2344,10 +2344,10 @@ mod tests {
         // A service manager's socket whose daemon cannot start: the connection waits.
         let path = socket_at("never-answers");
         let _held = UnixListener::bind(&path).expect("bind");
-        let sent = send_within(&path, &status(None), Duration::from_millis(50));
+        let sent = send_within(&path, &status(None), Duration::from_millis(20));
         let _ = std::fs::remove_file(&path);
         let why = sent.expect_err("no answer");
-        assert!(why.contains("did not answer within 0.05 s"), "{why}");
+        assert!(why.contains("did not answer within 0.02 s"), "{why}");
     }
 
     /// A daemon that reads one line on each of `drops + 1` connections, closes
