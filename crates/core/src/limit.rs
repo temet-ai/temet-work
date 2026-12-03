@@ -76,30 +76,46 @@ impl World {
     /// it would run on ([`World::start_machine`]), as [`World::launch`] and the
     /// harness work them out, under the account the `account` setting picks
     /// ([`World::account_pick`]); with every listed account limited, the first
-    /// of them, so the start waits. A review round starts a reviewer only when
-    /// none runs, from the group that reviews the issue. `None` for an effect
-    /// that starts no agent, and for a start whose runtime is not known.
+    /// of them, so the start waits. A start that carries on a lost agent's
+    /// session ([`World::resume_of`]) is under that agent's own account, as
+    /// [`World::launch`] starts it, so it waits for that account's reset only.
+    /// A review round starts a reviewer only when none runs, from the group
+    /// that reviews the issue. `None` for an effect that starts no agent, and
+    /// for a start whose runtime is not known.
     pub fn account_of_start(&self, effect: &Effect) -> Option<Account> {
-        let (group, role, issue) = match effect {
+        let (group, role, issue, folder) = match effect {
             Effect::StartAgent {
-                group, role, issue, ..
-            } => (group.clone(), *role, Some(issue)),
+                group,
+                role,
+                issue,
+                folder,
+            } => (group.clone(), *role, Some(issue), folder.as_ref()),
             Effect::StartReview { issue, .. } if self.running(issue, Role::Reviewer).is_none() => {
                 let i = self.issues.get(issue)?;
                 (
                     self.stage_group(i, Step::Review)?,
                     Role::Reviewer,
                     Some(issue),
+                    None,
                 )
             }
-            Effect::Investigate { group } => (group.clone(), Role::Investigator, None),
+            Effect::Investigate { group } => (group.clone(), Role::Investigator, None, None),
             _ => return None,
         };
-        let runtime = self
-            .chosen(&group, role, issue)
+        let machine = self.start_machine(effect)?;
+        let chosen = self.chosen(&group, role, issue);
+        if let Some(resume) = issue
+            .filter(|_| role != Role::Investigator)
+            .and_then(|i| self.resume_of(i, role, &machine, folder, &chosen))
+        {
+            return self
+                .agents
+                .get(&resume.from)
+                .and_then(|a| self.account_of(a));
+        }
+        let runtime = chosen
             .runtime
             .or_else(|| self.catalog.get("runtime").and_then(|c| c.default.clone()))?;
-        let machine = self.start_machine(effect)?;
         let scope = self.agent_scope(&group, issue);
         let name = match self.account_pick(&scope, role, &runtime, &machine) {
             Pick::Own => None,
