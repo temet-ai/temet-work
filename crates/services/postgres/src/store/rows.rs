@@ -357,6 +357,8 @@ mod tests {
             send_backs: 1,
             escalations: vec![],
             renewed_at: None,
+            started_by: None,
+            measured: None,
         };
         issue.plan = None;
         let _ = world;
