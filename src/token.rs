@@ -236,7 +236,10 @@ fn write(path: &Path, replace: bool) -> Result<Wrote, String> {
             // The mode a umask cannot widen, set again in case one narrowed it.
             f.set_permissions(std::fs::Permissions::from_mode(0o600))?;
             writeln!(f, "{token}")?;
-            f.sync_all()
+            // On disk before it is placed, so a crash leaves no empty token
+            // file. The unit tests, which write dozens and test no crash, skip
+            // the flush to disk, which is most of their time.
+            if cfg!(test) { Ok(()) } else { f.sync_all() }
         });
     let placed = written.and_then(|()| {
         if replace {

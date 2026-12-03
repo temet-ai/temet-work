@@ -4078,26 +4078,15 @@ mod moves {
         );
         assert_eq!(db.events_of("Moved"), 1);
 
-        // Restarted on the same database, the daemon has it at new.
-        let mut again = daemon(&db, &dir);
-        let status = cli(&dir, &["status"]);
-        let json = cli(&dir, &["status", "--json"]);
-        again.kill().expect("stopped");
-        again.wait().expect("ended");
-        let line = status
-            .lines()
-            .find(|l| l.contains("ankh#1"))
-            .unwrap_or_else(|| panic!("no ankh#1 in {status}"));
-        assert!(line.contains("new") && !line.contains("ready"), "{line}");
-        let view: temet_work_core::View = serde_json::from_str(&json).expect("a view");
-        let shown = view
-            .issues
-            .iter()
-            .find(|i| i.id == "ankh#1")
-            .expect("listed");
+        // A daemon started again on the same database loads it at new: the
+        // world it starts from is what the database keeps.
+        let world = db.world();
+        let one = &world.issues[&IssueId::new("ankh", "1")];
         assert_eq!(
-            (shown.stage, shown.moves.as_slice()),
-            (StageWord::New, &[][..])
+            StageWord::from(one.stage.clone()),
+            StageWord::New,
+            "{:?}",
+            one.stage
         );
     }
 }

@@ -104,8 +104,12 @@ fn a_daemon_on_a_database_missing_a_migration_does_not_start_and_names_it() {
     assert_eq!(db.events_of("Held"), 0);
 }
 
+/// An imported log verifies, a second import is refused, and a daemon then
+/// starts from it without reading its events. The start counts the
+/// statements that read events, which stay at none however long the log is,
+/// so 300 events show it as 10,000 did.
 #[test]
-fn an_imported_log_verifies_and_a_second_import_is_refused() {
+fn an_imported_log_verifies_a_second_import_is_refused_and_a_start_reads_none_of_its_events() {
     let db = Database::new();
     let dir = dir("database-imported");
     let file = dir.join("old.jsonl");
@@ -122,21 +126,7 @@ fn an_imported_log_verifies_and_a_second_import_is_refused() {
     assert!(!again.status.success(), "{again:?}");
     let said = String::from_utf8_lossy(&again.stderr);
     assert!(said.contains("already holds events"), "{said}");
-}
 
-/// The verify and the refused second import are the test above's, on 300
-/// events. This one checks only that a start reads none of the events it
-/// loads after: it counts the statements that read events, which stay at
-/// none however long the log is, so 1,000 events show it as 10,000 did, at a
-/// tenth of the import.
-#[test]
-fn a_daemon_starts_from_a_thousand_imported_events_without_reading_them() {
-    let db = Database::new();
-    let dir = dir("database-thousand");
-    let file = dir.join("old.jsonl");
-    let n = log(&file, synced(1_000));
-    assert_eq!(n, 1_000);
-    db.import(&dir, &file);
     // The reads of events go from a cursor; a start sends none.
     let reads = db.calls_like("%(xid, position) >%");
     let started = Instant::now();

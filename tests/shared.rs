@@ -526,7 +526,9 @@ fn a_sync_by_the_projects_claimant_reaches_the_daemon_holding_the_issue() {
         "Gaspode's lamp 2, mended",
         "vimes wrote no row of carrot's issue"
     );
-    carrot.commit().expect("carrot commits the rows the sync changed");
+    carrot
+        .commit()
+        .expect("carrot commits the rows the sync changed");
     let after = World::from_loaded(block_on(fake.load()).expect("a load"), Default::default());
     assert_eq!(after.issues[&issue("2")].title, "Gaspode's lamp 2, mended");
 }
