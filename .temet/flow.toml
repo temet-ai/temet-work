@@ -8,12 +8,15 @@ name = "plan"
 program = "agy"
 model = "gemini-4-hydrogen-high"
 brief = """
-Write the plan in your result: what changes, in which crates, files and functions, and how \
-each done-when of the issue is checked by a test that fails without the change. Change no \
-file. Read AGENTS.md and docs/architecture.md first: the core names no tool or service and \
-does no I/O, a part depends on the core only, a service on the parts it serves only. Name \
-the folders the branch will work in, as `scripts/scope` takes them. Where the issue leaves a \
-choice open, take the one you would defend and say why in the plan."""
+Record the plan as your result note, with the `temet note` command your prompt gives: what \
+changes, in which crates, files and functions, and how each done-when of the issue is checked \
+by a test that fails without the change. Change no file. With the command's `--kind finding` \
+form, record what a later stage must know, with `--kind tried` an approach you dropped and why, \
+and with `--kind handoff` what is left if you stop early. Read AGENTS.md and \
+docs/architecture.md first: the core names no tool or service and does no I/O, a part depends \
+on the core only, a service on the parts it serves only. Name the folders the branch will work \
+in, as `scripts/scope` takes them. Where the issue leaves a choice open, take the one you would \
+defend and say why in the plan."""
 
 [[stage]]
 name = "plan-review"
