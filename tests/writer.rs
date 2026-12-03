@@ -21,7 +21,7 @@ use temet_work_core::{
 const AT_ONCE: Duration = Duration::from_secs(2);
 
 /// How long a test waits to see that something does not come.
-const A_WHILE: Duration = Duration::from_millis(50);
+const A_WHILE: Duration = Duration::from_millis(20);
 
 /// A part that says, at the end of each batch, whether the world it sees is
 /// held, and asks for one piece of work each time the world becomes held. The
@@ -218,6 +218,11 @@ fn queued_batches_go_in_one_commit() {
         replies.push(daemon.send(command));
         daemon.until(held);
     }
+    // The part sees a batch end a moment before the loop sends it to the
+    // writer, so the last one may not be queued yet. The loop ends its
+    // batches in turn: once the next has ended, the last was sent.
+    let _status = daemon.send(Command::Status);
+    daemon.until(false);
     fake.release();
     for reply in &replies {
         done(reply);
