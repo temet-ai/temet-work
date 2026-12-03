@@ -157,6 +157,7 @@ impl Daemon {
     fn commit(&mut self) -> Result<(), String> {
         let mut batch = self.host.take_batch();
         self.shared.stamp(&mut batch.facts);
+        self.shared.mark(&mut batch);
         block_on(self.store.commit(vec![batch])).map_err(|e| e.0)
     }
 
@@ -464,6 +465,9 @@ fn a_renewal_without_the_issues_claim_stops_the_old_holders_agents_there() {
     CLOCK.fetch_add(WATCH_LAPSE_MS, Ordering::SeqCst);
     carrot.turn();
     assert!(carrot.shared.claims().issues.contains(&issue("1")));
+    // Its follower has brought vimes's events on the issue: a commit resting
+    // on fewer would be refused as stale.
+    carrot.follow(Cursor::default());
     carrot
         .host
         .handle(NOW + 3, refiner("refiner-carrot-7", "1"))

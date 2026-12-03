@@ -250,6 +250,13 @@ pub struct Batch {
     /// The parts' kept answers that changed since the last batch
     /// ([`crate::Part::kept`]), for a daemon that shares its store.
     pub facts: Vec<crate::Fact>,
+    /// Each stream's last number this daemon had applied, loaded or
+    /// followed, when it made the batch, for the streams the batch writes: a
+    /// store several daemons share refuses the commit when one is at another
+    /// number than the higher of this and the daemon's own last commit of it.
+    /// Put in by a daemon that shares its store; empty for a lone daemon's
+    /// batch.
+    pub applied: BTreeMap<crate::Stream, u64>,
 }
 
 impl Batch {
@@ -1290,6 +1297,7 @@ impl Host {
             changes,
             owners,
             facts,
+            applied: BTreeMap::new(),
         }
     }
 

@@ -459,15 +459,22 @@ impl Daemon {
         Ok(())
     }
 
-    /// Hands a batch, with what waits on it, to the writer.
+    /// Hands a batch, with what waits on it, to the writer: on a shared
+    /// store, with the last number of each stream it writes that the loop had
+    /// applied, so a commit resting on a stream another daemon wrote since is
+    /// refused.
     fn send(
         &self,
         to_writer: &mpsc::UnboundedSender<Sent>,
-        batch: temet_work_core::Batch,
+        #[cfg_attr(not(feature = "store"), allow(unused_mut))] mut batch: temet_work_core::Batch,
         replies: &mut Vec<(Pending, Reply)>,
         jobs: Vec<temet_work_core::host::Job>,
         view: Option<Arc<str>>,
     ) {
+        #[cfg(feature = "store")]
+        if let Some(shared) = &self.shared {
+            shared.mark(&mut batch);
+        }
         let sent = Sent {
             generation: self.generation,
             batch,

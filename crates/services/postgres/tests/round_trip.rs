@@ -67,11 +67,13 @@ const EMPTY: &str = "TRUNCATE temet_work.events, temet_work.streams, temet_work.
 #[test]
 fn batches_cut_and_committed_at_random_load_as_their_events_replay() {
     let db = Db::new();
-    let store = db.store("vimes");
     let events: Vec<Event> = batches().into_iter().flatten().collect();
     let mut dice = Dice(312);
     for round in 0..6 {
         db.run(EMPTY);
+        // A handle of its own each round, as a daemon starting on the
+        // emptied store: a handle expects each stream where it last wrote it.
+        let store = db.store("vimes");
         // Cut the events into batches at random.
         let mut cut: Vec<Vec<Event>> = vec![vec![]];
         for e in &events {
@@ -366,4 +368,76 @@ fn workflows_set_before_a_restart_are_read_after_it_and_a_projects_come_in_one_q
         .expect("the rows")
         .get("n");
     assert_eq!(rows, 2, "one row for each of ankh's issues");
+}
+
+#[test]
+fn a_daemon_that_takes_a_claim_over_before_following_its_last_event_is_refused_until_it_loads() {
+    let db = Db::new();
+    let vimes = db.store("vimes");
+    let carrot = db.store("carrot");
+    let ankh = Stream::Project(ProjectId::new("ankh"));
+    let channel = |channel| Event::ChannelChanged {
+        project: ProjectId::new("ankh"),
+        channel,
+    };
+    use store::core::model::Channel;
+    let (made, _) = made(vec![
+        vec![channel(Channel::Off)],
+        vec![channel(Channel::Lost)],
+        vec![channel(Channel::Off)],
+    ]);
+    // Both start on the empty store; vimes holds the project and writes it.
+    block_on(carrot.load()).expect("a load");
+    let first = block_on(vimes.claim(ankh.clone()))
+        .expect("a claim")
+        .expect("a free claim");
+    block_on(vimes.commit(made[..1].to_vec())).expect("a commit under the claim");
+    block_on(vimes.commit(made[1..2].to_vec())).expect("a commit under the claim");
+
+    // The claim lapses and carrot takes it over before its follower brings
+    // vimes's last event: what it would write rests on a stream it has not
+    // applied, so the commit keeps nothing and names the stream.
+    db.run(
+        "UPDATE temet_work.claims SET until = now() - interval '1 second'
+         WHERE kind = 'project' AND key = 'ankh'",
+    );
+    let seen = block_on(carrot.claims())
+        .expect("the claims")
+        .held
+        .into_iter()
+        .find(|h| h.claim.on == ankh && h.claim.epoch == first.epoch)
+        .expect("the lapsed claim listed");
+    let mine = block_on(carrot.take_over(seen.claim))
+        .expect("a takeover")
+        .expect("the lapsed claim");
+    let mut behind = made[2].clone();
+    behind.applied.insert(ankh.clone(), 1);
+    let before = read_all(&carrot, Cursor::default()).len();
+    let refused = block_on(carrot.commit(vec![behind.clone()])).expect_err("a stale commit");
+    assert!(
+        refused.0.contains("stale") && refused.0.contains("project ankh is at 2, not at 1"),
+        "{refused}"
+    );
+    assert_eq!(
+        read_all(&carrot, Cursor::default()).len(),
+        before,
+        "a stale commit kept an event"
+    );
+    assert!(
+        block_on(carrot.renew())
+            .expect("a renewal")
+            .iter()
+            .any(|c| c.on == ankh && c.epoch == mine.epoch),
+        "a stale commit cost the daemon its claim"
+    );
+
+    // Loaded again, as the loop reloads after a commit fails, it lands on top.
+    block_on(carrot.load()).expect("a load");
+    block_on(carrot.commit(vec![behind])).expect("the commit after the load");
+    let read = read_all(&carrot, Cursor::default());
+    let last = read.last().expect("the events");
+    assert_eq!(
+        (last.stream.clone(), last.seq, last.daemon.as_str()),
+        (ankh, 3, "carrot")
+    );
 }

@@ -699,7 +699,26 @@ fn shared(harness: &mut dyn Harness) -> Result<(), String> {
             world.issues.get(&self::twelve()).map(|i| i.stage)
         ),
     )?;
-    block_on(b.commit(made_b[1..].to_vec())).map_err(|e| format!("a commit failed: {e}"))?;
+    // The other daemon took the project over without applying what the first
+    // wrote on it: its commit expects the stream where it last saw it, so it
+    // writes nothing and names the stream. Loaded again, as a daemon does
+    // after any commit that fails, the same commit is kept.
+    let events_before = all_after(b.as_ref(), Cursor::default(), &[], 1_000)?.len();
+    match block_on(b.commit(made_b[1..].to_vec())) {
+        Ok(()) => return Err("a commit that expected a stream behind where it is was kept".into()),
+        Err(e) => ensure(
+            e.0.contains(&project.to_string()) && e.0.contains("stale"),
+            &format!("the refusal does not name the stale stream: {e}"),
+        )?,
+    }
+    let events_after = all_after(b.as_ref(), Cursor::default(), &[], 1_000)?.len();
+    let reloaded = loaded(b.as_ref())?;
+    ensure(
+        events_after == events_before && reloaded == kept,
+        "a stale commit kept something",
+    )?;
+    block_on(b.commit(made_b[1..].to_vec()))
+        .map_err(|e| format!("a commit after a load failed: {e}"))?;
     let started = Instant::now();
     let (x, y) = both(a.claim_next(vec![ankh()]), b.claim_next(vec![ankh()]));
     let (x, y) = (
@@ -736,7 +755,16 @@ fn shared(harness: &mut dyn Harness) -> Result<(), String> {
         issue: self::twelve(),
         upto: 0,
     };
-    let (made_c, _) = made(vec![vec![told.clone()]]);
+    let (mut made_c, _) = made(vec![vec![told.clone()]]);
+    // The holder has followed every event of the issue, as its daemon's
+    // follower would.
+    let issue_seq = all_after(b.as_ref(), Cursor::default(), &[], 1_000)?
+        .iter()
+        .filter(|f| f.stream == twelve)
+        .map(|f| f.seq)
+        .max()
+        .unwrap_or_default();
+    made_c[0].applied.insert(twelve.clone(), issue_seq);
     // The daemon that does not hold the issue may not write it.
     match block_on(other.commit(made_c.clone())) {
         Ok(()) => return Err("a commit on an issue another daemon holds was kept".into()),

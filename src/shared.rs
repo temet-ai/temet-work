@@ -282,6 +282,20 @@ impl Shared {
         applied
     }
 
+    /// Puts in `batch` the last number the loop has applied of each stream it
+    /// writes, loaded or followed, which the store checks the stream is still
+    /// at ([`temet_work_core::Batch::applied`]).
+    pub fn mark(&self, batch: &mut temet_work_core::Batch) {
+        let writes = (0..batch.events.len())
+            .map(|n| batch.stream_of(n))
+            .chain(batch.owners.iter().cloned())
+            .collect::<Vec<_>>();
+        for s in writes {
+            let n = self.seqs.get(&s).copied().unwrap_or_default();
+            batch.applied.insert(s, n);
+        }
+    }
+
     /// Takes the numbers a load after a failed commit gives, so an event it
     /// already holds is not applied again.
     pub fn loaded(&mut self, after: &AfterLoad) {

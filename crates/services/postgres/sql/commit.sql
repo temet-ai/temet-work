@@ -4,19 +4,24 @@
 -- counts those still the daemon's at the epoch it holds; every write runs behind that
 -- count, so a claim another daemon took over writes nothing and is named in `lost`. A stream
 -- it writes whose claim another daemon holds, lapsed or not, writes nothing either and is
--- named in `theirs`.
+-- named in `theirs`. The claim decides who writes; each stream's last number guards a
+-- handover. After the claims it locks the `streams` row of each stream it writes, in key
+-- order, and a stream whose last number is not the one the daemon last applied writes
+-- nothing either and is named in `stale`: a daemon that took a claim over before it applied
+-- the last holder's last events loads again and decides anew.
 --
 -- $1 daemon; $2-$4 the claims to check (kind, key, epoch); $5-$11 the events in order
 -- (stream, time in ms, kind, project, issue, agent, body); $12-$17 the objects put (table,
 -- kind, key, round, body, the number of the event after which it was put, 0 for none);
--- $18-$21 the objects removed (table, kind, key, round); $22-$23 every stream written
--- (kind, key): the events' and those whose rows the objects are.
+-- $18-$21 the objects removed (table, kind, key, round); $22-$24 every stream written
+-- (kind, key, the last number the daemon applied of it, 0 for none): the events' and those
+-- whose rows the objects are.
 WITH wanted AS (
     SELECT w.kind, w.key, w.epoch
     FROM unnest($2::text[], $3::text[], $4::bigint[]) AS w(kind, key, epoch)
 ), written AS (
-    SELECT w.kind, w.key
-    FROM unnest($22::text[], $23::text[]) AS w(kind, key)
+    SELECT w.kind, w.key, w.seq
+    FROM unnest($22::text[], $23::text[], $24::bigint[]) AS w(kind, key, seq)
 ), locked AS (
     SELECT c.kind, c.key, c.daemon, c.epoch
     FROM temet_work.claims c
@@ -33,8 +38,23 @@ WITH wanted AS (
     FROM locked l
     JOIN written w ON w.kind = l.kind AND w.key = l.key
     WHERE l.daemon IS NOT NULL AND l.daemon <> $1
+), seqs_now AS (
+    -- The condition on `locked` takes the claims' locks first, so every commit takes its
+    -- locks in one order.
+    SELECT s.stream, s.seq
+    FROM temet_work.streams s
+    WHERE s.stream IN (SELECT kind || ':' || key FROM written)
+        AND (SELECT count(*) FROM locked) >= 0
+    ORDER BY s.stream
+    FOR UPDATE
+), stale AS (
+    SELECT w.kind, w.key, coalesce(c.seq, 0) AS seq, w.seq AS expected
+    FROM written w
+    LEFT JOIN seqs_now c ON c.stream = w.kind || ':' || w.key
+    WHERE coalesce(c.seq, 0) <> w.seq
 ), ok AS (
-    SELECT NOT EXISTS (SELECT 1 FROM lost) AND NOT EXISTS (SELECT 1 FROM theirs) AS ok
+    SELECT NOT EXISTS (SELECT 1 FROM lost) AND NOT EXISTS (SELECT 1 FROM theirs)
+        AND NOT EXISTS (SELECT 1 FROM stale) AS ok
 ), ev AS (
     SELECT e.stream, e.at_ms, e.kind, e.project, e.issue, e.agent, e.body, e.ord
     FROM unnest($5::text[], $6::bigint[], $7::text[], $8::text[], $9::text[], $10::text[], $11::text[])
@@ -164,6 +184,11 @@ SELECT
     (SELECT ok FROM ok) AS ok,
     (SELECT array_agg(l.kind || ' ' || l.key || ' ' || l.epoch ORDER BY l.kind, l.key) FROM lost l) AS lost,
     (SELECT array_agg(t.kind || ' ' || t.key || ' ' || t.daemon ORDER BY t.kind, t.key) FROM theirs t) AS theirs,
+    (SELECT array_agg(s.kind || ' ' || s.key || ' ' || s.seq || ' ' || s.expected
+        ORDER BY s.kind, s.key) FROM stale s) AS stale,
+    -- Each stream's last number as this commit left it, for the daemon's next one.
+    (SELECT array_agg(i.stream || ' ' || i.seq ORDER BY i.stream)
+     FROM (SELECT stream, max(seq) AS seq FROM ins GROUP BY stream) i) AS seqs,
     -- What notify.sql sends once this has committed, one per stream.
     (SELECT array_agg(json_build_object(
         'stream', s.stream, 'xid', s.xid::text, 'position', s.position, 'kinds', s.kinds)::text

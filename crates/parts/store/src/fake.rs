@@ -16,7 +16,7 @@ use temet_work_core::{Batch, Event, Loaded, Object, ObjectKey, Stream};
 
 use crate::contract::{
     Claim, Cursor, Followed, Follower, Held, Holders, Page, Pruned, Retention, Unread,
-    checked_claims, held_by_another, lost_claim, written,
+    checked_claims, expected, held_by_another, lost_claim, saw, stale, written,
 };
 use crate::{Call, Store, StoreError};
 
@@ -33,6 +33,9 @@ pub struct Fake {
     daemon: String,
     /// The claims this handle holds, with their epochs.
     held: Arc<Mutex<BTreeMap<Stream, u64>>>,
+    /// Each stream's last number as this handle's loads gave it and its
+    /// commits wrote it ([`expected`]).
+    seen: Arc<Mutex<BTreeMap<Stream, u64>>>,
 }
 
 impl Default for Fake {
@@ -41,6 +44,7 @@ impl Default for Fake {
             inner: Arc::default(),
             daemon: "fake".into(),
             held: Arc::default(),
+            seen: Arc::default(),
         }
     }
 }
@@ -96,6 +100,7 @@ impl Fake {
             inner: self.inner.clone(),
             daemon: name.to_string(),
             held: Arc::default(),
+            seen: Arc::default(),
         }
     }
 
@@ -105,6 +110,10 @@ impl Fake {
 
     fn held(&self) -> MutexGuard<'_, BTreeMap<Stream, u64>> {
         self.held.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    fn seen(&self) -> MutexGuard<'_, BTreeMap<Stream, u64>> {
+        self.seen.lock().unwrap_or_else(|e| e.into_inner())
     }
 
     /// Holds every commit from now on: each waits until [`Fake::release`].
@@ -253,6 +262,7 @@ impl Store for Fake {
             facts: inner.facts.values().cloned().collect(),
         };
         drop(inner);
+        saw(&mut self.seen(), objects.after.seqs.clone());
         Box::pin(async move { Ok(objects) })
     }
 
@@ -323,6 +333,7 @@ impl Store for Fake {
         Box::pin(async move {
             Released(store.clone()).await;
             let checked = checked_claims(&batches, &store.held());
+            let expected = expected(&batches, &store.seen());
             let followers = {
                 let mut inner = store.inner();
                 if let Some(why) = inner.fail.take() {
@@ -343,6 +354,17 @@ impl Store for Fake {
                     if !ours {
                         return Err(lost_claim(on, *epoch));
                     }
+                }
+                let behind: Vec<(Stream, u64, u64)> = expected
+                    .iter()
+                    .map(|(on, want)| {
+                        let at = inner.seqs.get(on).copied().unwrap_or_default();
+                        (on.clone(), at, *want)
+                    })
+                    .filter(|(_, at, want)| at != want)
+                    .collect();
+                if !behind.is_empty() {
+                    return Err(stale(&behind));
                 }
                 if batches.iter().any(|b| !b.events.is_empty()) {
                     inner.xid += 1;
@@ -375,6 +397,12 @@ impl Store for Fake {
                         });
                     }
                 }
+                saw(
+                    &mut store.seen(),
+                    expected
+                        .keys()
+                        .map(|s| (s.clone(), inner.seqs.get(s).copied().unwrap_or_default())),
+                );
                 std::mem::take(&mut inner.following)
             };
             for w in followers {

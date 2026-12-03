@@ -26,7 +26,7 @@ use std::time::{Duration, Instant};
 
 use ::store::contract::{
     Claim, Cursor, Followed, Follower, Held, Holders, Page, Pruned, Retention, Unread,
-    checked_claims, held_by_another, lost_claim, written,
+    checked_claims, expected, held_by_another, lost_claim, saw, stale,
 };
 use ::store::contract::{Happened, PAGE_ROWS, Paged};
 use ::store::core::ids::{IssueId, ProjectId};
@@ -100,6 +100,9 @@ struct Inner {
     daemon: String,
     /// The claims this handle holds, with their epochs.
     held: Mutex<BTreeMap<Stream, u64>>,
+    /// Each stream's last number as this handle's loads gave it and its
+    /// commits wrote it ([`expected`]).
+    seen: Mutex<BTreeMap<Stream, u64>>,
     runtime: tokio::runtime::Handle,
     /// How many statements this handle has sent.
     statements: AtomicU64,
@@ -228,6 +231,7 @@ impl PgStore {
             pools: Pools::new(options),
             daemon: daemon.to_string(),
             held: Mutex::default(),
+            seen: Mutex::default(),
             runtime,
             statements: AtomicU64::new(0),
             fail: AtomicBool::new(false),
@@ -307,6 +311,10 @@ impl PgStore {
 
     fn held(&self) -> MutexGuard<'_, BTreeMap<Stream, u64>> {
         self.0.held.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    fn seen(&self) -> MutexGuard<'_, BTreeMap<Stream, u64>> {
+        self.0.seen.lock().unwrap_or_else(|e| e.into_inner())
     }
 
     /// Runs `work` on the store's runtime.
@@ -435,14 +443,15 @@ fn kind_of(body: &str) -> String {
 
 type Query = sqlx::query::Query<'static, sqlx::Postgres, sqlx::postgres::PgArguments>;
 
-/// `commit.sql` for `batches`, written by `daemon` under the claims `checked`.
+/// `commit.sql` for `batches`, written by `daemon` under the claims `checked`,
+/// expecting each stream they write at the last number `wrote` gives.
 fn commit_query(
     daemon: &str,
     checked: &BTreeMap<Stream, u64>,
+    wrote: &BTreeMap<Stream, u64>,
     batches: &[Batch],
 ) -> Result<Query, StoreError> {
     let p = Params::of(batches)?;
-    let wrote = written(batches);
     let mut put = (vec![], vec![], vec![], vec![], vec![], vec![]);
     for (key, (object, ev)) in &p.put {
         let (at, body) = rows::put(key, object)
@@ -518,11 +527,42 @@ fn commit_query(
         .bind(del.3)
         .bind(
             wrote
-                .iter()
+                .keys()
                 .map(|s| s.kind().to_string())
                 .collect::<Vec<_>>(),
         )
-        .bind(wrote.iter().map(Stream::key).collect::<Vec<_>>()))
+        .bind(wrote.keys().map(Stream::key).collect::<Vec<_>>())
+        .bind(
+            wrote
+                .values()
+                .map(|n| i64::try_from(*n).unwrap_or(i64::MAX))
+                .collect::<Vec<_>>(),
+        ))
+}
+
+/// Each stream's last number as a commit left it, from its `seqs` column,
+/// each written as `kind:key n`.
+fn last_seqs(row: &sqlx::postgres::PgRow) -> Result<Vec<(Stream, u64)>, StoreError> {
+    let seqs: Option<Vec<String>> = row.try_get("seqs").map_err(db("committing"))?;
+    seqs.unwrap_or_default()
+        .iter()
+        .map(|t| {
+            let (stream, n) = t
+                .rsplit_once(' ')
+                .ok_or_else(|| StoreError(format!("the database gave a last number as {t:?}")))?;
+            let n = n
+                .parse()
+                .map_err(|_| StoreError(format!("the database gave a last number as {t:?}")))?;
+            Ok((stream_of(stream)?, n))
+        })
+        .collect()
+}
+
+/// A stream and a number from a row's text, `kind key n`, the number last.
+fn numbered(text: &str) -> Option<(Stream, u64)> {
+    let (head, n) = text.rsplit_once(' ')?;
+    let (kind, key) = head.split_once(' ')?;
+    Some((Stream::parse(kind, key)?, n.parse().ok()?))
 }
 
 /// The objects, and the done issues held out, of rows of (tbl, kind, key, n,
@@ -674,7 +714,9 @@ impl Store for PgStore {
                 .fetch_all(&me.0.pools.read)
                 .await
                 .map_err(db("loading"))?;
-            objects_of(rows, "loading")
+            let loaded = objects_of(rows, "loading")?;
+            saw(&mut me.seen(), loaded.after.seqs.clone());
+            Ok(loaded)
         })
     }
 
@@ -775,12 +817,23 @@ impl Store for PgStore {
                 ));
             }
             let none = BTreeMap::new();
+            // Each batch rests on the streams as the ones before it left them.
+            let mut seen = BTreeMap::new();
             for batch in batches {
                 me.sent();
-                commit_query(&me.0.daemon, &none, std::slice::from_ref(&batch))?
+                let one = std::slice::from_ref(&batch);
+                let wrote = expected(one, &seen);
+                let row = commit_query(&me.0.daemon, &none, &wrote, one)?
                     .fetch_one(&mut *tx)
                     .await
                     .map_err(db("importing"))?;
+                let ok: bool = row.try_get("ok").map_err(db("importing"))?;
+                if !ok {
+                    return Err(StoreError(
+                        "the database refused a batch of the import, so none of it was kept".into(),
+                    ));
+                }
+                saw(&mut seen, last_seqs(&row)?);
             }
             tx.commit().await.map_err(db("importing"))?;
             Ok(())
@@ -824,9 +877,10 @@ impl Store for PgStore {
             return Box::pin(async { Ok(()) });
         }
         let checked = checked_claims(&batches, &self.held());
+        let wrote = expected(&batches, &self.seen());
         let me = self.clone();
         self.spawn(async move {
-            let query = commit_query(&me.0.daemon, &checked, &batches)?;
+            let query = commit_query(&me.0.daemon, &checked, &wrote, &batches)?;
             me.sent();
             let row = if me.0.fail.swap(false, Ordering::SeqCst) {
                 let mut conn = me.0.pools.write.acquire().await.map_err(db("committing"))?;
@@ -844,6 +898,7 @@ impl Store for PgStore {
             };
             let ok: bool = row.try_get("ok").map_err(db("committing"))?;
             if ok {
+                saw(&mut me.seen(), last_seqs(&row)?);
                 let notes: Option<Vec<String>> = row.try_get("notes").map_err(db("committing"))?;
                 if let Some(notes) = notes.filter(|n| !n.is_empty()) {
                     me.sent();
@@ -865,11 +920,25 @@ impl Store for PgStore {
                 return Err(held_by_another(&on, parts.next().unwrap_or("")));
             }
             let lost: Option<Vec<String>> = row.try_get("lost").map_err(db("committing"))?;
-            let first = lost
-                .unwrap_or_default()
-                .into_iter()
-                .next()
-                .unwrap_or_default();
+            let Some(first) = lost.unwrap_or_default().into_iter().next() else {
+                let texts: Option<Vec<String>> = row.try_get("stale").map_err(db("committing"))?;
+                let texts = texts.unwrap_or_default();
+                // Each `kind key seq expected`.
+                let behind: Vec<(Stream, u64, u64)> = texts
+                    .iter()
+                    .filter_map(|t| {
+                        let (rest, want) = t.rsplit_once(' ')?;
+                        let (on, at) = numbered(rest)?;
+                        Some((on, at, want.parse().ok()?))
+                    })
+                    .collect();
+                if behind.is_empty() || behind.len() != texts.len() {
+                    return Err(StoreError(format!(
+                        "the database refused a commit and named no stream it could read: {texts:?}"
+                    )));
+                }
+                return Err(stale(&behind));
+            };
             let mut parts = first.splitn(3, ' ');
             let (kind, key) = (parts.next().unwrap_or(""), parts.next().unwrap_or(""));
             let on = Stream::parse(kind, key).unwrap_or(Stream::Global);
