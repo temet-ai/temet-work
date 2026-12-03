@@ -11,8 +11,9 @@ publish.workspace = true
 [features]
 default = ["tracker"]
 tracker = ["dep:tracker"]
-# Runs tests/contract.rs against Jira (read only).
-live = []
+# The recorded Jira the service's tests and the conformance crate run the
+# tracker against (src/fixture.rs). Never on in a build of temet-work.
+fixture = ["tracker"]
 
 [dependencies]
 tracker = { workspace = true, optional = true }

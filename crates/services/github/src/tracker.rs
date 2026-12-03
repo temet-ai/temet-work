@@ -400,230 +400,8 @@ impl Tracker for GitHub {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::fixture::Issues as Fake;
     use crate::wait;
-    use std::collections::BTreeSet;
-    use std::io::{BufRead, BufReader, Read, Write};
-    use std::net::{TcpListener, TcpStream};
-    use std::sync::{Arc, Mutex};
-
-    /// One request the fake was sent: its method, path and query, body, whether
-    /// it carried an ETag to compare, and the status it was answered with.
-    #[derive(Clone, Debug)]
-    struct Seen {
-        method: String,
-        path: String,
-        body: Value,
-        conditional: bool,
-        status: u16,
-    }
-
-    /// What the fake holds: temet-ai/radar's open issues and milestones as
-    /// recorded from GitHub's REST API on 29 November 2026, cut to the fields
-    /// the service reads, with what writes change.
-    struct State {
-        issues: Vec<Value>,
-        milestones: Vec<Value>,
-        /// Issues whose writes GitHub refuses.
-        denied: BTreeSet<u64>,
-        seen: Vec<Seen>,
-    }
-
-    /// A fake of GitHub's REST API for temet-ai/radar on a local socket. It
-    /// gives every answer an ETag made from its body, and answers a request
-    /// that carries the same one with 304 and no body, as GitHub does.
-    #[derive(Clone)]
-    struct Fake {
-        state: Arc<Mutex<State>>,
-        base: String,
-    }
-
-    impl Fake {
-        fn new() -> Self {
-            let issues: Vec<Value> =
-                serde_json::from_str(include_str!("../tests/fixtures/radar-issues-rest.json"))
-                    .expect("recorded issues");
-            let milestones: Vec<Value> =
-                serde_json::from_str(include_str!("../tests/fixtures/radar-milestones-rest.json"))
-                    .expect("recorded milestones");
-            let state = Arc::new(Mutex::new(State {
-                issues,
-                milestones,
-                denied: BTreeSet::new(),
-                seen: Vec::new(),
-            }));
-            let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
-            let base = format!("http://{}", listener.local_addr().expect("address"));
-            let served = Arc::clone(&state);
-            std::thread::spawn(move || {
-                for stream in listener.incoming().flatten() {
-                    let state = Arc::clone(&served);
-                    std::thread::spawn(move || answer(stream, &state));
-                }
-            });
-            Self { state, base }
-        }
-
-        fn github(&self) -> GitHub {
-            GitHub::with(Api::new(&self.base, Some("a-test-token")).expect("api"))
-        }
-
-        fn seen(&self) -> Vec<Seen> {
-            self.state.lock().expect("state").seen.clone()
-        }
-    }
-
-    /// Reads one request from `stream`, answers it, and closes the connection.
-    fn answer(stream: TcpStream, state: &Mutex<State>) {
-        let mut reader = BufReader::new(stream.try_clone().expect("clone"));
-        let mut line = String::new();
-        if reader.read_line(&mut line).unwrap_or(0) == 0 {
-            return;
-        }
-        let mut words = line.split_whitespace();
-        let method = words.next().unwrap_or_default().to_string();
-        let path = words.next().unwrap_or_default().to_string();
-        let (mut length, mut etag) = (0, None);
-        loop {
-            let mut header = String::new();
-            if reader.read_line(&mut header).unwrap_or(0) == 0 || header.trim().is_empty() {
-                break;
-            }
-            let (name, value) = header.split_once(':').unwrap_or_default();
-            match name.trim().to_lowercase().as_str() {
-                "content-length" => length = value.trim().parse().unwrap_or(0),
-                "if-none-match" => etag = Some(value.trim().to_string()),
-                _ => {}
-            }
-        }
-        let mut body = vec![0; length];
-        let _ = reader.read_exact(&mut body);
-        let body: Value = serde_json::from_slice(&body).unwrap_or(Value::Null);
-        let mut state = state.lock().expect("state");
-        let (mut status, reply) = route(&mut state, &method, &path, &body);
-        let tag = {
-            use std::hash::{Hash, Hasher};
-            let mut h = std::collections::hash_map::DefaultHasher::new();
-            reply.to_string().hash(&mut h);
-            format!("\"{:x}\"", h.finish())
-        };
-        let unchanged = method == "GET" && status == 200 && etag.as_deref() == Some(tag.as_str());
-        if unchanged {
-            status = 304;
-        }
-        state.seen.push(Seen {
-            method,
-            path,
-            body,
-            conditional: etag.is_some(),
-            status,
-        });
-        let text = if unchanged {
-            String::new()
-        } else {
-            reply.to_string()
-        };
-        let mut stream = stream;
-        let _ = write!(
-            stream,
-            "HTTP/1.1 {status} X\r\ncontent-type: application/json\r\ncontent-length: {}\r\n\
-             etag: {tag}\r\nconnection: close\r\n\r\n{text}",
-            text.len()
-        );
-    }
-
-    /// The answer to one request, with its status.
-    fn route(state: &mut State, method: &str, path: &str, body: &Value) -> (u16, Value) {
-        let missing = (404, json!({ "message": "Not Found" }));
-        let Some(rest) = path.strip_prefix("/repos/temet-ai/radar/") else {
-            return missing;
-        };
-        let (rest, _query) = rest.split_once('?').unwrap_or((rest, ""));
-        let parts: Vec<&str> = rest.split('/').collect();
-        let number = |s: &str| s.parse::<u64>().ok();
-        let find = |state: &State, n: u64| {
-            state
-                .issues
-                .iter()
-                .position(|i| i["number"].as_u64() == Some(n))
-        };
-        match (method, parts.as_slice()) {
-            ("GET", ["issues"]) => (
-                200,
-                Value::Array(
-                    state
-                        .issues
-                        .iter()
-                        .filter(|i| i["state"] == "open")
-                        .cloned()
-                        .collect(),
-                ),
-            ),
-            ("GET", ["milestones"]) => (200, Value::Array(state.milestones.clone())),
-            ("GET", ["issues", n]) => match number(n).and_then(|n| find(state, n)) {
-                Some(at) => (200, state.issues[at].clone()),
-                None => missing,
-            },
-            ("PATCH", ["issues", n]) => {
-                let Some(n) = number(n) else { return missing };
-                if state.denied.contains(&n) {
-                    return (
-                        403,
-                        json!({ "message": "Resource not accessible by integration" }),
-                    );
-                }
-                let Some(at) = find(state, n) else {
-                    return missing;
-                };
-                for key in ["state", "title"] {
-                    if let Some(v) = body.get(key) {
-                        state.issues[at][key] = v.clone();
-                    }
-                }
-                (200, state.issues[at].clone())
-            }
-            ("POST", ["issues"]) => {
-                let next = state
-                    .issues
-                    .iter()
-                    .filter_map(|i| i["number"].as_u64())
-                    .max()
-                    .unwrap_or(0)
-                    + 1;
-                let milestone = body.get("milestone").and_then(Value::as_u64).and_then(|m| {
-                    state
-                        .milestones
-                        .iter()
-                        .find(|x| x["number"].as_u64() == Some(m))
-                        .map(|x| json!({ "title": x["title"], "number": m }))
-                });
-                let issue = json!({
-                    "number": next,
-                    "title": body["title"],
-                    "body": body["body"],
-                    "state": "open",
-                    "milestone": milestone,
-                });
-                state.issues.push(issue.clone());
-                (201, issue)
-            }
-            ("POST", ["issues", n, "comments"]) => match number(n).and_then(|n| find(state, n)) {
-                Some(_) => (201, json!({ "body": body["body"] })),
-                None => missing,
-            },
-            _ => missing,
-        }
-    }
-
-    struct ReadOnly;
-
-    impl ::tracker::contract::Harness for ReadOnly {
-        fn project(&self) -> String {
-            "temet-ai/radar".into()
-        }
-        fn writable_issue(&self) -> Option<String> {
-            None
-        }
-    }
 
     #[test]
     fn an_issue_is_on_github_by_its_number() {
@@ -638,13 +416,6 @@ mod tests {
             template.replace("{}", "12"),
             "https://git.example.com/ankh-morpork/watch/issues/12"
         );
-    }
-
-    #[test]
-    fn passes_the_tracker_contract_on_recorded_answers() {
-        let fake = Fake::new();
-        let gh = fake.github();
-        assert_eq!(::tracker::contract::check(&gh, &ReadOnly), Ok(()));
     }
 
     #[test]
@@ -784,25 +555,10 @@ mod tests {
         ));
     }
 
-    struct MayFile;
-
-    impl ::tracker::contract::Harness for MayFile {
-        fn project(&self) -> String {
-            "temet-ai/radar".into()
-        }
-        fn writable_issue(&self) -> Option<String> {
-            None
-        }
-        fn may_create(&self) -> bool {
-            true
-        }
-    }
-
     #[test]
     fn creates_an_issue_in_its_milestone_by_number_on_recorded_answers() {
         let fake = Fake::new();
         let gh = fake.github();
-        assert_eq!(::tracker::contract::check(&gh, &MayFile), Ok(()));
         let created = wait(gh.create(
             "temet-ai/radar",
             "Mend the clock",
@@ -816,8 +572,7 @@ mod tests {
                 created.order,
                 created.depends_on.as_slice()
             ),
-            ("46", 46, ["44".to_string()].as_slice()),
-            "the contract filed 45"
+            ("45", 45, ["44".to_string()].as_slice())
         );
         let milestone = fake.state.lock().expect("state").milestones[0]["number"].clone();
         let filed = fake
@@ -867,25 +622,22 @@ mod tests {
         ));
     }
 
-    struct MayWrite;
-
-    impl ::tracker::contract::Harness for MayWrite {
-        fn project(&self) -> String {
-            "temet-ai/radar".into()
-        }
-        fn writable_issue(&self) -> Option<String> {
-            Some("44".into())
-        }
-        fn may_create(&self) -> bool {
-            false
-        }
-    }
-
     #[test]
-    fn retitles_and_passes_the_contracts_writes_on_recorded_answers() {
+    fn retitles_with_a_patch_of_the_title_and_lists_the_new_title_on_recorded_answers() {
         let fake = Fake::new();
         let gh = fake.github();
-        assert_eq!(::tracker::contract::check(&gh, &MayWrite), Ok(()));
+        assert_eq!(
+            wait(gh.retitle("temet-ai/radar", "44", "Contract check: a new title")),
+            Ok(())
+        );
+        assert!(
+            wait(gh.issues("temet-ai/radar"))
+                .expect("issues")
+                .iter()
+                .any(|i| i.key == "44" && i.title == "Contract check: a new title")
+        );
+        assert_eq!(wait(gh.close("temet-ai/radar", "44")), Ok(()));
+        assert_eq!(wait(gh.reopen("temet-ai/radar", "44")), Ok(()));
         let first = fake
             .seen()
             .into_iter()

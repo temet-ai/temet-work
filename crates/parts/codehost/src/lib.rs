@@ -2,9 +2,10 @@
 //! it is merged. A project's tracker and its code host can differ: a Jira
 //! project tracks issues and hosts no code.
 //!
-//! This crate holds the [`CodeHost`] contract, a [`FakeCodeHost`] and the
-//! [`contract`] every code-host service runs. A service depends on the parts it
-//! serves only.
+//! This crate holds the [`CodeHost`] contract, its [`wire`] types and the
+//! schema made from them, and a [`FakeCodeHost`]. The checks every code host
+//! runs are in the `temet-work-conformance` crate. A service depends on the
+//! parts it serves only.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
@@ -22,13 +23,16 @@ pub mod channel;
 pub mod copy;
 pub mod read;
 pub mod share;
+pub mod wire;
 
 use copy::{Copies, Point};
 
 pub use channel::{Channel, FakeChannel, Heard, Wake};
 
 /// What a pull request's CI says about its latest commit.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(
+    Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize, schemars::JsonSchema,
+)]
 pub enum Checks {
     /// Some are still running.
     Pending,
@@ -44,7 +48,9 @@ pub enum Checks {
 }
 
 /// Whether a pull request is open.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(
+    Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize, schemars::JsonSchema,
+)]
 pub enum PullState {
     /// Open.
     Open,
@@ -55,7 +61,9 @@ pub enum PullState {
 }
 
 /// A pull request as its code host reports it.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(
+    Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize, schemars::JsonSchema,
+)]
 pub struct Pull {
     /// Its number.
     pub number: String,
@@ -80,7 +88,9 @@ pub struct Pull {
 }
 
 /// What one check of a pull request's CI says now.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(
+    Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize, schemars::JsonSchema,
+)]
 pub enum RunState {
     /// It passed.
     Passed,
@@ -111,7 +121,9 @@ impl RunState {
 }
 
 /// One check of a pull request's CI, as `temet-work ci` prints it.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(
+    Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize, schemars::JsonSchema,
+)]
 pub struct CheckRun {
     /// Its name.
     pub name: String,
@@ -129,7 +141,9 @@ pub struct CheckRun {
 }
 
 /// Why a code-host call failed.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(
+    Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize, schemars::JsonSchema,
+)]
 pub enum CodeHostError {
     /// No such repository or pull request.
     NotFound(String),
@@ -744,154 +758,6 @@ impl BlockingCodeHost for FakeCodeHost {
                 ..r
             })
             .collect())
-    }
-}
-
-/// The contract every code-host service runs.
-pub mod contract {
-    use super::{Blocked, BlockingCodeHost, CodeHost, PullState, RunState};
-    use temet_work_core::work::block_on;
-
-    /// What a code host's tests supply.
-    pub trait Harness {
-        /// A repository with at least one pull request.
-        fn repo(&self) -> String;
-
-        /// The number of a pull request in it.
-        fn pull(&self) -> String;
-
-        /// An open pull request the contract may merge, when the harness allows
-        /// writes. A live code host's harness answers `None`: the contract never
-        /// changes a real repository.
-        fn mergeable(&self) -> Option<String>;
-    }
-
-    fn ensure(ok: bool, what: &str) -> Result<(), String> {
-        if ok { Ok(()) } else { Err(what.to_string()) }
-    }
-
-    /// Runs the contract against a code host whose calls block, one call at a
-    /// time. Returns the first step that failed, in words.
-    pub fn check_blocking(
-        host: &mut dyn BlockingCodeHost,
-        harness: &dyn Harness,
-    ) -> Result<(), String> {
-        check(&Blocked::new(host), harness)
-    }
-
-    /// Runs the contract, each call to its end on this thread. Returns the
-    /// first step that failed, in words.
-    pub fn check(host: &dyn CodeHost, harness: &dyn Harness) -> Result<(), String> {
-        let repo = harness.repo();
-        let number = harness.pull();
-        ensure(
-            host.address(&repo)
-                .is_some_and(|a| a.starts_with("https://") && a.contains(&repo)),
-            "the repository's code has an https address that holds its name",
-        )?;
-        let pull = block_on(host.pull(&repo, &number, true)).map_err(|e| format!("pull: {e}"))?;
-        ensure(
-            pull.number == number,
-            "a pull request reports its own number",
-        )?;
-        ensure(!pull.branch.is_empty(), "a pull request reports its branch")?;
-        ensure(
-            pull.checks.is_some(),
-            "a pull request read with its CI reports its CI",
-        )?;
-        let alone = block_on(host.pull(&repo, &number, false))
-            .map_err(|e| format!("pull without CI: {e}"))?;
-        ensure(
-            alone.checks.is_none(),
-            "a pull request read without its CI reports none",
-        )?;
-        ensure(
-            alone.number == pull.number && alone.branch == pull.branch,
-            "a pull request read without its CI reports its number and branch",
-        )?;
-        ensure(
-            host.clone_address(&repo)
-                .is_some_and(|a| !a.is_empty() && a.contains(&repo)),
-            "the repository has a clone address that holds its name",
-        )?;
-        let head = host.pull_ref(&number);
-        ensure(
-            head.starts_with("refs/") && head.split('/').any(|part| part == number),
-            "a pull request's head is a ref that holds its number",
-        )?;
-        let runs = block_on(host.ci(&repo, &number)).map_err(|e| format!("ci: {e}"))?;
-        ensure(
-            alone.runs.is_none(),
-            "a pull request read without its CI gives no checks",
-        )?;
-        if let Some(read) = pull.runs.clone() {
-            ensure(
-                !pull.head.is_empty(),
-                "a pull request read with its checks names its head commit",
-            )?;
-            let logged = block_on(host.logs(&repo, read)).map_err(|e| format!("logs: {e}"))?;
-            ensure(
-                logged == runs,
-                "the checks a read gives, with their logs, are the checks ci gives",
-            )?;
-        }
-        ensure(
-            runs.iter().all(|r| !r.name.is_empty()),
-            "every check of a pull request has a name",
-        )?;
-        ensure(
-            runs.iter()
-                .filter(|r| r.state == RunState::Failed)
-                .all(|r| r.log.is_some() || r.address.is_some() || !r.summary.is_empty()),
-            "a failing check gives its log, or else its summary or web address",
-        )?;
-        ensure(
-            runs.iter()
-                .filter(|r| r.state != RunState::Failed)
-                .all(|r| r.log.is_none()),
-            "only a failing check carries a log",
-        )?;
-        ensure(
-            block_on(host.ci(&repo, "999999999")).is_err(),
-            "the checks of a pull request the code host does not have are an error",
-        )?;
-        ensure(
-            block_on(host.pull(&repo, "999999999", false)).is_err(),
-            "a pull request the code host does not have is an error",
-        )?;
-        ensure(
-            block_on(host.pull("no-such/repository", &number, false)).is_err(),
-            "an unknown repository is an error",
-        )?;
-        ensure(
-            block_on(host.main_pipeline(&repo, "999999999")).is_err(),
-            "the main pipeline of a pull request the code host does not have is an error",
-        )?;
-        if pull.state == PullState::Merged {
-            block_on(host.main_pipeline(&repo, &number))
-                .map_err(|e| format!("main pipeline of a merged pull request: {e}"))?;
-        } else {
-            ensure(
-                block_on(host.main_pipeline(&repo, &number)).is_err(),
-                "the main pipeline of a pull request that has not merged is an error",
-            )?;
-        }
-        if let Some(n) = harness.mergeable() {
-            block_on(host.merge(&repo, &n, "squash", None)).map_err(|e| format!("merge: {e}"))?;
-            let after = block_on(host.pull(&repo, &n, false))
-                .map_err(|e| format!("pull after merge: {e}"))?;
-            ensure(
-                after.state == PullState::Merged,
-                "a merged pull request reads as merged",
-            )?;
-            block_on(host.main_pipeline(&repo, &n))
-                .map_err(|e| format!("main pipeline after merge: {e}"))?;
-            ensure(
-                block_on(host.merge(&repo, &n, "squash", None)).is_err(),
-                "merging twice is an error",
-            )?;
-        }
-        Ok(())
     }
 }
 
@@ -2984,20 +2850,6 @@ mod tests {
         }
     }
 
-    struct Writable;
-
-    impl contract::Harness for Writable {
-        fn repo(&self) -> String {
-            "city/ankh".into()
-        }
-        fn pull(&self) -> String {
-            "58".into()
-        }
-        fn mergeable(&self) -> Option<String> {
-            Some("57".into())
-        }
-    }
-
     /// A world where ankh#1, #2 and #3 are in review with pull requests 57, 58 and 59.
     fn in_review() -> World {
         let mut w = World::default();
@@ -3024,57 +2876,6 @@ mod tests {
             }
         }
         w
-    }
-
-    #[test]
-    fn the_fake_passes_the_contract() {
-        let mut host = fake();
-        for (_, p) in &mut host.pulls {
-            p.branch = format!("ankh-{}", p.number);
-        }
-        host.clones
-            .insert("city/ankh".into(), "/srv/git/city/ankh.git".into());
-        host.runs.push((
-            "city/ankh".into(),
-            "58".into(),
-            vec![
-                CheckRun {
-                    name: "rust".into(),
-                    state: RunState::Failed,
-                    log: Some("test clock::strikes_thirteen ... FAILED".into()),
-                    summary: String::new(),
-                    address: None,
-                },
-                CheckRun {
-                    name: "docs".into(),
-                    state: RunState::Passed,
-                    log: None,
-                    summary: String::new(),
-                    address: None,
-                },
-            ],
-        ));
-        assert_eq!(contract::check_blocking(&mut host, &Writable), Ok(()));
-        // A code host that reports no branch fails it.
-        assert_eq!(
-            contract::check_blocking(&mut fake(), &Writable),
-            Err("a pull request reports its branch".into())
-        );
-        // So does one with no clone address, and one whose failing check says
-        // nothing of why.
-        let mut no_clone = fake();
-        for (_, p) in &mut no_clone.pulls {
-            p.branch = format!("ankh-{}", p.number);
-        }
-        assert_eq!(
-            contract::check_blocking(&mut no_clone, &Writable),
-            Err("the repository has a clone address that holds its name".into())
-        );
-        host.runs[0].2[0].log = None;
-        assert_eq!(
-            contract::check_blocking(&mut host, &Writable),
-            Err("a failing check gives its log, or else its summary or web address".into())
-        );
     }
 
     /// A code host whose every `pull` waits until `wanted` are in flight at

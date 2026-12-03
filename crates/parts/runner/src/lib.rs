@@ -2,9 +2,10 @@
 //! it text, reads its screen, stops it, and reports how each terminal's status
 //! changes through its [`Feed`].
 //!
-//! This crate holds the [`Runner`] contract, a deterministic [`fake::FakeRunner`],
-//! and the [`contract`] tests every runner service runs. A service depends on the
-//! parts it serves only.
+//! This crate holds the [`Runner`] contract, its [`wire`] types and the schema
+//! made from them, and a deterministic [`fake::FakeRunner`]. The checks every
+//! runner runs are in the `temet-work-conformance` crate. A service depends on
+//! the parts it serves only.
 //!
 //! The part decides on the daemon's loop and calls a runner only from
 //! [`Work`], which the daemon runs away from the loop. A runner takes its
@@ -32,12 +33,12 @@ use temet_work_core::{Answer, Due, Effect, Event, Note, Outcome, Part, Work, Wor
 pub use temet_work_core::launch::Program;
 pub use temet_work_core::work::Wake;
 
-pub mod contract;
 pub mod deliver;
 pub mod disk;
 pub mod fake;
 pub mod prepare;
 pub mod reset;
+pub mod wire;
 
 /// What the daemon types into an agent whose limit has reset.
 pub const CONTINUE: &str = "continue";
@@ -99,7 +100,18 @@ pub const READ_DISK_EVERY_MS: u64 = 60_000;
 const STARTING_FOR: u64 = 3;
 
 /// A terminal, by the id its runner gave it.
-#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[derive(
+    Clone,
+    Debug,
+    PartialEq,
+    Eq,
+    PartialOrd,
+    Ord,
+    Hash,
+    serde::Serialize,
+    serde::Deserialize,
+    schemars::JsonSchema,
+)]
 pub struct TerminalId(pub String);
 
 impl fmt::Display for TerminalId {
@@ -109,7 +121,9 @@ impl fmt::Display for TerminalId {
 }
 
 /// What to start, where, and how to label it.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(
+    Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize, schemars::JsonSchema,
+)]
 pub struct Start {
     /// The program.
     pub program: Program,
@@ -123,7 +137,9 @@ pub struct Start {
 }
 
 /// A terminal's status.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(
+    Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize, schemars::JsonSchema,
+)]
 pub enum Status {
     /// Between turns. A runner that tells "idle" from "done" reports both as this:
     /// neither means the agent is ready for its next task, only that a turn ended.
@@ -151,7 +167,9 @@ pub enum Status {
 }
 
 /// A change in one terminal.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(
+    Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize, schemars::JsonSchema,
+)]
 pub struct Update {
     /// The terminal.
     pub terminal: TerminalId,
@@ -182,7 +200,9 @@ pub enum Delivery {
 }
 
 /// Why a runner call failed.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(
+    Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize, schemars::JsonSchema,
+)]
 pub enum RunnerError {
     /// The terminal is at a prompt; nothing was typed.
     Blocked,
@@ -5252,49 +5272,6 @@ mod tests {
         assert_eq!(part.id(), "runner");
     }
 
-    /// A runner that ignores the machine of a start.
-    struct IgnoresMachine(FakeRunner);
-
-    impl Runner for IgnoresMachine {
-        fn id(&self) -> &'static str {
-            "ignores-machine"
-        }
-        fn start(&self, start: &Start) -> Result<TerminalId, RunnerError> {
-            self.0.start(&Start {
-                machine: None,
-                ..start.clone()
-            })
-        }
-        fn send(
-            &self,
-            terminal: &TerminalId,
-            text: &str,
-            only_if_idle: bool,
-        ) -> Result<Delivery, RunnerError> {
-            self.0.send(terminal, text, only_if_idle)
-        }
-        fn screen(&self, terminal: &TerminalId) -> Result<String, RunnerError> {
-            self.0.screen(terminal)
-        }
-        fn stop(&self, terminal: &TerminalId) -> Result<(), RunnerError> {
-            self.0.stop(terminal)
-        }
-        fn exec(&self, _machine: Option<&str>, program: &Program) -> Result<String, RunnerError> {
-            self.0.exec(None, program)
-        }
-        fn feed(&self) -> Arc<dyn Feed> {
-            self.0.feed()
-        }
-    }
-
-    #[test]
-    fn the_contract_rejects_a_runner_that_ignores_the_machine() {
-        let runner = IgnoresMachine(FakeRunner::default());
-        let mut harness = fake::FakeHarness;
-        let err = contract::check(&runner, &mut harness).expect_err("must fail");
-        assert!(err.contains("machine"), "{err}");
-    }
-
     /// Starts the `run` helper's author on a work folder on `machine`.
     fn start_on(machine: &str, daemon_host: Option<&str>) -> (Vec<Start>, Option<String>) {
         let mut w = world();
@@ -6198,58 +6175,6 @@ mod tests {
         assert!(
             why.contains("daemon_host") && why.contains("machine"),
             "{why}"
-        );
-    }
-
-    #[test]
-    fn the_fake_passes_the_contract() {
-        let runner = FakeRunner::default();
-        let mut harness = fake::FakeHarness;
-        assert_eq!(contract::check(&runner, &mut harness), Ok(()));
-    }
-
-    /// A runner that types into a prompt: the contract must reject it.
-    struct TypesIntoPrompts(FakeRunner);
-
-    impl Runner for TypesIntoPrompts {
-        fn id(&self) -> &'static str {
-            "types-into-prompts"
-        }
-        fn start(&self, start: &Start) -> Result<TerminalId, RunnerError> {
-            self.0.start(start)
-        }
-        fn send(
-            &self,
-            terminal: &TerminalId,
-            text: &str,
-            only_if_idle: bool,
-        ) -> Result<Delivery, RunnerError> {
-            match self.0.send(terminal, text, only_if_idle) {
-                Err(RunnerError::Blocked) => Ok(Delivery::Started),
-                other => other,
-            }
-        }
-        fn screen(&self, terminal: &TerminalId) -> Result<String, RunnerError> {
-            self.0.screen(terminal)
-        }
-        fn stop(&self, terminal: &TerminalId) -> Result<(), RunnerError> {
-            self.0.stop(terminal)
-        }
-        fn exec(&self, machine: Option<&str>, program: &Program) -> Result<String, RunnerError> {
-            self.0.exec(machine, program)
-        }
-        fn feed(&self) -> Arc<dyn Feed> {
-            self.0.feed()
-        }
-    }
-
-    #[test]
-    fn the_contract_rejects_a_runner_that_types_into_a_prompt() {
-        let runner = TypesIntoPrompts(FakeRunner::default());
-        let mut harness = fake::FakeHarness;
-        assert_eq!(
-            contract::check(&runner, &mut harness),
-            Err("a send to a terminal at a prompt is refused, and nothing is typed".into())
         );
     }
 

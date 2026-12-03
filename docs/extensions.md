@@ -111,13 +111,63 @@ A Rust author implements the same trait as the services in this repository and c
 shown at install and confined only as far as the operating system allows. Three thin
 author kits (Rust, TypeScript, Python) have to follow the generated schemas.
 
+## The contracts
+
+Built for issue #80. Each of the four families an outside adapter serves has one contract,
+written as Rust types in its own crate and as JSON Schema generated from them:
+
+| Family | Wire types | Schema |
+|---|---|---|
+| tracker | `crates/parts/tracker/src/wire.rs` | `schema/tracker/v1.json` |
+| code host | `crates/parts/codehost/src/wire.rs` | `schema/codehost/v1.json` |
+| runner | `crates/parts/runner/src/wire.rs` | `schema/runner/v1.json` |
+| runtime (harness) | `crates/parts/harness/src/wire.rs` | `schema/harness/v1.json` |
+
+Each `wire` module holds a `Request` enum with one variant for each trait method that can
+cross a process boundary, tagged by the method's name as the trait spells it
+(`{"method": "issues", "params": {"project": "ENG"}}`); a `Reply` enum with that method's
+answer (`{"method": "issues", "result": [...]}`); the family's error type; `MAJOR` and
+`MINOR`; and `IN_PROCESS`, the trait methods that stay in the host's process, such as an
+adapter's id. The JSON-RPC method string, `tracker.issues`, is the transport's to build.
+The schema document records the family, its `"version"` as `MAJOR.MINOR`, the methods kept
+in process, and the request, reply and error, each type defined once under `$defs`.
+
+Each family has its own version. A change is major when it removes or renames a method,
+removes or renames a field, makes a field required that was not, or changes a field's type.
+Adding a method or an optional field is minor, and so is any other difference, such as a
+changed description. Adding a method is minor because a host does not call a method newer
+than the version an extension declares. `temet_work_conformance::schema::compare` decides,
+following each `$ref`, so renaming a type with no change to its fields is no change.
+
+After a change to a family's types, write its schema again with
+
+```sh
+TEMET_WORK_WRITE_SCHEMA=1 cargo nextest run -p temet-work-conformance -E 'binary(schema)'
+```
+
+It writes only when the version follows the rule. A major change needs `MAJOR` raised,
+which writes a new file, `v<MAJOR>.json`, beside the old one, which stays as the previous
+major's contract; a minor change needs `MINOR` raised. Without the switch the same test
+fails when a committed schema differs from what the types make, and says whether the
+change is major or minor.
+
+The checks an adapter must pass are in `temet-work-conformance` (`crates/conformance`),
+which depends on the core and the four family crates only, so a bridge to an outside
+adapter can run them through the bridge. Its tests run them against every adapter in this
+repository.
+
+WIT is not generated yet. The Rust types stay the source, and WIT will be written later
+from the same `wire` types or from the JSON Schema they make, in Zed's per-version layout.
+The wire types use only records, tagged variants, options, lists, strings, integers,
+booleans and maps of strings, which map to WIT directly. Making WIT the source would put
+the adapters in this repository, which implement Rust traits, behind a code generator,
+while the subprocess bridges speak JSON first.
+
 ## Still unknown
 
 - Whether Wasmtime 46 shipped with WASI 0.3 on by default, and whether jco's default-on
   release is out.
 - When componentize-py supports WASI 0.3 async.
-- How to generate both WIT and JSON Schema from one set of Rust types; WIT may have to be
-  the source instead.
 - How Zellij stores grants, and how a host tests an Extism plugin.
 - Confinement on macOS, which has no Landlock.
 - Who builds and signs extension binaries.

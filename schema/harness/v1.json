@@ -1,0 +1,839 @@
+{
+  "$defs": {
+    "AgentId": {
+      "description": "One agent session.",
+      "type": "string"
+    },
+    "Brief": {
+      "description": "What an agent is started with.",
+      "properties": {
+        "compact_at": {
+          "default": null,
+          "description": "The tokens of context at which its runtime compacts it (`compact_at`);\nnone for the runtime's own.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "effort": {
+          "default": null,
+          "description": "How hard it thinks, as its runtime names it: the task's `effort`\nsetting, else its group's agent's; none for the runtime's own default.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "folder": {
+          "description": "The folder it works in.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "issue": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/IssueId"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The issue it works on; none for an investigator, which works for its group."
+        },
+        "model": {
+          "description": "The model to run, when a setting or its group's agent names one.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "permission": {
+          "description": "How the runtime asks about what the agent may do (`permission`).",
+          "type": "string"
+        },
+        "role": {
+          "$ref": "#/$defs/Role",
+          "description": "What the agent does."
+        },
+        "runtime": {
+          "default": null,
+          "description": "The runtime it runs, by its id: the task's `runtime` setting, else its\ngroup's agent for its role; none for the build's default, as for a group\nfrom an older log that names no agents.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "session_id": {
+          "default": null,
+          "description": "The id its runtime is to give its session, for a runtime that takes one,\nso the session's own file is found again; the harness part sets it, and\nthe agent's start logs it.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "subagent_model": {
+          "default": null,
+          "description": "The model its subagents run (`subagent_model`); none for its own model.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "task": {
+          "description": "Its task, in full: what to do, what done means, what to read first.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "role",
+        "task",
+        "permission"
+      ],
+      "type": "object"
+    },
+    "IssueId": {
+      "description": "An issue: its project and the key its tracker gives it (`516`, `ENG-41`).",
+      "properties": {
+        "key": {
+          "description": "The tracker's key for it.",
+          "type": "string"
+        },
+        "project": {
+          "$ref": "#/$defs/ProjectId",
+          "description": "The project the issue belongs to."
+        }
+      },
+      "required": [
+        "project",
+        "key"
+      ],
+      "type": "object"
+    },
+    "Program": {
+      "description": "A program to start: its arguments, first the program itself, and the\nenvironment variables it adds. Its `Debug` form hides the value of\n[`SECRET_VAR`].",
+      "properties": {
+        "argv": {
+          "description": "The program and its arguments.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "env": {
+          "description": "Environment variables to add, in order.",
+          "items": {
+            "maxItems": 2,
+            "minItems": 2,
+            "prefixItems": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "string"
+              }
+            ],
+            "type": "array"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "argv",
+        "env"
+      ],
+      "type": "object"
+    },
+    "ProjectId": {
+      "description": "A project: one repository and its tracker.",
+      "type": "string"
+    },
+    "Reading": {
+      "description": "The latest reading of an agent's session, from its runtime's own file on the\nagent's machine: how full its context is and what it has used. The host puts\neach live agent's latest reading in the world ([`crate::World::readings`]);\nnone is logged, so a restart reads them again.",
+      "properties": {
+        "context_tokens": {
+          "description": "The tokens in its context now: what its last model call took in and\ngave out.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "context_window": {
+          "description": "The context window of the model it runs; none when its runtime's file\ndoes not say and the runtime's table does not know the model.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "cost_cents": {
+          "description": "What it has cost, in cents of a US dollar; only where its runtime\nreports a cost while the session runs.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "total_tokens": {
+          "description": "The tokens it has used in all, cached input included.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "context_tokens",
+        "total_tokens"
+      ],
+      "type": "object"
+    },
+    "Reply": {
+      "description": "A runtime's answer to a [`Request`] of the same method.",
+      "oneOf": [
+        {
+          "description": "The program.",
+          "properties": {
+            "method": {
+              "const": "program",
+              "type": "string"
+            },
+            "result": {
+              "$ref": "#/$defs/Program"
+            }
+          },
+          "required": [
+            "method",
+            "result"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "What it takes.",
+          "properties": {
+            "method": {
+              "const": "takes",
+              "type": "string"
+            },
+            "result": {
+              "$ref": "#/$defs/Takes"
+            }
+          },
+          "required": [
+            "method",
+            "result"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "The folder is trusted.",
+          "properties": {
+            "method": {
+              "const": "trust",
+              "type": "string"
+            }
+          },
+          "required": [
+            "method"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "The program, when the runtime needs a folder trusted.",
+          "properties": {
+            "method": {
+              "const": "trust_program",
+              "type": "string"
+            },
+            "result": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/Program"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          },
+          "required": [
+            "method",
+            "result"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Whether it takes a session id.",
+          "properties": {
+            "method": {
+              "const": "takes_session_id",
+              "type": "string"
+            },
+            "result": {
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "method",
+            "result"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "The reading, when its files say anything about the session.",
+          "properties": {
+            "method": {
+              "const": "usage",
+              "type": "string"
+            },
+            "result": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/Reading"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          },
+          "required": [
+            "method",
+            "result"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "The program, when the runtime has a reader.",
+          "properties": {
+            "method": {
+              "const": "usage_program",
+              "type": "string"
+            },
+            "result": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/Program"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          },
+          "required": [
+            "method",
+            "result"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "The id, when it is found.",
+          "properties": {
+            "method": {
+              "const": "found_session_id",
+              "type": "string"
+            },
+            "result": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "method",
+            "result"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "The program, when the runtime resumes sessions.",
+          "properties": {
+            "method": {
+              "const": "resume_program",
+              "type": "string"
+            },
+            "result": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/Program"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          },
+          "required": [
+            "method",
+            "result"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "The session can be resumed there.",
+          "properties": {
+            "method": {
+              "const": "has_session",
+              "type": "string"
+            }
+          },
+          "required": [
+            "method"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "The program, when the runtime resumes sessions.",
+          "properties": {
+            "method": {
+              "const": "has_session_program",
+              "type": "string"
+            },
+            "result": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/Program"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          },
+          "required": [
+            "method",
+            "result"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "Request": {
+      "description": "A call to a runtime, by its method's name.",
+      "oneOf": [
+        {
+          "description": "The program that starts an agent with this brief.",
+          "properties": {
+            "method": {
+              "const": "program",
+              "type": "string"
+            },
+            "params": {
+              "properties": {
+                "brief": {
+                  "$ref": "#/$defs/Brief",
+                  "description": "The brief."
+                }
+              },
+              "required": [
+                "brief"
+              ],
+              "type": "object"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "The models, efforts and permissions an agent of it may name.",
+          "properties": {
+            "method": {
+              "const": "takes",
+              "type": "string"
+            }
+          },
+          "required": [
+            "method"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Marks a folder as one agents may work in, in the runtime's user files.",
+          "properties": {
+            "method": {
+              "const": "trust",
+              "type": "string"
+            },
+            "params": {
+              "properties": {
+                "folder": {
+                  "description": "The folder.",
+                  "type": "string"
+                },
+                "home": {
+                  "description": "The folder the runtime's user files are in.",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "folder",
+                "home"
+              ],
+              "type": "object"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "The program that does what `trust` does, on the folder's machine.",
+          "properties": {
+            "method": {
+              "const": "trust_program",
+              "type": "string"
+            },
+            "params": {
+              "properties": {
+                "folder": {
+                  "description": "The folder.",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "folder"
+              ],
+              "type": "object"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Whether it takes the id its session is to have.",
+          "properties": {
+            "method": {
+              "const": "takes_session_id",
+              "type": "string"
+            }
+          },
+          "required": [
+            "method"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "The latest reading of a session from the runtime's own files.",
+          "properties": {
+            "method": {
+              "const": "usage",
+              "type": "string"
+            },
+            "params": {
+              "properties": {
+                "session": {
+                  "$ref": "#/$defs/Session",
+                  "description": "The session."
+                }
+              },
+              "required": [
+                "session"
+              ],
+              "type": "object"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "The program that reads a session on the agent's machine.",
+          "properties": {
+            "method": {
+              "const": "usage_program",
+              "type": "string"
+            },
+            "params": {
+              "properties": {
+                "session": {
+                  "$ref": "#/$defs/Session",
+                  "description": "The session."
+                }
+              },
+              "required": [
+                "session"
+              ],
+              "type": "object"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "The id a session has in the runtime's own files.",
+          "properties": {
+            "method": {
+              "const": "found_session_id",
+              "type": "string"
+            },
+            "params": {
+              "properties": {
+                "session": {
+                  "$ref": "#/$defs/Session",
+                  "description": "The session."
+                }
+              },
+              "required": [
+                "session"
+              ],
+              "type": "object"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "The program that carries on a session in place of a lost agent.",
+          "properties": {
+            "method": {
+              "const": "resume_program",
+              "type": "string"
+            },
+            "params": {
+              "properties": {
+                "brief": {
+                  "$ref": "#/$defs/Brief",
+                  "description": "The brief of the agent that carries it on."
+                },
+                "resume": {
+                  "$ref": "#/$defs/Resume",
+                  "description": "The session to carry on, and what it is told."
+                }
+              },
+              "required": [
+                "brief",
+                "resume"
+              ],
+              "type": "object"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Whether a session can be resumed in a folder.",
+          "properties": {
+            "method": {
+              "const": "has_session",
+              "type": "string"
+            },
+            "params": {
+              "properties": {
+                "folder": {
+                  "description": "The folder.",
+                  "type": "string"
+                },
+                "id": {
+                  "description": "The session's id.",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "folder",
+                "id"
+              ],
+              "type": "object"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "The program that runs `has_session` on the agent's machine.",
+          "properties": {
+            "method": {
+              "const": "has_session_program",
+              "type": "string"
+            },
+            "params": {
+              "properties": {
+                "folder": {
+                  "description": "The folder.",
+                  "type": "string"
+                },
+                "id": {
+                  "description": "The session's id.",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "folder",
+                "id"
+              ],
+              "type": "object"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "Resume": {
+      "description": "The session a new agent is to carry on: that of an agent of the same role\non the same issue whose program was lost.",
+      "properties": {
+        "from": {
+          "$ref": "#/$defs/AgentId",
+          "description": "The agent whose program was lost."
+        },
+        "message": {
+          "description": "What the resumed session is told: that its program was lost and to\ncarry on ([`crate::brief::resume_message`]).",
+          "type": "string"
+        },
+        "session_id": {
+          "description": "The id its runtime knows its session by.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "from",
+        "session_id",
+        "message"
+      ],
+      "type": "object"
+    },
+    "Role": {
+      "description": "What an agent does.",
+      "oneOf": [
+        {
+          "const": "Refiner",
+          "description": "Writes an issue's plan.",
+          "type": "string"
+        },
+        {
+          "const": "Author",
+          "description": "Changes the code.",
+          "type": "string"
+        },
+        {
+          "const": "Reviewer",
+          "description": "Reviews a pull request.",
+          "type": "string"
+        },
+        {
+          "const": "Arbiter",
+          "description": "Rules when review rounds run out or author and reviewer disagree.",
+          "type": "string"
+        },
+        {
+          "const": "Investigator",
+          "description": "Answers questions for the others.",
+          "type": "string"
+        }
+      ]
+    },
+    "Session": {
+      "description": "An agent's session, as a reader of its runtime's own files finds it\n([`Harness::usage`]).",
+      "properties": {
+        "folder": {
+          "description": "The folder it runs in.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "session_id": {
+          "description": "The id its runtime was told to give its session, for a runtime that\ntakes one.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "started_ms": {
+          "description": "When it started, in milliseconds since 1970.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "task_sha256": {
+          "description": "The SHA-256 of its task, the first prompt it was given, as 64 lower-case\nhex digits ([`task_sha256`]); none for an agent this daemon did not\nstart, as after a restart, since no task is logged.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
+    },
+    "Takes": {
+      "description": "What one runtime takes: the models, efforts and permissions an agent of it\nmay name. Its harness says so; the core reads it as data.",
+      "properties": {
+        "efforts": {
+          "description": "The efforts it takes; empty when it takes none.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "models": {
+          "description": "The models it takes, as patterns where `*` stands for any run of\ncharacters (`model-*`, `*/*`); empty for any.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "permissions": {
+          "description": "The permissions it takes, each a `permission` value.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "models",
+        "efforts",
+        "permissions"
+      ],
+      "type": "object"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "error": {
+    "type": "string"
+  },
+  "family": "harness",
+  "in_process": [
+    "id",
+    "is_default"
+  ],
+  "reply": {
+    "$ref": "#/$defs/Reply"
+  },
+  "request": {
+    "$ref": "#/$defs/Request"
+  },
+  "title": "temet-work harness contract",
+  "version": "1.0"
+}

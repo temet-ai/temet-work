@@ -14,8 +14,10 @@ default = ["tracker", "codehost", "mirror"]
 tracker = ["dep:tracker"]
 codehost = ["dep:codehost", "dep:jiff"]
 mirror = ["dep:mirror"]
-# Runs tests/tracker.rs and tests/codehost.rs against GitHub (read only).
-live = []
+# The fakes of GitHub's REST API the service's tests and the conformance crate
+# run the tracker and the code host against (src/fixture.rs). Never on in a
+# build of temet-work.
+fixture = []
 
 [dependencies]
 reqwest.workspace = true

@@ -11,6 +11,7 @@ before you change code.
 |---|---|
 | Name the folders a branch works in, before its first commit | `scripts/scope crates/<crate> ...` |
 | Test the crate you changed, as you work | `cargo nextest run -p <crate>` |
+| Run every adapter's contract, after changing a family part (tracker, codehost, runner, harness) or an adapter | `cargo nextest run -p temet-work-conformance` |
 | Lint and test what the branch changed, as CI does | `scripts/check-changed` (`--plan` says what it would run) |
 | Check every mix of parts | `scripts/check-mixes` |
 | Licences and advisories | `cargo deny check` |

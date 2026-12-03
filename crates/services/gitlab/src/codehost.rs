@@ -1,6 +1,7 @@
 //! GitLab merge requests and their pipelines, through the `glab` command, so it
 //! uses the sign-in `glab` already has. Tests replay recorded `glab` output
-//! through [`Transport`]; the live test reads a public project and never writes.
+//! through [`Transport`] (`crate::fixture`); the conformance crate's live run
+//! reads a public project and never writes.
 //!
 //! While `TEMET_WORK_SANDBOX` is set to anything but empty, as it is in every
 //! test run, the real transport runs nothing.
@@ -430,61 +431,9 @@ impl BlockingCodeHost for GitLab {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::fixture::{REPO, Recorded};
     use serde_json::json;
     use std::sync::{Arc, Mutex};
-
-    const REPO: &str = "example-group/example-project";
-
-    /// Replays `glab` output made up in the shape `glab api` prints.
-    struct Recorded;
-
-    impl Transport for Recorded {
-        fn glab(&mut self, args: &[&str]) -> Result<String, String> {
-            let base = "projects/example-group%2Fexample-project";
-            if args == ["api", &format!("{base}/merge_requests/7")] {
-                return Ok(include_str!("../tests/fixtures/mr-7-merged.json").into());
-            }
-            if args == ["api", &format!("{base}/merge_requests/8")] {
-                return Ok(include_str!("../tests/fixtures/mr-8-failed.json").into());
-            }
-            if args
-                == [
-                    "api",
-                    &format!("{base}/pipelines/9002/jobs?scope[]=failed&per_page=100"),
-                ]
-            {
-                return Ok(include_str!("../tests/fixtures/pipeline-9002-jobs.json").into());
-            }
-            if args == ["api", &format!("{base}/pipelines?sha=4b1d0c7e&ref=main")] {
-                return Ok(include_str!("../tests/fixtures/main-pipelines.json").into());
-            }
-            if args == ["api", &format!("{base}/pipelines/9002/jobs?per_page=100")] {
-                return Ok(include_str!("../tests/fixtures/pipeline-9002-all-jobs.json").into());
-            }
-            if args == ["api", &format!("{base}/pipelines/9001/jobs?per_page=100")] {
-                return Ok(include_str!("../tests/fixtures/pipeline-9001-jobs.json").into());
-            }
-            if args == ["api", &format!("{base}/jobs/70002/trace")] {
-                return Ok(include_str!("../tests/fixtures/job-70002-trace.txt").into());
-            }
-            // The trace of job 70003 is not recorded: reading it fails.
-            Err("glab: 404 Not Found".into())
-        }
-    }
-
-    struct ReadOnly;
-
-    impl ::codehost::contract::Harness for ReadOnly {
-        fn repo(&self) -> String {
-            REPO.into()
-        }
-        fn pull(&self) -> String {
-            "7".into()
-        }
-        fn mergeable(&self) -> Option<String> {
-            None
-        }
-    }
 
     type Seen = Arc<Mutex<Vec<Vec<String>>>>;
 
@@ -526,15 +475,6 @@ mod tests {
         assert_eq!(
             host.pull_address("ankh-morpork/watch").as_deref(),
             Some("https://git.example.com/ankh-morpork/watch/-/merge_requests/{}")
-        );
-    }
-
-    #[test]
-    fn passes_the_code_host_contract_on_recorded_output() {
-        let mut host = GitLab::with(Box::new(Recorded));
-        assert_eq!(
-            ::codehost::contract::check_blocking(&mut host, &ReadOnly),
-            Ok(())
         );
     }
 

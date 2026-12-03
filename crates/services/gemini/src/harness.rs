@@ -124,11 +124,6 @@ mod tests {
     }
 
     #[test]
-    fn passes_the_runtime_contract() {
-        assert_eq!(::harness::contract::check(&Gemini), Ok(()));
-    }
-
-    #[test]
     fn argv_with_its_model_session_id_and_task_as_the_first_prompt() {
         assert_eq!(
             Gemini.program(&brief()).argv,

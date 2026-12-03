@@ -159,11 +159,6 @@ mod tests {
     }
 
     #[test]
-    fn passes_the_runtime_contract() {
-        assert_eq!(::harness::contract::check(&Opencode), Ok(()));
-    }
-
-    #[test]
     fn argv_starts_mini_with_its_model_and_the_task_as_the_first_prompt() {
         let program = Opencode.program(&brief());
         assert_eq!(

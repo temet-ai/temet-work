@@ -1,8 +1,10 @@
 //! Harnesses: the programs that do the work. A harness turns a brief into
 //! the program a runner starts.
 //!
-//! This crate holds the [`Harness`] contract, a [`FakeHarness`] and the
-//! [`contract`] every harness service runs. Services depend on this crate only.
+//! This crate holds the [`Harness`] contract, its [`wire`] types and the
+//! schema made from them, and a [`FakeHarness`]. The checks every harness
+//! runs are in the `temet-work-conformance` crate. Services depend on this
+//! crate only.
 //!
 //! A harness may also read its own files about a session ([`Harness::usage`]):
 //! how full the agent's context is and what it has used. The part gives the
@@ -22,6 +24,8 @@ use temet_work_core::model::AgentState;
 use temet_work_core::settings::Choice;
 use temet_work_core::{Effect, Outcome, Part, World};
 
+pub mod wire;
+
 /// The core types this contract uses, re-exported so services need no other crate.
 pub use temet_work_core::ids::{AgentId, IssueId};
 pub use temet_work_core::launch::{Brief, InputBox, InputCheck, Program, Resume};
@@ -32,7 +36,9 @@ pub use temet_work_core::settings::Takes;
 
 /// An agent's session, as a reader of its runtime's own files finds it
 /// ([`Harness::usage`]).
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(
+    Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize, schemars::JsonSchema,
+)]
 pub struct Session {
     /// The folder it runs in.
     pub folder: Option<PathBuf>,
@@ -339,165 +345,6 @@ impl Harness for FakeHarness {
             argv: vec!["fake-trust".into(), folder.to_string_lossy().into_owned()],
             env: Vec::new(),
         })
-    }
-}
-
-/// The contract every harness service runs.
-pub mod contract {
-    use super::Harness;
-    use temet_work_core::ids::IssueId;
-    use temet_work_core::launch::Brief;
-    use temet_work_core::model::Role;
-
-    fn brief(model: Option<&str>) -> Brief {
-        Brief {
-            role: Role::Author,
-            issue: Some(IssueId::new("contract", "1")),
-            task: "Add the contract-check test, then stop.".into(),
-            runtime: None,
-            model: model.map(String::from),
-            effort: None,
-            permission: "auto".into(),
-            folder: None,
-            session_id: None,
-            compact_at: None,
-            subagent_model: None,
-        }
-    }
-
-    /// A runtime that resumes sessions passes the session's id, the message
-    /// and the brief's model to the program that resumes one, and has a check
-    /// that names the folder and the id.
-    fn resumes(runtime: &dyn Harness, folder: &std::path::Path) -> Result<(), String> {
-        let resume = super::Resume {
-            from: temet_work_core::ids::AgentId::new("author-1"),
-            session_id: "contract-session".into(),
-            message: "Carry on with the contract-check test.".into(),
-        };
-        let Some(program) = runtime.resume_program(&brief(Some("contract-model")), &resume) else {
-            return Ok(());
-        };
-        let has = |a: &str| program.argv.iter().any(|x| x == a);
-        if !has("contract-session") {
-            return Err("the session id reaches the program that resumes it".into());
-        }
-        if !program
-            .argv
-            .iter()
-            .any(|a| a.contains("Carry on with the contract"))
-        {
-            return Err("the resume's message reaches the program that resumes it".into());
-        }
-        if !has("contract-model") {
-            return Err("the brief's model reaches the program that resumes a session".into());
-        }
-        match runtime.has_session_program(folder, "contract-session") {
-            Some(check)
-                if check.argv.iter().any(|a| a == "/contract/folder")
-                    && check.argv.iter().any(|a| a == "contract-session") =>
-            {
-                Ok(())
-            }
-            Some(_) => Err("the check of a session to resume names its folder and id".into()),
-            None => Err("a runtime that resumes sessions checks the session first".into()),
-        }
-    }
-
-    /// Runs the contract. Returns the first step that failed, in words.
-    pub fn check(runtime: &dyn Harness) -> Result<(), String> {
-        let program = runtime.program(&brief(None));
-        if program.argv.is_empty() {
-            return Err("the program has a name".into());
-        }
-        if !program
-            .argv
-            .iter()
-            .any(|a| a.contains("Add the contract-check test"))
-        {
-            return Err("the brief's task reaches the program as its first prompt".into());
-        }
-        let with_model = runtime.program(&brief(Some("contract-model")));
-        if !with_model.argv.iter().any(|a| a == "contract-model") {
-            return Err("the brief's model reaches the program".into());
-        }
-        effort(runtime, &with_model)?;
-        let folder = std::path::Path::new("/contract/folder");
-        if let Some(trust) = runtime.trust_program(folder)
-            && !trust.argv.iter().any(|a| a == "/contract/folder")
-        {
-            return Err("the program that trusts a folder on another machine names it".into());
-        }
-        if runtime.takes_session_id() {
-            let named = Brief {
-                session_id: Some("contract-session".into()),
-                ..brief(None)
-            };
-            if !runtime
-                .program(&named)
-                .argv
-                .iter()
-                .any(|a| a == "contract-session")
-            {
-                return Err("the session id the brief names reaches the program".into());
-            }
-        }
-        resumes(runtime, folder)?;
-        let session = super::Session {
-            folder: Some(folder.into()),
-            started_ms: Some(1_795_000_000_000),
-            task_sha256: None,
-            session_id: Some("contract-session".into()),
-        };
-        if let Some(read) = runtime.usage_program(&session)
-            && !(read.argv.iter().any(|a| a == runtime.id())
-                && read.argv.iter().any(|a| a == "/contract/folder")
-                && read.argv.iter().any(|a| a == "contract-session"))
-        {
-            return Err(
-                "the program that reads a session names its runtime, folder and session id".into(),
-            );
-        }
-        Ok(())
-    }
-
-    /// Checks effort as [`check`] checks the model (decision 124): each effort
-    /// the runtime takes reaches the program, beside the model, in an argument
-    /// the program without it lacks; a runtime that takes none starts the same
-    /// program with an effort as without one, so none is passed on.
-    fn effort(runtime: &dyn Harness, with_model: &super::Program) -> Result<(), String> {
-        let named = |effort: &str| Brief {
-            effort: Some(effort.into()),
-            ..brief(Some("contract-model"))
-        };
-        let efforts = runtime.takes().efforts;
-        if efforts.is_empty() {
-            let program = runtime.program(&named("contract-effort"));
-            let passed = program.argv != with_model.argv
-                || program
-                    .env
-                    .iter()
-                    .any(|(_, v)| v.contains("contract-effort"));
-            if passed {
-                return Err("a runtime that takes no effort passes none on".into());
-            }
-            return Ok(());
-        }
-        for effort in &efforts {
-            let program = runtime.program(&named(effort));
-            if !program
-                .argv
-                .iter()
-                .any(|a| a.contains(effort.as_str()) && !with_model.argv.contains(a))
-            {
-                return Err(format!("the brief's effort {effort} reaches the program"));
-            }
-            if !program.argv.iter().any(|a| a.contains("contract-model")) {
-                return Err(format!(
-                    "the brief's model reaches the program beside effort {effort}"
-                ));
-            }
-        }
-        Ok(())
     }
 }
 
@@ -1146,30 +993,6 @@ mod tests {
         );
     }
 
-    #[test]
-    fn the_contract_rejects_a_runtime_that_drops_its_session_id() {
-        struct Drops;
-        impl Harness for Drops {
-            fn id(&self) -> &'static str {
-                "drops"
-            }
-            fn program(&self, brief: &Brief) -> Program {
-                Program {
-                    argv: vec!["drops".into(), brief.task.clone(), "contract-model".into()],
-                    env: Vec::new(),
-                }
-            }
-            fn takes_session_id(&self) -> bool {
-                true
-            }
-        }
-        assert_eq!(
-            contract::check(&Drops),
-            Err("the session id the brief names reaches the program".into())
-        );
-        assert_eq!(contract::check(&Reads), Ok(()));
-    }
-
     /// A runtime that resumes sessions, as Claude's does: `resumes-agent
     /// --resume ID [--model M] MESSAGE`, checked by `resumes-check FOLDER ID`.
     struct Resumes {
@@ -1213,15 +1036,6 @@ mod tests {
                 env: Vec::new(),
             })
         }
-    }
-
-    #[test]
-    fn the_contract_rejects_a_resume_that_drops_its_session_id() {
-        assert_eq!(
-            contract::check(&Resumes { drops_id: true }),
-            Err("the session id reaches the program that resumes it".into())
-        );
-        assert_eq!(contract::check(&Resumes { drops_id: false }), Ok(()));
     }
 
     /// A world where issue ankh#1 has a plan and folder `w1`, and author-1, with
@@ -1371,11 +1185,6 @@ mod tests {
             ]
         );
         assert!(passed_on_from(|_| None).is_empty());
-    }
-
-    #[test]
-    fn the_fake_passes_the_contract() {
-        assert_eq!(contract::check(&FakeHarness), Ok(()));
     }
 
     /// A second harness, so the part always has two to choose between.
@@ -1674,90 +1483,6 @@ mod tests {
     }
 
     #[test]
-    fn the_contract_checks_effort_as_it_checks_the_model() {
-        /// Takes efforts and drops them.
-        struct DropsTheEffort;
-        impl Harness for DropsTheEffort {
-            fn id(&self) -> &'static str {
-                "drops-the-effort"
-            }
-            fn takes(&self) -> Takes {
-                FakeHarness.takes()
-            }
-            fn program(&self, brief: &Brief) -> Program {
-                FakeHarness.program(&Brief {
-                    effort: None,
-                    ..brief.clone()
-                })
-            }
-        }
-        assert_eq!(
-            contract::check(&DropsTheEffort),
-            Err("the brief's effort low reaches the program".into())
-        );
-        /// Takes none and passes one on all the same.
-        struct PassesOne;
-        impl Harness for PassesOne {
-            fn id(&self) -> &'static str {
-                "passes-one"
-            }
-            fn program(&self, brief: &Brief) -> Program {
-                FakeHarness.program(brief)
-            }
-        }
-        assert_eq!(
-            contract::check(&PassesOne),
-            Err("a runtime that takes no effort passes none on".into())
-        );
-        /// Takes none and passes one on in its environment.
-        struct InItsEnvironment;
-        impl Harness for InItsEnvironment {
-            fn id(&self) -> &'static str {
-                "in-its-environment"
-            }
-            fn program(&self, brief: &Brief) -> Program {
-                let mut program = Other.program(&Brief {
-                    effort: None,
-                    ..brief.clone()
-                });
-                program.argv.push(brief.model.clone().unwrap_or_default());
-                program.env = brief
-                    .effort
-                    .iter()
-                    .map(|e| ("EFFORT".to_string(), e.clone()))
-                    .collect();
-                program
-            }
-        }
-        assert_eq!(
-            contract::check(&InItsEnvironment),
-            Err("a runtime that takes no effort passes none on".into())
-        );
-        /// Puts the effort in place of the model.
-        struct InPlaceOfTheModel;
-        impl Harness for InPlaceOfTheModel {
-            fn id(&self) -> &'static str {
-                "in-place-of-the-model"
-            }
-            fn takes(&self) -> Takes {
-                FakeHarness.takes()
-            }
-            fn program(&self, brief: &Brief) -> Program {
-                let model = brief.effort.clone().or_else(|| brief.model.clone());
-                FakeHarness.program(&Brief {
-                    model,
-                    effort: None,
-                    ..brief.clone()
-                })
-            }
-        }
-        assert_eq!(
-            contract::check(&InPlaceOfTheModel),
-            Err("the brief's model reaches the program beside effort low".into())
-        );
-    }
-
-    #[test]
     fn two_adapters_a_build_with_no_default_runtime_needs_one_set() {
         struct NoDefault;
         impl Harness for NoDefault {
@@ -1782,28 +1507,6 @@ mod tests {
                  one in the [[agent]] its group gives the role. This build has: no-default"
                     .into()
             )
-        );
-    }
-
-    struct DropsTheModel;
-
-    impl Harness for DropsTheModel {
-        fn id(&self) -> &'static str {
-            "drops-the-model"
-        }
-        fn program(&self, brief: &Brief) -> Program {
-            Program {
-                argv: vec!["agent".into(), brief.task.clone()],
-                env: Vec::new(),
-            }
-        }
-    }
-
-    #[test]
-    fn the_contract_rejects_a_runtime_that_drops_the_model() {
-        assert_eq!(
-            contract::check(&DropsTheModel),
-            Err("the brief's model reaches the program".into())
         );
     }
 
@@ -1984,32 +1687,6 @@ mod tests {
         assert_eq!(program.argv, ["fake-trust", "/work/a"]);
         let cli = trust_folder_program("fake", Path::new("/work/a"));
         assert_eq!(cli.argv, ["temet-work", "trust-folder", "fake", "/work/a"]);
-    }
-
-    #[test]
-    fn the_contract_rejects_a_trust_program_that_drops_the_folder() {
-        struct Drops;
-        impl Harness for Drops {
-            fn id(&self) -> &'static str {
-                "drops"
-            }
-            fn program(&self, brief: &Brief) -> Program {
-                FakeHarness.program(brief)
-            }
-            fn takes(&self) -> Takes {
-                FakeHarness.takes()
-            }
-            fn trust_program(&self, _folder: &Path) -> Option<Program> {
-                Some(Program {
-                    argv: vec!["trust".into()],
-                    env: Vec::new(),
-                })
-            }
-        }
-        assert_eq!(
-            contract::check(&Drops),
-            Err("the program that trusts a folder on another machine names it".into())
-        );
     }
 
     #[test]

@@ -8,6 +8,10 @@ publish.workspace = true
 
 [dependencies]
 temet-work-core.workspace = true
+# The wire types and their schema (src/wire.rs).
+serde.workspace = true
+serde_json.workspace = true
+schemars.workspace = true
 # Stops a git that runs too long while another thread waits on it.
 rustix = { workspace = true, features = ["process"] }
 

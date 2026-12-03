@@ -1,0 +1,631 @@
+{
+  "$defs": {
+    "Reply": {
+      "description": "A tracker's answer to a [`Request`] of the same method.",
+      "oneOf": [
+        {
+          "description": "The project's open issues.",
+          "properties": {
+            "method": {
+              "const": "issues",
+              "type": "string"
+            },
+            "result": {
+              "items": {
+                "$ref": "#/$defs/TrackedIssue"
+              },
+              "type": "array"
+            }
+          },
+          "required": [
+            "method",
+            "result"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "The project's open milestones.",
+          "properties": {
+            "method": {
+              "const": "milestones",
+              "type": "string"
+            },
+            "result": {
+              "items": {
+                "$ref": "#/$defs/TrackedMilestone"
+              },
+              "type": "array"
+            }
+          },
+          "required": [
+            "method",
+            "result"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Whether the issue is closed.",
+          "properties": {
+            "method": {
+              "const": "closed",
+              "type": "string"
+            },
+            "result": {
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "method",
+            "result"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "The comment was added.",
+          "properties": {
+            "method": {
+              "const": "comment",
+              "type": "string"
+            }
+          },
+          "required": [
+            "method"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "The issue is closed.",
+          "properties": {
+            "method": {
+              "const": "close",
+              "type": "string"
+            }
+          },
+          "required": [
+            "method"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "The issue is open again.",
+          "properties": {
+            "method": {
+              "const": "reopen",
+              "type": "string"
+            }
+          },
+          "required": [
+            "method"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "The issue has its new title.",
+          "properties": {
+            "method": {
+              "const": "retitle",
+              "type": "string"
+            }
+          },
+          "required": [
+            "method"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "The issue filed, as the tracker will list it.",
+          "properties": {
+            "method": {
+              "const": "create",
+              "type": "string"
+            },
+            "result": {
+              "$ref": "#/$defs/TrackedIssue"
+            }
+          },
+          "required": [
+            "method",
+            "result"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "The web address of the project's issues, when the service can say.",
+          "properties": {
+            "method": {
+              "const": "address",
+              "type": "string"
+            },
+            "result": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "method",
+            "result"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "The template of an issue's address, when the service can say.",
+          "properties": {
+            "method": {
+              "const": "issue_address",
+              "type": "string"
+            },
+            "result": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "method",
+            "result"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "Request": {
+      "description": "A call to a tracker, by its method's name.",
+      "oneOf": [
+        {
+          "description": "The project's open issues.",
+          "properties": {
+            "method": {
+              "const": "issues",
+              "type": "string"
+            },
+            "params": {
+              "properties": {
+                "project": {
+                  "description": "The tracker's name for the project.",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "project"
+              ],
+              "type": "object"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "The project's open milestones.",
+          "properties": {
+            "method": {
+              "const": "milestones",
+              "type": "string"
+            },
+            "params": {
+              "properties": {
+                "project": {
+                  "description": "The tracker's name for the project.",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "project"
+              ],
+              "type": "object"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Whether the issue is closed.",
+          "properties": {
+            "method": {
+              "const": "closed",
+              "type": "string"
+            },
+            "params": {
+              "properties": {
+                "key": {
+                  "description": "The issue's key.",
+                  "type": "string"
+                },
+                "project": {
+                  "description": "The tracker's name for the project.",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "project",
+                "key"
+              ],
+              "type": "object"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Adds a comment to an issue.",
+          "properties": {
+            "method": {
+              "const": "comment",
+              "type": "string"
+            },
+            "params": {
+              "properties": {
+                "key": {
+                  "description": "The issue's key.",
+                  "type": "string"
+                },
+                "project": {
+                  "description": "The tracker's name for the project.",
+                  "type": "string"
+                },
+                "text": {
+                  "description": "The comment.",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "project",
+                "key",
+                "text"
+              ],
+              "type": "object"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Closes an issue.",
+          "properties": {
+            "method": {
+              "const": "close",
+              "type": "string"
+            },
+            "params": {
+              "properties": {
+                "key": {
+                  "description": "The issue's key.",
+                  "type": "string"
+                },
+                "project": {
+                  "description": "The tracker's name for the project.",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "project",
+                "key"
+              ],
+              "type": "object"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Reopens a closed issue.",
+          "properties": {
+            "method": {
+              "const": "reopen",
+              "type": "string"
+            },
+            "params": {
+              "properties": {
+                "key": {
+                  "description": "The issue's key.",
+                  "type": "string"
+                },
+                "project": {
+                  "description": "The tracker's name for the project.",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "project",
+                "key"
+              ],
+              "type": "object"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Gives an issue a new title.",
+          "properties": {
+            "method": {
+              "const": "retitle",
+              "type": "string"
+            },
+            "params": {
+              "properties": {
+                "key": {
+                  "description": "The issue's key.",
+                  "type": "string"
+                },
+                "project": {
+                  "description": "The tracker's name for the project.",
+                  "type": "string"
+                },
+                "title": {
+                  "description": "The new title.",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "project",
+                "key",
+                "title"
+              ],
+              "type": "object"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Files a new open issue.",
+          "properties": {
+            "method": {
+              "const": "create",
+              "type": "string"
+            },
+            "params": {
+              "properties": {
+                "body": {
+                  "description": "Its text.",
+                  "type": "string"
+                },
+                "milestone": {
+                  "description": "The milestone to file it in, when one is named.",
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "project": {
+                  "description": "The tracker's name for the project.",
+                  "type": "string"
+                },
+                "title": {
+                  "description": "Its title.",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "project",
+                "title",
+                "body"
+              ],
+              "type": "object"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "The web address of the project's issues.",
+          "properties": {
+            "method": {
+              "const": "address",
+              "type": "string"
+            },
+            "params": {
+              "properties": {
+                "project": {
+                  "description": "The tracker's name for the project.",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "project"
+              ],
+              "type": "object"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Where one of the project's issues is on the web, `{}` for its key.",
+          "properties": {
+            "method": {
+              "const": "issue_address",
+              "type": "string"
+            },
+            "params": {
+              "properties": {
+                "project": {
+                  "description": "The tracker's name for the project.",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "project"
+              ],
+              "type": "object"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "TrackedIssue": {
+      "description": "An issue as a tracker reports it.",
+      "properties": {
+        "body": {
+          "description": "Its text.",
+          "type": "string"
+        },
+        "closed": {
+          "description": "Whether it is closed.",
+          "type": "boolean"
+        },
+        "depends_on": {
+          "description": "Keys of the issues it says it depends on, read from its text.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "key": {
+          "description": "The tracker's key for it (`516`, `ENG-41`).",
+          "type": "string"
+        },
+        "milestone": {
+          "description": "Its milestone's title, if any.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "order": {
+          "description": "The tracker's order, oldest first.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "title": {
+          "description": "Its title.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "key",
+        "title",
+        "body",
+        "depends_on",
+        "order",
+        "closed"
+      ],
+      "type": "object"
+    },
+    "TrackedMilestone": {
+      "description": "A milestone as a tracker reports it.",
+      "properties": {
+        "due": {
+          "description": "Its due date as `YYYY-MM-DD` ([`is_date`]); none when the tracker gives\nnone.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "open": {
+          "description": "How many issues in it are open.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "title": {
+          "description": "Its title.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "title",
+        "open"
+      ],
+      "type": "object"
+    },
+    "TrackerError": {
+      "description": "Why a tracker call failed.",
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "description": "No such project or issue.",
+          "properties": {
+            "NotFound": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "NotFound"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Signed out, or not allowed.",
+          "properties": {
+            "Denied": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "Denied"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Anything else, as the tracker reported it.",
+          "properties": {
+            "Other": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "Other"
+          ],
+          "type": "object"
+        }
+      ]
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "error": {
+    "$ref": "#/$defs/TrackerError"
+  },
+  "family": "tracker",
+  "in_process": [
+    "id",
+    "channel",
+    "blocks"
+  ],
+  "reply": {
+    "$ref": "#/$defs/Reply"
+  },
+  "request": {
+    "$ref": "#/$defs/Request"
+  },
+  "title": "temet-work tracker contract",
+  "version": "1.0"
+}
