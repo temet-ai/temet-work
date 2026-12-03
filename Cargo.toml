@@ -88,7 +88,7 @@ publish.workspace = true
 # (`github::tracker`). `cargo run --no-default-features --features tracker`
 # builds one part alone; scripts/check-mixes builds every mix that matters.
 [features]
-default = ["tracker", "runner", "harness", "codehost", "store", "store-jsonl", "store-postgres", "mike", "tracker-github", "tracker-jira", "tracker-gitlab", "runner-herdr", "runner-tmux", "harness-claude", "harness-codex", "harness-gemini", "harness-opencode", "codehost-github", "codehost-gitlab", "notify", "notify-webhook", "mirror", "mirror-github", "harness-bridge", "runner-bridge", "ext-test"]
+default = ["tracker", "runner", "harness", "codehost", "store", "store-jsonl", "store-postgres", "mike", "tracker-github", "tracker-jira", "tracker-gitlab", "runner-herdr", "runner-tmux", "harness-claude", "harness-codex", "harness-gemini", "harness-opencode", "codehost-github", "codehost-gitlab", "notify", "notify-webhook", "mirror", "mirror-github", "harness-bridge", "runner-bridge", "tracker-bridge", "ext-test"]
 tracker = ["dep:tracker"]
 runner = ["dep:runner"]
 harness = ["dep:harness"]
@@ -115,10 +115,12 @@ store-jsonl = ["store", "jsonl/store"]
 # The daemon keeps its state in PostgreSQL.
 store-postgres = ["store", "postgres/store"]
 mirror-github = ["mirror", "github/mirror"]
-# Runtimes and runners from outside the repository: each `[[extension]]` of the
-# machine file, a program spoken to through the subprocess bridge.
+# Runtimes, runners and trackers from outside the repository: each
+# `[[extension]]` of the machine file, a program spoken to through the
+# subprocess bridge.
 harness-bridge = ["harness", "bridge/harness"]
 runner-bridge = ["runner", "bridge/runner"]
+tracker-bridge = ["tracker", "bridge/tracker"]
 # `temet-work ext test`, which runs a family's contract checks through the
 # bridge against an extension.
 ext-test = ["dep:temet-work-conformance"]

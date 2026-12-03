@@ -19,7 +19,7 @@ const LIVE_ONLY: [(&str, &str); 1] = [
     ("herdr", "runner"),
 ];
 
-/// The services whose runs of both its families' contracts are in a file of
+/// The services whose runs of each of their families' contracts are in a file of
 /// their own, with the file: the subprocess bridge, run against the example
 /// extensions with each line it exchanges checked against the schema.
 const OWN_FILE: [(&str, &str); 1] = [("bridge", "bridge.rs")];

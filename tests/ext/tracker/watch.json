@@ -1,0 +1,42 @@
+{
+  "projects": {
+    "night-watch": {
+      "issues": [
+        {
+          "key": "1",
+          "title": "Mend the clock",
+          "body": "The clock on the Watch House strikes thirteen.",
+          "milestone": "Hogswatch",
+          "depends_on": [],
+          "order": 1,
+          "closed": false
+        },
+        {
+          "key": "2",
+          "title": "Feed Errol",
+          "body": "Errol eats anything that burns.\nDepends on #1",
+          "milestone": null,
+          "depends_on": ["1"],
+          "order": 2,
+          "closed": false
+        },
+        {
+          "key": "3",
+          "title": "Count the rats",
+          "body": "",
+          "milestone": null,
+          "depends_on": [],
+          "order": 3,
+          "closed": true
+        }
+      ],
+      "milestones": [
+        {
+          "title": "Hogswatch",
+          "due": "2026-12-24"
+        }
+      ],
+      "comments": {}
+    }
+  }
+}

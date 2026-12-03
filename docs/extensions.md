@@ -1,6 +1,7 @@
 ---
 session_id:
   - 7bb2fb4e-ea63-41fd-bb34-aad02f0a2882
+  - 49cdfd81-49a0-4638-82b9-72ae886d074b
 ---
 
 # Extending temet-work from outside the repository
@@ -171,9 +172,10 @@ while the subprocess bridges speak JSON first.
 
 ## The subprocess bridge
 
-Built for issue #81, in `crates/services/bridge`. A runtime or a runner from outside the
-repository is a program that the machine file names in an `[[extension]]`
-(`docs/configuration.md`, "Runtimes and runners from outside the repository"). The daemon
+Built for issue #81, in `crates/services/bridge`, and for trackers in issue #82. A runtime, a
+runner or a tracker from outside the repository is a program that the machine file names in
+an `[[extension]]` (`docs/configuration.md`, "Runtimes, runners and trackers from outside the
+repository"). The daemon
 starts it once and keeps it running, and speaks JSON-RPC 2.0 to it, one message per line on
 its standard input and output. The program exits at the end of its input.
 
@@ -185,6 +187,7 @@ family's `Request` tags it:
 | any | `discover` |
 | runtime (`harness`) | `harness.program`, `harness.takes`, `harness.takes_session_id`, `harness.trust`, `harness.trust_program`, `harness.resume_program`, `harness.has_session`, `harness.has_session_program`, `harness.usage`, `harness.usage_program`, `harness.found_session_id` |
 | runner | `runner.start`, `runner.exec`, `runner.send`, `runner.enter`, `runner.screen`, `runner.stop`, `runner.follow`, `runner.updates`, `runner.listed`, `runner.latest`, `runner.problem`, `runner.following` |
+| tracker | `tracker.issues`, `tracker.milestones`, `tracker.closed`, `tracker.comment`, `tracker.close`, `tracker.reopen`, `tracker.retitle`, `tracker.create`, `tracker.address`, `tracker.issue_address` |
 
 The bridge does not call `harness.usage`, `harness.usage_program` or
 `harness.found_session_id` yet, so a bridged runtime has no usage reader and no finder of a
@@ -194,8 +197,9 @@ The params are the `params` of the family's `Request` for that method, and the a
 `result` is the `result` of its `Reply`; both are in `schema/<family>/v1.json`, so a
 renamed method or field is a major change there. Each request's params also carry `_meta`
 with the protocol the host speaks (`harness/1.0`) and the features it uses. A failure is a
-JSON-RPC error whose `data` is the family's error type (`RunnerError` for a runner; a
-string for a runtime). Requests are stateless: there is no handshake.
+JSON-RPC error whose `data` is the family's error type (`RunnerError` for a runner,
+`TrackerError` for a tracker, such as `{"NotFound": "no issue 12"}`; a string for a
+runtime). Requests are stateless: there is no handshake.
 
 `discover` comes first and answers `{"family": "harness", "protocol": "harness/1.0",
 "features": [...]}`. Unknown fields and features are ignored and missing ones take their
@@ -216,14 +220,34 @@ JSON-RPC is skipped and named on the daemon's standard error. A call waits 10 se
 its answer, `runner.send` a minute, and `runner.exec` two minutes, or its own limit plus 10
 seconds when the runner part gives one.
 
-The examples are `tests/ext/runtime/nobby` and `tests/ext/runner/colon`, in Python with the
-standard library only. `nobby` takes flags that make it misbehave, for the tests:
+A tracker's calls wait on its program, so the tracker part runs them on a thread of the
+daemon's pool. The part reads a project's addresses on the daemon's loop, so the bridge never
+calls the program for them there: the first `tracker.issues` or `tracker.milestones` of a
+project also asks `tracker.address` and `tracker.issue_address`, on the pool, and the bridge
+keeps both answers. Until then the project has no issue address. A tracker's token is named
+in its `[[extension]]` as `secret = "env:NAME"` or `"file:PATH"`, and read again at each
+call, so a new token needs no restart. Its value goes in that one request's `_meta.secret`;
+it is not in the program's environment, and a recording of the calls leaves `_meta` out.
+Wherever the program's answer or error holds the value, the bridge puts `[secret]` in its
+place before anything reads it, so it reaches no issue, event, problem or notice. A token
+the program sends back in another form, such as base64, is not found.
+
+The examples are `tests/ext/runtime/nobby`, `tests/ext/runner/colon` and
+`tests/ext/tracker/clacks`, in Python with the standard library only. `nobby` takes flags that make it misbehave, for the tests:
 `--drop-model` fails the contract, `--protocol harness/2.0` is refused, `--extra` adds
 unknown fields and features, `--fail-program` answers `harness.program` with an error,
 `--noise` writes a line that is not JSON-RPC before each answer, and `--exit-after N` exits
-after N calls. `temet-work ext test PROGRAM [ARG...]` runs the family's checks from
-`temet-work-conformance` through the bridge; `crates/conformance/tests/bridge.rs` runs them
-against both examples and checks every line they exchange against the committed schema.
+after N calls. `clacks` serves its projects from a JSON file, `tests/ext/tracker/watch.json`
+beside it held in memory, or the file `--file PATH` names, written back after each change.
+Its other flags are for the tests too: `--secret VALUE` refuses every call whose
+`_meta.secret` differs, `--leak` puts the secret it was sent in an issue's title and its
+refusals, `--exit-after N` exits after N calls, `--print-env` lists one issue whose title is
+the names of its environment's variables, and `--drop-milestones` lists none, which fails the
+contract. `temet-work ext test PROGRAM [ARG...]` runs the family's checks from
+`temet-work-conformance` through the bridge; a tracker takes `--project NAME`,
+`--writable KEY` and `--secret REF` before the program (`docs/commands.md`).
+`crates/conformance/tests/bridge.rs` runs them against the three examples and checks every
+line they exchange against the committed schema.
 
 Not built yet: grants and the narrowing of an extension's environment and folder (#83,
 with manifests), and a usage reader for a bridged runtime, which has none, as Gemini CLI

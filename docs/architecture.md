@@ -99,7 +99,7 @@ for `temet-work ext test`. This table is the design; the one after it says what 
 | `codex` | harness | Codex. |
 | `gemini` | harness | Gemini CLI. |
 | `opencode` | harness | opencode, which reaches OpenRouter and its other providers. |
-| `bridge` | harness, runner | The subprocess bridge to a runtime or a runner from outside the repository: a program the machine file's `[[extension]]` names, spoken to in JSON-RPC lines over its standard input and output (`bridge::rpc`), as `bridge::harness` and `bridge::runner`. |
+| `bridge` | harness, runner, tracker | The subprocess bridge to a runtime, a runner or a tracker from outside the repository: a program the machine file's `[[extension]]` names, spoken to in JSON-RPC lines over its standard input and output (`bridge::rpc`), as `bridge::harness`, `bridge::runner` and `bridge::tracker`. |
 | `temet-work`, the root package | core, and each part behind its own feature | Wiring only: `src/lib.rs` registers the compiled-in parts. |
 
 The desktop app will be the one front-end crate. It may depend on the core only, and it
@@ -715,8 +715,11 @@ features.
 
 The subprocess bridge is built (`crates/services/bridge`, issue #81). Each `[[extension]]`
 of the machine file is one long-lived child the daemon starts at its start; the root
-package adds it to the harness part (`Harnesses::add_blocking`) or the runner part beside
-the compiled-in adapters, behind the features `harness-bridge` and `runner-bridge`. The
+package adds it to the harness part (`Harnesses::add_blocking`), the runner part or the
+tracker part (`add_tracker_extensions`, issue #82) beside the compiled-in adapters, behind
+the features `harness-bridge`, `runner-bridge` and `tracker-bridge`. A bridged tracker says
+its calls block, so the tracker part runs them on the daemon's pool, and it keeps each
+project's addresses from its first read so the loop never calls the program. The
 loop does no I/O, so a runtime whose program takes a call to make (`harness::Blocking`)
 has it made as work: `Harnesses::carry_out` answers a start with `Outcome::Later`, keeps
 the start in flight by issue and role, and `Harnesses::settled` turns the answer into the

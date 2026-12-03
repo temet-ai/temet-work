@@ -57,24 +57,28 @@ pub struct Config {
     pub settings: Option<toml::Table>,
     /// Machines with a limit on their work disk or their build slots.
     pub machines: Vec<MachineConf>,
-    /// Runtimes and runners from outside the repository, each a program the
-    /// daemon starts and speaks to through a bridge. Read when the daemon
-    /// starts.
+    /// Runtimes, runners and trackers from outside the repository, each a
+    /// program the daemon starts and speaks to through a bridge. Read when the
+    /// daemon starts.
     pub extensions: Vec<ExtensionConf>,
     /// The accounts agents may start under, each a runtime's config folder.
     pub accounts: Vec<AccountConf>,
 }
 
-/// One `[[extension]]`: a runtime or a runner from outside the repository,
-/// whose id becomes a value of the `runtime` or `runner` setting.
+/// One `[[extension]]`: a runtime, a runner or a tracker from outside the
+/// repository, whose id becomes a value of the `runtime` or `runner` setting,
+/// or a tracker a project's own file or an area names.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ExtensionConf {
-    /// `runtime` or `runner`.
+    /// `runtime`, `runner` or `tracker`.
     pub family: String,
     /// Its id, a plain name.
     pub id: String,
     /// The program and its arguments.
     pub command: Vec<String>,
+    /// For a tracker, where its token is: `env:NAME` or `file:PATH`, never
+    /// the token. Read at each call and sent with it alone.
+    pub secret: Option<String>,
 }
 
 /// One `[[account]]`: a runtime's sign-in, kept in a config folder of its own
@@ -685,6 +689,21 @@ fn store(v: &toml::Value) -> Result<Option<String>, String> {
     Ok(database)
 }
 
+/// An `[[extension]]`'s `secret` as written: where the tracker's token is, as
+/// `env:NAME` or `file:PATH`, never the token, which the refusal does not
+/// repeat.
+fn secret_reference(v: &toml::Value, at: &str) -> Result<String, String> {
+    let text = v.as_str().unwrap_or_default();
+    let named = |rest: Option<&str>| rest.is_some_and(|r| !r.trim().is_empty());
+    if named(text.strip_prefix("env:")) || named(text.strip_prefix("file:")) {
+        return Ok(text.to_string());
+    }
+    Err(format!(
+        "{at} secret takes env:NAME or file:PATH in quotes, the environment variable or the file \
+         only you may read that holds the tracker's token, never the token itself"
+    ))
+}
+
 /// `listen` as written: an address and a port, such as `100.64.0.2:7420` or
 /// `[fd7a::1]:7420`. A host name is refused, so the daemon listens on the
 /// address a person chose and no other.
@@ -999,30 +1018,41 @@ impl Config {
         Ok(config)
     }
 
-    /// The `[[extension]]` entries: a family of `runtime` or `runner`, a plain
-    /// id given once, and a command of at least the program.
+    /// The `[[extension]]` entries: a family of `runtime`, `runner` or
+    /// `tracker`, a plain id given once, a command of at least the program,
+    /// and, for a tracker only, where its secret is.
     fn extensions(table: &toml::Table) -> Result<Vec<ExtensionConf>, String> {
         let mut out: Vec<ExtensionConf> = Vec::new();
         for e in entries(table, "extension")? {
             let id = id_of(e, "extension")?;
             let at = format!("[[extension]] {id}");
-            only(e, "extension", &["family", "id", "command"], &at)?;
+            only(e, "extension", &["family", "id", "command", "secret"], &at)?;
             if !plain_name(&id) {
                 return Err(format!(
                     "{at}: the id is not a plain name: it is a value of the runtime or runner \
-                     setting, so it takes letters, digits, -, _ and ., and starts with a letter \
-                     or digit"
+                     setting, or a tracker's id, so it takes letters, digits, -, _ and ., and \
+                     starts with a letter or digit"
                 ));
             }
             if out.iter().any(|o| o.id == id) {
                 return Err(format!("{at} is listed twice"));
             }
             let family = needed(e, "extension", "family", &at)?;
-            if !matches!(family.as_str(), "runtime" | "runner") {
+            if !matches!(family.as_str(), "runtime" | "runner" | "tracker") {
                 return Err(format!(
-                    "{at} family is runtime or runner, not \"{family}\""
+                    "{at} family is runtime, runner or tracker, not \"{family}\""
                 ));
             }
+            let secret = match e.get("secret") {
+                None => None,
+                Some(_) if family != "tracker" => {
+                    return Err(format!(
+                        "{at}: secret is for a tracker only; a {family} extension is given no \
+                         secret"
+                    ));
+                }
+                Some(v) => Some(secret_reference(v, &at)?),
+            };
             let command: Vec<String> = match e.get("command") {
                 Some(toml::Value::Array(items)) => items
                     .iter()
@@ -1050,6 +1080,7 @@ impl Config {
                 family,
                 id,
                 command,
+                secret,
             });
         }
         Ok(out)

@@ -1,7 +1,8 @@
-//! The runtime and runner contracts through the subprocess bridge, against the
-//! example extensions in `tests/ext/`: `nobby`, a runtime, and `colon`, a
-//! runner. Every line the bridge and an example exchange is checked against
-//! the family's committed schema, `schema/<family>/v<major>.json`.
+//! The runtime, runner and tracker contracts through the subprocess bridge,
+//! against the example extensions in `tests/ext/`: `nobby`, a runtime,
+//! `colon`, a runner, and `clacks`, a tracker. Every line the bridge and an
+//! example exchange is checked against the family's committed schema,
+//! `schema/<family>/v<major>.json`.
 
 use std::path::{Path, PathBuf};
 
@@ -34,6 +35,40 @@ fn check_colon(colon: &bridge::runner::Bridged) -> Result<(), String> {
         settle: move || polled.poll(),
     };
     temet_work_conformance::runner::check(colon, &mut plain)
+}
+
+/// `clacks` on its own copy of `watch.json`, held in memory.
+fn clacks(flags: &[&str]) -> bridge::tracker::Bridged {
+    bridge::tracker::start("clacks", example("tracker/clacks", flags), None).expect("clacks starts")
+}
+
+/// The tracker contract's project and the issue it may change.
+struct NightWatch;
+
+impl temet_work_conformance::tracker::Harness for NightWatch {
+    fn project(&self) -> String {
+        "night-watch".into()
+    }
+
+    fn writable_issue(&self) -> Option<String> {
+        Some("2".into())
+    }
+}
+
+#[test]
+fn the_example_tracker_passes_the_tracker_contract_through_the_bridge() {
+    assert_eq!(
+        temet_work_conformance::tracker::check(&clacks(&[]), &NightWatch),
+        Ok(())
+    );
+}
+
+#[test]
+fn a_tracker_that_lists_no_milestones_fails_the_contract_naming_its_step() {
+    assert_eq!(
+        temet_work_conformance::tracker::check(&clacks(&["--drop-milestones"]), &NightWatch),
+        Err("a project with open milestones lists them".into())
+    );
 }
 
 #[test]
@@ -119,13 +154,28 @@ fn every_line_on_the_wire_matches_the_committed_schema() {
     let colon = colon();
     colon.rpc().record();
     assert_eq!(check_colon(&colon), Ok(()));
-    let (runtime, runner) = (nobby.rpc().recorded(), colon.rpc().recorded());
+    let clacks = clacks(&[]);
+    clacks.rpc().record();
+    assert_eq!(
+        temet_work_conformance::tracker::check(&clacks, &NightWatch),
+        Ok(())
+    );
+    let (runtime, runner, tracker) = (
+        nobby.rpc().recorded(),
+        colon.rpc().recorded(),
+        clacks.rpc().recorded(),
+    );
     assert!(
-        runtime.len() > 3 && runner.len() > 10,
+        runtime.len() > 3 && runner.len() > 10 && tracker.len() > 10,
         "the calls are recorded"
+    );
+    assert!(
+        tracker.iter().any(|c| c.get("error").is_some()),
+        "a refused call's data is checked too"
     );
     let mut found = against_schema("harness", &runtime);
     found.extend(against_schema("runner", &runner));
+    found.extend(against_schema("tracker", &tracker));
     assert!(found.is_empty(), "{}", found.join("\n"));
 }
 

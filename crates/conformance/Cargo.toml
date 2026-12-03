@@ -37,7 +37,7 @@ opencode = { workspace = true, features = ["harness"] }
 # The bridge to an extension outside the repository, run against the examples
 # in tests/ext/ (tests/bridge.rs), and the check of each line it exchanges
 # against the committed schema.
-bridge = { workspace = true, features = ["harness", "runner"] }
+bridge = { workspace = true, features = ["harness", "runner", "tracker"] }
 jsonschema = { version = "0.33", default-features = false }
 
 [lints]

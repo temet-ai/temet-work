@@ -131,6 +131,7 @@ dependencies = [
  "runner",
  "serde",
  "serde_json",
+ "tracker",
 ]
 
 [[package]]

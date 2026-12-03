@@ -171,15 +171,16 @@ fn web_token(args: &[String]) -> ExitCode {
     }
 }
 
-/// `temet-work ext test PROGRAM [ARG...]`: runs the contract checks of the
-/// program's family through the bridge, with no daemon (`temet_work::ext::test`).
+/// `temet-work ext test [--project NAME] [--writable KEY] [--secret REF]
+/// PROGRAM [ARG...]`: runs the contract checks of the program's family through
+/// the bridge, with no daemon (`temet_work::ext::test`).
 fn ext(args: &[String]) -> ExitCode {
     let Some(("test", command)) = args.split_first().map(|(a, rest)| (a.as_str(), rest)) else {
-        eprintln!("usage: temet-work ext test PROGRAM [ARG...]");
+        eprintln!("{}", temet_work::ext::USAGE);
         return ExitCode::from(2);
     };
     if command.is_empty() {
-        eprintln!("usage: temet-work ext test PROGRAM [ARG...]");
+        eprintln!("{}", temet_work::ext::USAGE);
         return ExitCode::from(2);
     }
     match temet_work::ext::test(command) {
