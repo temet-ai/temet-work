@@ -173,8 +173,9 @@ key, version and time. Each keep of a text is an event with its project, key, ve
 time, without the text. A later set replaces a record's row and `remove_record` deletes it;
 a later keep replaces a text's row, and nothing deletes it. Every daemon on the database
 loads each record's and text's project, kind, key, version and time, and keeps them in
-memory; it keeps no body or text in memory, and reads them from the database for each
-`records` and `text`. They go to whoever sends `records` or `text` on the daemon's socket,
+memory until it stops, so that memory grows with every key a client has kept (a removed
+record's goes); it keeps no body or text in memory, and reads them from the database for
+each `records` and `text`. They go to whoever sends `records` or `text` on the daemon's socket,
 through `temet-work relay` or over TCP with the token: anyone who can reach the socket or the
 relay can read them. A record goes, with its body, to every client that follows the view
 (`watch`) when it is set, and without its body when it is removed; a text's project, key and

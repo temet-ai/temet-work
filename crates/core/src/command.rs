@@ -1566,8 +1566,15 @@ impl World {
                 crate::steps::read_refusal(issue.as_ref(), project.as_ref())?;
                 return Ok(None);
             }
+            // Their events hold no body or text the store could keep: only the
+            // host, which holds the body for its next batch, makes them
+            // (`Host::record_command`).
             Command::SetRecord { .. } | Command::RemoveRecord { .. } | Command::KeepText { .. } => {
-                self.record_event(by, command)?
+                return Err(format!(
+                    "{} is kept by the daemon's host, which holds what it writes: send it to \
+                     the daemon",
+                    command.name()
+                ));
             }
             Command::Records { .. } | Command::Text { .. } => {
                 crate::records::read_refusal(command)?;

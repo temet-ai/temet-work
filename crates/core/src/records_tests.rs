@@ -64,9 +64,7 @@ fn keep(key: &str, text: &str, version: Option<u64>) -> Command {
 
 /// Runs `command` from a person on `w`, applying the event it makes.
 fn run(w: &mut World, command: &Command) -> Result<Event, String> {
-    let mut events = w.events(None, command)?;
-    assert_eq!(events.len(), 1, "{events:?}");
-    let event = events.remove(0);
+    let event = w.record_event(None, command)?;
     w.apply(&event);
     Ok(event)
 }
@@ -96,7 +94,7 @@ fn a_set_at_a_version_another_write_moved_on_from_is_refused_with_the_version_ke
     assert_eq!(version(&second), 2);
     // A client that read version 1 sends it after the second write.
     let why = w
-        .events(None, &set("milestones", json!({"m": []}), Some(1)))
+        .record_event(None, &set("milestones", json!({"m": []}), Some(1)))
         .expect_err("stale");
     assert_eq!(
         why,
@@ -104,7 +102,7 @@ fn a_set_at_a_version_another_write_moved_on_from_is_refused_with_the_version_ke
     );
     // One that read none, when there is one.
     let why = w
-        .events(None, &set("milestones", json!({"m": []}), Some(0)))
+        .record_event(None, &set("milestones", json!({"m": []}), Some(0)))
         .expect_err("stale");
     assert_eq!(
         why,
@@ -112,7 +110,7 @@ fn a_set_at_a_version_another_write_moved_on_from_is_refused_with_the_version_ke
     );
     // A removal and a text keep compare too.
     let why = w
-        .events(None, &remove("milestones", Some(1)))
+        .record_event(None, &remove("milestones", Some(1)))
         .expect_err("stale");
     assert_eq!(
         why,
@@ -120,7 +118,7 @@ fn a_set_at_a_version_another_write_moved_on_from_is_refused_with_the_version_ke
     );
     run(&mut w, &keep("step/6/1/gathered", "the bell rang", Some(0))).expect("kept");
     let why = w
-        .events(None, &keep("step/6/1/gathered", "again", Some(0)))
+        .record_event(None, &keep("step/6/1/gathered", "again", Some(0)))
         .expect_err("stale");
     assert_eq!(
         why,
@@ -132,7 +130,7 @@ fn a_set_at_a_version_another_write_moved_on_from_is_refused_with_the_version_ke
 fn a_write_without_the_version_it_read_is_refused() {
     let mut w = world();
     let why = w
-        .events(None, &set("milestones", json!({"m": []}), None))
+        .record_event(None, &set("milestones", json!({"m": []}), None))
         .expect_err("no version");
     assert!(
         why.starts_with("set_record needs the version it read"),
@@ -140,7 +138,7 @@ fn a_write_without_the_version_it_read_is_refused() {
     );
     run(&mut w, &set("milestones", json!({"m": []}), Some(0))).expect("set");
     let why = w
-        .events(None, &remove("milestones", None))
+        .record_event(None, &remove("milestones", None))
         .expect_err("no version");
     assert!(
         why.starts_with("remove_record needs the version it read"),
@@ -148,7 +146,7 @@ fn a_write_without_the_version_it_read_is_refused() {
     );
     assert!(why.ends_with("is at version 1"), "{why}");
     let why = w
-        .events(None, &keep("notes", "Sam Vimes", None))
+        .record_event(None, &keep("notes", "Sam Vimes", None))
         .expect_err("no version");
     assert!(
         why.starts_with("keep_text needs the version it read"),
@@ -160,10 +158,13 @@ fn a_write_without_the_version_it_read_is_refused() {
 fn a_body_over_its_cap_and_a_text_over_a_notes_are_refused_with_their_sizes() {
     let w = world();
     let at_cap = "x".repeat(RECORD_BYTES - 2);
-    assert!(w.events(None, &set("big", json!(at_cap), Some(0))).is_ok());
+    assert!(
+        w.record_event(None, &set("big", json!(at_cap), Some(0)))
+            .is_ok()
+    );
     let over = "x".repeat(RECORD_BYTES - 1);
     let why = w
-        .events(None, &set("big", json!(over), Some(0)))
+        .record_event(None, &set("big", json!(over), Some(0)))
         .expect_err("over");
     assert_eq!(
         why,
@@ -174,7 +175,7 @@ fn a_body_over_its_cap_and_a_text_over_a_notes_are_refused_with_their_sizes() {
     );
     let long = "x".repeat(TEXT_BYTES + 1);
     let why = w
-        .events(None, &keep("long", &long, Some(0)))
+        .record_event(None, &keep("long", &long, Some(0)))
         .expect_err("over");
     assert_eq!(
         why,
@@ -183,7 +184,10 @@ fn a_body_over_its_cap_and_a_text_over_a_notes_are_refused_with_their_sizes() {
             TEXT_BYTES + 1
         )
     );
-    assert!(w.events(None, &keep("long", &long[1..], Some(0))).is_ok());
+    assert!(
+        w.record_event(None, &keep("long", &long[1..], Some(0)))
+            .is_ok()
+    );
 }
 
 #[test]
@@ -195,7 +199,9 @@ fn an_agents_write_is_refused_and_its_read_is_not() {
         remove("milestones", Some(1)),
         keep("notes", "", Some(0)),
     ] {
-        let why = w.events(Some(&carrot), &command).expect_err("an agent");
+        let why = w
+            .record_event(Some(&carrot), &command)
+            .expect_err("an agent");
         assert!(
             why.ends_with("is a person's or an outside client's: author-1 is an agent"),
             "{why}"
@@ -230,7 +236,7 @@ fn a_key_set_again_after_its_removal_takes_a_version_above_the_removed_one() {
     assert!(w.record(&ankh(), "order", "milestones").is_none());
     // A removal of what is gone says so.
     let why = w
-        .events(None, &remove("milestones", Some(0)))
+        .record_event(None, &remove("milestones", Some(0)))
         .expect_err("gone");
     assert_eq!(
         why,
@@ -267,16 +273,22 @@ fn names_a_null_body_and_an_unknown_project_are_refused_and_the_machines_own_are
         ("ünicode", false),
     ] {
         assert_eq!(
-            w.events(None, &set(key, json!({}), Some(0))).is_ok(),
+            w.record_event(None, &set(key, json!({}), Some(0))).is_ok(),
             ok,
             "{key:?}"
         );
     }
     let long = "k".repeat(101);
-    assert!(w.events(None, &set(&long, json!({}), Some(0))).is_err());
-    assert!(w.events(None, &set(&long[1..], json!({}), Some(0))).is_ok());
+    assert!(
+        w.record_event(None, &set(&long, json!({}), Some(0)))
+            .is_err()
+    );
+    assert!(
+        w.record_event(None, &set(&long[1..], json!({}), Some(0)))
+            .is_ok()
+    );
     let why = w
-        .events(None, &set("milestones", serde_json::Value::Null, Some(0)))
+        .record_event(None, &set("milestones", serde_json::Value::Null, Some(0)))
         .expect_err("null");
     assert!(why.starts_with("set_record needs a body"), "{why}");
     let lancre = Command::SetRecord {
@@ -287,7 +299,7 @@ fn names_a_null_body_and_an_unknown_project_are_refused_and_the_machines_own_are
         version: Some(0),
     };
     assert_eq!(
-        w.events(None, &lancre).expect_err("unknown"),
+        w.record_event(None, &lancre).expect_err("unknown"),
         "there is no project lancre"
     );
     let own = Command::SetRecord {
@@ -297,8 +309,8 @@ fn names_a_null_body_and_an_unknown_project_are_refused_and_the_machines_own_are
         body: json!({"open": 3}),
         version: Some(0),
     };
-    let events = w.events(None, &own).expect("the machine's own");
-    assert_eq!(w.stream(&events[0]), Stream::Global);
+    let event = w.record_event(None, &own).expect("the machine's own");
+    assert_eq!(w.stream(&event), Stream::Global);
 }
 
 #[test]
@@ -310,7 +322,7 @@ fn a_daemon_that_does_not_write_the_projects_stream_refuses_and_names_its_holder
         ..Claims::default()
     });
     let why = w
-        .events(None, &set("milestones", json!({}), Some(0)))
+        .record_event(None, &set("milestones", json!({}), Some(0)))
         .expect_err("not ours");
     assert!(
         why.ends_with("is written by vimes, which holds its claim: send this to that daemon"),
@@ -322,7 +334,7 @@ fn a_daemon_that_does_not_write_the_projects_stream_refuses_and_names_its_holder
         ..Claims::default()
     });
     assert!(
-        w.events(None, &set("milestones", json!({}), Some(0)))
+        w.record_event(None, &set("milestones", json!({}), Some(0)))
             .is_ok()
     );
     // The machine's own records are the global stream's holder's.
@@ -332,7 +344,7 @@ fn a_daemon_that_does_not_write_the_projects_stream_refuses_and_names_its_holder
         text: String::new(),
         version: Some(0),
     };
-    assert!(w.events(None, &own).is_err());
+    assert!(w.record_event(None, &own).is_err());
 }
 
 #[test]
@@ -416,6 +428,38 @@ fn the_batch_carries_a_writes_body_and_text_and_the_world_keeps_neither() {
     let batch = host.flush(T0).expect("flushed").batch;
     let six = ObjectKey::Record(ankh(), "order".into(), "issues/6".into());
     assert!(!batch.changes.put.contains_key(&six), "{:?}", batch.changes);
+    assert!(batch.changes.removed.contains(&six), "{:?}", batch.changes);
+
+    // A record removed in a later batch is removed from the store, and the
+    // project's top stays.
+    host.record_command(T0, None, &remove("milestones", Some(1)))
+        .expect("a record command")
+        .expect("logged");
+    let batch = host.flush(T0).expect("flushed").batch;
+    assert_eq!(
+        batch.changes.removed,
+        std::collections::BTreeSet::from([record.clone()])
+    );
+    assert!(
+        !batch
+            .changes
+            .put
+            .keys()
+            .any(|k| matches!(k, ObjectKey::Record(..))),
+        "{:?}",
+        batch.changes
+    );
+    // A batch that writes no record puts none: the world's records are not
+    // compared.
+    let batch = host.flush(T0).expect("flushed").batch;
+    assert!(
+        !batch.changes.put.keys().any(|k| matches!(
+            k,
+            ObjectKey::Record(..) | ObjectKey::RecordTop(_) | ObjectKey::Text(..)
+        )),
+        "{:?}",
+        batch.changes
+    );
 }
 
 #[test]
@@ -499,5 +543,18 @@ fn the_wire_forms_are_the_contracts() {
     ] {
         let reply: Reply = serde_json::from_str(line).expect(line);
         assert_eq!(serde_json::to_string(&reply).unwrap(), line);
+    }
+}
+
+#[test]
+fn the_worlds_own_check_refuses_a_write_only_the_host_keeps_whole() {
+    let w = world();
+    for command in [
+        set("milestones", json!({}), Some(0)),
+        remove("milestones", Some(1)),
+        keep("step/6/1/gathered", "the bell rang", Some(0)),
+    ] {
+        let why = w.events(None, &command).expect_err("refused");
+        assert!(why.contains("is kept by the daemon's host"), "{why}");
     }
 }

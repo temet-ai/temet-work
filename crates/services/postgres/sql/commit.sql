@@ -223,7 +223,7 @@ WITH wanted AS (
     DELETE FROM temet_work.records t USING dels d
     WHERE d.tbl = 'records' AND t.kind = d.kind
         AND t.project = regexp_replace(d.key, ' [^ ]*$', '')
-        AND t.key = substring(d.key FROM '[^ ]*$')
+        AND t.key = substring(d.key FROM '[^ ]*$') COLLATE "C"
 ), del_record_versions AS (
     DELETE FROM temet_work.record_versions t USING dels d
     WHERE d.tbl = 'record_versions' AND t.project = d.key

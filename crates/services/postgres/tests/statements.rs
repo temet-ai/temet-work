@@ -152,6 +152,7 @@ fn each_frequent_read_uses_its_index() {
         ("timeline", sql::TIMELINE, "events_stream_seq_key"),
         ("decisions", sql::DECISIONS, "decisions_by_issue"),
         ("records", sql::RECORDS, "records_newest"),
+        ("records from a prefix", sql::RECORDS, "records_pkey"),
         ("text", sql::TEXT, "texts_pkey"),
         // A daily prune finds the agent changes through either index on the
         // events by kind, as the planner weighs the rows.

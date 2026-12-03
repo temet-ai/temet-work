@@ -799,9 +799,16 @@ impl World {
 pub struct Snapshot(World);
 
 impl Snapshot {
-    /// A copy of `world` as it is now.
+    /// A copy of `world` as it is now, without a client's records and texts:
+    /// those grow with every key a client ever keeps, so the host collects
+    /// what each batch changed of them as it writes them
+    /// ([`crate::Host::take_batch`]) and no batch compares them.
     pub fn of(world: &World) -> Self {
-        Self(world.clone())
+        let mut copy = world.clone();
+        copy.records.clear();
+        copy.record_tops.clear();
+        copy.texts.clear();
+        Self(copy)
     }
 
     /// The copy with `id`'s rows `read` from the store put back
@@ -1038,27 +1045,8 @@ impl Snapshot {
             |(i, n)| ObjectKey::Step(i.clone(), *n),
             |v| Object::Step(v.clone()),
         );
-        walk(
-            &mut c,
-            &mut old.records,
-            &now.records,
-            |(p, k, key)| ObjectKey::Record(p.clone(), k.clone(), key.clone()),
-            |v| Object::Record(v.clone()),
-        );
-        walk(
-            &mut c,
-            &mut old.record_tops,
-            &now.record_tops,
-            |p| ObjectKey::RecordTop(p.clone()),
-            |v| Object::RecordTop(*v),
-        );
-        walk(
-            &mut c,
-            &mut old.texts,
-            &now.texts,
-            |(p, key)| ObjectKey::Text(p.clone(), key.clone()),
-            |v| Object::Text(v.clone()),
-        );
+        // A client's records and texts are not compared: the host collects
+        // each batch's ([`crate::Host::take_batch`]).
         c
     }
 }

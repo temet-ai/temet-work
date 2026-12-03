@@ -13,7 +13,7 @@ use temet_work_core::event::{Event, Verdict};
 use temet_work_core::ids::{AgentId, FolderId, GroupId, IssueId, MachineId, ProjectId};
 use temet_work_core::model::{AgentState, Channel, Check, Note, NoteKind, Plan, Role, Stage};
 use temet_work_core::work::block_on;
-use temet_work_core::{Batch, Host, ObjectKey, Stream, World};
+use temet_work_core::{Batch, Host, Object, ObjectKey, Stream, World};
 
 use crate::contract::{Claim, Cursor, Followed};
 use crate::{Call, Store};
@@ -434,6 +434,33 @@ pub fn records(harness: &mut dyn Harness) -> Result<(), String> {
     )?;
     batches.push(host.take_batch());
     block_on(store.commit(batches)).map_err(|e| format!("a commit failed: {e}"))?;
+    // A daemon that gains the project's claim puts its records and texts
+    // again as its world holds them, without their bodies and texts: the
+    // store keeps the ones it has.
+    let mut bare = host.take_batch();
+    let record = host
+        .world()
+        .record(&ankh, "order", "issues/0")
+        .cloned()
+        .ok_or("issues/0 is not in the world")?;
+    let text = host
+        .world()
+        .text_mark(&ankh, "step/6/1/gathered")
+        .cloned()
+        .ok_or("the text is not in the world")?;
+    ensure(
+        record.body.is_none() && text.text.is_none(),
+        "the world holds a body or a text",
+    )?;
+    bare.changes.put.insert(
+        ObjectKey::Record(ankh.clone(), "order".into(), "issues/0".into()),
+        Object::Record(record),
+    );
+    bare.changes.put.insert(
+        ObjectKey::Text(ankh.clone(), "step/6/1/gathered".into()),
+        Object::Text(text),
+    );
+    block_on(store.commit(vec![bare])).map_err(|e| format!("a bare commit failed: {e}"))?;
 
     let check = |store: &dyn Store, when: &str| -> Result<(), String> {
         let read = |prefix: Option<&str>, after| {

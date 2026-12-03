@@ -480,8 +480,29 @@ impl crate::Host {
         if let Err(why) = self.handle(now_ms, event) {
             return Some(Err(why));
         }
-        if let Some((key, object)) = body {
-            self.keep_body(key, object);
+        match body {
+            Some((key, object)) => {
+                if let ObjectKey::Record(project, ..) = &key {
+                    let top = self.world().record_top(project);
+                    self.record_put(
+                        ObjectKey::RecordTop(project.clone()),
+                        Object::RecordTop(top),
+                    );
+                }
+                self.record_put(key, object);
+            }
+            None => {
+                if let Command::RemoveRecord {
+                    project, kind, key, ..
+                } = command
+                {
+                    self.record_removed(ObjectKey::Record(
+                        project.clone(),
+                        kind.clone(),
+                        key.clone(),
+                    ));
+                }
+            }
         }
         Some(Ok(reply))
     }

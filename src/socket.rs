@@ -1417,10 +1417,10 @@ fn write_reply(host: &Host, id: &str) -> Reply {
     }
 }
 
-/// The refusal of `records` and `text` by a daemon with no store, which
-/// keeps no body or text to read.
+/// The refusal of a client's record and text commands by a daemon with no
+/// store, which keeps no body or text to read back.
 pub(crate) const NO_RECORD_STORE: &str =
-    "this daemon keeps no store, so it has no records or texts to read";
+    "this daemon keeps no store, so it keeps no records or texts";
 
 /// Answers a request that reads no code, now.
 fn answer_here(
@@ -1492,7 +1492,7 @@ fn answer_here(
                 }
             }
             // A client's records and texts keep their bodies and texts in the
-            // store; the daemon reads them there (`Daemon::with_the_store`).
+            // store; the daemon reads them there (`Daemon::client_records`).
             temet_work_core::Command::Records { .. } | temet_work_core::Command::Text { .. } => {
                 Reply::Refused {
                     why: NO_RECORD_STORE.into(),

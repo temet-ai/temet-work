@@ -8,7 +8,9 @@
 CREATE TABLE temet_work.records (
     project text NOT NULL,
     kind text NOT NULL,
-    key text NOT NULL,
+    -- In byte order, so a read of the keys that start with a prefix is a range of
+    -- the primary key.
+    key text COLLATE "C" NOT NULL,
     version bigint NOT NULL,
     at_ms bigint NOT NULL,
     body jsonb,
@@ -17,7 +19,7 @@ CREATE TABLE temet_work.records (
     seq bigint,
     PRIMARY KEY (project, kind, key)
 );
--- One kind of a project, newest first, from a key's prefix too.
+-- One kind of a project, newest first.
 CREATE INDEX records_newest ON temet_work.records (project, kind, version DESC);
 
 -- The highest record version each project has given, so a key set again after its

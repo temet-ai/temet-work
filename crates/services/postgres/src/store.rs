@@ -567,12 +567,12 @@ fn numbered(text: &str) -> Option<(Stream, u64)> {
 /// [`Paged::of`] knows whether another follows.
 const PAGE_LIMIT: i64 = PAGE_ROWS as i64 + 1;
 
-/// Notes read as (position, body) rows, as a page.
 /// A count the database keeps as a bigint, never below 0.
 fn count(n: i64) -> u64 {
     u64::try_from(n).unwrap_or(0)
 }
 
+/// Notes read as (position, body) rows, as a page.
 fn noted(rows: Vec<PgRow>, what: &str) -> Result<Paged<Note>, StoreError> {
     let mut out = Vec::with_capacity(rows.len());
     for r in rows {

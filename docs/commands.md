@@ -1308,7 +1308,8 @@ and another daemon on the database refuses it, naming that one. Each write is re
 the reason, when the sender is an agent or does not carry the person token. A record's body
 over 65,536 bytes as JSON is refused with its size, and so is a text over 1,000,000 bytes.
 Anyone who may read the view may send `records` and `text`, which the daemon reads from its
-database: a daemon with no database refuses them. Each set and removal is an event, and so is
+database. A daemon with no database refuses all five commands, as it could not read back what
+it kept. Each set and removal is an event, and so is
 each keep; a client that follows the view (`watch`) is sent a `records` reply with the one
 record, with `"body":null` for a removal, and a `text` reply with `"text":null` for a keep.
 
