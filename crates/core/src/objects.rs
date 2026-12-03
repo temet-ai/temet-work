@@ -109,6 +109,9 @@ pub enum ObjectKey {
     RecordTop(ProjectId),
     /// A client's text, by project and key ([`World::texts`]).
     Text(ProjectId, String),
+    /// A project's client lease, by its project, kind and key
+    /// ([`World::client_leases`]).
+    Lease(crate::ids::ProjectId, String, String),
 }
 
 /// An object's value, of the kind its key names.
@@ -201,6 +204,8 @@ pub enum Object {
     /// [`ObjectKey::Text`]: its text is in the store and in a batch that kept
     /// it, never in the world.
     Text(crate::records::Text),
+    /// [`ObjectKey::Lease`].
+    Lease(crate::model::ClientLease),
 }
 
 /// What a batch changed: each object it changed or added, with its new value,
@@ -496,6 +501,11 @@ impl World {
             // Each open step's lease, made again from the steps at a load
             // ([`World::index_leases`]) and moved on in memory by renewals.
             leases: _,
+            client_leases: _,
+            // When each held lease lapses, made again from the leases at a
+            // load ([`World::index_client_leases`]) and moved on in memory by
+            // renewals.
+            lease_terms: _,
             gone: _,
             applied: _,
             activity: _,
@@ -640,6 +650,12 @@ impl World {
                 Object::Text(v.clone()),
             )
         });
+        each(&self.client_leases, &mut o, |(p, kind, key), v| {
+            (
+                ObjectKey::Lease(p.clone(), kind.clone(), key.clone()),
+                Object::Lease(v.clone()),
+            )
+        });
         Loaded {
             objects: o,
             held_out: BTreeMap::new(),
@@ -771,6 +787,9 @@ impl World {
                     w.texts
                         .insert((p, key), crate::records::Text { text: None, ..v });
                 }
+                (ObjectKey::Lease(p, kind, key), Object::Lease(v)) => {
+                    w.client_leases.insert((p, kind, key), v);
+                }
                 // A value of another kind than its key names: no store this
                 // build has writes one, so it is left out.
                 _ => {}
@@ -789,6 +808,7 @@ impl World {
         w.updated = Updated::restore(times, &w.issues);
         w.activity = Activity::restore(as_of, tracks);
         w.index_leases();
+        w.index_client_leases();
         w
     }
 }
@@ -1047,6 +1067,13 @@ impl Snapshot {
         );
         // A client's records and texts are not compared: the host collects
         // each batch's ([`crate::Host::take_batch`]).
+        walk(
+            &mut c,
+            &mut old.client_leases,
+            &now.client_leases,
+            |(p, kind, key)| ObjectKey::Lease(p.clone(), kind.clone(), key.clone()),
+            |v| Object::Lease(v.clone()),
+        );
         c
     }
 }

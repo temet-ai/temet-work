@@ -230,7 +230,8 @@ impl World {
             ObjectKey::Project(p)
             | ObjectKey::ProjectFile(p)
             | ObjectKey::Milestones(p)
-            | ObjectKey::Channel(p) => project(p),
+            | ObjectKey::Channel(p)
+            | ObjectKey::Lease(p, _, _) => project(p),
             ObjectKey::Issue(i)
             | ObjectKey::Plan(i)
             | ObjectKey::Round(i, _)

@@ -1313,6 +1313,66 @@ it kept. Each set and removal is an event, and so is
 each keep; a client that follows the view (`watch`) is sent a `records` reply with the one
 record, with `"body":null` for a removal, and a `text` reply with `"text":null` for a keep.
 
+## A project's leases
+
+A lease is a lock an outside client takes on a project through the daemon, so that one
+process on one machine at a time does what the lease is for. The client names it with a
+`kind` and a `key` of its own, which the daemon compares as they are and reads nothing else
+from. `kind` is 1 to 100 characters of `A-Za-z0-9._/@:-`; `key` takes the same characters, at
+most 100, and may be empty. A lease's key is a stable name, such as a lock's name, never a
+process or run id, because lease rows are kept to hold their epochs. None of these commands is on the command line or in `temet-work
+mcp`; a client sends them on the socket, through `temet-work relay`, or over TCP with the
+token. Times are in milliseconds since 1970.
+
+```
+{"by":null,"command":{"command":"take_lease","project":"ankh","kind":"drive","key":"morpork","holder":{"machine":"morpork","pid":4242},"for_ms":180000}}
+{"by":null,"command":{"command":"renew_lease","project":"ankh","kind":"drive","key":"morpork","epoch":1,"for_ms":180000}}
+{"by":null,"command":{"command":"give_lease","project":"ankh","kind":"drive","key":"morpork","epoch":1}}
+{"by":null,"command":{"command":"leases","project":"ankh"}}
+```
+
+`take_lease` is granted when the lease is free, given, or lapsed, or when the same holder
+(the same `machine` and `pid`) holds it already, and answers a `leases` reply with the one
+lease:
+
+```
+{"reply":"leases","leases":[{"project":"ankh","kind":"drive","key":"morpork","holder":{"machine":"morpork","pid":4242},"epoch":1,"until_ms":1764770180000}]}
+```
+
+`for_ms` is how long the lease holds from now, from 1 to 300000; more is refused, naming the
+limit. A new holder gets the next `epoch` of the project, kind and key, from 1. No epoch is
+used twice, after a give or a lapse too. The same holder taking it again keeps its epoch and
+gets a new `until_ms`, and makes no event. A take of a lease another holder holds is refused,
+naming the holder and when its lease lapses: `the lease drive/morpork of ankh is held by
+morpork pid 4242 until 1764770180000`. A lease with an empty key goes by its kind alone. A
+project the daemon does not have is refused.
+
+`renew_lease` sets the lease's `until_ms` to `for_ms` from now and answers a `leases` reply
+with the one lease. `give_lease` frees the lease and answers `done`; given again, it answers
+`done` and changes nothing. Both name the `epoch` the take answered, and are refused when it
+is not the lease's now: `the lease drive/morpork of ankh is at epoch 2, not 1`. A renewal of a
+lease that was given, or whose `until_ms` has passed, is refused: take it again.
+
+The daemon ends a lease whose `until_ms` has passed. A renewal is kept in the memory of the
+daemon that keeps the project's leases, and nowhere else: it makes no event and writes no row.
+So a lease's `until_ms` is the renewed one only in that daemon's replies; in the event log and
+in the database it is the one its take gave. A daemon that starts, or that takes the project's
+claim over, gives each held lease a whole new term, 300000 ms from then, before it ends any:
+the renewals its holder sent before were not kept where it can read them.
+
+`leases` reads a project's held leases, each with its `until_ms`, in one `leases` reply, from
+the daemon's memory; the list is empty when none is held. Anyone who may read the view may
+read leases.
+
+Each of these but `leases` is refused, with the reason, when the sender is an agent or does
+not carry the person token. The daemon that holds the project's claim keeps its leases, and
+each of these is refused by another daemon on the database, naming the daemon that keeps them:
+`ankh's leases are kept by vimes, which holds its claim: send this to that daemon`. A daemon
+that has paused its work there refuses them too. Each take by a new holder, each give and each
+lapse is an event; a client that follows the view (`watch`) is sent a `leases` reply with the
+one lease, with `"holder":null` for a give or a lapse. A given lease's `until_ms` is when it was
+given, and a lapsed one's when it lapsed.
+
 ## Overturning a decision
 
 Agents decide and carry on; a person reads the decisions in `status` and can overturn one

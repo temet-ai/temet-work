@@ -881,6 +881,22 @@ pub enum Event {
         /// When the daemon kept it, in milliseconds since 1970.
         at_ms: u64,
     },
+    /// A person or an outside client took a project's lease, as a new
+    /// holder (`take_lease`).
+    LeaseTaken {
+        /// The lease, with its holder, its epoch and when it lapses.
+        lease: crate::model::ClientLease,
+    },
+    /// The holder of a lease gave it up (`give_lease`).
+    LeaseGiven {
+        /// The lease, with no holder and when it was given.
+        lease: crate::model::ClientLease,
+    },
+    /// The daemon ended a lease whose term passed without a renewal.
+    LeaseLapsed {
+        /// The lease, with no holder and when it lapsed.
+        lease: crate::model::ClientLease,
+    },
 }
 
 /// Names each kind of event, and gives [`Event::KINDS`] and [`Event::kind`]
@@ -987,6 +1003,9 @@ kinds!(
     RecordSet,
     RecordRemoved,
     TextKept,
+    LeaseTaken,
+    LeaseGiven,
+    LeaseLapsed,
 );
 
 fn is_zero(n: &u64) -> bool {

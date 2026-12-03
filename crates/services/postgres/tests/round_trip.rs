@@ -695,3 +695,121 @@ fn steps_survive_a_restart_and_a_projects_open_steps_come_in_one_query() {
         ]
     );
 }
+
+#[test]
+fn a_lease_survives_a_restart_and_its_holder_keeps_it_with_a_whole_term() {
+    use store::core::Host;
+    use store::core::command::Command;
+    use store::core::ids::MachineId;
+    use store::core::model::{ClientLease, LEASE_MOST_MS, LeaseHolder};
+    use store::core::reply::Reply;
+    let db = Db::new();
+    let store = db.store("vimes");
+    let lease = |kind: &str, key: &str, holder: Option<(&str, u32)>, epoch| ClientLease {
+        project: ProjectId::new("ankh"),
+        kind: kind.into(),
+        key: key.into(),
+        holder: holder.map(|(machine, pid)| LeaseHolder {
+            machine: MachineId::new(machine),
+            pid,
+        }),
+        epoch,
+        until_ms: 1_764_770_180_000,
+    };
+    let mut events = batches();
+    events.push(vec![
+        Event::LeaseTaken {
+            lease: lease("drive", "morpork", Some(("morpork", 4242)), 1),
+        },
+        Event::LeaseTaken {
+            lease: lease("hub", "", Some(("pseudopolis", 7)), 1),
+        },
+    ]);
+    // A later batch gives one, so its row is written again with no holder.
+    events.push(vec![Event::LeaseGiven {
+        lease: lease("hub", "", None, 1),
+    }]);
+    let (made, world) = made(events);
+    assert_eq!(world.client_leases.len(), 2, "{:?}", world.client_leases);
+    block_on(store.commit(made)).expect("a commit");
+    drop(store);
+
+    // A daemon started again loads both, the given one with its epoch.
+    let again = db.store("vimes");
+    let kept = loaded(&again).expect("a load");
+    assert_eq!(kept.client_leases, world.client_leases);
+    // The columns beside the body say the same.
+    let mut conn = db.conn();
+    // Kind, key, machine, pid and epoch.
+    type LeaseRow = (String, String, Option<String>, Option<i64>, i64);
+    let rows: Vec<LeaseRow> = db
+        .rt
+        .block_on(
+            sqlx::query(
+                "SELECT kind, key, machine, pid, epoch FROM temet_work.leases
+                 WHERE project = 'ankh' ORDER BY kind, key",
+            )
+            .fetch_all(&mut conn),
+        )
+        .expect("the rows")
+        .into_iter()
+        .map(|r| {
+            (
+                r.get("kind"),
+                r.get("key"),
+                r.get("machine"),
+                r.get("pid"),
+                r.get("epoch"),
+            )
+        })
+        .collect();
+    assert_eq!(
+        rows,
+        vec![
+            (
+                "drive".to_string(),
+                "morpork".to_string(),
+                Some("morpork".to_string()),
+                Some(4242),
+                1
+            ),
+            ("hub".to_string(), String::new(), None, None, 1),
+        ]
+    );
+    // Its holder still holds it, with a whole term from the restart though
+    // the row's term passed long ago, and the given one goes to its next
+    // holder at the next epoch.
+    let now = 1_764_780_000_000;
+    let mut host = Host::new(kept, Vec::new());
+    let take = |kind: &str, key: &str, machine: &str| Command::TakeLease {
+        project: ProjectId::new("ankh"),
+        kind: kind.into(),
+        key: key.into(),
+        holder: LeaseHolder {
+            machine: MachineId::new(machine),
+            pid: 9,
+        },
+        for_ms: 180_000,
+    };
+    let reply = host
+        .lease_command(now, None, &take("drive", "morpork", "pseudopolis"))
+        .expect("a lease command")
+        .expect("answered");
+    assert_eq!(
+        reply,
+        Reply::Refused {
+            why: format!(
+                "the lease drive/morpork of ankh is held by morpork pid 4242 until {}",
+                now + LEASE_MOST_MS
+            )
+        }
+    );
+    let reply = host
+        .lease_command(now, None, &take("hub", "", "pseudopolis"))
+        .expect("a lease command")
+        .expect("answered");
+    assert!(
+        matches!(&reply, Reply::Leases { leases } if leases[0].epoch == 2),
+        "{reply:?}"
+    );
+}

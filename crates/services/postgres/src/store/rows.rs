@@ -11,9 +11,9 @@ use ::store::core::ids::{
     AgentId, DecisionId, FolderId, GroupId, IssueId, MachineId, MilestoneId, ProjectId, RuleId,
 };
 use ::store::core::model::{
-    Account, AccountFolder, Agent, Area, Channel, Decision, DecisionKind, Folder, FolderKind,
-    Group, Investigation, Issue, IssueStep, IssueWorkflow, Limit, Note, Plan, Project, Review,
-    Role, Rule,
+    Account, AccountFolder, Agent, Area, Channel, ClientLease, Decision, DecisionKind, Folder,
+    FolderKind, Group, Investigation, Issue, IssueStep, IssueWorkflow, Limit, Note, Plan, Project,
+    Review, Role, Rule,
 };
 use ::store::core::records::{Record, Text};
 use ::store::core::settings::{Entry, Key, Scope};
@@ -125,6 +125,14 @@ pub(crate) fn place(key: &ObjectKey) -> Place {
         },
         ObjectKey::RecordTop(p) => row("record_versions", p),
         ObjectKey::Text(p, key) => row("texts", format!("{p} {key}")),
+        // Keyed `project#key`: neither a project id nor a lease's key holds a
+        // `#`.
+        ObjectKey::Lease(p, kind, key) => Place {
+            table: "leases",
+            kind: kind.clone(),
+            key: format!("{p}#{key}"),
+            round: None,
+        },
     }
 }
 
@@ -215,6 +223,7 @@ pub(crate) fn put(key: &ObjectKey, object: &Object) -> Result<(Place, String), S
         Object::Record(v) => to(v)?,
         Object::RecordTop(v) => to(v)?,
         Object::Text(v) => to(v)?,
+        Object::Lease(v) => to(v)?,
     };
     Ok((at, body.to_string()))
 }
@@ -375,6 +384,13 @@ pub(crate) fn get(
             (
                 ObjectKey::Text(t.project.clone(), t.key.clone()),
                 Object::Text(t),
+            )
+        }
+        ("leases", _) => {
+            let lease: ClientLease = from(v)?;
+            (
+                ObjectKey::Lease(lease.project.clone(), lease.kind.clone(), lease.key.clone()),
+                Object::Lease(lease),
             )
         }
         ("rules", _) => (
@@ -617,6 +633,31 @@ mod tests {
                     version: 2,
                     at_ms: 1_764_770_000_000,
                     text: Some("The bell rang at the Watch House".into()),
+                }),
+            ),
+            (
+                ObjectKey::Lease(ankh.clone(), "drive".into(), "morpork".into()),
+                Object::Lease(::store::core::model::ClientLease {
+                    project: ankh.clone(),
+                    kind: "drive".into(),
+                    key: "morpork".into(),
+                    holder: Some(::store::core::model::LeaseHolder {
+                        machine: MachineId::new("morpork"),
+                        pid: 4242,
+                    }),
+                    epoch: 1,
+                    until_ms: 1_764_770_180_000,
+                }),
+            ),
+            (
+                ObjectKey::Lease(ankh.clone(), "hub".into(), String::new()),
+                Object::Lease(::store::core::model::ClientLease {
+                    project: ankh.clone(),
+                    kind: "hub".into(),
+                    key: String::new(),
+                    holder: None,
+                    epoch: 3,
+                    until_ms: 1_764_770_000_000,
                 }),
             ),
             (

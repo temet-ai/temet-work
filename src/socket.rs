@@ -1441,6 +1441,9 @@ fn answer_here(
     if let Some(reply) = host.record_command(now_ms, request.by.as_ref(), &request.command) {
         return reply;
     }
+    if let Some(reply) = host.lease_command(now_ms, request.by.as_ref(), &request.command) {
+        return reply;
+    }
     // A note on a done issue waits for the notes its store keeps of it.
     if let Some(why) = host.rows_wait(request.by.as_ref(), &request.command) {
         return Ok(Reply::Refused { why });
@@ -1855,6 +1858,13 @@ pub fn request_line(request: &Request, reply: &Reply) -> Option<String> {
         Reply::Text { key, version, .. } if request.command.changes() => {
             format!("text {key} at version {version}")
         }
+        Reply::Leases { leases } if request.command.changes() => {
+            let named: Vec<String> = leases
+                .iter()
+                .map(|l| format!("{} {} epoch {}", l.project, l.named(), l.epoch))
+                .collect();
+            format!("leases {}", named.join(", "))
+        }
         Reply::Done { .. } | Reply::View { .. } | Reply::Repo { .. } | Reply::Workflow { .. }
             if request.command.changes() =>
         {
@@ -1866,7 +1876,8 @@ pub fn request_line(request: &Request, reply: &Reply) -> Option<String> {
         | Reply::Workflow { .. }
         | Reply::Steps { .. }
         | Reply::Records { .. }
-        | Reply::Text { .. } => {
+        | Reply::Text { .. }
+        | Reply::Leases { .. } => {
             return None;
         }
     };

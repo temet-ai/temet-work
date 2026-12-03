@@ -789,7 +789,8 @@ pub fn handle(
                         | Reply::Workflow { .. }
                         | Reply::Steps { .. }
                         | Reply::Records { .. }
-                        | Reply::Text { .. }),
+                        | Reply::Text { .. }
+                        | Reply::Leases { .. }),
                     ) => tool_text(json!(reply).to_string(), false),
                     Err(e) => tool_text(e, true),
                 },

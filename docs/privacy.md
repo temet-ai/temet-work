@@ -182,6 +182,19 @@ relay can read them. A record goes, with its body, to every client that follows 
 version, without the text, when it is kept. No agent's brief or message carries them, and the
 view does not.
 
+A project's leases (`take_lease`, `docs/commands.md`) are stored in the database, one row per
+project, kind and key in `temet_work.leases`: the kind and key the client named, the name of
+the machine and the process id of the process that holds it, its epoch (a count of its
+holders), and until when its take gave it. A given or lapsed lease keeps its row, with its
+epoch, and no machine or process id. Each take by a new holder, each give and each lapse is
+also an event in the event log, with the same record. A renewal, and a take by the same
+holder again, is no event and writes no row: the daemon that keeps the project's leases holds
+the new term in memory only. Nothing deletes a lease. Every daemon on the database loads every
+project's leases and keeps them in memory. They go to whoever sends `leases` on the daemon's
+socket, through `temet-work relay` or over TCP with the token, and to every client that
+follows the view (`watch`) when one is taken, given or lapses. No agent's brief or message
+carries them, and the view does not.
+
 The database has a schema of views, `temet_work_read`, for the role `temet_work_read`, which
 may read them and nothing else: each issue's stage and title, each note with its text, each
 decision, and each event's time, stream, kind, project, issue and agent without its body. A

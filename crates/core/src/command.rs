@@ -458,6 +458,57 @@ pub enum Command {
         /// Its key.
         key: String,
     },
+    /// Takes a project's lease ([`crate::model::ClientLease`]) for `for_ms`:
+    /// granted when it is free, lapsed, or held by the same holder already;
+    /// refused, naming its holder, otherwise.
+    TakeLease {
+        /// The project.
+        project: ProjectId,
+        /// The client's name for the lease.
+        kind: String,
+        /// The client's key under that name; empty for none.
+        #[serde(default)]
+        key: String,
+        /// The process that takes it.
+        holder: crate::model::LeaseHolder,
+        /// How long it holds before it lapses, at most
+        /// [`crate::model::LEASE_MOST_MS`].
+        for_ms: u64,
+    },
+    /// Renews a lease its holder still holds, `for_ms` on from now. It makes
+    /// no event.
+    RenewLease {
+        /// The project.
+        project: ProjectId,
+        /// The client's name for the lease.
+        kind: String,
+        /// The client's key under that name; empty for none.
+        #[serde(default)]
+        key: String,
+        /// The epoch the holder was granted: refused unless it is the
+        /// lease's now.
+        epoch: u64,
+        /// How long it holds from now, at most [`crate::model::LEASE_MOST_MS`].
+        for_ms: u64,
+    },
+    /// Gives a lease up.
+    GiveLease {
+        /// The project.
+        project: ProjectId,
+        /// The client's name for the lease.
+        kind: String,
+        /// The client's key under that name; empty for none.
+        #[serde(default)]
+        key: String,
+        /// The epoch the holder was granted: refused unless it is the
+        /// lease's now.
+        epoch: u64,
+    },
+    /// A project's leases that are held now.
+    Leases {
+        /// The project.
+        project: ProjectId,
+    },
     /// What happened to an issue, oldest first, one line per event, a page at a
     /// time.
     Timeline {
@@ -663,6 +714,10 @@ impl Command {
             | Self::Records { .. }
             | Self::KeepText { .. }
             | Self::Text { .. }
+            | Self::TakeLease { .. }
+            | Self::RenewLease { .. }
+            | Self::GiveLease { .. }
+            | Self::Leases { .. }
             | Self::Stop { .. } => None,
             Self::Notes { issue, .. }
             | Self::Workflow { issue, .. }
@@ -1587,6 +1642,19 @@ impl World {
                 },
                 None => return Ok(None),
             },
+            Command::TakeLease { .. } => match self.take_lease(by, command)? {
+                crate::leases::Took::New(lease) => Event::LeaseTaken { lease },
+                crate::leases::Took::Again(_) => return Ok(None),
+            },
+            Command::RenewLease { .. } => {
+                self.renew_lease(by, command)?;
+                return Ok(None);
+            }
+            Command::GiveLease { .. } => match self.give_lease(by, command)? {
+                Some(lease) => Event::LeaseGiven { lease },
+                None => return Ok(None),
+            },
+            Command::Leases { .. } => return Ok(None),
             Command::Show {
                 project, at: point, ..
             }

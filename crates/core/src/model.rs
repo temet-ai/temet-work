@@ -1630,6 +1630,43 @@ pub const STEP_LEASE_MS: u64 = 3 * 60 * 1000;
 /// refused, unless a person asked to run it again.
 pub const STEP_ONCE_MS: u64 = 60 * 1000;
 
+/// A lease an outside client holds on a project, by the client's own name for
+/// it (`kind`) and a key of its choosing, so one client process on one
+/// machine at a time does what the lease is for. The core reads neither name.
+/// The record stays when the lease is given or lapses, with no holder, so the
+/// next holder gets the epoch after its last.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct ClientLease {
+    /// The project.
+    pub project: ProjectId,
+    /// The client's name for the lease.
+    pub kind: String,
+    /// The client's key under that name; empty for none.
+    pub key: String,
+    /// Who holds it; none once it is given or lapses.
+    pub holder: Option<LeaseHolder>,
+    /// 1 for its first holder, and one more for each new holder after.
+    pub epoch: u64,
+    /// When it lapses unless its holder renews it, in milliseconds since
+    /// 1970; for a lease with no holder, when it was given or lapsed.
+    pub until_ms: u64,
+}
+
+/// The process that holds a lease: its machine and its process id there.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct LeaseHolder {
+    /// The machine it runs on.
+    pub machine: MachineId,
+    /// Its process id.
+    pub pid: u32,
+}
+
+/// The longest a lease is taken or renewed for.
+pub const LEASE_MOST_MS: u64 = 5 * 60 * 1000;
+
+/// The most characters a lease's kind or key takes.
+pub const LEASE_NAME_CHARS: usize = 100;
+
 /// A line agents are to work by, proposed from a decision a person overturned.
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Rule {

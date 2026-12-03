@@ -293,6 +293,15 @@ pub struct World {
     /// its machine last renewed it ([`crate::steps::Leases`]): kept in
     /// memory only, so a renewal writes nothing.
     pub leases: crate::steps::Leases,
+    /// Each project's client leases ([`crate::model::ClientLease`]), by
+    /// project, kind and key, held or not: a lease given or lapsed keeps its
+    /// epoch here.
+    pub client_leases: BTreeMap<crate::leases::LeaseKey, crate::model::ClientLease>,
+    /// When each held client lease on a project this daemon keeps the leases
+    /// of lapses, as its holder last took or renewed it
+    /// ([`crate::leases::Terms`]): kept in memory only, so a renewal writes
+    /// nothing.
+    pub lease_terms: crate::leases::Terms,
     /// The claims this daemon holds in a store it shares with other daemons
     /// ([`crate::claims::Claims`]), put in by the daemon; not built from
     /// events and not kept. `None` for a lone daemon, which writes and
@@ -1046,6 +1055,11 @@ impl World {
                 version,
                 at_ms,
             } => self.keep_text_mark(project, key, *version, *at_ms),
+            Event::LeaseTaken { lease }
+            | Event::LeaseGiven { lease }
+            | Event::LeaseLapsed { lease } => {
+                self.keep_lease(lease);
+            }
             Event::NoteWritten { note } => {
                 if !self.notes.contains_key(&note.id) {
                     let mut kept = note.clone();
