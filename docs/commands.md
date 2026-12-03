@@ -510,8 +510,8 @@ temet-work check [--config FILE]
 `check` reads the machine file, this machine's or `FILE`, and each project's
 `.temet-work/config.toml` at the head of its default branch, after a fetch in the project's
 checkout. Starting nothing, it prints each project with its checkouts, authors and setup,
-each agent with the program and arguments it would start, and each group with its stages,
-milestones and agents:
+each agent with the program and arguments it would start, each group with its stages,
+milestones and agents, and each `[[account]]` with its runtime, machine and folder:
 
 ```text
 /home/vimes/.config/temet-work/config.toml: Projects
@@ -523,14 +523,16 @@ Agents
   coder: codex gpt-5-codex medium: codex --approve-for-me --model gpt-5-codex -c model_reasoning_effort=medium '<the agent'\''s brief>'
 Groups
   watch: does refine, author, review, arbitrate for rota; milestones Next; 1 refining at once; refiner deep, author coder, reviewer deep, arbiter deep
+Accounts
+  work: claude on local, folder /home/vimes/.claude-work
 Every value is true of this machine.
 ```
 
 Then it names each value that is not true of this machine, under `Not true of this
 machine:`, one line each: a checkout that is missing or is not a checkout of the project's
 repository, a runtime whose program does not run here, a model, effort or permission its
-runtime does not take, checkouts that would have two authors share a path, and a project
-file that does not read. It exits 1 when it names one, and 0 when every value is true. It
+runtime does not take, checkouts that would have two authors share a path, an account on
+this machine whose folder does not exist, and a project file that does not read. It exits 1 when it names one, and 0 when every value is true. It
 exits 2, naming the reason, on a wrong command line or a machine file it cannot read. The
 daemon refuses a machine file with any of these at start and on each save, except the
 project file: one that does not read is listed as a problem, and its last good values stay.

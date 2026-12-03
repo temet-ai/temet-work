@@ -384,6 +384,15 @@ pub fn check(
             agents.join(", ")
         ));
     }
+    if !config.accounts.is_empty() {
+        text.push_str("Accounts\n");
+        for a in &config.accounts {
+            text.push_str(&format!(
+                "  {}: {} on {}, folder {}\n",
+                a.id, a.runtime, a.machine, a.folder
+            ));
+        }
+    }
     r.untrue.extend(untrue(&config, here, program));
     if r.untrue.is_empty() {
         text.push_str("Every value is true of this machine.\n");
@@ -522,6 +531,14 @@ agents = { reviewer = "wide" }
             file: None,
         };
         let r = check(&file, &world(), &here, &program);
+        assert!(
+            r.text.contains(
+                "Accounts\n  work: claude on local, folder /home/vimes/.claude-work\n  \
+                 far: claude on lancre, folder /home/vimes/.claude-far\n"
+            ),
+            "{}",
+            r.text
+        );
         assert_eq!(
             r.untrue,
             [
