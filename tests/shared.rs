@@ -518,4 +518,15 @@ fn a_sync_by_the_projects_claimant_reaches_the_daemon_holding_the_issue() {
         done.iter().any(|k| k.contains("refiner-carrot-1")),
         "carrot carries out what the close leads to for its refiner: {done:?}"
     );
+    // Carrot writes watch#2's row with what it heard, so a daemon that loads
+    // the store later has the sync though it was on the project's stream.
+    let before = block_on(fake.load()).expect("a load");
+    assert_ne!(
+        World::from_loaded(before, Default::default()).issues[&issue("2")].title,
+        "Gaspode's lamp 2, mended",
+        "vimes wrote no row of carrot's issue"
+    );
+    carrot.commit().expect("carrot commits the rows the sync changed");
+    let after = World::from_loaded(block_on(fake.load()).expect("a load"), Default::default());
+    assert_eq!(after.issues[&issue("2")].title, "Gaspode's lamp 2, mended");
 }
