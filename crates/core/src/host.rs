@@ -343,6 +343,10 @@ pub struct Host {
     /// The events that reopen one of those issues, and the events on its
     /// stream after them, set aside in order until [`Host::rows_read`].
     parked: Vec<Event>,
+    /// The same, for events another daemon committed ([`Host::follow`]),
+    /// with when each was committed: applied, not carried out, once the rows
+    /// are back.
+    followed_parked: Vec<(u64, Event)>,
     /// The streams this daemon gained the claim on since the last batch,
     /// whose rows the next batch writes whole: the daemon that held them
     /// before may have stopped before it wrote its last changes.
@@ -428,6 +432,7 @@ impl Host {
             told_problems: None,
             rows_out: BTreeSet::new(),
             parked: Vec::new(),
+            followed_parked: Vec::new(),
             gained: BTreeSet::new(),
         };
         host.notices = host.parts.iter().any(|p| p.delivers_notices());
@@ -538,8 +543,15 @@ impl Host {
 
     /// Applies `event`, which another daemon committed at `at_ms`, without
     /// logging it or carrying out what it leads to: that daemon did. The rows
-    /// it changes that this daemon writes go in the next batch.
+    /// it changes that this daemon writes go in the next batch. One that
+    /// reopens a done issue loaded without its rows, or follows such an event
+    /// on its stream, waits for them as this daemon's own would
+    /// ([`Host::rows_read`]).
     pub fn follow(&mut self, at_ms: u64, event: &Event) {
+        if self.parks(event) {
+            self.followed_parked.push((at_ms, event.clone()));
+            return;
+        }
         let _ = self.world.apply_at(at_ms, event);
     }
 
@@ -626,6 +638,7 @@ impl Host {
     pub fn wanted_rows(&self) -> BTreeSet<crate::ids::IssueId> {
         self.parked
             .iter()
+            .chain(self.followed_parked.iter().map(|(_, e)| e))
             .filter_map(|e| self.issue_of(e))
             .collect()
     }
@@ -644,6 +657,14 @@ impl Host {
             self.world.with_held_out(issue, rows);
         }
         self.rows_out.remove(issue);
+        let followed = std::mem::take(&mut self.followed_parked);
+        let (mine, rest): (Vec<_>, Vec<_>) = followed
+            .into_iter()
+            .partition(|(_, e)| self.issue_of(e).as_ref() == Some(issue));
+        self.followed_parked = rest;
+        for (at_ms, event) in mine {
+            let _ = self.world.apply_at(at_ms, &event);
+        }
         let parked = std::mem::take(&mut self.parked);
         let (mine, rest): (Vec<Event>, Vec<Event>) = parked
             .into_iter()
@@ -670,6 +691,7 @@ impl Host {
         if self
             .parked
             .iter()
+            .chain(self.followed_parked.iter().map(|(_, e)| e))
             .any(|p| self.issue_of(p).as_ref() == Some(&id))
         {
             return true;
@@ -1227,6 +1249,7 @@ impl Host {
         self.streams.clear();
         // What was set aside rests on what was not kept; a sync brings it again.
         self.parked.clear();
+        self.followed_parked.clear();
         self.rows_out.clear();
         std::mem::take(&mut self.queued)
     }

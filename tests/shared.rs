@@ -103,6 +103,7 @@ impl Daemon {
         let mut claimer = Claimer::new(Arc::clone(&store), clock);
         let claims = block_on(claimer.turn(&wants(&world))).expect("claims");
         let mut host = Host::new(world, Vec::new());
+        host.rows_left_in_store();
         host.set_claims(Some(claims.clone()));
         // The test turns the claimer itself, as the writer does.
         let mut shared = Shared::new(claimer, claims, after, host.world());
@@ -124,6 +125,15 @@ impl Daemon {
     fn follow(&mut self, from: Cursor) {
         let page = block_on(self.store.events_after(from, Vec::new(), 1_000)).expect("a read");
         self.shared.followed(&mut self.host, page);
+    }
+
+    /// Reads the rows of each done issue an event reopened, and applies the
+    /// events that waited for them, as the daemon's loop does.
+    fn read_rows(&mut self) {
+        for id in self.host.wanted_rows() {
+            let rows = block_on(self.store.issue(id.clone())).ok();
+            self.host.rows_read(NOW, &id, rows).expect("applied");
+        }
     }
 
     fn turn(&mut self) {
@@ -384,4 +394,76 @@ fn a_command_without_the_person_token_is_refused_for_that_before_the_claim() {
         .refusal(carrot.host.world(), &with, &request.command)
         .expect("refused");
     assert!(why.contains("vimes"), "{why}");
+}
+
+/// A done issue another daemon reopens is applied, here too, once its rows
+/// are read from the store: its earlier notes come back, and both worlds
+/// agree on it.
+#[test]
+fn a_done_issue_another_daemon_reopens_comes_back_with_the_rows_its_store_keeps() {
+    use temet_work_core::model::{Note, NoteKind};
+
+    let fake = store();
+    let three = issue("3");
+    let synced = |closed| Event::IssueSynced {
+        issue: three.clone(),
+        title: "Gaspode's lamp 3".into(),
+        milestone: None,
+        depends_on: vec![],
+        order: 3,
+        closed,
+    };
+    let note = Note {
+        id: "note-lamp-3".into(),
+        issue: three.clone(),
+        kind: NoteKind::Finding,
+        by: None,
+        stage: None,
+        round: None,
+        session: None,
+        heads: Default::default(),
+        replaces: None,
+        at: 1,
+        at_ms: NOW,
+        text: "the wick wants trimming".into(),
+    };
+    {
+        let loaded = block_on(fake.load()).expect("a load");
+        let mut lone = Host::new(World::from_loaded(loaded, Default::default()), Vec::new());
+        for e in [
+            synced(false),
+            Event::NoteWritten { note: note.clone() },
+            synced(true),
+        ] {
+            lone.handle(NOW, e).expect("an event");
+        }
+        block_on(fake.commit(vec![lone.take_batch()])).expect("a commit");
+    }
+    let (mut vimes, mut carrot) = two(&fake);
+    assert!(
+        !carrot.host.world().notes.contains_key(&note.id),
+        "held out at the load"
+    );
+    let from = Cursor {
+        xid: 3,
+        position: 0,
+    };
+    // Vimes, which holds the project, hears the reopen from its tracker.
+    vimes.host.handle(NOW + 1, synced(false)).unwrap();
+    vimes.read_rows();
+    vimes.commit().expect("vimes commits the reopen");
+    carrot.follow(from);
+    assert_eq!(carrot.host.wanted_rows(), [three.clone()].into());
+    carrot.read_rows();
+    let back = carrot
+        .host
+        .world()
+        .notes
+        .get(&note.id)
+        .expect("the note is back");
+    assert_eq!(back.text, note.text);
+    assert_eq!(
+        carrot.host.world().issues[&three],
+        vimes.host.world().issues[&three]
+    );
 }
