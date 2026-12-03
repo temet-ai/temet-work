@@ -176,16 +176,26 @@ impl Daemon {
 
 /// A world's objects, but for what counts the events in the order this
 /// daemon applied them: the count itself, the time of the last one, and the
-/// count at which each agent started. Each daemon applies the other's events
-/// after its own, so these differ; each is written by one daemon only.
+/// counts at which each agent and each issue started and each issue merged.
+/// Each daemon applies the other's events after its own, so these differ;
+/// each is written by one daemon only.
 fn comparable(world: &World) -> temet_work_core::Loaded {
     use temet_work_core::{Object, ObjectKey};
     let mut objects = world.objects();
     objects.objects.remove(&ObjectKey::Applied);
     objects.objects.remove(&ObjectKey::AsOf);
     for o in objects.objects.values_mut() {
-        if let Object::Agent(a) = o {
-            a.started = 0;
+        match o {
+            Object::Agent(a) => a.started = 0,
+            Object::Issue { issue, .. } => {
+                if let Some(s) = &mut issue.started_by {
+                    s.at = 0;
+                }
+                if let Some(m) = &mut issue.measured {
+                    m.at = 0;
+                }
+            }
+            _ => {}
         }
     }
     objects
