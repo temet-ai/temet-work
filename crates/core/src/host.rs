@@ -476,7 +476,15 @@ impl Host {
         let mut programs = BTreeMap::new();
         let mut readings = BTreeMap::new();
         let mut disks = BTreeMap::new();
+        let mut accounts = BTreeMap::new();
+        let mut confirmed = BTreeMap::new();
         for part in &self.parts {
+            for (account, program) in part.account_programs(&self.world) {
+                accounts.entry(account).or_insert(program);
+            }
+            for (window, at) in part.usage_confirmed() {
+                confirmed.entry(window).or_insert(at);
+            }
             for (id, given) in part.addresses(&self.world) {
                 let a = all.entry(id).or_default();
                 a.issues = a.issues.take().or(given.issues);
@@ -506,6 +514,21 @@ impl Host {
         self.world.usage_programs = programs;
         self.world.readings = readings;
         self.world.disk_free = disks;
+        self.world.account_programs = accounts;
+        self.world.usage_confirmed = confirmed;
+    }
+
+    /// Sets the world's clock to `now_ms`, with the first time zone a part
+    /// gives, for what `status` shows ([`World::clock`]). Each batch sets it,
+    /// and the daemon sets it before it answers a request, so a `status`
+    /// after a quiet stretch reads the time it is asked at.
+    pub fn set_clock(&mut self, now_ms: u64) {
+        let offset_s = self
+            .parts
+            .iter()
+            .find_map(|p| p.utc_offset_s(now_ms))
+            .unwrap_or(0);
+        self.world.clock = crate::usage::Clock { now_ms, offset_s };
     }
 
     /// The loop's state.
@@ -729,6 +752,7 @@ impl Host {
     /// Logs and applies `event`, then carries out everything it leads to, and
     /// ends the investigations that it ended (`World::investigation_events`).
     pub fn handle(&mut self, now_ms: u64, event: Event) -> Result<(), String> {
+        self.world.clock.now_ms = self.world.clock.now_ms.max(now_ms);
         self.run(now_ms, vec![Step::Event(event)])?;
         self.investigations(now_ms, false)
     }
@@ -1158,6 +1182,7 @@ impl Host {
     /// led to when it ran here: in a host that does not defer, that work runs
     /// here, to its end.
     pub fn advance(&mut self, now_ms: u64) -> Result<usize, String> {
+        self.set_clock(now_ms);
         self.put_addresses();
         let before = self.from_due;
         let mut seen = Vec::new();
@@ -1287,6 +1312,9 @@ impl Host {
         world.daemon_host = now.daemon_host.clone();
         world.readings = now.readings.clone();
         world.usage_programs = now.usage_programs.clone();
+        world.account_programs = now.account_programs.clone();
+        world.usage_confirmed = now.usage_confirmed.clone();
+        world.clock = now.clock;
         world.claims = now.claims.clone();
         self.snapshot = Snapshot::of(&world);
         self.world = world;

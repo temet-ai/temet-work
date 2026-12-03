@@ -29,6 +29,8 @@ fn main() -> ExitCode {
         Some("web-token") => return web_token(&args[1..]),
         Some(which @ ("add" | "new")) => return onboard(which, &args[1..]),
         Some("agent-usage") => return agent_usage(&args[1..]),
+        Some("account-limits") => return account_limits(&args[1..]),
+        Some("statusline") => return statusline(&args[1..]),
         Some("has-session") => return has_session(&args[1..]),
         Some("--version") => {
             return output(&format!(
@@ -478,6 +480,54 @@ fn agent_usage(args: &[String]) -> ExitCode {
     match temet_work::agent_usage(runtime, &session) {
         Ok(Some(line)) => output(&line),
         Ok(None) => ExitCode::SUCCESS,
+        Err(e) => {
+            eprintln!("{e}");
+            ExitCode::from(1)
+        }
+    }
+}
+
+/// `temet-work account-limits RUNTIME` (hidden): prints the usage windows the
+/// runtime last reported for the account signed in on this machine, one JSON
+/// line each, and exits 0; nothing when it reported none. The daemon runs it
+/// on each account's machine once a minute while an agent of the account runs.
+/// Exits 2 on arguments it cannot read, and 1 with the reason on one line of
+/// standard error when the read fails.
+fn account_limits(args: &[String]) -> ExitCode {
+    let [runtime] = args else {
+        eprintln!("temet-work account-limits RUNTIME");
+        return ExitCode::from(2);
+    };
+    match temet_work::account_limits(runtime) {
+        Ok(lines) if lines.is_empty() => ExitCode::SUCCESS,
+        Ok(lines) => output(&lines.join("\n")),
+        Err(e) => {
+            eprintln!("{e}");
+            ExitCode::from(1)
+        }
+    }
+}
+
+/// `temet-work statusline RUNTIME` (hidden): the status line command each agent
+/// of the runtime starts with. It reads the runtime's input on standard input,
+/// keeps the usage windows in it, runs the person's own status line command
+/// with the same input, and writes that command's output and exits with its
+/// code; with no command of the person's, it writes nothing and exits 0.
+fn statusline(args: &[String]) -> ExitCode {
+    use std::io::{Read, Write};
+    let [runtime] = args else {
+        eprintln!("temet-work statusline RUNTIME");
+        return ExitCode::from(2);
+    };
+    let mut input = Vec::new();
+    if std::io::stdin().read_to_end(&mut input).is_err() {
+        return ExitCode::from(1);
+    }
+    match temet_work::status_line(runtime, &input) {
+        Ok(line) => {
+            let _ = std::io::stdout().write_all(&line.output);
+            ExitCode::from(u8::try_from(line.code).unwrap_or(1))
+        }
         Err(e) => {
             eprintln!("{e}");
             ExitCode::from(1)

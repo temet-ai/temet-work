@@ -1354,6 +1354,8 @@ fn answer_here(
     if let Err(why) = host.world().admit(&sender, &request.command) {
         return Ok(Reply::Refused { why });
     }
+    // What `status` shows of the accounts' windows is as of now.
+    host.set_clock(now_ms);
     match host.world().events(request.by.as_ref(), &request.command) {
         Err(why) => Ok(Reply::Refused { why }),
         Ok(events) if events.is_empty() => Ok(match &request.command {

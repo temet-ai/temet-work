@@ -72,6 +72,8 @@ pub enum ObjectKey {
     SlotHolder(IssueId),
     /// An account's usage limit ([`World::limits`]).
     Limit(crate::model::Account),
+    /// An account's usage windows ([`World::usage`]).
+    Usage(crate::model::Account),
     /// A group.
     Group(GroupId),
     /// A group's investigation.
@@ -148,6 +150,8 @@ pub enum Object {
     SlotHolder(MachineId),
     /// [`ObjectKey::Limit`].
     Limit(crate::model::Limit),
+    /// [`ObjectKey::Usage`]: each window by its length in minutes.
+    Usage(crate::usage::Windows),
     /// [`ObjectKey::Group`].
     Group(Group),
     /// [`ObjectKey::Investigation`].
@@ -435,6 +439,7 @@ impl World {
             slots: _,
             slot_holders: _,
             limits: _,
+            usage: _,
             channels: _,
             writes: _,
             notes: _,
@@ -454,6 +459,9 @@ impl World {
             usage_programs: _,
             disk_limits: _,
             disk_free: _,
+            account_programs: _,
+            usage_confirmed: _,
+            clock: _,
             claims: _,
             // What the store kept back at the load, which it still holds.
             held_out: _,
@@ -514,6 +522,9 @@ impl World {
         });
         each(&self.limits, &mut o, |k, v| {
             (ObjectKey::Limit(k.clone()), Object::Limit(*v))
+        });
+        each(&self.usage, &mut o, |k, v| {
+            (ObjectKey::Usage(k.clone()), Object::Usage(v.clone()))
         });
         each(&self.groups, &mut o, |k, v| {
             (ObjectKey::Group(k.clone()), Object::Group(v.clone()))
@@ -623,6 +634,9 @@ impl World {
                 }
                 (ObjectKey::Limit(k), Object::Limit(v)) => {
                     w.limits.insert(k, v);
+                }
+                (ObjectKey::Usage(k), Object::Usage(v)) => {
+                    w.usage.insert(k, v);
                 }
                 (ObjectKey::Group(k), Object::Group(v)) => {
                     w.groups.insert(k, v);
@@ -817,6 +831,13 @@ impl Snapshot {
             &now.limits,
             |k| ObjectKey::Limit(k.clone()),
             |v| Object::Limit(*v),
+        );
+        walk(
+            &mut c,
+            &mut old.usage,
+            &now.usage,
+            |k| ObjectKey::Usage(k.clone()),
+            |v| Object::Usage(v.clone()),
         );
         walk(
             &mut c,

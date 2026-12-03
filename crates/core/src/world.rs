@@ -225,6 +225,24 @@ pub struct World {
     /// [`Event::LimitReset`], so built from the log and kept in the store. No
     /// agent starts on a limited account ([`World::waits_for_limit`]).
     pub limits: BTreeMap<crate::model::Account, crate::model::Limit>,
+    /// The usage windows each account's runtime last reported, by account and
+    /// by the window's length in minutes ([`Event::UsageRead`]), so built from
+    /// the log and kept in the store ([`crate::usage`]).
+    pub usage: BTreeMap<crate::model::Account, crate::usage::Windows>,
+    /// The program that reads each account's usage windows on its machine, for
+    /// each account with a live agent whose runtime has a reader, put in by
+    /// the host after each batch from what the parts give
+    /// ([`crate::Part::account_programs`]). It is not built from events.
+    pub account_programs: BTreeMap<crate::model::Account, Program>,
+    /// When the runtime last gave each account's window, as the runner part's
+    /// reads found it ([`crate::Part::usage_confirmed`]), by account and the
+    /// window's length in minutes. Put in by the host after each batch and not
+    /// logged: the log records a window only when its figures change.
+    pub usage_confirmed: BTreeMap<(crate::model::Account, u32), u64>,
+    /// The daemon's clock at the latest batch, with its time zone's offset,
+    /// for what `status` shows ([`crate::usage::Clock`]). It is not built from
+    /// events.
+    pub clock: crate::usage::Clock,
     /// Each machine's build slots, from the machine file's `[[machine]]`
     /// ([`Event::MachineSet`]): the most issues whose author or reviewer builds
     /// there at once. A machine not listed has no limit.
@@ -1042,6 +1060,7 @@ impl World {
                     a.continued = Some(*resets_ms);
                 }
             }
+            Event::UsageRead { account, window } => self.keep_usage(account, window),
             Event::LimitReset { account, opens_ms } => {
                 // A limit recorded after this one was made, that opens later,
                 // stays.

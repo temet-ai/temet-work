@@ -37,6 +37,7 @@ mod stages;
 pub mod stream;
 pub mod text;
 pub mod trial;
+pub mod usage;
 pub mod view;
 pub mod wire;
 pub mod work;
@@ -233,6 +234,35 @@ pub trait Part: Send {
     /// ([`World::disk_free`]); none is logged.
     fn disk_free(&self) -> std::collections::BTreeMap<ids::MachineId, model::DiskReading> {
         std::collections::BTreeMap::new()
+    }
+
+    /// The program that reads each account's usage windows on its machine
+    /// ([`usage::RawReading`] lines), for each account with a live agent whose
+    /// runtime has a reader. A harness part gives them; it asks nothing of any
+    /// service. The host puts them in the world after each batch
+    /// ([`World::account_programs`]), for the part that runs programs on
+    /// agents' machines.
+    fn account_programs(
+        &self,
+        world: &World,
+    ) -> std::collections::BTreeMap<model::Account, launch::Program> {
+        let _ = world;
+        std::collections::BTreeMap::new()
+    }
+
+    /// When the runtime last gave each account's usage window, as this part's
+    /// reads of [`World::account_programs`] found it, by account and the
+    /// window's length in minutes. The host puts them in the world after each
+    /// batch ([`World::usage_confirmed`]); none is logged.
+    fn usage_confirmed(&self) -> std::collections::BTreeMap<(model::Account, u32), u64> {
+        std::collections::BTreeMap::new()
+    }
+
+    /// The daemon's time zone at `now_ms`, in seconds east of UTC, for a part
+    /// that knows it; the host shows times in it ([`World::clock`]).
+    fn utc_offset_s(&self, now_ms: u64) -> Option<i32> {
+        let _ = now_ms;
+        None
     }
 
     /// Whether this part delivers notices ([`crate::notice`]), carrying out

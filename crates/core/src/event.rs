@@ -339,6 +339,17 @@ pub enum Event {
         /// that opens after this, stays.
         opens_ms: u64,
     },
+    /// An account's runtime reported a usage window with figures the world
+    /// did not hold ([`crate::World::usage_news`]): logged by the runner part
+    /// from the reading of the account's reader, checked
+    /// ([`crate::usage::check`]). An older reading than the kept one of its
+    /// window changes nothing; one at 100% records a limit until its reset.
+    UsageRead {
+        /// The account: a runtime on a machine.
+        account: crate::model::Account,
+        /// The window, with its percent used and its reset.
+        window: crate::usage::Window,
+    },
     /// An agent started in place of one whose program was lost carries on that
     /// agent's session: its program resumed `session_id` rather than starting
     /// a fresh one, so it has what the lost one had read and done.
@@ -827,6 +838,7 @@ kinds!(
     AgentChanged,
     AgentNotStarted,
     LimitReset,
+    UsageRead,
     SessionResumed,
     SessionNotResumed,
     SessionFound,

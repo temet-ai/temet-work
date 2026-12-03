@@ -10,6 +10,10 @@ fn temet_work(args: &[&str]) -> Command {
     command
         .args(args)
         .env("TEMET_WORK_SOCKET", socket)
+        // A daemon the caller's shell names, such as another machine's over
+        // SSH, is never this test's.
+        .env_remove("TEMET_WORK_DAEMON")
+        .env_remove("TEMET_WORK_AGENT_TOKEN")
         .env_remove("WAYLAND_DISPLAY")
         .env_remove("DISPLAY")
         .env("SSH_CONNECTION", "192.0.2.1 22 192.0.2.2 22");
