@@ -1596,7 +1596,7 @@ fn answering(dir: &std::path::Path, child: &mut std::process::Child) {
             panic!("the daemon ended: {status}: {err}");
         }
         assert!(began.elapsed() < Duration::from_secs(10), "no socket");
-        std::thread::sleep(Duration::from_millis(20));
+        std::thread::sleep(Duration::from_millis(5));
     }
 }
 

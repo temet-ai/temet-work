@@ -840,7 +840,7 @@ fn answering(dir: &Path, daemon: &mut std::process::Child) {
             panic!("the daemon ended: {said}");
         }
         assert!(Instant::now() < until, "the daemon did not answer");
-        std::thread::sleep(Duration::from_millis(20));
+        std::thread::sleep(Duration::from_millis(5));
     }
 }
 

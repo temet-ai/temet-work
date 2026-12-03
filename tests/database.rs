@@ -184,7 +184,7 @@ fn status_on_a_running_daemon_shows_the_databases_figures() {
             panic!("the daemon ended: {ended}");
         }
         assert!(Instant::now() < until, "the daemon did not answer");
-        std::thread::sleep(Duration::from_millis(20));
+        std::thread::sleep(Duration::from_millis(5));
     }
     let status = Command::new(env!("CARGO_BIN_EXE_temet-work"))
         .arg("status")
