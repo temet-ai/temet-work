@@ -6,9 +6,12 @@
 //! before is one an earlier holder may have sent and is looked for before it
 //! is sent again ([`mirror::Mirrors`]), and it sends nothing until
 //! [`WRITE_TIMEOUT_MS`] after the latest of them was asked: the daemon that
-//! asked has had its answer or given up by then. A lone daemon is the part
-//! itself.
+//! asked has had its answer or given up by then. A pause, which keeps the
+//! claim, sends nothing and is no new start. A daemon without the claim still
+//! follows its projects' webhook channels, so its clients' reads stay fresh.
+//! A lone daemon is the part itself.
 
+use temet_work_core::settings::Scope;
 use temet_work_core::write::Progress;
 use temet_work_core::{
     Answer, Command, Due, Effect, Fact, IssueText, Note, Outcome, Part, Stream, Wake, World,
@@ -24,10 +27,11 @@ pub struct GlobalWrites {
     make: Box<dyn Fn() -> mirror::Mirrors + Send>,
     inner: mirror::Mirrors,
     wake: Option<Wake>,
-    /// Whether the daemon held the global claim at the last call.
-    held: bool,
-    /// Until when it sends nothing, after it gained the claim.
-    quiet_until: u64,
+    /// When the daemon gained the global claim it holds, at the first call
+    /// that saw it; None while it does not hold it.
+    gained_ms: Option<u64>,
+    /// The channels the part last followed for a daemon without the claim.
+    followed: Vec<String>,
 }
 
 impl GlobalWrites {
@@ -38,9 +42,36 @@ impl GlobalWrites {
             inner: make(),
             make: Box::new(make),
             wake: None,
-            held: false,
-            quiet_until: 0,
+            gained_ms: None,
+            followed: Vec::new(),
         }
+    }
+
+    /// Until when a daemon that gained the claim at `gained` sends nothing:
+    /// the write timeout after the latest pending write asked before it.
+    fn quiet_until(world: &World, gained: u64) -> u64 {
+        world
+            .writes
+            .values()
+            .filter(|w| w.progress == Progress::Pending && w.asked_ms < gained)
+            .map(|w| w.asked_ms.saturating_add(WRITE_TIMEOUT_MS))
+            .max()
+            .unwrap_or(0)
+    }
+
+    /// The webhook channels the part follows for `world`'s projects, as text.
+    fn channels(world: &World) -> Vec<String> {
+        world
+            .projects
+            .values()
+            .filter(|p| !p.leaving)
+            .map(|p| {
+                let url = world
+                    .text_at(&Scope::Project(p.id.clone()), None, "webhook_channel")
+                    .unwrap_or_default();
+                format!("{} {} {} {} {url}", p.tracker, p.name, p.code_host, p.repo)
+            })
+            .collect()
     }
 }
 
@@ -50,29 +81,40 @@ impl Part for GlobalWrites {
     }
 
     fn due(&mut self, world: &World, now_ms: u64) -> Due {
-        if !world.decides(&Stream::Global) {
-            self.held = false;
+        let Some(claims) = &world.claims else {
+            return self.inner.due(world, now_ms);
+        };
+        if !claims.global {
+            self.gained_ms = None;
+            // Follows the channels with no write to carry out.
+            let channels = Self::channels(world);
+            if channels != self.followed {
+                self.followed = channels;
+                let mut bare = world.clone();
+                bare.writes.clear();
+                self.inner.due(&bare, now_ms);
+            }
             return Due::nothing();
         }
-        if !self.held {
-            self.held = true;
-            if world.claims.is_some() {
+        let gained = match self.gained_ms {
+            Some(at) => at,
+            None => {
+                self.gained_ms = Some(now_ms);
+                self.followed.clear();
                 self.inner = (self.make)();
                 if let Some(wake) = &self.wake {
                     self.inner.wake_with(wake.clone());
                 }
-                self.quiet_until = world
-                    .writes
-                    .values()
-                    .filter(|w| w.progress == Progress::Pending)
-                    .map(|w| w.asked_ms.saturating_add(WRITE_TIMEOUT_MS))
-                    .max()
-                    .unwrap_or(0);
+                now_ms
             }
+        };
+        if !world.decides(&Stream::Global) {
+            return Due::nothing();
         }
-        if now_ms < self.quiet_until {
+        let quiet_until = Self::quiet_until(world, gained);
+        if now_ms < quiet_until {
             return Due {
-                next_ms: Some(self.quiet_until),
+                next_ms: Some(quiet_until),
                 ..Due::nothing()
             };
         }
@@ -202,6 +244,53 @@ mod tests {
             "{events:?}"
         );
         assert_eq!(fake.made().len(), 1, "found, and not made again");
+    }
+
+    /// A write the last holder asked for that is followed only after the gain
+    /// waits as well, and a pause, which keeps the claim, is no new start.
+    #[test]
+    fn a_write_followed_after_the_gain_waits_and_a_pause_is_no_new_start() {
+        let fake = Arc::new(FakeMirror::default());
+        let service = Arc::clone(&fake);
+        let mut part = GlobalWrites::new(move || {
+            let mut m = mirror::Mirrors::default();
+            m.add(service.clone());
+            m
+        });
+        let mut claims = Claims {
+            daemon: "carrot".into(),
+            global: true,
+            ..Claims::default()
+        };
+        let mut world = World {
+            claims: Some(claims.clone()),
+            ..World::default()
+        };
+        assert_eq!(part.due(&world, 40_000).next_ms, None);
+        let asked = Command::Write {
+            repo: REPO.into(),
+            id: "omit-11".into(),
+            write: kettle(),
+        };
+        for e in world.events(None, &asked).expect("asked") {
+            world.apply_at(39_000, &e);
+        }
+        assert_eq!(
+            part.due(&world, 41_000).next_ms,
+            Some(39_000 + WRITE_TIMEOUT_MS)
+        );
+        claims.paused = Some("no renewal for 20 s".into());
+        world.claims = Some(claims.clone());
+        assert!(part.due(&world, 50_000).next_ms.is_none());
+        claims.paused = None;
+        world.claims = Some(claims);
+        assert_eq!(part.gained_ms, Some(40_000), "the pause kept the claim");
+        let events = round(&mut part, &mut world, 39_000 + WRITE_TIMEOUT_MS);
+        assert!(
+            matches!(&events[..], [Event::WriteDone { .. }]),
+            "{events:?}"
+        );
+        assert_eq!(fake.made().len(), 1);
     }
 
     /// A lone daemon's writes go out as the part makes them.
