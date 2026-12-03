@@ -162,6 +162,19 @@ fn each_frequent_read_uses_its_index() {
             "using events_by_",
         ),
     ] {
+        // A prefix's range of keys costs the same on an empty table as a walk
+        // of the whole kind newest first, so the planner may take either;
+        // with records_newest gone for the plan, it shows whether the range
+        // can be read from records_pkey at all.
+        let prefix = what == "records from a prefix";
+        let (before, after) = if prefix {
+            (
+                "BEGIN; DROP INDEX temet_work.records_newest; ",
+                "; ROLLBACK",
+            )
+        } else {
+            ("", "")
+        };
         // With no rows the planner would scan any table; this asks whether it
         // can use the index at all, for a plan made without the values.
         let plan: Vec<String> = db
@@ -171,8 +184,9 @@ fn each_frequent_read_uses_its_index() {
                     .execute(&mut conn)
                     .await?;
                 // The simple protocol: a statement with `$1` and no values.
+                // mike-keep: rust-sql-from-string EXPLAIN takes no bind parameters, and every part is a compile-time constant (the crate's own sql::* statements and the two literals above), no input
                 let rows = sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
-                    "EXPLAIN (GENERIC_PLAN) {statement}"
+                    "{before}EXPLAIN (GENERIC_PLAN) {statement}{after}"
                 )))
                 .fetch_all(&mut conn)
                 .await?;
@@ -183,6 +197,15 @@ fn each_frequent_read_uses_its_index() {
             .unwrap_or_else(|e: sqlx::Error| panic!("{what}: {e}"));
         let plan = plan.join("\n");
         assert!(plan.contains(index), "{what} does not use {index}:\n{plan}");
+        // The join back to the rows uses records_pkey too, so only a range on
+        // the key shows that a prefix is read from the index and not filtered.
+        if prefix {
+            assert!(
+                plan.lines()
+                    .any(|l| l.contains("Index Cond") && l.contains("key >=")),
+                "{what} reads no range of keys from {index}:\n{plan}"
+            );
+        }
         assert!(
             !plan.contains("Seq Scan on events"),
             "{what} scans the events:\n{plan}"

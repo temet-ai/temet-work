@@ -460,6 +460,37 @@ fn the_batch_carries_a_writes_body_and_text_and_the_world_keeps_neither() {
         "{:?}",
         batch.changes
     );
+
+    // Removed and set again within one batch, the record is put with its new
+    // body and not removed.
+    let reply = host
+        .record_command(T0, None, &set("issues/7", json!({"i": 7}), Some(0)))
+        .expect("a record command")
+        .expect("logged");
+    let Reply::Records { records, .. } = &reply else {
+        panic!("{reply:?}");
+    };
+    let first = records[0].version;
+    host.flush(T0).expect("flushed");
+    host.record_command(T0, None, &remove("issues/7", Some(first)))
+        .expect("a record command")
+        .expect("logged");
+    let again = json!({"i": 77});
+    host.record_command(T0, None, &set("issues/7", again.clone(), Some(0)))
+        .expect("a record command")
+        .expect("logged");
+    let batch = host.flush(T0).expect("flushed").batch;
+    let seven = ObjectKey::Record(ankh(), "order".into(), "issues/7".into());
+    assert!(
+        matches!(batch.changes.put.get(&seven), Some(Object::Record(Record { body: Some(b), version, .. })) if *b == again && *version > first),
+        "{:?}",
+        batch.changes
+    );
+    assert!(
+        !batch.changes.removed.contains(&seven),
+        "{:?}",
+        batch.changes
+    );
 }
 
 #[test]
