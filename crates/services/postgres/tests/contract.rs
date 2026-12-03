@@ -1,8 +1,9 @@
 //! PostgreSQL keeps the store part's contract, as every store does: what it
 //! was given, in order; nothing of a failed commit; claims that one daemon
 //! wins and another takes over only once they lapse; followers that hear
-//! each commit; and a done issue's history and notes. Each part is a test of
-//! its own on a database of its own, so the four run side by side: run one
+//! each commit; a done issue's history and notes; and a client's records and
+//! texts. Each part is a test of its own on a database of its own, so the
+//! five run side by side: run one
 //! after another they took 2 s on a busy machine (3 Dec 2026).
 
 use std::sync::Arc;
@@ -13,7 +14,7 @@ use sqlx::Connection;
 use sqlx::postgres::PgConnection;
 use store::Store;
 use store::core::Stream;
-use store::tests::{Harness, history, kept, notes, shared};
+use store::tests::{Harness, history, kept, notes, records, shared};
 
 struct Server {
     rt: tokio::runtime::Runtime,
@@ -139,4 +140,9 @@ fn postgres_takes_an_older_history_in_whole_and_reads_it_an_issue_at_a_time() {
 #[test]
 fn postgres_leaves_a_done_issues_notes_out_of_the_load_and_reads_them_back() {
     assert_eq!(notes(&mut Server::new()), Ok(()));
+}
+
+#[test]
+fn postgres_reads_one_kind_of_records_from_a_prefix_and_keeps_them_and_texts_over_a_restart() {
+    assert_eq!(records(&mut Server::new()), Ok(()));
 }

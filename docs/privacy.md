@@ -160,6 +160,28 @@ view (`watch`) when one is started, changed, ended or lost, and all of an issue'
 they are imported. No agent's brief or message carries
 them, and the view does not.
 
+A client's records and texts (`set_record` and `keep_text`, `docs/commands.md`) are stored in
+the database. A record is one row in `temet_work.records`: its project (empty for the
+machine's own), its kind and key as the client named them, its version, when it was set, and
+its body as the client sent it, at most 65,536 bytes of JSON, whatever it holds. A text is one
+row in `temet_work.texts`: its project, its key, its version, when it was kept, and the text,
+at most 1,000,000 bytes. `temet_work.record_versions` holds the highest record version each
+project has given. TemeT keeps in them what its sessions were given and wrote: their prompts'
+context and their commands' logs. Each set and each removal of a record is also an event in
+the event log, a set with the whole record and its body, a removal with the project, kind,
+key, version and time. Each keep of a text is an event with its project, key, version and
+time, without the text. A later set replaces a record's row and `remove_record` deletes it;
+a later keep replaces a text's row, and nothing deletes it. Every daemon on the database
+loads each record's and text's project, kind, key, version and time, and keeps them in
+memory until it stops, so that memory grows with every key a client has kept (a removed
+record's goes); it keeps no body or text in memory, and reads them from the database for
+each `records` and `text`. They go to whoever sends `records` or `text` on the daemon's socket,
+through `temet-work relay` or over TCP with the token: anyone who can reach the socket or the
+relay can read them. A record goes, with its body, to every client that follows the view
+(`watch`) when it is set, and without its body when it is removed; a text's project, key and
+version, without the text, when it is kept. No agent's brief or message carries them, and the
+view does not.
+
 The database has a schema of views, `temet_work_read`, for the role `temet_work_read`, which
 may read them and nothing else: each issue's stage and title, each note with its text, each
 decision, and each event's time, stream, kind, project, issue and agent without its body. A

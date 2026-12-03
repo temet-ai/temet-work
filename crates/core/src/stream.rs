@@ -122,6 +122,10 @@ impl World {
             | E::StepEnded { step }
             | E::StepLost { step } => issue(&step.issue),
             E::StepsImported { issue: i, .. } => issue(i),
+            E::RecordSet { record } => crate::records::stream_of(&record.project),
+            E::RecordRemoved { project: p, .. } | E::TextKept { project: p, .. } => {
+                crate::records::stream_of(p)
+            }
             E::DecisionOverturned { decision, .. } => self
                 .decisions
                 .get(decision)

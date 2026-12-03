@@ -266,7 +266,9 @@ pub async fn send_with(
         | Reply::Repo { .. }
         | Reply::Write { .. }
         | Reply::Workflow { .. }
-        | Reply::Steps { .. } => Err(Problem::Unreadable {
+        | Reply::Steps { .. }
+        | Reply::Records { .. }
+        | Reply::Text { .. } => Err(Problem::Unreadable {
             why: "data in place of the command's answer".into(),
         }),
     }
@@ -418,7 +420,12 @@ fn read_views(stream: &UnixStream, deadline: Duration, sent: &mpsc::UnboundedSen
         let answer = match serde_json::from_str::<Reply>(&line) {
             Ok(Reply::View { view }) => Ok(view),
             // An issue's workflow as it was set: the window shows none yet.
-            Ok(Reply::Workflow { .. } | Reply::Steps { .. }) if !was_first => continue,
+            Ok(
+                Reply::Workflow { .. }
+                | Reply::Steps { .. }
+                | Reply::Records { .. }
+                | Reply::Text { .. },
+            ) if !was_first => continue,
             Ok(Reply::Refused { why }) => Err(Problem::Refused { why }),
             Ok(Reply::Done { text }) => Err(Problem::Unreadable {
                 why: format!("a done reply in place of a view: {text}"),
@@ -427,7 +434,9 @@ fn read_views(stream: &UnixStream, deadline: Duration, sent: &mpsc::UnboundedSen
                 Reply::Repo { .. }
                 | Reply::Write { .. }
                 | Reply::Workflow { .. }
-                | Reply::Steps { .. },
+                | Reply::Steps { .. }
+                | Reply::Records { .. }
+                | Reply::Text { .. },
             ) => Err(Problem::Unreadable {
                 why: "a repository's state, a write or a workflow in place of a view".into(),
             }),

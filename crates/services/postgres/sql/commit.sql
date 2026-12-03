@@ -156,6 +156,32 @@ WITH wanted AS (
         started_ms = excluded.started_ms, ended_ms = excluded.ended_ms,
         until_ms = excluded.until_ms, body = excluded.body, updated_at = excluded.updated_at,
         position = excluded.position, seq = excluded.seq
+), put_records AS (
+    -- A record put again without its body, as a daemon that gains a project's claim puts
+    -- them, keeps the body it has.
+    INSERT INTO temet_work.records (project, kind, key, version, at_ms, body, updated_at,
+        position, seq)
+    SELECT body ->> 'project', body ->> 'kind', body ->> 'key', (body ->> 'version')::bigint,
+        (body ->> 'at_ms')::bigint, nullif(body -> 'body', 'null'::jsonb), now(), position, seq
+    FROM puts WHERE tbl = 'records'
+    ON CONFLICT (project, kind, key) DO UPDATE SET version = excluded.version,
+        at_ms = excluded.at_ms, body = coalesce(excluded.body, temet_work.records.body),
+        updated_at = excluded.updated_at, position = excluded.position, seq = excluded.seq
+), put_record_versions AS (
+    INSERT INTO temet_work.record_versions (project, version, updated_at, position, seq)
+    SELECT key, (body #>> '{}')::bigint, now(), position, seq FROM puts
+    WHERE tbl = 'record_versions'
+    ON CONFLICT (project) DO UPDATE SET version = excluded.version,
+        updated_at = excluded.updated_at, position = excluded.position, seq = excluded.seq
+), put_texts AS (
+    -- The same for a text put again without its text.
+    INSERT INTO temet_work.texts (project, key, version, at_ms, text, updated_at, position, seq)
+    SELECT body ->> 'project', body ->> 'key', (body ->> 'version')::bigint,
+        (body ->> 'at_ms')::bigint, body ->> 'text', now(), position, seq
+    FROM puts WHERE tbl = 'texts'
+    ON CONFLICT (project, key) DO UPDATE SET version = excluded.version,
+        at_ms = excluded.at_ms, text = coalesce(excluded.text, temet_work.texts.text),
+        updated_at = excluded.updated_at, position = excluded.position, seq = excluded.seq
 ), put_notes AS (
     -- A note is written once and never changed: the same id again keeps the first.
     INSERT INTO temet_work.notes (id, issue, kind, stage, round, session, at, body, position, seq)
@@ -192,6 +218,19 @@ WITH wanted AS (
 ), del_steps AS (
     DELETE FROM temet_work.steps t USING dels d
     WHERE d.tbl = 'steps' AND t.issue = d.key AND t.step = d.n
+), del_records AS (
+    -- A record's row is named `project key`; a key holds no space.
+    DELETE FROM temet_work.records t USING dels d
+    WHERE d.tbl = 'records' AND t.kind = d.kind
+        AND t.project = regexp_replace(d.key, ' [^ ]*$', '')
+        AND t.key = substring(d.key FROM '[^ ]*$') COLLATE "C"
+), del_record_versions AS (
+    DELETE FROM temet_work.record_versions t USING dels d
+    WHERE d.tbl = 'record_versions' AND t.project = d.key
+), del_texts AS (
+    DELETE FROM temet_work.texts t USING dels d
+    WHERE d.tbl = 'texts' AND t.project = regexp_replace(d.key, ' [^ ]*$', '')
+        AND t.key = substring(d.key FROM '[^ ]*$')
 )
 SELECT
     (SELECT ok FROM ok) AS ok,

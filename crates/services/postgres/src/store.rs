@@ -32,8 +32,9 @@ use ::store::contract::{Happened, PAGE_ROWS, Paged};
 use ::store::core::ids::{IssueId, ProjectId};
 use ::store::core::model::{Decision, Note, NoteKind};
 use ::store::core::objects::HeldOut;
+use ::store::core::records::{RECORDS_PAGE, Record, Text};
 use ::store::core::{Object, ObjectKey, Stream};
-use ::store::{Batch, Call, Event, Loaded, Store, StoreError};
+use ::store::{Batch, Call, Event, Loaded, RecordsPage, Store, StoreError};
 pub use sqlx::postgres::PgConnectOptions;
 use sqlx::postgres::{PgPool, PgPoolOptions, PgRow};
 use sqlx::{Connection, Row};
@@ -566,6 +567,11 @@ fn numbered(text: &str) -> Option<(Stream, u64)> {
 /// [`Paged::of`] knows whether another follows.
 const PAGE_LIMIT: i64 = PAGE_ROWS as i64 + 1;
 
+/// A count the database keeps as a bigint, never below 0.
+fn count(n: i64) -> u64 {
+    u64::try_from(n).unwrap_or(0)
+}
+
 /// Notes read as (position, body) rows, as a page.
 fn noted(rows: Vec<PgRow>, what: &str) -> Result<Paged<Note>, StoreError> {
     let mut out = Vec::with_capacity(rows.len());
@@ -976,6 +982,70 @@ impl Store for PgStore {
                 .await
                 .map_err(db("reading notes"))?;
             noted(rows, "reading notes")
+        })
+    }
+
+    fn records(
+        &self,
+        project: ProjectId,
+        kind: String,
+        prefix: Option<String>,
+        after: Option<u64>,
+    ) -> Call<'_, Result<RecordsPage, StoreError>> {
+        let me = self.clone();
+        self.spawn(async move {
+            me.sent();
+            let what = "reading records";
+            let rows = sqlx::query(sql::RECORDS)
+                .bind(project.0.clone())
+                .bind(kind.clone())
+                .bind(prefix)
+                .bind(after.map(|a| i64::try_from(a).unwrap_or(i64::MAX)))
+                .bind(i64::try_from(RECORDS_PAGE + 1).unwrap_or(i64::MAX))
+                .fetch_all(&me.0.pools.read)
+                .await
+                .map_err(db(what))?;
+            let mut out = Vec::with_capacity(rows.len());
+            for r in rows {
+                let body: Option<String> = r.try_get("body").map_err(db(what))?;
+                let body = body
+                    .map(|b| serde_json::from_str(&b))
+                    .transpose()
+                    .map_err(|e| StoreError(format!("the database: {what}: {e}")))?;
+                out.push(Record {
+                    project: project.clone(),
+                    kind: kind.clone(),
+                    key: r.try_get("key").map_err(db(what))?,
+                    version: count(r.try_get("version").map_err(db(what))?),
+                    at_ms: count(r.try_get("at_ms").map_err(db(what))?),
+                    body,
+                });
+            }
+            Ok(RecordsPage::of(out))
+        })
+    }
+
+    fn text(&self, project: ProjectId, key: String) -> Call<'_, Result<Option<Text>, StoreError>> {
+        let me = self.clone();
+        self.spawn(async move {
+            me.sent();
+            let what = "reading a text";
+            let row = sqlx::query(sql::TEXT)
+                .bind(project.0.clone())
+                .bind(key.clone())
+                .fetch_optional(&me.0.pools.read)
+                .await
+                .map_err(db(what))?;
+            row.map(|r| {
+                Ok(Text {
+                    project,
+                    key,
+                    version: count(r.try_get("version").map_err(db(what))?),
+                    at_ms: count(r.try_get("at_ms").map_err(db(what))?),
+                    text: r.try_get("text").map_err(db(what))?,
+                })
+            })
+            .transpose()
         })
     }
 

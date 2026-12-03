@@ -117,6 +117,18 @@ fn each_method_sends_one_statement_and_a_commit_one_more_to_notify() {
     sent("a read of an issue's decisions", &mut || {
         block_on(store.decisions(watch.clone(), None)).expect("a read");
     });
+    sent("a read of one kind of a project's records", &mut || {
+        block_on(store.records(
+            ProjectId::new("ankh"),
+            "order".into(),
+            Some("issues/".into()),
+            Some(9),
+        ))
+        .expect("a read");
+    });
+    sent("a read of a text", &mut || {
+        block_on(store.text(ProjectId::new("ankh"), "step/6/1/gathered".into())).expect("a read");
+    });
     // One statement for each kind of row it lets go, and nothing to notify.
     sent_n("a prune with nothing to let go", 2, &mut || {
         block_on(store.prune(store::Retention::days(1_800_000_000_000, 30, 30))).expect("a prune");
@@ -139,6 +151,9 @@ fn each_frequent_read_uses_its_index() {
         ("search_notes", sql::SEARCH_NOTES, "notes_by_words"),
         ("timeline", sql::TIMELINE, "events_stream_seq_key"),
         ("decisions", sql::DECISIONS, "decisions_by_issue"),
+        ("records", sql::RECORDS, "records_newest"),
+        ("records from a prefix", sql::RECORDS, "records_pkey"),
+        ("text", sql::TEXT, "texts_pkey"),
         // A daily prune finds the agent changes through either index on the
         // events by kind, as the planner weighs the rows.
         (
@@ -147,6 +162,19 @@ fn each_frequent_read_uses_its_index() {
             "using events_by_",
         ),
     ] {
+        // A prefix's range of keys costs the same on an empty table as a walk
+        // of the whole kind newest first, so the planner may take either;
+        // with records_newest gone for the plan, it shows whether the range
+        // can be read from records_pkey at all.
+        let prefix = what == "records from a prefix";
+        let (before, after) = if prefix {
+            (
+                "BEGIN; DROP INDEX temet_work.records_newest; ",
+                "; ROLLBACK",
+            )
+        } else {
+            ("", "")
+        };
         // With no rows the planner would scan any table; this asks whether it
         // can use the index at all, for a plan made without the values.
         let plan: Vec<String> = db
@@ -156,8 +184,9 @@ fn each_frequent_read_uses_its_index() {
                     .execute(&mut conn)
                     .await?;
                 // The simple protocol: a statement with `$1` and no values.
+                // mike-keep: rust-sql-from-string EXPLAIN takes no bind parameters, and every part is a compile-time constant (the crate's own sql::* statements and the two literals above), no input
                 let rows = sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
-                    "EXPLAIN (GENERIC_PLAN) {statement}"
+                    "{before}EXPLAIN (GENERIC_PLAN) {statement}{after}"
                 )))
                 .fetch_all(&mut conn)
                 .await?;
@@ -168,6 +197,15 @@ fn each_frequent_read_uses_its_index() {
             .unwrap_or_else(|e: sqlx::Error| panic!("{what}: {e}"));
         let plan = plan.join("\n");
         assert!(plan.contains(index), "{what} does not use {index}:\n{plan}");
+        // The join back to the rows uses records_pkey too, so only a range on
+        // the key shows that a prefix is read from the index and not filtered.
+        if prefix {
+            assert!(
+                plan.lines()
+                    .any(|l| l.contains("Index Cond") && l.contains("key >=")),
+                "{what} reads no range of keys from {index}:\n{plan}"
+            );
+        }
         assert!(
             !plan.contains("Seq Scan on events"),
             "{what} scans the events:\n{plan}"

@@ -103,6 +103,12 @@ pub enum ObjectKey {
     Workflow(IssueId),
     /// An issue's step, by its number ([`World::steps`]).
     Step(IssueId, u32),
+    /// A client's record, by project, kind and key ([`World::records`]).
+    Record(ProjectId, String, String),
+    /// The highest record version a project has given ([`World::record_tops`]).
+    RecordTop(ProjectId),
+    /// A client's text, by project and key ([`World::texts`]).
+    Text(ProjectId, String),
 }
 
 /// An object's value, of the kind its key names.
@@ -187,6 +193,14 @@ pub enum Object {
     Workflow(crate::model::IssueWorkflow),
     /// [`ObjectKey::Step`].
     Step(crate::model::IssueStep),
+    /// [`ObjectKey::Record`]: its body is in the store and in a batch that
+    /// set it, never in the world.
+    Record(crate::records::Record),
+    /// [`ObjectKey::RecordTop`].
+    RecordTop(u64),
+    /// [`ObjectKey::Text`]: its text is in the store and in a batch that kept
+    /// it, never in the world.
+    Text(crate::records::Text),
 }
 
 /// What a batch changed: each object it changed or added, with its new value,
@@ -369,7 +383,24 @@ impl Loaded {
             self.objects.remove(key);
         }
         for (key, value) in &changes.put {
-            self.objects.insert(key.clone(), value.clone());
+            // A record or text put again without its body, as a gained
+            // stream's are, keeps the body kept.
+            let kept = match (value, self.objects.get(key)) {
+                (Object::Record(r), Some(Object::Record(k))) if r.body.is_none() => {
+                    Object::Record(crate::records::Record {
+                        body: k.body.clone(),
+                        ..r.clone()
+                    })
+                }
+                (Object::Text(t), Some(Object::Text(k))) if t.text.is_none() => {
+                    Object::Text(crate::records::Text {
+                        text: k.text.clone(),
+                        ..t.clone()
+                    })
+                }
+                _ => value.clone(),
+            };
+            self.objects.insert(key.clone(), kept);
         }
     }
 }
@@ -459,6 +490,9 @@ impl World {
             notes: _,
             workflows: _,
             steps: _,
+            records: _,
+            record_tops: _,
+            texts: _,
             // Each open step's lease, made again from the steps at a load
             // ([`World::index_leases`]) and moved on in memory by renewals.
             leases: _,
@@ -591,6 +625,21 @@ impl World {
         each(&self.steps, &mut o, |(i, n), v| {
             (ObjectKey::Step(i.clone(), *n), Object::Step(v.clone()))
         });
+        each(&self.records, &mut o, |(p, k, key), v| {
+            (
+                ObjectKey::Record(p.clone(), k.clone(), key.clone()),
+                Object::Record(v.clone()),
+            )
+        });
+        each(&self.record_tops, &mut o, |p, v| {
+            (ObjectKey::RecordTop(p.clone()), Object::RecordTop(*v))
+        });
+        each(&self.texts, &mut o, |(p, key), v| {
+            (
+                ObjectKey::Text(p.clone(), key.clone()),
+                Object::Text(v.clone()),
+            )
+        });
         Loaded {
             objects: o,
             held_out: BTreeMap::new(),
@@ -709,6 +758,19 @@ impl World {
                 (ObjectKey::Step(i, n), Object::Step(v)) => {
                     w.steps.insert((i, n), v);
                 }
+                // The world keeps no body or text: a read takes them from the
+                // store.
+                (ObjectKey::Record(p, k, key), Object::Record(v)) => {
+                    w.records
+                        .insert((p, k, key), crate::records::Record { body: None, ..v });
+                }
+                (ObjectKey::RecordTop(p), Object::RecordTop(v)) => {
+                    w.record_tops.insert(p, v);
+                }
+                (ObjectKey::Text(p, key), Object::Text(v)) => {
+                    w.texts
+                        .insert((p, key), crate::records::Text { text: None, ..v });
+                }
                 // A value of another kind than its key names: no store this
                 // build has writes one, so it is left out.
                 _ => {}
@@ -737,9 +799,16 @@ impl World {
 pub struct Snapshot(World);
 
 impl Snapshot {
-    /// A copy of `world` as it is now.
+    /// A copy of `world` as it is now, without a client's records and texts:
+    /// those grow with every key a client ever keeps, so the host collects
+    /// what each batch changed of them as it writes them
+    /// ([`crate::Host::take_batch`]) and no batch compares them.
     pub fn of(world: &World) -> Self {
-        Self(world.clone())
+        let mut copy = world.clone();
+        copy.records.clear();
+        copy.record_tops.clear();
+        copy.texts.clear();
+        Self(copy)
     }
 
     /// The copy with `id`'s rows `read` from the store put back
@@ -976,6 +1045,8 @@ impl Snapshot {
             |(i, n)| ObjectKey::Step(i.clone(), *n),
             |v| Object::Step(v.clone()),
         );
+        // A client's records and texts are not compared: the host collects
+        // each batch's ([`crate::Host::take_batch`]).
         c
     }
 }

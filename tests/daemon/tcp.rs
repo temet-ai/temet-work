@@ -536,11 +536,16 @@ fn variant(command: &Command) -> usize {
         Command::RenewSteps { .. } => 44,
         Command::Steps { .. } => 45,
         Command::ImportSteps { .. } => 46,
+        Command::SetRecord { .. } => 47,
+        Command::RemoveRecord { .. } => 48,
+        Command::Records { .. } => 49,
+        Command::KeepText { .. } => 50,
+        Command::Text { .. } => 51,
     }
 }
 
 /// How many variants [`variant`] numbers.
-const VARIANTS: usize = 47;
+const VARIANTS: usize = 52;
 
 /// One command of each variant, in [`variant`]'s order. Each is one that a
 /// second sending answers as the first did: a read, or a change refiner-1 may
@@ -761,6 +766,36 @@ fn one_of_each() -> Vec<Command> {
             issue: IssueId::new("ankh", "1"),
             machine: temet_work_core::ids::MachineId::new("morpork"),
             steps: Vec::new(),
+        },
+        // An agent's write of a record or a text is refused.
+        Command::SetRecord {
+            project: ankh.clone(),
+            kind: "order".into(),
+            key: "milestones".into(),
+            body: serde_json::json!({"milestones": ["Hogswatch"]}),
+            version: Some(0),
+        },
+        Command::RemoveRecord {
+            project: ankh.clone(),
+            kind: "order".into(),
+            key: "milestones".into(),
+            version: Some(1),
+        },
+        Command::Records {
+            project: ankh.clone(),
+            kind: "order".into(),
+            prefix: None,
+            after: None,
+        },
+        Command::KeepText {
+            project: ankh.clone(),
+            key: "step/6/1/gathered".into(),
+            text: "The bell rang".into(),
+            version: Some(0),
+        },
+        Command::Text {
+            project: ankh.clone(),
+            key: "step/6/1/gathered".into(),
         },
     ];
     assert_eq!(

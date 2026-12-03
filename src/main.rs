@@ -134,7 +134,9 @@ fn main() -> ExitCode {
             reply @ (Reply::Repo { .. }
             | Reply::Write { .. }
             | Reply::Workflow { .. }
-            | Reply::Steps { .. }),
+            | Reply::Steps { .. }
+            | Reply::Records { .. }
+            | Reply::Text { .. }),
         ) => match serde_json::to_string(&reply) {
             Ok(json) => output(&json),
             Err(e) => {

@@ -392,6 +392,72 @@ pub enum Command {
         /// Its steps, each with its number there.
         steps: Vec<crate::model::ImportedStep>,
     },
+    /// Sets a client's record ([`crate::records::Record`]): a JSON body under
+    /// a project (`""` for the machine's own), a kind and a key.
+    SetRecord {
+        /// The project; `""` for the machine's own.
+        project: ProjectId,
+        /// What kind of record it is.
+        kind: String,
+        /// Its key within the kind.
+        key: String,
+        /// The body, JSON of at most [`crate::records::RECORD_BYTES`]; never
+        /// null.
+        #[serde(default)]
+        body: serde_json::Value,
+        /// The version the client read, 0 for none: the set is refused unless
+        /// the record kept is still at it. Required.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        version: Option<u64>,
+    },
+    /// Removes a client's record.
+    RemoveRecord {
+        /// The project; `""` for the machine's own.
+        project: ProjectId,
+        /// The record's kind.
+        kind: String,
+        /// Its key.
+        key: String,
+        /// The version the client read: the removal is refused unless the
+        /// record kept is still at it. Required.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        version: Option<u64>,
+    },
+    /// The records of one kind of a project, newest write first, at most
+    /// [`crate::records::RECORDS_PAGE`] at a time.
+    Records {
+        /// The project; `""` for the machine's own.
+        project: ProjectId,
+        /// The kind.
+        kind: String,
+        /// Only keys that start with this.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        prefix: Option<String>,
+        /// Only records older than this version: the `next` of the last page.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        after: Option<u64>,
+    },
+    /// Keeps a client's text ([`crate::records::Text`]) under a project and a
+    /// key.
+    KeepText {
+        /// The project; `""` for the machine's own.
+        project: ProjectId,
+        /// Its key.
+        key: String,
+        /// The text, at most [`crate::records::TEXT_BYTES`].
+        text: String,
+        /// The version the client read, 0 for none: the keep is refused unless
+        /// the text kept is still at it. Required.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        version: Option<u64>,
+    },
+    /// A client's text.
+    Text {
+        /// The project; `""` for the machine's own.
+        project: ProjectId,
+        /// Its key.
+        key: String,
+    },
     /// What happened to an issue, oldest first, one line per event, a page at a
     /// time.
     Timeline {
@@ -592,6 +658,11 @@ impl Command {
             | Self::Hold
             | Self::Resume
             | Self::RenewSteps { .. }
+            | Self::SetRecord { .. }
+            | Self::RemoveRecord { .. }
+            | Self::Records { .. }
+            | Self::KeepText { .. }
+            | Self::Text { .. }
             | Self::Stop { .. } => None,
             Self::Notes { issue, .. }
             | Self::Workflow { issue, .. }
@@ -1493,6 +1564,20 @@ impl World {
             }
             Command::Steps { issue, project, .. } => {
                 crate::steps::read_refusal(issue.as_ref(), project.as_ref())?;
+                return Ok(None);
+            }
+            // Their events hold no body or text the store could keep: only the
+            // host, which holds the body for its next batch, makes them
+            // (`Host::record_command`).
+            Command::SetRecord { .. } | Command::RemoveRecord { .. } | Command::KeepText { .. } => {
+                return Err(format!(
+                    "{} is kept by the daemon's host, which holds what it writes: send it to \
+                     the daemon",
+                    command.name()
+                ));
+            }
+            Command::Records { .. } | Command::Text { .. } => {
+                crate::records::read_refusal(command)?;
                 return Ok(None);
             }
             Command::ImportSteps { issue, .. } => match self.import_steps(by, command)? {

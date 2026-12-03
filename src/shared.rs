@@ -387,8 +387,9 @@ impl Shared {
 }
 
 /// Whether the world passes over `event` when it follows it: a workflow set
-/// older than the one kept, or a step, or an import of an issue's steps, at a
-/// lower version than the world keeps, which no follower of the view hears.
+/// older than the one kept, or a step, an import of an issue's steps, a
+/// client's record or text, at a lower version than the world keeps, which no
+/// follower of the view hears.
 /// One that waits for its issue's rows is not yet in the world, and is
 /// heard: it applies once they are read, as nothing newer is kept.
 fn ignored(world: &World, event: &Event) -> bool {
@@ -408,6 +409,26 @@ fn ignored(world: &World, event: &Event) -> bool {
             let top = steps.iter().map(|s| s.version).max().unwrap_or(0);
             world.steps_on(issue).any(|kept| kept.version > top)
         }
+        Event::RecordSet { record } => world
+            .record(&record.project, &record.kind, &record.key)
+            .is_some_and(|kept| kept.version > record.version),
+        Event::RecordRemoved {
+            project,
+            kind,
+            key,
+            version,
+            ..
+        } => world
+            .record(project, kind, key)
+            .is_some_and(|kept| kept.version > *version),
+        Event::TextKept {
+            project,
+            key,
+            version,
+            ..
+        } => world
+            .text_mark(project, key)
+            .is_some_and(|kept| kept.version > *version),
         _ => false,
     }
 }

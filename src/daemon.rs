@@ -680,6 +680,10 @@ impl Daemon {
                     self.answered(pending, Answered::Now(Reply::Refused { why }), replies);
                     return Ok(());
                 }
+                if let Some(answered) = self.client_records(&pending) {
+                    self.answered(pending, answered, replies);
+                    return Ok(());
+                }
                 let answered = socket::answer_or_defer(
                     &mut self.host,
                     now_ms,
@@ -723,6 +727,47 @@ impl Daemon {
             }
         }
         Ok(())
+    }
+
+    /// The answer to a client's `records` or `text`, read from the store away
+    /// from the loop, and the refusal of every record command by a daemon with
+    /// no store, which could keep no body or text to read back. None for a
+    /// write with a store, which the host answers
+    /// ([`temet_work_core::Host::record_command`]), and for another command.
+    fn client_records(&self, pending: &Pending) -> Option<Answered> {
+        use temet_work_core::Command;
+        let command = &pending.request.command;
+        let read = matches!(command, Command::Records { .. } | Command::Text { .. });
+        let write = matches!(
+            command,
+            Command::SetRecord { .. } | Command::RemoveRecord { .. } | Command::KeepText { .. }
+        );
+        if !(read || (write && !self.keep.has_store())) {
+            return None;
+        }
+        let refused = |why: String| Some(Answered::Now(Reply::Refused { why }));
+        let sender = socket::sender_of(&pending.request, &pending.peer);
+        if let Err(why) = self.host.world().admit(&sender, command) {
+            return refused(why);
+        }
+        if let Err(why) = temet_work_core::records::read_refusal(command) {
+            return refused(why);
+        }
+        if !self.keep.has_store() {
+            return refused(socket::NO_RECORD_STORE.into());
+        }
+        let reading = self.keep.records(command.clone());
+        Some(Answered::Future(Box::pin(async move {
+            match reading.await {
+                Ok(Some(reply)) => reply,
+                Ok(None) => Reply::Refused {
+                    why: socket::NO_RECORD_STORE.into(),
+                },
+                Err(why) => Reply::Refused {
+                    why: format!("the store could not be read: {why}"),
+                },
+            }
+        })))
     }
 
     /// An answer that also reads the store, away from the loop: `status` with

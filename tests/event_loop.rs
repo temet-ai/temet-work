@@ -61,8 +61,13 @@ fn start(at: &Path, parts: Vec<Box<dyn Part>>) {
 
 /// Starts the loop over `parts` and `world` at `at`, on a thread of its own.
 fn start_on(at: &Path, world: World, parts: Vec<Box<dyn Part>>) {
+    start_kept(at, world, parts, temet_work::Keep::nothing());
+}
+
+/// Starts the loop as [`start_on`] does, keeping what it writes in `keep`.
+fn start_kept(at: &Path, world: World, parts: Vec<Box<dyn Part>>, keep: temet_work::Keep) {
     let host = Host::new(world, parts);
-    let daemon = Daemon::new(host, temet_work::Keep::nothing(), now_ms);
+    let daemon = Daemon::new(host, keep, now_ms);
     let listener = socket::bind(at).expect("bind");
     daemon.take_requests(socket::listen_on_with(
         listener,
@@ -556,4 +561,100 @@ fn a_follower_hears_a_step_another_client_started() {
     };
     assert!(why.contains("step 1"), "{why}");
     assert_eq!(line_within(&mut follower, QUIET), None);
+}
+
+/// The project ankh, as a daemon that has it starts.
+fn ankh_added() -> World {
+    let added = Event::ProjectAdded {
+        project: temet_work_core::ids::ProjectId::new("ankh"),
+        tracker: "fake".into(),
+        name: "city/ankh".into(),
+        code_host: None,
+        repo: None,
+    };
+    World::replay([&added]).0
+}
+
+/// A set of ankh's record order/milestones, at `version` read.
+fn set_milestones(version: Option<u64>) -> Command {
+    Command::SetRecord {
+        project: temet_work_core::ids::ProjectId::new("ankh"),
+        kind: "order".into(),
+        key: "milestones".into(),
+        body: serde_json::json!({"milestones": ["Hogswatch"]}),
+        version,
+    }
+}
+
+#[cfg(feature = "store")]
+#[test]
+fn a_follower_hears_a_record_another_client_set() {
+    use temet_work_core::ids::ProjectId;
+    let at = path("records");
+    start_kept(
+        &at,
+        ankh_added(),
+        vec![],
+        temet_work::Keep::store(Arc::new(store::Fake::default())),
+    );
+    let mut follower = watch(&at);
+    let (reply, _) = timed(&at, set_milestones(Some(0)));
+    let Reply::Records { records, next } = &reply else {
+        panic!("{reply:?}")
+    };
+    assert_eq!(next, &None);
+    assert_eq!(
+        records
+            .iter()
+            .map(|r| (r.key.as_str(), r.version, r.body.clone()))
+            .collect::<Vec<_>>(),
+        vec![(
+            "milestones",
+            1,
+            Some(serde_json::json!({"milestones": ["Hogswatch"]}))
+        )]
+    );
+    // The view of the change and the record itself, in either order.
+    let heard: Vec<Reply> = (0..2)
+        .filter_map(|_| line_within(&mut follower, Duration::from_secs(2)))
+        .map(|l| serde_json::from_str(&l).expect("a reply"))
+        .collect();
+    assert!(heard.contains(&reply), "{heard:?}");
+    // A set at the version read before it is refused and is not heard.
+    let (refused, _) = timed(&at, set_milestones(Some(0)));
+    let Reply::Refused { why } = refused else {
+        panic!("{refused:?}")
+    };
+    assert!(why.contains("at version 1, not 0"), "{why}");
+    assert_eq!(line_within(&mut follower, QUIET), None);
+    // The record reads back from the store, with its body.
+    let (read, _) = timed(
+        &at,
+        Command::Records {
+            project: ProjectId::new("ankh"),
+            kind: "order".into(),
+            prefix: None,
+            after: None,
+        },
+    );
+    assert_eq!(read, reply);
+}
+
+#[test]
+fn a_daemon_with_no_store_refuses_a_record_it_could_not_read_back() {
+    let at = path("records-no-store");
+    start_on(&at, ankh_added(), vec![]);
+    for command in [
+        set_milestones(Some(0)),
+        Command::Text {
+            project: temet_work_core::ids::ProjectId::new("ankh"),
+            key: "step/6/1/gathered".into(),
+        },
+    ] {
+        let (reply, _) = timed(&at, command);
+        let Reply::Refused { why } = reply else {
+            panic!("{reply:?}")
+        };
+        assert!(why.contains("keeps no store"), "{why}");
+    }
 }

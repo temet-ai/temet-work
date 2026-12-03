@@ -366,6 +366,13 @@ pub struct Host {
     /// Those of them a note asked the rows of ([`Host::rows_wait`]), which
     /// are read like a reopened issue's.
     rows_asked: BTreeSet<crate::ids::IssueId>,
+    /// Each record, project's top version and text written since the last
+    /// batch, with the record's body and the text's text, which the world
+    /// does not keep, and each record removed since: the next batch puts and
+    /// removes them in the store ([`Host::take_batch`]). No batch compares
+    /// the world's records and texts, which grow with every key a client
+    /// keeps ([`crate::objects::Snapshot::of`]).
+    record_changes: crate::objects::Changes,
     /// The events that reopen one of those issues, and the events on its
     /// stream after them, set aside in order until [`Host::rows_read`].
     parked: Vec<Event>,
@@ -467,6 +474,7 @@ impl Host {
             told_problems: None,
             rows_out: BTreeSet::new(),
             rows_asked: BTreeSet::new(),
+            record_changes: crate::objects::Changes::default(),
             parked: Vec::new(),
             followed_parked: Vec::new(),
             raise_all: true,
@@ -619,6 +627,19 @@ impl Host {
                  in a moment"
             )
         })
+    }
+
+    /// Holds a record or a text written, with the body or text the world
+    /// keeps without, for the next batch to put ([`Host::take_batch`]).
+    pub(crate) fn record_put(&mut self, key: crate::ObjectKey, object: crate::Object) {
+        self.record_changes.removed.remove(&key);
+        self.record_changes.put.insert(key, object);
+    }
+
+    /// Holds a record removed, for the next batch to remove.
+    pub(crate) fn record_removed(&mut self, key: crate::ObjectKey) {
+        self.record_changes.put.remove(&key);
+        self.record_changes.removed.insert(key);
     }
 
     /// Gives a whole lease from `now_ms` to each open step this daemon has
@@ -1408,6 +1429,9 @@ impl Host {
     /// the holder of each other row writes it once it has applied the event.
     pub fn take_batch(&mut self) -> Batch {
         let mut changes = self.snapshot.diff(&self.world);
+        let records = std::mem::take(&mut self.record_changes);
+        changes.put.extend(records.put);
+        changes.removed.extend(records.removed);
         let mut owners = BTreeSet::new();
         if self.world.claims.is_some() {
             let w = &self.world;
@@ -1481,6 +1505,7 @@ impl Host {
         self.followed_parked.clear();
         self.rows_out.clear();
         self.rows_asked.clear();
+        self.record_changes = crate::objects::Changes::default();
         std::mem::take(&mut self.queued)
     }
 

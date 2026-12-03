@@ -2,7 +2,7 @@
 //! crate and against each store service in this repository. The batches come
 //! from the core's own host, so their changes are the ones the daemon commits.
 //! [`check`] runs its four parts in turn: [`kept`], [`shared`], [`history`]
-//! and [`notes`]. A store whose parts take long, as one on a server does, runs
+//! and [`notes`]. [`records`] is run apart, by the stores that keep bodies. A store whose parts take long, as one on a server does, runs
 //! each as a test of its own, so they run side by side.
 
 use std::sync::Arc;
@@ -13,7 +13,7 @@ use temet_work_core::event::{Event, Verdict};
 use temet_work_core::ids::{AgentId, FolderId, GroupId, IssueId, MachineId, ProjectId};
 use temet_work_core::model::{AgentState, Channel, Check, Note, NoteKind, Plan, Role, Stage};
 use temet_work_core::work::block_on;
-use temet_work_core::{Batch, Host, ObjectKey, Stream, World};
+use temet_work_core::{Batch, Host, Object, ObjectKey, Stream, World};
 
 use crate::contract::{Claim, Cursor, Followed};
 use crate::{Call, Store};
@@ -351,6 +351,196 @@ pub fn notes(harness: &mut dyn Harness) -> Result<(), String> {
     )?;
     block_on(store.decisions(twelve(), None)).map_err(|e| format!("decisions: {e}"))?;
     Ok(())
+}
+
+/// A client's records and texts, kept with their bodies: one kind read
+/// back from a key's prefix, newest write first, a page at a time; a removed
+/// record gone and the counter past it; a text read back whole; and all of
+/// it the same when the store is opened again. A store that replays its
+/// events, as the JSONL log does, keeps no text and does not run this part.
+pub fn records(harness: &mut dyn Harness) -> Result<(), String> {
+    use serde_json::json;
+    use temet_work_core::Command;
+    use temet_work_core::records::{RECORDS_PAGE, Record};
+
+    let store = harness.empty();
+    let ankh = ProjectId::new("ankh");
+    let mut host = Host::new(World::default(), Vec::new());
+    host.handle(
+        1_700_000_000_000,
+        Event::ProjectAdded {
+            project: ankh.clone(),
+            tracker: "fake".into(),
+            name: "city/ankh".into(),
+            code_host: None,
+            repo: None,
+        },
+    )?;
+    let run = |host: &mut Host, command: Command| -> Result<(), String> {
+        match host.record_command(1_700_000_001_000, None, &command) {
+            Some(Ok(temet_work_core::Reply::Refused { why })) => Err(why),
+            Some(Ok(_)) => Ok(()),
+            Some(Err(why)) => Err(why),
+            None => Err("not a record command".into()),
+        }
+    };
+    let set = |key: String, body: serde_json::Value, version: u64| Command::SetRecord {
+        project: ankh.clone(),
+        kind: "order".into(),
+        key,
+        body,
+        version: Some(version),
+    };
+    // A page and two more under issues/, one other key, and one of another
+    // kind under the same prefix.
+    for n in 0..RECORDS_PAGE + 2 {
+        run(&mut host, set(format!("issues/{n}"), json!({"n": n}), 0))?;
+    }
+    run(
+        &mut host,
+        set("milestones".into(), json!({"m": ["Hogswatch"]}), 0),
+    )?;
+    run(
+        &mut host,
+        Command::SetRecord {
+            project: ankh.clone(),
+            kind: "tabs".into(),
+            key: "issues/0".into(),
+            body: json!({}),
+            version: Some(0),
+        },
+    )?;
+    let mut batches = vec![host.take_batch()];
+    // issues/0 set again, then issues/1 removed.
+    run(&mut host, set("issues/0".into(), json!({"n": "again"}), 1))?;
+    run(
+        &mut host,
+        Command::RemoveRecord {
+            project: ankh.clone(),
+            kind: "order".into(),
+            key: "issues/1".into(),
+            version: Some(2),
+        },
+    )?;
+    let words = "The lamp on Treacle Mine Road was lit at dusk. ".repeat(20_000);
+    run(
+        &mut host,
+        Command::KeepText {
+            project: ankh.clone(),
+            key: "step/6/1/gathered".into(),
+            text: words.clone(),
+            version: Some(0),
+        },
+    )?;
+    batches.push(host.take_batch());
+    block_on(store.commit(batches)).map_err(|e| format!("a commit failed: {e}"))?;
+    // A daemon that gains the project's claim puts its records and texts
+    // again as its world holds them, without their bodies and texts: the
+    // store keeps the ones it has.
+    let mut bare = host.take_batch();
+    let record = host
+        .world()
+        .record(&ankh, "order", "issues/0")
+        .cloned()
+        .ok_or("issues/0 is not in the world")?;
+    let text = host
+        .world()
+        .text_mark(&ankh, "step/6/1/gathered")
+        .cloned()
+        .ok_or("the text is not in the world")?;
+    ensure(
+        record.body.is_none() && text.text.is_none(),
+        "the world holds a body or a text",
+    )?;
+    bare.changes.put.insert(
+        ObjectKey::Record(ankh.clone(), "order".into(), "issues/0".into()),
+        Object::Record(record),
+    );
+    bare.changes.put.insert(
+        ObjectKey::Text(ankh.clone(), "step/6/1/gathered".into()),
+        Object::Text(text),
+    );
+    block_on(store.commit(vec![bare])).map_err(|e| format!("a bare commit failed: {e}"))?;
+
+    let check = |store: &dyn Store, when: &str| -> Result<(), String> {
+        let read = |prefix: Option<&str>, after| {
+            block_on(store.records(
+                ankh.clone(),
+                "order".into(),
+                prefix.map(str::to_string),
+                after,
+            ))
+            .map_err(|e| format!("records {when}: {e}"))
+        };
+        let first = read(Some("issues/"), None)?;
+        ensure(
+            first.records.len() == RECORDS_PAGE && first.next.is_some(),
+            &format!("the first of a page and one more records is not a page {when}"),
+        )?;
+        ensure(
+            first.records[0].key == "issues/0"
+                && first.records[0].body == Some(json!({"n": "again"})),
+            &format!("the newest write is not first, with its body, {when}"),
+        )?;
+        ensure(
+            first
+                .records
+                .windows(2)
+                .all(|w| w[0].version > w[1].version),
+            &format!("the records are not newest write first {when}"),
+        )?;
+        ensure(
+            first.records.iter().all(|r| {
+                r.key.starts_with("issues/")
+                    && r.kind == "order"
+                    && r.key != "issues/1"
+                    && r.body.is_some()
+            }),
+            &format!("a record of another prefix or kind, a removed one or no body {when}"),
+        )?;
+        let second = read(Some("issues/"), first.next)?;
+        let keys: Vec<&str> = second.records.iter().map(|r| r.key.as_str()).collect();
+        ensure(
+            second.next.is_none() && keys == ["issues/2"],
+            &format!("the second page is not the one record left, issues/2, {when}: {keys:?}"),
+        )?;
+        let all = read(None, None)?;
+        ensure(
+            all.records.iter().any(|r| r.key == "milestones"),
+            &format!("a read with no prefix leaves a key out {when}"),
+        )?;
+        let text = block_on(store.text(ankh.clone(), "step/6/1/gathered".into()))
+            .map_err(|e| format!("text {when}: {e}"))?;
+        ensure(
+            text.as_ref()
+                .is_some_and(|t| t.version == 1 && t.text.as_deref() == Some(words.as_str())),
+            &format!("the text is not read back whole {when}"),
+        )?;
+        let none = block_on(store.text(ankh.clone(), "nothing".into()))
+            .map_err(|e| format!("text {when}: {e}"))?;
+        ensure(none.is_none(), &format!("a text never kept is read {when}"))?;
+        // What a daemon loads holds every record's version, not its body.
+        let world = loaded(store)?;
+        ensure(
+            world.records.values().all(|r: &Record| r.body.is_none())
+                && world.texts.values().all(|t| t.text.is_none()),
+            &format!("a loaded world holds a body or a text {when}"),
+        )?;
+        ensure(
+            world.record_top(&ankh) == RECORDS_PAGE as u64 + 5
+                && world.record(&ankh, "order", "issues/1").is_none()
+                && world
+                    .text_mark(&ankh, "step/6/1/gathered")
+                    .map(|t| t.version)
+                    == Some(1),
+            &format!("the loaded world's records are not the ones written {when}"),
+        )?;
+        Ok(())
+    };
+    check(store.as_ref(), "after the commit")?;
+    drop(store);
+    let again = harness.again();
+    check(again.as_ref(), "after the store is opened again")
 }
 
 /// The events of [`batches`], then the agents ending, a write asked for and

@@ -280,6 +280,15 @@ pub struct World {
     pub workflows: BTreeMap<IssueId, crate::model::IssueWorkflow>,
     /// Each issue's steps ([`crate::model::IssueStep`]), by issue and number.
     pub steps: BTreeMap<(IssueId, u32), crate::model::IssueStep>,
+    /// Each client record ([`crate::records::Record`]) by project, kind and
+    /// key, without its body, which the store keeps.
+    pub records: BTreeMap<(ProjectId, String, String), crate::records::Record>,
+    /// The highest record version each project has given, removed or not, so
+    /// none is given twice.
+    pub record_tops: BTreeMap<ProjectId, u64>,
+    /// Each client text ([`crate::records::Text`]) by project and key, without
+    /// its text, which the store keeps.
+    pub texts: BTreeMap<(ProjectId, String), crate::records::Text>,
     /// The lease of each open step on an issue this daemon decides for, as
     /// its machine last renewed it ([`crate::steps::Leases`]): kept in
     /// memory only, so a renewal writes nothing.
@@ -1023,6 +1032,20 @@ impl World {
             | Event::StepEnded { step }
             | Event::StepLost { step } => self.keep_step(step),
             Event::StepsImported { issue, steps } => self.keep_imported(issue, steps),
+            Event::RecordSet { record } => self.keep_record(record),
+            Event::RecordRemoved {
+                project,
+                kind,
+                key,
+                version,
+                ..
+            } => self.drop_record(project, kind, key, *version),
+            Event::TextKept {
+                project,
+                key,
+                version,
+                at_ms,
+            } => self.keep_text_mark(project, key, *version, *at_ms),
             Event::NoteWritten { note } => {
                 if !self.notes.contains_key(&note.id) {
                     let mut kept = note.clone();

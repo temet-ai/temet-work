@@ -851,6 +851,36 @@ pub enum Event {
         /// Every step of the issue, from 1.
         steps: Vec<crate::model::IssueStep>,
     },
+    /// A person or an outside client set a record (`set_record`).
+    RecordSet {
+        /// The record, at its new version, with its body.
+        record: crate::records::Record,
+    },
+    /// A person or an outside client removed a record (`remove_record`).
+    RecordRemoved {
+        /// The project; `""` for the machine's own.
+        project: crate::ids::ProjectId,
+        /// The record's kind.
+        kind: String,
+        /// Its key.
+        key: String,
+        /// The version removed.
+        version: u64,
+        /// When the daemon removed it, in milliseconds since 1970.
+        at_ms: u64,
+    },
+    /// A person or an outside client kept a text (`keep_text`). The text goes
+    /// to the store beside the event, never in it.
+    TextKept {
+        /// The project; `""` for the machine's own.
+        project: crate::ids::ProjectId,
+        /// The text's key.
+        key: String,
+        /// Its new version.
+        version: u64,
+        /// When the daemon kept it, in milliseconds since 1970.
+        at_ms: u64,
+    },
 }
 
 /// Names each kind of event, and gives [`Event::KINDS`] and [`Event::kind`]
@@ -954,6 +984,9 @@ kinds!(
     StepEnded,
     StepLost,
     StepsImported,
+    RecordSet,
+    RecordRemoved,
+    TextKept,
 );
 
 fn is_zero(n: &u64) -> bool {

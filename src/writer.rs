@@ -129,6 +129,60 @@ impl Keep {
         Box::pin(async { Ok(None) })
     }
 
+    /// The answer to `records` or `text`, read from the store: a client's
+    /// records and texts keep their bodies and texts there, not in the world.
+    /// None without a store, or for another command.
+    pub fn records(&self, command: temet_work_core::Command) -> Kept<Option<Reply>> {
+        #[cfg(feature = "store")]
+        if let Some(store) = self.store.clone() {
+            use temet_work_core::Command;
+            return Box::pin(async move {
+                Ok(match command {
+                    Command::Records {
+                        project,
+                        kind,
+                        prefix,
+                        after,
+                    } => {
+                        let page = store
+                            .records(project, kind, prefix, after)
+                            .await
+                            .map_err(|e| e.to_string())?;
+                        Some(Reply::Records {
+                            records: page.records,
+                            next: page.next,
+                        })
+                    }
+                    Command::Text { project, key } => {
+                        let kept = store
+                            .text(project.clone(), key.clone())
+                            .await
+                            .map_err(|e| e.to_string())?;
+                        Some(match kept {
+                            Some(t) => Reply::Text {
+                                project: t.project,
+                                key: t.key,
+                                version: t.version,
+                                at_ms: t.at_ms,
+                                text: t.text,
+                            },
+                            None => Reply::Text {
+                                project,
+                                key,
+                                version: 0,
+                                at_ms: 0,
+                                text: None,
+                            },
+                        })
+                    }
+                    _ => None,
+                })
+            });
+        }
+        let _ = command;
+        Box::pin(async { Ok(None) })
+    }
+
     /// The store's lines for `temet-work status`.
     pub fn figures(&self) -> Kept<Vec<String>> {
         #[cfg(feature = "store")]
