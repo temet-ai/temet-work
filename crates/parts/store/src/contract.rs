@@ -589,10 +589,49 @@ pub fn held_by_another(on: &Stream, daemon: &str) -> StoreError {
     ))
 }
 
+/// The stream a commit was refused on because another daemon holds its
+/// claim, read from the text [`held_by_another`] or [`lost_claim`] made, so
+/// the daemon that sent it drops that claim at once. None for any other
+/// failure.
+pub fn refused_on(why: &str) -> Option<Stream> {
+    let shown = |s: &str| {
+        let (kind, key) = s.split_once(' ').unwrap_or((s, ""));
+        Stream::parse(kind, key)
+    };
+    if let Some((_, rest)) = why.split_once("the claim on ") {
+        let (on, _) = rest.split_once(" at epoch ")?;
+        return shown(on);
+    }
+    let (head, _) = why.split_once("'s: another daemon holds its claim")?;
+    let (on, _) = head.split_once(" is ")?;
+    shown(on)
+}
+
 /// The refusal of a commit whose claim on `on`, at `epoch`, another daemon
 /// has taken over.
 pub fn lost_claim(on: &Stream, epoch: u64) -> StoreError {
     StoreError(format!(
         "the claim on {on} at epoch {epoch} is no longer this daemon's: another daemon took it over, so nothing of the commit was kept"
     ))
+}
+
+#[cfg(test)]
+mod refused_tests {
+    use super::*;
+
+    #[test]
+    fn each_refusal_for_another_daemons_claim_names_its_stream() {
+        for on in [
+            Stream::Global,
+            Stream::Project(ProjectId::new("watch")),
+            Stream::Issue(IssueId::new("watch", "12")),
+        ] {
+            assert_eq!(
+                refused_on(&held_by_another(&on, "carrot").0),
+                Some(on.clone())
+            );
+            assert_eq!(refused_on(&lost_claim(&on, 3).0), Some(on.clone()));
+        }
+        assert_eq!(refused_on("the database is not reachable"), None);
+    }
 }

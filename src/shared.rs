@@ -88,6 +88,32 @@ impl Shared {
         }
     }
 
+    /// Drops at once the claim a commit refused for `why` names, when another
+    /// daemon now holds it, as the claimer's next turn would: the daemon then
+    /// writes nothing more of that stream instead of sending the refused rows
+    /// again until that turn. Whether `why` named one.
+    pub fn refused(&mut self, host: &mut Host, why: &str) -> bool {
+        let Some(on) = store::contract::refused_on(why) else {
+            return false;
+        };
+        let mut claims = self.claims.clone();
+        match &on {
+            Stream::Global => claims.global = false,
+            Stream::Project(p) => {
+                claims.projects.remove(p);
+            }
+            Stream::Issue(i) => {
+                claims.issues.remove(i);
+            }
+        }
+        claims
+            .others
+            .entry(on)
+            .or_insert_with(|| "another daemon".into());
+        self.claimed(host, claims);
+        true
+    }
+
     /// Takes `claims` from the claimer, keeping what pauses the daemon.
     pub fn claimed(&mut self, host: &mut Host, mut claims: Claims) {
         claims.paused = self.claims.paused.take();

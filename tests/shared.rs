@@ -302,6 +302,23 @@ fn a_claim_moves_after_thirty_seconds_lapsed_and_the_old_holder_writes_nothing()
         refused.contains("watch#1") || refused.contains("global"),
         "{refused}"
     );
+    // Each refusal drops the claim it names at once, as the loop does after a
+    // failed commit, so no stream is refused twice and the commits stop
+    // failing before the claimer's next turn.
+    let mut lost = vec![store::contract::refused_on(&refused).expect("a stream")];
+    assert!(vimes.shared.refused(&mut vimes.host, &refused));
+    vimes
+        .host
+        .handle(NOW + 2, refiner("refiner-vimes-2", "1"))
+        .unwrap();
+    while let Err(again) = vimes.commit() {
+        let on = store::contract::refused_on(&again).expect("a stream");
+        assert!(!lost.contains(&on), "{on} refused twice");
+        lost.push(on);
+        assert!(lost.len() <= 2, "{lost:?}");
+        assert!(vimes.shared.refused(&mut vimes.host, &again));
+    }
+    assert!(!vimes.host.world().writes(&Stream::Issue(issue("1"))));
 }
 
 /// A machine file this build cannot run with stops the start before the

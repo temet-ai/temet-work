@@ -555,6 +555,12 @@ impl Daemon {
         let world = World::from_loaded(loaded, self.host.world().catalog.clone());
         let jobs = self.host.reload(world);
         self.host.rows_left_in_store();
+        // A claim another daemon took over is dropped now, so the next batch
+        // does not carry its rows again.
+        #[cfg(feature = "store")]
+        if let Some(shared) = &mut self.shared {
+            shared.refused(&mut self.host, why);
+        }
         self.generation = generation + 1;
         // The view is built again, even when the count of events comes back
         // to the same number.
