@@ -11,7 +11,6 @@ use std::time::{Duration, Instant};
 
 use temet_work::daemon::{Daemon, now_ms};
 use temet_work::socket;
-use temet_work_core::host::Memory;
 use temet_work_core::{
     Command, Due, Event, Host, Note, Outcome, Part, Reply, Request, Wake, Work, World,
 };
@@ -22,6 +21,11 @@ use temet_work_core::{
 /// these tests blocks until the test lets it go, so the answer coming at all
 /// shows the loop did not wait on it.
 const AT_ONCE: Duration = Duration::from_secs(1);
+
+/// How long a test waits to see that no view comes. The loop sends a view as
+/// soon as its batch ends, so one that was coming would come well inside it;
+/// each wait adds this much to the crate's time under the test budget.
+const QUIET: Duration = Duration::from_millis(20);
 
 /// A socket path of its own for one test.
 fn path(name: &str) -> PathBuf {
@@ -57,8 +61,8 @@ fn start(at: &Path, parts: Vec<Box<dyn Part>>) {
 
 /// Starts the loop over `parts` and `world` at `at`, on a thread of its own.
 fn start_on(at: &Path, world: World, parts: Vec<Box<dyn Part>>) {
-    let host = Host::new(world, parts, Box::new(Memory::default()));
-    let daemon = Daemon::new(host, now_ms);
+    let host = Host::new(world, parts);
+    let daemon = Daemon::new(host, temet_work::Keep::nothing(), now_ms);
     let listener = socket::bind(at).expect("bind");
     daemon.take_requests(socket::listen_on_with(
         listener,
@@ -197,7 +201,7 @@ fn news_a_part_is_woken_for_reaches_the_world_at_once_and_without_a_wake_waits()
     let mut follower = watch(&at);
     seen.lock().expect("seen").push(Event::Held);
     assert_eq!(
-        line_within(&mut follower, Duration::from_millis(200)),
+        line_within(&mut follower, QUIET),
         None,
         "news with no wake waits: nothing asks the part"
     );
@@ -251,7 +255,7 @@ fn a_follower_gets_the_view_at_once_then_one_per_change_and_none_while_nothing_c
         Reply::View { .. }
     ));
     assert_eq!(
-        line_within(&mut follower, Duration::from_millis(200)),
+        line_within(&mut follower, QUIET),
         None,
         "nothing changed, nothing sent"
     );
@@ -262,7 +266,7 @@ fn a_follower_gets_the_view_at_once_then_one_per_change_and_none_while_nothing_c
         panic!("{next}")
     };
     assert!(view.held, "the new view shows the hold");
-    assert_eq!(line_within(&mut follower, Duration::from_millis(200)), None);
+    assert_eq!(line_within(&mut follower, QUIET), None);
 }
 
 #[test]
@@ -289,12 +293,12 @@ fn a_saved_configuration_reaches_a_follower_without_a_restart() {
          [[agent]]\nid = \"clerk\"\nruntime = \"fake\"\nmodel = \"hex\"\n\n{group}"
     );
     std::fs::write(&file, &one).expect("write");
-    let mut host = Host::new(World::default(), Vec::new(), Box::new(Memory::default()));
+    let mut host = Host::new(World::default(), Vec::new());
     temet_work::config::prepare(host.world(), &file, &one)
         .expect("prepared")
         .apply(&mut host, &file, now_ms())
         .expect("applied");
-    let mut daemon = Daemon::new(host, now_ms);
+    let mut daemon = Daemon::new(host, temet_work::Keep::nothing(), now_ms);
     daemon
         .watch_config(file.clone(), one.clone())
         .expect("watched");
@@ -421,7 +425,7 @@ fn a_changed_reading_sends_a_new_view_with_no_event() {
     let next = line_within(&mut follower, Duration::from_secs(2)).expect("a view for the reading");
     assert_eq!(context(&next), Some(30_000));
     assert_eq!(
-        line_within(&mut follower, Duration::from_millis(200)),
+        line_within(&mut follower, QUIET),
         None,
         "the same reading again sends nothing"
     );

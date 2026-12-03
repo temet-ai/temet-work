@@ -180,6 +180,12 @@ pub const KEYS: &[Key] = &[
     ),
     key(
         Machine,
+        "store",
+        "database",
+        "where the database's address is: env:NAME or file:PATH, the variable or the file only you may read that holds postgres://...; the daemon does not start without it",
+    ),
+    key(
+        Machine,
         "",
         "web",
         "the address and port the read-only status page is served on, read at start; no page and no open port when left out",
@@ -274,6 +280,20 @@ pub const KEYS: &[Key] = &[
         "trial_issues",
         "trial_issues",
         "how many issues a rule on trial is tried on before it is kept or reverted: 5 when left out",
+    ),
+    setting(
+        Machine,
+        "settings",
+        "keep_agent_changes",
+        "keep_agent_changes",
+        "days the store keeps an agent's state changes after its issue is done: 30 when left out",
+    ),
+    setting(
+        Machine,
+        "settings",
+        "keep_writes",
+        "keep_writes",
+        "days the store keeps a finished write an outside client asked for: 30 when left out",
     ),
     key(
         Machine,
@@ -1200,7 +1220,7 @@ pub struct AddAnswers {
 pub const PROJECT_FILE: &str = "project file";
 
 /// What the world holds of a project's own file.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct ProjectFileState {
     /// The commit it was last read at.
     pub commit: String,

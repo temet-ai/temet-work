@@ -1,0 +1,24 @@
+[package]
+name = "jsonl"
+description = "The event log in one file, one JSON line per event, as temet-work's store part: the store until the database takes over"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+# One feature per part this service serves, each its module of the same name.
+# All are on here; the root package turns each on with its own feature.
+[features]
+default = ["store"]
+store = ["dep:store"]
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+# Runs each commit's writes on a blocking thread, when the daemon's runtime is there.
+tokio.workspace = true
+store = { workspace = true, optional = true }
+
+[lints]
+workspace = true

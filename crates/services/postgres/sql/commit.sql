@@ -1,0 +1,169 @@
+-- Keeps a run of batches, all or none, in one statement: their events, numbered on in each
+-- stream; each stream's last number; and each object's last version, or its removal. It
+-- gives the notification for each stream it wrote, which notify.sql sends. It first locks the claims it writes under, in key order, and
+-- counts those still the daemon's at the epoch it holds; every write runs behind that
+-- count, so a claim another daemon took over writes nothing and is named in `lost`. A stream
+-- it writes whose claim another daemon holds, lapsed or not, writes nothing either and is
+-- named in `theirs`.
+--
+-- $1 daemon; $2-$4 the claims to check (kind, key, epoch); $5-$11 the events in order
+-- (stream, time in ms, kind, project, issue, agent, body); $12-$17 the objects put (table,
+-- kind, key, round, body, the number of the event after which it was put, 0 for none);
+-- $18-$21 the objects removed (table, kind, key, round); $22-$23 every stream written
+-- (kind, key): the events' and those whose rows the objects are.
+WITH wanted AS (
+    SELECT w.kind, w.key, w.epoch
+    FROM unnest($2::text[], $3::text[], $4::bigint[]) AS w(kind, key, epoch)
+), written AS (
+    SELECT w.kind, w.key
+    FROM unnest($22::text[], $23::text[]) AS w(kind, key)
+), locked AS (
+    SELECT c.kind, c.key, c.daemon, c.epoch
+    FROM temet_work.claims c
+    WHERE (c.kind, c.key) IN (SELECT kind, key FROM wanted UNION SELECT kind, key FROM written)
+    ORDER BY c.kind, c.key
+    FOR SHARE
+), lost AS (
+    SELECT w.kind, w.key, w.epoch
+    FROM wanted w
+    LEFT JOIN locked l ON l.kind = w.kind AND l.key = w.key
+    WHERE l.key IS NULL OR l.daemon IS DISTINCT FROM $1 OR l.epoch <> w.epoch
+), theirs AS (
+    SELECT l.kind, l.key, l.daemon
+    FROM locked l
+    JOIN written w ON w.kind = l.kind AND w.key = l.key
+    WHERE l.daemon IS NOT NULL AND l.daemon <> $1
+), ok AS (
+    SELECT NOT EXISTS (SELECT 1 FROM lost) AND NOT EXISTS (SELECT 1 FROM theirs) AS ok
+), ev AS (
+    SELECT e.stream, e.at_ms, e.kind, e.project, e.issue, e.agent, e.body, e.ord
+    FROM unnest($5::text[], $6::bigint[], $7::text[], $8::text[], $9::text[], $10::text[], $11::text[])
+        WITH ORDINALITY AS e(stream, at_ms, kind, project, issue, agent, body, ord)
+), numbered AS (
+    SELECT ev.*, coalesce(s.seq, 0) + row_number() OVER (PARTITION BY ev.stream ORDER BY ev.ord) AS seq
+    FROM ev
+    LEFT JOIN temet_work.streams s ON s.stream = ev.stream
+), ins AS (
+    INSERT INTO temet_work.events (stream, seq, at, kind, project, issue, agent, daemon, body)
+    SELECT stream, seq, to_timestamp(at_ms::double precision / 1000), kind, project, issue,
+        agent, $1, body::jsonb
+    FROM numbered
+    WHERE (SELECT ok FROM ok)
+    ORDER BY ord
+    RETURNING position, xid, stream, seq, kind
+), last_seqs AS (
+    INSERT INTO temet_work.streams (stream, seq)
+    SELECT stream, max(seq) FROM numbered WHERE (SELECT ok FROM ok) GROUP BY stream
+    ON CONFLICT (stream) DO UPDATE SET seq = excluded.seq
+), puts AS (
+    SELECT p.tbl, p.kind, p.key, p.n, p.body::jsonb AS body, i.position, n.seq
+    FROM unnest($12::text[], $13::text[], $14::text[], $15::bigint[], $16::text[], $17::bigint[])
+        AS p(tbl, kind, key, n, body, ev)
+    LEFT JOIN numbered n ON n.ord = p.ev
+    LEFT JOIN ins i ON i.stream = n.stream AND i.seq = n.seq
+    WHERE (SELECT ok FROM ok)
+), dels AS (
+    SELECT d.tbl, d.kind, d.key, d.n
+    FROM unnest($18::text[], $19::text[], $20::text[], $21::bigint[]) AS d(tbl, kind, key, n)
+    WHERE (SELECT ok FROM ok)
+), put_facts AS (
+    INSERT INTO temet_work.facts (kind, key, body, updated_at, position, seq)
+    SELECT kind, key, body, now(), position, seq FROM puts WHERE tbl = 'facts'
+    ON CONFLICT (kind, key) DO UPDATE SET body = excluded.body, updated_at = excluded.updated_at,
+        position = excluded.position, seq = excluded.seq
+), put_issues AS (
+    INSERT INTO temet_work.issues (key, body, updated_at, position, seq)
+    SELECT key, body, now(), position, seq FROM puts WHERE tbl = 'issues'
+    ON CONFLICT (key) DO UPDATE SET body = excluded.body, updated_at = excluded.updated_at,
+        position = excluded.position, seq = excluded.seq
+), put_plans AS (
+    INSERT INTO temet_work.plans (key, body, updated_at, position, seq)
+    SELECT key, body, now(), position, seq FROM puts WHERE tbl = 'plans'
+    ON CONFLICT (key) DO UPDATE SET body = excluded.body, updated_at = excluded.updated_at,
+        position = excluded.position, seq = excluded.seq
+), put_rounds AS (
+    INSERT INTO temet_work.rounds (issue, round, body, updated_at, position, seq)
+    SELECT key, n, body, now(), position, seq FROM puts WHERE tbl = 'rounds'
+    ON CONFLICT (issue, round) DO UPDATE SET body = excluded.body,
+        updated_at = excluded.updated_at, position = excluded.position, seq = excluded.seq
+), put_agents AS (
+    INSERT INTO temet_work.agents (key, kind, body, updated_at, position, seq)
+    SELECT key, kind, body, now(), position, seq FROM puts WHERE tbl = 'agents'
+    ON CONFLICT (key) DO UPDATE SET kind = excluded.kind, body = excluded.body,
+        updated_at = excluded.updated_at, position = excluded.position, seq = excluded.seq
+), put_decisions AS (
+    INSERT INTO temet_work.decisions (key, kind, body, updated_at, position, seq)
+    SELECT key, kind, body, now(), position, seq FROM puts WHERE tbl = 'decisions'
+    ON CONFLICT (key) DO UPDATE SET kind = excluded.kind, body = excluded.body,
+        updated_at = excluded.updated_at, position = excluded.position, seq = excluded.seq
+), put_rules AS (
+    INSERT INTO temet_work.rules (key, body, updated_at, position, seq)
+    SELECT key, body, now(), position, seq FROM puts WHERE tbl = 'rules'
+    ON CONFLICT (key) DO UPDATE SET body = excluded.body, updated_at = excluded.updated_at,
+        position = excluded.position, seq = excluded.seq
+), put_writes AS (
+    INSERT INTO temet_work.writes (key, kind, body, updated_at, position, seq)
+    SELECT key, kind, body, now(), position, seq FROM puts WHERE tbl = 'writes'
+    ON CONFLICT (key) DO UPDATE SET kind = excluded.kind, body = excluded.body,
+        updated_at = excluded.updated_at, position = excluded.position, seq = excluded.seq
+), put_projects AS (
+    INSERT INTO temet_work.projects (key, body, updated_at, position, seq)
+    SELECT key, body, now(), position, seq FROM puts WHERE tbl = 'projects'
+    ON CONFLICT (key) DO UPDATE SET body = excluded.body, updated_at = excluded.updated_at,
+        position = excluded.position, seq = excluded.seq
+), put_groups AS (
+    INSERT INTO temet_work.groups (key, body, updated_at, position, seq)
+    SELECT key, body, now(), position, seq FROM puts WHERE tbl = 'groups'
+    ON CONFLICT (key) DO UPDATE SET body = excluded.body, updated_at = excluded.updated_at,
+        position = excluded.position, seq = excluded.seq
+), put_folders AS (
+    INSERT INTO temet_work.folders (key, kind, body, updated_at, position, seq)
+    SELECT key, kind, body, now(), position, seq FROM puts WHERE tbl = 'folders'
+    ON CONFLICT (key) DO UPDATE SET kind = excluded.kind, body = excluded.body,
+        updated_at = excluded.updated_at, position = excluded.position, seq = excluded.seq
+), put_notes AS (
+    -- A note is written once and never changed: the same id again keeps the first.
+    INSERT INTO temet_work.notes (id, issue, kind, stage, round, session, at, body, position, seq)
+    SELECT key::uuid, (body -> 'issue' ->> 'project') || '#' || (body -> 'issue' ->> 'key'),
+        kind, body ->> 'stage', n, body ->> 'session', now(), body, position, seq
+    FROM puts WHERE tbl = 'notes'
+    ON CONFLICT (id) DO NOTHING
+), del_facts AS (
+    DELETE FROM temet_work.facts t USING dels d
+    WHERE d.tbl = 'facts' AND t.kind = d.kind AND t.key = d.key
+), del_issues AS (
+    DELETE FROM temet_work.issues t USING dels d WHERE d.tbl = 'issues' AND t.key = d.key
+), del_plans AS (
+    DELETE FROM temet_work.plans t USING dels d WHERE d.tbl = 'plans' AND t.key = d.key
+), del_rounds AS (
+    DELETE FROM temet_work.rounds t USING dels d
+    WHERE d.tbl = 'rounds' AND t.issue = d.key AND t.round = d.n
+), del_agents AS (
+    DELETE FROM temet_work.agents t USING dels d WHERE d.tbl = 'agents' AND t.key = d.key
+), del_decisions AS (
+    DELETE FROM temet_work.decisions t USING dels d WHERE d.tbl = 'decisions' AND t.key = d.key
+), del_rules AS (
+    DELETE FROM temet_work.rules t USING dels d WHERE d.tbl = 'rules' AND t.key = d.key
+), del_writes AS (
+    DELETE FROM temet_work.writes t USING dels d WHERE d.tbl = 'writes' AND t.key = d.key
+), del_projects AS (
+    DELETE FROM temet_work.projects t USING dels d WHERE d.tbl = 'projects' AND t.key = d.key
+), del_groups AS (
+    DELETE FROM temet_work.groups t USING dels d WHERE d.tbl = 'groups' AND t.key = d.key
+), del_folders AS (
+    DELETE FROM temet_work.folders t USING dels d WHERE d.tbl = 'folders' AND t.key = d.key
+)
+SELECT
+    (SELECT ok FROM ok) AS ok,
+    (SELECT array_agg(l.kind || ' ' || l.key || ' ' || l.epoch ORDER BY l.kind, l.key) FROM lost l) AS lost,
+    (SELECT array_agg(t.kind || ' ' || t.key || ' ' || t.daemon ORDER BY t.kind, t.key) FROM theirs t) AS theirs,
+    -- What notify.sql sends once this has committed, one per stream.
+    (SELECT array_agg(json_build_object(
+        'stream', s.stream, 'xid', s.xid::text, 'position', s.position, 'kinds', s.kinds)::text
+        ORDER BY s.stream)
+     FROM (
+        SELECT stream, max(xid) AS xid, max(position) AS position,
+            array_agg(DISTINCT kind ORDER BY kind) AS kinds
+        FROM ins GROUP BY stream
+     ) s
+     WHERE (SELECT ok FROM ok)) AS notes

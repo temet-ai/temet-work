@@ -78,6 +78,8 @@ which is the one in effect.
 | `brief` | the project file, `[briefs] ROLE`: the text of the file it names | yes | project | none | each role's brief, under the project's name |
 | `webhook_channel` | the machine file, `[[project]] webhook_channel` | no | project | none: the project is read every `sync_every` and `ci_every` | the tracker and code-host parts, which read the project when a delivery on the channel says something changed, and not on `sync_every` or `ci_every` while it is connected (`docs/configuration.md`, "A webhook channel") |
 | `notify` | the machine file, `[[project]] notify` | no | project | none: the project sends no notices | the notify part, which posts one text for each of the project's stage changes and decisions, and for each problem line, to the address the variable (`env:NAME`) or file (`file:PATH`) holds, read at each post (`docs/configuration.md`, "Notices to a webhook") |
+| `keep_agent_changes` | the machine file, `[settings] keep_agent_changes` | no | global | 30 days | the daemon, which once a day deletes the state changes of agents whose issue was done and last changed longer ago than this; the agents themselves stay (`docs/privacy.md`) |
+| `keep_writes` | the machine file, `[settings] keep_writes` | no | global | 30 days | the daemon, which once a day deletes the writes an outside client asked for that finished longer ago than this; the events that asked for and finished them stay (`docs/privacy.md`) |
 
 `temet-work settings` lists the same keys. A setting with no value and no built-in value,
 such as `setup`, is left out of the listing.
@@ -103,6 +105,9 @@ setting out when there is none. `temet-work unset` removes it, such as
 person sets them. So is `notify`, which takes `env:NAME` or `file:PATH` and refuses a literal
 address without repeating it: `temet-work set watch notify env:WATCH_HOOK`, or
 `temet-work set watch notify file:/home/vimes/.config/temet-work/watch-hook`.
+`keep_agent_changes` and `keep_writes` say how long the database keeps what it may let go,
+for every project at once, so they are read at the global level alone, and only a person
+sets them: `temet-work set global keep_writes 90`.
 
 ## What each runtime takes
 

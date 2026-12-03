@@ -18,7 +18,8 @@ key in them does, and example setups to start from.
 | The project file | `.temet-work/config.toml` in the project's repository, read at the head of its default branch | What is true of the project on any machine: where its issues are, whether its CI decides a merge, how it merges, its review rounds, the command that sets up a checkout, and the project's own text for each role's brief |
 | The machine file | `$XDG_CONFIG_HOME/temet-work/config.toml` (`~/.config/temet-work/config.toml`), or `temet-workd --config FILE` | What is true of this machine: where each project's checkout is and how many authors work in it, the agents that can run here, the groups that divide the work, the areas, and how this daemon runs agents |
 | Worktrees | `worktrees/<project>/<n>` beside the event log (`~/.local/state/temet-work/worktrees/rota/1`) | The git worktrees temet-work makes for authors, and removes |
-| Event log | `$XDG_STATE_HOME/temet-work/events.jsonl` (`~/.local/state/temet-work/events.jsonl`), or `temet-workd --log FILE` | Everything the daemon did, replayed at start |
+| The database | A PostgreSQL database, whose address is in the variable or the file that the machine file's `[store] database` names ("The database", below) | Everything the daemon did, and the state that made, which the daemon loads at start |
+| State folder | `$XDG_STATE_HOME/temet-work/` (`~/.local/state/temet-work/`), the folder of `temet-workd --log FILE` | The worktrees, the readers' folders and the copies of repositories; `events.jsonl` there is the event log daemons kept before the database, which `temet-workd import` moves into it |
 
 The project file lives in the repository so that everyone who works on the project gets the
 same values. The machine file stays on the machine because its checkout paths, author
@@ -406,6 +407,9 @@ has nearly every key; the setups above show the usual ones:
 daemon_host = "hex"  # this machine as other machines reach it over SSH; needed when a checkout is on another machine
 listen = "100.64.0.2:7420"  # an address and port the daemon also listens on for clients holding its token; only on a private network such as a tailnet: the traffic is not encrypted
 web = "100.64.0.1:8040"  # the address and port the read-only status page is served on, read at start; no page and no open port when left out
+
+[store]
+database = "file:/home/vimes/.config/temet-work/database"  # where the database's address is: env:NAME or file:PATH, the variable or the file only you may read that holds postgres://...; the daemon does not start without it
 
 [settings]
 permission = "auto"  # what an agent's runtime lets it do without asking: auto, or another mode docs/settings.md lists for each runtime
@@ -1590,18 +1594,110 @@ WantedBy=default.target
 The `keep` session holds the server open while no agent runs; the daemon reads only the
 sessions it started.
 
+## The database
+
+The daemon keeps everything in a PostgreSQL database and does not start without one. The
+machine file names where its address is, never the address itself, since the address holds
+the password:
+
+```toml
+# ~/.config/temet-work/config.toml
+[store]
+database = "file:/home/vimes/.config/temet-work/database"  # where the database's address is: env:NAME or file:PATH, the variable or the file only you may read that holds postgres://...; the daemon does not start without it
+```
+
+`env:NAME` reads the address from the variable `NAME`, and `file:PATH` from the file at `PATH`,
+which the daemon refuses when anyone but you may read or write it. The address is
+`postgres://ROLE:PASSWORD@HOST:PORT/DATABASE`. A machine file without `[store] database` stops
+the daemon at start with a message naming the key, and a change to it while the daemon runs
+applies when the daemon starts again. The daemon's id among the daemons that share a database
+is `daemon_host`, or the machine's host name when that is not set.
+
+`scripts/postgres-server NAME PORT` starts a PostgreSQL 19 server in Docker, listening on
+127.0.0.1:PORT only, with the database `temet_work`, the role `temet_work` that the daemon
+signs in as, and `pg_stat_statements` loaded. It writes the role's password once to
+`$XDG_CONFIG_HOME/temet-work/postgres/NAME/temet_work`, with mode 0600, and never prints it.
+It changes no other container.
+
+Three commands of `temet-workd` work on the database and exit. Each takes the same `--config`
+as the daemon:
+
+| Command | What it does |
+|---|---|
+| `temet-workd migrate` | Applies each migration this build has that the database lacks, and names each. Only `migrate` applies them: a daemon whose database lacks one does not start, and names it. |
+| `temet-workd import FILE` | Moves the event log at `FILE` into the database in one transaction, and says how many events, issues, open issues, agents and projects it holds. The database must hold no event yet. A log is read whole, as it is when the command starts, so stop the daemon that writes it first. |
+| `temet-workd verify` | Replays every event the database holds and compares the result with the objects the database holds, then says how many events it read and whether the two agree. It exits 1 when they differ, naming each object. What the daily deletions removed is counted apart and is not a difference. |
+
+`temet-work status` ends with what the daemon sees of its database: the round trip of one
+statement, and the ten statements that took most time over the last hour, each with its calls
+and its time.
+
+Two global settings say how long the database keeps what it may let go: `keep_agent_changes`,
+the days an agent's state changes are kept once its issue is done, and `keep_writes`, the
+days a write an outside client asked for is kept once it finished. Both are 30 unless set
+(`docs/settings.md`). The daemon deletes what is older once a day.
+
+### Moving a daemon from its event log to the database
+
+A daemon that kept its state in `events.jsonl` moves to the database once, with the daemon
+stopped, since events written after `import` reads the log would not be moved. With the
+service and the paths of "Starting the daemon when anything asks", below, and a server named
+`temet-work-pg` on port 5432:
+
+```sh
+scripts/postgres-server temet-work-pg 5432
+(umask 077 && printf 'postgres://temet_work:%s@127.0.0.1:5432/temet_work\n' \
+  "$(cat ~/.config/temet-work/postgres/temet-work-pg/temet_work)" \
+  > ~/.config/temet-work/database)
+printf '\n[store]\ndatabase = "file:%s/.config/temet-work/database"\n' "$HOME" \
+  >> ~/.config/temet-work/config.toml
+systemctl --user stop temet-workd.socket temet-workd.service
+temet-workd migrate
+temet-workd import ~/.local/state/temet-work/events.jsonl
+temet-workd verify
+systemctl --user start temet-workd.socket temet-workd.service
+```
+
+The `[store]` table goes at the end of the machine file only when the file does not end in
+a table whose keys would take it in; otherwise add it by hand before the first `[[...]]`
+table. `events.jsonl` stays where it was. The daemon no longer reads or writes it, and it can
+be deleted once `verify` agrees.
+
+### More than one daemon on one database
+
+Daemons on several machines may share one database, each with its own machine file whose
+`[store] database` names the same database. Each goes by its `daemon_host`, or else the
+machine's host name, which must differ between them. The first to start holds the global
+stream: it applies its machine file's settings, groups, projects and folders, and starts the
+investigations. A daemon that starts while another holds it says so and applies none of its
+machine file's, so keep those in one machine file, the global holder's. Each daemon takes its
+share of the open issues no daemon holds, and starts agents, reviews and merges only for its
+own; its agents' ids carry its name (`author-ankh-3`). Only the daemon holding a project reads
+its tracker, and the others hear what it read. A command about an issue another daemon
+works, or a `set`, `hold` or `resume` on a daemon that does not hold the global stream, is
+refused with the other daemon's name: send it to that daemon's socket.
+
+A daemon whose claims have not been renewed for 20 s stops starting and merging, says why
+under Problems, and goes on after its next renewal. When a daemon stops, another takes over
+its claims once it has seen them lapsed for 30 s and starts its own agents on their issues.
+The daemon that lost a claim stops the agents it ran on that issue as soon as it learns the
+claim moved: from a commit the store refused, from a renewal that no longer holds it, or, if
+it was not running, when it starts again. Until then its agents run beside the new holder's,
+and their commands to it are refused with the new holder's name. A daemon that meets an event a newer build wrote stops the work of
+that event's project and says so under Problems until it is upgraded.
+
 ## Running the daemon
 
 `temet-workd` works in batches: it takes in whatever has come (a request, an agent's new
 state from herdr-core, a part's finished work, a time a part asked to be called at), applies
-it, syncs the event log once, and only then answers and starts the batch's work
+it, commits it to the database once, and only then answers and starts the batch's work
 (`docs/architecture.md`, "The event loop"). With nothing coming in and nothing due it waits;
 it runs nothing on a fixed clock. It prints each new problem to stderr. `--once` asks each
 part once what is due, runs that work to its end, and prints the state as text. `--hold`
 starts the daemon held, as `temet-work hold` holds it (`docs/commands.md`, "Holding the
 daemon"): the hold is logged before the configuration is applied and before the first batch,
-so the daemon comes back without starting anything, and `temet-work resume` lifts it. A log
-that is held already stays held, with or without the flag.
+so the daemon comes back without starting anything, and `temet-work resume` lifts it. A
+database that is held already stays held, with or without the flag.
 
 The daemon reaches herdr-core at `HC_TERMINAL_SOCKET`, else at
 `$XDG_RUNTIME_DIR/herdr-core/default.sock`.

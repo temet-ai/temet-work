@@ -1,12 +1,17 @@
 # Every cargo test (and `cargo run`) is sandboxed: temet-work starts no browser,
 # clipboard, notification, terminal, editor or third-party sign-in while
-# TEMET_WORK_SANDBOX is set. `TEMET_WORK_SANDBOX= cargo run` for a live run. The Mac has a
+# TEMET_WORK_SANDBOX is set, and flushes neither its event log nor a token it writes to
+# disk. `TEMET_WORK_SANDBOX= cargo run` for a live run. The Mac has a
 # desktop in every test run; Linux CI does not, which hides a test that opens one.
 [env]
 TEMET_WORK_SANDBOX = "1"
 # Times are drawn in UTC under cargo, so a recorded screen or snapshot reads the
 # same on every machine and in CI. The installed program uses the user's zone.
 TZ = { value = "UTC", force = true }
+# The PostgreSQL test server the postgres service's tests use: scripts/test-postgres up
+# starts it, and scripts/check-changed and CI call that whenever they test the crate.
+# Each test makes a database of its own on it and drops it after.
+TEMET_WORK_TEST_DATABASE = "postgres://postgres@127.0.0.1:5433/postgres"
 
 # Link with mold on Linux (needs `pacman -S mold` / `apt install mold`, and
 # rui314/setup-mold in CI). The Mac keeps its linker.

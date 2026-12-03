@@ -1,0 +1,236 @@
+//! What goes into PostgreSQL comes back out: the core's batches, cut and
+//! committed in random ways, load as the world their events replay to; a
+//! reader hears each event once and in order, never passing one whose
+//! transaction is still open; and a change to an issue alone leaves its plan
+//! and review rounds as they were.
+
+mod common;
+
+use std::collections::BTreeMap;
+
+use common::Db;
+use postgres::store::PgStore;
+use sqlx::Row;
+use store::Store;
+use store::block_on;
+use store::contract::{Cursor, Followed};
+use store::core::ids::{IssueId, ProjectId};
+use store::core::{Event, ObjectKey, Stream};
+use store::tests::{batches, loaded, made};
+
+/// A small generator with a fixed seed, so a failure repeats.
+struct Dice(u64);
+
+impl Dice {
+    fn roll(&mut self, sides: u64) -> u64 {
+        self.0 = self
+            .0
+            .wrapping_mul(6_364_136_223_846_793_005)
+            .wrapping_add(1_442_695_040_888_963_407);
+        (self.0 >> 33) % sides
+    }
+}
+
+/// Every event after `after`, a page of 3 at a time.
+/// Every event after `after` once there are `n`, waiting at most 2 s. A reader
+/// takes only the events of transactions older than every one still open on
+/// the server, in any database, so another test's open transaction holds it
+/// back for as long as that transaction lasts.
+fn read_n(store: &PgStore, after: Cursor, n: usize) -> Vec<Followed> {
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(2);
+    loop {
+        let read = read_all(store, after);
+        if read.len() >= n || std::time::Instant::now() > until {
+            return read;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+}
+
+fn read_all(store: &PgStore, mut after: Cursor) -> Vec<Followed> {
+    let mut out = Vec::new();
+    loop {
+        let page = block_on(store.events_after(after, vec![], 3)).expect("a read");
+        if page.events.is_empty() {
+            return out;
+        }
+        after = page.next;
+        out.extend(page.events);
+    }
+}
+
+const EMPTY: &str = "TRUNCATE temet_work.events, temet_work.streams, temet_work.claims,
+    temet_work.facts, temet_work.issues, temet_work.plans, temet_work.rounds,
+    temet_work.agents, temet_work.decisions, temet_work.rules, temet_work.writes,
+    temet_work.projects, temet_work.groups, temet_work.folders";
+
+#[test]
+fn batches_cut_and_committed_at_random_load_as_their_events_replay() {
+    let db = Db::new();
+    let store = db.store("vimes");
+    let events: Vec<Event> = batches().into_iter().flatten().collect();
+    let mut dice = Dice(312);
+    for round in 0..6 {
+        db.run(EMPTY);
+        // Cut the events into batches at random.
+        let mut cut: Vec<Vec<Event>> = vec![vec![]];
+        for e in &events {
+            cut.last_mut().expect("a batch").push(e.clone());
+            if dice.roll(5) < 2 {
+                cut.push(vec![]);
+            }
+        }
+        cut.retain(|b| !b.is_empty());
+        let (made, world) = made(cut);
+        // A follower from the start hears every commit.
+        let mut follower = store.follow(Cursor::default(), vec![]).expect("a follower");
+        // Commit them in runs of one to three batches.
+        let mut left = made.clone();
+        while !left.is_empty() {
+            let n = (1 + dice.roll(3) as usize).min(left.len());
+            let run: Vec<_> = left.drain(..n).collect();
+            block_on(store.commit(run)).unwrap_or_else(|e| panic!("round {round}: {e}"));
+        }
+        assert_eq!(
+            loaded(&store).expect("a load"),
+            world,
+            "round {round}: the loaded world is not the replayed one"
+        );
+        let sent: Vec<Event> = made
+            .iter()
+            .flat_map(|b| b.events.iter().map(|(_, e)| e.clone()))
+            .collect();
+        let read = read_n(&store, Cursor::default(), sent.len());
+        assert_eq!(
+            read.iter().map(|f| f.event.clone()).collect::<Vec<_>>(),
+            sent,
+            "round {round}: the events read back are not those committed, in order"
+        );
+        let mut seqs: BTreeMap<Stream, u64> = BTreeMap::new();
+        for f in &read {
+            let last = seqs.entry(f.stream.clone()).or_default();
+            assert_eq!(f.seq, *last + 1, "round {round}: a gap in {}", f.stream);
+            *last = f.seq;
+        }
+        let mut heard = Vec::new();
+        while heard.len() < sent.len() {
+            let page = block_on(follower.next()).expect("the follower reads");
+            heard.extend(page.events.into_iter().map(|f| f.event));
+        }
+        assert_eq!(
+            heard, sent,
+            "round {round}: the follower heard another list"
+        );
+        drop(follower);
+    }
+}
+
+#[test]
+fn a_reader_never_passes_an_event_whose_transaction_is_still_open() {
+    let db = Db::new();
+    let store = db.store("vimes");
+    // A transaction that writes an event and stays open.
+    let mut held = db.conn();
+    let early = serde_json::to_string(&Event::Held).expect("json");
+    db.rt
+        .block_on(async {
+            sqlx::raw_sql("BEGIN").execute(&mut held).await?;
+            sqlx::query(
+                "INSERT INTO temet_work.events (stream, seq, at, kind, daemon, body)
+             VALUES ('project:quirm', 1, now(), 'Held', 'carrot', $1::jsonb)",
+            )
+            .bind(&early)
+            .execute(&mut held)
+            .await
+        })
+        .expect("the early event is written");
+    // A later transaction commits first.
+    let (later, _) = made(vec![vec![Event::Resumed]]);
+    block_on(store.commit(later)).expect("a commit");
+    assert!(
+        read_all(&store, Cursor::default()).is_empty(),
+        "a reader read past a transaction still open"
+    );
+    db.rt
+        .block_on(sqlx::raw_sql("COMMIT").execute(&mut held))
+        .expect("the early event commits");
+    let read = read_n(&store, Cursor::default(), 2);
+    assert_eq!(
+        read.iter().map(|f| f.event.clone()).collect::<Vec<_>>(),
+        [Event::Held, Event::Resumed],
+        "the reader did not get both, in the order their transactions began"
+    );
+}
+
+#[test]
+fn a_stage_change_rewrites_neither_the_issues_plan_nor_its_rounds() {
+    let db = Db::new();
+    let store = db.store("vimes");
+    let mut events = batches();
+    // A plan with no checks: a new round sets every check of the plan waiting
+    // again, which is a change to the plan when it has any.
+    for e in events.iter_mut().flatten() {
+        if let Event::PlanWritten { plan, .. } = e {
+            plan.checks.clear();
+        }
+    }
+    // The author, sent fixes by a blocked review, says it is ready again: the
+    // issue goes from fixing back into review, its plan and its first round
+    // as they were.
+    events.push(vec![Event::PullRequestReady {
+        issue: IssueId::new("ankh", "12"),
+        pull: None,
+        pulls: [(ProjectId::new("ankh"), "57".to_string())].into(),
+        replies: vec![],
+    }]);
+    let (mut made, _) = made(events);
+    let moved = made.pop().expect("the move");
+    let keys: Vec<&ObjectKey> = moved.changes.put.keys().collect();
+    assert!(
+        keys.contains(&&ObjectKey::Issue(IssueId::new("ankh", "12")))
+            && !keys
+                .iter()
+                .any(|k| matches!(k, ObjectKey::Plan(_) | ObjectKey::Round(..))),
+        "the core reported {keys:?}"
+    );
+    block_on(store.commit(made)).expect("a commit");
+    // The store's own read connections, open already.
+    let pool = store.read_pool();
+    let positions = |table: &str| -> Vec<i64> {
+        let sql = match table {
+            "issues" => "SELECT position FROM temet_work.issues ORDER BY key",
+            "plans" => "SELECT position FROM temet_work.plans ORDER BY key",
+            _ => "SELECT position FROM temet_work.rounds ORDER BY issue, round",
+        };
+        db.rt
+            .block_on(sqlx::query(sql).fetch_all(&pool))
+            .expect("positions")
+            .iter()
+            .map(|r| r.get::<i64, _>("position"))
+            .collect()
+    };
+    let (issues, plans, rounds) = (positions("issues"), positions("plans"), positions("rounds"));
+    assert!(
+        !plans.is_empty() && !rounds.is_empty(),
+        "the fixture keeps a plan and a round"
+    );
+    let stage = || -> String {
+        db.rt
+            .block_on(
+                sqlx::query("SELECT stage FROM temet_work.issues WHERE key = 'ankh#12'")
+                    .fetch_one(&pool),
+            )
+            .expect("the stage")
+            .get("stage")
+    };
+    assert_eq!(stage(), "Fixing");
+    block_on(store.commit(vec![moved])).expect("the ready commits");
+    assert_eq!(stage(), "InReview", "the issue's stage did not change");
+    assert_ne!(
+        positions("issues"),
+        issues,
+        "the issue's row was not rewritten"
+    );
+    assert_eq!(positions("plans"), plans, "the plan's row was rewritten");
+    assert_eq!(positions("rounds"), rounds, "a round's row was rewritten");
+}

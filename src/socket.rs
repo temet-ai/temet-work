@@ -48,6 +48,20 @@ pub struct Pending {
 }
 
 impl Pending {
+    /// `request` from `peer`, handed to the loop in this process, and where
+    /// its reply comes: for a test that drives the loop through its inbox.
+    pub fn new(request: Request, peer: Peer) -> (Self, Receiver<Reply>) {
+        let (reply, replies) = mpsc::channel();
+        (
+            Self {
+                request,
+                peer,
+                reply,
+            },
+            replies,
+        )
+    }
+
     /// Sends the reply back to whoever asked.
     pub fn answer(self, reply: Reply) {
         let _ = self.reply.send(reply);
@@ -1058,6 +1072,30 @@ pub fn send(path: &Path, request: &Request) -> Result<Reply, String> {
     send_within(path, request, LOCAL_DEADLINE)
 }
 
+/// What [`send`] says when the daemon took the request and closed the
+/// connection before it answered, so the request may have been carried out.
+pub const ANSWER_LOST: &str =
+    "the temet-work daemon took the request and closed the connection before it answered";
+
+/// Sends `request` through `transport`, as the command line and the MCP server
+/// do. A note, which the daemon records once by its id however often it comes,
+/// is sent once more with the same id after a lost answer ([`ANSWER_LOST`]); if
+/// that fails too, the error names the id to give `temet-work note --id`.
+pub fn send_request(transport: &dyn Transport, request: &Request) -> Result<Reply, String> {
+    let temet_work_core::Command::Note { id, .. } = &request.command else {
+        return transport.send(request);
+    };
+    match transport.send(request) {
+        Err(e) if e.starts_with(ANSWER_LOST) => transport.send(request),
+        sent => sent,
+    }
+    .map_err(|e| {
+        format!(
+            "{e}; the note's id is {id}: give --id {id} when you send it again, so it is recorded once"
+        )
+    })
+}
+
 fn send_within(path: &Path, request: &Request, deadline: Duration) -> Result<Reply, String> {
     let mut stream = connect(path)?;
     let late = |e: std::io::Error| match e.kind() {
@@ -1075,7 +1113,22 @@ fn send_within(path: &Path, request: &Request, deadline: Duration) -> Result<Rep
     let line = serde_json::to_string(request).map_err(|e| e.to_string())?;
     writeln!(stream, "{line}").map_err(late)?;
     let mut reply = String::new();
-    BufReader::new(stream).read_line(&mut reply).map_err(late)?;
+    let lost = || format!("{ANSWER_LOST} at {}", path.display());
+    match BufReader::new(stream).read_line(&mut reply) {
+        Ok(0) => return Err(lost()),
+        Err(e)
+            if matches!(
+                e.kind(),
+                std::io::ErrorKind::ConnectionReset
+                    | std::io::ErrorKind::ConnectionAborted
+                    | std::io::ErrorKind::UnexpectedEof
+            ) =>
+        {
+            return Err(lost());
+        }
+        Err(e) => return Err(late(e)),
+        Ok(_) => {}
+    }
     serde_json::from_str(&reply).map_err(|e| format!("the daemon's reply is not readable: {e}"))
 }
 
@@ -1154,7 +1207,7 @@ fn after(
 }
 
 /// Who sent `request`, and whether it proved it came from the person (`peer`).
-fn sender_of(request: &Request, peer: &Peer) -> temet_work_core::Sender {
+pub fn sender_of(request: &Request, peer: &Peer) -> temet_work_core::Sender {
     temet_work_core::Sender {
         by: request.by.clone(),
         proof: request
@@ -1322,6 +1375,48 @@ fn answer_here(
             temet_work_core::Command::Closed { group } => Reply::Done {
                 text: temet_work_core::text::closed(host.world(), group).unwrap_or_default(),
             },
+            // Sent before: the note is kept already.
+            temet_work_core::Command::Note { issue, id, .. } => Reply::Done {
+                text: format!("note {id} is recorded on {issue}"),
+            },
+            // An open issue's notes are all in the world; the daemon reads a
+            // done issue's, a search, a timeline and decisions from its store
+            // (`Daemon::with_the_store`), and without one says what it holds.
+            temet_work_core::Command::Notes {
+                issue: Some(issue),
+                kind,
+                stage,
+                ..
+            } => {
+                let notes: Vec<temet_work_core::model::Note> = host
+                    .world()
+                    .notes_on(issue)
+                    .into_iter()
+                    .filter(|n| kind.as_ref().is_none_or(|k| n.kind.name() == k))
+                    .filter(|n| stage.as_ref().is_none_or(|s| n.stage.as_ref() == Some(s)))
+                    .cloned()
+                    .collect();
+                Reply::Done {
+                    text: temet_work_core::text::notes_page(&notes, "", None),
+                }
+            }
+            temet_work_core::Command::Notes { .. } | temet_work_core::Command::Timeline { .. } => {
+                Reply::Done {
+                    text: "this daemon keeps no store, so it has no history to read\n".into(),
+                }
+            }
+            temet_work_core::Command::Decisions { issue, .. } => {
+                let made: Vec<temet_work_core::model::Decision> = host
+                    .world()
+                    .decisions
+                    .values()
+                    .filter(|d| d.issue == *issue)
+                    .cloned()
+                    .collect();
+                Reply::Done {
+                    text: temet_work_core::text::decisions_page(issue, &made, None),
+                }
+            }
             _ => Reply::Done {
                 text: temet_work_core::text::text(host.world(), host.problems()),
             },
@@ -1356,6 +1451,11 @@ fn answer_here(
                             text: format!("decision {} is recorded", id.0),
                         });
                     }
+                }
+                temet_work_core::Command::Note { issue, id, .. } => {
+                    return Ok(Reply::Done {
+                        text: format!("note {id} is recorded on {issue}"),
+                    });
                 }
                 temet_work_core::Command::Overturn {
                     decision, option, ..
@@ -1927,7 +2027,7 @@ mod tests {
     #[test]
     fn the_daemon_answers_closed_with_the_issues_a_person_closed() {
         use temet_work_core::ids::{GroupId, IssueId, ProjectId};
-        use temet_work_core::{Command, Event, World, host::Memory};
+        use temet_work_core::{Command, Event, World};
 
         let ankh = ProjectId::new("ankh");
         let sync = |closed| Event::IssueSynced {
@@ -1962,7 +2062,7 @@ mod tests {
             sync(false),
             sync(true),
         ]);
-        let mut host = Host::new(world, Vec::new(), Box::new(Memory::default()));
+        let mut host = Host::new(world, Vec::new());
         let mut ask = |group: &str| {
             let group = GroupId::new(group);
             let request = Request::new(None, Command::Closed { group });
@@ -2244,10 +2344,96 @@ mod tests {
         // A service manager's socket whose daemon cannot start: the connection waits.
         let path = socket_at("never-answers");
         let _held = UnixListener::bind(&path).expect("bind");
-        let sent = send_within(&path, &status(None), Duration::from_millis(50));
+        let sent = send_within(&path, &status(None), Duration::from_millis(20));
         let _ = std::fs::remove_file(&path);
         let why = sent.expect_err("no answer");
-        assert!(why.contains("did not answer within 0.05 s"), "{why}");
+        assert!(why.contains("did not answer within 0.02 s"), "{why}");
+    }
+
+    /// A daemon that reads one line on each of `drops + 1` connections, closes
+    /// the first `drops` without answering and answers the last done. Joining
+    /// it gives the lines it got.
+    fn dropping(path: &Path, drops: usize) -> std::thread::JoinHandle<Vec<String>> {
+        let listener = UnixListener::bind(path).expect("bind");
+        std::thread::spawn(move || {
+            let mut lines = Vec::new();
+            for n in 0..=drops {
+                let Ok((mut stream, _)) = listener.accept() else {
+                    break;
+                };
+                let mut line = String::new();
+                BufReader::new(stream.try_clone().expect("clone"))
+                    .read_line(&mut line)
+                    .expect("a line");
+                lines.push(line.trim_end().to_string());
+                // The last connection may be the test's own, already closed.
+                if n == drops {
+                    let _ = writeln!(stream, r#"{{"reply":"done","text":"noted"}}"#);
+                }
+            }
+            lines
+        })
+    }
+
+    fn note(id: &str) -> Request {
+        Request {
+            by: None,
+            secret: None,
+            relayed: false,
+            person: None,
+            command: temet_work_core::Command::Note {
+                issue: temet_work_core::ids::IssueId::new("ankh", "1"),
+                id: id.into(),
+                kind: "finding".into(),
+                text: "The clock is wound backwards".into(),
+                replaces: None,
+            },
+        }
+    }
+
+    #[test]
+    fn a_note_whose_answer_is_lost_is_sent_once_more_with_the_same_id() {
+        let id = "0193a1b2-7c3d-7e4f-8a5b-6c7d8e9f0a1b";
+        let path = socket_at("note-lost-once");
+        let daemon = dropping(&path, 1);
+        let local = Local { path: path.clone() };
+        let reply = send_request(&local, &note(id));
+        let lines = daemon.join().expect("daemon");
+        let _ = std::fs::remove_file(&path);
+        assert_eq!(
+            reply,
+            Ok(Reply::Done {
+                text: "noted".into()
+            })
+        );
+        assert_eq!(lines.len(), 2, "{lines:?}");
+        assert_eq!(lines[0], lines[1], "the same request, with the same id");
+        assert!(lines[0].contains(id), "{lines:?}");
+
+        // Lost twice, it says so with the id to send it again with.
+        let path = socket_at("note-lost-twice");
+        let daemon = dropping(&path, 2);
+        let local = Local { path: path.clone() };
+        let why = send_request(&local, &note(id)).expect_err("lost twice");
+        drop(UnixStream::connect(&path));
+        let lines = daemon.join().expect("daemon");
+        let _ = std::fs::remove_file(&path);
+        assert!(why.starts_with(ANSWER_LOST), "{why}");
+        assert!(why.contains(&format!("give --id {id}")), "{why}");
+        assert_eq!(lines.len(), 3, "{lines:?}");
+
+        // Any other request is sent once.
+        let path = socket_at("status-lost");
+        let daemon = dropping(&path, 1);
+        let local = Local { path: path.clone() };
+        let why = send_request(&local, &status(None)).expect_err("lost");
+        drop(UnixStream::connect(&path));
+        let lines = daemon.join().expect("daemon");
+        let _ = std::fs::remove_file(&path);
+        assert!(why.starts_with(ANSWER_LOST), "{why}");
+        assert!(!why.contains("--id"), "{why}");
+        assert_eq!(lines.len(), 2, "the second connection is the test's own");
+        assert_eq!(lines[1], "", "{lines:?}");
     }
 
     /// A daemon that takes one connection, closes its listener, and answers each
@@ -2332,7 +2518,7 @@ mod tests {
     #[test]
     fn a_hop_that_never_answers_is_killed_at_the_deadline() {
         let (mut ssh, script) = fake_ssh("silent", "echo $$ >\"$0.pid\"\nexec sleep 30");
-        ssh.deadline = Duration::from_millis(200);
+        ssh.deadline = Duration::from_millis(100);
         let started = Instant::now();
         // More than a pipe holds, and never read: writing it must not block either.
         let reply = ssh.send(&status(Some("x".repeat(1 << 20))));
@@ -2346,7 +2532,7 @@ mod tests {
         remove(&script);
         assert_eq!(
             reply,
-            Err("ssh unseen-university.invalid: no answer within 0.2 s".to_string())
+            Err("ssh unseen-university.invalid: no answer within 0.1 s".to_string())
         );
         assert!(took < Duration::from_millis(900), "{took:?}");
         if let Some(pid) = pid {
@@ -2534,10 +2720,9 @@ mod tests {
 
     #[test]
     fn ready_in_a_build_without_the_code_host_counts_as_before() {
-        use temet_work_core::host::Memory;
         use temet_work_core::model::Stage;
 
-        let mut host = Host::new(working(), Vec::new(), Box::new(Memory::default()));
+        let mut host = Host::new(working(), Vec::new());
         let reply = answer(&mut host, 1, &ready_of("57"), &Peer::Person).expect("logged");
         assert_eq!(
             reply,
@@ -2644,7 +2829,6 @@ mod tests {
     #[test]
     #[cfg(feature = "codehost")]
     fn ready_waits_on_the_code_host_which_refuses_a_change_to_the_projects_configuration() {
-        use temet_work_core::host::Memory;
         use temet_work_core::model::Stage;
 
         // On tmpfs where the machine has it, as git waits on a busy disk;
@@ -2664,8 +2848,7 @@ mod tests {
             .insert("ankh-morpork/watch".into(), origin.display().to_string());
         let mut part = codehost::CodeHosts::default().copies(dir.join("copies"));
         part.add(Box::new(fake));
-        let mut host =
-            Host::new(working(), vec![Box::new(part)], Box::new(Memory::default())).defer();
+        let mut host = Host::new(working(), vec![Box::new(part)]).defer();
         assert_eq!(
             as_the_daemon(&mut host, &ready_of("57")),
             Reply::Refused {

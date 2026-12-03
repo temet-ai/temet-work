@@ -413,6 +413,12 @@ pub enum Event {
     Told {
         /// The issue.
         issue: IssueId,
+        /// The count of events applied when the message was written
+        /// ([`crate::World::applied`]): the agent heard the notes written up to
+        /// it, and a note applied while the message waited is in its next one.
+        /// 0 in older logs, where it heard every note applied by its arrival.
+        #[serde(default, skip_serializing_if = "crate::event::is_zero")]
+        upto: u64,
     },
     /// The reviewer finished a round.
     ReviewFinished {
@@ -743,6 +749,12 @@ pub enum Event {
         #[serde(flatten)]
         done: crate::write::Written,
     },
+    /// An agent, a person or an outside client recorded a note on an issue
+    /// (`temet-work note`). The same id is recorded once.
+    NoteWritten {
+        /// The note.
+        note: crate::model::Note,
+    },
     /// A write failed and will not be tried again.
     WriteFailed {
         /// The client's id.
@@ -756,4 +768,153 @@ pub enum Event {
         /// The service's HTTP status, when it answered.
         status: Option<u16>,
     },
+}
+
+/// Names each kind of event, and gives [`Event::KINDS`] and [`Event::kind`]
+/// from one list: the match is exhaustive, so a new variant does not compile
+/// until it is listed, and each kind is its variant's name, so no two share
+/// one.
+macro_rules! kinds {
+    ($($variant:ident),* $(,)?) => {
+        impl Event {
+            /// Every kind of event, by its variant's name, in the order the
+            /// type declares them.
+            pub const KINDS: &'static [&'static str] = &[$(stringify!($variant)),*];
+
+            /// The event's kind: its variant's name, the tag its serde form
+            /// carries. A store keeps it beside the event, so a reader asks for
+            /// kinds without reading bodies.
+            pub fn kind(&self) -> &'static str {
+                match self {
+                    $(Self::$variant { .. } => stringify!($variant)),*
+                }
+            }
+        }
+    };
+}
+
+kinds!(
+    FolderAdded,
+    FolderClones,
+    FolderPrepared,
+    ProjectFileRead,
+    FolderRemoved,
+    WorktreeRemoved,
+    WorktreeLeft,
+    SwitchBackFinished,
+    ProjectRemoved,
+    GroupRemoved,
+    LogStarted,
+    ProjectAdded,
+    AreaDefined,
+    SettingSet,
+    SettingUnset,
+    ProjectCommandsSet,
+    GroupCreated,
+    IssueSynced,
+    MilestoneSynced,
+    AgentStarted,
+    AgentChanged,
+    AgentNotStarted,
+    SessionResumed,
+    SessionNotResumed,
+    SessionFound,
+    Continued,
+    PlanWritten,
+    Refined,
+    PullRequestReady,
+    Told,
+    ReviewFinished,
+    AuthorRenewed,
+    ChecksFinished,
+    DecisionMade,
+    DecisionOverturned,
+    RuleProposed,
+    RuleAnswered,
+    RuleTrialStarted,
+    RuleTrialEnded,
+    Merged,
+    Deployed,
+    Verified,
+    Retried,
+    Held,
+    Resumed,
+    ChannelChanged,
+    Moved,
+    AgentStoppedByPerson,
+    IssueStartedByPerson,
+    MachineSet,
+    Assigned,
+    Unassigned,
+    Briefed,
+    PullConflicts,
+    InvestigationStarted,
+    IssueFiled,
+    Investigated,
+    InvestigationEnded,
+    PullBranch,
+    PullHead,
+    PullClosed,
+    MergeRefused,
+    WriteAsked,
+    WriteDone,
+    NoteWritten,
+    WriteFailed,
+);
+
+fn is_zero(n: &u64) -> bool {
+    *n == 0
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The variants serde knows, from the error it gives for one it does not:
+    /// it lists every variant the derive saw.
+    fn serde_variants() -> Vec<String> {
+        let err = serde_json::from_str::<Event>(r#"{"NoSuchKind": null}"#)
+            .expect_err("an unknown variant is refused")
+            .to_string();
+        let list = err
+            .split_once("expected one of ")
+            .expect("serde names the variants")
+            .1;
+        list.split(", ")
+            .map(|v| {
+                v.split('`')
+                    .nth(1)
+                    .expect("a variant in backticks")
+                    .to_string()
+            })
+            .collect()
+    }
+
+    #[test]
+    fn every_variant_has_its_own_kind_and_it_is_the_serde_tag() {
+        let kinds: Vec<String> = Event::KINDS.iter().map(|k| k.to_string()).collect();
+        assert_eq!(
+            kinds,
+            serde_variants(),
+            "KINDS are the serde tags, in order"
+        );
+        let unique: std::collections::BTreeSet<&str> = Event::KINDS.iter().copied().collect();
+        assert_eq!(
+            unique.len(),
+            Event::KINDS.len(),
+            "no two variants share a kind"
+        );
+    }
+
+    #[test]
+    fn an_events_kind_is_the_tag_of_its_serde_form() {
+        let unit = serde_json::to_value(Event::Held).unwrap();
+        assert_eq!(unit, serde_json::json!(Event::Held.kind()));
+        let told = Event::Told {
+            issue: IssueId::new("ankh", "12"),
+            upto: 0,
+        };
+        let value = serde_json::to_value(&told).unwrap();
+        assert!(value.get(told.kind()).is_some(), "{value}");
+    }
 }

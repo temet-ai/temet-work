@@ -169,6 +169,12 @@ pub enum Effect {
         /// What to tell.
         notice: crate::notice::Notice,
     },
+    /// A note was recorded in an agent's session: a part that keeps notes on
+    /// sessions writes it on that session. A build with no such part drops it.
+    Noted {
+        /// The note, as the world keeps it, with its session.
+        note: Box<crate::model::Note>,
+    },
 }
 
 impl Effect {
@@ -193,6 +199,7 @@ impl Effect {
             }
             Self::RemoveWorktree { path, .. } => format!("remove the worktree {path}"),
             Self::Notify { notice } => format!("tell of {}", notice.summary()),
+            Self::Noted { note } => format!("keep note {} on its session", note.id),
             Self::CheckReady { event } => match event.as_ref() {
                 crate::Event::PullRequestReady { issue, .. } => format!("check {issue} is ready"),
                 _ => "check a pull request is ready".to_string(),
@@ -203,7 +210,10 @@ impl Effect {
     /// Whether a part has to do something. A released folder is already free
     /// in the loop's state; nothing outside needs to hear of it.
     pub fn needs_a_part(&self) -> bool {
-        !matches!(self, Self::ReleaseFolder { .. } | Self::Notify { .. })
+        !matches!(
+            self,
+            Self::ReleaseFolder { .. } | Self::Notify { .. } | Self::Noted { .. }
+        )
     }
 }
 

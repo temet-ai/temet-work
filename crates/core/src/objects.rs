@@ -1,0 +1,1015 @@
+//! The objects the world keeps between runs, each under a key of its own, and
+//! what a batch changed among them. A store keeps the objects, and a daemon
+//! starts from them ([`World::from_loaded`]) instead of replaying every event.
+//!
+//! An issue is three kinds of object: the issue without its plan and review
+//! rounds, its plan, and each of its review rounds. A batch that changes an
+//! issue's stage reports the issue alone, so a store rewrites neither its plan
+//! nor its rounds. The host finds a batch's changes by comparing the world with
+//! the copy it kept at the end of the last batch ([`Snapshot`]), so no change
+//! the world makes can be missed. The core names no table: a store maps each
+//! kind of key to where it keeps it.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use crate::activity::{Activity, Track};
+use crate::files::ProjectFileState;
+use crate::ids::{
+    AgentId, DecisionId, FolderId, GroupId, IssueId, MachineId, MilestoneId, ProjectId, RuleId,
+};
+use crate::model::{
+    Agent, Area, Channel, Decision, Folder, Group, Investigation, Issue, Note, Plan, Project,
+    Review, Role, Rule,
+};
+use crate::settings::{Entry, Scope};
+use crate::world::{Updated, World};
+use crate::write::WriteRecord;
+
+/// What an object is kept under: one kind per kept map of the world, and one
+/// for each single value.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum ObjectKey {
+    /// The log's id ([`World::log`]).
+    Log,
+    /// Whether a person held the daemon ([`World::held`]).
+    Held,
+    /// When the hold began ([`World::held_since`]).
+    HeldSince,
+    /// How many events have been applied ([`World::applied`]).
+    Applied,
+    /// The agents started of each role and the last decision's number
+    /// ([`World::counters`]).
+    Counters,
+    /// The models an older log's plain `model` was bound to
+    /// ([`World::plain_models`]).
+    PlainModels,
+    /// The time of the last event applied with a time
+    /// ([`Activity::as_of_ms`]).
+    AsOf,
+    /// A project.
+    Project(ProjectId),
+    /// A project that left the configuration and has gone ([`World::gone`]).
+    Gone(ProjectId),
+    /// An area.
+    Area(ProjectId),
+    /// What a project's own file said ([`World::project_files`]).
+    ProjectFile(ProjectId),
+    /// The open milestones a project's or area's tracker last listed.
+    Milestones(ProjectId),
+    /// A project's channel.
+    Channel(ProjectId),
+    /// An issue without its plan and review rounds, with when it last changed.
+    Issue(IssueId),
+    /// An issue's plan.
+    Plan(IssueId),
+    /// An issue's review round, by its place in the issue's rounds, from 0.
+    Round(IssueId, usize),
+    /// An issue a person stopped an agent of ([`World::stopped_issues`]).
+    StoppedIssue(IssueId),
+    /// A machine's build slots ([`World::slots`]).
+    MachineSlots(MachineId),
+    /// The machine an issue holds a build slot on ([`World::slot_holders`]).
+    SlotHolder(IssueId),
+    /// A group.
+    Group(GroupId),
+    /// A group's investigation.
+    Investigation(GroupId),
+    /// An agent.
+    Agent(AgentId),
+    /// When an agent's state word changed ([`World::activity`]).
+    Activity(AgentId),
+    /// An agent a person stopped ([`World::person_stops`]).
+    PersonStop(AgentId),
+    /// A work folder.
+    Folder(FolderId),
+    /// A decision.
+    Decision(DecisionId),
+    /// A rule.
+    Rule(RuleId),
+    /// A setting, by level, role and key.
+    Setting(crate::settings::Key),
+    /// An outside client's write, by its id.
+    Write(String),
+    /// A note on an issue, by its id.
+    Note(String),
+}
+
+/// An object's value, of the kind its key names.
+// Objects sit in maps, a few hundred at a time: boxing the large ones would
+// buy nothing.
+#[allow(clippy::large_enum_variant)]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Object {
+    /// [`ObjectKey::Log`].
+    Log(Option<String>),
+    /// [`ObjectKey::Held`].
+    Held(bool),
+    /// [`ObjectKey::HeldSince`].
+    HeldSince(Option<u64>),
+    /// [`ObjectKey::Applied`].
+    Applied(u64),
+    /// [`ObjectKey::Counters`].
+    Counters(crate::world::Counters),
+    /// [`ObjectKey::PlainModels`].
+    PlainModels(BTreeMap<(Scope, Option<Role>), String>),
+    /// [`ObjectKey::AsOf`].
+    AsOf(Option<u64>),
+    /// [`ObjectKey::Project`].
+    Project(Project),
+    /// [`ObjectKey::Gone`].
+    Gone(Project),
+    /// [`ObjectKey::Area`].
+    Area(Area),
+    /// [`ObjectKey::ProjectFile`].
+    ProjectFile(ProjectFileState),
+    /// [`ObjectKey::Milestones`].
+    Milestones(BTreeMap<MilestoneId, Option<String>>),
+    /// [`ObjectKey::Channel`].
+    Channel(Channel),
+    /// [`ObjectKey::Issue`]: the issue with no plan and no rounds, and when it
+    /// last changed ([`Updated::at`]).
+    Issue {
+        /// The issue, its plan and rounds left out.
+        issue: Issue,
+        /// When it last changed, in milliseconds since 1970.
+        updated: Option<u64>,
+    },
+    /// [`ObjectKey::Plan`].
+    Plan(Plan),
+    /// [`ObjectKey::Round`].
+    Round(Review),
+    /// [`ObjectKey::StoppedIssue`]: the first agent stopped on it.
+    StoppedIssue(AgentId),
+    /// [`ObjectKey::MachineSlots`]: how many.
+    MachineSlots(usize),
+    /// [`ObjectKey::SlotHolder`]: the machine.
+    SlotHolder(MachineId),
+    /// [`ObjectKey::Group`].
+    Group(Group),
+    /// [`ObjectKey::Investigation`].
+    Investigation(Investigation),
+    /// [`ObjectKey::Agent`].
+    Agent(Agent),
+    /// [`ObjectKey::Activity`].
+    Activity(Track),
+    /// [`ObjectKey::PersonStop`]: when, when the event had a time.
+    PersonStop(Option<u64>),
+    /// [`ObjectKey::Folder`].
+    Folder(Folder),
+    /// [`ObjectKey::Decision`].
+    Decision(Decision),
+    /// [`ObjectKey::Rule`].
+    Rule(Rule),
+    /// [`ObjectKey::Setting`].
+    Setting(Entry),
+    /// [`ObjectKey::Write`].
+    Write(WriteRecord),
+    /// [`ObjectKey::Note`].
+    Note(Note),
+}
+
+/// What a batch changed: each object it changed or added, with its new value,
+/// and each it removed.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Changes {
+    /// The objects changed or added.
+    pub put: BTreeMap<ObjectKey, Object>,
+    /// The objects removed.
+    pub removed: BTreeSet<ObjectKey>,
+}
+
+impl Changes {
+    /// Whether it changed nothing.
+    pub fn is_empty(&self) -> bool {
+        self.put.is_empty() && self.removed.is_empty()
+    }
+
+    /// Every key it names, changed or removed.
+    pub fn keys(&self) -> BTreeSet<ObjectKey> {
+        self.put.keys().chain(&self.removed).cloned().collect()
+    }
+
+    /// What changed from `old` to `new`, found by comparing every object: what
+    /// a [`Snapshot`] finds without the walk over unchanged ones.
+    pub fn between(old: &Loaded, new: &Loaded) -> Self {
+        let mut changes = Self::default();
+        for (key, value) in &new.objects {
+            if old.objects.get(key) != Some(value) {
+                changes.put.insert(key.clone(), value.clone());
+            }
+        }
+        for key in old.objects.keys() {
+            if !new.objects.contains_key(key) {
+                changes.removed.insert(key.clone());
+            }
+        }
+        changes
+    }
+}
+
+/// Everything the world keeps between runs, as a store gives it back.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Loaded {
+    /// Every object, by its key.
+    pub objects: BTreeMap<ObjectKey, Object>,
+    /// The done issues whose plan and rounds the store kept back: `objects`
+    /// holds the issue without them. Empty from a store that gives
+    /// everything.
+    pub held_out: BTreeMap<IssueId, HeldOut>,
+    /// Where a reader of the events committed after the load starts, for a
+    /// daemon that shares its store: each stream's last number as loaded, so
+    /// the reader passes over an event the load already holds, and the
+    /// transaction from which it reads (every older one is in the load).
+    /// Empty from a store one daemon keeps alone.
+    pub after: AfterLoad,
+}
+
+/// Where a reader of the events after a load starts ([`Loaded::after`]).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct AfterLoad {
+    /// Each stream's last number, as loaded.
+    pub seqs: BTreeMap<crate::Stream, u64>,
+    /// The first transaction whose events the load may not hold.
+    pub xid: u64,
+    /// The parts' kept answers ([`crate::Part::kept`]), to seed them with.
+    pub facts: Vec<crate::Fact>,
+}
+
+/// What a store keeps of a done issue that it did not load: whether it has a
+/// plan, and how many review rounds. Nothing the loop decides reads a done
+/// issue's plan or rounds; a reopen clears both, and the host then reports
+/// them removed ([`Snapshot::diff`]), so the next load does not bring them
+/// back.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct HeldOut {
+    /// Whether the store holds a plan for it.
+    pub plan: bool,
+    /// How many review rounds the store holds for it.
+    pub rounds: usize,
+}
+
+impl Loaded {
+    /// The same, with the plan and rounds of each done issue kept back, as a
+    /// store that loads open work only gives it.
+    pub fn without_done_plans(mut self) -> Self {
+        let done: Vec<IssueId> = self
+            .objects
+            .iter()
+            .filter_map(|(k, o)| match (k, o) {
+                (ObjectKey::Issue(id), Object::Issue { issue, .. })
+                    if issue.stage == crate::model::Stage::Done =>
+                {
+                    Some(id.clone())
+                }
+                _ => None,
+            })
+            .collect();
+        for id in done {
+            let plan = self.objects.remove(&ObjectKey::Plan(id.clone())).is_some();
+            let mut rounds = 0;
+            while self
+                .objects
+                .remove(&ObjectKey::Round(id.clone(), rounds))
+                .is_some()
+            {
+                rounds += 1;
+            }
+            if plan || rounds > 0 {
+                self.held_out.insert(id, HeldOut { plan, rounds });
+            }
+        }
+        // A done issue's notes are read through the store's history reads.
+        let done: BTreeSet<IssueId> = self
+            .objects
+            .iter()
+            .filter_map(|(k, o)| match (k, o) {
+                (ObjectKey::Issue(id), Object::Issue { issue, .. })
+                    if issue.stage == crate::model::Stage::Done =>
+                {
+                    Some(id.clone())
+                }
+                _ => None,
+            })
+            .collect();
+        // Only open work loads: a done issue's agents and decisions are read
+        // through `issue` and the history reads.
+        self.objects.retain(|k, o| match (k, o) {
+            (ObjectKey::Note(_), Object::Note(n)) => !done.contains(&n.issue),
+            // An agent still running on a done issue loads, so it is stopped.
+            (ObjectKey::Agent(_), Object::Agent(a)) => {
+                a.state != crate::model::AgentState::Ended
+                    || a.issue.as_ref().is_none_or(|i| !done.contains(i))
+            }
+            (ObjectKey::Decision(_), Object::Decision(d)) => !done.contains(&d.issue),
+            _ => true,
+        });
+        self
+    }
+}
+
+impl World {
+    /// Puts back the plan and rounds of a done issue held out of the load, from
+    /// what the store's `issue` read gave, so a copy of the world can show the
+    /// whole issue (`temet-work issue`). The issue stays held out: what the
+    /// daemon commits does not change.
+    pub fn with_held_out(&mut self, id: &IssueId, read: Loaded) {
+        let Some(issue) = self.issues.get_mut(id) else {
+            return;
+        };
+        let mut rounds = BTreeMap::new();
+        for (k, o) in read.objects {
+            match (k, o) {
+                (ObjectKey::Plan(i), Object::Plan(plan)) if &i == id => issue.plan = Some(plan),
+                (ObjectKey::Round(i, n), Object::Round(r)) if &i == id => {
+                    rounds.insert(n, r);
+                }
+                (ObjectKey::Note(k), Object::Note(n)) if &n.issue == id => {
+                    self.notes.insert(k, n);
+                }
+                (ObjectKey::Decision(k), Object::Decision(d)) if &d.issue == id => {
+                    self.decisions.entry(k).or_insert(d);
+                }
+                (ObjectKey::Agent(k), Object::Agent(a)) if a.issue.as_ref() == Some(id) => {
+                    self.agents.entry(k).or_insert(a);
+                }
+                _ => {}
+            }
+        }
+        if !rounds.is_empty() {
+            issue.reviews = rounds.into_values().collect();
+        }
+    }
+}
+
+impl Loaded {
+    /// Applies a batch's changes, as a store does when it commits them.
+    pub fn apply(&mut self, changes: &Changes) {
+        for key in &changes.removed {
+            self.objects.remove(key);
+        }
+        for (key, value) in &changes.put {
+            self.objects.insert(key.clone(), value.clone());
+        }
+    }
+}
+
+/// An issue without its plan and review rounds: what [`ObjectKey::Issue`]
+/// keeps.
+fn bare(issue: &Issue) -> Issue {
+    Issue {
+        plan: None,
+        reviews: Vec::new(),
+        ..issue.clone()
+    }
+}
+
+/// Puts an issue's objects in `out`: the issue, its plan when it has one, and
+/// each of its rounds.
+fn issue_objects(
+    id: &IssueId,
+    issue: &Issue,
+    updated: Option<u64>,
+    out: &mut BTreeMap<ObjectKey, Object>,
+) {
+    out.insert(
+        ObjectKey::Issue(id.clone()),
+        Object::Issue {
+            issue: bare(issue),
+            updated,
+        },
+    );
+    if let Some(plan) = &issue.plan {
+        out.insert(ObjectKey::Plan(id.clone()), Object::Plan(plan.clone()));
+    }
+    for (n, round) in issue.reviews.iter().enumerate() {
+        out.insert(
+            ObjectKey::Round(id.clone(), n),
+            Object::Round(round.clone()),
+        );
+    }
+}
+
+/// Puts each entry of `map` in `out`, under the key and as the object `wrap`
+/// makes of it.
+fn each<K, V>(
+    map: &BTreeMap<K, V>,
+    out: &mut BTreeMap<ObjectKey, Object>,
+    wrap: impl Fn(&K, &V) -> (ObjectKey, Object),
+) {
+    for (k, v) in map {
+        let (key, object) = wrap(k, v);
+        out.insert(key, object);
+    }
+}
+
+impl World {
+    /// Everything this world keeps between runs, as objects: what a store
+    /// keeps, and what [`World::from_loaded`] starts a world from.
+    pub fn objects(&self) -> Loaded {
+        // Every field named, so a field added to the world does not compile
+        // until it is kept here or said to be what no event carries.
+        let World {
+            log: _,
+            projects: _,
+            areas: _,
+            issues: _,
+            groups: _,
+            agents: _,
+            folders: _,
+            decisions: _,
+            rules: _,
+            investigations: _,
+            settings: _,
+            plain_models: _,
+            project_files: _,
+            milestones: _,
+            updated: _,
+            held: _,
+            held_since: _,
+            person_stops: _,
+            stopped_issues: _,
+            slots: _,
+            slot_holders: _,
+            channels: _,
+            writes: _,
+            notes: _,
+            gone: _,
+            applied: _,
+            activity: _,
+            // What no event carries: the build's offer, the parts' readings
+            // and the paths the daemon puts in at start.
+            catalog: _,
+            addresses: _,
+            clone_addresses: _,
+            readers: _,
+            worktrees: _,
+            daemon_host: _,
+            readings: _,
+            usage_programs: _,
+            disk_limits: _,
+            disk_free: _,
+            claims: _,
+            // What the store kept back at the load, which it still holds.
+            held_out: _,
+            counters: _,
+        } = self;
+        let mut o = BTreeMap::new();
+        o.insert(ObjectKey::Log, Object::Log(self.log.clone()));
+        o.insert(ObjectKey::Held, Object::Held(self.held));
+        o.insert(ObjectKey::HeldSince, Object::HeldSince(self.held_since));
+        o.insert(ObjectKey::Applied, Object::Applied(self.applied));
+        o.insert(ObjectKey::Counters, Object::Counters(self.counters.clone()));
+        o.insert(
+            ObjectKey::PlainModels,
+            Object::PlainModels(self.plain_models.clone()),
+        );
+        o.insert(ObjectKey::AsOf, Object::AsOf(self.activity.as_of_ms()));
+        each(&self.projects, &mut o, |k, v| {
+            (ObjectKey::Project(k.clone()), Object::Project(v.clone()))
+        });
+        each(&self.gone, &mut o, |k, v| {
+            (ObjectKey::Gone(k.clone()), Object::Gone(v.clone()))
+        });
+        each(&self.areas, &mut o, |k, v| {
+            (ObjectKey::Area(k.clone()), Object::Area(v.clone()))
+        });
+        each(&self.project_files, &mut o, |k, v| {
+            (
+                ObjectKey::ProjectFile(k.clone()),
+                Object::ProjectFile(v.clone()),
+            )
+        });
+        each(&self.milestones, &mut o, |k, v| {
+            (
+                ObjectKey::Milestones(k.clone()),
+                Object::Milestones(v.clone()),
+            )
+        });
+        each(&self.channels, &mut o, |k, v| {
+            (ObjectKey::Channel(k.clone()), Object::Channel(*v))
+        });
+        for (id, issue) in &self.issues {
+            issue_objects(id, issue, self.updated.at(id), &mut o);
+        }
+        each(&self.stopped_issues, &mut o, |k, v| {
+            (
+                ObjectKey::StoppedIssue(k.clone()),
+                Object::StoppedIssue(v.clone()),
+            )
+        });
+        each(&self.slots, &mut o, |k, v| {
+            (ObjectKey::MachineSlots(k.clone()), Object::MachineSlots(*v))
+        });
+        each(&self.slot_holders, &mut o, |k, v| {
+            (
+                ObjectKey::SlotHolder(k.clone()),
+                Object::SlotHolder(v.clone()),
+            )
+        });
+        each(&self.groups, &mut o, |k, v| {
+            (ObjectKey::Group(k.clone()), Object::Group(v.clone()))
+        });
+        each(&self.investigations, &mut o, |k, v| {
+            (
+                ObjectKey::Investigation(k.clone()),
+                Object::Investigation(v.clone()),
+            )
+        });
+        each(&self.agents, &mut o, |k, v| {
+            (ObjectKey::Agent(k.clone()), Object::Agent(v.clone()))
+        });
+        each(self.activity.tracks(), &mut o, |k, v| {
+            (ObjectKey::Activity(k.clone()), Object::Activity(v.clone()))
+        });
+        each(&self.person_stops, &mut o, |k, v| {
+            (ObjectKey::PersonStop(k.clone()), Object::PersonStop(*v))
+        });
+        each(&self.folders, &mut o, |k, v| {
+            (ObjectKey::Folder(k.clone()), Object::Folder(v.clone()))
+        });
+        each(&self.decisions, &mut o, |k, v| {
+            (ObjectKey::Decision(*k), Object::Decision(v.clone()))
+        });
+        each(&self.rules, &mut o, |k, v| {
+            (ObjectKey::Rule(*k), Object::Rule(v.clone()))
+        });
+        each(&self.settings, &mut o, |k, v| {
+            (ObjectKey::Setting(k.clone()), Object::Setting(v.clone()))
+        });
+        each(&self.writes, &mut o, |k, v| {
+            (ObjectKey::Write(k.clone()), Object::Write(v.clone()))
+        });
+        each(&self.notes, &mut o, |k, v| {
+            (ObjectKey::Note(k.clone()), Object::Note(v.clone()))
+        });
+        Loaded {
+            objects: o,
+            held_out: BTreeMap::new(),
+            after: AfterLoad::default(),
+        }
+    }
+
+    /// A world started from what a store kept, holding `catalog`, the build's
+    /// offer for the settings that name a service: the same world the events
+    /// behind the objects replay to. What no event carries (the addresses, the
+    /// readings, the folders the daemon puts in at start) is left empty.
+    pub fn from_loaded(loaded: Loaded, catalog: BTreeMap<String, crate::settings::Choice>) -> Self {
+        let mut w = World {
+            catalog,
+            held_out: loaded.held_out,
+            ..World::default()
+        };
+        let mut times = BTreeMap::new();
+        let mut plans = BTreeMap::new();
+        let mut rounds: BTreeMap<IssueId, BTreeMap<usize, Review>> = BTreeMap::new();
+        let mut as_of = None;
+        let mut tracks = BTreeMap::new();
+        for (key, object) in loaded.objects {
+            match (key, object) {
+                (ObjectKey::Log, Object::Log(v)) => w.log = v,
+                (ObjectKey::Held, Object::Held(v)) => w.held = v,
+                (ObjectKey::HeldSince, Object::HeldSince(v)) => w.held_since = v,
+                (ObjectKey::Applied, Object::Applied(v)) => w.applied = v,
+                (ObjectKey::Counters, Object::Counters(v)) => w.counters = v,
+                (ObjectKey::PlainModels, Object::PlainModels(v)) => w.plain_models = v,
+                (ObjectKey::AsOf, Object::AsOf(v)) => as_of = v,
+                (ObjectKey::Project(k), Object::Project(v)) => {
+                    w.projects.insert(k, v);
+                }
+                (ObjectKey::Gone(k), Object::Gone(v)) => {
+                    w.gone.insert(k, v);
+                }
+                (ObjectKey::Area(k), Object::Area(v)) => {
+                    w.areas.insert(k, v);
+                }
+                (ObjectKey::ProjectFile(k), Object::ProjectFile(v)) => {
+                    w.project_files.insert(k, v);
+                }
+                (ObjectKey::Milestones(k), Object::Milestones(v)) => {
+                    w.milestones.insert(k, v);
+                }
+                (ObjectKey::Channel(k), Object::Channel(v)) => {
+                    w.channels.insert(k, v);
+                }
+                (ObjectKey::Issue(k), Object::Issue { issue, updated }) => {
+                    if let Some(at) = updated {
+                        times.insert(k.clone(), at);
+                    }
+                    w.issues.insert(k, issue);
+                }
+                (ObjectKey::Plan(k), Object::Plan(v)) => {
+                    plans.insert(k, v);
+                }
+                (ObjectKey::Round(k, n), Object::Round(v)) => {
+                    rounds.entry(k).or_default().insert(n, v);
+                }
+                (ObjectKey::StoppedIssue(k), Object::StoppedIssue(v)) => {
+                    w.stopped_issues.insert(k, v);
+                }
+                (ObjectKey::MachineSlots(k), Object::MachineSlots(v)) => {
+                    w.slots.insert(k, v);
+                }
+                (ObjectKey::SlotHolder(k), Object::SlotHolder(v)) => {
+                    w.slot_holders.insert(k, v);
+                }
+                (ObjectKey::Group(k), Object::Group(v)) => {
+                    w.groups.insert(k, v);
+                }
+                (ObjectKey::Investigation(k), Object::Investigation(v)) => {
+                    w.investigations.insert(k, v);
+                }
+                (ObjectKey::Agent(k), Object::Agent(v)) => {
+                    w.agents.insert(k, v);
+                }
+                (ObjectKey::Activity(k), Object::Activity(v)) => {
+                    tracks.insert(k, v);
+                }
+                (ObjectKey::PersonStop(k), Object::PersonStop(v)) => {
+                    w.person_stops.insert(k, v);
+                }
+                (ObjectKey::Folder(k), Object::Folder(v)) => {
+                    w.folders.insert(k, v);
+                }
+                (ObjectKey::Decision(k), Object::Decision(v)) => {
+                    w.decisions.insert(k, v);
+                }
+                (ObjectKey::Rule(k), Object::Rule(v)) => {
+                    w.rules.insert(k, v);
+                }
+                (ObjectKey::Setting(k), Object::Setting(v)) => {
+                    w.settings.insert(k, v);
+                }
+                (ObjectKey::Write(k), Object::Write(v)) => {
+                    w.writes.insert(k, v);
+                }
+                (ObjectKey::Note(k), Object::Note(v)) => {
+                    w.notes.insert(k, v);
+                }
+                // A value of another kind than its key names: no store this
+                // build has writes one, so it is left out.
+                _ => {}
+            }
+        }
+        for (id, plan) in plans {
+            if let Some(issue) = w.issues.get_mut(&id) {
+                issue.plan = Some(plan);
+            }
+        }
+        for (id, kept) in rounds {
+            if let Some(issue) = w.issues.get_mut(&id) {
+                issue.reviews = kept.into_values().collect();
+            }
+        }
+        w.updated = Updated::restore(times, &w.issues);
+        w.activity = Activity::restore(as_of, tracks);
+        w
+    }
+}
+
+/// The objects as the end of the last batch left them, for [`Snapshot::diff`]
+/// to compare the world against.
+#[derive(Clone, Debug)]
+pub struct Snapshot(World);
+
+impl Snapshot {
+    /// A copy of `world` as it is now.
+    pub fn of(world: &World) -> Self {
+        Self(world.clone())
+    }
+
+    /// What changed in `now` since this copy was taken, or last brought up to
+    /// date; the copy is brought up to date with it. It compares each object
+    /// with its copy and clones only those that differ.
+    pub fn diff(&mut self, now: &World) -> Changes {
+        let mut c = Changes::default();
+        let old = &mut self.0;
+        single(&mut c, ObjectKey::Log, &mut old.log, &now.log, Object::Log);
+        single(
+            &mut c,
+            ObjectKey::Held,
+            &mut old.held,
+            &now.held,
+            Object::Held,
+        );
+        single(
+            &mut c,
+            ObjectKey::HeldSince,
+            &mut old.held_since,
+            &now.held_since,
+            Object::HeldSince,
+        );
+        single(
+            &mut c,
+            ObjectKey::Applied,
+            &mut old.applied,
+            &now.applied,
+            Object::Applied,
+        );
+        single(
+            &mut c,
+            ObjectKey::Counters,
+            &mut old.counters,
+            &now.counters,
+            Object::Counters,
+        );
+        single(
+            &mut c,
+            ObjectKey::PlainModels,
+            &mut old.plain_models,
+            &now.plain_models,
+            Object::PlainModels,
+        );
+        let (old_as_of, old_tracks) = old.activity.parts_mut();
+        single(
+            &mut c,
+            ObjectKey::AsOf,
+            old_as_of,
+            &now.activity.as_of_ms(),
+            Object::AsOf,
+        );
+        walk(
+            &mut c,
+            old_tracks,
+            now.activity.tracks(),
+            |k| ObjectKey::Activity(k.clone()),
+            |v| Object::Activity(v.clone()),
+        );
+        walk(
+            &mut c,
+            &mut old.projects,
+            &now.projects,
+            |k| ObjectKey::Project(k.clone()),
+            |v| Object::Project(v.clone()),
+        );
+        walk(
+            &mut c,
+            &mut old.gone,
+            &now.gone,
+            |k| ObjectKey::Gone(k.clone()),
+            |v| Object::Gone(v.clone()),
+        );
+        walk(
+            &mut c,
+            &mut old.areas,
+            &now.areas,
+            |k| ObjectKey::Area(k.clone()),
+            |v| Object::Area(v.clone()),
+        );
+        walk(
+            &mut c,
+            &mut old.project_files,
+            &now.project_files,
+            |k| ObjectKey::ProjectFile(k.clone()),
+            |v| Object::ProjectFile(v.clone()),
+        );
+        walk(
+            &mut c,
+            &mut old.milestones,
+            &now.milestones,
+            |k| ObjectKey::Milestones(k.clone()),
+            |v| Object::Milestones(v.clone()),
+        );
+        walk(
+            &mut c,
+            &mut old.channels,
+            &now.channels,
+            |k| ObjectKey::Channel(k.clone()),
+            |v| Object::Channel(*v),
+        );
+        issues(&mut c, old, now);
+        held_out(&mut c, old, now);
+        walk(
+            &mut c,
+            &mut old.stopped_issues,
+            &now.stopped_issues,
+            |k| ObjectKey::StoppedIssue(k.clone()),
+            |v| Object::StoppedIssue(v.clone()),
+        );
+        walk(
+            &mut c,
+            &mut old.slots,
+            &now.slots,
+            |k| ObjectKey::MachineSlots(k.clone()),
+            |v| Object::MachineSlots(*v),
+        );
+        walk(
+            &mut c,
+            &mut old.slot_holders,
+            &now.slot_holders,
+            |k| ObjectKey::SlotHolder(k.clone()),
+            |v| Object::SlotHolder(v.clone()),
+        );
+        walk(
+            &mut c,
+            &mut old.groups,
+            &now.groups,
+            |k| ObjectKey::Group(k.clone()),
+            |v| Object::Group(v.clone()),
+        );
+        walk(
+            &mut c,
+            &mut old.investigations,
+            &now.investigations,
+            |k| ObjectKey::Investigation(k.clone()),
+            |v| Object::Investigation(v.clone()),
+        );
+        walk(
+            &mut c,
+            &mut old.agents,
+            &now.agents,
+            |k| ObjectKey::Agent(k.clone()),
+            |v| Object::Agent(v.clone()),
+        );
+        walk(
+            &mut c,
+            &mut old.person_stops,
+            &now.person_stops,
+            |k| ObjectKey::PersonStop(k.clone()),
+            |v| Object::PersonStop(*v),
+        );
+        walk(
+            &mut c,
+            &mut old.folders,
+            &now.folders,
+            |k| ObjectKey::Folder(k.clone()),
+            |v| Object::Folder(v.clone()),
+        );
+        walk(
+            &mut c,
+            &mut old.decisions,
+            &now.decisions,
+            |k| ObjectKey::Decision(*k),
+            |v| Object::Decision(v.clone()),
+        );
+        walk(
+            &mut c,
+            &mut old.rules,
+            &now.rules,
+            |k| ObjectKey::Rule(*k),
+            |v| Object::Rule(v.clone()),
+        );
+        walk(
+            &mut c,
+            &mut old.settings,
+            &now.settings,
+            |k| ObjectKey::Setting(k.clone()),
+            |v| Object::Setting(v.clone()),
+        );
+        walk(
+            &mut c,
+            &mut old.writes,
+            &now.writes,
+            |k| ObjectKey::Write(k.clone()),
+            |v| Object::Write(v.clone()),
+        );
+        walk(
+            &mut c,
+            &mut old.notes,
+            &now.notes,
+            |k| ObjectKey::Note(k.clone()),
+            |v| Object::Note(v.clone()),
+        );
+        c
+    }
+}
+
+/// Reports a single value under `key` when it differs from its copy, and
+/// brings the copy up to date.
+fn single<V: Clone + PartialEq>(
+    c: &mut Changes,
+    key: ObjectKey,
+    old: &mut V,
+    now: &V,
+    wrap: impl Fn(V) -> Object,
+) {
+    if old != now {
+        *old = now.clone();
+        c.put.insert(key, wrap(now.clone()));
+    }
+}
+
+/// Reports each entry of `now` that differs from its copy in `old`, and each
+/// entry of `old` that `now` no longer has, and brings `old` up to date.
+fn walk<K: Ord + Clone, V: Clone + PartialEq>(
+    c: &mut Changes,
+    old: &mut BTreeMap<K, V>,
+    now: &BTreeMap<K, V>,
+    key: impl Fn(&K) -> ObjectKey,
+    wrap: impl Fn(&V) -> Object,
+) {
+    for (k, v) in now {
+        if old.get(k) != Some(v) {
+            c.put.insert(key(k), wrap(v));
+            old.insert(k.clone(), v.clone());
+        }
+    }
+    // `old` now holds every key of `now`, so it holds more only when some went.
+    if old.len() > now.len() {
+        let gone: Vec<K> = old
+            .keys()
+            .filter(|k| !now.contains_key(*k))
+            .cloned()
+            .collect();
+        for k in gone {
+            old.remove(&k);
+            c.removed.insert(key(&k));
+        }
+    }
+}
+
+/// Reports the plan and rounds a store kept back for a done issue as removed
+/// once the issue is no longer held out, as after a reopen, which cleared
+/// them: all but those the issue has gained since, which [`issues`] put.
+fn held_out(c: &mut Changes, old: &mut World, now: &World) {
+    let ended: Vec<(IssueId, HeldOut)> = old
+        .held_out
+        .iter()
+        .filter(|(id, _)| !now.held_out.contains_key(*id))
+        .map(|(id, h)| (id.clone(), *h))
+        .collect();
+    for (id, h) in ended {
+        let issue = now.issues.get(&id);
+        if h.plan && issue.is_none_or(|i| i.plan.is_none()) {
+            c.removed.insert(ObjectKey::Plan(id.clone()));
+        }
+        let has = issue.map_or(0, |i| i.reviews.len());
+        for n in has..h.rounds {
+            c.removed.insert(ObjectKey::Round(id.clone(), n));
+        }
+        old.held_out.remove(&id);
+    }
+}
+
+/// Reports each issue that changed at the grain a store keeps it: the issue
+/// with its time when either changed, its plan when that changed, and each
+/// round that changed, came or went.
+fn issues(c: &mut Changes, old: &mut World, now: &World) {
+    for (id, issue) in &now.issues {
+        let at = now.updated.at(id);
+        let was = old.issues.get(id);
+        if was == Some(issue) && old.updated.at(id) == at {
+            continue;
+        }
+        let empty = Issue {
+            plan: None,
+            reviews: Vec::new(),
+            ..issue.clone()
+        };
+        let before = was.unwrap_or(&empty);
+        if was.is_none() || bare(before) != bare(issue) || old.updated.at(id) != at {
+            c.put.insert(
+                ObjectKey::Issue(id.clone()),
+                Object::Issue {
+                    issue: bare(issue),
+                    updated: at,
+                },
+            );
+        }
+        if before.plan != issue.plan {
+            match &issue.plan {
+                Some(plan) => {
+                    c.put
+                        .insert(ObjectKey::Plan(id.clone()), Object::Plan(plan.clone()));
+                }
+                None => {
+                    c.removed.insert(ObjectKey::Plan(id.clone()));
+                }
+            }
+        }
+        for n in 0..before.reviews.len().max(issue.reviews.len()) {
+            match (before.reviews.get(n), issue.reviews.get(n)) {
+                (a, Some(b)) if a != Some(b) => {
+                    c.put
+                        .insert(ObjectKey::Round(id.clone(), n), Object::Round(b.clone()));
+                }
+                (Some(_), None) => {
+                    c.removed.insert(ObjectKey::Round(id.clone(), n));
+                }
+                _ => {}
+            }
+        }
+        old.issues.insert(id.clone(), issue.clone());
+        old.updated.set_at(id, at);
+    }
+    if old.issues.len() == now.issues.len() {
+        return;
+    }
+    let gone: Vec<IssueId> = old
+        .issues
+        .keys()
+        .filter(|k| !now.issues.contains_key(*k))
+        .cloned()
+        .collect();
+    for id in gone {
+        if let Some(was) = old.issues.remove(&id) {
+            c.removed.insert(ObjectKey::Issue(id.clone()));
+            if was.plan.is_some() {
+                c.removed.insert(ObjectKey::Plan(id.clone()));
+            }
+            for n in 0..was.reviews.len() {
+                c.removed.insert(ObjectKey::Round(id.clone(), n));
+            }
+        }
+        old.updated.set_at(&id, None);
+    }
+}

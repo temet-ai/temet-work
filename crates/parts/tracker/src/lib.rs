@@ -16,7 +16,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use temet_work_core::ids::{IssueId, MilestoneId, ProjectId};
 use temet_work_core::model::{Addresses, Channel as ChannelState, Issue, Stage};
 use temet_work_core::settings::Scope;
-use temet_work_core::{Due, Effect, Event, IssueText, Note, Outcome, Part, Work, World};
+use temet_work_core::{Due, Effect, Event, IssueText, Note, Outcome, Part, Stream, Work, World};
 
 pub use channel::{Channel, FakeChannel, Heard, Wake};
 
@@ -163,6 +163,20 @@ pub trait Tracker: Send + Sync {
     fn blocks(&self) -> bool {
         false
     }
+
+    /// The answers it keeps with their ETags that it kept or dropped since
+    /// the last call, by address: a kept one as text, a dropped one as none.
+    /// A daemon keeps them in its store so that one taking the project over,
+    /// or starting again, reads with them ([`Tracker::seed`]).
+    fn kept(&self) -> Vec<(String, Option<String>)> {
+        Vec::new()
+    }
+
+    /// Keeps the answers [`Tracker::kept`] gave, so its next reads of them
+    /// are conditional.
+    fn seed(&self, kept: &[(String, String)]) {
+        let _ = kept;
+    }
 }
 
 /// A tracker whose calls block, as one that runs a program for each and
@@ -197,6 +211,16 @@ pub trait BlockingTracker: Send {
 
     /// Adds a comment to an issue.
     fn comment(&mut self, project: &str, key: &str, text: &str) -> Result<(), TrackerError>;
+
+    /// As [`Tracker::kept`].
+    fn kept(&mut self) -> Vec<(String, Option<String>)> {
+        Vec::new()
+    }
+
+    /// As [`Tracker::seed`].
+    fn seed(&mut self, kept: &[(String, String)]) {
+        let _ = kept;
+    }
 
     /// Closes an issue. One already closed counts as closed. A close sent while
     /// the tracker is closing the issue itself can still be refused, as GitHub
@@ -247,6 +271,12 @@ impl<T: BlockingTracker + ?Sized> BlockingTracker for Box<T> {
     fn comment(&mut self, project: &str, key: &str, text: &str) -> Result<(), TrackerError> {
         (**self).comment(project, key, text)
     }
+    fn kept(&mut self) -> Vec<(String, Option<String>)> {
+        (**self).kept()
+    }
+    fn seed(&mut self, kept: &[(String, String)]) {
+        (**self).seed(kept);
+    }
     fn close(&mut self, project: &str, key: &str) -> Result<(), TrackerError> {
         (**self).close(project, key)
     }
@@ -291,6 +321,12 @@ impl<T: BlockingTracker + ?Sized> BlockingTracker for &mut T {
     }
     fn comment(&mut self, project: &str, key: &str, text: &str) -> Result<(), TrackerError> {
         (**self).comment(project, key, text)
+    }
+    fn kept(&mut self) -> Vec<(String, Option<String>)> {
+        (**self).kept()
+    }
+    fn seed(&mut self, kept: &[(String, String)]) {
+        (**self).seed(kept);
     }
     fn close(&mut self, project: &str, key: &str) -> Result<(), TrackerError> {
         (**self).close(project, key)
@@ -406,6 +442,23 @@ impl<T: BlockingTracker> Tracker for Blocked<T> {
     fn blocks(&self) -> bool {
         true
     }
+
+    /// None while a call holds the tracker; what it kept meanwhile is given
+    /// at the next call.
+    fn kept(&self) -> Vec<(String, Option<String>)> {
+        self.tracker
+            .try_lock()
+            .map(|mut t| t.kept())
+            .unwrap_or_default()
+    }
+
+    fn seed(&self, kept: &[(String, String)]) {
+        self.now(|t| {
+            t.seed(kept);
+            Ok(())
+        })
+        .ok();
+    }
 }
 
 /// The keys an issue's text says it depends on: on each line that starts with
@@ -480,6 +533,14 @@ pub struct FakeTracker {
     /// While set, a close is refused with this reason and changes nothing, as
     /// GitHub refuses one with a 422.
     pub refuse_close: Option<String>,
+    /// The ETag it gave each project's list, as a service keeps it, and the
+    /// projects whose ETag changed since [`BlockingTracker::kept`] last asked.
+    pub etags: BTreeMap<String, String>,
+    /// The projects whose ETag it has not yet given.
+    pub changed: Vec<String>,
+    /// How many lists it was asked for with an ETag it had kept, as a
+    /// conditional request.
+    pub conditional: Arc<std::sync::atomic::AtomicUsize>,
 }
 
 impl Default for FakeTracker {
@@ -500,6 +561,9 @@ impl FakeTracker {
             stale_titles: Vec::new(),
             channel: None,
             refuse_close: None,
+            etags: BTreeMap::new(),
+            changed: Vec::new(),
+            conditional: Arc::default(),
         }
     }
 }
@@ -513,11 +577,32 @@ impl BlockingTracker for FakeTracker {
         self.channel.clone().map(|c| c as Arc<dyn Channel>)
     }
 
+    fn kept(&mut self) -> Vec<(String, Option<String>)> {
+        std::mem::take(&mut self.changed)
+            .into_iter()
+            .map(|p| {
+                let etag = self.etags.get(&p).cloned();
+                (p, etag)
+            })
+            .collect()
+    }
+
+    fn seed(&mut self, kept: &[(String, String)]) {
+        self.etags.extend(kept.iter().cloned());
+    }
+
     fn issues(&mut self, project: &str) -> Result<Vec<TrackedIssue>, TrackerError> {
         let known = self.issues.iter().any(|(p, _)| p == project)
             || self.milestones.iter().any(|(p, _)| p == project);
         if !known {
             return Err(TrackerError::NotFound(project.to_string()));
+        }
+        if self.etags.contains_key(project) {
+            self.conditional
+                .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        } else {
+            self.etags.insert(project.to_string(), "\"1\"".to_string());
+            self.changed.push(project.to_string());
         }
         Ok(self
             .issues
@@ -1186,7 +1271,20 @@ fn to_sync(world: &World) -> Vec<(ProjectId, String, String)> {
     sources(world)
         .into_iter()
         .filter(|(id, _, _)| !world.projects.get(id).is_some_and(|p| p.leaving))
+        .filter(|(id, _, _)| world.decides(&claimed_by(world, id)))
         .collect()
+}
+
+/// The claim whose holder reads a source's tracker: a project's own, and the
+/// global one for an area, whose tracker serves several projects. Of daemons
+/// sharing a store, only that holder asks the tracker; the others hear what it
+/// read as its events.
+fn claimed_by(world: &World, source: &ProjectId) -> Stream {
+    if world.areas.contains_key(source) {
+        Stream::Global
+    } else {
+        Stream::Project(source.clone())
+    }
 }
 
 /// The issues that `open`, the open issues of `project`, depend on and that are
@@ -1454,6 +1552,39 @@ impl Trackers {
 impl Part for Trackers {
     fn id(&self) -> &'static str {
         "tracker"
+    }
+
+    /// Each service's answers kept with their ETags, under `tracker ID`.
+    fn kept(&mut self) -> Vec<temet_work_core::Fact> {
+        let mut out = Vec::new();
+        for a in &self.adapters {
+            let kind = format!("tracker {}", a.id);
+            out.extend(
+                a.tracker
+                    .kept()
+                    .into_iter()
+                    .map(|(key, body)| temet_work_core::Fact {
+                        kind: kind.clone(),
+                        key,
+                        body,
+                    }),
+            );
+        }
+        out
+    }
+
+    fn seed(&mut self, facts: &[temet_work_core::Fact]) {
+        for a in &self.adapters {
+            let kind = format!("tracker {}", a.id);
+            let kept: Vec<(String, String)> = facts
+                .iter()
+                .filter(|f| f.kind == kind)
+                .filter_map(|f| Some((f.key.clone(), f.body.clone()?)))
+                .collect();
+            if !kept.is_empty() {
+                a.tracker.seed(&kept);
+            }
+        }
     }
 
     fn due(&mut self, world: &World, now_ms: u64) -> Due {
@@ -2205,6 +2336,75 @@ mod tests {
             vec![],
             "nothing changed"
         );
+    }
+
+    /// A daemon that takes a project over, or starts again, starts from the
+    /// ETags the last one kept, so its first read of each list is conditional.
+    #[test]
+    fn a_daemon_taking_a_project_over_reads_it_with_the_etags_kept() {
+        let w = configured();
+        let mut first = Trackers::default();
+        first.add(Box::new(fake()));
+        due_here(&mut first, &w, 0);
+        let kept = first.kept();
+        assert_eq!(
+            kept.iter().map(|f| f.kind.as_str()).collect::<Vec<_>>(),
+            ["tracker fake"]
+        );
+        assert!(first.kept().is_empty(), "each is given once");
+
+        let cold = fake();
+        let cold_conditional = Arc::clone(&cold.conditional);
+        let mut fresh = Trackers::default();
+        fresh.add(Box::new(cold));
+        due_here(&mut fresh, &w, 0);
+        assert_eq!(
+            cold_conditional.load(std::sync::atomic::Ordering::SeqCst),
+            0
+        );
+
+        let taking = fake();
+        let conditional = Arc::clone(&taking.conditional);
+        let mut next = Trackers::default();
+        next.add(Box::new(taking));
+        next.seed(&kept);
+        due_here(&mut next, &w, 0);
+        assert_eq!(conditional.load(std::sync::atomic::Ordering::SeqCst), 1);
+    }
+
+    /// Of two daemons sharing a store, only the one holding a project's claim
+    /// asks its tracker; the other hears what it read as its events.
+    #[test]
+    fn only_the_daemon_holding_a_projects_claim_reads_its_tracker() {
+        use temet_work_core::Claims;
+        let w = configured();
+        let project = w.projects.keys().next().expect("a project").clone();
+        let as_daemon = |name: &str, holds: bool| {
+            let mut w = w.clone();
+            let mut claims = Claims {
+                daemon: name.into(),
+                ..Claims::default()
+            };
+            if holds {
+                claims.projects.insert(project.clone());
+            } else {
+                claims
+                    .others
+                    .insert(Stream::Project(project.clone()), "vimes".into());
+            }
+            w.claims = Some(claims);
+            w
+        };
+        let mut vimes = Trackers::default();
+        vimes.add(Box::new(fake()));
+        let read = due_here(&mut vimes, &as_daemon("vimes", true), 0);
+        assert!(vimes.synced_at.contains_key(&project));
+        assert!(!read.events.is_empty());
+        let mut carrot = Trackers::default();
+        carrot.add(Box::new(fake()));
+        let read = due_here(&mut carrot, &as_daemon("carrot", false), 0);
+        assert!(carrot.synced_at.is_empty(), "carrot asks no tracker");
+        assert!(read.events.is_empty());
     }
 
     #[test]

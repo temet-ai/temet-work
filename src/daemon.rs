@@ -1,16 +1,24 @@
-//! The daemon's event loop. One task owns the state and the event log and does
-//! no I/O. Everything comes to it through one inbox: a request from the socket,
-//! a part's work coming back, or a part's service saying it has news. The loop
+//! The daemon's event loop. One task owns the state and does no I/O.
+//! Everything comes to it through one inbox: a request from the socket, a
+//! part's work coming back, or a part's service saying it has news. The loop
 //! takes whatever is queued, applies it, and ends the batch with
-//! [`Host::flush`], which syncs the log once; only then does it send the
-//! batch's replies and start the work the batch decided on, each as a task of
-//! its own. With nothing queued it sleeps until the earliest time a part asked
-//! for, and with nothing due it sleeps until something comes in.
+//! [`Host::flush`], which hands out the batch: its events, the objects they
+//! changed, and the work it decided on. The loop sends the batch, its replies
+//! and its view to the writer task ([`crate::writer`]) and goes on without
+//! waiting; the writer commits it to the store, and only then sends the
+//! replies and starts the work. With nothing queued the loop sleeps until the
+//! earliest time a part asked for, and with nothing due it sleeps until
+//! something comes in.
+//!
+//! A commit that fails comes back as [`Input::CommitFailed`]: the loop answers
+//! the replies it holds with the reason, loads the store again, and goes on
+//! from what the store holds, taking no other input until the load returns.
 //!
 //! The view a front end draws is built once per batch that changed something,
 //! and only while something follows it, and sent to every follower at once
-//! ([`Daemon::views`]). The status page's public view is built the same way,
-//! while the page's listener holds its receiver ([`Daemon::public_views`]).
+//! ([`Daemon::views`]) once its batch is kept. The status page's public view
+//! is built at the same point, while the page's listener holds its receiver
+//! ([`Daemon::public_views`]), and handed to it at once.
 //!
 //! The configuration file is read again each time it is saved
 //! ([`Daemon::watch_config`]): the kernel says it was, a thread of the watch's
@@ -23,11 +31,13 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
-use temet_work_core::host::{Finished, Flushed, Job, Ticket};
-use temet_work_core::{Host, PublicView, Reply, View, Wake, Work};
+use temet_work_core::host::{Finished, Flushed, Ticket};
+use temet_work_core::model::Stage;
+use temet_work_core::{Host, PublicView, Reply, View, Wake, World};
 use tokio::sync::{Semaphore, mpsc, watch};
 
 use crate::socket::{self, Answered, Pending, Then};
+use crate::writer::{Keep, Sent, Starter, Writer};
 
 /// What comes into the loop.
 pub enum Input {
@@ -41,8 +51,23 @@ pub enum Input {
     /// read away from the loop, or why it could not be read or watched. The
     /// loop applies what changed.
     Config(Result<String, String>),
+    /// A commit of the batches of `generation` failed, for `why`: none of
+    /// them is kept, and the loop loads the store again.
+    CommitFailed {
+        /// How many reloads came before the world those batches were made on.
+        generation: u64,
+        /// The store's reason.
+        why: String,
+    },
     /// The socket stopped listening.
     Closed,
+    /// The claims the daemon holds in the store it shares, as the writer's
+    /// claimer last renewed and took them ([`crate::claimer`]).
+    #[cfg(feature = "store")]
+    Claims(temet_work_core::Claims),
+    /// Events other daemons committed to the store it shares.
+    #[cfg(feature = "store")]
+    Followed(store::contract::Page),
 }
 
 /// Where the loop lists a configuration file it refused on a reload.
@@ -58,6 +83,10 @@ struct Watched {
     path: PathBuf,
     applied: String,
 }
+
+/// How often, at least, a loop that shares its store looks at its renewals.
+#[cfg(feature = "store")]
+const PAUSE_CHECK_MS: u64 = 1_000;
 
 /// How many inputs wait in the inbox before their senders wait too.
 const INBOX: usize = 1024;
@@ -109,13 +138,24 @@ pub struct Daemon {
     public: watch::Sender<Option<Arc<PublicView>>>,
     /// The problems last printed.
     shown: BTreeMap<String, String>,
-    blocking: Arc<Semaphore>,
+    /// Starts work under the limit on blocking work: the writer's, and the
+    /// loop's own reads.
+    starter: Starter,
+    /// Where the writer commits.
+    keep: Keep,
+    /// How many times the loop has loaded the store again after a failed
+    /// commit: each batch carries it, so the writer drops one made before.
+    generation: u64,
     clock: fn() -> u64,
     /// The configuration file, once [`Daemon::watch_config`] names it.
     config: Option<Watched>,
     /// Whether each save is held to this machine ([`true_here`]): outside the
     /// test sandbox, or when a test asks ([`Daemon::check_here`]).
     check_here: bool,
+    /// The store it shares with other daemons, when it does
+    /// ([`Daemon::share`]).
+    #[cfg(feature = "store")]
+    shared: Option<crate::shared::Shared>,
 }
 
 /// The time now, in milliseconds since the Unix epoch.
@@ -127,9 +167,9 @@ pub fn now_ms() -> u64 {
 }
 
 impl Daemon {
-    /// The loop over `host`, which it makes defer its work, reading the time
-    /// from `clock`.
-    pub fn new(host: Host, clock: fn() -> u64) -> Self {
+    /// The loop over `host`, which it makes defer its work, committing each
+    /// batch to `keep` and reading the time from `clock`.
+    pub fn new(host: Host, keep: Keep, clock: fn() -> u64) -> Self {
         let (tx, rx) = mpsc::channel(INBOX);
         let mut host = host.defer();
         let mut woken = BTreeMap::new();
@@ -146,6 +186,10 @@ impl Daemon {
             })
         });
         let views = Arc::new(watch::Sender::new(None));
+        let starter = Starter {
+            inbox: tx.clone(),
+            blocking: Arc::new(Semaphore::new(BLOCKING)),
+        };
         Self {
             host,
             tx,
@@ -156,11 +200,24 @@ impl Daemon {
             viewed: None,
             public: watch::Sender::new(None),
             shown: BTreeMap::new(),
-            blocking: Arc::new(Semaphore::new(BLOCKING)),
+            starter,
+            keep,
+            generation: 0,
             clock,
             config: None,
             check_here: crate::check::checks_here(),
+            #[cfg(feature = "store")]
+            shared: None,
         }
+    }
+
+    /// Works a store shared with other daemons: decides only under the
+    /// claims `shared` holds, which the writer's claimer keeps up, and
+    /// applies what the other daemons commit.
+    #[cfg(feature = "store")]
+    pub fn share(&mut self, shared: crate::shared::Shared) {
+        self.host.set_claims(Some(shared.claims().clone()));
+        self.shared = Some(shared);
     }
 
     /// Holds each save of the configuration to this machine, or not, whatever
@@ -225,14 +282,21 @@ impl Daemon {
             }
         };
         let path = watched.path.clone();
-        let listened = crate::config::Config::parse(&watched.applied)
-            .ok()
-            .and_then(|c| c.listen);
+        let before = crate::config::Config::parse(&watched.applied).ok();
+        let listened = before.as_ref().and_then(|c| c.listen);
+        let stored = before.and_then(|c| c.store_database);
         match crate::config::prepare(self.host.world(), &path, &text) {
             Ok(prepared) => {
                 if prepared.config().listen != listened {
                     eprintln!(
                         "temet-workd: listen changed in {}; it applies when the daemon starts again",
+                        path.display()
+                    );
+                }
+                if prepared.config().store_database != stored {
+                    eprintln!(
+                        "temet-workd: [store] database changed in {}; it applies when the daemon \
+                         starts again",
                         path.display()
                     );
                 }
@@ -287,23 +351,150 @@ impl Daemon {
         });
     }
 
-    /// Runs the loop until the socket stops or an event cannot be logged.
+    /// Runs the loop until the socket stops, the host fails or the store
+    /// cannot be loaded after a failed commit. Before it returns, the last
+    /// batch goes to the writer without its work, and the writer is let finish.
     pub async fn run(mut self) -> Result<(), String> {
+        let (to_writer, batches) = mpsc::unbounded_channel();
+        let writer = tokio::spawn(
+            Writer {
+                keep: self.keep.clone(),
+                batches,
+                starter: self.starter.clone(),
+                views: Arc::clone(&self.views),
+                dead: None,
+                #[cfg(feature = "store")]
+                claimer: self.shared.as_mut().and_then(|s| s.take_claimer()),
+            }
+            .run(),
+        );
+        #[cfg(feature = "store")]
+        if let Some(shared) = &self.shared {
+            self.follow(shared.from())?;
+        }
         let mut replies: Vec<(Pending, Reply)> = Vec::new();
+        let ended = self.serve(&to_writer, &mut replies).await;
+        if let Ok(Flushed { batch, .. }) = self.host.flush((self.clock)()) {
+            let view = self.view_line();
+            self.send(&to_writer, batch, &mut replies, Vec::new(), view);
+        }
+        // The writer may send to the inbox while it ends: closed, it never waits.
+        self.rx.close();
+        drop(to_writer);
+        let _ = writer.await;
+        ended.map(|never| match never {})
+    }
+
+    /// Reads the events other daemons commit from `from` on, away from the
+    /// loop, and hands each page to it ([`Input::Followed`]). A page that
+    /// stops at an event this build cannot read is the last.
+    #[cfg(feature = "store")]
+    fn follow(&self, from: store::contract::Cursor) -> Result<(), String> {
+        let mut follower = self.keep.follow(from)?;
+        let tx = self.tx.clone();
+        tokio::spawn(async move {
+            loop {
+                match follower.next().await {
+                    Ok(page) => {
+                        let last = page.unread.is_some();
+                        if tx.send(Input::Followed(page)).await.is_err() || last {
+                            return;
+                        }
+                    }
+                    Err(e) => {
+                        eprintln!(
+                            "temet-workd: reading what other daemons commit failed, and is \
+                             tried again in a second: {e}"
+                        );
+                        tokio::time::sleep(Duration::from_secs(1)).await;
+                    }
+                }
+            }
+        });
+        Ok(())
+    }
+
+    /// Hands a batch, with what waits on it, to the writer.
+    fn send(
+        &self,
+        to_writer: &mpsc::UnboundedSender<Sent>,
+        batch: temet_work_core::Batch,
+        replies: &mut Vec<(Pending, Reply)>,
+        jobs: Vec<temet_work_core::host::Job>,
+        view: Option<Arc<str>>,
+    ) {
+        let sent = Sent {
+            generation: self.generation,
+            batch,
+            replies: std::mem::take(replies),
+            jobs,
+            view,
+        };
+        if !sent.is_empty() {
+            // The writer outlives the loop, so it is there to take it.
+            let _ = to_writer.send(sent);
+        }
+    }
+
+    /// The loop itself: it ends only with why.
+    async fn serve(
+        &mut self,
+        to_writer: &mpsc::UnboundedSender<Sent>,
+        replies: &mut Vec<(Pending, Reply)>,
+    ) -> Result<std::convert::Infallible, String> {
+        #[cfg(feature = "store")]
+        if let Some(shared) = &mut self.shared {
+            shared.catch_up(&mut self.host);
+        }
         loop {
-            let Flushed { jobs, next_ms } = self.host.flush((self.clock)())?;
-            // The batch is on disk: its view goes to every follower, then its
-            // replies go out and its work starts. The view goes first, so a
-            // follower whose first view is one of these replies is never sent an
-            // older one after it.
-            self.publish();
-            for (pending, reply) in replies.drain(..) {
-                answer(pending, reply);
+            #[cfg(feature = "store")]
+            if let Some(shared) = &mut self.shared {
+                shared.check_pause(&mut self.host);
             }
-            for job in jobs {
-                self.start(job);
+            #[cfg_attr(not(feature = "store"), allow(unused_mut))]
+            let Flushed {
+                jobs,
+                next_ms,
+                mut batch,
+            } = self.host.flush((self.clock)())?;
+            #[cfg(feature = "store")]
+            if let Some(shared) = &mut self.shared {
+                shared.want(self.host.world());
+                shared.stamp(&mut batch.facts);
             }
+            let view = self.view_line();
+            self.send(to_writer, batch, replies, jobs, view);
             self.print_problems();
+            // A done issue reopened since the load is worked again with the
+            // rows its store keeps: they are read before its events apply.
+            let wanted = self.host.wanted_rows();
+            if !wanted.is_empty() {
+                for id in wanted {
+                    let rows = self.keep.issue(id.clone()).await.unwrap_or_else(|e| {
+                        eprintln!("reading {id} from the store failed, so it is worked again without its earlier notes: {e}");
+                        None
+                    });
+                    self.host.rows_read((self.clock)(), &id, rows)?;
+                }
+                continue;
+            }
+            let global = temet_work_core::settings::Scope::Global;
+            let world = self.host.world();
+            self.keep.set_retention(
+                world.number_at(&global, None, "keep_agent_changes"),
+                world.number_at(&global, None, "keep_writes"),
+            );
+            // Sharing a store, the loop looks at its renewals at least this
+            // often, so it pauses in time while nothing comes in.
+            #[cfg(feature = "store")]
+            let next_ms = match &self.shared {
+                Some(_) => Some(
+                    next_ms
+                        .unwrap_or(u64::MAX)
+                        .min((self.clock)() + PAUSE_CHECK_MS),
+                ),
+                None => next_ms,
+            };
             let first = match next_ms {
                 Some(at) => {
                     let wait = Duration::from_millis(at.saturating_sub((self.clock)()).max(1));
@@ -323,9 +514,93 @@ impl Daemon {
             }
             let now = (self.clock)();
             for input in batch {
-                self.take(now, input, &mut replies)?;
+                match input {
+                    Input::CommitFailed { generation, why } => {
+                        self.recover(now, generation, &why, replies).await?;
+                    }
+                    input => self.take(now, input, replies)?,
+                }
             }
         }
+    }
+
+    /// Goes on from what the store holds after the commit of the batches of
+    /// `generation` failed for `why`. The replies held for the batch being
+    /// built rest on those batches too, so each is answered with the reason;
+    /// the work that batch decided on is settled as lost, without starting.
+    async fn recover(
+        &mut self,
+        now_ms: u64,
+        generation: u64,
+        why: &str,
+        replies: &mut Vec<(Pending, Reply)>,
+    ) -> Result<(), String> {
+        if generation < self.generation {
+            return Ok(());
+        }
+        for (pending, _) in replies.drain(..) {
+            answer(
+                pending,
+                Reply::Refused {
+                    why: format!("not done, because the store did not keep it: {why}"),
+                },
+            );
+        }
+        let loaded = self
+            .keep
+            .load()
+            .await
+            .map_err(|e| {
+                format!("a commit failed ({why}), and loading the store again failed: {e}")
+            })?
+            .ok_or_else(|| format!("a commit failed ({why}), and there is no store to load"))?;
+        #[cfg(feature = "store")]
+        let last = self.shared.as_mut().and_then(|shared| {
+            shared.loaded(&loaded.after);
+            crate::shared::Shared::last_followed(&shared.claims().daemon, &loaded.after.facts)
+        });
+        let world = World::from_loaded(loaded, self.host.world().catalog.clone());
+        let jobs = self.host.reload(world);
+        self.host.rows_left_in_store();
+        // A claim another daemon took over is dropped now, so the next batch
+        // does not carry its rows again.
+        #[cfg(feature = "store")]
+        if let Some(shared) = &mut self.shared {
+            shared.refused(&mut self.host, why);
+            // The syncs this daemon followed since its last commit that held,
+            // whose rows the failed commit carried, are applied again.
+            if let (Some(mut from), Some(store)) = (last, self.keep.handle()) {
+                loop {
+                    let Ok(page) = store
+                        .events_after(from, vec!["IssueSynced".into()], 1_000)
+                        .await
+                    else {
+                        break;
+                    };
+                    let more = page.more && page.unread.is_none();
+                    from = page.next;
+                    shared.missed(self.host.world(), page);
+                    if !more {
+                        break;
+                    }
+                }
+                shared.catch_up(&mut self.host);
+            }
+        }
+        self.generation = generation + 1;
+        // The view is built again, even when the count of events comes back
+        // to the same number.
+        self.viewed = None;
+        for job in jobs {
+            let (_, back) = job.split();
+            let part = back.part();
+            let note = Box::new(temet_work_core::work::Lost(format!(
+                "the work of {part} was not started, because the store did not keep the change \
+                 it rests on: {why}"
+            )));
+            self.take(now_ms, Input::Finished(back.with(note)), replies)?;
+        }
+        Ok(())
     }
 
     /// Applies one input, keeping the replies it makes for after the sync.
@@ -343,12 +618,21 @@ impl Daemon {
                 if pending.peer == temet_work_core::Peer::Person {
                     self.host.set_problem(PERSON_TOKEN_PROBLEM, None);
                 }
+                #[cfg(feature = "store")]
+                if let Some(why) = self.shared.as_ref().and_then(|s| {
+                    let sender = socket::sender_of(&pending.request, &pending.peer);
+                    s.refusal(self.host.world(), &sender, &pending.request.command)
+                }) {
+                    self.answered(pending, Answered::Now(Reply::Refused { why }), replies);
+                    return Ok(());
+                }
                 let answered = socket::answer_or_defer(
                     &mut self.host,
                     now_ms,
                     &pending.request,
                     &pending.peer,
                 )?;
+                let answered = self.with_the_store(&pending.request.command, answered);
                 self.answered(pending, answered, replies);
             }
             Input::Finished(finished) => {
@@ -365,9 +649,116 @@ impl Daemon {
                 }
             }
             Input::Config(read) => self.reload(now_ms, read)?,
+            // Taken by the loop itself, which awaits the load.
+            Input::CommitFailed { why, .. } => {
+                return Err(format!("a failed commit was not recovered from: {why}"));
+            }
             Input::Closed => return Err("the socket stopped listening".into()),
+            #[cfg(feature = "store")]
+            Input::Claims(claims) => {
+                if let Some(shared) = &mut self.shared {
+                    shared.claimed(&mut self.host, claims);
+                }
+            }
+            #[cfg(feature = "store")]
+            Input::Followed(page) => {
+                if let Some(shared) = &mut self.shared {
+                    shared.followed(&mut self.host, page);
+                }
+            }
         }
         Ok(())
+    }
+
+    /// An answer that also reads the store, away from the loop: `status` with
+    /// the store's figures under it, and `issue` on a done issue whose plan and
+    /// rounds the load held back, with them read back. Every other answer, and
+    /// a refusal, is as it was.
+    fn with_the_store(&self, command: &temet_work_core::Command, answered: Answered) -> Answered {
+        use temet_work_core::Command;
+        let Answered::Now(Reply::Done { text }) = answered else {
+            return answered;
+        };
+        if !self.keep.has_store() {
+            return Answered::Now(Reply::Done { text });
+        }
+        let keep = self.keep.clone();
+        match command {
+            Command::Status => Answered::Future(Box::pin(async move {
+                let lines = match keep.figures().await {
+                    Ok(lines) if lines.is_empty() => return Reply::Done { text },
+                    Ok(lines) => lines,
+                    Err(why) => vec![format!("not available: {why}")],
+                };
+                let mut out = text;
+                out.push_str("Database\n");
+                for line in lines {
+                    out.push_str("  ");
+                    out.push_str(&line);
+                    out.push('\n');
+                }
+                Reply::Done { text: out }
+            })),
+            Command::Notes {
+                issue: Some(issue), ..
+            } if !self
+                .host
+                .world()
+                .issues
+                .get(issue)
+                .is_some_and(|i| i.stage != Stage::Done) =>
+            {
+                self.history_answer(command, text)
+            }
+            Command::Notes { issue: None, .. }
+            | Command::Timeline { .. }
+            | Command::Decisions { .. } => self.history_answer(command, text),
+            Command::Issue { issue }
+                if self
+                    .host
+                    .world()
+                    .issues
+                    .get(issue)
+                    .is_some_and(|i| i.stage == Stage::Done) =>
+            {
+                let mut world = self.host.world().clone();
+                let read = self.host.issue_text(issue);
+                let id = issue.clone();
+                Answered::Future(Box::pin(async move {
+                    match keep.issue(id.clone()).await {
+                        Ok(Some(rows)) => world.with_held_out(&id, rows),
+                        Ok(None) => {}
+                        Err(why) => {
+                            return Reply::Done {
+                                text: format!(
+                                    "{text}(its plan and review rounds could not be read from the \
+                                     store: {why})\n"
+                                ),
+                            };
+                        }
+                    }
+                    Reply::Done {
+                        text: temet_work_core::text::issue(&world, &id, &read).unwrap_or(text),
+                    }
+                }))
+            }
+            _ => Answered::Now(Reply::Done { text }),
+        }
+    }
+
+    /// The answer to a history read, from the store, or `text`, the world's
+    /// answer, when the store has none to give.
+    fn history_answer(&self, command: &temet_work_core::Command, text: String) -> Answered {
+        let read = self.keep.history(command.clone());
+        Answered::Future(Box::pin(async move {
+            match read.await {
+                Ok(Some(text)) => Reply::Done { text },
+                Ok(None) => Reply::Done { text },
+                Err(why) => Reply::Refused {
+                    why: format!("the store could not be read: {why}"),
+                },
+            }
+        }))
     }
 
     /// Files an answer: a reply for after the sync, a read of code to run as a
@@ -383,7 +774,7 @@ impl Daemon {
         match answered {
             Answered::Now(reply) => replies.push((pending, reply)),
             Answered::Later(work) => {
-                let permits = Arc::clone(&self.blocking);
+                let permits = Arc::clone(&self.starter.blocking);
                 tokio::spawn(async move {
                     let _permit = permits.acquire_owned().await;
                     let reply = tokio::task::spawn_blocking(work).await.unwrap_or_else(|e| {
@@ -411,47 +802,11 @@ impl Daemon {
         }
     }
 
-    /// Starts a job's work as a task of its own; what it brings back comes in
-    /// through the inbox.
-    fn start(&self, job: Job) {
-        let tx = self.tx.clone();
-        let (work, back) = job.split();
-        match work {
-            Work::Blocking(f) => {
-                let permits = Arc::clone(&self.blocking);
-                tokio::spawn(async move {
-                    let _permit = permits.acquire_owned().await;
-                    let part = back.part();
-                    let note = match tokio::task::spawn_blocking(f).await {
-                        Ok(note) => note,
-                        Err(e) => Box::new(temet_work_core::work::Lost(format!(
-                            "the work of {part} ended without an answer: {e}"
-                        ))),
-                    };
-                    let _ = tx.send(Input::Finished(back.with(note))).await;
-                });
-            }
-            Work::Future(f) => {
-                tokio::spawn(async move {
-                    let part = back.part();
-                    // A future that panics still answers, so its part hears back.
-                    let note = match temet_work_core::work::caught(f).await {
-                        Ok(note) => note,
-                        Err(why) => Box::new(temet_work_core::work::Lost(format!(
-                            "the work of {part} ended without an answer: {why}"
-                        ))),
-                    };
-                    let _ = tx.send(Input::Finished(back.with(note))).await;
-                });
-            }
-        }
-    }
-
-    /// Builds the view and hands it to every follower, when something follows
-    /// it and the state, the problems, the addresses or the readings changed
-    /// since the last one. Each
-    /// follower holds one receiver, so the count is the followers'.
-    fn publish(&mut self) {
+    /// Builds the view, as the reply line every follower is sent once its
+    /// batch is kept, when something follows it and the state, the problems,
+    /// the addresses or the readings changed since the last one. Each follower
+    /// holds one receiver, so the count is the followers'.
+    fn view_line(&mut self) -> Option<Arc<str>> {
         if self.public.receiver_count() > 0 {
             let view = PublicView::new(self.host.world(), self.host.problems().keys());
             self.public.send_if_modified(|last| {
@@ -463,7 +818,7 @@ impl Daemon {
             });
         }
         if self.views.receiver_count() == 0 {
-            return;
+            return None;
         }
         let world = self.host.world();
         let key = (
@@ -473,15 +828,13 @@ impl Daemon {
             world.readings.clone(),
         );
         if self.viewed.as_ref() == Some(&key) {
-            return;
+            return None;
         }
         let reply = Reply::View {
             view: View::new(self.host.world(), self.host.problems()),
         };
-        if let Ok(line) = serde_json::to_string(&reply) {
-            self.views.send_replace(Some(line.into()));
-        }
         self.viewed = Some(key);
+        serde_json::to_string(&reply).ok().map(Arc::from)
     }
 
     /// Prints each problem that is new or changed since the last batch.
@@ -499,7 +852,7 @@ impl Daemon {
 }
 
 /// Sends `reply` to whoever asked, and logs it when it says something changed.
-fn answer(pending: Pending, reply: Reply) {
+pub(crate) fn answer(pending: Pending, reply: Reply) {
     if let Some(line) = socket::request_line(&pending.request, &reply) {
         eprintln!("{line}");
     }
@@ -533,7 +886,6 @@ fn true_here(file: &std::path::Path, text: String, check_here: bool) -> Result<S
 mod tests {
     use super::*;
     use temet_work_core::World;
-    use temet_work_core::host::Memory;
     use temet_work_core::ids::{FolderId, GroupId};
     use temet_work_core::model::FolderKind;
 
@@ -575,12 +927,12 @@ agent = "clerk"
             worktrees: Some("/srv/worktrees".into()),
             ..World::default()
         };
-        let mut host = Host::new(world, Vec::new(), Box::new(Memory::default()));
+        let mut host = Host::new(world, Vec::new());
         crate::config::prepare(host.world(), &path, text)
             .expect("prepared")
             .apply(&mut host, &path, 0)
             .expect("applied");
-        let mut daemon = Daemon::new(host, || 0);
+        let mut daemon = Daemon::new(host, Keep::nothing(), || 0);
         daemon.config_applied(path, text.into());
         daemon
     }

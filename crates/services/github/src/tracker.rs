@@ -215,6 +215,21 @@ impl Tracker for GitHub {
         "github"
     }
 
+    /// The answers of GitHub's API kept with their ETags, the code host's
+    /// among them, since the two share the API ([`crate::Api::take_kept`]).
+    fn kept(&self) -> Vec<(String, Option<String>)> {
+        self.api
+            .as_ref()
+            .map(|c| c.0.take_kept())
+            .unwrap_or_default()
+    }
+
+    fn seed(&self, kept: &[(String, String)]) {
+        if let Ok(c) = &self.api {
+            c.0.seed(kept);
+        }
+    }
+
     fn channel(&self) -> Option<Arc<dyn Channel>> {
         self.deliveries.clone().map(|d| d as Arc<dyn Channel>)
     }
@@ -719,6 +734,31 @@ mod tests {
             first, again,
             "the same issues, from what the first read kept"
         );
+        let reads: Vec<(bool, u16)> = fake
+            .seen()
+            .iter()
+            .filter(|s| s.method == "GET")
+            .map(|s| (s.conditional, s.status))
+            .collect();
+        assert_eq!(reads, [(false, 200), (true, 304)]);
+    }
+
+    /// What one daemon's API kept, given to another's, makes the other's first
+    /// read conditional, and the answer it kept stands for a 304.
+    #[test]
+    fn an_api_seeded_with_what_another_kept_reads_with_its_etag() {
+        let fake = Fake::new();
+        let first = fake.github();
+        let issues = wait(first.issues("temet-ai/radar")).expect("first read");
+        let kept: Vec<(String, String)> = Tracker::kept(&first)
+            .into_iter()
+            .filter_map(|(url, body)| Some((url, body?)))
+            .collect();
+        assert!(!kept.is_empty());
+        assert!(Tracker::kept(&first).is_empty(), "each is given once");
+        let taking = fake.github();
+        Tracker::seed(&taking, &kept);
+        assert_eq!(wait(taking.issues("temet-ai/radar")).expect("read"), issues);
         let reads: Vec<(bool, u16)> = fake
             .seen()
             .iter()

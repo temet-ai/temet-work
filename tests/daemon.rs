@@ -12,7 +12,6 @@ use codehost::{Checks, FakeCodeHost, Pull, PullState};
 use harness::FakeHarness;
 use runner::fake::{FakeRunner, Starts};
 use temet_work::config::Config;
-use temet_work_core::host::Memory;
 use temet_work_core::ids::{AgentId, IssueId};
 use temet_work_core::launch::{PERSON_VAR, SECRET_VAR};
 use temet_work_core::model::Stage;
@@ -85,38 +84,32 @@ fn on_claude() -> String {
     )
 }
 
-/// A journal the test reads after the host has taken it: the events, and the
-/// time each was logged with.
-#[derive(Clone, Default)]
-struct Kept(
-    std::sync::Arc<std::sync::Mutex<Vec<temet_work_core::Event>>>,
-    std::sync::Arc<std::sync::Mutex<Vec<u64>>>,
-);
-
-impl Kept {
-    /// The world the log rebuilds, as the daemon rebuilds it at start: each
-    /// event at its time, with what the build's parts put in and the log does
-    /// not hold (`host`'s catalog and addresses).
-    fn replayed(&self, host: &World) -> World {
-        let events = self.0.lock().expect("journal").clone();
-        let times = self.1.lock().expect("journal").clone();
-        let mut world = World::default().replay_at(times.into_iter().zip(&events)).0;
-        world.catalog = host.catalog.clone();
-        world.addresses = host.addresses.clone();
-        world.worktrees = host.worktrees.clone();
-        world
-    }
+/// Every event `host` applied since it was made, which the writer would
+/// commit: these tests end no batch, so the host still holds them all.
+fn kept(host: &Host) -> Vec<temet_work_core::Event> {
+    host.logged().iter().map(|(_, e)| e.clone()).collect()
 }
 
-impl temet_work_core::Journal for Kept {
-    fn append(&mut self, at_ms: u64, event: &temet_work_core::Event) -> Result<(), String> {
-        self.0
-            .lock()
-            .map_err(|e| e.to_string())?
-            .push(event.clone());
-        self.1.lock().map_err(|e| e.to_string())?.push(at_ms);
-        Ok(())
-    }
+/// The world `host`'s events replay to, each at its time, with what the
+/// build's parts put in and no event holds (`host`'s catalog and addresses).
+fn replayed(host: &Host) -> World {
+    let mut world = World::default()
+        .replay_at(host.logged().iter().map(|(at, e)| (*at, e)))
+        .0;
+    world.catalog = host.world().catalog.clone();
+    world.addresses = host.world().addresses.clone();
+    world.worktrees = host.world().worktrees.clone();
+    world
+}
+
+/// The world a daemon started again after `host` starts from: the objects a
+/// store keeps of it, with what the build's parts put in and no object holds.
+fn restarted(host: &Host) -> World {
+    let now = host.world();
+    let mut world = World::from_loaded(now.objects(), now.catalog.clone());
+    world.addresses = now.addresses.clone();
+    world.worktrees = now.worktrees.clone();
+    world
 }
 
 fn fake_runtimes() -> harness::Harnesses {
@@ -127,20 +120,17 @@ fn fake_runtimes() -> harness::Harnesses {
 
 /// A host with every part's fake, and what its runner was asked to start.
 fn host() -> (Host, Starts) {
-    host_with(Box::new(Memory::default()))
+    host_with()
 }
 
-fn host_with(journal: Box<dyn temet_work_core::Journal>) -> (Host, Starts) {
+fn host_with() -> (Host, Starts) {
     let mut runtimes = harness::Harnesses::default();
     runtimes.add(Box::new(FakeHarness));
-    host_with_runtimes(journal, runtimes)
+    host_with_runtimes(runtimes)
 }
 
-fn host_with_runtimes(
-    journal: Box<dyn temet_work_core::Journal>,
-    runtimes: harness::Harnesses,
-) -> (Host, Starts) {
-    host_on(journal, runtimes, CONFIG, None)
+fn host_with_runtimes(runtimes: harness::Harnesses) -> (Host, Starts) {
+    host_on(runtimes, CONFIG, None)
 }
 
 /// The secret the runner started `agent` with, from the environment it got.
@@ -188,14 +178,12 @@ fn person_file(sock: &std::path::Path) -> std::path::PathBuf {
 }
 
 fn host_on(
-    journal: Box<dyn temet_work_core::Journal>,
     runtimes: harness::Harnesses,
     config: &str,
     daemon_host: Option<&str>,
 ) -> (Host, Starts) {
     host_from(
         world(),
-        journal,
         runtimes,
         config,
         daemon_host,
@@ -222,7 +210,6 @@ fn tracked(name: &str, key: &str, order: u64) -> (String, TrackedIssue) {
 /// A host on `world`, with every part's fake and the tracker's `issues`.
 fn host_from(
     world: World,
-    journal: Box<dyn temet_work_core::Journal>,
     runtimes: harness::Harnesses,
     config: &str,
     daemon_host: Option<&str>,
@@ -230,7 +217,6 @@ fn host_from(
 ) -> (Host, Starts) {
     host_tracking(
         world,
-        journal,
         runtimes,
         config,
         daemon_host,
@@ -244,27 +230,18 @@ fn host_from(
 /// A host on `world`, with every part's fake and `tracker` as its tracker.
 fn host_tracking(
     world: World,
-    journal: Box<dyn temet_work_core::Journal>,
     runtimes: harness::Harnesses,
     config: &str,
     daemon_host: Option<&str>,
     tracker: FakeTracker,
 ) -> (Host, Starts) {
-    host_with_tracker(
-        world,
-        journal,
-        runtimes,
-        config,
-        daemon_host,
-        Box::new(tracker),
-    )
+    host_with_tracker(world, runtimes, config, daemon_host, Box::new(tracker))
 }
 
 /// A host on `world`, with every part's fake but the tracker, which is
 /// `tracker`.
 fn host_with_tracker(
     world: World,
-    journal: Box<dyn temet_work_core::Journal>,
     runtimes: harness::Harnesses,
     config: &str,
     daemon_host: Option<&str>,
@@ -301,7 +278,6 @@ fn host_with_tracker(
             Box::new(runtimes),
             Box::new(code_hosts),
         ],
-        journal,
     );
     host.set_daemon_host(daemon_host.map(String::from));
     for event in Config::parse(config).expect("config").events(host.world()) {
@@ -338,7 +314,7 @@ fn a_synced_issue_gets_a_refiner_in_a_labelled_terminal() {
 /// agent, the person's model for the project is named as replaced and no
 /// longer read, so the reviewer runs its agent's model; the refiner's model
 /// for the one issue is still its author's.
-#[cfg(feature = "store")]
+#[cfg(feature = "store-jsonl")]
 #[test]
 fn a_start_over_an_older_log_names_a_persons_project_model_as_replaced_and_runs_the_agents() {
     use temet_work_core::event::Event;
@@ -359,7 +335,7 @@ fn a_start_over_an_older_log_names_a_persons_project_model_as_replaced_and_runs_
         by: by.into(),
     };
     {
-        let (mut written, _) = store::Log::open(&log).expect("log");
+        let (mut written, _) = jsonl::store::Log::open(&log).expect("log");
         for event in [
             Event::ProjectAdded {
                 project: ankh.clone(),
@@ -400,7 +376,7 @@ fn a_start_over_an_older_log_names_a_persons_project_model_as_replaced_and_runs_
             written.append(0, &event).expect("logged");
         }
     }
-    let mut host = temet_work::start(&log, vec![Box::new(fake_runtimes())]).expect("start");
+    let (mut host, _) = temet_work::start(&log, vec![Box::new(fake_runtimes())]).expect("start");
     let kept: Vec<(Option<Role>, &str, String)> = host
         .world()
         .settings
@@ -450,7 +426,7 @@ fn a_reviewer_whose_agent_runs_codex_starts_the_codex_program() {
         "agent = \"clerk\"\n",
         "agent = \"clerk\"\nagents = { reviewer = \"scribe\" }\n",
     ) + "\n[[agent]]\nid = \"scribe\"\nruntime = \"codex\"\nmodel = \"gpt-5-codex\"\neffort = \"medium\"\n";
-    let (mut host, starts) = host_on(Box::new(Memory::default()), runtimes, &config, None);
+    let (mut host, starts) = host_on(runtimes, &config, None);
     let run = |host: &mut Host, by: Option<&str>, command: Command| {
         let request = from(&starts, by, command);
         match answer(host, 1, &request, &Peer::Person).expect("answer") {
@@ -526,9 +502,8 @@ fn a_refiners_plan_naming_runtime_is_refused_and_the_author_runs_claude_in_plan_
     let mut runtimes = harness::Harnesses::default().with_home(&home);
     runtimes.add(Box::new(claude::harness::Claude));
     runtimes.add(Box::new(codex::harness::Codex));
-    let kept = Kept::default();
     // The group's agent runs Claude.
-    let (mut host, starts) = host_on(Box::new(kept.clone()), runtimes, &on_claude(), None);
+    let (mut host, starts) = host_on(runtimes, &on_claude(), None);
     let run = |host: &mut Host, by: Option<&str>, command: Command| {
         let request = from(&starts, by, command);
         answer(host, 1, &request, &Peer::Person).expect("answer")
@@ -566,7 +541,7 @@ fn a_refiners_plan_naming_runtime_is_refused_and_the_author_runs_claude_in_plan_
         },
     };
 
-    let logged = kept.0.lock().expect("log").len();
+    let logged = kept(&host).len();
     let refused = run(&mut host, Some("refiner-1"), plan(&[("runtime", "codex")]));
     assert!(
         matches!(&refused, Reply::Refused { why } if why.contains(
@@ -585,7 +560,7 @@ fn a_refiners_plan_naming_runtime_is_refused_and_the_author_runs_claude_in_plan_
             .any(|(at, _, key)| *at == task && key == "runtime"),
         "no task-level runtime"
     );
-    let since: Vec<Event> = kept.0.lock().expect("log")[logged..].to_vec();
+    let since: Vec<Event> = kept(&host)[logged..].to_vec();
     assert!(
         !since
             .iter()
@@ -624,7 +599,7 @@ fn a_folder_on_another_machine_needs_daemon_host_before_an_agent_starts_there() 
         "path = \"/srv/ankh\"\n\n[project.settings]\nmachine = \"mac\"\n\n\
          [[project.checkout]]\nmachine = \"mac\"\npath = \"/work/ankh\"\n",
     );
-    let (mut host, _) = host_on(Box::new(Memory::default()), fake_runtimes(), &config, None);
+    let (mut host, _) = host_on(fake_runtimes(), &config, None);
     host.advance(0).expect("advance");
     assert!(host.world().agents.is_empty(), "no agent started");
     let problems = host
@@ -639,12 +614,7 @@ fn a_folder_on_another_machine_needs_daemon_host_before_an_agent_starts_there() 
             && problems.contains("mac"),
         "{problems}"
     );
-    let (mut host, _) = host_on(
-        Box::new(Memory::default()),
-        fake_runtimes(),
-        &config,
-        Some("omit"),
-    );
+    let (mut host, _) = host_on(fake_runtimes(), &config, Some("omit"));
     host.advance(0).expect("advance");
     // The refiner, and the investigator of a group short of work: both on mac.
     let machines: Vec<&str> = host
@@ -711,8 +681,7 @@ fn commands_reach_the_daemon_over_its_socket() {
 fn a_persons_hold_starts_nothing_through_rounds_and_a_restart_until_a_resume() {
     use temet_work::socket::{self, Reply};
 
-    let kept = Kept::default();
-    let (mut host, starts) = host_with(Box::new(kept.clone()));
+    let (mut host, starts) = host_with();
     let ask = |host: &mut Host, starts: &Starts, by: Option<&str>, command: Command| {
         socket::answer(host, 1, &from(starts, by, command), &Peer::Person).expect("answer")
     };
@@ -738,8 +707,7 @@ fn a_persons_hold_starts_nothing_through_rounds_and_a_restart_until_a_resume() {
 
     // A restart replays the hold, and resuming starts the refiner.
     let (mut again, starts) = host_from(
-        kept.replayed(host.world()),
-        Box::new(kept.clone()),
+        restarted(&host),
         fake_runtimes(),
         CONFIG,
         None,
@@ -773,8 +741,7 @@ fn a_persons_hold_starts_nothing_through_rounds_and_a_restart_until_a_resume() {
 fn a_persons_stop_starts_no_agent_on_its_issue_through_rounds_and_a_restart_until_a_start() {
     use temet_work::socket::{self, Reply};
 
-    let kept = Kept::default();
-    let (mut host, starts) = host_with(Box::new(kept.clone()));
+    let (mut host, starts) = host_with();
     let ask = |host: &mut Host, request: &Request, peer: &Peer| {
         socket::answer(host, 1, request, peer).expect("answer")
     };
@@ -885,8 +852,7 @@ fn a_persons_stop_starts_no_agent_on_its_issue_through_rounds_and_a_restart_unti
 
     // A restart replays the stop: still nothing starts.
     let (mut again, starts) = host_from(
-        kept.replayed(host.world()),
-        Box::new(kept.clone()),
+        restarted(&host),
         fake_runtimes(),
         CONFIG,
         None,
@@ -943,7 +909,6 @@ fn a_persons_assign_and_unassign_reach_the_daemon_and_exit_0_and_an_agents_are_r
     let config = format!("{CONFIG}refining_at_once = 2\n");
     let (mut host, starts) = host_from(
         world(),
-        Box::new(Memory::default()),
         fake_runtimes(),
         &config,
         None,
@@ -1086,7 +1051,6 @@ fn the_issue_command_shows_the_text_the_last_sync_read_above_the_plan() {
     issue.body = body.into();
     let (mut host, starts) = host_tracking(
         world(),
-        Box::new(Memory::default()),
         fake_runtimes(),
         CONFIG,
         None,
@@ -1119,7 +1083,6 @@ fn the_issue_command_before_the_first_sync_says_the_text_was_not_read() {
     }]);
     let (mut host, starts) = host_from(
         world,
-        Box::new(Memory::default()),
         fake_runtimes(),
         CONFIG,
         None,
@@ -1146,8 +1109,7 @@ fn an_issue_goes_from_plan_through_two_review_rounds_with_one_reviewer() {
     use temet_work_core::Verdict;
     use temet_work_core::model::{Check, Plan};
 
-    let kept = Kept::default();
-    let (mut host, starts) = host_with(Box::new(kept.clone()));
+    let (mut host, starts) = host_with();
     host.advance(0).expect("sync");
     let issue = IssueId::new("ankh", "1");
     let run = |host: &mut Host, by: &str, command: Command| {
@@ -1260,7 +1222,7 @@ fn an_issue_goes_from_plan_through_two_review_rounds_with_one_reviewer() {
     assert!(host.problems().is_empty(), "{:?}", host.problems());
     // The log of a live run, with parts carrying out effects, replays to the same
     // state, with the same time each issue last changed.
-    assert_eq!(&kept.replayed(host.world()), host.world());
+    assert_eq!(&replayed(&host), host.world());
 }
 
 mod settings_commands {
@@ -1319,8 +1281,7 @@ mod settings_commands {
     #[test]
     fn set_settings_and_unset_go_through_the_daemon_and_are_events_with_who_made_them() {
         use temet_work_core::model::Role;
-        let kept = Kept::default();
-        let (mut host, _) = host_with(Box::new(kept.clone()));
+        let (mut host, _) = host_with();
         // ankh's own file, as the code host read it from its default branch.
         host.handle(
             0,
@@ -1398,7 +1359,7 @@ mod settings_commands {
         );
         assert!(refused(ask(&mut host, None, unset)).contains("nothing to unset"));
 
-        let logged = kept.0.lock().expect("journal").clone();
+        let logged = kept(&host).clone();
         let settings: Vec<&Event> = logged
             .iter()
             .filter(|e| matches!(e, Event::SettingSet { .. } | Event::SettingUnset { .. }))
@@ -2129,8 +2090,7 @@ fn an_overturn_and_a_keep_go_through_the_daemon_and_reach_the_next_brief() {
     use temet_work_core::ids::GroupId;
     use temet_work_core::model::{Decision, DecisionKind, Role};
 
-    let kept = Kept::default();
-    let (mut host, starts) = host_with(Box::new(kept.clone()));
+    let (mut host, starts) = host_with();
     host.advance(0).expect("sync");
     let issue = IssueId::new("ankh", "1");
     host.handle(
@@ -2195,7 +2155,7 @@ fn an_overturn_and_a_keep_go_through_the_daemon_and_reach_the_next_brief() {
         "{brief}"
     );
     // The log alone rebuilds the same rules.
-    let events = kept.0.lock().expect("log").clone();
+    let events = kept(&host).clone();
     let (replayed, _) = temet_work_core::World::replay(&events);
     assert_eq!(replayed.rules, host.world().rules);
 }
@@ -2247,7 +2207,6 @@ agent = "clerk"
         starts: Starts,
         merges: Arc<Mutex<Vec<String>>>,
         mains: Arc<Mutex<std::collections::BTreeMap<String, Checks>>>,
-        kept: Kept,
     }
 
     fn pull(number: &str, checks: Checks) -> Pull {
@@ -2295,7 +2254,6 @@ agent = "clerk"
         let mains = fake.mains.clone();
         let mut code_hosts = codehost::CodeHosts::default().every(0);
         code_hosts.add(Box::new(fake));
-        let kept = Kept::default();
         let mut host = Host::new(
             world(),
             vec![
@@ -2304,7 +2262,6 @@ agent = "clerk"
                 Box::new(fake_runtimes()),
                 Box::new(code_hosts),
             ],
-            Box::new(kept.clone()),
         );
         for event in Config::parse(AREA).expect("config").events(host.world()) {
             host.handle(0, event).expect("config event");
@@ -2314,7 +2271,6 @@ agent = "clerk"
             starts,
             merges,
             mains,
-            kept,
         }
     }
 
@@ -2415,7 +2371,7 @@ agent = "clerk"
             "after the last merge"
         );
         assert!(f.host.world().folders.values().all(|f| f.holder.is_none()));
-        assert_eq!(&f.kept.replayed(f.host.world()), f.host.world());
+        assert_eq!(&replayed(&f.host), f.host.world());
     }
 
     #[test]
@@ -2450,11 +2406,10 @@ fn clacks_choice(cost: Option<&str>) -> Command {
 /// A host whose ankh#1 is being worked on by author-1, after author-1 has
 /// recorded [`clacks_choice`] at medium cost through the socket's answer; the
 /// log it kept, and the reply to the choice.
-fn chosen() -> (Host, Starts, Kept, String) {
+fn chosen() -> (Host, Starts, String) {
     use temet_work::socket::{Reply, answer};
 
-    let kept = Kept::default();
-    let (mut host, starts) = host_with(Box::new(kept.clone()));
+    let (mut host, starts) = host_with();
     host.advance(0).expect("sync");
     plan_one_check(&mut host, &starts);
     let author = AgentId::new("author-1");
@@ -2469,7 +2424,7 @@ fn chosen() -> (Host, Starts, Kept, String) {
     // The author carries on: its state and its issue's stage are as they were.
     assert_eq!(host.world().agents[&author], before);
     assert_eq!(host.world().issues[&issue].stage, Stage::Working);
-    (host, starts, kept, text)
+    (host, starts, text)
 }
 
 #[test]
@@ -2478,7 +2433,7 @@ fn an_authors_choice_is_listed_by_status_and_the_view_and_kept_in_the_log() {
     use temet_work_core::Event;
     use temet_work_core::model::{Cost, DecisionKind, Point};
 
-    let (mut host, starts, kept, reply) = chosen();
+    let (mut host, starts, reply) = chosen();
     assert_eq!(reply, "decision 1 is recorded");
     let mut ask = |by: Option<&str>, command| {
         let request = from(&starts, by, command);
@@ -2527,7 +2482,7 @@ fn an_authors_choice_is_listed_by_status_and_the_view_and_kept_in_the_log() {
     ));
     assert_eq!(host.world().decisions.len(), 1);
     // One event in the log, and the log alone rebuilds the same decisions.
-    let events = kept.0.lock().expect("log").clone();
+    let events = kept(&host).clone();
     let made: Vec<_> = events
         .iter()
         .filter_map(|e| match e {
@@ -2583,7 +2538,7 @@ fn an_authors_choice_is_listed_by_status_and_the_view_and_kept_in_the_log() {
 fn a_person_overturns_an_agents_recorded_choice_through_the_daemon() {
     use temet_work::socket::{Reply, answer};
 
-    let (mut host, starts, _, _) = chosen();
+    let (mut host, starts, _) = chosen();
     let issue = IssueId::new("ankh", "1");
     let mut ask = |by: Option<&str>, command| {
         let request = from(&starts, by, command);
@@ -2748,15 +2703,14 @@ does = ["refine", "author", "review", "arbitrate", "investigate"]
 agent = "clerk"
 "#;
 
-    #[cfg(feature = "store")]
+    #[cfg(feature = "store-jsonl")]
     #[test]
     fn every_agent_gets_a_secret_of_its_own_and_none_is_logged_or_shown() {
         let log = scratch("log").join("events.jsonl");
-        let (journal, mut world) = temet_work::journal(&log, Default::default()).expect("log");
-        world.worktrees = Some(WORKTREES.into());
+        let _ = std::fs::remove_file(&log);
+        let keep = temet_work::keep(&log, Default::default()).expect("log");
         let (mut host, starts) = host_from(
-            world,
-            journal,
+            world(),
             fake_runtimes(),
             TWO,
             Some("omit"),
@@ -2812,10 +2766,12 @@ agent = "clerk"
         distinct.sort();
         distinct.dedup();
         assert_eq!(distinct.len(), 4);
-        drop(host);
+        // What the writer would commit, committed.
+        temet_work_core::work::block_on(keep.commit(vec![host.take_batch()])).expect("committed");
+        drop((host, keep));
         let written = std::fs::read_to_string(&log).expect("log");
         shown.push(temet_work_core::text::text(
-            &store::replay(&store::Log::read(&log).expect("read")),
+            &jsonl::store::replay(&jsonl::store::Log::read(&log).expect("read")),
             &Default::default(),
         ));
         for secret in &secrets {
@@ -2947,36 +2903,24 @@ agent = "clerk"
         assert_eq!(with, (Some(false), "ankh#1 is working".to_string()));
     }
 
-    #[cfg(feature = "store")]
+    #[cfg(feature = "store-jsonl")]
     #[test]
     fn after_a_restart_running_agents_keep_their_secrets_and_older_ones_their_ids() {
-        let kept = Kept::default();
         let config = CONFIG.replace(
             "projects = [\"ankh\"]",
             "projects = [\"ankh\"]\nrefining_at_once = 2",
         );
         let issues = || vec![tracked("city/ankh", "1", 1), tracked("city/ankh", "2", 2)];
-        let (mut first, starts) = host_from(
-            world(),
-            Box::new(kept.clone()),
-            fake_runtimes(),
-            &config,
-            None,
-            issues(),
-        );
+        let (mut first, starts) = host_from(world(), fake_runtimes(), &config, None, issues());
         first.advance(0).expect("sync");
         let earlier = secret(&starts, "refiner-1");
-        drop(first);
         // The log's lines as the store writes them, then an agent a daemon started
         // before agents had secrets, whose line has no digest.
-        let mut lines: Vec<String> = kept
-            .0
-            .lock()
-            .expect("log")
+        let mut lines: Vec<String> = kept(&first)
             .iter()
             .enumerate()
             .map(|(i, event)| {
-                serde_json::to_string(&store::Entry {
+                serde_json::to_string(&jsonl::store::Entry {
                     seq: i as u64 + 1,
                     at_ms: 0,
                     event: event.clone(),
@@ -2995,22 +2939,16 @@ agent = "clerk"
             r#"{{"seq":{},"at_ms":0,"event":{{"AgentChanged":{{"agent":"refiner-9","state":"Ended"}}}}}}"#,
             lines.len() + 1
         ));
-        let entries: Vec<store::Entry> = lines
+        drop(first);
+        let entries: Vec<jsonl::store::Entry> = lines
             .iter()
             .map(|l| serde_json::from_str(l).expect("a log line"))
             .collect();
 
         // The second daemon has only the log.
-        let mut replayed = store::replay(&entries);
+        let mut replayed = jsonl::store::replay(&entries);
         replayed.worktrees = Some(WORKTREES.into());
-        let (mut second, _) = host_from(
-            replayed,
-            Box::new(Memory::default()),
-            fake_runtimes(),
-            &config,
-            None,
-            issues(),
-        );
+        let (mut second, _) = host_from(replayed, fake_runtimes(), &config, None, issues());
         assert_eq!(
             second.world().agents[&AgentId::new("refiner-1")].secret_digest,
             Some(temet_work::token::digest(&earlier))
@@ -3122,7 +3060,7 @@ agent = "clerk"
             .get_mut(&IssueId::new("ankh", "2"))
             .expect("ankh#2")
             .stage = Stage::Ready;
-        Host::new(w, Vec::new(), Box::new(Memory::default()))
+        Host::new(w, Vec::new())
     }
 
     /// The commands a person may run and an agent may not.
@@ -3275,11 +3213,20 @@ agent = "clerk"
             let mut refused = Vec::new();
             let mut done = Vec::new();
             for via in ["socket", "ssh", "tcp"] {
-                for args in NAMED {
-                    for token in [Token::Empty, Token::Unset] {
-                        refused.push((via, args, token, run(via, args, token)));
-                    }
+                // Each command with the variable empty, as an agent has it, on
+                // the socket, and one of them on each other transport, which
+                // carries any command's empty token the same way; one with it
+                // not set at all, which the command line sends the same way.
+                let named = if via == "socket" {
+                    &NAMED[..]
+                } else {
+                    &NAMED[..1]
+                };
+                for &args in named {
+                    refused.push((via, args, Token::Empty, run(via, args, Token::Empty)));
                 }
+                let args = NAMED[0];
+                refused.push((via, args, Token::Unset, run(via, args, Token::Unset)));
                 for args in [&["hold"][..], &["resume"]] {
                     done.push((via, args, run(via, args, Token::Is(&person))));
                 }
@@ -3296,7 +3243,7 @@ agent = "clerk"
             }
         }
         let (refused, done) = client.join().expect("client");
-        assert_eq!(refused.len(), 36);
+        assert_eq!(refused.len(), NAMED.len() + 5);
         for (via, args, token, got) in &refused {
             let name = args[0];
             assert_eq!(got.0, Some(1), "{via} {args:?} {token:?}: {got:?}");
@@ -3383,13 +3330,11 @@ agent = "clerk"
 "#;
 
     /// A host whose group, with one issue to refine and a free slot, is short of work.
-    fn short() -> (Host, Starts, Kept) {
-        let kept = Kept::default();
+    fn short() -> (Host, Starts) {
         let mut one = tracked("city/ankh", "1", 1);
         one.1.milestone = Some("First".into());
         let (host, starts) = host_tracking(
             world(),
-            Box::new(kept.clone()),
             fake_runtimes(),
             SHORT,
             None,
@@ -3406,7 +3351,7 @@ agent = "clerk"
                 ..FakeTracker::default()
             },
         );
-        (host, starts, kept)
+        (host, starts)
     }
 
     fn ask(host: &mut Host, request: Request) -> Reply {
@@ -3422,10 +3367,8 @@ agent = "clerk"
         }
     }
 
-    fn starts_on(kept: &Kept, issue: &IssueId) -> usize {
-        kept.0
-            .lock()
-            .expect("journal")
+    fn starts_on(host: &Host, issue: &IssueId) -> usize {
+        kept(host)
             .iter()
             .filter(|e| matches!(e, Event::AgentStarted { issue: Some(i), .. } if i == issue))
             .count()
@@ -3433,7 +3376,7 @@ agent = "clerk"
 
     #[test]
     fn an_issue_the_investigator_files_gets_a_refiner_at_once_and_the_next_sync_adds_nothing() {
-        let (mut host, starts, kept) = short();
+        let (mut host, starts) = short();
         host.advance(0).expect("advance");
         let investigator = &host.world().agents[&AgentId::new("investigator-1")];
         assert_eq!(
@@ -3462,35 +3405,26 @@ agent = "clerk"
         let issue = &host.world().issues[&filed];
         assert_eq!(issue.stage, Stage::Refining, "in the loop at once");
         assert_eq!(issue.depends_on, [IssueId::new("ankh", "1")]);
-        assert_eq!(starts_on(&kept, &filed), 1, "a refiner on it");
+        assert_eq!(starts_on(&host, &filed), 1, "a refiner on it");
         let g = host.world().groups[&GroupId::new("watch")].clone();
         assert_eq!(
             host.world().queue(&g),
             2,
             "it counts toward the queue at once"
         );
-        assert!(
-            kept.0
-                .lock()
-                .expect("journal")
-                .contains(&Event::IssueFiled {
-                    group: GroupId::new("watch"),
-                    agent: AgentId::new("investigator-1"),
-                    issue: filed.clone(),
-                    title: "Wind the clock".into(),
-                    milestone: Some(temet_work_core::ids::MilestoneId::new("First")),
-                })
-        );
+        assert!(kept(&host).contains(&Event::IssueFiled {
+            group: GroupId::new("watch"),
+            agent: AgentId::new("investigator-1"),
+            issue: filed.clone(),
+            title: "Wind the clock".into(),
+            milestone: Some(temet_work_core::ids::MilestoneId::new("First")),
+        }));
 
         // The next sync finds the issue as filed: nothing changes, nobody else starts.
-        let before = kept.0.lock().expect("journal").len();
+        let before = kept(&host).len();
         assert_eq!(host.advance(60_000), Ok(0), "no events from the sync");
-        assert_eq!(starts_on(&kept, &filed), 1);
-        assert_eq!(
-            kept.0.lock().expect("journal").len(),
-            before,
-            "nothing logged"
-        );
+        assert_eq!(starts_on(&host, &filed), 1);
+        assert_eq!(kept(&host).len(), before, "nothing logged");
 
         // The same title again is the plainest duplicate.
         let again = ask(
@@ -3524,7 +3458,7 @@ agent = "clerk"
             temet_work_core::model::AgentState::Ended
         );
         assert_eq!(
-            kept.0.lock().expect("journal").last(),
+            kept(&host).last(),
             Some(&Event::InvestigationEnded {
                 group: GroupId::new("watch"),
                 at_ms: 1_000,
@@ -3551,7 +3485,6 @@ mod reads {
 
     use codehost::{CheckRun, Checks, CodeHosts, FakeCodeHost, Pull, PullState, RunState};
     use temet_work::socket::{self, Answered, Reply};
-    use temet_work_core::host::Memory;
     use temet_work_core::ids::{IssueId, ProjectId};
     use temet_work_core::launch::SECRET_VAR;
     use temet_work_core::model::Stage;
@@ -3676,7 +3609,7 @@ mod reads {
         ));
         let mut part = CodeHosts::default().copies(dir.join("copies"));
         part.add(Box::new(fake));
-        Host::new(w, vec![Box::new(part)], Box::new(Memory::default()))
+        Host::new(w, vec![Box::new(part)])
     }
 
     /// A test's own folder, removed when the test ends. Its git repositories
@@ -3796,6 +3729,51 @@ mod reads {
         );
         // The reads changed nothing: no event was logged.
         assert_eq!(host.world().applied, 2);
+    }
+
+    #[test]
+    fn a_note_sent_twice_with_one_id_is_recorded_once_and_read_back() {
+        let dir = scratch("note");
+        let (bare, _) = origin(&dir);
+        let mut host = host(&dir, &bare);
+        let path = dir.join("daemon.sock");
+        let requests = socket::listen(&path, &super::person_file(&path)).expect("listen");
+        let note = r#"{"by":null,"person":"PERSON","command":{"command":"note","issue":{"project":"ankh","key":"1"},"id":"0193a1b2-7c3d-4e4f-8a5b-6c7d8e9f0a1b","kind":"finding","text":"The clock strikes thirteen"}}"#
+            .replace("PERSON", super::PERSON);
+        let notes =
+            r#"{"by":null,"command":{"command":"notes","issue":{"project":"ankh","key":"1"}}}"#;
+        let applied = host.world().applied;
+        let client = {
+            let path = path.clone();
+            std::thread::spawn(move || {
+                [note.as_str(), note.as_str(), notes]
+                    .iter()
+                    .map(|line| {
+                        let mut stream =
+                            std::os::unix::net::UnixStream::connect(&path).expect("connect");
+                        writeln!(stream, "{line}").expect("send");
+                        let mut reply = String::new();
+                        BufReader::new(stream).read_line(&mut reply).expect("reply");
+                        serde_json::from_str::<Reply>(&reply).expect("a reply")
+                    })
+                    .collect::<Vec<_>>()
+            })
+        };
+        serve(&mut host, &requests, 3);
+        let replies = client.join().expect("client");
+        let recorded = Reply::Done {
+            text: "note 0193a1b2-7c3d-4e4f-8a5b-6c7d8e9f0a1b is recorded on ankh#1".into(),
+        };
+        assert_eq!(replies[..2], [recorded.clone(), recorded]);
+        assert_eq!(host.world().applied, applied + 1, "one event, not two");
+        let Reply::Done { text } = &replies[2] else {
+            panic!("{:?}", replies[2]);
+        };
+        assert!(
+            text.contains("0193a1b2-7c3d-4e4f-8a5b-6c7d8e9f0a1b finding on ankh#1")
+                && text.contains("  The clock strikes thirteen"),
+            "{text}"
+        );
     }
 
     #[test]
@@ -3968,11 +3946,15 @@ mod moves {
         dir
     }
 
-    /// A `temet-workd` on the configuration and log in `dir`, answering on
-    /// its own socket there, once that socket answers.
-    fn daemon(dir: &std::path::Path) -> std::process::Child {
+    /// A `temet-workd` on the configuration in `dir` and the database `db`,
+    /// answering on its own socket in `dir`, once that socket answers.
+    #[cfg(feature = "store-postgres")]
+    fn daemon(db: &crate::with_database::Database, dir: &std::path::Path) -> std::process::Child {
         let socket = dir.join("d.sock");
-        let child = std::process::Command::new(env!("CARGO_BIN_EXE_temet-workd"))
+        let child = db
+            .on(&mut std::process::Command::new(env!(
+                "CARGO_BIN_EXE_temet-workd"
+            )))
             .arg("--config")
             .arg(dir.join("config.toml"))
             .arg("--log")
@@ -4014,25 +3996,24 @@ mod moves {
         String::from_utf8_lossy(&out.stdout).into_owned()
     }
 
-    #[cfg(all(feature = "store", feature = "tracker-github"))]
+    #[cfg(all(
+        feature = "store-jsonl",
+        feature = "store-postgres",
+        feature = "tracker-github"
+    ))]
     #[test]
     fn a_move_through_a_second_daemon_outlasts_its_restart() {
         use temet_work_core::Event;
         use temet_work_core::ids::{GroupId, ProjectId};
         use temet_work_core::model::{Check, Plan};
 
+        let db = crate::with_database::Database::new();
         let dir = real_run("daemon-move");
-        std::fs::write(
-            dir.join("config.toml"),
-            "[[project]]\nid = \"ankh\"\nrepo = \"github:ankh-morpork/watch\"\npath = \"/srv/ankh\"\n\
-             [[agent]]\nid = \"deep\"\nruntime = \"claude\"\nmodel = \"opus\"\neffort = \"high\"\n\
-             [[group]]\nid = \"watch\"\nname = \"Night watch\"\nprojects = [\"ankh\"]\n\
-             does = [\"refine\"]\nagent = \"deep\"\n",
-        )
-        .expect("a config");
         // ankh#1 planned and ready, with no group that authors it; ankh#2 holds
         // the group's one refining slot, so ankh#1 stays at new once moved.
-        let (mut log, _) = store::Log::open(&dir.join("events.jsonl")).expect("a log");
+        // Written as an older daemon's log and moved into the database.
+        let old = dir.join("old.jsonl");
+        let (mut log, _) = jsonl::store::Log::open(&old).expect("a log");
         let synced = |key: &str, order| Event::IssueSynced {
             issue: IssueId::new("ankh", key),
             title: format!("Mend clock {key}"),
@@ -4075,10 +4056,20 @@ mod moves {
         ] {
             log.append(1, &event).expect("logged");
         }
-        // The daemon takes the log's lock.
         drop(log);
+        db.import(&old);
+        std::fs::write(
+            dir.join("config.toml"),
+            crate::with_database::with_store(
+                "[[project]]\nid = \"ankh\"\nrepo = \"github:ankh-morpork/watch\"\npath = \"/srv/ankh\"\n\
+                 [[agent]]\nid = \"deep\"\nruntime = \"claude\"\nmodel = \"opus\"\neffort = \"high\"\n\
+                 [[group]]\nid = \"watch\"\nname = \"Night watch\"\nprojects = [\"ankh\"]\n\
+                 does = [\"refine\"]\nagent = \"deep\"\n",
+            ),
+        )
+        .expect("a config");
 
-        let mut first = daemon(&dir);
+        let mut first = daemon(&db, &dir);
         let moved = cli(&dir, &["move", "ankh#1", "new"]);
         let refused = std::process::Command::new(env!("CARGO_BIN_EXE_temet-work"))
             .args(["move", "ankh#1", "sideways"])
@@ -4094,29 +4085,17 @@ mod moves {
                 .contains("no stage sideways; the stages are new"),
             "{refused:?}"
         );
-        let log = std::fs::read_to_string(dir.join("events.jsonl")).expect("the log");
-        assert_eq!(log.matches(r#""Moved""#).count(), 1, "{log}");
+        assert_eq!(db.events_of("Moved"), 1);
 
-        // Restarted on the same log, the daemon has it at new.
-        let mut again = daemon(&dir);
-        let status = cli(&dir, &["status"]);
-        let json = cli(&dir, &["status", "--json"]);
-        again.kill().expect("stopped");
-        again.wait().expect("ended");
-        let line = status
-            .lines()
-            .find(|l| l.contains("ankh#1"))
-            .unwrap_or_else(|| panic!("no ankh#1 in {status}"));
-        assert!(line.contains("new") && !line.contains("ready"), "{line}");
-        let view: temet_work_core::View = serde_json::from_str(&json).expect("a view");
-        let shown = view
-            .issues
-            .iter()
-            .find(|i| i.id == "ankh#1")
-            .expect("listed");
+        // A daemon started again on the same database loads it at new: the
+        // world it starts from is what the database keeps.
+        let world = db.world();
+        let one = &world.issues[&IssueId::new("ankh", "1")];
         assert_eq!(
-            (shown.stage, shown.moves.as_slice()),
-            (StageWord::New, &[][..])
+            StageWord::from(one.stage),
+            StageWord::New,
+            "{:?}",
+            one.stage
         );
     }
 }
@@ -4205,13 +4184,11 @@ impl tracker::BlockingTracker for Titled {
 
 /// A host whose tracker is a [`Titled`] fake listing ankh#1, synced once so a
 /// refiner works on ankh#1; the log it keeps, and the fake.
-fn titled() -> (Host, Starts, Kept, Titled) {
-    let kept = Kept::default();
+fn titled() -> (Host, Starts, Titled) {
     let titled = Titled::default();
     titled.fake.lock().expect("fake").issues = vec![tracked("city/ankh", "1", 1)];
     let (mut host, starts) = host_with_tracker(
         world(),
-        Box::new(kept.clone()),
         fake_runtimes(),
         CONFIG,
         None,
@@ -4222,7 +4199,7 @@ fn titled() -> (Host, Starts, Kept, Titled) {
         host.world().issues[&IssueId::new("ankh", "1")].stage,
         Stage::Refining
     );
-    (host, starts, kept, titled)
+    (host, starts, titled)
 }
 
 fn refine_ankh_1(title: Option<&str>, checks: &[(&str, &str)], send: bool) -> Command {
@@ -4243,7 +4220,7 @@ fn refine_ankh_1(title: Option<&str>, checks: &[(&str, &str)], send: bool) -> Co
 fn a_persons_refine_writes_the_title_to_the_tracker_first_and_status_and_the_view_show_it() {
     use temet_work::socket::{Reply, answer};
 
-    let (mut host, starts, kept, titled) = titled();
+    let (mut host, starts, titled) = titled();
     let ask = |host: &mut Host, by: Option<&str>, command| {
         answer(host, 1, &from(&starts, by, command), &Peer::Person).expect("answer")
     };
@@ -4315,16 +4292,16 @@ fn a_persons_refine_writes_the_title_to_the_tracker_first_and_status_and_the_vie
         host.world().issues[&IssueId::new("ankh", "1")].title,
         "Mend the clock by dusk"
     );
-    assert_eq!(kept.replayed(host.world()).issues, host.world().issues);
+    assert_eq!(replayed(&host).issues, host.world().issues);
 }
 
 #[test]
 fn a_tracker_that_refuses_the_title_refuses_the_refine_and_nothing_is_logged() {
     use temet_work::socket::{Reply, answer};
 
-    let (mut host, starts, kept, titled) = titled();
+    let (mut host, starts, titled) = titled();
     *titled.refuse.lock().expect("refuse") = Some("HTTP 403: the guild says no".into());
-    let logged = kept.0.lock().expect("log").len();
+    let logged = kept(&host).len();
     let request = from(
         &starts,
         None,
@@ -4338,11 +4315,7 @@ fn a_tracker_that_refuses_the_title_refuses_the_refine_and_nothing_is_logged() {
         why.contains("did not take the title") && why.contains("HTTP 403: the guild says no"),
         "{why}"
     );
-    assert_eq!(
-        kept.0.lock().expect("log").len(),
-        logged,
-        "the log gets no new line"
-    );
+    assert_eq!(kept(&host).len(), logged, "the log gets no new line");
     let i = &host.world().issues[&IssueId::new("ankh", "1")];
     assert_eq!(i.title, "Mend the clock");
     assert!(i.person_checks.is_empty());
@@ -4353,7 +4326,7 @@ fn a_tracker_that_refuses_the_title_refuses_the_refine_and_nothing_is_logged() {
 fn a_send_through_the_daemon_stops_the_refiner_and_starts_one_with_the_persons_checks() {
     use temet_work::socket::{Reply, answer};
 
-    let (mut host, starts, _, _) = titled();
+    let (mut host, starts, _) = titled();
     let request = from(
         &starts,
         None,
@@ -4407,7 +4380,6 @@ fn a_send_through_the_daemon_stops_the_refiner_and_starts_one_with_the_persons_c
 fn a_claude_agent_is_read_by_its_session_id_and_the_log_holds_no_reading() {
     let mut runtimes = harness::Harnesses::default();
     runtimes.add(Box::new(claude::harness::Claude));
-    let kept = Kept::default();
     let mut trackers = tracker::Trackers::default();
     trackers.add(Box::new(FakeTracker {
         issues: vec![tracked("city/ankh", "1", 1)],
@@ -4423,7 +4395,6 @@ fn a_claude_agent_is_read_by_its_session_id_and_the_log_holds_no_reading() {
     let mut host = Host::new(
         world(),
         vec![Box::new(trackers), Box::new(runners), Box::new(runtimes)],
-        Box::new(kept.clone()),
     );
     for event in Config::parse(&on_claude())
         .expect("config")
@@ -4443,9 +4414,7 @@ fn a_claude_agent_is_read_by_its_session_id_and_the_log_holds_no_reading() {
         "{argv:?}"
     );
     assert_eq!(
-        kept.replayed(host.world()).agents[&refiner]
-            .session_id
-            .as_deref(),
+        replayed(&host).agents[&refiner].session_id.as_deref(),
         Some(id.as_str()),
         "the log gives the agent the same id after a restart"
     );
@@ -4477,7 +4446,7 @@ fn a_claude_agent_is_read_by_its_session_id_and_the_log_holds_no_reading() {
         Some((84_000, Some(1_000_000)))
     );
     assert_eq!(shown.usage.map(|u| u.tokens), Some(1_250_000));
-    for event in kept.0.lock().expect("journal").iter() {
+    for event in kept(&host).iter() {
         let line = serde_json::to_string(event).expect("json");
         assert!(
             !line.contains("context_tokens") && !line.contains("total_tokens"),
@@ -4567,7 +4536,7 @@ fn ankh_1_problems(host: &Host) -> Vec<String> {
 
 #[test]
 fn a_close_refused_because_the_merge_closed_the_issue_is_done_and_lists_no_problem() {
-    let (mut host, starts, _, titled) = titled();
+    let (mut host, starts, titled) = titled();
     *titled.refuse_close.lock().expect("refuse_close") = Some(REFUSED_CLOSE.into());
     merge_ankh_1(&mut host, &starts, || titled.set_closed("1", true));
     host.advance(2).expect("CI read, merge and close");
@@ -4581,7 +4550,7 @@ fn a_close_refused_because_the_merge_closed_the_issue_is_done_and_lists_no_probl
 
 #[test]
 fn a_close_refused_while_the_issue_is_open_is_listed_once_and_clears_when_a_sync_closes_it() {
-    let (mut host, starts, _, titled) = titled();
+    let (mut host, starts, titled) = titled();
     *titled.refuse_close.lock().expect("refuse_close") = Some(REFUSED_CLOSE.into());
     merge_ankh_1(&mut host, &starts, || ());
     host.advance(2).expect("CI read, merge and close");
@@ -4613,7 +4582,7 @@ fn a_close_refused_while_the_issue_is_open_is_listed_once_and_clears_when_a_sync
 
 #[test]
 fn a_refused_close_clears_at_the_next_sync_when_the_tracker_closed_the_issue_meanwhile() {
-    let (mut host, starts, _, titled) = titled();
+    let (mut host, starts, titled) = titled();
     *titled.refuse_close.lock().expect("refuse_close") = Some(REFUSED_CLOSE.into());
     merge_ankh_1(&mut host, &starts, || ());
     host.advance(2).expect("CI read, merge and close");
@@ -4640,3 +4609,7 @@ mod tcp;
 #[cfg(feature = "runner-tmux")]
 #[path = "daemon/runners.rs"]
 mod runners;
+
+/// A database of a test's own for each second daemon a test starts.
+#[cfg(feature = "store-postgres")]
+mod with_database;

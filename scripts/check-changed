@@ -35,6 +35,11 @@ SHARED_FILES = {"Cargo.toml", "Cargo.lock", "deny.toml", "rust-toolchain", "rust
                 "clippy.toml", "rustfmt.toml", ".github/workflows/ci.yml",
                 "scripts/check-changed", "scripts/check-mixes", "scripts/test-budget"}
 SHARED_DIRS = (".cargo/", ".config/")
+# The crate whose tests need the PostgreSQL test server, and the scripts that run it,
+# which a change tests through that crate. The root package's tests need it too: the
+# daemon they start keeps its state there.
+DATABASE_CRATE = "postgres"
+DATABASE_SCRIPTS = ("scripts/test-postgres", "scripts/postgres-server")
 ROOT_INPUTS = ("src/", "tests/", "build.rs")
 
 
@@ -90,6 +95,8 @@ def plan(files, crates, integration=False):
             continue
         owner = max((n for n, c in crates.items() if c["folder"] and f.startswith(c["folder"])),
                     key=lambda n: len(crates[n]["folder"]), default=None)
+        if owner is None and f in DATABASE_SCRIPTS and DATABASE_CRATE in crates:
+            owner = DATABASE_CRATE
         if owner is None and f.startswith(ROOT_INPUTS):
             owner = root
         if owner is None:
@@ -119,6 +126,8 @@ def plan(files, crates, integration=False):
         "mixes": full or manifests or root in touched,
         "deny": full or manifests,
         "app": app,
+        "database": DATABASE_CRATE in crates
+        and (full or DATABASE_CRATE in affected or root in affected),
         "reasons": reasons,
     }
 
@@ -160,7 +169,7 @@ def main():
 
     if a.github_output:
         with open(a.github_output, "a") as out:
-            for k in ("rust", "full", "mixes", "deny", "app"):
+            for k in ("rust", "full", "mixes", "deny", "app", "database"):
                 print(f"{k}={'true' if p[k] else 'false'}", file=out)
             print(f"packages={' '.join(args_for(p))}", file=out)
     if a.plan or a.github_output:
@@ -169,11 +178,16 @@ def main():
             print("crates: " + ("the whole workspace" if p["full"] else " ".join(p["packages"])))
         print("mixes: %s, cargo deny: %s, desktop app: %s" % tuple(
             "yes" if p[k] else "no" for k in ("mixes", "deny", "app")))
+        if p["database"]:
+            print("test database: scripts/test-postgres up, as the postgres crate or the root "
+                  "package is tested")
         return 0
 
     ok = True
     if p["rust"]:
         pkgs = args_for(p)
+        if p["database"]:
+            ok &= run(["scripts/test-postgres", "up"])
         ok &= run(["cargo", "clippy", *pkgs, "--all-features", "--all-targets", "--", "-D", "warnings"])
         ok &= run(["cargo", "nextest", "run", *pkgs, "--all-features"])
         if p["mixes"]:

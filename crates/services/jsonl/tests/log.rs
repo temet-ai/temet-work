@@ -3,10 +3,20 @@
 use std::io::Write;
 use std::path::PathBuf;
 
-use store::{Log, StoreError, replay};
-use temet_work_core::ids::{FolderId, GroupId, IssueId, MachineId, MilestoneId, ProjectId};
-use temet_work_core::model::Plan;
-use temet_work_core::{Event, World};
+use jsonl::store::{Entry, Log, LogError as StoreError};
+
+/// The world `entries` replay to, checked to be the world a daemon starts from
+/// the objects the store keeps of it: every log these tests read, rules,
+/// decisions and older shapes among them, goes through a start.
+fn replay(entries: &[Entry]) -> World {
+    let world = jsonl::store::replay(entries);
+    let started = World::from_loaded(world.objects(), Default::default());
+    assert_eq!(started, world, "a start from the kept objects");
+    world
+}
+use store::core::ids::{FolderId, GroupId, IssueId, MachineId, MilestoneId, ProjectId};
+use store::core::model::Plan;
+use store::core::{Event, World};
 
 /// A fresh log path for one test, under the target folder cargo gives tests.
 fn path(name: &str) -> PathBuf {
@@ -106,8 +116,8 @@ fn replaying_the_log_gives_the_same_state_and_change_times_as_applying_the_event
 
 #[test]
 fn replaying_the_log_gives_the_same_rules_section_after_a_restart() {
-    use temet_work_core::ids::{AgentId, DecisionId, GroupId, RuleId};
-    use temet_work_core::model::{Decision, DecisionKind, Measure, Rule, RuleState, Tally};
+    use store::core::ids::{AgentId, DecisionId, GroupId, RuleId};
+    use store::core::model::{Decision, DecisionKind, Measure, Rule, RuleState, Tally};
     let rule = |id, state| Rule {
         id: RuleId(id),
         text: "Which connection? Prefer: second. Why: legacy breaks channels".into(),
@@ -188,13 +198,13 @@ fn replaying_the_log_gives_the_same_rules_section_after_a_restart() {
     assert_eq!(replayed.rules[&RuleId(1)].state, RuleState::Kept);
     assert_eq!(replayed.rules[&RuleId(2)].state, RuleState::Reverted);
     assert!(
-        temet_work_core::text::text(&replayed, &Default::default()).contains(
+        store::core::text::text(&replayed, &Default::default()).contains(
             "; trial over 1 issues: 1 overturned and 3 review rounds, against 1 and 1 in the 1 before"
         )
     );
     let none = Default::default();
-    let live = temet_work_core::text::text(&World::replay(&all).0, &none);
-    let after = temet_work_core::text::text(&replayed, &none);
+    let live = store::core::text::text(&World::replay(&all).0, &none);
+    let after = store::core::text::text(&replayed, &none);
     assert_eq!(live, after);
     assert!(
         after.contains("1 kept: Which connection? Prefer: second."),
@@ -291,8 +301,8 @@ fn pull_requests_by_repository_survive_the_log() {
 #[test]
 fn an_agent_started_before_secrets_reads_with_no_digest_runtime_or_model_and_each_survives_the_log()
 {
-    use temet_work_core::ids::AgentId;
-    use temet_work_core::sender::Digest;
+    use store::core::ids::AgentId;
+    use store::core::sender::Digest;
     let p = path("agent-digest");
     // As a daemon wrote it before agents had secrets, runtimes or models on record.
     let old = r#"{"seq":1,"at_ms":0,"event":{"AgentStarted":{"agent":"author-1","group":"watch","role":"Author","issue":{"project":"ankh","key":"1"},"machine":"local","folder":"ankh-1"}}}"#;
@@ -307,7 +317,7 @@ fn an_agent_started_before_secrets_reads_with_no_digest_runtime_or_model_and_eac
     let event = Event::AgentStarted {
         agent: AgentId::new("reviewer-1"),
         group: GroupId::new("watch"),
-        role: temet_work_core::model::Role::Reviewer,
+        role: store::core::model::Role::Reviewer,
         issue: Some(IssueId::new("ankh", "1")),
         machine: MachineId::new("local"),
         folder: None,
@@ -330,8 +340,8 @@ fn an_agent_started_before_secrets_reads_with_no_digest_runtime_or_model_and_eac
 
 #[test]
 fn replaying_the_log_keeps_whether_an_ended_agent_had_lost_its_program() {
-    use temet_work_core::ids::AgentId;
-    use temet_work_core::model::{AgentState, Role, Stage};
+    use store::core::ids::AgentId;
+    use store::core::model::{AgentState, Role, Stage};
     let p = path("agent-lost");
     let author = AgentId::new("author-1");
     let mut events = events();
@@ -382,8 +392,8 @@ fn replaying_the_log_keeps_whether_an_ended_agent_had_lost_its_program() {
 
 #[test]
 fn replaying_the_log_keeps_a_resumed_session_and_when_it_was_lost() {
-    use temet_work_core::ids::AgentId;
-    use temet_work_core::model::{AgentState, Role};
+    use store::core::ids::AgentId;
+    use store::core::model::{AgentState, Role};
     const SESSION: &str = "1b4e28ba-2fa1-41d2-883f-0016d3cca427";
     const HOUR: u64 = 60 * 60 * 1000;
     let p = path("agent-resumed");
@@ -467,8 +477,8 @@ fn replaying_the_log_keeps_a_resumed_session_and_when_it_was_lost() {
 
 #[test]
 fn replaying_the_log_keeps_an_agent_whose_terminal_never_started_ended_and_counted_nowhere() {
-    use temet_work_core::ids::AgentId;
-    use temet_work_core::model::{AgentState, Role};
+    use store::core::ids::AgentId;
+    use store::core::model::{AgentState, Role};
     let p = path("agent-not-started");
     let author = AgentId::new("author-1");
     let mut events = events();
@@ -508,8 +518,8 @@ fn replaying_the_log_keeps_an_agent_whose_terminal_never_started_ended_and_count
 
 #[test]
 fn replaying_the_log_keeps_an_agents_limit_and_the_reset_it_was_continued_after() {
-    use temet_work_core::ids::AgentId;
-    use temet_work_core::model::{AgentState, Role};
+    use store::core::ids::AgentId;
+    use store::core::model::{AgentState, Role};
     let p = path("agent-limit");
     let author = AgentId::new("author-1");
     let limited = Event::AgentChanged {
@@ -568,7 +578,7 @@ fn replaying_the_log_keeps_an_agents_limit_and_the_reset_it_was_continued_after(
 
 #[test]
 fn replaying_an_investigation_gives_the_same_state_as_applying_its_events() {
-    use temet_work_core::ids::AgentId;
+    use store::core::ids::AgentId;
     let watch = GroupId::new("watch");
     let me = AgentId::new("investigator-1");
     let mut all = events();
@@ -643,10 +653,10 @@ fn an_older_logs_group_replays_with_the_default_queue_low_and_investigate_every(
 
 #[test]
 fn replaying_the_log_gives_the_same_check_states_replies_and_point_states_as_applying_them() {
-    use temet_work_core::Command;
-    use temet_work_core::Verdict;
-    use temet_work_core::ids::AgentId;
-    use temet_work_core::model::{Check, CheckState, PointState, Role};
+    use store::core::Command;
+    use store::core::Verdict;
+    use store::core::ids::AgentId;
+    use store::core::model::{Check, CheckState, PointState, Role};
 
     let issue = IssueId::new("ankh", "1");
     let started = |agent: &str, role| Event::AgentStarted {
@@ -711,7 +721,7 @@ fn replaying_the_log_gives_the_same_check_states_replies_and_point_states_as_app
     let mut written = Vec::new();
     let mut live = World::default();
     let mut record = |live: &mut World, e: &Event| {
-        let entry = store::Entry {
+        let entry = jsonl::store::Entry {
             seq: written.len() as u64 + 1,
             at_ms: 1_795_000_000_000 + 60_000 * written.len() as u64,
             event: e.clone(),
@@ -732,6 +742,7 @@ fn replaying_the_log_gives_the_same_check_states_replies_and_point_states_as_app
                 &mut live,
                 &Event::Told {
                     issue: issue.clone(),
+                    upto: 0,
                 },
             );
         }
@@ -767,7 +778,7 @@ fn replaying_the_log_gives_the_same_check_states_replies_and_point_states_as_app
 
 #[test]
 fn a_persons_refine_survives_the_log_and_replays_to_the_same_state() {
-    use temet_work_core::model::{Check, Stage};
+    use store::core::model::{Check, Stage};
     let p = path("refined");
     let (mut log, _) = Log::open(&p).expect("open");
     let mut events = events();
@@ -812,7 +823,7 @@ fn a_persons_assign_and_unassign_and_a_moved_agents_brief_survive_the_log_and_re
     let p = path("assign");
     let (mut log, _) = Log::open(&p).expect("open");
     let issue = |key: &str| IssueId::new("ankh", key);
-    let agent = |id: &str| temet_work_core::ids::AgentId::new(id);
+    let agent = |id: &str| store::core::ids::AgentId::new(id);
     let reader = |id: &str, role, key: &str| Event::AgentStarted {
         agent: agent(id),
         group: GroupId::new("watch"),
@@ -835,8 +846,8 @@ fn a_persons_assign_and_unassign_and_a_moved_agents_brief_survive_the_log_and_re
             order: 2,
             closed: false,
         },
-        reader("refiner-1", temet_work_core::model::Role::Refiner, "2"),
-        reader("refiner-2", temet_work_core::model::Role::Refiner, "3"),
+        reader("refiner-1", store::core::model::Role::Refiner, "2"),
+        reader("refiner-2", store::core::model::Role::Refiner, "3"),
     ]);
     let person = [
         Event::Assigned {
@@ -870,15 +881,14 @@ fn a_persons_assign_and_unassign_and_a_moved_agents_brief_survive_the_log_and_re
 }
 
 #[test]
-fn a_batch_written_through_the_journal_reads_back_after_one_sync() {
-    use temet_work_core::Journal;
+fn a_batch_written_then_synced_once_reads_back() {
     let path = path("batch");
     let (mut log, _) = Log::open(&path).expect("open");
     for (i, e) in events().iter().enumerate() {
-        Journal::append(&mut log, i as u64, e).expect("append");
+        log.write(i as u64, e).expect("write");
     }
-    Journal::sync(&mut log).expect("sync");
-    Journal::sync(&mut log).expect("a second sync has nothing to do");
+    log.sync().expect("sync");
+    log.sync().expect("a second sync has nothing to do");
     drop(log);
     let read = Log::read(&path).expect("read");
     assert_eq!(read.len(), events().len());
@@ -918,7 +928,7 @@ fn an_older_log_from_when_temet_work_deployed_replays_with_its_deploys_changing_
             matches!(
                 e.event,
                 Event::Moved {
-                    stage: temet_work_core::model::Stage::Done,
+                    stage: store::core::model::Stage::Done,
                     ..
                 }
             ),
@@ -944,7 +954,7 @@ fn an_older_log_from_when_temet_work_deployed_replays_with_its_deploys_changing_
 /// on temet-ai/temet-work#306, and replay into the world's writes.
 #[test]
 fn write_lines_keep_their_published_shape() {
-    use temet_work_core::write::{Progress, Write, Written};
+    use store::core::write::{Progress, Write, Written};
     let p = path("writes");
     let (mut log, _) = Log::open(&p).expect("open");
     let events = [

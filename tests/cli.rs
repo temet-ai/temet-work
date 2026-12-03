@@ -27,7 +27,8 @@ fn at_a_desktop(app: &std::path::Path) -> Command {
     command
 }
 
-/// A stand-in for the app that writes its own process group into `opened`.
+/// A stand-in for the app that marks `ran` as it starts, then writes its own
+/// process group into `opened`.
 fn stand_in_app(name: &str) -> (std::path::PathBuf, std::path::PathBuf) {
     let dir = std::path::PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(name);
     let _ = std::fs::remove_dir_all(&dir);
@@ -37,7 +38,8 @@ fn stand_in_app(name: &str) -> (std::path::PathBuf, std::path::PathBuf) {
     std::fs::write(
         &app,
         format!(
-            "#!/bin/sh\nps -o pgid= -p $$ > {}.part && mv {0}.part {0}\n",
+            "#!/bin/sh\n: > {}\nps -o pgid= -p $$ > {}.part && mv {1}.part {1}\n",
+            dir.join("ran").display(),
             opened.display()
         ),
     )
@@ -101,8 +103,10 @@ fn alone_it_lists_the_commands_to_an_agent_and_without_a_desktop() {
         assert!(out.status.success(), "{out:?}");
         assert_eq!(out.stdout, usage);
     }
-    std::thread::sleep(std::time::Duration::from_millis(100));
-    assert!(!opened.exists(), "a window was opened");
+    // A stand-in started at once marks `ran` within a few milliseconds.
+    std::thread::sleep(std::time::Duration::from_millis(30));
+    let ran = opened.with_file_name("ran");
+    assert!(!ran.exists(), "a window was opened");
 }
 
 #[test]

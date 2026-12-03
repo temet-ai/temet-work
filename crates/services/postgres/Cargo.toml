@@ -1,0 +1,26 @@
+[package]
+name = "postgres"
+description = "PostgreSQL as temet-work's store part: every SQL statement, the migrations, the pools and the listener, and the only crate that may use a database driver"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+# One feature per part this service serves, each its module of the same name.
+# All are on here; the root package turns each on with its own feature.
+[features]
+default = ["store"]
+store = ["dep:store"]
+
+[dependencies]
+# Runtime queries only: no macros, no query cache, no database at build time.
+sqlx.workspace = true
+tokio.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+store = { workspace = true, optional = true }
+
+[lints]
+workspace = true

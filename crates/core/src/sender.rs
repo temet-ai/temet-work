@@ -176,6 +176,10 @@ impl Command {
             Self::Settings { .. } => "settings",
             Self::Rule { .. } => "rule",
             Self::Choose { .. } => "choose",
+            Self::Note { .. } => "note",
+            Self::Notes { .. } => "notes",
+            Self::Timeline { .. } => "timeline",
+            Self::Decisions { .. } => "decisions",
             Self::Overturn { .. } => "overturn",
             Self::Proposal { .. } => "proposal",
             Self::Trial { .. } => "trial",
@@ -210,6 +214,9 @@ impl Command {
                 | Self::Search { .. }
                 | Self::Ci { .. }
                 | Self::Settings { .. }
+                | Self::Notes { .. }
+                | Self::Timeline { .. }
+                | Self::Decisions { .. }
         )
     }
 

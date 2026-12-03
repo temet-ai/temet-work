@@ -11,7 +11,6 @@ use std::time::{Duration, Instant};
 
 use temet_work::daemon::{Daemon, now_ms};
 use temet_work::socket::{self, Reply};
-use temet_work_core::host::Memory;
 use temet_work_core::{Command, Host, Request, View, World};
 
 /// A test's own folder, removed when the test ends: on tmpfs (`/dev/shm`)
@@ -79,13 +78,12 @@ fn start(at: &Path, config: &Path, text: &str) {
             ..World::default()
         },
         Vec::new(),
-        Box::new(Memory::default()),
     );
     temet_work::config::prepare(host.world(), config, text)
         .expect("the good file")
         .apply(&mut host, config, now_ms())
         .expect("applied");
-    let mut daemon = Daemon::new(host, now_ms);
+    let mut daemon = Daemon::new(host, temet_work::Keep::nothing(), now_ms);
     daemon.check_here(true);
     daemon
         .watch_config(config.to_path_buf(), text.to_string())

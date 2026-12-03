@@ -1,0 +1,229 @@
+//! The stream each event belongs to: an issue, a project, or the global
+//! stream for what is under neither. A store numbers each stream's events in
+//! order, and a daemon writes a stream only while it holds the claim on it or
+//! on what covers it: an issue's project covers the issue.
+
+use crate::event::Event;
+use crate::ids::{IssueId, ProjectId};
+use crate::world::World;
+
+/// What an event, or a claim, is about.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum Stream {
+    /// What is under no project: settings, rules, groups, folders, outside
+    /// clients' writes, and whether the daemon is held.
+    Global,
+    /// A project's own events: its tracker, its own file, its milestones and
+    /// its channel.
+    Project(ProjectId),
+    /// One issue's events, and those of the agents that work on it.
+    Issue(IssueId),
+}
+
+impl Stream {
+    /// The kind of stream in one word: `global`, `project` or `issue`.
+    pub fn kind(&self) -> &'static str {
+        match self {
+            Self::Global => "global",
+            Self::Project(_) => "project",
+            Self::Issue(_) => "issue",
+        }
+    }
+
+    /// Its key within its kind: empty for the global stream, the project's id,
+    /// or the issue as `project#key`.
+    pub fn key(&self) -> String {
+        match self {
+            Self::Global => String::new(),
+            Self::Project(p) => p.to_string(),
+            Self::Issue(i) => i.to_string(),
+        }
+    }
+
+    /// The stream with `kind` and `key`, as [`Stream::kind`] and
+    /// [`Stream::key`] give them. An issue's key is split at its first `#`,
+    /// since a project id holds none and an issue's tracker key may.
+    pub fn parse(kind: &str, key: &str) -> Option<Self> {
+        match kind {
+            "global" if key.is_empty() => Some(Self::Global),
+            "project" if !key.is_empty() => Some(Self::Project(ProjectId::new(key))),
+            "issue" => {
+                let (project, number) = key.split_once('#')?;
+                (!project.is_empty() && !number.is_empty())
+                    .then(|| Self::Issue(IssueId::new(project, number)))
+            }
+            _ => None,
+        }
+    }
+
+    /// The stream whose claim covers this one besides its own: an issue's
+    /// project. None for a project or the global stream.
+    pub fn covered_by(&self) -> Option<Self> {
+        match self {
+            Self::Issue(i) => Some(Self::Project(i.project.clone())),
+            _ => None,
+        }
+    }
+}
+
+impl std::fmt::Display for Stream {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Global => f.write_str("global"),
+            Self::Project(p) => write!(f, "project {p}"),
+            Self::Issue(i) => write!(f, "issue {i}"),
+        }
+    }
+}
+
+impl World {
+    /// The stream `event` belongs to, read after it is applied: an event that
+    /// names only an agent or a decision belongs to that one's issue, found in
+    /// this world, and to the global stream when it has none.
+    pub fn stream(&self, event: &Event) -> Stream {
+        use Event as E;
+        let issue = |i: &IssueId| Stream::Issue(i.clone());
+        let project = |p: &ProjectId| Stream::Project(p.clone());
+        let agent = |a| {
+            self.agents
+                .get(a)
+                .and_then(|x| x.issue.as_ref())
+                .map_or(Stream::Global, issue)
+        };
+        match event {
+            E::FolderPrepared { issue: i, .. }
+            | E::PlanWritten { issue: i, .. }
+            | E::Refined { issue: i, .. }
+            | E::PullRequestReady { issue: i, .. }
+            | E::Told { issue: i, .. }
+            | E::ReviewFinished { issue: i, .. }
+            | E::AuthorRenewed { issue: i, .. }
+            | E::ChecksFinished { issue: i, .. }
+            | E::Merged { issue: i, .. }
+            | E::Deployed { issue: i }
+            | E::Verified { issue: i, .. }
+            | E::Retried { issue: i }
+            | E::Moved { issue: i, .. }
+            | E::IssueStartedByPerson { issue: i }
+            | E::Assigned { issue: i, .. }
+            | E::Unassigned { issue: i, .. }
+            | E::Briefed { issue: i, .. }
+            | E::PullConflicts { issue: i, .. }
+            | E::IssueFiled { issue: i, .. }
+            | E::PullBranch { issue: i, .. }
+            | E::PullHead { issue: i, .. }
+            | E::PullClosed { issue: i, .. }
+            | E::MergeRefused { issue: i, .. } => issue(i),
+            E::DecisionMade { decision } => issue(&decision.issue),
+            E::NoteWritten { note } => issue(&note.issue),
+            E::DecisionOverturned { decision, .. } => self
+                .decisions
+                .get(decision)
+                .map_or(Stream::Global, |d| issue(&d.issue)),
+            E::AgentStarted { issue: i, .. } => i.as_ref().map_or(Stream::Global, issue),
+            E::AgentChanged { agent: a, .. }
+            | E::AgentNotStarted { agent: a, .. }
+            | E::SessionResumed { agent: a, .. }
+            | E::SessionNotResumed { agent: a, .. }
+            | E::SessionFound { agent: a, .. }
+            | E::Continued { agent: a, .. }
+            | E::AgentStoppedByPerson { agent: a } => agent(a),
+            E::ProjectFileRead { project: p, .. }
+            | E::ProjectRemoved { project: p }
+            | E::ProjectAdded { project: p, .. }
+            | E::ProjectCommandsSet { project: p, .. }
+            | E::MilestoneSynced { project: p, .. }
+            | E::IssueSynced {
+                issue: IssueId { project: p, .. },
+                ..
+            }
+            | E::ChannelChanged { project: p, .. } => project(p),
+            E::FolderAdded { .. }
+            | E::FolderClones { .. }
+            | E::FolderRemoved { .. }
+            | E::WorktreeRemoved { .. }
+            | E::WorktreeLeft { .. }
+            | E::SwitchBackFinished { .. }
+            | E::GroupRemoved { .. }
+            | E::LogStarted { .. }
+            | E::AreaDefined { .. }
+            | E::SettingSet { .. }
+            | E::SettingUnset { .. }
+            | E::GroupCreated { .. }
+            | E::RuleProposed { .. }
+            | E::RuleAnswered { .. }
+            | E::RuleTrialStarted { .. }
+            | E::RuleTrialEnded { .. }
+            | E::Held
+            | E::Resumed
+            | E::InvestigationStarted { .. }
+            | E::Investigated { .. }
+            | E::InvestigationEnded { .. }
+            | E::WriteAsked { .. }
+            | E::WriteDone { .. }
+            | E::WriteFailed { .. }
+            | E::MachineSet { .. } => Stream::Global,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ids::{AgentId, GroupId, MachineId};
+    use crate::model::{AgentState, Role};
+
+    #[test]
+    fn a_streams_kind_and_key_read_back() {
+        for s in [
+            Stream::Global,
+            Stream::Project(ProjectId::new("ankh")),
+            Stream::Issue(IssueId::new("ankh", "12")),
+            Stream::Issue(IssueId::new("ankh", "nowhere#5")),
+        ] {
+            assert_eq!(Stream::parse(s.kind(), &s.key()), Some(s));
+        }
+        assert_eq!(Stream::parse("issue", "ankh"), None);
+        assert_eq!(Stream::parse("global", "ankh"), None);
+    }
+
+    #[test]
+    fn an_agents_event_belongs_to_its_issue() {
+        let mut w = World::default();
+        let twelve = IssueId::new("ankh", "12");
+        let started = Event::AgentStarted {
+            agent: AgentId::new("author-1"),
+            group: GroupId::new("watch"),
+            role: Role::Author,
+            issue: Some(twelve.clone()),
+            machine: MachineId::new("local"),
+            folder: None,
+            secret_digest: None,
+            runtime: None,
+            model: None,
+            session_id: None,
+        };
+        w.apply_at(1, &started);
+        let changed = Event::AgentChanged {
+            agent: AgentId::new("author-1"),
+            state: AgentState::Idle,
+            lost: false,
+        };
+        assert_eq!(w.stream(&started), Stream::Issue(twelve.clone()));
+        assert_eq!(w.stream(&changed), Stream::Issue(twelve));
+        let stranger = Event::AgentChanged {
+            agent: AgentId::new("nobody"),
+            state: AgentState::Idle,
+            lost: false,
+        };
+        assert_eq!(w.stream(&stranger), Stream::Global);
+        assert_eq!(w.stream(&Event::Held), Stream::Global);
+        assert_eq!(
+            w.stream(&Event::ChannelChanged {
+                project: ProjectId::new("ankh"),
+                channel: crate::model::Channel::Off,
+            }),
+            Stream::Project(ProjectId::new("ankh"))
+        );
+    }
+}

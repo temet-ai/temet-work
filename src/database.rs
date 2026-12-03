@@ -1,0 +1,178 @@
+//! The daemon's database, PostgreSQL through the postgres service: where its
+//! address is (`[store] database` in the machine file), opening it for a
+//! daemon, and the commands `temet-workd migrate`, `import FILE` and `verify`.
+
+use std::path::Path;
+
+use postgres::store::{PgConnectOptions, PgStore, migrate};
+use store::Store;
+
+use crate::Catalog;
+use crate::config::Config;
+
+/// Why the daemon does not start without `[store] database`, naming the key.
+pub fn missing(config_path: &Path) -> String {
+    format!(
+        "{} has no [store] database, and the daemon keeps its state in PostgreSQL: add \
+         [store] database = \"file:PATH\" (or \"env:NAME\"), naming the file only you may read \
+         (or the environment variable) that holds the database's address, postgres://...; \
+         docs/configuration.md says how to start a database and move an event log into it",
+        config_path.display()
+    )
+}
+
+/// The database's address, from the reference `[store] database` holds: the
+/// value of the variable `env:NAME` names, or the text of the file
+/// `file:PATH` names, which only its owner may read. The error never holds
+/// the address.
+pub fn address(reference: &str) -> Result<String, String> {
+    let found = if let Some(name) = reference.strip_prefix("env:") {
+        std::env::var(name)
+            .map_err(|_| format!("[store] database names the variable {name}, which is not set"))?
+    } else if let Some(path) = reference.strip_prefix("file:") {
+        let path = Path::new(path);
+        let meta = std::fs::metadata(path).map_err(|e| {
+            format!(
+                "[store] database names {}, which cannot be read: {}",
+                path.display(),
+                e.kind()
+            )
+        })?;
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            let mode = meta.permissions().mode() & 0o777;
+            if mode & 0o077 != 0 {
+                return Err(format!(
+                    "{} holds the database's password and can be read or changed by others than \
+                     its user (mode {mode:04o}): chmod 600 {}",
+                    path.display(),
+                    path.display()
+                ));
+            }
+        }
+        std::fs::read_to_string(path).map_err(|e| {
+            format!(
+                "[store] database names {}, which cannot be read: {}",
+                path.display(),
+                e.kind()
+            )
+        })?
+    } else {
+        return Err("[store] database takes env:NAME or file:PATH".into());
+    };
+    let found = found.trim();
+    if found.is_empty() {
+        return Err(format!("{reference} holds no address"));
+    }
+    Ok(found.to_string())
+}
+
+/// The connection options of the database `config` names, refused when it
+/// names none.
+pub fn options(config: &Config, config_path: &Path) -> Result<PgConnectOptions, String> {
+    let reference = config
+        .store_database
+        .as_deref()
+        .ok_or_else(|| missing(config_path))?;
+    postgres::store::options(&address(reference)?).map_err(|e| e.to_string())
+}
+
+/// Who this daemon is in the database, as its claims and events name it: the
+/// machine file's `daemon_host`, else the machine's name. The same across
+/// restarts, so a daemon that starts again takes its own claims back at once.
+pub fn daemon_id(config: &Config) -> String {
+    config.daemon_host.clone().unwrap_or_else(|| {
+        rustix::system::uname()
+            .nodename()
+            .to_string_lossy()
+            .into_owned()
+    })
+}
+
+/// The store for `daemon`, once the database has every migration this build
+/// has. Called on the daemon's runtime.
+pub async fn open(options: &PgConnectOptions, daemon: &str) -> Result<PgStore, String> {
+    migrate::ready(options).await.map_err(|e| e.to_string())?;
+    PgStore::open_with(options, daemon).map_err(|e| e.to_string())
+}
+
+/// `temet-workd migrate`: applies the migrations the database lacks, and says
+/// which.
+pub async fn migrate(options: &PgConnectOptions) -> Result<String, String> {
+    let applied = migrate::migrate(options).await.map_err(|e| e.to_string())?;
+    Ok(if applied.is_empty() {
+        "the database has every migration this build has\n".into()
+    } else {
+        format!("applied {}\n", applied.join(", "))
+    })
+}
+
+/// `temet-workd import FILE`: moves the event log at `file` into the
+/// database, in one transaction, and says what it holds. The database must
+/// hold no event yet. The daemon that writes the log must be stopped first, or
+/// what it writes after the read is not moved.
+#[cfg(feature = "store-jsonl")]
+pub async fn import(
+    options: &PgConnectOptions,
+    file: &Path,
+    daemon: &str,
+    catalog: Catalog,
+) -> Result<String, String> {
+    let store = open(options, daemon).await?;
+    let entries = jsonl::store::Log::read(file).map_err(|e| format!("{}: {e}", file.display()))?;
+    let events: Vec<(u64, temet_work_core::Event)> =
+        entries.into_iter().map(|e| (e.at_ms, e.event)).collect();
+    let (batches, world) = store::history::import_batches(&events, catalog);
+    store.import(batches).await.map_err(|e| e.to_string())?;
+    let open = world
+        .issues
+        .values()
+        .filter(|i| i.stage != temet_work_core::model::Stage::Done)
+        .count();
+    Ok(format!(
+        "imported {} events from {}: {} issues, {} of them open, {} agents and {} projects; \
+         run temet-workd verify to check them\n",
+        events.len(),
+        file.display(),
+        world.issues.len(),
+        open,
+        world.agents.len(),
+        world.projects.len()
+    ))
+}
+
+/// `temet-workd verify`: replays every event the database keeps and compares
+/// what they replay to with the objects it holds. Gives the report, and
+/// whether they agree.
+pub async fn verify(
+    options: &PgConnectOptions,
+    daemon: &str,
+    catalog: Catalog,
+) -> Result<(String, bool), String> {
+    let store = open(options, daemon).await?;
+    let found = store::history::verify(&store, catalog)
+        .await
+        .map_err(|e| e.to_string())?;
+    let mut out = format!(
+        "replayed {} events against {} objects\n",
+        found.events, found.objects
+    );
+    if !found.retained.is_empty() {
+        out.push_str(&format!(
+            "{} objects differ because retention let go of the events behind them, as it \
+             should: {}\n",
+            found.retained.len(),
+            found.retained.join(", ")
+        ));
+    }
+    if found.agrees() {
+        out.push_str("the database holds what its events replay to\n");
+    } else {
+        out.push_str(&format!(
+            "{} objects differ from what the events replay to: {}\n",
+            found.differs.len(),
+            found.differs.join(", ")
+        ));
+    }
+    Ok((out, found.agrees()))
+}

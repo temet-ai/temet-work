@@ -35,6 +35,10 @@ pub struct Config {
     /// clients on other machines that hold its token (`crate::token`). Read
     /// when the daemon starts.
     pub listen: Option<std::net::SocketAddr>,
+    /// Where the database's address is, from `[store] database`: `env:NAME` or
+    /// `file:PATH`. Read when the daemon starts; a daemon without it does not
+    /// start.
+    pub store_database: Option<String>,
     /// Where the read-only status page is served, as an address and port; no
     /// page and no open port when none. Read at start only.
     pub web: Option<std::net::SocketAddr>,
@@ -501,6 +505,35 @@ fn word(v: &toml::Value, at: &str) -> Result<String, String> {
     }
 }
 
+/// `[store]` as written: a table whose one key, `database`, says where the
+/// database's address is, as `env:NAME` or `file:PATH`, never the address,
+/// which carries a password.
+fn store(v: &toml::Value) -> Result<Option<String>, String> {
+    let table = v
+        .as_table()
+        .ok_or("[store] is a table: [store] database = \"file:PATH\"")?;
+    let mut database = None;
+    for (key, value) in table {
+        if key != "database" {
+            return Err(files::unknown(File::Machine, "store", key));
+        }
+        let text = value
+            .as_str()
+            .ok_or("[store] database takes env:NAME or file:PATH in quotes")?;
+        let named = |rest: Option<&str>| rest.is_some_and(|r| !r.trim().is_empty());
+        if !(named(text.strip_prefix("env:")) || named(text.strip_prefix("file:"))) {
+            return Err(
+                "[store] database takes env:NAME or file:PATH, the environment variable or the \
+                 file that holds the database's address, never the address itself: it carries \
+                 a password"
+                    .into(),
+            );
+        }
+        database = Some(text.to_string());
+    }
+    Ok(database)
+}
+
 /// `listen` as written: an address and a port, such as `100.64.0.2:7420` or
 /// `[fd7a::1]:7420`. A host name is refused, so the daemon listens on the
 /// address a person chose and no other.
@@ -709,6 +742,7 @@ impl Config {
             match key.as_str() {
                 "daemon_host" => config.daemon_host = Some(word(value, "daemon_host")?),
                 "listen" => config.listen = Some(listen(value)?),
+                "store" => config.store_database = store(value)?,
                 "web" => {
                     let text = word(value, "web")?;
                     config.web = Some(text.parse().map_err(|e| {

@@ -54,6 +54,38 @@ pub const LOST_PER_START: u64 = 3;
 /// minutes of its resume is likely what loses it.
 pub const RESUME_LOST_WITHIN_MS: u64 = 5 * 60 * 1000;
 
+/// What a world counts so the ids it hands out are never handed out twice.
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct Counters {
+    /// How many agents of each role it has started.
+    #[serde(default)]
+    pub agents: BTreeMap<Role, u64>,
+    /// The highest decision number made.
+    #[serde(default)]
+    pub last_decision: u64,
+}
+
+impl World {
+    /// Whether `a` is open work, which a store loads, and the status text and
+    /// the view list: every agent but one that has ended on a done issue.
+    pub fn open_agent(&self, a: &crate::model::Agent) -> bool {
+        a.state != crate::model::AgentState::Ended || !self.done(a.issue.as_ref())
+    }
+
+    /// Whether `issue` names a done issue.
+    pub fn done(&self, issue: Option<&IssueId>) -> bool {
+        issue
+            .and_then(|i| self.issues.get(i))
+            .is_some_and(|i| i.stage == Stage::Done)
+    }
+
+    /// The number the next decision takes.
+    pub fn next_decision(&self) -> u64 {
+        let held = self.decisions.keys().next_back().map_or(0, |d| d.0);
+        self.decision_number(held.max(self.counters.last_decision) + 1)
+    }
+}
+
 /// Everything the loop knows.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct World {
@@ -192,6 +224,25 @@ pub struct World {
     /// reviewer builds ([`World::settle_slots`]). Built from events alone, so a
     /// replay gives out the same slots.
     pub slot_holders: BTreeMap<IssueId, MachineId>,
+    /// The done issues whose plan and review rounds the store keeps but this
+    /// world was not loaded with ([`crate::objects::HeldOut`]): nothing the
+    /// loop decides reads them, and `temet-work issue` reads them from the
+    /// store. A reopen drops an issue from it, and the store drops what it
+    /// held. Empty for a world replayed from events.
+    pub held_out: BTreeMap<IssueId, crate::objects::HeldOut>,
+    /// How many agents of each role it has started, and the highest decision
+    /// number made, so new ones are numbered on when a store loads only
+    /// running agents and open issues' decisions.
+    pub counters: Counters,
+    /// The notes on issues ([`crate::model::Note`]), by id. A world loaded from
+    /// a store holds those of open issues; a done issue's are read from the
+    /// store when a command asks.
+    pub notes: BTreeMap<String, crate::model::Note>,
+    /// The claims this daemon holds in a store it shares with other daemons
+    /// ([`crate::claims::Claims`]), put in by the daemon; not built from
+    /// events and not kept. `None` for a lone daemon, which writes and
+    /// decides everything.
+    pub claims: Option<crate::claims::Claims>,
 }
 
 /// When each issue last changed: the time of the last event after which its
@@ -211,6 +262,22 @@ impl Updated {
     /// with a time changed it.
     pub fn at(&self, issue: &IssueId) -> Option<u64> {
         self.at.get(issue).copied()
+    }
+
+    /// Sets when `issue` last changed, or forgets it: for the copy a
+    /// [`crate::objects::Snapshot`] keeps, which compares times alone.
+    pub(crate) fn set_at(&mut self, issue: &IssueId, at: Option<u64>) {
+        match at {
+            Some(at) => self.at.insert(issue.clone(), at),
+            None => self.at.remove(issue),
+        };
+    }
+
+    /// The times a store kept, with each issue marked as it is now, as after
+    /// the last event applied to it.
+    pub(crate) fn restore(at: BTreeMap<IssueId, u64>, issues: &BTreeMap<IssueId, Issue>) -> Self {
+        let marks = issues.iter().map(|(id, i)| (id.clone(), mark(i))).collect();
+        Self { at, marks }
     }
 
     /// Marks every issue as it is now, and stamps `at_ms` on each whose mark
@@ -318,7 +385,13 @@ impl World {
     /// alone. A hold applied at `at_ms` began then ([`World::held_since`]), and
     /// so did a person's stop of an agent ([`World::person_stops`]).
     pub fn apply_at(&mut self, at_ms: u64, event: &Event) -> Vec<Effect> {
-        let out = self.change(event);
+        let new_note = match event {
+            Event::NoteWritten { note } if !self.notes.contains_key(&note.id) => {
+                Some(note.id.clone())
+            }
+            _ => None,
+        };
+        let mut out = self.change(event);
         self.updated.note(&self.issues, Some(at_ms));
         self.note_activity(event, Some(at_ms));
         if *event == Event::Held && self.held_since.is_none() {
@@ -337,7 +410,23 @@ impl World {
                     w.finished_ms.get_or_insert(at_ms);
                 }
             }
+            Event::NoteWritten { note } => {
+                if let Some(n) = self.notes.get_mut(&note.id)
+                    && n.at_ms == 0
+                {
+                    n.at_ms = at_ms;
+                }
+            }
             _ => (),
+        }
+        // A new note written in a session is offered to a part that keeps
+        // session notes.
+        if let Some(n) = new_note.and_then(|id| self.notes.get(&id))
+            && n.session.is_some()
+        {
+            out.push(Effect::Noted {
+                note: Box::new(n.clone()),
+            });
         }
         if let Event::AgentStoppedByPerson { agent } = event
             && let Some(at) = self.person_stops.get_mut(agent)
@@ -699,6 +788,8 @@ impl World {
                 entry.order = *order;
                 if !*closed && entry.stage == Stage::Done && !entry.closed_by_loop {
                     // Closed in the tracker, now reopened there: work it again.
+                    // The plan and rounds it had are gone, here and in the store.
+                    self.held_out.remove(issue);
                     entry.stage = Stage::New;
                     entry.group = None;
                     entry.plan = None;
@@ -770,6 +861,9 @@ impl World {
                 model,
                 session_id,
             } => {
+                if !self.agents.contains_key(agent) {
+                    *self.counters.agents.entry(*role).or_default() += 1;
+                }
                 // An author holds its issue's folders, one per repository; an
                 // older log's author may name none of them.
                 let held = match issue.as_ref().and_then(|id| self.issues.get(id)) {
@@ -804,6 +898,7 @@ impl World {
                         session_id: session_id.clone(),
                         resumed_from: None,
                         not_started: false,
+                        heard: 0,
                     },
                 );
                 // The issue's first agent starts it, for the group it was
@@ -842,9 +937,31 @@ impl World {
                     }
                 }
             }
-            Event::Told { issue } => {
+            Event::Told { issue, upto } => {
                 if let Some(i) = self.issues.get_mut(issue) {
                     i.told = true;
+                    // The agent the stage needs heard the notes written up to
+                    // when its message was written.
+                    let role = match i.stage {
+                        Stage::Fixing { .. } => Some(Role::Author),
+                        Stage::InReview { .. } => Some(Role::Reviewer),
+                        _ => None,
+                    };
+                    let applied = if *upto == 0 { self.applied } else { *upto };
+                    if let Some(a) = role.and_then(|r| {
+                        self.agents
+                            .values_mut()
+                            .find(|a| a.role == r && a.works_on(issue))
+                    }) {
+                        a.heard = applied;
+                    }
+                }
+            }
+            Event::NoteWritten { note } => {
+                if !self.notes.contains_key(&note.id) {
+                    let mut kept = note.clone();
+                    kept.at = self.applied;
+                    self.notes.insert(kept.id.clone(), kept);
                 }
             }
             Event::AgentChanged { agent, state, lost } => {
@@ -1120,6 +1237,7 @@ impl World {
             }
             Event::DecisionMade { decision } => {
                 self.decisions.insert(decision.id, decision.clone());
+                self.counters.last_decision = self.counters.last_decision.max(decision.id.0);
                 // A choice is only recorded: the agent that made it carries on,
                 // and no stage or agent changes.
                 if let DecisionKind::Ruling { approve } = decision.kind {
@@ -2385,7 +2503,10 @@ impl World {
             return None;
         }
         let i = self.issues.get(issue)?;
-        let n = self.agents.values().filter(|a| a.role == role).count() + 1;
+        // Counted, since a store loads only running agents: the ended ones
+        // still hold their numbers.
+        let held = self.agents.values().filter(|a| a.role == role).count() as u64;
+        let n = held.max(self.counters.agents.get(&role).copied().unwrap_or(0)) + 1;
         let (machine, path) = match folder.and_then(|f| self.folders.get(f)) {
             Some(f) => (f.machine.clone(), Some(std::path::PathBuf::from(&f.path))),
             // An author runs only in the folders it holds.
@@ -2413,7 +2534,7 @@ impl World {
         let chosen = self.chosen(group, role, Some(issue));
         let resume = self.resume_of(issue, role, &machine, folder, &chosen);
         Some(Launch {
-            agent: AgentId::new(format!("{}-{n}", role.name())),
+            agent: self.agent_id(role, n),
             group: group.clone(),
             machine,
             folder: folder.cloned(),
@@ -2438,6 +2559,11 @@ impl World {
                             shared: false,
                             held,
                             notes: self.brief_notes(&self.repos_of(i), role),
+                            issue_notes: self
+                                .brief_notes_for(issue, role)
+                                .into_iter()
+                                .cloned()
+                                .collect(),
                         },
                         &self.pulled(i),
                         &self.rules_for(issue, group),

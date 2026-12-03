@@ -236,7 +236,15 @@ fn write(path: &Path, replace: bool) -> Result<Wrote, String> {
             // The mode a umask cannot widen, set again in case one narrowed it.
             f.set_permissions(std::fs::Permissions::from_mode(0o600))?;
             writeln!(f, "{token}")?;
-            f.sync_all()
+            // On disk before it is placed, so a crash leaves no empty token
+            // file. Under `TEMET_WORK_SANDBOX`, which the tests run with
+            // (`.cargo/config.toml`), it is not flushed: no test checks what
+            // a crash leaves, and the flushes were much of their time.
+            if std::env::var_os("TEMET_WORK_SANDBOX").is_some_and(|v| !v.is_empty()) {
+                Ok(())
+            } else {
+                f.sync_all()
+            }
         });
     let placed = written.and_then(|()| {
         if replace {

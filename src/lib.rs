@@ -3,20 +3,33 @@
 //! to each part it serves inside that part's block. `tests/parts.rs` checks all three.
 
 pub mod check;
+#[cfg(feature = "store")]
+pub mod claimer;
 pub mod cli;
 pub mod config;
 pub mod daemon;
+#[cfg(feature = "store-postgres")]
+pub mod database;
+#[cfg(feature = "mirror")]
+pub mod history;
 pub mod mcp;
+#[cfg(feature = "mike")]
+pub mod mike_notes;
 pub mod onboard;
+#[cfg(feature = "store")]
+pub mod shared;
 pub mod socket;
 pub mod token;
 pub mod watch;
 pub mod web;
+pub mod writer;
 
 use std::path::Path;
 
+pub use writer::Keep;
+
 use temet_work_core::host::Host;
-use temet_work_core::{Journal, Part, World};
+use temet_work_core::{Part, World};
 
 /// The parts compiled into this build, in a fixed order: the parts services
 /// plug into first, then the rest.
@@ -85,16 +98,23 @@ pub fn parts_with(log: Option<&Path>) -> Vec<Box<dyn Part>> {
         parts.push(Box::new(part));
     }
     #[cfg(feature = "store")]
-    parts.push(Box::new(store::Store));
+    parts.push(Box::new(store::Stores));
     #[cfg(feature = "mike")]
-    parts.push(Box::new(mike::Mike));
+    parts.push(Box::new(match mike_notes::Inspect::from_env() {
+        Some(api) => mike::Mike::with(std::sync::Arc::new(api)),
+        None => mike::Mike::default(),
+    }));
     #[cfg(feature = "mirror")]
     {
-        #[allow(unused_mut)]
-        let mut part = mirror::Mirrors::default();
         #[cfg(feature = "mirror-github")]
-        part.add(std::sync::Arc::new(github.mirror()));
-        parts.push(Box::new(part));
+        let service = std::sync::Arc::new(github.mirror());
+        parts.push(Box::new(mirror::global::GlobalWrites::new(move || {
+            #[allow(unused_mut)]
+            let mut part = mirror::Mirrors::default();
+            #[cfg(feature = "mirror-github")]
+            part.add(service.clone());
+            part
+        })));
     }
     #[cfg(feature = "notify")]
     {
@@ -247,48 +267,194 @@ pub fn agent_usage(runtime: &str, session: &AgentSession) -> Result<Option<Strin
     }
 }
 
-/// The daemon's host: the event log at `path` replayed onto a world that
-/// already holds what `parts` offer, so an older log's plain model is bound to
-/// the build's default runtime where the log set no global one. Readers run in
-/// `readers`, beside the log.
-pub fn start(path: &Path, parts: Vec<Box<dyn Part>>) -> Result<Host, String> {
-    let (journal, mut world) = journal(path, temet_work_core::host::catalog(&parts))?;
+/// The host on the event log at `path` (or on nothing, in a build without
+/// the log), and the store, for the writer: what tests start from. The daemon
+/// starts on the database ([`start_on`]).
+pub fn start(path: &Path, parts: Vec<Box<dyn Part>>) -> Result<(Host, Keep), String> {
+    let keep = keep(path, temet_work_core::host::catalog(&parts))?;
+    let host = start_on(&keep, path, parts)?;
+    Ok((host, keep))
+}
+
+/// The store at `path`: the event log, replayed onto a world that holds
+/// `catalog` at each load. It fails when another daemon has the log open.
+#[cfg(feature = "store-jsonl")]
+pub fn keep(path: &Path, catalog: Catalog) -> Result<Keep, String> {
+    let log = jsonl::store::LogStore::open(path, catalog).map_err(|e| e.to_string())?;
+    Ok(Keep::store(std::sync::Arc::new(log)))
+}
+
+/// The daemon's host on `keep`, started from what it loads onto a world that
+/// already holds what `parts` offer. Readers and worktrees go beside `path`,
+/// the state folder's log file, whether or not the log is the store.
+pub fn start_on(keep: &Keep, path: &Path, parts: Vec<Box<dyn Part>>) -> Result<Host, String> {
+    start_after(keep, path, parts).map(|(host, _)| host)
+}
+
+/// [`start_on`], with where the load left the events, from which a daemon
+/// that shares its store reads what other daemons commit.
+pub fn start_after(
+    keep: &Keep,
+    path: &Path,
+    parts: Vec<Box<dyn Part>>,
+) -> Result<(Host, temet_work_core::AfterLoad), String> {
+    let catalog = temet_work_core::host::catalog(&parts);
+    let loaded = temet_work_core::work::block_on(keep.load())?;
+    let from_store = loaded.is_some();
+    let after = loaded.as_ref().map(|l| l.after.clone()).unwrap_or_default();
+    let mut world = match loaded {
+        Some(loaded) => World::from_loaded(loaded, catalog),
+        None => World {
+            catalog,
+            ..World::default()
+        },
+    };
     world.readers = Some(path.with_file_name("readers"));
     world.worktrees = Some(path.with_file_name("worktrees"));
-    Ok(Host::new(world, parts, journal))
+    let mut host = Host::new(world, parts);
+    if from_store {
+        host.rows_left_in_store();
+        // The answers a daemon on this store kept with their ETags, so the
+        // first reads are conditional.
+        host.seed(&after.facts);
+    }
+    Ok((host, after))
 }
 
-/// Opens the event log at `path` and rebuilds the state from it, onto a world
-/// that holds `catalog`. A build without the store keeps events in memory, so
-/// nothing survives a restart.
-#[cfg(feature = "store")]
-pub fn journal(path: &Path, catalog: Catalog) -> Result<(Box<dyn Journal>, World), String> {
-    let (log, entries) = store::Log::open(path).map_err(|e| e.to_string())?;
-    // Each entry at the time it was logged with, so a restart gives each issue
-    // the same time it last changed.
-    let world = store::replay_onto(
-        World {
-            catalog,
-            ..World::default()
-        },
-        &entries,
-    );
-    Ok((Box::new(log), world))
+/// A daemon's start up to its claims: the host loaded from its store, and its
+/// machine file checked against what the store holds.
+pub struct Starting {
+    host: Host,
+    #[cfg_attr(not(feature = "store"), allow(dead_code))]
+    after: temet_work_core::AfterLoad,
+    prepared: config::Prepared,
 }
 
-/// Opens the event log at `path` and rebuilds the state from it, onto a world
-/// that holds `catalog`. A build without the store keeps events in memory, so
-/// nothing survives a restart.
-#[cfg(not(feature = "store"))]
-pub fn journal(path: &Path, catalog: Catalog) -> Result<(Box<dyn Journal>, World), String> {
-    let _ = path;
-    Ok((
-        Box::new(temet_work_core::host::Memory::default()),
-        World {
-            catalog,
-            ..World::default()
-        },
-    ))
+/// Loads the daemon's host from `keep` ([`start_after`]) and checks the
+/// machine file `text`, read from `config_path`, against it. A file this
+/// build cannot run with (a setting that names a runtime or runner it lacks,
+/// or a world left unable to start) is refused here ([`config::prepare`]):
+/// before the daemon claims anything or logs anything, so a refused start
+/// leaves no claim for another daemon to wait out.
+pub fn starting(
+    keep: &Keep,
+    log_path: &Path,
+    parts: Vec<Box<dyn Part>>,
+    config_path: &Path,
+    text: &str,
+) -> Result<Starting, String> {
+    let (host, after) = start_after(keep, log_path, parts)?;
+    let prepared = config::prepare(host.world(), config_path, text)?;
+    Ok(Starting {
+        host,
+        after,
+        prepared,
+    })
+}
+
+impl Starting {
+    /// The claims of a daemon whose store other daemons may share: the global
+    /// stream and its projects when no daemon holds them, and its share of the
+    /// open issues no daemon holds ([`claimer`]), which it keeps up from then
+    /// on, set on its host. A daemon on a database shares it with any other:
+    /// it decides only under the claims it takes now, before its machine
+    /// file's events, so a daemon without the global claim applies none of
+    /// them. None for a store one daemon keeps alone.
+    #[cfg(feature = "store")]
+    pub async fn share(&mut self, keep: &Keep) -> Result<Option<shared::Shared>, String> {
+        use claimer::{Claimer, Wants, boot_ms};
+        let Some(store) = keep.handle() else {
+            return Ok(None);
+        };
+        if store.daemon().is_empty() {
+            return Ok(None);
+        }
+        let mut claimer = Claimer::new(std::sync::Arc::clone(&store), boot_ms);
+        let claims = claimer.turn(&Wants::of(self.host.world())).await?;
+        if !claims.global {
+            let holder = claims
+                .others
+                .get(&temet_work_core::Stream::Global)
+                .map_or("another daemon", String::as_str);
+            eprintln!(
+                "temet-workd: {holder} holds this store's global claim, so this daemon applies \
+                 none of its machine file's settings, groups, projects or folders and starts no \
+                 investigation; it works the projects and issues it holds"
+            );
+        }
+        eprintln!(
+            "temet-workd: working as {} on {} project(s) and {} open issue(s) of this store",
+            claims.daemon,
+            claims.projects.len(),
+            claims.issues.len()
+        );
+        self.host.set_claims(Some(claims.clone()));
+        let after = std::mem::take(&mut self.after);
+        let last = shared::Shared::last_followed(&claims.daemon, &after.facts);
+        let mut shared = shared::Shared::new(claimer, claims, after, self.host.world());
+        // The syncs committed since this daemon's last commit that its rows
+        // may not hold; the loop applies them first.
+        if let Some(mut from) = last {
+            loop {
+                let page = store
+                    .events_after(from, vec!["IssueSynced".into()], 1_000)
+                    .await
+                    .map_err(|e| format!("reading the syncs since the last commit: {}", e.0))?;
+                let more = page.more && page.unread.is_none();
+                from = page.next;
+                shared.missed(self.host.world(), page);
+                if !more {
+                    break;
+                }
+            }
+        }
+        Ok(Some(shared))
+    }
+
+    /// Logs the start and applies the machine file at `config_path`: a new
+    /// log's id first, then a hold when `hold` asks for one and the store holds
+    /// none, before the file's events, since each of those places work. With
+    /// `once` the host's work runs in place, to its end; without it, the work
+    /// waits for the log to be synced and runs away from the loop
+    /// ([`Host::defer`]), the work the startup events lead to as well. Returns
+    /// the host and the settings the groups' agents replaced, which are no
+    /// longer read.
+    pub fn begin(
+        self,
+        once: bool,
+        hold: bool,
+        config_path: &Path,
+        now_ms: u64,
+    ) -> Result<(Host, Vec<String>), String> {
+        let mut host = if once { self.host } else { self.host.defer() };
+        if host.world().log.is_none() {
+            // A new log: its id labels the terminals its agents run in.
+            let id = format!("{now_ms:x}{:x}", std::process::id());
+            host.handle(now_ms, temet_work_core::Event::LogStarted { id })?;
+        }
+        if hold && !host.world().held {
+            host.handle(now_ms, temet_work_core::Event::Held)?;
+        }
+        self.prepared.apply(&mut host, config_path, now_ms)?;
+        let replaced = config::replaced(host.world());
+        Ok((host, replaced))
+    }
+}
+
+/// One round, as `temet-workd --once` runs it: each part asked once what is
+/// due, that work run here, and every event of the run committed to `keep`.
+/// Returns what `temet-work status` prints after it.
+pub fn round(host: &mut Host, keep: &Keep, now_ms: u64) -> Result<String, String> {
+    let flushed = host.flush(now_ms)?;
+    temet_work_core::work::block_on(keep.commit(vec![flushed.batch]))?;
+    Ok(temet_work_core::text::text(host.world(), host.problems()))
+}
+
+/// No store: a build without one keeps nothing between runs.
+#[cfg(not(feature = "store-jsonl"))]
+pub fn keep(path: &Path, catalog: Catalog) -> Result<Keep, String> {
+    let _ = (path, catalog);
+    Ok(Keep::nothing())
 }
 
 /// What a build's parts offer for the settings that name a service.

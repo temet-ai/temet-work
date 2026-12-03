@@ -175,9 +175,9 @@ pub struct Issue {
     pub closed_by_loop: bool,
     /// Whether the loop has known it open. One it first heard of closed, as a
     /// dependency closed before the loop knew it, was never open here, and the
-    /// status page does not list it as done. Rebuilt from the log on replay,
-    /// so it is not written out.
-    #[serde(skip)]
+    /// status page does not list it as done. Replay rebuilds it from the
+    /// events; a store keeps it in the issue's row, written only when true.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub was_open: bool,
     /// Whether one of its pull requests has merged. Reopening a done issue in
     /// the tracker clears it.
@@ -562,6 +562,15 @@ pub struct Agent {
     /// Whether its terminal never ran ([`crate::Event::AgentNotStarted`]).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub not_started: bool,
+    /// When the last next-round or fix message reached it ([`crate::event::Event::Told`]),
+    /// counted as [`Self::started`] is; 0 before any, and in older logs. A
+    /// message tells it the notes written on its issue since then.
+    #[serde(default, skip_serializing_if = "is_zero_u64")]
+    pub heard: u64,
+}
+
+fn is_zero_u64(n: &u64) -> bool {
+    *n == 0
 }
 
 /// The latest reading of the free space on the disk that holds a machine's work
@@ -1262,6 +1271,107 @@ pub struct Measured {
     pub rounds: u64,
     /// When: how many events the loop had applied by then.
     pub at: u64,
+}
+
+/// What a note records.
+#[derive(
+    Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, serde::Serialize, serde::Deserialize,
+)]
+#[serde(rename_all = "lowercase")]
+pub enum NoteKind {
+    /// What a stage came to, when its work ends.
+    Result,
+    /// Something its writer found on the way.
+    Finding,
+    /// An approach its writer dropped, and why.
+    Tried,
+    /// Where the work stands, for whoever takes it up next.
+    Handoff,
+}
+
+impl NoteKind {
+    /// Every kind, in the order a person meets them.
+    pub const ALL: [NoteKind; 4] = [Self::Result, Self::Finding, Self::Tried, Self::Handoff];
+
+    /// The kind in one lower-case word.
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Result => "result",
+            Self::Finding => "finding",
+            Self::Tried => "tried",
+            Self::Handoff => "handoff",
+        }
+    }
+
+    /// Reads a kind from its word.
+    pub fn parse(s: &str) -> Result<Self, String> {
+        Self::ALL
+            .into_iter()
+            .find(|k| k.name() == s)
+            .ok_or_else(|| {
+                format!("no note kind {s}; the kinds are result, finding, tried and handoff")
+            })
+    }
+}
+
+/// What an agent, a person or an outside client learned on an issue, kept on
+/// the issue and never edited: a later note can name one it replaces.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct Note {
+    /// Its id, a UUID its writer made before sending it, so a note sent again
+    /// after a lost answer is kept once.
+    pub id: String,
+    /// The issue it is on.
+    pub issue: IssueId,
+    /// What it records.
+    pub kind: NoteKind,
+    /// The agent that wrote it; none for a person or an outside client.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub by: Option<AgentId>,
+    /// The stage that wrote it: a loop agent's step (`refine`, `author`,
+    /// `review`, `arbitrate`); none for a person or a client.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stage: Option<String>,
+    /// The issue's latest review round when it was written; none before the
+    /// first.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub round: Option<u8>,
+    /// The id the writer's runtime knows its session by, when it has one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session: Option<String>,
+    /// The commit at the head of each of the issue's pull requests when it was
+    /// written, so a reader can read the code it was written against.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub heads: std::collections::BTreeMap<ProjectId, String>,
+    /// The note it replaces, by id.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub replaces: Option<String>,
+    /// When it was written: how many events the loop had applied by then, so
+    /// an agent that started later has a larger [`Agent::started`]. The loop
+    /// sets it as it applies the note.
+    #[serde(default)]
+    pub at: u64,
+    /// When it was written, in milliseconds since 1970: the time its event was
+    /// applied at; 0 in a world replayed without times. The loop sets it.
+    #[serde(default)]
+    pub at_ms: u64,
+    /// Its text.
+    pub text: String,
+}
+
+/// The most bytes a note's text holds: about 4,000 tokens, under 2% of a
+/// 200,000-token context. Anything longer is code or output, which a note
+/// points at with `show` and `search`.
+pub const NOTE_BYTES: usize = 16_000;
+
+impl Note {
+    /// The note's role, when a loop agent's step wrote it.
+    pub fn role(&self) -> Option<Role> {
+        self.stage
+            .as_deref()
+            .and_then(|s| Step::parse(s).ok())
+            .map(Step::role)
+    }
 }
 
 /// A line agents are to work by, proposed from a decision a person overturned.

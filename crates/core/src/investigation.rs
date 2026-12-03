@@ -364,6 +364,7 @@ impl World {
                         shared: false,
                         held: Vec::new(),
                         notes: self.brief_notes(&self.group_repos(g), Role::Investigator),
+                        issue_notes: Vec::new(),
                     },
                     &self.kept_rules(),
                 )

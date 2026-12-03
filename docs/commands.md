@@ -913,6 +913,18 @@ The parts of a brief take the room in this order:
 6. For an arbiter, the latest earlier review rounds that fit, each whole, after a line
    counting the others and naming `temet-work issue`.
 
+Before the command it ends with, every brief but an investigator's says how and when the
+agent records notes, and holds the notes on the issue its role needs: the latest `handoff` of
+an agent of its role first, then for a reviewer every note of the authors, for an arbiter
+those of the authors and the reviewers, and for a refiner of an issue sent back those of the
+refiners before it. Each note is cut at 1,000 characters with `(cut here; temet-work notes
+ISSUE prints it whole)`, the first that fit are kept, and a line counts the rest and names
+`temet-work notes ISSUE`. A next-round or fix message holds the notes others wrote on the
+issue since the agent's last message, the same way. The last reminder before an idle agent's
+session is stopped asks it for a `handoff` note. No brief or message asks an agent to write a
+result, a finding or a handoff to a file: what it learns goes in notes, which reach the next
+agent on any machine.
+
 A next-round or fix message takes its room the same way, without rules. The `ready` an
 author's brief and fix message end with lists one `--reply` for each point of the block,
 and a block takes at most 300 points, so that list stays under 10 KB; for a block of more
@@ -931,6 +943,40 @@ print the text a code host gives a point to fix that way, and briefs and `temet-
 closed` a closed issue's title. A choice keeps its question and each option on one line,
 each run of spaces and line breaks in them stored as one space, so that `status` lists
 the decision on one line and `--took` matches an option however it was wrapped.
+
+## Notes on an issue
+
+A note is what an agent, a person or an outside client learned on an issue, kept on the
+issue so whoever works on it next reads it on any machine.
+
+```
+temet-work note ISSUE --kind KIND [--replaces ID] -     the text on standard input, or a FILE
+temet-work notes ISSUE [--kind KIND] [--stage STAGE] [--after N]
+temet-work notes --search WORDS [--project PROJECT] [--kind KIND] [--after N]
+temet-work timeline ISSUE [--after N]
+temet-work decisions ISSUE [--after N]
+```
+
+`KIND` is `result` (what a stage's work came to, recorded before its last command),
+`finding` (something the next agent should know), `tried` (an approach dropped, and why) or
+`handoff` (where the work stands, before a session stops). A note's id is a version 7 UUID
+the command makes before it sends the note. When the daemon takes the note and closes the
+connection before it answers, the command sends it once more with the same id, and the
+daemon records it once. If that answer is lost too, the error gives the id, and `--id` sends
+the note again with it. `--replaces` names an earlier note on the same issue that this one
+replaces, and reads leave the replaced one out.
+
+An agent may note only on the open issue it works on, and not the same text twice; a person
+or an outside client may note on any open issue. A done issue takes no notes. A note holds at
+most 16,000 bytes of text: for code or output, point at it with `temet-work show` or `search`.
+The daemon refuses a note it cannot keep and says why.
+
+`notes` prints an issue's notes in the order they were written, done or open, with each one's
+writer, stage, round, session and the heads of the issue's pull requests when it was written.
+`--search` finds notes on any issue whose text holds every word, newest first. `timeline`
+prints what happened to an issue, one event a line, and `decisions` the decisions made on it.
+Each prints at most 50 rows and 64 KiB, and ends with the `--after` for the next page when
+there is more. `temet-work issue` lists an issue's notes, each cut to its first line.
 
 ## Overturning a decision
 

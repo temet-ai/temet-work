@@ -3,8 +3,6 @@
 //! no worse than as many issues the group merged before, else reverted. A
 //! person's keep or drop wins over either.
 
-use std::sync::{Arc, Mutex};
-
 use super::*;
 use crate::command::Command;
 use crate::effect::Effect;
@@ -648,20 +646,6 @@ fn status_shows_issues_left_on_trial_and_a_finished_trials_numbers() {
     assert!(status(&run).contains("  1 kept: "), "{}", status(&run));
 }
 
-/// A journal the test reads after the host has taken it.
-#[derive(Clone, Default)]
-struct Shared(Arc<Mutex<Vec<Event>>>);
-
-impl crate::host::Journal for Shared {
-    fn append(&mut self, _at_ms: u64, event: &Event) -> Result<(), String> {
-        self.0
-            .lock()
-            .map_err(|e| e.to_string())?
-            .push(event.clone());
-        Ok(())
-    }
-}
-
 #[test]
 fn the_host_ends_a_trial_in_the_batch_of_its_last_merge() {
     let mut run = before();
@@ -676,14 +660,13 @@ fn the_host_ends_a_trial_in_the_batch_of_its_last_merge() {
         last += 1;
     }
     let (world, _) = World::replay(&run.log[..last]);
-    let journal = Shared::default();
-    let mut host = crate::host::Host::new(world, Vec::new(), Box::new(journal.clone()));
+    let mut host = crate::host::Host::new(world, Vec::new());
     host.handle(0, run.log[last].clone()).expect("logged");
-    let logged = journal.0.lock().expect("journal").clone();
+    let logged = host.logged();
     assert!(
         logged
             .iter()
-            .any(|e| matches!(e, Event::RuleTrialEnded { kept: true, .. })),
+            .any(|(_, e)| matches!(e, Event::RuleTrialEnded { kept: true, .. })),
         "{logged:?}"
     );
     assert_eq!(host.world().rules[&RuleId(1)].state, RuleState::Kept);

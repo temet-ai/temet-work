@@ -109,7 +109,7 @@ fn main() -> ExitCode {
             return ExitCode::from(2);
         }
     };
-    match transport.send(&request) {
+    match socket::send_request(transport.as_ref(), &request) {
         Ok(Reply::Done { text }) => output(text.trim_end()),
         Ok(Reply::Refused { why }) => {
             eprintln!("refused: {why}");
@@ -509,7 +509,7 @@ fn mcp(args: &[String]) -> ExitCode {
             return ExitCode::from(2);
         }
     };
-    let mut send = |r: &temet_work_core::Request| transport.send(r);
+    let mut send = |r: &temet_work_core::Request| socket::send_request(transport.as_ref(), r);
     let mut out = std::io::stdout().lock();
     for line in std::io::stdin().lock().lines() {
         let Ok(line) = line else { break };

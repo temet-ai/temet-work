@@ -1,0 +1,30 @@
+#!/usr/bin/env bash
+# The test server: the PostgreSQL container the postgres service's tests, its measurements
+# and a branch's real runs use, never the live one.
+#
+#   scripts/test-postgres up      start it when it is not running (scripts/check-changed and CI do)
+#   scripts/test-postgres down    stop it and remove it with its data
+#   scripts/test-postgres url     print the address the tests read from TEMET_WORK_TEST_DATABASE
+#
+# It is temet-work-test-pg on 127.0.0.1:5433, made by scripts/postgres-server with --trust
+# and --no-flush, so it writes nothing to disk before a commit returns and its timings say
+# nothing about a real server's, and the tests sign in as the superuser postgres: each test makes a database of its own from
+# a template and drops it after.
+set -euo pipefail
+
+name=temet-work-test-pg
+port=5433
+here=$(cd "$(dirname "$0")" && pwd)
+
+case "${1:-}" in
+up) "$here/postgres-server" "$name" "$port" --trust --no-flush ;;
+down)
+    docker rm -f "$name" >/dev/null 2>&1 || true
+    docker volume rm "$name-data" >/dev/null 2>&1 || true
+    ;;
+url) printf 'postgres://postgres@127.0.0.1:%s/postgres\n' "$port" ;;
+*)
+    printf 'usage: scripts/test-postgres up|down|url\n' >&2
+    exit 2
+    ;;
+esac

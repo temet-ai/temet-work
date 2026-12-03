@@ -15,6 +15,12 @@ pub const USAGE: &str = "\
 temet-work                                  a person at a desktop: opens the app's window
 temet-work status [--json]                  the state as text, or with --json as data
 temet-work issue ISSUE                      one issue in full, with its text from the last sync
+temet-work note ISSUE --kind KIND -         records a note on an open issue, its text on standard input:
+                                            KIND is result, finding, tried or handoff
+temet-work notes ISSUE [--kind K] [--stage S]  the notes on an issue, done or open
+temet-work notes --search WORDS [--project P] [--kind K]  the notes on any issue holding WORDS
+temet-work timeline ISSUE                   what happened to an issue, one event a line
+temet-work decisions ISSUE                  the decisions made on an issue, done or open
 temet-work closed GROUP                     every issue a person closed where GROUP takes issues from
 temet-work screen AGENT                     what an agent's terminal shows now
 temet-work change ISSUE [PROJECT] [--by-commit]
@@ -459,6 +465,61 @@ pub fn request(
         "status" if json => Command::View,
         "status" => Command::Status,
         "issue" => Command::Issue { issue: issue()? },
+        "note" => {
+            let (rest, kind) = take(args, "--kind")?;
+            let (rest, replaces) = take(&rest, "--replaces")?;
+            let (rest, id) = take(&rest, "--id")?;
+            let kind = kind
+                .ok_or_else(|| "note needs --kind result, finding, tried or handoff".to_string())?;
+            let issue = rest.get(1).map(String::as_str).ok_or("missing ISSUE")?;
+            let issue = IssueId::parse(issue).ok_or_else(|| {
+                format!("{issue} is not an issue; write project#key, such as radar#44")
+            })?;
+            let from = rest.get(2).map(String::as_str).ok_or(
+                "missing the note's text: give - and send it on standard input, or a FILE",
+            )?;
+            Command::Note {
+                issue,
+                // Made once here, so a resend after a lost answer records the note once.
+                id: id.map_or_else(fresh_id, Ok)?,
+                kind,
+                text: read(Path::new(from))?,
+                replaces,
+            }
+        }
+        "notes" => {
+            let (rest, kind) = take(args, "--kind")?;
+            let (rest, stage) = take(&rest, "--stage")?;
+            let (rest, search) = take(&rest, "--search")?;
+            let (rest, project) = take(&rest, "--project")?;
+            let (rest, after) = take(&rest, "--after")?;
+            let issue = match rest.get(1) {
+                Some(s) => Some(IssueId::parse(s).ok_or_else(|| {
+                    format!("{s} is not an issue; write project#key, such as radar#44")
+                })?),
+                None => None,
+            };
+            Command::Notes {
+                issue,
+                kind,
+                stage,
+                search,
+                project: project.map(ProjectId::new),
+                after,
+            }
+        }
+        "timeline" | "decisions" => {
+            let (rest, after) = take(args, "--after")?;
+            let s = rest.get(1).map(String::as_str).ok_or("missing ISSUE")?;
+            let issue = IssueId::parse(s).ok_or_else(|| {
+                format!("{s} is not an issue; write project#key, such as radar#44")
+            })?;
+            if name == "timeline" {
+                Command::Timeline { issue, after }
+            } else {
+                Command::Decisions { issue, after }
+            }
+        }
         "closed" => Command::Closed {
             group: GroupId::new(arg(1, "GROUP")?),
         },
@@ -625,6 +686,33 @@ pub fn request(
         other => return Err(format!("no command {other}\n\n{USAGE}")),
     };
     Ok(Request::new(by, command))
+}
+
+/// A new note's id: a version 7 UUID, the milliseconds since 1970 in its first
+/// six bytes and the system's random source in the rest, so ids sort by when
+/// they were made.
+pub(crate) fn fresh_id() -> Result<String, String> {
+    use std::io::Read;
+    let mut b = [0u8; 16];
+    std::fs::File::open("/dev/urandom")
+        .and_then(|mut f| f.read_exact(&mut b))
+        .map_err(|e| format!("making the note's id: {e}"))?;
+    let ms = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_err(|e| format!("making the note's id: {e}"))?
+        .as_millis();
+    b[..6].copy_from_slice(&ms.to_be_bytes()[10..]);
+    b[6] = (b[6] & 0x0f) | 0x70;
+    b[8] = (b[8] & 0x3f) | 0x80;
+    let hex: String = b.iter().map(|x| format!("{x:02x}")).collect();
+    Ok(format!(
+        "{}-{}-{}-{}-{}",
+        &hex[0..8],
+        &hex[8..12],
+        &hex[12..16],
+        &hex[16..20],
+        &hex[20..32]
+    ))
 }
 
 #[cfg(test)]
@@ -1357,5 +1445,18 @@ pub(crate) mod tests {
                 .is_err_and(|e| e.contains("temet-work status"))
         );
         assert!(request(&args("plan ankh#1 x.yaml"), None, no_files).is_err());
+    }
+
+    #[test]
+    fn a_notes_id_is_a_version_7_uuid_that_sorts_by_when_it_was_made() {
+        let first = fresh_id().expect("an id");
+        std::thread::sleep(std::time::Duration::from_millis(2));
+        let second = fresh_id().expect("an id");
+        for id in [&first, &second] {
+            assert!(temet_work_core::notes::is_uuid(id), "{id}");
+            assert_eq!(&id[14..15], "7", "{id}");
+            assert!(matches!(&id[19..20], "8" | "9" | "a" | "b"), "{id}");
+        }
+        assert!(first < second, "{first} {second}");
     }
 }

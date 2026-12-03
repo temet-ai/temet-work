@@ -8,6 +8,7 @@
 pub mod activity;
 mod assign;
 pub mod brief;
+pub mod claims;
 pub mod command;
 pub mod disk;
 pub mod effect;
@@ -21,7 +22,9 @@ pub mod investigation;
 pub mod launch;
 pub mod model;
 mod moves;
+pub mod notes;
 pub mod notice;
+pub mod objects;
 pub mod placement;
 pub mod public;
 pub mod refine;
@@ -30,6 +33,7 @@ pub mod sender;
 pub mod settings;
 pub mod socket;
 mod stages;
+pub mod stream;
 pub mod text;
 pub mod trial;
 pub mod view;
@@ -37,13 +41,16 @@ pub mod work;
 pub mod world;
 pub mod write;
 
+pub use claims::Claims;
 pub use command::{At, Command, Request};
 pub use effect::Effect;
 pub use event::{Event, Verdict};
-pub use host::{Host, Journal, Outcome, Performed, Reported};
+pub use host::{Batch, Host, Outcome, Performed, Reported};
+pub use objects::{AfterLoad, Changes, Loaded, Object, ObjectKey};
 pub use public::PublicView;
 pub use reply::Reply;
 pub use sender::{Digest, Peer, Sender};
+pub use stream::Stream;
 pub use view::View;
 pub use work::{Due, Note, Wake, Work};
 pub use world::World;
@@ -225,4 +232,32 @@ pub trait Part: Send {
     fn delivers_notices(&self) -> bool {
         false
     }
+
+    /// What the part keeps of its services' last answers that a daemon taking
+    /// its work over, or starting again, should start from: a tracker's issue
+    /// texts with their ETags, so its first requests are conditional. Each
+    /// call gives those kept or dropped since the last; a daemon that shares
+    /// its store keeps them in the store's facts ([`crate::Batch::facts`]) and
+    /// gives them back at start ([`crate::Host::seed`]). None for a part that
+    /// keeps nothing.
+    fn kept(&mut self) -> Vec<Fact> {
+        Vec::new()
+    }
+
+    /// Starts the part from `facts`, the kept answers of every part, as the
+    /// store gave them back; a part takes those of its own kinds.
+    fn seed(&mut self, facts: &[Fact]) {
+        let _ = facts;
+    }
+}
+
+/// One kept answer of a part's service ([`Part::kept`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Fact {
+    /// What it is, naming its part and service, as `tracker fake`.
+    pub kind: String,
+    /// Which answer, within its kind: a request's address.
+    pub key: String,
+    /// The answer as JSON text, with its ETag; none when the part dropped it.
+    pub body: Option<String>,
 }

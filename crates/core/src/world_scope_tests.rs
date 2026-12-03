@@ -215,7 +215,10 @@ fn an_issue_in_review_moved_out_starts_nothing_until_it_moves_back() {
     // A running reviewer is not told of a new round.
     let mut w = in_review();
     w.apply(&block(1));
-    w.apply(&Event::Told { issue: issue("1") });
+    w.apply(&Event::Told {
+        issue: issue("1"),
+        upto: 0,
+    });
     w.apply(&moved("1", "m9"));
     assert_eq!(w.apply(&pull_ready()), vec![]);
     assert!(!waited_on(&w, "reviewer-1"));
@@ -235,7 +238,10 @@ fn an_issue_in_review_moved_out_starts_nothing_until_it_moves_back() {
         w.apply(&block(round));
         w.apply(&pull_ready());
     }
-    w.apply(&Event::Told { issue: issue("1") });
+    w.apply(&Event::Told {
+        issue: issue("1"),
+        upto: 0,
+    });
     w.apply(&moved("1", "m9"));
     assert!(waited_on(&w, "reviewer-1"), "it finishes its review");
     assert_eq!(w.apply(&block(3)), vec![], "no arbiter");
@@ -274,7 +280,10 @@ fn an_issue_being_fixed_moved_out_is_not_told_or_nudged_until_it_moves_back() {
     // An author that heard its fixes before the move finishes them.
     let mut w = in_review();
     w.apply(&block(1));
-    w.apply(&Event::Told { issue: issue("1") });
+    w.apply(&Event::Told {
+        issue: issue("1"),
+        upto: 0,
+    });
     w.apply(&moved("1", "m9"));
     assert!(waited_on(&w, "author-1"));
 }
@@ -404,7 +413,10 @@ fn an_arbiter_that_ruled_is_stopped_and_not_waited_on_when_its_paused_issue_retu
         }),
         "its step is done once its ruling is in: {effects:?}"
     );
-    w.apply(&Event::Told { issue: issue("1") });
+    w.apply(&Event::Told {
+        issue: issue("1"),
+        upto: 0,
+    });
     w.apply(&pull_ready());
     assert_eq!(stage(&w, "1"), Stage::InReview { round: 4 });
     w.apply(&moved("1", "m9"));

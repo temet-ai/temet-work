@@ -132,7 +132,10 @@ fn a_short_machine_starts_no_reviewer_or_arbiter_but_tells_the_reviewer_that_run
 #[test]
 fn a_running_author_on_a_short_machine_still_hears_its_fixes() {
     let mut w = in_review();
-    w.apply(&Event::Told { issue: issue("1") });
+    w.apply(&Event::Told {
+        issue: issue("1"),
+        upto: 0,
+    });
     limit(&mut w, "morpork", 20);
     free(&mut w, "morpork", 0);
     let block = verdict(

@@ -61,14 +61,20 @@ fn working() -> World {
 /// Issue 1 being fixed after a block in round 1, author-1 told of it.
 fn fixing() -> World {
     let mut w = in_review();
-    w.apply(&Event::Told { issue: issue("1") });
+    w.apply(&Event::Told {
+        issue: issue("1"),
+        upto: 0,
+    });
     w.apply(&verdict(
         1,
         Verdict::Block {
             points: vec!["no test for a stopped clock".into()],
         },
     ));
-    w.apply(&Event::Told { issue: issue("1") });
+    w.apply(&Event::Told {
+        issue: issue("1"),
+        upto: 0,
+    });
     w
 }
 
@@ -169,7 +175,10 @@ fn a_person_stop_lets_the_issues_other_agents_carry_on() {
     // The author is stopped in review: the reviewer still runs and is waited on,
     // and its block is heard, but no author starts for the fix.
     let mut w = in_review();
-    w.apply(&Event::Told { issue: issue("1") });
+    w.apply(&Event::Told {
+        issue: issue("1"),
+        upto: 0,
+    });
     w.apply(&stop("author-1"));
     w.apply(&ended("author-1"));
     assert!(waited_on(&w, "reviewer-1"));
@@ -207,7 +216,10 @@ fn a_person_stop_lets_the_issues_other_agents_carry_on() {
 fn a_person_stop_still_asks_for_the_merge_and_the_close() {
     // Stopping between repositories would leave main branches that do not match.
     let mut w = in_review();
-    w.apply(&Event::Told { issue: issue("1") });
+    w.apply(&Event::Told {
+        issue: issue("1"),
+        upto: 0,
+    });
     w.apply(&stop("author-1"));
     w.apply(&verdict(1, Verdict::Approve));
     assert!(

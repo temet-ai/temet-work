@@ -222,8 +222,13 @@ pub fn serve(listener: TcpListener, serving: Serving, views: Views) -> std::io::
                     std::thread::Builder::new()
                         .name("web-client".into())
                         .spawn(move || {
+                            // A second handle keeps the connection open until
+                            // its place is freed, so a client that saw it close
+                            // and comes back at once finds the place free.
+                            let held = stream.try_clone();
                             answer(stream, &serving, views);
                             done.fetch_sub(1, Ordering::SeqCst);
+                            drop(held);
                         });
                 if spawned.is_err() {
                     open.fetch_sub(1, Ordering::SeqCst);

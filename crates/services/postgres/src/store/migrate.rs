@@ -1,0 +1,310 @@
+//! The migrations, embedded in the binary, and the one command that applies
+//! them. A migration is forward only and never edited once merged
+//! (`migrations/CHECKSUMS` holds each file's digest, and a test compares).
+//! Connecting applies nothing: only [`migrate`] does, which `temet-workd
+//! migrate` calls from step 3 of temet-work#312 on.
+//!
+//! Each file runs in a transaction of its own that waits at most 1 s for a
+//! lock and lasts at most 5 s, so a migration never holds the live tables for
+//! long. A file whose first line is `-- no-transaction`, as one that builds an
+//! index `CONCURRENTLY`, runs outside a transaction with a 60 s statement
+//! timeout.
+
+use sha2::{Digest, Sha256};
+use sqlx::Connection;
+use sqlx::postgres::{PgConnectOptions, PgConnection};
+
+/// One migration: its file's name, which starts with the time it was written
+/// (`YYYYMMDDHHMMSS_`), and its text.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Migration {
+    /// The file's name, `20261202180000_initial.sql`.
+    pub file: &'static str,
+    /// Its SQL.
+    pub sql: &'static str,
+}
+
+impl Migration {
+    /// Its version: the time its name starts with.
+    pub fn version(&self) -> &'static str {
+        self.file.split('_').next().unwrap_or(self.file)
+    }
+
+    /// The SHA-256 digest of its text, in hex.
+    pub fn checksum(&self) -> String {
+        checksum(self.sql.as_bytes())
+    }
+
+    /// Whether it runs outside a transaction.
+    pub fn no_transaction(&self) -> bool {
+        self.sql.starts_with("-- no-transaction")
+    }
+}
+
+/// The SHA-256 digest of `bytes`, in hex.
+pub fn checksum(bytes: &[u8]) -> String {
+    Sha256::digest(bytes)
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
+}
+
+/// Every migration this build has, oldest first.
+pub const MIGRATIONS: &[Migration] = &[
+    Migration {
+        file: "20261202180000_initial.sql",
+        sql: include_str!("../../migrations/20261202180000_initial.sql"),
+    },
+    Migration {
+        file: "20261202200000_read_schema.sql",
+        sql: include_str!("../../migrations/20261202200000_read_schema.sql"),
+    },
+];
+
+/// The digest of every migration together: a database made from them is the
+/// same wherever their digests are.
+pub fn digest() -> String {
+    let all: String = MIGRATIONS
+        .iter()
+        .map(|m| format!("{} {}\n", m.file, m.checksum()))
+        .collect();
+    checksum(all.as_bytes())
+}
+
+/// The migrations of `embedded` a database that has applied `applied`
+/// (version and checksum) still lacks, oldest first. It refuses a database
+/// where a migration was changed after it was applied, and one whose newest
+/// applied migration sorts after one it lacks: such a migration was merged
+/// out of order and would run after the ones written later. A database
+/// migrated by a newer build, with migrations this one lacks, is fine.
+pub fn pending<'a>(
+    applied: &[(String, String)],
+    embedded: &'a [Migration],
+) -> Result<Vec<&'a Migration>, String> {
+    for (version, sum) in applied {
+        if let Some(m) = embedded.iter().find(|m| m.version() == version)
+            && m.checksum() != *sum
+        {
+            return Err(format!(
+                "migration {} was changed after it was applied: a merged migration is never edited",
+                m.file
+            ));
+        }
+    }
+    let newest = applied.iter().map(|(v, _)| v.as_str()).max();
+    let lacking: Vec<&Migration> = embedded
+        .iter()
+        .filter(|m| !applied.iter().any(|(v, _)| v == m.version()))
+        .collect();
+    if let Some(newest) = newest
+        && let Some(early) = lacking.iter().find(|m| m.version() < newest)
+    {
+        return Err(format!(
+            "migration {} sorts before {newest}, the newest this database has applied: rename it with a later time",
+            early.file
+        ));
+    }
+    Ok(lacking)
+}
+
+/// Why migrating failed.
+#[derive(Debug)]
+pub struct MigrateError(pub String);
+
+impl std::fmt::Display for MigrateError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for MigrateError {}
+
+fn failed(what: &str) -> impl Fn(sqlx::Error) -> MigrateError + '_ {
+    move |e| MigrateError(format!("{what}: {e}"))
+}
+
+/// Applies the migrations the database at `options` lacks, oldest first, and
+/// gives the files it applied.
+pub async fn migrate(options: &PgConnectOptions) -> Result<Vec<&'static str>, MigrateError> {
+    migrate_with(options, MIGRATIONS).await
+}
+
+/// Refuses the database at `options` when it lacks a migration of `list`,
+/// naming the first and saying how to apply it. A daemon checks this before it
+/// starts; only `temet-workd migrate` changes the schema.
+pub async fn ready_with(
+    options: &PgConnectOptions,
+    list: &'static [Migration],
+) -> Result<(), MigrateError> {
+    let done = applied(options).await?;
+    let lacking = pending(&done, list).map_err(MigrateError)?;
+    match lacking.first() {
+        None => Ok(()),
+        Some(m) => Err(MigrateError(format!(
+            "the database lacks the migration {} ({} of this build's {} not applied): run \
+             temet-workd migrate with the same --config first",
+            m.file,
+            lacking.len(),
+            list.len()
+        ))),
+    }
+}
+
+/// [`ready_with`] this build's migrations.
+pub async fn ready(options: &PgConnectOptions) -> Result<(), MigrateError> {
+    ready_with(options, MIGRATIONS).await
+}
+
+/// The ledger of applied migrations, made when it is not there.
+const LEDGER: &str = "CREATE TABLE IF NOT EXISTS public.temet_work_migrations (
+    version text PRIMARY KEY,
+    file text NOT NULL,
+    checksum text NOT NULL,
+    applied_at timestamptz NOT NULL DEFAULT now()
+)";
+
+/// The applied migrations of the database at `options`, as version and
+/// checksum; none when it was never migrated.
+pub async fn applied(options: &PgConnectOptions) -> Result<Vec<(String, String)>, MigrateError> {
+    let mut conn = PgConnection::connect_with(options)
+        .await
+        .map_err(failed("connecting"))?;
+    let there: Option<String> =
+        sqlx::query_scalar("SELECT to_regclass('public.temet_work_migrations')::text")
+            .fetch_one(&mut conn)
+            .await
+            .map_err(failed("reading the ledger"))?;
+    if there.is_none() {
+        return Ok(Vec::new());
+    }
+    sqlx::query_as("SELECT version, checksum FROM public.temet_work_migrations ORDER BY version")
+        .fetch_all(&mut conn)
+        .await
+        .map_err(failed("reading the ledger"))
+}
+
+/// Applies the migrations of `list` the database lacks: [`migrate`] with
+/// another list, for tests.
+pub async fn migrate_with(
+    options: &PgConnectOptions,
+    list: &'static [Migration],
+) -> Result<Vec<&'static str>, MigrateError> {
+    let mut conn = PgConnection::connect_with(options)
+        .await
+        .map_err(failed("connecting"))?;
+    // One migrate at a time on a database.
+    sqlx::query("SELECT pg_advisory_lock(hashtext('temet_work_migrations'))")
+        .execute(&mut conn)
+        .await
+        .map_err(failed("waiting for another migrate"))?;
+    let result = apply(&mut conn, list).await;
+    let _ = sqlx::query("SELECT pg_advisory_unlock(hashtext('temet_work_migrations'))")
+        .execute(&mut conn)
+        .await;
+    result
+}
+
+async fn apply(
+    conn: &mut PgConnection,
+    list: &'static [Migration],
+) -> Result<Vec<&'static str>, MigrateError> {
+    sqlx::query(LEDGER)
+        .execute(&mut *conn)
+        .await
+        .map_err(failed("making the ledger"))?;
+    let applied: Vec<(String, String)> = sqlx::query_as(
+        "SELECT version, checksum FROM public.temet_work_migrations ORDER BY version",
+    )
+    .fetch_all(&mut *conn)
+    .await
+    .map_err(failed("reading the ledger"))?;
+    let mut done = Vec::new();
+    for m in pending(&applied, list).map_err(MigrateError)? {
+        let what = format!("migration {}", m.file);
+        let record = sqlx::query(
+            "INSERT INTO public.temet_work_migrations (version, file, checksum) VALUES ($1, $2, $3)",
+        )
+        .bind(m.version())
+        .bind(m.file)
+        .bind(m.checksum());
+        if m.no_transaction() {
+            sqlx::raw_sql(
+                "SET lock_timeout = '1s'; SET transaction_timeout = 0; SET statement_timeout = '60s'",
+            )
+            .execute(&mut *conn)
+            .await
+            .map_err(failed(&what))?;
+            sqlx::raw_sql(m.sql)
+                .execute(&mut *conn)
+                .await
+                .map_err(failed(&what))?;
+            record.execute(&mut *conn).await.map_err(failed(&what))?;
+        } else {
+            sqlx::raw_sql(
+                "SET lock_timeout = '1s'; SET transaction_timeout = '5s'; SET statement_timeout = 0",
+            )
+            .execute(&mut *conn)
+            .await
+            .map_err(failed(&what))?;
+            let mut tx = conn.begin().await.map_err(failed(&what))?;
+            sqlx::raw_sql(m.sql)
+                .execute(&mut *tx)
+                .await
+                .map_err(failed(&what))?;
+            record.execute(&mut *tx).await.map_err(failed(&what))?;
+            tx.commit().await.map_err(failed(&what))?;
+        }
+        done.push(m.file);
+    }
+    sqlx::raw_sql("RESET lock_timeout; RESET transaction_timeout; RESET statement_timeout")
+        .execute(&mut *conn)
+        .await
+        .map_err(failed("resetting the timeouts"))?;
+    Ok(done)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const A: Migration = Migration {
+        file: "20261202180000_a.sql",
+        sql: "SELECT 1",
+    };
+    const B: Migration = Migration {
+        file: "20261203090000_b.sql",
+        sql: "SELECT 2",
+    };
+
+    fn had(m: &Migration) -> (String, String) {
+        (m.version().to_string(), m.checksum())
+    }
+
+    #[test]
+    fn a_database_lacks_what_it_has_not_applied() {
+        assert_eq!(pending(&[], &[A, B]).unwrap(), [&A, &B]);
+        assert_eq!(pending(&[had(&A)], &[A, B]).unwrap(), [&B]);
+        assert!(pending(&[had(&A), had(&B)], &[A, B]).unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_newer_builds_migrations_are_left_alone() {
+        assert!(pending(&[had(&A), had(&B)], &[A]).unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_migration_merged_out_of_order_is_refused() {
+        let err = pending(&[had(&B)], &[A, B]).unwrap_err();
+        assert!(
+            err.contains("20261202180000_a.sql sorts before 20261203090000"),
+            "{err}"
+        );
+    }
+
+    #[test]
+    fn a_migration_changed_after_it_was_applied_is_refused() {
+        let edited = (A.version().to_string(), checksum(b"SELECT 3"));
+        let err = pending(&[edited], &[A, B]).unwrap_err();
+        assert!(err.contains("was changed after it was applied"), "{err}");
+    }
+}

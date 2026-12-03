@@ -8,7 +8,7 @@
     feature = "notify-webhook",
     feature = "tracker",
     feature = "codehost",
-    feature = "store"
+    feature = "store-jsonl"
 ))]
 
 use std::collections::{BTreeMap, VecDeque};
@@ -197,6 +197,12 @@ fn handle(h: &mut Host, at_ms: u64, events: Vec<Event>) {
     h.advance(at_ms).expect("advanced");
 }
 
+/// Commits what `h` applied to `keep`, as the writer does, and lets the log go.
+fn commit(h: Host, keep: temet_work::Keep) {
+    let mut h = h;
+    temet_work_core::work::block_on(keep.commit(vec![h.take_batch()])).expect("committed");
+}
+
 fn stage(h: &Host) -> Stage {
     h.world().issues[&twelve()].stage
 }
@@ -229,7 +235,7 @@ fn reviewed(round: u8, approve: bool) -> Event {
 /// The stage changes the log at `path` holds, as the listener's lines say
 /// them: each issue's stage before and after each event, for issues seen before.
 fn logged_moves(path: &Path) -> Vec<String> {
-    let (_, entries) = store::Log::open(path).expect("the log");
+    let (_, entries) = jsonl::store::Log::open(path).expect("the log");
     let mut w = World::default();
     let mut out = Vec::new();
     for entry in entries {
@@ -258,7 +264,7 @@ fn an_issue_from_new_to_done_posts_one_message_per_stage_change_and_a_restart_no
     let listener = listen(&[]);
     let vars = BTreeMap::from([("WATCH_HOOK".to_string(), listener.address.clone())]);
     let path = log("notify-new-to-done");
-    let mut h = temet_work::start(&path, parts(&vars)).expect("a host");
+    let (mut h, keep) = temet_work::start(&path, parts(&vars)).expect("a host");
     handle(
         &mut h,
         1_000,
@@ -327,10 +333,10 @@ fn an_issue_from_new_to_done_posts_one_message_per_stage_change_and_a_restart_no
         stage(&h)
     );
     let before_restart = listener.requests().len();
-    drop(h);
+    commit(h, keep);
 
-    // A second host on the same log posts nothing for what it replays.
-    let mut h = temet_work::start(&path, parts(&vars)).expect("a host again");
+    // A second host on the same log posts nothing for what it starts from.
+    let (mut h, keep) = temet_work::start(&path, parts(&vars)).expect("a host again");
     h.advance(6_000).expect("advanced");
     h.advance(7_000).expect("advanced");
     let after_restart: Vec<String> = listener.requests()[before_restart..]
@@ -350,7 +356,7 @@ fn an_issue_from_new_to_done_posts_one_message_per_stage_change_and_a_restart_no
         h.advance(120_000 + at * 31_000).expect("advanced");
     }
     assert_eq!(stage(&h), Stage::Done);
-    drop(h);
+    commit(h, keep);
 
     let posted = listener.moves();
     assert_eq!(
@@ -452,7 +458,7 @@ fn working(vars: &BTreeMap<String, String>, delays: [u64; 3]) -> Host {
     let mut notices = notify::Notices::default().delays(delays);
     notices.add(Arc::new(webhook));
     let parts: Vec<Box<dyn Part>> = vec![Box::new(trackers), Box::new(hosts), Box::new(notices)];
-    let mut h = Host::new(w, parts, Box::new(temet_work_core::host::Memory::default()));
+    let mut h = Host::new(w, parts);
     h.advance(0).expect("the first batch");
     h
 }

@@ -38,6 +38,7 @@ them. Nothing in the loop waits on a person.
 | Process | Owns |
 |---|---|
 | `temet-workd`, the daemon | All state and all work. It keeps running when every window is closed. |
+| PostgreSQL | What the daemon keeps: its events and the objects they made, in the schema `temet_work`. The daemon does not start without it (`docs/configuration.md`, "The database"). |
 | herdr-core, or a tmux server of the daemon's own | The terminals agents run in. They outlive the daemon too. |
 | The desktop app (GPUI) | Nothing. It draws the daemon's view data and sends commands. |
 | `temet-work`, the CLI, and its MCP server | Nothing. They send the same commands and read the same view data as the app, so an agent sees what a person sees. |
@@ -78,8 +79,8 @@ service. This table is the design; the one after it says what each crate holds t
 | `runner` | core | The runner contract: start a labelled terminal, read it, send to it, wait on it, follow its events. A fake and the contract tests. |
 | `harness` | core | The harness contract: start an agent's session in a harness (Claude Code, Codex, Gemini CLI, opencode) with a brief, a model and an effort, say which models, efforts and permissions each takes, tell working from idle. A fake and the contract tests. |
 | `codehost` | core | The code-host contract: read a pull request and its CI with each failing check's log, merge it, read the main pipeline after the merge, and give a repository's clone address and the ref of a pull request's head. One shared bare copy of each repository, beside the event log, that a pull request's change, a file, a search, the project's own file and the change a `ready` names are read from without a checkout. A fake and the contract tests. A project's code host can differ from its tracker. |
-| `store` | core | SQLite and the event log. |
-| `mike` | core | Optional. Reads capture, corrected turns and lessons from a mike proxy as input to the improvement loop. |
+| `store` | core | The store contract: `load` everything kept, and `commit` a run of batches (each batch's events and the objects they changed) all or none; read the kept events after a cursor, follow them as they are committed, and take, renew and check claims, the leases that say which daemon decides for a stream (a project, an issue, or what is under neither). A fake in memory that a test can hold or make fail, and the contract tests every store service runs. |
+| `mike` | core | Optional. Writes each note recorded in a Claude Code session to mike as a session note on that session. Later, reads capture, corrected turns and lessons from a mike proxy as input to the improvement loop. |
 | `mirror` | core | The mirror contract: a repository's state for an outside client that would otherwise read the service itself, and the writes it sends under ids of its own (make an issue, set labels, set a milestone, merge), each made once. A fake and the contract tests. |
 | `notify` | core | The poster contract (post one text to the address a reference, `env:NAME` or `file:PATH`, names), a fake and the contract tests; turns each notice the host offers into one text and posts it to the address the project's `notify` setting names, one at a time per address, trying again on its own timer. |
 | `github` | tracker, codehost, mirror | GitHub as a tracker (`github::tracker`), as a code host (`github::codehost`) and as the mirror's service (`github::mirror`), GitHub's REST API as all three call it (`github::rest`): conditional reads with ETags, writes sent once, timeouts and body caps, lists read page by page; and a repository's webhook deliveries from a channel (`github::channel`). Neither names anything of temet-work. |
@@ -88,6 +89,8 @@ service. This table is the design; the one after it says what each crate holds t
 | `herdr` | runner | herdr-core, the build's default runner. |
 | `tmux` | runner | tmux, on this machine, for `runner = "tmux"` (`tmux::runner`). Its tmux calls are in `tmux::server`, over a `tmux::shell::Shell` that runs one command, and name no runner type, so another runner that reaches a shell some other way is a second adapter in this crate over its own shell: the place an Amazon Bedrock AgentCore runner (#286) goes, as `tmux::runner::Tmux::default().id("agentcore").shell(...)` behind a feature of its own. |
 | `webhook` | notify | An incoming webhook, such as a Slack channel's (`webhook::notify`): one HTTP POST of `{"text": ...}` through reqwest. |
+| `jsonl` | store | The event log in one file, one JSON line per event (`jsonl::store`), which daemons kept before the database. Only `temet-workd import` reads it, to move a log into the database; no daemon runs on it. |
+| `postgres` | store | PostgreSQL as the store (`postgres::store`), on sqlx with runtime queries only: the migrations, every SQL statement as a file under `sql/`, the connection pools and the follower's `LISTEN`. The only crate that may use a database driver. Built in with the root's `store-postgres` feature, a default one. |
 | `claude` | harness | Claude Code. |
 | `codex` | harness | Codex. |
 | `gemini` | harness | Gemini CLI. |
@@ -113,11 +116,13 @@ What exists today:
 | `codehost` | the contract, a fake and contract tests. The part reads each pull request in review every 30 seconds, or, while its repository's webhook channel is connected, when a delivery names it or the whole repository, once after each connect, and once when it enters review or a new round; with its CI until CI has finished for the round and then without it, reports a conflict and each one a person closed, and otherwise reports CI finished once it has on all of an issue's pull requests, with the names of failing checks; a pull request in review that still shows no run at a later read, while its repository's `ci` is true, is listed as a problem until it has one; it merges them when the loop asks, in the plan's order, each after the previous repository's main pipeline passed, and sends a draft back to its author in place of merging it. A pull request a person closed without merging, found at a read in review or at the merge, is dropped from the issue and its CI no longer counts; the issue goes back to its author, or, already there, gets one more fix, and its running reviewer and arbiter are stopped, so the author reopens it if its branch still exists or opens another, and names that with `ready`. Each pull request's branch is reported the first time a read finds it and again when it changes, and an author's brief names it with how to check it out. It reads each project's own file, `.temet-work/config.toml`, and the brief files it names from the copy at the head of the default branch: when the daemon starts, every `sync_every` while the project's channel is not connected or the last read failed, at once when the channel delivers a push to the default branch, and once after it connects again; a read whose head is the commit the world read last fetches that head and reads nothing more, and only a new commit is reported (`ProjectFileRead`), so a pull request that changes the file counts only once it merges; a read that fails is listed as a problem until one works. It carries out `CheckReady`: before an author's `ready` counts, it reads the change of each pull request the issue has open once it does, from the copy at the pull request's head against where its branch left the default branch, as `change` does, and refuses the ready, naming each file, when any adds, edits or removes a file under `.temet-work/`, since only a person changes a project's configuration; otherwise it reports the `PullRequestReady`, while the issue is still being worked on. The socket's `ready` waits on that work, as `file` and `refine` wait on theirs; a part with no copies leaves the check to no one, and the ready counts as before. A commit can reach a branch after its last ready, so it also reads each pull request's change just before it merges it, from the copy at the pull request's head, fetched first, away from the loop, and only then reads the pull request and asks for the merge: when the change adds, edits or removes a file under `.temet-work/`, it merges nothing and refuses the merge (`MergeRefused`) with the reason ready gives, naming each file, which sends the issue back to its author; when the code host names another head than the commit read, it merges nothing and tries again a minute later, reading the change again. The merge itself names the commit whose change was read (GitHub's `sha`, `glab mr merge --sha`), so a push that lands after that read, even after the pull request was read, merges nothing and the next try reads it. When that read ends, the merge is asked for only while the issue still merges and is not paused: a person who held the daemon, or moved the issue back, while the change was fetched gets nothing merged, and the loop asks for the merge again once it may. It answers `change`, `show` and `search`, and reads the project file and the change a ready or a merge checks, from one bare copy of each repository (no working tree, no build folder), kept under `copies/` beside the event log and shared by every reader: the first read clones it from the address the service gives, a read at the default branch's head or a pull request's head (the ref the service names) fetches that head first, and a read at a commit the copy holds fetches nothing. Those reads run as work the daemon puts on a thread of its pool, so the loop does not wait on a fetch. It answers `ci` from the checks its own read in review holds while the repository's channel is connected and they hold, and otherwise from the service: each check's state and each failing one's log, and asks for one pull request at the same moment share one call (`docs/commands.md`, "Reading code and CI"). While an issue merges, the main pipeline it waits on is read every 30 seconds, or, while the repository's channel is connected and it runs, when a delivery says the default branch or its CI changed and once after each reconnect |
 | `github::codehost` | pull requests through GitHub's REST API with `github::rest`, in the daemon's process, and a repository's webhook channel through `github::channel`, where a delivery about a pull request, a review or CI names the pull requests to read, and a push to the default branch or CI that names none says to read each; with whether each is a draft, its branch and head commit, and every check run and status of its head commit, which a read with CI gives the part, merged with `squash` unless the `merge` setting says otherwise; for `ci`, each failing Actions job's log cut to the lines its failed steps wrote, by the steps' times, read once and kept in memory, the newest 64 up to 16 MB together; clones from `https://HOST/REPO.git` and reads a pull request's head at `refs/pull/N/head`; passes the contract against a fake of the API that answers with responses recorded from GitHub and, read only, against GitHub (`--features live`) |
 | `gitlab::codehost` | merge requests through `glab` and its sign-in, with each one's source branch, merged with `--squash`, `--rebase` or neither; a pipeline reads as failed once a job that may not fail has failed; each job of a merge request's pipeline, with each failed job's log; clones from `https://HOST/REPO.git` and reads a merge request's head at `refs/merge-requests/N/head`; passes the contract on recorded output and, read only, against GitLab (`--features live`) |
-| `store` | the event log: one JSON line per event, numbered from 1, synced before it counts; a half-written last line is dropped on reading, a damaged earlier line is an error; replaying the log gives the same state as applying the events |
-| mike | a skeleton |
+| `store` | the `Store` trait the daemon's writer task commits to and starts from; a store keeps what each batch reports, so a daemon starts from the objects it loads (`World::from_loaded`) and gives the same world the events replay to; a commit that fails keeps none of its batches. Each event has a kind (`Event::kind`, the name of its variant) and a stream (`World::stream`: its issue, its project, or `global`), and a store numbers each stream's events from 1 with no gap. The kept events are read a page at a time after a cursor, of every kind or of some, and followed as they are committed. A claim on a stream belongs to one daemon at an epoch until it lapses, 30 s after it was taken or last renewed; a commit checks the claims its handle holds on the streams it writes (its events' and those whose rows its changes write, `Batch::owners`), and one another daemon has taken over writes nothing and names the claim; a commit that writes a stream another daemon holds, lapsed or not, writes nothing and names that daemon. `claim` takes only a free claim or one the daemon holds; `take_over` takes a lapsed one only as the daemon saw it, at the same epoch and lapse; `claims` lists every holder with the store's time; `claim_next` gives a daemon the first ready issue no other daemon holds, never waiting on another daemon's claim. Each kept event names the daemon that committed it, and a reader stops in front of an event its build cannot read (`Page::unread`). A store one daemon keeps alone (the event log) grants every claim. A load leaves out the plan and the review rounds of each done issue and says which it left out (`Loaded::held_out`), so a daemon starts with open work whole and done work in brief; `issue` reads one issue whole, for a command about a done issue (`temet-work issue`), and `contract::whole` reads them all. A reopen of a done issue removes what was left out, since the plan and rounds it had are not used again. `prune` lets go of what may go once its window has passed (`Retention`): the state changes of agents whose issue is done and last changed before it (`keep_agent_changes`), and the writes an outside client asked for that finished before it (`keep_writes`); the agents themselves, the issues and the events of every other kind stay. `import` puts a log's batches into a store that holds no event yet, all or none, and `figures` gives what `temet-work status` shows of the store. `store::history` builds an imported log's batches and checks a store against a replay of its own events (`verify`), counting what `prune` let go apart from what differs |
+| `mike` | the `SessionNotes` contract and a fake. When a note with a Claude Code session id is first recorded, the world offers it as `Effect::Noted`; the part writes it on that session as one mike session note, as work away from the loop, and does nothing when no service is configured. A write that fails is not tried again; the problem line `mike` says why until one succeeds. The service is in the root package for now (`src/mike_notes.rs`): one HTTP `POST /api/sessions/SESSION/notes` to the address `MIKE_INSPECT_URL` names, with no HTTP library, made when the daemon starts only while that variable is set |
 | `notify` | the contract, a fake and contract tests. The host works out the notices (`crates/core/src/notice.rs`) only while a part delivers them: from each issue's stage before and after each event it applies, while a project names a `notify` setting, so several changes in one batch give several notices in order, and an issue first seen by a sync, or a replay of the log at start, gives none; from a decision recorded with `choose`; from an issue that starts waiting on a person to merge a pull request (`World::person_to_merge`), compared before and after each event as the stage is; and, at the end of each batch, from each problem key that is new since the last batch, the first batch only taking note of the lines there are and a part that delivers notices never giving one of its own. Each is offered as `Effect::Notify`. The part queues one text for each address reference the notice goes to (the issue's project's, or every distinct one for a problem), at most 100 per reference, and posts the first of each free reference at once, as one piece of work; a post that fails is tried again 10 s, a minute and five minutes later (`Due::next_ms`), then dropped with the problem line `notify`, which names the reference, never the address. A reference that cannot be read is dropped at once |
-| `mirror` | the contract, a fake and contract tests. It answers `repo` with the service's state of the repository and, as `pending`, the repository's writes that are not finished or finished in the last hour, from the world. A `write` is logged as `WriteAsked` before anything is sent; the part carries out each pending write from `due`, so one a restart cut off is carried on from the log. A try with no answer, and every write asked for before the process started, is looked for first (`Mirror::find`), and sent again only when nothing is found, up to three tries; a rate limit waits; a refusal fails it. It ends as `WriteDone` or `WriteFailed`. It follows each project's `webhook_channel` on the service that holds the project's repository (`docs/commands.md`, "Repositories for other clients") |
+| `mirror` | the contract, a fake and contract tests. It answers `repo` with the service's state of the repository and, as `pending`, the repository's writes that are not finished or finished in the last hour, from the world. A `write` is logged as `WriteAsked` before anything is sent; the part carries out each pending write from `due`, so one a restart cut off is carried on from the log. A try with no answer, and every write asked for before the process started, is looked for first (`Mirror::find`), and sent again only when nothing is found, up to three tries; of daemons sharing a database, only the global claim's holder carries writes out, and one that gains that claim starts the part afresh and sends nothing until 60 s after the last write asked before it (`crates/parts/mirror/src/global.rs`), past GitHub's 20 s limit on one request; a rate limit waits; a refusal fails it. It ends as `WriteDone` or `WriteFailed`. It follows each project's `webhook_channel` on the service that holds the project's repository (`docs/commands.md`, "Repositories for other clients") |
 | `github::mirror` | a repository's state in TemeT's cache file's shape (`github::mirror::shape`, ported from temet-herdr's `src/github.rs`), read with ETags when a client asks and what it holds is over a minute old, or, while the channel is connected, when a delivery or a reconnect came; the linked branches through GraphQL only when the open issues or the branches changed; issues made, labels and milestones set, and pull requests merged once each; a lost answer looked for by the token's user's issues since the write, or the pull request's merge; passes the mirror contract on a stand-in for GitHub |
+| `jsonl` (`jsonl::store`) | the event log: one JSON line per event, numbered from 1; a commit writes its batches' lines and syncs once, and one that fails cuts the file back to where it began; a half-written last line is dropped on opening, a damaged earlier line is an error; a load replays the log into objects; one daemon holds the file locked. `temet-workd import` reads it (`Log::read`); it keeps everything, so its `prune` lets nothing go |
+| `postgres` (`postgres::store`) | the schema `temet_work`: `events` (each with its transaction, stream, number in the stream, kind and body), `streams`, `claims`, and one table for each kind of object the core keeps, so a change to an issue rewrites the issue's row and neither its plan's nor its rounds'; facts that are one value or keyed by a project go in `facts`. A commit is one statement (`sql/commit.sql`) that locks the claims it writes under in key order, counts those still the daemon's, and writes the events, each stream's last number and each object's last version or removal only when all are; its notifications, one per stream, go after it in a short transaction of their own (`sql/notify.sql`), since one sent inside the commit made other writers wait out its flush to disk (`docs/findings/store-measurements.md`). A read after a cursor of (transaction, position) takes only events of transactions older than every one still open on the server, so it never passes an event that commits later; the follower reads after each notification that names a kind it follows, again after 50 ms doubling to 1 s while one is owed, and from its cursor after each connection. Pools: two connections for commits and claims (5 s to get one, 5 s per statement and transaction), four for reads (3 s, 15 s, 15 s), one to listen. Migrations are embedded, forward only, each in a transaction of its own that waits at most 1 s for a lock and lasts at most 5 s, checked against `migrations/CHECKSUMS`, and applied only by `migrate`; one that sorts before the newest applied is refused, and a daemon refuses to start on a database that lacks one its build has, naming it. A load is one read (`sql/load.sql`) of every row but the plans and rounds of done issues, which it counts instead; `sql/issue.sql` reads one issue's rows. `import` runs in one transaction on a connection of its own, allowed 10 minutes per statement and 30 in all, and refuses a database that holds an event. `prune` deletes 1,000 rows a transaction until fewer go (`sql/prune_agent_changes.sql`, `sql/prune_writes.sql`) and notifies each stream it changed without a cursor, so followers ignore the notice. `figures` gives the round trip of one statement and the ten statements that took most time over the last hour, from `pg_stat_statements`, against a sample the writer takes every five minutes |
 | `webhook` (`webhook::notify`) | reads the address from the reference at each post, posts `{"text": ...}` with `&`, `<` and `>` escaped, with a 10-second timeout and no redirects, on its own client; an error names the status or the kind of failure, never the address; passes the notify contract against a local listener |
 | `temet-work`, the root package | the parts, the configuration (`docs/configuration.md`), `temet-workd`, which syncs GitHub issues, starts agents and answers commands on its socket after reading who sent each, and the `temet-work` command line (`docs/commands.md`) |
 
@@ -387,9 +392,9 @@ time `Host::advance` takes, and the loop is called when the next one may start (
 
 ## The event loop
 
-`temet-workd` runs on tokio (`src/daemon.rs`). One task owns the world and the event log. Its
-only I/O is the log's writes, with one sync per batch, and lines to standard error; the
-parts' I/O runs elsewhere. Everything reaches it through one bounded inbox:
+`temet-workd` runs on tokio (`src/daemon.rs`). One task owns the world. Its only I/O is lines
+to standard error; the store's writes run in the writer task (`src/writer.rs`) and the parts'
+I/O elsewhere. Everything reaches it through one bounded inbox:
 
 - a request from the socket, from a thread per connection;
 - the work a part asked for, coming back;
@@ -400,14 +405,102 @@ parts' I/O runs elsewhere. Everything reaches it through one bounded inbox:
   differs from the text it last applied (`config::prepare`).
 
 The loop takes whatever is queued, applies it, and ends the batch with `Host::flush`: each
-part is asked what is due, the agents issues are missing are started, the log is synced once,
-and only then do the batch's replies go out and its work start. No work runs before the events
-behind it are on disk. With nothing queued the loop sleeps until the earliest time a part
+part is asked what is due, the agents issues are missing are started, and the host hands out
+the batch, its events with their times and the objects they changed (`Batch`, found by
+comparing the world with its copy from the last batch, `crates/core/src/objects.rs`), with the
+work it decided on. The loop sends the batch, its replies and its view to the writer task and
+goes on with the next batch without waiting. The writer commits batches in the order the loop
+made them, every batch queued since its last commit in one, and only when the commit returns
+does it publish each batch's view, send its replies and start its work. No reply leaves and no
+work runs before the events behind it are kept.
+
+A commit that fails keeps none of its batches. The writer answers each of their requests with
+the store's reason, settles their work as lost without starting it (a command waiting on that
+work, such as a person's refine waiting on the tracker, is answered with the same reason), and
+tells the loop
+(`Input::CommitFailed`), which answers the replies it holds, loads the store again
+(`Host::reload`), and takes no other input until the load returns. Each batch carries the
+count of reloads before it, so the writer drops, with the same reason, a batch the loop made
+before it heard. A load that fails stops the daemon, so a database that cannot be reached
+stops it too.
+
+Between commits the writer renews its claims every 10 s, samples the database's statement
+figures every five minutes, and once a day, first at its first tick, prunes with the windows
+the global settings `keep_agent_changes` and `keep_writes` give (`docs/settings.md`).
+
+### Several daemons on one database
+
+Any number of daemons may share one database, each started from its own machine file. A
+daemon on a database always works as one of several, even when it is alone; `--once` and a
+daemon on the event log work alone and decide everything.
+
+What a daemon holds comes from its claimer (`src/claimer.rs`), which the writer turns every
+10 s and the start turns once before the configuration's events apply. A turn renews what the
+daemon holds; takes the global stream and each of its projects when no daemon holds them; takes
+its share of the open issues no daemon holds, the open issues divided among the daemons whose
+claims are live; and takes over a claim of another daemon that it has seen lapsed, at the same
+epoch and lapse, for 30 s by its own clock (`take_over` in `sql/take_over.sql`, which moves the
+epoch, so the old holder's later commits keep nothing). A lapsed claim is never taken as a free
+one. What it holds goes to the loop (`Input::Claims`) and into the world (`World::claims`).
+
+The core decides only under those claims and applies every event. An issue's agents, merges,
+reviews, fixes and closes go out only under the issue's own claim; investigations and filed
+issues under `global`; worktree upkeep under the folder's project (`World::acts_on`). The
+runner reminds, stops and continues after a usage limit only the agents of issues its daemon
+decides for (`World::looks_after`), though it sees every agent waiting. An event
+whose stream another daemon holds is dropped where it is reported: that daemon reports it from
+its own parts. Only a project's claimant asks its tracker, and only the global claimant an
+area's, so daemons without the claim make no request to it; an issue's sync goes on its
+project's stream (`IssueSynced`), so the claimant writes it for every issue of the project and
+the issue's holder hears it from that daemon. A batch keeps only the rows of the streams the daemon writes (`World::writes`,
+`World::owner`): those it holds, an issue no daemon holds of a project it holds, and a project
+no daemon holds when it holds `global`, as a new one its configuration adds. The rows of each
+stream it gains go whole in its next batch. A store refuses a commit that writes a stream
+another daemon holds, lapsed or not, and names that daemon. Agent ids carry the daemon's name
+(`author-ankh-3`) and decision numbers fall in a slot of 16 the name picks, so two daemons never
+give out one id. A command about an issue another daemon holds, or one that changes settings,
+holds, projects, filed issues or outside writes on a daemon without `global`, is refused
+with the holder's name.
+
+A follower task reads what other daemons commit from where the load left off (`Loaded::after`:
+each stream's last number and the oldest transaction then running) and the loop applies each
+event once (`Host::follow`): it passes over its own events and every event whose number its
+stream has reached. Of what a followed event leads to, the loop carries out what it acts on,
+such as stopping its agents when another daemon's sync closed their issue; the daemon that
+committed the event carried out the rest. A followed event that reopens a done issue loaded
+without its rows waits, as the daemon's own would, until they are read from the store. An event whose kind this build cannot read stops the follower in front of
+it (`Page::unread`) and pauses the work of its project, or of every project for one under
+none, until the daemon is upgraded; it is listed under Problems.
+
+The loop pauses itself, starting and merging nothing, once 20 s have passed since the last
+renewal that succeeded, on a clock that counts sleep (`CLOCK_BOOTTIME` on Linux, the monotonic
+clock on macOS, which counts sleep there), so it has stopped before its claims lapse at 30 s;
+it looks at least once a second while nothing comes in, and goes on after the next renewal.
+A part may keep its services' answers for the next daemon (`Part::kept`): the tracker part
+hands out the GitHub API's answers with their ETags as they are kept or dropped, the code
+host's among them since the two share the API. A daemon on a database writes them to `facts`
+with its batches and seeds its parts with them at start (`Host::seed`), so a daemon starting
+again, or starting to find a project another daemon held, reads with those ETags and GitHub
+answers 304 for what has not changed. A daemon that takes a project over while it runs is not
+seeded again, and reads that project once without them.
+
+The rows a sync changes are written by the issue's holder once it has followed the sync, so a
+sync committed while that daemon is stopped is in none of the rows its next load gives it, and
+its reader starts after it. Each daemon therefore keeps, with each commit, where its reader
+stands (`Shared::stamp`, a fact `followed` under its name); at start it reads the syncs
+committed since then of the issues it writes and applies them before anything else
+(`Shared::missed`, `Shared::catch_up`).
+
+Each daemon's own world counts the events in the order it applied them (`World::applied`, an
+agent's `started`), so those counts differ between daemons; each such row is written by one
+daemon only.
+
+With nothing queued the loop sleeps until the earliest time a part
 asked for (`Due::next_ms`) or the next investigation may start, and with nothing due until
 something comes in. Nothing runs on a fixed clock.
 
 A part decides on the loop, and `carry_out` returns its I/O as work
-(`Outcome::Later { events, work }`, `crates/core/src/work.rs`). The events are logged at once,
+(`Outcome::Later { events, work }`, `crates/core/src/work.rs`). The events are applied at once,
 so an agent being started is numbered before the next one; the work runs as a future
 on the runtime, or, when it blocks, on the daemon's pool of blocking threads, at most 32 pieces
 at once, which a read of code a socket request asks for (`change`, `show`, `search`, `screen`,
@@ -416,7 +509,8 @@ brings back goes to the same part's `settled`, which says what it leads to again
 as it is then. A command that waits on a part, such as filing an issue or a person's refine,
 gets a ticket that `Host::settle` answers when the work comes back; the loop answers other
 requests meanwhile. Tests and `temet-workd --once` use a host made with `Host::new`, which runs
-each piece of work in place, depth first, as it is decided.
+each piece of work in place, depth first, as it is decided; `--once` commits its one batch
+before it prints.
 
 A front end follows the view instead of asking for it (`watch`, `docs/commands.md`). After a
 batch that changed the state, the problems, the addresses or an agent's reading, the loop builds
@@ -568,6 +662,7 @@ without the file: another machine where no person works, or AgentCore.
 | No part names another part's crate or id, or a service's crate, and the core names none. | `no_part_names_another_and_core_names_none` |
 | The core names no tool or service (GitHub, GitLab, Jira, Linear, herdr, tmux, Claude, Codex, mike, Slack). | `core_names_no_tool_or_service` |
 | Only a front end uses a UI library. | `no_ui_library_outside_a_front_end` |
+| Only the postgres service depends on a database driver (sqlx, tokio-postgres, diesel, rusqlite and the rest in `DB_DRIVERS`). | `only_the_postgres_service_uses_a_database_driver` |
 | Each part, and each service in each part it serves, has one feature line in `Cargo.toml` and one `#[cfg]` block in `src/lib.rs`, and the root takes a service with none of its parts on. | `the_root_registers_each_part_and_service_behind_its_feature` |
 | Every mix that matters builds, and `parts()` returns exactly the parts compiled in. | `tests/mix.rs` through `scripts/check-mixes` |
 
@@ -611,7 +706,8 @@ features.
 | A crate's whole suite stays under 10 s; CI fails when one goes over. | `scripts/test-budget`, run in CI |
 | Most tests are pure core tests: an event goes in, state and effects are checked. They run in milliseconds. | |
 | Services are tested through their part's contract tests, with fakes and recorded streams, never live services. | |
-| Storage tests write a fresh log file per test under `CARGO_TARGET_TMPDIR`; there is no database tier. | |
+| Every store service runs the store part's contract (`store::tests::check`); the daemon's writer is tested over the store's fake (`tests/writer.rs`). The event log's tests write a fresh file per test under `CARGO_TARGET_TMPDIR`. | `crates/parts/store/src/tests.rs` |
+| The postgres service's tests run against the PostgreSQL test server, `temet-work-test-pg` on 127.0.0.1:5433, which `scripts/test-postgres up` starts in Docker without flushing to disk, and which `scripts/check-changed` and CI start whenever they test the crate or the root package. The root package's tests that start a `temet-workd` give each daemon a database of its own the same way (`tests/with_database`), name it in the machine file as `[store] database = "env:TEMET_WORK_TEST_STORE"`, and move an older log in with `temet-workd import` first. Each test copies a database of its own from a template made once from the migrations, in milliseconds, and drops it after. A reader there waits for every older transaction on the server, in any database, so the crate's tests run one at a time (`.config/nextest.toml`) and a test reads with a short deadline instead of once. They count each method's statements in `pg_stat_statements`, check that the frequent reads can use their indexes, compare every migration with `migrations/CHECKSUMS`, and CI runs squawk on each migration a change adds (`crates/services/postgres/.squawk.toml`). | `.cargo/config.toml` (`TEMET_WORK_TEST_DATABASE`), `crates/services/postgres/tests/` |
 | Tests against live services run nightly, behind a feature. | |
 | A crate's tests test that crate with its own fixtures. A change that fails another crate's tests is a coupling fault to fix, not a snapshot to record again. | |
 | While working, run only the changed crate: `cargo nextest run -p <crate>`. CI runs the crates a change touches and the crates that depend on them, with the budget; the root package, the integration layer, when it or the core changed, and on main for every change; the workspace, the mixes and `cargo deny` when a shared file changed; nothing for `.md` files and `docs/`. | `scripts/check-changed`, `.github/workflows/ci.yml` |

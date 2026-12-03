@@ -232,6 +232,51 @@ pub struct Issue {
     /// while a group does, and in a view from a daemon that does not send it.
     #[serde(default)]
     pub waits: Option<String>,
+    /// The notes on it, oldest first, each text cut at 1,000 characters
+    /// (`temet-work notes ISSUE` prints them whole); none from a daemon that
+    /// has no notes.
+    #[serde(default)]
+    pub notes: Vec<NoteLine>,
+}
+
+/// A note on an issue, as the view carries it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NoteLine {
+    /// Its id.
+    pub id: String,
+    /// `result`, `finding`, `tried` or `handoff`.
+    pub kind: String,
+    /// The agent that wrote it; null for a person or an outside client.
+    pub by: Option<AgentId>,
+    /// The stage that wrote it, when a loop agent did.
+    pub stage: Option<String>,
+    /// The issue's latest review round when it was written.
+    pub round: Option<u8>,
+    /// When it was written, in milliseconds since 1970; 0 when the log does
+    /// not say.
+    pub at_ms: u64,
+    /// Its first 1,000 characters.
+    pub text: String,
+    /// Whether its text is longer than `text`.
+    pub cut: bool,
+}
+
+impl NoteLine {
+    /// The note as the view carries it.
+    pub fn of(n: &crate::model::Note) -> Self {
+        let mut chars = n.text.chars();
+        let text: String = chars.by_ref().take(1000).collect();
+        Self {
+            id: n.id.clone(),
+            kind: n.kind.name().to_string(),
+            by: n.by.clone(),
+            stage: n.stage.clone(),
+            round: n.round,
+            at_ms: n.at_ms,
+            text,
+            cut: chars.next().is_some(),
+        }
+    }
 }
 
 /// One of the checks a person holds an issue to.
@@ -635,7 +680,14 @@ impl View {
                 .values()
                 .filter(|i| i.stage == Stage::Done)
                 .count(),
-            agents: world.agents.values().map(|a| agent(world, a)).collect(),
+            // Open work's: a store loads a done issue's ended agents only
+            // when `temet-work issue` reads that issue.
+            agents: world
+                .agents
+                .values()
+                .filter(|a| world.open_agent(a))
+                .map(|a| agent(world, a))
+                .collect(),
             decisions: world
                 .decisions
                 .values()
@@ -850,6 +902,11 @@ fn issue(world: &World, i: &model::Issue) -> Issue {
             .and_then(|a| world.person_stopped(a))
             .flatten(),
         waits: world.waits(i),
+        notes: world
+            .notes_on(&i.id)
+            .into_iter()
+            .map(NoteLine::of)
+            .collect(),
     }
 }
 
@@ -926,7 +983,7 @@ mod tests {
     use crate::command::Command;
     use crate::event::Event;
     use crate::event::Verdict;
-    use crate::host::{Host, Memory};
+    use crate::host::Host;
     use crate::ids::{DecisionId, IssueId};
     use crate::model::{Addresses, DecisionKind, Plan, Role};
     use crate::sender::Digest;
@@ -1422,7 +1479,7 @@ mod tests {
             readers: Some(READERS_PATH.into()),
             ..world()
         };
-        let mut host = Host::new(world, Vec::new(), Box::new(Memory::default()));
+        let mut host = Host::new(world, Vec::new());
         host.advance(0).expect("advance");
         host
     }
@@ -1588,7 +1645,8 @@ mod tests {
         assert_eq!(line("reviewer-3").as_deref(), Some("permission"));
         assert_eq!(line("author-4").as_deref(), Some("usage limit reached"));
         assert_eq!(line("refiner-1"), None, "idle");
-        assert_eq!(line("author-5"), None, "ended");
+        // Ended on a done issue, so not open work.
+        assert!(view.agents.iter().all(|a| a.id.0 != "author-5"));
         // A path in an agent's line is written as its folder's id, as in
         // `state_text`; an errored agent with no line has none.
         let mut w = world();
@@ -2226,6 +2284,7 @@ mod tests {
         if matches!(command, Command::Review { .. }) {
             w.apply(&Event::Told {
                 issue: IssueId::new("watch", "4"),
+                upto: 0,
             });
         }
         for e in w

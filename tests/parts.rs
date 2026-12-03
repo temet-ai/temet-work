@@ -21,7 +21,6 @@
 //! `tracker` and `codehost` are the parts it serves.
 
 use std::path::{Path, PathBuf};
-use std::process::Command;
 
 const APP: &str = env!("CARGO_PKG_NAME");
 
@@ -46,6 +45,23 @@ const UI_WORDS: [&str; 7] = [
     "winit",
     "slint",
 ];
+
+/// Database drivers and libraries: only [`DATABASE_SERVICE`] may depend on one,
+/// so every SQL statement temet-work sends is in that one crate.
+const DB_DRIVERS: [&str; 9] = [
+    "sqlx",
+    "tokio-postgres",
+    "postgres-types",
+    "deadpool-postgres",
+    "bb8-postgres",
+    "diesel",
+    "rusqlite",
+    "libsql",
+    "sea-orm",
+];
+
+/// The service that serves the store part from a database.
+const DATABASE_SERVICE: &str = "postgres";
 
 /// Part names that are everyday words elsewhere: only their crate path counts.
 const WORDS: [&str; 6] = ["store", "tracker", "runner", "harness", "notify", "mirror"];
@@ -76,37 +92,64 @@ fn root() -> &'static Path {
     Path::new(env!("CARGO_MANIFEST_DIR"))
 }
 
+/// The workspace's packages, read from their manifests: the root package and
+/// every member the root's `[workspace] members` names, with a `*` standing for
+/// each folder inside. A dependency is named by its package, in every table of
+/// dependencies, as `cargo metadata` names it.
 fn workspace() -> Vec<Krate> {
-    let cargo = std::env::var("CARGO").unwrap_or_else(|_| "cargo".into());
-    let out = Command::new(cargo)
-        .args(["metadata", "--format-version", "1", "--no-deps"])
-        .current_dir(root())
-        .output()
-        .expect("cargo metadata runs");
-    assert!(
-        out.status.success(),
-        "{}",
-        String::from_utf8_lossy(&out.stderr)
-    );
-    let meta: serde_json::Value = serde_json::from_slice(&out.stdout).expect("metadata is JSON");
-    let strings = |v: &serde_json::Value| -> Vec<String> {
-        v.as_array()
-            .into_iter()
-            .flatten()
-            .filter_map(|s| s.as_str().map(String::from))
-            .collect()
+    let manifest = |dir: &Path| -> toml::Table {
+        let path = dir.join("Cargo.toml");
+        std::fs::read_to_string(&path)
+            .unwrap_or_else(|e| panic!("{}: {e}", path.display()))
+            .parse()
+            .unwrap_or_else(|e| panic!("{} is TOML: {e}", path.display()))
     };
-    meta["packages"]
+    let top = manifest(root());
+    let shared = top
+        .get("workspace")
+        .and_then(|w| w.get("dependencies"))
+        .and_then(toml::Value::as_table)
+        .cloned()
+        .unwrap_or_default();
+    let mut dirs = vec![root().to_path_buf()];
+    for member in top["workspace"]["members"]
         .as_array()
-        .expect("packages")
-        .iter()
-        .map(|p| {
-            let name = p["name"].as_str().unwrap_or_default().to_string();
-            let dir = Path::new(p["manifest_path"].as_str().unwrap_or_default())
-                .parent()
-                .expect("a manifest is in a folder")
-                .to_path_buf();
-            let folder = dir.parent().unwrap_or(&dir);
+        .expect("workspace members")
+    {
+        let member = member.as_str().expect("a member is a path");
+        match member.strip_suffix("/*") {
+            Some(parent) => {
+                let mut inside: Vec<PathBuf> = std::fs::read_dir(root().join(parent))
+                    .expect("a members folder")
+                    .flatten()
+                    .map(|e| e.path())
+                    .filter(|d| d.join("Cargo.toml").is_file())
+                    .collect();
+                inside.sort();
+                dirs.extend(inside);
+            }
+            None => dirs.push(root().join(member)),
+        }
+    }
+    let package_of = |name: &str, spec: &toml::Value| -> String {
+        let spec = if spec.get("workspace").and_then(toml::Value::as_bool) == Some(true) {
+            shared.get(name).unwrap_or(spec)
+        } else {
+            spec
+        };
+        spec.get("package")
+            .and_then(toml::Value::as_str)
+            .unwrap_or(name)
+            .to_string()
+    };
+    dirs.into_iter()
+        .map(|dir| {
+            let m = manifest(&dir);
+            let name = m["package"]["name"]
+                .as_str()
+                .expect("a package name")
+                .to_string();
+            let folder = dir.parent().unwrap_or(&dir).to_path_buf();
             let kind = if name == core() {
                 Kind::Core
             } else if folder == root().join("crates/parts") {
@@ -116,14 +159,35 @@ fn workspace() -> Vec<Krate> {
             } else {
                 Kind::Other
             };
+            let mut tables: Vec<&toml::Table> =
+                ["dependencies", "dev-dependencies", "build-dependencies"]
+                    .iter()
+                    .filter_map(|t| m.get(*t).and_then(toml::Value::as_table))
+                    .collect();
+            for target in m
+                .get("target")
+                .and_then(toml::Value::as_table)
+                .into_iter()
+                .flat_map(|t| t.values())
+            {
+                for t in ["dependencies", "dev-dependencies", "build-dependencies"] {
+                    tables.extend(target.get(t).and_then(toml::Value::as_table));
+                }
+            }
             Krate {
-                deps: p["dependencies"]
-                    .as_array()
+                deps: tables
                     .into_iter()
                     .flatten()
-                    .filter_map(|d| d["name"].as_str().map(String::from))
+                    .map(|(n, spec)| package_of(n, spec))
                     .collect(),
-                serves: strings(&p["features"]["default"]),
+                serves: m
+                    .get("features")
+                    .and_then(|f| f.get("default"))
+                    .and_then(toml::Value::as_array)
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|s| s.as_str().map(String::from))
+                    .collect(),
                 name,
                 dir,
                 kind,
@@ -424,6 +488,50 @@ fn no_ui_library_outside_a_front_end() {
         found.is_empty(),
         "only a front end may use a UI library:\n{}",
         found.join("\n")
+    );
+}
+
+/// Each crate of `ws` other than [`DATABASE_SERVICE`] that depends on a
+/// database driver, with the driver.
+fn database_drivers_outside_the_service(ws: &[Krate]) -> Vec<String> {
+    ws.iter()
+        .filter(|k| k.name != DATABASE_SERVICE)
+        .flat_map(|k| {
+            k.deps
+                .iter()
+                .filter(|d| DB_DRIVERS.contains(&d.as_str()))
+                .map(move |d| format!("{} depends on {d}", k.name))
+        })
+        .collect()
+}
+
+#[test]
+fn only_the_postgres_service_uses_a_database_driver() {
+    let found = database_drivers_outside_the_service(&workspace());
+    assert!(
+        found.is_empty(),
+        "only {DATABASE_SERVICE} may use a database driver:\n{}",
+        found.join("\n")
+    );
+}
+
+#[test]
+fn a_part_that_depends_on_a_database_driver_is_found() {
+    let krate = |name: &str, kind, deps: &[&str]| Krate {
+        name: name.into(),
+        dir: root().join("crates/parts").join(name),
+        kind,
+        deps: deps.iter().map(|d| d.to_string()).collect(),
+        serves: Vec::new(),
+    };
+    let ws = [
+        krate("ledger", Kind::Part, &[core().as_str(), "sqlx", "serde"]),
+        krate(DATABASE_SERVICE, Kind::Service, &["sqlx", "store"]),
+        krate("store", Kind::Part, &[core().as_str()]),
+    ];
+    assert_eq!(
+        database_drivers_outside_the_service(&ws),
+        ["ledger depends on sqlx"]
     );
 }
 

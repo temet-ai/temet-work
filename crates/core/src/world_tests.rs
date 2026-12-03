@@ -1258,7 +1258,10 @@ fn reviewing_two() -> World {
         model: None,
         session_id: None,
     });
-    w.apply(&Event::Told { issue: gld() });
+    w.apply(&Event::Told {
+        issue: gld(),
+        upto: 0,
+    });
     assert_eq!(w.issues[&gld()].stage, Stage::InReview { round: 1 });
     w
 }
@@ -1656,7 +1659,10 @@ fn a_pull_request_closed_while_fixing_adds_its_point_and_keeps_the_stage() {
     for (back, keeps) in [(failed_rust_12(), true), (block_12(1), false)] {
         let mut w = watch_12_reviewing_57();
         w.apply(&back);
-        w.apply(&Event::Told { issue: watch_12() });
+        w.apply(&Event::Told {
+            issue: watch_12(),
+            upto: 0,
+        });
         let had = w.issues[&watch_12()].fix.clone();
         assert_eq!(w.issues[&watch_12()].fix_keeps_round, keeps);
 
@@ -2233,7 +2239,10 @@ fn an_author_that_has_not_heard_its_fixes_is_told_again_until_it_has() {
         vec![fix.clone()],
         "after a restart the fix is sent again"
     );
-    w.apply(&Event::Told { issue: issue("1") });
+    w.apply(&Event::Told {
+        issue: issue("1"),
+        upto: 0,
+    });
     assert_eq!(w.missing().start, vec![], "heard it");
 }
 
@@ -2524,7 +2533,10 @@ fn after_a_ci_failure_the_next_round_waits_on_its_reviewer_again() {
         round: 1,
     };
     assert_eq!(w.apply(&ready), vec![next.clone()], "the reviewer hears it");
-    w.apply(&Event::Told { issue: issue("1") });
+    w.apply(&Event::Told {
+        issue: issue("1"),
+        upto: 0,
+    });
     assert!(waited_on(&w, "reviewer-1"));
     w.apply(&ended("reviewer-1"));
     assert_eq!(w.missing().start, vec![next]);
@@ -2581,7 +2593,10 @@ fn a_repeated_round_1_lost_to_a_restart_is_sent_to_its_running_reviewer_again() 
             "{path}: {early:?}"
         );
 
-        w.apply(&Event::Told { issue: issue("1") });
+        w.apply(&Event::Told {
+            issue: issue("1"),
+            upto: 0,
+        });
         assert!(waited_on(&w, "reviewer-1"), "{path}");
         assert_eq!(w.missing().start, vec![], "{path}: not sent a third time");
         let heard = w.check(Some(&reviewer), &approve);

@@ -1,0 +1,259 @@
+//! The objects a batch reports (#312): exactly those whose value changed, at
+//! the grain a store keeps them, and a world started from the objects is the
+//! world their events replay to. The logs are the moves tests' fixtures, which
+//! take an issue from new to done, through review rounds, an arbiter, a merge
+//! across two repositories and a person's move back to new.
+
+use super::*;
+use crate::objects::{Changes, ObjectKey, Snapshot};
+
+/// Every fixture's log, and a few with a hold and a person's stop at the end.
+fn logs() -> Vec<Vec<Event>> {
+    let mut moved = fixing();
+    moved.person(&move_to(twelve(), StageWord::New));
+    let mut stopped = in_review().log;
+    stopped.extend([
+        Event::Held,
+        Event::AgentStoppedByPerson {
+            agent: agent("reviewer-1"),
+        },
+        Event::Resumed,
+        Event::IssueStartedByPerson { issue: twelve() },
+    ]);
+    vec![
+        refining().log,
+        ready().log,
+        working(&["w1", "w2"]).log,
+        in_review().log,
+        fixing().log,
+        arbitration().log,
+        merging().log,
+        done().log,
+        guild_half_merged().log,
+        moved.log,
+        stopped,
+    ]
+}
+
+/// Each event of `log` with a time a second after the one before.
+fn timed(log: &[Event]) -> Vec<(u64, &Event)> {
+    (1..)
+        .map(|n| 1_700_000_000_000 + n * 1_000)
+        .zip(log)
+        .collect()
+}
+
+#[test]
+fn each_batch_reports_exactly_the_objects_whose_value_changed() {
+    for log in logs() {
+        // Batches of one event, then two, then three, and so on.
+        let mut w = World::default();
+        let mut snapshot = Snapshot::of(&w);
+        let mut kept = w.objects();
+        let events = timed(&log);
+        let mut rest = &events[..];
+        let mut size = 1;
+        while !rest.is_empty() {
+            let (batch, after) = rest.split_at(size.min(rest.len()));
+            for (at, e) in batch {
+                w.apply_at(*at, e);
+            }
+            let reported = snapshot.diff(&w);
+            let now = w.objects();
+            assert_eq!(reported, Changes::between(&kept, &now), "after {batch:?}");
+            kept.apply(&reported);
+            assert_eq!(kept, now, "the changes bring a store up to date");
+            rest = after;
+            size += 1;
+        }
+        assert!(
+            snapshot.diff(&w).is_empty(),
+            "nothing new: nothing reported"
+        );
+    }
+}
+
+#[test]
+fn a_change_of_stage_reports_the_issue_and_neither_its_plan_nor_a_round() {
+    let mut l = merging();
+    let mut snapshot = Snapshot::of(&l.w);
+    l.apply(Event::Merged {
+        issue: twelve(),
+        repo: Some(pid("watch")),
+    });
+    assert_eq!(l.w.issues[&twelve()].stage, Stage::Done);
+    let keys = snapshot.diff(&l.w).keys();
+    assert!(keys.contains(&ObjectKey::Issue(twelve())), "{keys:?}");
+    assert!(
+        !keys
+            .iter()
+            .any(|k| matches!(k, ObjectKey::Plan(_) | ObjectKey::Round(..))),
+        "{keys:?}"
+    );
+    assert!(l.w.issues[&twelve()].plan.is_some() && !l.w.issues[&twelve()].reviews.is_empty());
+}
+
+#[test]
+fn a_move_back_to_new_reports_its_plan_and_rounds_removed() {
+    let mut l = fixing();
+    let mut snapshot = Snapshot::of(&l.w);
+    l.person(&move_to(twelve(), StageWord::New));
+    let changes = snapshot.diff(&l.w);
+    assert!(changes.removed.contains(&ObjectKey::Plan(twelve())));
+    assert!(changes.removed.contains(&ObjectKey::Round(twelve(), 0)));
+}
+
+/// In review with two rounds, then closed by a person in the tracker: a done
+/// issue with a plan and rounds, which a reopen works again.
+fn closed_by_a_person() -> Logged {
+    let mut l = fixing();
+    l.apply(Event::IssueSynced {
+        issue: twelve(),
+        title: "issue watch#12".into(),
+        milestone: None,
+        depends_on: vec![],
+        order: 12,
+        closed: true,
+    });
+    l
+}
+
+fn reopen() -> Event {
+    synced(twelve(), 12)
+}
+
+#[test]
+fn a_world_loaded_with_done_issues_held_out_acts_as_the_whole_one() {
+    let mut all = logs();
+    all.push(closed_by_a_person().log);
+    let mut held = 0;
+    for log in all {
+        let (replayed, _) = World::default().replay_at(timed(&log));
+        let loaded = replayed.objects().without_done_plans();
+        held += loaded.held_out.len();
+        let w = World::from_loaded(loaded, BTreeMap::new());
+        let none = BTreeMap::new();
+        assert_eq!(w.missing(), replayed.missing());
+        assert_eq!(
+            crate::text::text(&w, &none),
+            crate::text::text(&replayed, &none)
+        );
+        assert_eq!(View::new(&w, &none), View::new(&replayed, &none));
+        for g in replayed.groups.values() {
+            let ids = |w: &World| -> Vec<(IssueId, String)> {
+                w.closed_by_persons(g)
+                    .iter()
+                    .map(|i| (i.id.clone(), i.title.clone()))
+                    .collect()
+            };
+            assert_eq!(ids(&w), ids(&replayed), "the investigator's closed list");
+        }
+        // The next event decides the same with or without the done plans.
+        let (mut a, mut b) = (w, replayed);
+        let next = Event::IssueSynced {
+            issue: watch("14"),
+            title: "Mend the clacks tower".into(),
+            milestone: None,
+            depends_on: vec![twelve()],
+            order: 9,
+            closed: false,
+        };
+        assert_eq!(a.apply_at(1, &next), b.apply_at(1, &next));
+        assert_eq!(a.missing(), b.missing());
+    }
+    assert!(held > 0, "some fixture holds a done issue with a plan");
+}
+
+#[test]
+fn a_held_out_issue_read_back_shows_as_the_whole_one() {
+    let l = closed_by_a_person();
+    let (replayed, _) = World::default().replay_at(timed(&l.log));
+    let whole = replayed.objects();
+    let mut w = World::from_loaded(whole.clone().without_done_plans(), BTreeMap::new());
+    assert!(w.issues[&twelve()].plan.is_none());
+    let read = crate::Loaded {
+        objects: whole
+            .objects
+            .into_iter()
+            .filter(|(k, o)| match (k, o) {
+                (ObjectKey::Issue(i) | ObjectKey::Plan(i) | ObjectKey::Round(i, _), _) => {
+                    *i == twelve()
+                }
+                (_, crate::Object::Agent(a)) => a.issue == Some(twelve()),
+                (_, crate::Object::Decision(d)) => d.issue == twelve(),
+                _ => false,
+            })
+            .collect(),
+        held_out: BTreeMap::new(),
+        after: Default::default(),
+    };
+    w.with_held_out(&twelve(), read);
+    let none = Err("no tracker here".to_string());
+    let shown = crate::text::issue(&w, &twelve(), &none);
+    assert!(
+        shown.as_deref().is_some_and(|t| t.contains("Plan")),
+        "{shown:?}"
+    );
+    assert_eq!(shown, crate::text::issue(&replayed, &twelve(), &none));
+    assert!(w.held_out.contains_key(&twelve()));
+}
+
+#[test]
+fn a_reopen_of_a_held_out_issue_removes_its_kept_plan_and_rounds() {
+    let l = closed_by_a_person();
+    let at = 1_800_000_000_000;
+    let (replayed, _) = World::default().replay_at(timed(&l.log));
+    let whole = replayed.objects();
+    let loaded = whole.clone().without_done_plans();
+    let h = loaded.held_out[&twelve()];
+    assert!(h.plan && h.rounds >= 1, "{h:?}");
+    // The store holds every object; the daemon's world holds it without the
+    // done issue's plan and rounds.
+    let mut store = whole;
+    let mut w = World::from_loaded(loaded, BTreeMap::new());
+    let mut snapshot = Snapshot::of(&w);
+    w.apply_at(at, &reopen());
+    assert_eq!(w.issues[&twelve()].stage, Stage::New);
+    let changes = snapshot.diff(&w);
+    assert!(changes.removed.contains(&ObjectKey::Plan(twelve())));
+    for n in 0..h.rounds {
+        assert!(changes.removed.contains(&ObjectKey::Round(twelve(), n)));
+    }
+    store.apply(&changes);
+    // What the store now holds is what the whole world holds after the reopen.
+    let mut full = replayed;
+    full.apply_at(at, &reopen());
+    assert_eq!(store, full.objects());
+    let again = World::from_loaded(store.clone().without_done_plans(), BTreeMap::new());
+    assert!(again.issues[&twelve()].plan.is_none());
+    assert!(again.issues[&twelve()].reviews.is_empty());
+    assert!(again.held_out.is_empty());
+}
+
+#[test]
+fn a_world_started_from_its_objects_is_the_replayed_one() {
+    for log in logs() {
+        let (replayed, _) = World::default().replay_at(timed(&log));
+        let loaded = World::from_loaded(replayed.objects(), BTreeMap::new());
+        assert_eq!(loaded, replayed, "every kept field");
+        assert_eq!(loaded.missing(), replayed.missing());
+        let none = BTreeMap::new();
+        assert_eq!(
+            crate::text::text(&loaded, &none),
+            crate::text::text(&replayed, &none)
+        );
+        assert_eq!(View::new(&loaded, &none), View::new(&replayed, &none));
+        // The next event applies to both alike.
+        let (mut a, mut b) = (loaded, replayed);
+        let next = Event::IssueSynced {
+            issue: watch("14"),
+            title: "Mend the clacks tower".into(),
+            milestone: None,
+            depends_on: vec![],
+            order: 9,
+            closed: false,
+        };
+        assert_eq!(a.apply_at(1, &next), b.apply_at(1, &next));
+        assert_eq!(a, b);
+    }
+}
