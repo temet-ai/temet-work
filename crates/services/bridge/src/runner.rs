@@ -59,6 +59,9 @@ struct Fed {
     live: Mutex<BTreeMap<TerminalId, BTreeMap<String, String>>>,
     /// The program's exits already turned into lost terminals.
     exits: AtomicU64,
+    /// Held for a whole poll, so polls run one at a time: a poll that returns
+    /// has kept what any poll running when it began was answered.
+    polling_now: Mutex<()>,
 }
 
 /// Starts the runner extension `id` as `command` and asks it what it is: an
@@ -121,6 +124,9 @@ impl Bridged {
     /// part's next `follow`, with its backoff, starts it.
     pub fn poll(&self) {
         let fed = &self.inner.fed;
+        // A test or the contract's settle polls beside the feed's thread; the
+        // updates that thread was answered are kept before this poll returns.
+        let _turn = lock(&fed.polling_now);
         let mut news = false;
         // Read before the exits: a program that reads as stopped has had its
         // exit counted.
