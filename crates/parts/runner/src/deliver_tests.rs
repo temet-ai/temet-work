@@ -80,9 +80,12 @@ fn fix() -> Effect {
     }
 }
 
-fn told() -> Outcome {
+fn told(w: &World) -> Outcome {
     Outcome::Done {
-        events: vec![Event::Told { issue: issue() }],
+        events: vec![Event::Told {
+            issue: issue(),
+            upto: w.applied,
+        }],
         effects: vec![],
     }
 }
@@ -131,7 +134,13 @@ fn a_draft_holds_the_message_and_the_third_hold_in_a_row_is_a_problem() {
     // The person sends or clears their text: the message goes, and the line with it.
     fake.show_input(&t1, Some(""));
     let sent = due_here(&mut part, &w, 3 * SEND_AGAIN_MS);
-    assert_eq!(sent.events, vec![Event::Told { issue: issue() }]);
+    assert_eq!(
+        sent.events,
+        vec![Event::Told {
+            issue: issue(),
+            upto: w.applied,
+        }]
+    );
     assert_eq!(sent.problem, None);
     assert_eq!(sends(&fake), 1);
 }
@@ -162,7 +171,7 @@ fn a_send_that_started_no_turn_with_its_text_left_gets_one_more_enter() {
     fake.show_input(&t1, Some(""));
     fake.answer_sends(Delivery::NotStarted);
     fake.leave_sent_text(Some(1));
-    assert_eq!(carry_out_here(&mut part, &fix(), &w, 0), told());
+    assert_eq!(carry_out_here(&mut part, &fix(), &w, 0), told(&w));
     assert_eq!((sends(&fake), enters(&fake)), (1, 1));
     assert_eq!(part.problem(), None);
     assert_eq!(part.waiting(), 0);
@@ -175,7 +184,7 @@ fn a_send_whose_runner_cannot_tell_gets_the_same_check() {
     fake.show_input(&TerminalId(T1.into()), Some(""));
     fake.answer_sends(Delivery::Unknown);
     fake.leave_sent_text(Some(2));
-    assert_eq!(carry_out_here(&mut part, &fix(), &w, 0), told());
+    assert_eq!(carry_out_here(&mut part, &fix(), &w, 0), told(&w));
     assert_eq!((sends(&fake), enters(&fake)), (1, 2));
     assert_eq!(part.problem(), None);
 }
@@ -187,7 +196,7 @@ fn text_that_stays_after_two_more_enters_is_listed_and_never_typed_again() {
     fake.show_input(&TerminalId(T1.into()), Some(""));
     fake.answer_sends(Delivery::NotStarted);
     fake.leave_sent_text(None);
-    assert_eq!(carry_out_here(&mut part, &fix(), &w, 0), told());
+    assert_eq!(carry_out_here(&mut part, &fix(), &w, 0), told(&w));
     assert_eq!((sends(&fake), enters(&fake)), (1, deliver::ENTERS));
     assert_eq!(part.waiting(), 0, "nothing is kept to send again");
     let later = due_here(&mut part, &w, 10 * SEND_AGAIN_MS);
@@ -206,7 +215,7 @@ fn an_enter_that_fails_after_the_send_types_nothing_again() {
     fake.answer_sends(Delivery::NotStarted);
     fake.leave_sent_text(None);
     fake.fail_enter(RunnerError::NotBuilt("pressing Enter on its own".into()));
-    assert_eq!(carry_out_here(&mut part, &fix(), &w, 0), told());
+    assert_eq!(carry_out_here(&mut part, &fix(), &w, 0), told(&w));
     assert_eq!(sends(&fake), 1);
     assert_eq!(part.waiting(), 0);
     due_here(&mut part, &w, 10 * SEND_AGAIN_MS);
@@ -221,7 +230,7 @@ fn a_screen_read_that_fails_after_the_send_types_nothing_again() {
     fake.answer_sends(Delivery::NotStarted);
     fake.leave_sent_text(None);
     fake.fail_screens(RunnerError::Other("no answer within 10 s".into()), true);
-    assert_eq!(carry_out_here(&mut part, &fix(), &w, 0), told());
+    assert_eq!(carry_out_here(&mut part, &fix(), &w, 0), told(&w));
     assert_eq!((sends(&fake), enters(&fake)), (1, 0));
     assert_eq!(part.waiting(), 0);
     due_here(&mut part, &w, 10 * SEND_AGAIN_MS);
@@ -233,7 +242,7 @@ fn a_screen_read_that_fails_before_the_send_sends_as_before() {
     let mut w = world(true);
     let (mut part, mut fake) = started(&mut w);
     fake.fail_screens(RunnerError::Other("no answer within 10 s".into()), false);
-    assert_eq!(carry_out_here(&mut part, &fix(), &w, 0), told());
+    assert_eq!(carry_out_here(&mut part, &fix(), &w, 0), told(&w));
     assert_eq!(sends(&fake), 1);
 }
 
@@ -261,7 +270,7 @@ fn a_screen_the_check_does_not_recognise_is_sent_to() {
     let mut w = world(true);
     let (mut part, fake) = started(&mut w);
     // The fake draws no box: its check does not recognise the screen.
-    assert_eq!(carry_out_here(&mut part, &fix(), &w, 0), told());
+    assert_eq!(carry_out_here(&mut part, &fix(), &w, 0), told(&w));
     assert_eq!(sends(&fake), 1);
 }
 
@@ -270,6 +279,6 @@ fn an_agent_whose_runtime_has_no_check_is_sent_to_without_one() {
     let mut w = world(false);
     let (mut part, mut fake) = started(&mut w);
     fake.show_input(&TerminalId(T1.into()), Some("a person's draft"));
-    assert_eq!(carry_out_here(&mut part, &fix(), &w, 0), told());
+    assert_eq!(carry_out_here(&mut part, &fix(), &w, 0), told(&w));
     assert_eq!(sends(&fake), 1);
 }

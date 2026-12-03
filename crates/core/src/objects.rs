@@ -439,6 +439,7 @@ impl World {
             // What no event carries: the build's offer, the parts' readings
             // and the paths the daemon puts in at start.
             catalog: _,
+            input_checks: _,
             addresses: _,
             clone_addresses: _,
             readers: _,

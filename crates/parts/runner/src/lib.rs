@@ -5134,7 +5134,12 @@ mod tests {
         fn start(&self, start: &Start) -> Result<TerminalId, RunnerError> {
             self.fake.start(start)
         }
-        fn send(&self, t: &TerminalId, text: &str, only_if_idle: bool) -> Result<(), RunnerError> {
+        fn send(
+            &self,
+            t: &TerminalId,
+            text: &str,
+            only_if_idle: bool,
+        ) -> Result<Delivery, RunnerError> {
             self.fake.send(t, text, only_if_idle)
         }
         fn screen(&self, t: &TerminalId) -> Result<String, RunnerError> {

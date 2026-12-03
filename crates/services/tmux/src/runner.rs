@@ -28,7 +28,9 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
-use ::runner::{Feed, Program, Runner, RunnerError, Start, Status, TerminalId, Update, Wake};
+use ::runner::{
+    Delivery, Feed, Program, Runner, RunnerError, Start, Status, TerminalId, Update, Wake,
+};
 
 use crate::screen::Classified;
 use crate::server::{Server, ServerError, Session};
@@ -554,12 +556,14 @@ impl Runner for Tmux {
     /// Reads the screen first: at a prompt nothing is typed. With
     /// `only_if_idle`, a screen in a turn, or one the runner cannot read, is
     /// refused as busy, since it may be a prompt the runner does not know.
+    /// tmux waits for no turn after the Enter, so whether one started is
+    /// [`Delivery::Unknown`] and the caller reads the input box again.
     fn send(
         &self,
         terminal: &TerminalId,
         text: &str,
         only_if_idle: bool,
-    ) -> Result<(), RunnerError> {
+    ) -> Result<Delivery, RunnerError> {
         if let Some(e) = self.refused() {
             return Err(e);
         }
@@ -576,6 +580,17 @@ impl Runner for Tmux {
         }
         server
             .send(&terminal.0, text)
+            .map(|()| Delivery::Unknown)
+            .map_err(|e| mapped(terminal, e))
+    }
+
+    /// `send-keys Enter`, typing nothing else.
+    fn enter(&self, terminal: &TerminalId) -> Result<(), RunnerError> {
+        if let Some(e) = self.refused() {
+            return Err(e);
+        }
+        self.server()
+            .send_keys(&terminal.0, &["Enter"])
             .map_err(|e| mapped(terminal, e))
     }
 
