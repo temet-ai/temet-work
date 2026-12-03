@@ -20,9 +20,10 @@ pub const MAJOR: u32 = 1;
 pub const MINOR: u32 = 0;
 
 /// The trait methods no request names: the service's id, its channel, which
-/// hands back a live object, and whether its calls block this process's
-/// threads.
-pub const IN_PROCESS: &[&str] = &["id", "channel", "blocks"];
+/// hands back a live object, whether its calls block this process's threads,
+/// and the answers it keeps with their ETags and is seeded with, a cache that
+/// only makes reads cheaper.
+pub const IN_PROCESS: &[&str] = &["id", "channel", "blocks", "kept", "seed"];
 
 /// A call to a tracker, by its method's name.
 #[derive(

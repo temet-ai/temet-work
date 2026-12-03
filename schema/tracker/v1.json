@@ -618,7 +618,9 @@
   "in_process": [
     "id",
     "channel",
-    "blocks"
+    "blocks",
+    "kept",
+    "seed"
   ],
   "reply": {
     "$ref": "#/$defs/Reply"
