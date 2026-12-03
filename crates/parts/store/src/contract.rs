@@ -449,7 +449,9 @@ pub trait Store: Send + Sync {
                     Object::Record(r)
                         if r.project == project
                             && r.kind == kind
-                            && prefix.as_ref().is_none_or(|p| r.key.starts_with(p.as_str()))
+                            && prefix
+                                .as_ref()
+                                .is_none_or(|p| r.key.starts_with(p.as_str()))
                             && after.is_none_or(|a| r.version < a) =>
                     {
                         Some(r)

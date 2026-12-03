@@ -94,9 +94,9 @@ pub fn name_refusal(what: &str, name: &str) -> Option<String> {
         ));
     }
     let allowed = |c: char| c.is_ascii_alphanumeric() || "._/@:-".contains(c);
-    name.chars().find(|c| !allowed(*c)).map(|c| {
-        format!("a {what} holds only A-Za-z0-9 and ._/@:-, and {name:?} holds {c:?}")
-    })
+    name.chars()
+        .find(|c| !allowed(*c))
+        .map(|c| format!("a {what} holds only A-Za-z0-9 and ._/@:-, and {name:?} holds {c:?}"))
 }
 
 /// How a record is named in a refusal.
@@ -200,9 +200,7 @@ impl World {
                 version,
             } => {
                 self.record_write_refusal("set_record", by, project)?;
-                if let Some(why) =
-                    name_refusal("kind", kind).or_else(|| name_refusal("key", key))
-                {
+                if let Some(why) = name_refusal("kind", kind).or_else(|| name_refusal("key", key)) {
                     return Err(why);
                 }
                 if body.is_null() {
@@ -219,12 +217,7 @@ impl World {
                     ));
                 }
                 let kept = self.record(project, kind, key).map_or(0, |r| r.version);
-                Self::version_refusal(
-                    "set_record",
-                    || named(project, kind, key),
-                    kept,
-                    *version,
-                )?;
+                Self::version_refusal("set_record", || named(project, kind, key), kept, *version)?;
                 Ok(Event::RecordSet {
                     record: Record {
                         project: project.clone(),
@@ -320,13 +313,7 @@ impl World {
 
     /// Removes the record at `version`; a newer one of its key stays. The
     /// project's counter rises to the version, so it is never given again.
-    pub(crate) fn drop_record(
-        &mut self,
-        project: &ProjectId,
-        kind: &str,
-        key: &str,
-        version: u64,
-    ) {
+    pub(crate) fn drop_record(&mut self, project: &ProjectId, kind: &str, key: &str, version: u64) {
         let top = self.record_tops.entry(project.clone()).or_default();
         *top = (*top).max(version);
         let at = (project.clone(), kind.to_string(), key.to_string());

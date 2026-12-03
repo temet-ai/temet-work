@@ -396,7 +396,10 @@ pub fn records(harness: &mut dyn Harness) -> Result<(), String> {
     for n in 0..RECORDS_PAGE + 2 {
         run(&mut host, set(format!("issues/{n}"), json!({"n": n}), 0))?;
     }
-    run(&mut host, set("milestones".into(), json!({"m": ["Hogswatch"]}), 0))?;
+    run(
+        &mut host,
+        set("milestones".into(), json!({"m": ["Hogswatch"]}), 0),
+    )?;
     run(
         &mut host,
         Command::SetRecord {
@@ -453,14 +456,19 @@ pub fn records(harness: &mut dyn Harness) -> Result<(), String> {
             &format!("the newest write is not first, with its body, {when}"),
         )?;
         ensure(
-            first.records.windows(2).all(|w| w[0].version > w[1].version),
+            first
+                .records
+                .windows(2)
+                .all(|w| w[0].version > w[1].version),
             &format!("the records are not newest write first {when}"),
         )?;
         ensure(
-            first.records.iter().all(|r| r.key.starts_with("issues/")
-                && r.kind == "order"
-                && r.key != "issues/1"
-                && r.body.is_some()),
+            first.records.iter().all(|r| {
+                r.key.starts_with("issues/")
+                    && r.kind == "order"
+                    && r.key != "issues/1"
+                    && r.body.is_some()
+            }),
             &format!("a record of another prefix or kind, a removed one or no body {when}"),
         )?;
         let second = read(Some("issues/"), first.next)?;
@@ -494,7 +502,10 @@ pub fn records(harness: &mut dyn Harness) -> Result<(), String> {
         ensure(
             world.record_top(&ankh) == RECORDS_PAGE as u64 + 5
                 && world.record(&ankh, "order", "issues/1").is_none()
-                && world.text_mark(&ankh, "step/6/1/gathered").map(|t| t.version) == Some(1),
+                && world
+                    .text_mark(&ankh, "step/6/1/gathered")
+                    .map(|t| t.version)
+                    == Some(1),
             &format!("the loaded world's records are not the ones written {when}"),
         )?;
         Ok(())

@@ -635,7 +635,10 @@ impl World {
             (ObjectKey::RecordTop(p.clone()), Object::RecordTop(*v))
         });
         each(&self.texts, &mut o, |(p, key), v| {
-            (ObjectKey::Text(p.clone(), key.clone()), Object::Text(v.clone()))
+            (
+                ObjectKey::Text(p.clone(), key.clone()),
+                Object::Text(v.clone()),
+            )
         });
         Loaded {
             objects: o,

@@ -82,28 +82,50 @@ fn version(event: &Event) -> u64 {
 #[test]
 fn a_set_at_a_version_another_write_moved_on_from_is_refused_with_the_version_kept() {
     let mut w = world();
-    let first = run(&mut w, &set("milestones", json!({"m": ["Hogswatch"]}), Some(0))).expect("set");
+    let first = run(
+        &mut w,
+        &set("milestones", json!({"m": ["Hogswatch"]}), Some(0)),
+    )
+    .expect("set");
     assert_eq!(version(&first), 1);
-    let second = run(&mut w, &set("milestones", json!({"m": ["Soul Cake"]}), Some(1))).expect("set");
+    let second = run(
+        &mut w,
+        &set("milestones", json!({"m": ["Soul Cake"]}), Some(1)),
+    )
+    .expect("set");
     assert_eq!(version(&second), 2);
     // A client that read version 1 sends it after the second write.
     let why = w
         .events(None, &set("milestones", json!({"m": []}), Some(1)))
         .expect_err("stale");
-    assert_eq!(why, "the record order/milestones of ankh is at version 2, not 1");
+    assert_eq!(
+        why,
+        "the record order/milestones of ankh is at version 2, not 1"
+    );
     // One that read none, when there is one.
     let why = w
         .events(None, &set("milestones", json!({"m": []}), Some(0)))
         .expect_err("stale");
-    assert_eq!(why, "the record order/milestones of ankh is at version 2, not 0");
+    assert_eq!(
+        why,
+        "the record order/milestones of ankh is at version 2, not 0"
+    );
     // A removal and a text keep compare too.
-    let why = w.events(None, &remove("milestones", Some(1))).expect_err("stale");
-    assert_eq!(why, "the record order/milestones of ankh is at version 2, not 1");
+    let why = w
+        .events(None, &remove("milestones", Some(1)))
+        .expect_err("stale");
+    assert_eq!(
+        why,
+        "the record order/milestones of ankh is at version 2, not 1"
+    );
     run(&mut w, &keep("step/6/1/gathered", "the bell rang", Some(0))).expect("kept");
     let why = w
         .events(None, &keep("step/6/1/gathered", "again", Some(0)))
         .expect_err("stale");
-    assert_eq!(why, "the text step/6/1/gathered of ankh is at version 1, not 0");
+    assert_eq!(
+        why,
+        "the text step/6/1/gathered of ankh is at version 1, not 0"
+    );
 }
 
 #[test]
@@ -112,15 +134,26 @@ fn a_write_without_the_version_it_read_is_refused() {
     let why = w
         .events(None, &set("milestones", json!({"m": []}), None))
         .expect_err("no version");
-    assert!(why.starts_with("set_record needs the version it read"), "{why}");
+    assert!(
+        why.starts_with("set_record needs the version it read"),
+        "{why}"
+    );
     run(&mut w, &set("milestones", json!({"m": []}), Some(0))).expect("set");
-    let why = w.events(None, &remove("milestones", None)).expect_err("no version");
-    assert!(why.starts_with("remove_record needs the version it read"), "{why}");
+    let why = w
+        .events(None, &remove("milestones", None))
+        .expect_err("no version");
+    assert!(
+        why.starts_with("remove_record needs the version it read"),
+        "{why}"
+    );
     assert!(why.ends_with("is at version 1"), "{why}");
     let why = w
         .events(None, &keep("notes", "Sam Vimes", None))
         .expect_err("no version");
-    assert!(why.starts_with("keep_text needs the version it read"), "{why}");
+    assert!(
+        why.starts_with("keep_text needs the version it read"),
+        "{why}"
+    );
 }
 
 #[test]
@@ -196,7 +229,9 @@ fn a_key_set_again_after_its_removal_takes_a_version_above_the_removed_one() {
     assert_eq!(version(&removed), 3);
     assert!(w.record(&ankh(), "order", "milestones").is_none());
     // A removal of what is gone says so.
-    let why = w.events(None, &remove("milestones", Some(0))).expect_err("gone");
+    let why = w
+        .events(None, &remove("milestones", Some(0)))
+        .expect_err("gone");
     assert_eq!(
         why,
         "the record order/milestones of ankh is not kept, so there is nothing to remove"
@@ -286,7 +321,10 @@ fn a_daemon_that_does_not_write_the_projects_stream_refuses_and_names_its_holder
         projects: [ankh()].into(),
         ..Claims::default()
     });
-    assert!(w.events(None, &set("milestones", json!({}), Some(0))).is_ok());
+    assert!(
+        w.events(None, &set("milestones", json!({}), Some(0)))
+            .is_ok()
+    );
     // The machine's own records are the global stream's holder's.
     let own = Command::KeepText {
         project: ProjectId::new(""),
@@ -313,7 +351,11 @@ fn the_batch_carries_a_writes_body_and_text_and_the_world_keeps_neither() {
     assert_eq!(records[0].version, 1);
     assert_eq!(records[0].at_ms, T0);
     let reply = host
-        .record_command(T0, None, &keep("step/6/1/gathered", "the bell rang", Some(0)))
+        .record_command(
+            T0,
+            None,
+            &keep("step/6/1/gathered", "the bell rang", Some(0)),
+        )
         .expect("a record command")
         .expect("logged");
     assert!(
@@ -325,8 +367,20 @@ fn the_batch_carries_a_writes_body_and_text_and_the_world_keeps_neither() {
         .expect("a record command")
         .expect("answered");
     assert!(matches!(refused, Reply::Refused { .. }), "{refused:?}");
-    assert!(host.world().record(&ankh(), "order", "milestones").unwrap().body.is_none());
-    assert!(host.world().text_mark(&ankh(), "step/6/1/gathered").unwrap().text.is_none());
+    assert!(
+        host.world()
+            .record(&ankh(), "order", "milestones")
+            .unwrap()
+            .body
+            .is_none()
+    );
+    assert!(
+        host.world()
+            .text_mark(&ankh(), "step/6/1/gathered")
+            .unwrap()
+            .text
+            .is_none()
+    );
 
     let batch = host.flush(T0).expect("flushed").batch;
     let put = &batch.changes.put;
@@ -377,7 +431,9 @@ fn a_loaded_world_keeps_no_body_and_a_store_keeps_the_body_a_bare_put_leaves() {
         body: Some(json!({"m": 1})),
     };
     let mut changes = crate::objects::Changes::default();
-    changes.put.insert(key.clone(), Object::Record(full.clone()));
+    changes
+        .put
+        .insert(key.clone(), Object::Record(full.clone()));
     kept.apply(&changes);
     changes.put.insert(
         key.clone(),
