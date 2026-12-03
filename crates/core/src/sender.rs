@@ -178,6 +178,7 @@ impl Command {
             Self::Choose { .. } => "choose",
             Self::Overturn { .. } => "overturn",
             Self::Proposal { .. } => "proposal",
+            Self::Trial { .. } => "trial",
             Self::File { .. } => "file",
             Self::Investigated { .. } => "investigated",
             Self::Refine { .. } => "refine",

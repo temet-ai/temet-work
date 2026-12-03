@@ -609,9 +609,12 @@ impl Host {
 
     /// Logs and applies what the clock makes due at `now_ms`: the end of each
     /// investigation whose investigator is done, and, when `start`, the start of
-    /// one for each group short of work.
+    /// one for each group short of work. It also ends each rule's trial whose
+    /// issues have all merged (`World::trial_events`), so a trial ends in the
+    /// batch of its last merge.
     fn investigations(&mut self, now_ms: u64, start: bool) -> Result<(), String> {
-        let due = self.world.investigation_events(now_ms, start);
+        let mut due = self.world.investigation_events(now_ms, start);
+        due.extend(self.world.trial_events());
         if due.is_empty() {
             return Ok(());
         }

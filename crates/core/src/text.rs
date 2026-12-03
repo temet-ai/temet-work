@@ -363,14 +363,15 @@ pub fn text(world: &World, problems: &BTreeMap<String, String>) -> String {
     {
         let _ = writeln!(
             out,
-            "  {} {}: {} (from decision {} on {}, decided by {}, overturned by {})",
+            "  {} {}: {} (from decision {} on {}, decided by {}, overturned by {}){}",
             r.id.0,
             r.state.name(),
             inside(&r.text),
             r.decision.0,
             r.issue,
             r.decided_by,
-            r.overturned_by
+            r.overturned_by,
+            trial_words(world, r)
         );
     }
     let _ = writeln!(out, "Settings");
@@ -383,6 +384,52 @@ pub fn text(world: &World, problems: &BTreeMap<String, String>) -> String {
         let _ = writeln!(out, "  {from}: {what}");
     }
     out
+}
+
+/// What a rule's status line says of its trial, after its origin: on trial,
+/// how many issues are left and which are in it; ended, its numbers against
+/// those of the issues before it. Empty for a rule never put on trial.
+fn trial_words(world: &World, rule: &crate::model::Rule) -> String {
+    let Some(t) = rule.trial.as_ref() else {
+        return String::new();
+    };
+    if let Some(r) = &t.result {
+        let ended = format!(
+            "; trial over {} issues: {} overturned and {} review rounds, against {} and {} in \
+             the {} before",
+            r.during.issues,
+            r.during.overturned,
+            r.during.rounds,
+            r.before.overturned,
+            r.before.rounds,
+            r.before.issues
+        );
+        return if t.answered {
+            format!("{ended}, then a person answered")
+        } else {
+            ended
+        };
+    }
+    if t.answered {
+        return "; a person answered it during its trial".into();
+    }
+    let members = world.trial_members(t);
+    let merged = members
+        .iter()
+        .take(usize::try_from(t.size).unwrap_or(usize::MAX))
+        .filter(|id| world.issues.get(**id).is_some_and(|i| i.measured.is_some()))
+        .count() as u64;
+    let left = t.size.saturating_sub(merged);
+    let names: Vec<String> = members.iter().map(ToString::to_string).collect();
+    let within = if names.is_empty() {
+        ", none in it yet".to_string()
+    } else {
+        format!(" ({} in it)", names.join(", "))
+    };
+    format!(
+        "; on trial in {}: {left} of {} issues left{within}",
+        t.group, t.size
+    )
 }
 
 /// Every issue a person closed in the projects and areas `group` takes issues
@@ -1157,6 +1204,7 @@ radar#44, author
   ci_every       30      built in
   effort_cap     high    built in
   fresh_at       200000  built in
+  trial_issues   5       built in
 ";
         assert_eq!(
             settings(&w, &target, Some(Role::Author)).expect("a known issue"),

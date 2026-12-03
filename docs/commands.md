@@ -49,8 +49,9 @@ without the app gets the list of commands that `temet-work help` prints.
 | `temet-work rule ISSUE fix REASON` | the arbiter working on ISSUE, or a person | with the arbiter |
 | `temet-work choose ISSUE --question TEXT --option TEXT --option TEXT [--option TEXT ...] --took TEXT --why TEXT --cost low\|medium\|high` | any agent working on ISSUE, whatever its role; not a person, who decides through settings and overturns. It records a choice the agent made as a decision by that agent: the question, the options weighed (at least two, each once), the one it took, given as its text among the options, why, and what overturning it costs. The point is the issue's merge, the only point the loop has. Work carries on at once: the choice moves no stage, stops no agent and asks for no fix or merge. The reply names the decision, as `decision 1 is recorded`. A choice with no cost or another word for it is refused, naming low, medium and high, and so is one whose taken option is not among the options, which the refusal lists, one with an empty question or reason, and one with fewer than two options or an empty or repeated one. Each flag's text is the argument after it, whatever it says | any |
 | `temet-work overturn DECISION OPTION REASON` | a person only; `DECISION` and `OPTION` are the numbers `status` lists (options count from 1), `REASON` is required | any, if the decision exists, the option is another than the one chosen, and the reason is not empty. What it changes depends on the issue: see below |
-| `temet-work proposal RULE keep` | a person only: the rule moves to kept and ends every brief written from then on | the rule is proposed |
-| `temet-work proposal RULE drop` | a person only: the rule moves to dropped and leaves status and every brief | the rule is proposed |
+| `temet-work proposal RULE keep` | a person only: the rule moves to kept and ends every brief written from then on | the rule is proposed, on trial, or its trial ended and no person has answered it since |
+| `temet-work proposal RULE drop` | a person only: the rule moves to dropped and leaves status and every brief | the rule is proposed, on trial, or its trial ended and no person has answered it since |
+| `temet-work proposal RULE trial` | a person only: the rule goes on trial in the group that started its issue (below, "Rules on trial") | the rule is proposed, its issue was started by a group, no other rule of that group is on trial, and the group has merged at least `trial_issues` issues |
 | `temet-work refine ISSUE [--title TEXT] [--check TEXT [--proven-by TEXT]]... [--no-checks] [--send]` | a person only: a new title is written to the issue in its tracker first, and the checks the person holds the issue to are kept on it, apart from the plan. Each `--check` is one check's done-when, and a `--proven-by` right after it says what proves it. `--check` replaces the person's checks, `--no-checks` removes them all, and with neither they stay. `--send` hands the issue to a refiner now (see "Refining an issue"). One with none of the four exits 2 with the usage, and so does a `--proven-by` with no `--check` before it. The reply says what changed, and for a send which agents were stopped and which pull requests stay open on the code host | any, to save the title and checks; for `--send`, any stage before merging, with no pull request merged, while the daemon is not held |
 | `temet-work hold` | a person only: until a person resumes the daemon, no issue is taken, no investigation starts, and an issue with nothing merged gets no new agent, fix, review round or merge; agents at work finish their turn (see "Holding the daemon") | no issue: while the daemon is not held |
 | `temet-work resume` | a person only: work starts again | no issue: while the daemon is held |
@@ -960,6 +961,40 @@ arbiter's ruling). A kept rule ends every brief written afterwards, for every ro
 "Rules from overturned decisions"; when not all fit, it holds the latest that do (see
 "What a brief holds"). Agents already running keep their old brief: new
 rules apply from the next start, so nothing waits on a person.
+
+### Rules on trial
+
+`proposal RULE trial` puts a proposed rule on trial instead of keeping it outright. The
+trial belongs to the group that started the rule's issue, and takes the next `trial_issues`
+issues that group starts (5 unless a setting says otherwise, read for the rule's issue when
+the trial starts). An issue joins when its first agent starts while the trial has room, and
+from then on every brief of every role on it ends with the rule, as a kept rule's does. An
+issue that started before the trial never joins it, and neither does an issue of another
+group.
+
+The trial issues are measured against the `trial_issues` issues the group merged last
+before the trial, which the trial names when it starts. The measure is decisions overturned
+and review rounds per issue, since a rule made from an overturn is meant to reduce both. Each
+issue's numbers are taken once, when it merges everywhere: the decisions on it a person had
+overturned by then, and the rounds its reviews were in, each round counted once, so a review
+again in the same round after a failed check or a conflict is one round. An overturn made
+after the merge counts for neither side. A trial issue closed in its tracker without a merge
+gives up its place to the next issue the group starts. The rule's own issue may be among the
+issues compared against, and when its overturn came before its merge it raises their count.
+
+Once every trial issue has merged, the daemon ends the trial in the same batch as the last
+merge. The rule becomes kept when neither count per issue rose, and reverted otherwise; a
+reverted rule is in no brief. The event that ends it (`RuleTrialEnded`) holds the issues and
+both sides' numbers, so a restart comes to the same state. A person's `keep` or `drop`
+during the trial ends it with the person's answer, and one after it ended changes the
+outcome; either way it is the last answer the rule takes.
+
+A group tries one rule at a time, and a trial is refused until the group has merged as many
+issues as it takes; a smaller `trial_issues` starts one sooner. `status` lists a rule on
+trial with how many issues are left and which are in it, such as `1 on trial: ... ; on trial
+in core: 2 of 5 issues left (watch#14, watch#15 in it)`, and a finished trial with its
+numbers, such as `1 kept: ... ; trial over 5 issues: 1 overturned and 7 review rounds,
+against 3 and 9 in the 5 before`.
 
 A review from an agent that has not yet heard of the round under review is refused: it
 began on code that has since changed.

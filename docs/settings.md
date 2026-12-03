@@ -72,6 +72,7 @@ which is the one in effect.
 | `compact_at` | the machine file, `[settings] compact_at`, usually under `[settings.author]` | yes | every level | none: the runtime compacts as its own settings say. It takes 100,000 to 1,000,000 tokens | the `claude` runtime, which starts the agent with `CLAUDE_CODE_AUTO_COMPACT_WINDOW` set to it, so Claude Code compacts the agent's context at that size whatever the person's own `autoCompactWindow` says ("Keeping an author's context small", below); the other runtimes leave it out |
 | `subagent_model` | the machine file, `[settings] subagent_model`, usually under `[settings.author]` | yes | every level | none: the agent's subagents run its own model, or the one their definition names | the `claude` runtime, which starts the agent with `CLAUDE_CODE_SUBAGENT_MODEL` set to it and `CLAUDE_CODE_SUBAGENT_MODEL_FORCE=1`, so every subagent runs that model, including those whose definition names another; the other runtimes leave it out |
 | `fresh_at` | the machine file, `[settings] fresh_at` | no | every level | 200,000 tokens | the loop, when a review round blocks: an author whose latest reading holds at least that much context is stopped, and a fresh author takes the round ("Keeping an author's context small", below) |
+| `trial_issues` | the machine file, `[settings] trial_issues` | no | every level | 5 | the loop, read for a rule's issue when a person puts the rule on trial: how many issues the trial takes, and how many merged issues before it they are measured against (`docs/commands.md`, "Rules on trial") |
 | `investigate` | the project file, `[investigate] focus` | no | project, area, global | none | the investigator's brief, under each project's name: lines a person adds, such as the parts of the code another team owns |
 | `setup` | the project file, `[checkout] setup` | no | project | none | the part that readies a folder, which runs it in each worktree, or the main folder, before an author starts there (`docs/configuration.md`, "Where authors work") |
 | `brief` | the project file, `[briefs] ROLE`: the text of the file it names | yes | project | none | each role's brief, under the project's name |
@@ -463,6 +464,7 @@ not recorded:
 | `compact_at` | it decides how much context every later agent on the issue carries into each request, and so what each request costs |
 | `subagent_model` | it decides the model, and so the cost, of every subagent of every later agent on the issue |
 | `fresh_at` | it decides whether every later review round on the issue goes to the author that holds all the earlier ones, and so what each fix costs |
+| `trial_issues` | it decides how long a rule an agent did not choose is tried on later agents, and what its outcome is measured against |
 | `investigate` | it is text written into every later investigator's brief |
 | `setup` | it is a command run in every checkout before its author starts |
 | `brief` | it is text written into every later brief of that role |

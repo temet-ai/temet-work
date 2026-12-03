@@ -106,16 +106,17 @@ fn replaying_the_log_gives_the_same_state_and_change_times_as_applying_the_event
 
 #[test]
 fn replaying_the_log_gives_the_same_rules_section_after_a_restart() {
-    use temet_work_core::ids::{AgentId, DecisionId, RuleId};
-    use temet_work_core::model::{Decision, DecisionKind, Rule, RuleState};
-    let rule = |state| Rule {
-        id: RuleId(1),
+    use temet_work_core::ids::{AgentId, DecisionId, GroupId, RuleId};
+    use temet_work_core::model::{Decision, DecisionKind, Measure, Rule, RuleState, Tally};
+    let rule = |id, state| Rule {
+        id: RuleId(id),
         text: "Which connection? Prefer: second. Why: legacy breaks channels".into(),
-        decision: DecisionId(1),
+        decision: DecisionId(id),
         issue: IssueId::new("ankh", "1"),
         decided_by: AgentId::new("refiner-1"),
         overturned_by: "person".into(),
         state,
+        trial: None,
     };
     let mut all = events();
     all.extend([
@@ -142,11 +143,38 @@ fn replaying_the_log_gives_the_same_rules_section_after_a_restart() {
             by: "person".into(),
         },
         Event::RuleProposed {
-            rule: rule(RuleState::Proposed),
+            rule: rule(1, RuleState::Proposed),
         },
         Event::RuleAnswered {
             rule: RuleId(1),
             keep: true,
+        },
+        // A second rule, tried and reverted: its trial and its numbers come
+        // back from the log.
+        Event::RuleProposed {
+            rule: rule(2, RuleState::Proposed),
+        },
+        Event::RuleTrialStarted {
+            rule: RuleId(2),
+            group: GroupId::new("night-watch"),
+            size: 1,
+            measure: Measure::OverturnsAndRounds,
+            before: vec![IssueId::new("ankh", "1")],
+        },
+        Event::RuleTrialEnded {
+            rule: RuleId(2),
+            issues: vec![IssueId::new("ankh", "2")],
+            before: Tally {
+                issues: 1,
+                overturned: 1,
+                rounds: 1,
+            },
+            during: Tally {
+                issues: 1,
+                overturned: 1,
+                rounds: 3,
+            },
+            kept: false,
         },
     ]);
     let p = path("rules");
@@ -158,6 +186,12 @@ fn replaying_the_log_gives_the_same_rules_section_after_a_restart() {
     let (_, entries) = Log::open(&p).expect("reopen");
     let replayed = replay(&entries);
     assert_eq!(replayed.rules[&RuleId(1)].state, RuleState::Kept);
+    assert_eq!(replayed.rules[&RuleId(2)].state, RuleState::Reverted);
+    assert!(
+        temet_work_core::text::text(&replayed, &Default::default()).contains(
+            "; trial over 1 issues: 1 overturned and 3 review rounds, against 1 and 1 in the 1 before"
+        )
+    );
     let none = Default::default();
     let live = temet_work_core::text::text(&World::replay(&all).0, &none);
     let after = temet_work_core::text::text(&replayed, &none);

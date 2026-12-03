@@ -689,6 +689,8 @@ impl World {
                     send_backs: 0,
                     escalations: Vec::new(),
                     renewed_at: None,
+                    started_by: None,
+                    measured: None,
                 });
                 entry.was_open |= !*closed;
                 entry.title = title.clone();
@@ -712,6 +714,8 @@ impl World {
                     entry.reviews.clear();
                     entry.send_backs = 0;
                     entry.escalations.clear();
+                    // Measured again when it merges again; it started once.
+                    entry.measured = None;
                 }
                 // A pull request that closes its issue on merge, when only the
                 // first of several merged, must not finish it: the loop closes it
@@ -802,6 +806,30 @@ impl World {
                         not_started: false,
                     },
                 );
+                // The issue's first agent starts it, for the group it was
+                // started for; then it joins that group's open trial, if any.
+                if let Some(id) = issue
+                    && self.issues.get(id).is_some_and(|i| i.started_by.is_none())
+                {
+                    let joins: Vec<RuleId> = self
+                        .rules
+                        .values()
+                        .filter(|r| self.joins(r, id, group))
+                        .map(|r| r.id)
+                        .collect();
+                    let at = self.applied;
+                    if let Some(i) = self.issues.get_mut(id) {
+                        i.started_by = Some(crate::model::Start {
+                            group: group.clone(),
+                            at,
+                        });
+                    }
+                    for r in joins {
+                        if let Some(t) = self.rules.get_mut(&r).and_then(|r| r.trial.as_mut()) {
+                            t.issues.push(id.clone());
+                        }
+                    }
+                }
                 // A new agent hears what its stage needs in its brief.
                 if let Some(i) = issue.as_ref().and_then(|id| self.issues.get_mut(id)) {
                     let needed = matches!(
@@ -1159,17 +1187,69 @@ impl World {
             }
             Event::RuleAnswered { rule, keep } => {
                 if let Some(r) = self.rules.get_mut(rule)
-                    && r.state == RuleState::Proposed
+                    && r.open_to_person()
                 {
                     r.state = if *keep {
                         RuleState::Kept
                     } else {
                         RuleState::Dropped
                     };
+                    if let Some(t) = r.trial.as_mut() {
+                        t.answered = true;
+                    }
+                }
+            }
+            Event::RuleTrialStarted {
+                rule,
+                group,
+                size,
+                measure,
+                before,
+            } => {
+                let at = self.applied;
+                if let Some(r) = self.rules.get_mut(rule)
+                    && r.state == RuleState::Proposed
+                {
+                    r.state = RuleState::OnTrial;
+                    r.trial = Some(crate::model::Trial {
+                        group: group.clone(),
+                        size: *size,
+                        at,
+                        measure: *measure,
+                        before: before.clone(),
+                        issues: Vec::new(),
+                        result: None,
+                        answered: false,
+                    });
+                }
+            }
+            Event::RuleTrialEnded {
+                rule,
+                before,
+                during,
+                kept,
+                ..
+            } => {
+                if let Some(r) = self.rules.get_mut(rule)
+                    && r.state == RuleState::OnTrial
+                    && let Some(t) = r.trial.as_mut()
+                {
+                    t.result = Some(crate::model::TrialResult {
+                        before: *before,
+                        during: *during,
+                        kept: *kept,
+                    });
+                    r.state = if *kept {
+                        RuleState::Kept
+                    } else {
+                        RuleState::Reverted
+                    };
                 }
             }
             Event::Merged { issue, repo } => {
                 let person = self.person_merges(issue);
+                let overturned = self.overturned_on(issue);
+                let at = self.applied;
                 let repos = self
                     .issues
                     .get(issue)
@@ -1197,6 +1277,14 @@ impl World {
                         // ended (`World::in_use`).
                         i.stage = Stage::Done;
                         i.closed_by_loop = true;
+                        // Its numbers as they stand now: a later overturn is
+                        // not counted, on any issue, so every issue a trial
+                        // compares is measured from its start to its merge.
+                        i.measured = Some(crate::model::Measured {
+                            overturned,
+                            rounds: i.rounds(),
+                            at,
+                        });
                         let folders = i.take_folders();
                         out.push(Effect::Close {
                             issue: issue.clone(),
@@ -2352,7 +2440,7 @@ impl World {
                             notes: self.brief_notes(&self.repos_of(i), role),
                         },
                         &self.pulled(i),
-                        &self.kept_rules(),
+                        &self.rules_for(issue, group),
                     )
                 }
             },

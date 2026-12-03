@@ -490,6 +490,35 @@ pub enum Event {
         /// True to keep it, false to drop it.
         keep: bool,
     },
+    /// A person put a proposed rule on trial: the next `size` issues `group`
+    /// starts get it in their briefs, and are measured against `before`.
+    RuleTrialStarted {
+        /// The rule.
+        rule: RuleId,
+        /// The group whose issues the trial takes: the one that started the
+        /// rule's issue.
+        group: GroupId,
+        /// How many merged issues it measures.
+        size: u64,
+        /// What it is measured by.
+        measure: crate::model::Measure,
+        /// The issues it is measured against, latest merge first.
+        before: Vec<IssueId>,
+    },
+    /// A rule's trial ended: its issues all merged, and the rule is kept when
+    /// the measure did not get worse, else reverted.
+    RuleTrialEnded {
+        /// The rule.
+        rule: RuleId,
+        /// The trial's issues the measure was taken over.
+        issues: Vec<IssueId>,
+        /// What the issues before it came to.
+        before: crate::model::Tally,
+        /// What the trial's issues came to.
+        during: crate::model::Tally,
+        /// Whether the rule is kept.
+        kept: bool,
+    },
     /// The change merged: one repository's pull request, or (from older logs, and
     /// when left out) all of them.
     Merged {

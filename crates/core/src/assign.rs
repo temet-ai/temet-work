@@ -364,7 +364,7 @@ impl World {
             &self.pulled(i),
             &brief::Rules {
                 own: &self.brief_notes(&self.repos_of(i), a.role),
-                kept: &self.kept_rules(),
+                kept: &self.rules_for(&i.id, &a.group),
             },
         ))
     }

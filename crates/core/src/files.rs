@@ -268,6 +268,13 @@ pub const KEYS: &[Key] = &[
         "fresh_at",
         "tokens of context at or over which an author is replaced by a fresh one when a review round blocks: 200000 when left out",
     ),
+    setting(
+        Machine,
+        "settings",
+        "trial_issues",
+        "trial_issues",
+        "how many issues a rule on trial is tried on before it is kept or reverted: 5 when left out",
+    ),
     key(
         Machine,
         "project",

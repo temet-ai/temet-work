@@ -1370,6 +1370,14 @@ fn answer_here(
                         text: format!("rule {} is {state}", rule.0),
                     });
                 }
+                temet_work_core::Command::Trial { rule } => {
+                    return Ok(Reply::Done {
+                        text: format!(
+                            "rule {} is on trial; temet-work status says how many issues are left",
+                            rule.0
+                        ),
+                    });
+                }
                 temet_work_core::Command::Hold => {
                     return Ok(Reply::Done {
                         text: "held: no issue is taken and no investigation starts; an issue \
