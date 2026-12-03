@@ -1,8 +1,9 @@
 //! The tracker contract against every tracker in this repository: the fake,
-//! GitHub on its fake REST API, and Jira on its recorded output.
+//! GitHub on its fake REST API, and Jira and GitLab on their recorded output.
 
 use ::tracker::{FakeTracker, TrackedIssue, TrackedMilestone};
 use github::fixture::Issues;
+use gitlab::tracker::GitLab;
 use jira::fixture::{Recorded, SITE, Writing};
 use jira::tracker::Jira;
 use temet_work_conformance::tracker::{Harness, check, check_blocking};
@@ -155,6 +156,51 @@ fn jira_passes_the_tracker_contract_on_recorded_output() {
         ..read_only("DEMO")
     };
     assert_eq!(check_blocking(&mut jira, &writable), Ok(()));
+}
+
+#[test]
+fn gitlab_passes_the_tracker_contract_on_recorded_output() {
+    use gitlab::fixture::{BASE, PROJECT};
+    let project = PROJECT;
+    for harness in [
+        read_only(project),
+        On {
+            may_create: true,
+            ..read_only(project)
+        },
+        On {
+            writable: Some("5"),
+            ..read_only(project)
+        },
+    ] {
+        let mut glab = GitLab::with(Box::new(gitlab::fixture::Issues::new()));
+        assert_eq!(check_blocking(&mut glab, &harness), Ok(()), "{harness:?}");
+    }
+    // The writes go as `glab api` with `--raw-field`, so no text is read as a file.
+    let recorded = gitlab::fixture::Issues::new();
+    let mut glab = GitLab::with(Box::new(recorded.clone()));
+    let writable = On {
+        writable: Some("5"),
+        ..read_only(project)
+    };
+    assert_eq!(check_blocking(&mut glab, &writable), Ok(()));
+    let path = format!("{BASE}/issues/5");
+    let writes: Vec<Vec<String>> = recorded
+        .seen()
+        .into_iter()
+        .filter(|a| a.get(1).is_some_and(|f| f == "-X"))
+        .collect();
+    for (method, at, field) in [
+        ("PUT", path.clone(), "title=Contract check: a new title"),
+        ("POST", format!("{path}/notes"), "body=contract check"),
+        ("PUT", path.clone(), "state_event=close"),
+        ("PUT", path.clone(), "state_event=reopen"),
+    ] {
+        let want: Vec<String> = ["api", "-X", method, &at, "--raw-field", field]
+            .map(String::from)
+            .to_vec();
+        assert!(writes.contains(&want), "{want:?} not in {writes:?}");
+    }
 }
 
 impl std::fmt::Debug for On {

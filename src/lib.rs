@@ -62,6 +62,8 @@ pub fn parts_with(log: Option<&Path>) -> Vec<Box<dyn Part>> {
         part.add_async(std::sync::Arc::new(github.tracker()));
         #[cfg(feature = "tracker-jira")]
         part.add(Box::new(jira::tracker::Jira::default()));
+        #[cfg(feature = "tracker-gitlab")]
+        part.add(Box::new(gitlab::tracker::GitLab::default()));
         parts.push(Box::new(part));
     }
     #[cfg(feature = "runner")]

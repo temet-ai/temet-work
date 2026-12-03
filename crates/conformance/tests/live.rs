@@ -15,7 +15,9 @@
 //! - Jira reads the project `JIRA_CONTRACT_PROJECT` names, signed in with
 //!   `JIRA_URL`, `JIRA_USER` and `JIRA_TOKEN`. It never writes.
 //! - GitLab reads a public merge request through `glab`, which must be signed
-//!   in. It never writes.
+//!   in, and the issues and milestones of the project `GITLAB_CONTRACT_PROJECT`
+//!   names by its full path, which needs open issues and an active milestone.
+//!   It never writes.
 //! - herdr starts terminals labelled `owner=temet-work` on the local
 //!   herdr-core and removes them again; `TEMET_WORK_CONTRACT_MACHINE` names a
 //!   machine added to the core (`hc machine add`) to start one there too.
@@ -93,6 +95,18 @@ fn gitlab_passes_the_code_host_contract() {
     let mut glab = gitlab::codehost::GitLab::default();
     assert_eq!(
         codehost::check_blocking(&mut glab, &ReadsPull("gitlab-org/cli", "4594")),
+        Ok(())
+    );
+}
+
+#[test]
+#[ignore = "reaches GitLab: run with --features live --run-ignored only and TEMET_WORK_SANDBOX unset"]
+fn gitlab_passes_the_tracker_contract() {
+    let project = std::env::var("GITLAB_CONTRACT_PROJECT")
+        .expect("GITLAB_CONTRACT_PROJECT names a project by its full path");
+    let mut glab = gitlab::tracker::GitLab::default();
+    assert_eq!(
+        tracker::check_blocking(&mut glab, &ReadsProject(project)),
         Ok(())
     );
 }
