@@ -25,7 +25,7 @@ const AT_ONCE: Duration = Duration::from_secs(1);
 /// How long a test waits to see that no view comes. The loop sends a view as
 /// soon as its batch ends, so one that was coming would come well inside it;
 /// each wait adds this much to the crate's time under the test budget.
-const QUIET: Duration = Duration::from_millis(50);
+const QUIET: Duration = Duration::from_millis(20);
 
 /// A socket path of its own for one test.
 fn path(name: &str) -> PathBuf {

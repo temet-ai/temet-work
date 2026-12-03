@@ -2518,7 +2518,7 @@ mod tests {
     #[test]
     fn a_hop_that_never_answers_is_killed_at_the_deadline() {
         let (mut ssh, script) = fake_ssh("silent", "echo $$ >\"$0.pid\"\nexec sleep 30");
-        ssh.deadline = Duration::from_millis(200);
+        ssh.deadline = Duration::from_millis(100);
         let started = Instant::now();
         // More than a pipe holds, and never read: writing it must not block either.
         let reply = ssh.send(&status(Some("x".repeat(1 << 20))));
@@ -2532,7 +2532,7 @@ mod tests {
         remove(&script);
         assert_eq!(
             reply,
-            Err("ssh unseen-university.invalid: no answer within 0.2 s".to_string())
+            Err("ssh unseen-university.invalid: no answer within 0.1 s".to_string())
         );
         assert!(took < Duration::from_millis(900), "{took:?}");
         if let Some(pid) = pid {

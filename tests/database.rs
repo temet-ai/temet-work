@@ -107,19 +107,19 @@ fn a_daemon_on_a_database_missing_a_migration_does_not_start_and_names_it() {
 /// An imported log verifies, a second import is refused, and a daemon then
 /// starts from it without reading its events. The start counts the
 /// statements that read events, which stay at none however long the log is,
-/// so 300 events show it as 10,000 did.
+/// so 60 events, five syncs of each of 12 issues, show it as 10,000 did.
 #[test]
 fn an_imported_log_verifies_a_second_import_is_refused_and_a_start_reads_none_of_its_events() {
     let db = Database::new();
     let dir = dir("database-imported");
     let file = dir.join("old.jsonl");
-    let n = log(&file, synced(300));
-    assert_eq!(n, 300);
+    let n = log(&file, synced(60));
+    assert_eq!(n, 60);
     db.import(&dir, &file);
     let out = db.workd(&dir, "", &["verify"]);
     assert!(out.status.success(), "{out:?}");
     let said = String::from_utf8_lossy(&out.stdout);
-    assert!(said.contains("replayed 300 events"), "{said}");
+    assert!(said.contains("replayed 60 events"), "{said}");
     assert!(said.contains("holds what its events replay to"), "{said}");
     // A second import into a database that holds events is refused.
     let again = db.workd(&dir, "", &["import", file.to_str().expect("UTF-8")]);
