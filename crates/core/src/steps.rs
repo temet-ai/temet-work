@@ -264,8 +264,8 @@ impl World {
     }
 
     /// The read from its tracker that a write of history from `by` waits for:
-    /// a person's or outside client's note, or a change, end or import of
-    /// steps, naming an issue this daemon never took in, as one closed before
+    /// a person's or outside client's note, workflow set, or change, end or
+    /// import of steps, naming an issue this daemon never took in, as one closed before
     /// it started, of a project or area with a tracker. Only the daemon that
     /// takes in the project's issues reads it, with its work there not paused.
     /// None for any other command, or when the world has the issue.
@@ -273,6 +273,7 @@ impl World {
         let (
             None,
             Command::Note { issue, .. }
+            | Command::SetWorkflow { issue, .. }
             | Command::ChangeStep { issue, .. }
             | Command::EndStep { issue, .. }
             | Command::ImportSteps { issue, .. },
