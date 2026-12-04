@@ -4,7 +4,7 @@ use super::{Set, unchanged};
 use crate::command::{Command, Request};
 use crate::event::Event;
 use crate::ids::{AgentId, GroupId, IssueId, MachineId, ProjectId};
-use crate::model::{IssueWorkflow, Role, WORKFLOW_BYTES};
+use crate::model::{IssueWorkflow, Role, WORKFLOW_BYTES, WORKFLOW_UNTIL_CHARS};
 use crate::reply::{Reply, news};
 use crate::sender::{Peer, Sender};
 use crate::world::World;
@@ -54,6 +54,7 @@ fn set(on: &IssueId, stages: Option<Vec<serde_json::Value>>, runs: bool, at_ms: 
         stages,
         planned: false,
         runs,
+        until: None,
         at_ms,
         expect: None,
     }
@@ -83,6 +84,7 @@ fn a_set_is_kept_and_read_back_and_a_second_replaces_it() {
         stages: Some(stages()),
         planned: false,
         runs: true,
+        until: None,
         at_ms: 1_764_770_000_000,
     };
     assert_eq!(
@@ -98,6 +100,7 @@ fn a_set_is_kept_and_read_back_and_a_second_replaces_it() {
         stages: Some(vec![json!({"key": "review"})]),
         planned: true,
         runs: false,
+        until: None,
         at_ms: 1_764_770_000_500,
         expect: None,
     };
@@ -109,6 +112,7 @@ fn a_set_is_kept_and_read_back_and_a_second_replaces_it() {
             stages: Some(vec![json!({"key": "review"})]),
             planned: true,
             runs: false,
+            until: None,
             at_ms: 1_764_770_000_500,
         }]
     );
@@ -156,6 +160,7 @@ fn an_older_set_changes_nothing_and_says_so() {
             stages: None,
             planned: false,
             runs: false,
+            until: None,
             at_ms: 5,
         },
     });
@@ -204,6 +209,7 @@ fn expecting(command: Command, read: u64) -> Command {
             stages,
             planned,
             runs,
+            until,
             at_ms,
             ..
         } => Command::SetWorkflow {
@@ -211,6 +217,7 @@ fn expecting(command: Command, read: u64) -> Command {
             stages,
             planned,
             runs,
+            until,
             at_ms,
             expect: Some(read),
         },
@@ -283,6 +290,98 @@ fn a_set_is_refused_on_an_issue_not_held_from_an_agent_or_over_64_kb() {
     assert!(w.workflows.is_empty(), "nothing kept");
 }
 
+fn until(command: Command, stop: &str) -> Command {
+    match command {
+        Command::SetWorkflow {
+            issue,
+            stages,
+            planned,
+            runs,
+            at_ms,
+            expect,
+            ..
+        } => Command::SetWorkflow {
+            issue,
+            stages,
+            planned,
+            runs,
+            until: Some(stop.into()),
+            at_ms,
+            expect,
+        },
+        other => other,
+    }
+}
+
+#[test]
+fn a_set_with_until_is_read_back_with_it_and_a_set_without_clears_it() {
+    let mut w = world();
+    let six = issue("ankh", "6");
+    let event = run(&mut w, &until(set(&six, Some(stages()), true, 10), "plan"))
+        .expect("taken")
+        .expect("an event");
+    let kept = IssueWorkflow {
+        issue: six.clone(),
+        stages: Some(stages()),
+        planned: false,
+        runs: true,
+        until: Some("plan".into()),
+        at_ms: 10,
+    };
+    assert_eq!(
+        event,
+        Event::WorkflowSet {
+            workflow: kept.clone()
+        },
+        "the set's event carries the stop"
+    );
+    assert_eq!(read(&w, &six), vec![kept]);
+
+    // Auto switched off keeps the stop.
+    run(&mut w, &until(set(&six, Some(stages()), false, 20), "plan")).expect("taken");
+    let off = read(&w, &six);
+    assert_eq!(
+        (off[0].runs, off[0].until.as_deref()),
+        (false, Some("plan"))
+    );
+
+    // A set that differs only in its stop is kept, not taken as the same.
+    run(
+        &mut w,
+        &until(set(&six, Some(stages()), false, 20), "build"),
+    )
+    .expect("taken")
+    .expect("an event");
+    assert_eq!(read(&w, &six)[0].until.as_deref(), Some("build"));
+
+    // A set without one replaces the whole record, so the stop goes.
+    run(&mut w, &set(&six, Some(stages()), true, 30)).expect("taken");
+    assert_eq!(read(&w, &six)[0].until, None);
+}
+
+#[test]
+fn an_empty_until_or_one_over_64_characters_is_refused() {
+    let mut w = world();
+    let six = issue("ankh", "6");
+    let why = run(&mut w, &until(set(&six, None, true, 1), "")).expect_err("refused");
+    assert_eq!(
+        why,
+        "an issue's workflow stops after a stage named in 1 to 64 characters, and the until \
+         of ankh#6 has 0"
+    );
+    let long = "x".repeat(WORKFLOW_UNTIL_CHARS + 1);
+    let why = run(&mut w, &until(set(&six, None, true, 1), &long)).expect_err("refused");
+    assert!(why.contains("1 to 64 characters"), "{why}");
+    assert!(why.contains("has 65"), "{why}");
+    assert!(w.workflows.is_empty(), "nothing kept");
+
+    // The limit counts characters: 64 of two bytes each are taken.
+    let wide = "ü".repeat(WORKFLOW_UNTIL_CHARS);
+    assert_eq!(wide.len(), 128);
+    run(&mut w, &until(set(&six, None, true, 1), &wide)).expect("taken");
+    assert_eq!(read(&w, &six)[0].until.as_deref(), Some(wide.as_str()));
+}
+
 #[test]
 fn a_set_without_the_person_token_is_refused_and_a_read_is_admitted() {
     let w = world();
@@ -348,6 +447,7 @@ fn the_wire_forms_are_the_contracts() {
             stages: Some(vec![json!({"key": "plan"})]),
             planned: false,
             runs: true,
+            until: None,
             at_ms: 1_764_770_000_000,
             expect: None,
         }
@@ -365,6 +465,16 @@ fn the_wire_forms_are_the_contracts() {
         }
     ));
     assert_eq!(serde_json::to_string(&command).expect("json"), compared);
+    let stopped = r#"{"command":"set_workflow","issue":{"project":"p1","key":"6"},"stages":null,"planned":false,"runs":false,"until":"plan","at_ms":3}"#;
+    let command: Command = serde_json::from_str(stopped).expect("a command");
+    assert!(matches!(
+        &command,
+        Command::SetWorkflow {
+            until: Some(stop),
+            ..
+        } if stop == "plan"
+    ));
+    assert_eq!(serde_json::to_string(&command).expect("json"), stopped);
     for read in [
         r#"{"command":"workflow","issue":{"project":"p1","key":"6"}}"#,
         r#"{"command":"workflow","project":"p1"}"#,
@@ -377,6 +487,7 @@ fn the_wire_forms_are_the_contracts() {
         stages: None,
         planned: false,
         runs: true,
+        until: None,
         at_ms: 1,
     };
     let reply = Reply::Workflow {
@@ -390,6 +501,17 @@ fn the_wire_forms_are_the_contracts() {
         })
         .expect("json"),
         r#"{"reply":"workflow","workflows":[]}"#
+    );
+    let stopped = IssueWorkflow {
+        until: Some("plan".into()),
+        ..workflow.clone()
+    };
+    assert_eq!(
+        serde_json::to_string(&Reply::Workflow {
+            workflows: vec![stopped]
+        })
+        .expect("json"),
+        r#"{"reply":"workflow","workflows":[{"issue":{"project":"p1","key":"6"},"stages":null,"planned":false,"runs":true,"until":"plan","at_ms":1}]}"#
     );
     // A follower hears each set kept as the same reply, with the set alone.
     assert_eq!(news(&Event::WorkflowSet { workflow }), Some(reply));

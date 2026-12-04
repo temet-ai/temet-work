@@ -273,8 +273,8 @@ pub enum Command {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         after: Option<String>,
     },
-    /// Sets an issue's workflow ([`crate::model::IssueWorkflow`]): its stages
-    /// and whether it runs. Only a person or an outside client may; a set older
+    /// Sets an issue's workflow ([`crate::model::IssueWorkflow`]): its stages,
+    /// whether it runs and the stage it stops after. Only a person or an outside client may; a set older
     /// than the one kept changes nothing. With `expect`, a compare-and-set: it
     /// is refused, changing nothing, unless the kept workflow is the one the
     /// client read.
@@ -291,6 +291,12 @@ pub enum Command {
         /// person to start each stage.
         #[serde(default)]
         runs: bool,
+        /// The name of the last stage that runs by itself, 1 to
+        /// [`crate::model::WORKFLOW_UNTIL_CHARS`] characters; none runs the
+        /// workflow to its end. A set replaces the whole record, so one
+        /// without it clears the stop kept.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        until: Option<String>,
         /// When the change was made, in milliseconds since 1970; never 0.
         at_ms: u64,
         /// The `at_ms` of the workflow the client read, 0 when it read none:

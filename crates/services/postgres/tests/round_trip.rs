@@ -305,25 +305,29 @@ fn workflows_set_before_a_restart_are_read_after_it_and_a_projects_come_in_one_q
         order: 9,
         closed: false,
     };
-    let set = |project: &str, key: &str, runs: bool, at_ms: u64| Event::WorkflowSet {
-        workflow: IssueWorkflow {
-            issue: IssueId::new(project, key),
-            stages: (project == "ankh")
-                .then(|| vec![serde_json::json!({"key": "plan", "prompt": "Sam Vimes plans"})]),
-            planned: false,
-            runs,
-            at_ms,
-        },
+    let set = |project: &str, key: &str, runs: bool, until: Option<&str>, at_ms: u64| {
+        Event::WorkflowSet {
+            workflow: IssueWorkflow {
+                issue: IssueId::new(project, key),
+                stages: (project == "ankh")
+                    .then(|| vec![serde_json::json!({"key": "plan", "prompt": "Sam Vimes plans"})]),
+                planned: false,
+                runs,
+                until: until.map(String::from),
+                at_ms,
+            },
+        }
     };
     events.push(vec![
         synced("ankh", "13"),
         synced("quirm", "1"),
-        set("ankh", "12", true, 1),
-        set("ankh", "13", false, 2),
-        set("quirm", "1", true, 3),
+        set("ankh", "12", true, Some("build"), 1),
+        // The stage it stops after is kept with Auto off.
+        set("ankh", "13", false, Some("plan"), 2),
+        set("quirm", "1", true, None, 3),
     ]);
-    // A second set of ankh#12 replaces its row.
-    events.push(vec![set("ankh", "12", false, 4)]);
+    // A second set of ankh#12 replaces its row, and with no until clears its stop.
+    events.push(vec![set("ankh", "12", false, None, 4)]);
     let (made, world) = made(events);
     assert_eq!(world.workflows.len(), 3, "{:?}", world.workflows);
     block_on(store.commit(made)).expect("a commit");
@@ -360,6 +364,11 @@ fn workflows_set_before_a_restart_are_read_after_it_and_a_projects_come_in_one_q
             ("ankh#12".to_string(), false, 4),
             ("ankh#13".to_string(), false, 2)
         ]
+    );
+    assert_eq!(
+        ankh.iter().map(|w| w.until.as_deref()).collect::<Vec<_>>(),
+        vec![None, Some("plan")],
+        "the stop set before the restart is read after it"
     );
     let rows: i64 = db
         .rt

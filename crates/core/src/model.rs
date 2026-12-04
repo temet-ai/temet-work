@@ -1490,6 +1490,12 @@ pub struct IssueWorkflow {
     /// to start each stage.
     #[serde(default)]
     pub runs: bool,
+    /// The name of the last stage that runs by itself; none runs the workflow
+    /// to its end. It is kept whether `runs` is true or false, so switching
+    /// the workflow off and on keeps the stop. The core does not check it
+    /// against the stages, since it reads none of them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub until: Option<String>,
     /// When the client made the change, in milliseconds since 1970: a set
     /// older than the one kept changes nothing.
     pub at_ms: u64,
@@ -1497,6 +1503,10 @@ pub struct IssueWorkflow {
 
 /// The most bytes an issue's workflow stages take, as JSON.
 pub const WORKFLOW_BYTES: usize = 64 * 1024;
+
+/// The most characters the name of the stage a workflow stops after
+/// ([`IssueWorkflow::until`]) takes; it takes at least one.
+pub const WORKFLOW_UNTIL_CHARS: usize = 64;
 
 /// One run of a stage of an issue's workflow: one session or one command,
 /// numbered on per issue from 1 by the daemon (`start_step`), so every

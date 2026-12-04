@@ -1,12 +1,12 @@
 //! An issue's workflow, kept by the daemon so every machine that reaches it
-//! reads and writes one copy: its stages, and whether it runs. A person or an
-//! outside client sets it (`set_workflow`); anyone may read it (`workflow`).
-//! The stages are the client's: the core keeps them as they came and reads
-//! none of them.
+//! reads and writes one copy: its stages, whether it runs and the stage it
+//! stops after (`until`). A person or an outside client sets it
+//! (`set_workflow`); anyone may read it (`workflow`). The stages are the
+//! client's: the core keeps them as they came and reads none of them.
 
 use crate::command::Command;
 use crate::ids::{AgentId, IssueId, ProjectId};
-use crate::model::{IssueWorkflow, WORKFLOW_BYTES};
+use crate::model::{IssueWorkflow, WORKFLOW_BYTES, WORKFLOW_UNTIL_CHARS};
 use crate::world::World;
 
 /// What a `set_workflow` the loop takes does.
@@ -37,7 +37,8 @@ pub fn read_refusal(issue: Option<&IssueId>, project: Option<&ProjectId>) -> Res
 impl World {
     /// What a `set_workflow` command from `by` does, or why it is refused: an
     /// agent may not set a workflow, the issue must be one this daemon holds,
-    /// the stages take at most [`WORKFLOW_BYTES`] as JSON, `at_ms` is not 0,
+    /// the stages take at most [`WORKFLOW_BYTES`] as JSON, `until` names a
+    /// stage in 1 to [`WORKFLOW_UNTIL_CHARS`] characters, `at_ms` is not 0,
     /// and a set with `expect` names the workflow kept (its `at_ms`, or 0 for
     /// none) and is newer than it.
     pub fn set_workflow(&self, by: Option<&AgentId>, command: &Command) -> Result<Set, String> {
@@ -46,6 +47,7 @@ impl World {
             stages,
             planned,
             runs,
+            until,
             at_ms,
             expect,
         } = command
@@ -66,6 +68,16 @@ impl World {
                 return Err(format!(
                     "an issue's workflow stages take at most {WORKFLOW_BYTES} bytes as JSON, \
                      and these take {bytes}"
+                ));
+            }
+        }
+        // Characters, not bytes: the name is the client's, in any script.
+        if let Some(until) = until {
+            let chars = until.chars().count();
+            if chars == 0 || chars > WORKFLOW_UNTIL_CHARS {
+                return Err(format!(
+                    "an issue's workflow stops after a stage named in 1 to \
+                     {WORKFLOW_UNTIL_CHARS} characters, and the until of {issue} has {chars}"
                 ));
             }
         }
@@ -103,6 +115,7 @@ impl World {
             stages: stages.clone(),
             planned: *planned,
             runs: *runs,
+            until: until.clone(),
             at_ms: *at_ms,
         };
         Ok(match kept {
