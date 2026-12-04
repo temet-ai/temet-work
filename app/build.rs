@@ -3,7 +3,14 @@
 //! differs from that commit.
 
 /// What the app is built from: a change here makes the build dirty and runs this script again.
-const INPUTS: [&str; 6] = ["src", "assets", "Cargo.toml", "Cargo.lock", "../crates", "build.rs"];
+const INPUTS: [&str; 6] = [
+    "src",
+    "assets",
+    "Cargo.toml",
+    "Cargo.lock",
+    "../crates",
+    "build.rs",
+];
 
 fn git(args: &[&str]) -> Option<String> {
     std::process::Command::new("git")

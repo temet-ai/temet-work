@@ -7,7 +7,14 @@
 
 /// What the binaries are built from: a change here makes the build dirty and
 /// runs this script again.
-const INPUTS: [&str; 6] = ["src", "crates", "Cargo.toml", "Cargo.lock", ".cargo", "build.rs"];
+const INPUTS: [&str; 6] = [
+    "src",
+    "crates",
+    "Cargo.toml",
+    "Cargo.lock",
+    ".cargo",
+    "build.rs",
+];
 
 fn git(args: &[&str]) -> Option<String> {
     std::process::Command::new("git")
