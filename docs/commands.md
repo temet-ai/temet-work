@@ -1084,30 +1084,36 @@ there is more. `temet-work issue` lists an issue's notes, each cut to its first 
 
 ## An issue's workflow
 
-An issue's workflow is its stages and whether it runs. An outside client such as a terminal
-front end keeps it in the daemon, so every machine that reaches the daemon reads one copy.
-A stage is an entry in the workflow; a step is one run of a stage. The daemon keeps the
-stages as the client sent them and reads none of them. Neither command is on the command
-line or in `temet-work mcp`; a client sends them on the socket, through `temet-work relay`, or
-over TCP with the token.
+An issue's workflow is its stages, whether it runs and the stage it stops after. An outside
+client such as a terminal front end keeps it in the daemon, so every machine that reaches the
+daemon reads one copy. A stage is an entry in the workflow; a step is one run of a stage. The
+daemon keeps the stages as the client sent them and reads none of them. Neither command is on
+the command line or in `temet-work mcp`; a client sends them on the socket, through `temet-work
+relay`, or over TCP with the token.
 
 ```
-{"by":null,"command":{"command":"set_workflow","issue":{"project":"ankh","key":"6"},"stages":[{"key":"plan"}],"planned":false,"runs":true,"at_ms":1764770000000}}
+{"by":null,"command":{"command":"set_workflow","issue":{"project":"ankh","key":"6"},"stages":[{"key":"plan"},{"key":"build"}],"planned":false,"runs":true,"until":"plan","at_ms":1764770000000}}
 {"by":null,"command":{"command":"workflow","issue":{"project":"ankh","key":"6"}}}
 {"by":null,"command":{"command":"workflow","project":"ankh"}}
 ```
 
-`set_workflow` sets the issue's whole workflow, replacing the one kept. `stages` is a JSON list,
-or `null` when the issue follows its project's workflow, and then only `runs` is kept for it.
-`planned` says whether the planner wrote the stages. `runs` is `true` while the workflow runs
-by itself, and `false` while it waits for a person to start each stage. `at_ms` is when the
-client made the change, in milliseconds since 1970. It is answered with
-`{"reply":"done","text":"the workflow of ankh#6 is kept"}`. A set older than the one kept
-changes nothing and is answered `done` too, with a text that says so. It is refused, with the
-reason, when the sender is an agent or does not carry the person token, when the issue is not
-one the daemon holds, and when the stages take more than 65,536 bytes as JSON; that refusal
-gives their size. A set naming an issue the daemon never took in, such as one closed before it
-started, waits for it to be read from its tracker, as an import does.
+`set_workflow` sets the issue's whole workflow, replacing the one kept. `stages` is a JSON
+list, or `null` when the issue follows its project's workflow, and then only `runs` is kept for
+it. `planned` says whether the planner wrote the stages. `runs` is `true` while the workflow
+runs by itself, and `false` while it waits for a person to start each stage. `until`, which may
+be left out, is the name of the last stage that runs by itself, in 1 to 64 characters; without
+it the workflow runs to its end. The daemon does not check the name against the stages. `until`
+is kept whether `runs` is `true` or `false`, so switching the workflow off and on keeps the
+stop, and a set without it clears the stop, since every set replaces the whole workflow. A
+daemon built before `until` was kept takes a set that holds it, keeps the rest and drops the
+stop, so `workflow` answers without it. `at_ms` is when the client made the change, in
+milliseconds since 1970. It is answered with `{"reply":"done","text":"the workflow of ankh#6 is
+kept"}`. A set older than the one kept changes nothing and is answered `done` too, with a text
+that says so. It is refused, with the reason, when the sender is an agent or does not carry the
+person token, when the issue is not one the daemon holds, when the stages take more than 65,536
+bytes as JSON, whose refusal gives their size, and when `until` is empty or over 64 characters,
+whose refusal gives its length. A set naming an issue the daemon never took in, such as one
+closed before it started, waits for it to be read from its tracker, as an import does.
 
 A client that must not overwrite a change it has not seen adds `expect`: the `at_ms` of the
 workflow it read, or `0` when it read none. The set is then kept only while that is still the
@@ -1137,12 +1143,12 @@ reading the workflow.
 `workflow` reads one issue's workflow, or every one of a project's issues in one answer:
 
 ```
-{"reply":"workflow","workflows":[{"issue":{"project":"ankh","key":"6"},"stages":[{"key":"plan"}],"planned":false,"runs":true,"at_ms":1764770000000}]}
+{"reply":"workflow","workflows":[{"issue":{"project":"ankh","key":"6"},"stages":[{"key":"plan"},{"key":"build"}],"planned":false,"runs":true,"until":"plan","at_ms":1764770000000}]}
 ```
 
-The list is empty when none is kept. Anyone who may read the view may read a workflow. Each
-set kept is an event, and a client that follows the view (`watch`) is sent the same reply
-with the one workflow in it.
+The list is empty when none is kept, and a workflow with no stop leaves `until` out. Anyone who
+may read the view may read a workflow. Each set kept is an event, and a client that follows the
+view (`watch`) is sent the same reply with the one workflow in it.
 
 ## An issue's steps
 

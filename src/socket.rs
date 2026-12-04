@@ -3057,6 +3057,7 @@ mod tests {
                 stages: Some(vec![serde_json::json!({"key": "plan"})]),
                 planned: false,
                 runs: false,
+                until: None,
                 at_ms: 1_764_770_000_000,
                 expect: None,
             },

@@ -354,6 +354,7 @@ fn a_followed_workflow_set_is_heard_when_newer_and_not_when_older() {
             stages: None,
             planned: false,
             runs,
+            until: None,
             at_ms,
         },
     };
@@ -809,6 +810,7 @@ fn a_followed_workflow_set_and_step_that_wait_for_their_issues_rows_are_heard() 
         stages: None,
         planned: false,
         runs: true,
+        until: None,
         at_ms: 30,
     };
     let step = IssueStep {
@@ -1079,6 +1081,7 @@ fn a_daemon_that_took_a_claim_over_commits_on_what_it_followed_with_no_reload() 
         stages: None,
         planned: false,
         runs: true,
+        until: None,
         at_ms,
     };
     vimes
@@ -1147,6 +1150,7 @@ fn a_daemon_that_took_a_claim_over_commits_on_what_it_followed_with_no_reload() 
         stages: None,
         planned: false,
         runs: false,
+        until: None,
         at_ms: 20,
         expect: Some(10),
     });

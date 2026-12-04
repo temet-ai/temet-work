@@ -557,6 +557,7 @@ fn commands() -> Vec<Command> {
             stages: None,
             planned: false,
             runs: true,
+            until: None,
             at_ms: 1,
             expect: None,
         },

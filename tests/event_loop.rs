@@ -467,6 +467,7 @@ fn a_follower_hears_a_workflow_another_client_set() {
         stages: stages(),
         planned: true,
         runs,
+        until: None,
         at_ms,
         expect: None,
     };
@@ -482,6 +483,7 @@ fn a_follower_hears_a_workflow_another_client_set() {
         stages: stages(),
         planned: true,
         runs: true,
+        until: None,
         at_ms: 20,
     };
     // The view of the change and the set itself, in either order.

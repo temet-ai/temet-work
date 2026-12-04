@@ -573,6 +573,7 @@ mod tests {
                     stages: Some(vec![json!({"key": "plan", "prompt": "Ring the bell"})]),
                     planned: true,
                     runs: true,
+                    until: Some("plan".into()),
                     at_ms: 1_764_770_000_000,
                 }),
             ),
