@@ -155,7 +155,7 @@ fn a_write_without_the_version_it_read_is_refused() {
 }
 
 #[test]
-fn a_body_over_its_cap_and_a_text_over_a_notes_are_refused_with_their_sizes() {
+fn a_body_and_a_text_over_their_caps_are_refused_with_their_sizes() {
     let w = world();
     let at_cap = "x".repeat(RECORD_BYTES - 2);
     assert!(

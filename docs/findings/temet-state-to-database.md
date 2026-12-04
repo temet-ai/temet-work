@@ -303,8 +303,8 @@ tables whose bodies the core keeps as they came, like `writes` and `facts` do fo
 - `remove_record`: project, kind, key, and `version` or `at_ms` the same way.
 - `records`: a project's records of one kind, optionally from a key prefix, newest first by
   position, at most 1,000 an answer with a cursor.
-- `keep_text` and `text`: the same for text up to 1 MB (the notes limit, `NOTE_BYTES`), keyed by
-  project and key. A text is written whole.
+- `keep_text` and `text`: the same for text up to 16 MB (`TEXT_BYTES`; a text has no search
+  index, so the notes' 1 MB does not apply), keyed by project and key. A text is written whole.
 - Events `RecordSet`, `RecordRemoved`, `TextKept`, carrying project, kind, key and version. The
   body of a text is not in its event: a watcher that wants it asks with `text`.
 - Tables `records` (project, kind, key, version, at_ms, body jsonb) and `texts` (project, key,
@@ -432,7 +432,7 @@ driver stops.
 ### 7. temet-work: client records and texts
 
 Decided: `set_record`, `remove_record`, `records`, `keep_text`, `text`; `version` and `at_ms`
-rules; 64 KB per record, 1 MB per text; tables `records` and `texts`; events `RecordSet`,
+rules; 64 KB per record, 16 MB per text; tables `records` and `texts`; events `RecordSet`,
 `RecordRemoved`, `TextKept`; event records keep about 20 MB a project.
 
 Done when: core tests for a stale `version` refused, an older `at_ms` kept, an over-size record
