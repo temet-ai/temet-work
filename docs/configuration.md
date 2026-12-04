@@ -1367,7 +1367,9 @@ The other machine needs five things, and each has a command that checks it:
 | `temet-work` at the daemon's build | `ssh mac 'TEMET_WORK_DAEMON=ssh://hex temet-work status'`: at another build it is refused, naming both builds |
 | The checkout at `path`, and the agent runtime (such as `claude`) | `ssh mac 'cd /Users/vimes/src/rota && git status -sb && command -v claude'` |
 
-The build is what `git describe --always --dirty` said where the program was built.
+The build is the full hash of the commit the program was built from, with `-dirty` when a
+file it is built from (`src`, `crates`, `Cargo.toml`, `Cargo.lock`, `.cargo`, `build.rs`)
+differed from that commit.
 `temet-workd --build` prints the build of the installed binary, which is the running
 daemon's only until the next install. `temet-work` has no flag that prints its own, so
 the check is that `temet-work relay` on the daemon's machine does not refuse it. The relay
@@ -1375,8 +1377,8 @@ asks the running daemon its build, so the build of the `temet-work` that runs th
 makes no difference. The refusal is one line that names the running daemon's build,
 `refused: temet-work on mac is build X, the daemon is build Y: update it`. A `temet-work`
 too old to send its build is refused as build `unknown` on `the other machine`. Two
-clones of one commit can describe it differently (other tags, or a longer short hash),
-and those count as different builds.
+clones of one commit give the same build, and a changed file outside those, such as
+`.temet/flow.toml`, leaves it clean.
 
 So the other machine's `temet-work` must be at the daemon's build. The relay checks that
 only once an agent runs there. A `temet-work` older than the trust step below fails at

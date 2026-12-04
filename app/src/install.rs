@@ -14,7 +14,8 @@ use crate::pages::project::Notice;
 /// The app's version.
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 
-/// The app's build id: its checkout's commit, as `git describe --always --dirty` gave it.
+/// The app's build id: the full hash of its checkout's commit, with `-dirty` when a file the
+/// app is built from differed from it (see `build.rs`).
 pub const BUILD: &str = env!("TEMET_WORK_APP_BUILD");
 
 /// What `--version` prints.
