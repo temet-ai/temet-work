@@ -2997,6 +2997,18 @@ mod tests {
                 closed: true,
             },
         ));
+        fake.issues.push((
+            "ankh-morpork/watch".into(),
+            tracker::TrackedIssue {
+                key: "5".into(),
+                title: "Wind the clock".into(),
+                body: String::new(),
+                milestone: None,
+                depends_on: Vec::new(),
+                order: 5,
+                closed: true,
+            },
+        ));
         let mut part = tracker::Trackers::default();
         part.add(Box::new(fake));
         let mut host = Host::new(working(), vec![Box::new(part)]).defer();
@@ -3036,6 +3048,27 @@ mod tests {
                 why: "there is no issue watch#4".into()
             }
         );
+        // A workflow set waits for its issue's read as an import does.
+        let five = IssueId::new("watch", "5");
+        let workflow = Request::new(
+            None,
+            Command::SetWorkflow {
+                issue: five.clone(),
+                stages: Some(vec![serde_json::json!({"key": "plan"})]),
+                planned: false,
+                runs: false,
+                at_ms: 1_764_770_000_000,
+                expect: None,
+            },
+        );
+        assert_eq!(
+            as_the_daemon(&mut host, &workflow),
+            Reply::Done {
+                text: "the workflow of watch#5 is kept".into()
+            }
+        );
+        assert_eq!(host.world().issues[&five].stage, Stage::Done);
+        assert_eq!(host.world().workflows[&five].at_ms, 1_764_770_000_000);
     }
 
     #[test]

@@ -1106,7 +1106,8 @@ client made the change, in milliseconds since 1970. It is answered with
 changes nothing and is answered `done` too, with a text that says so. It is refused, with the
 reason, when the sender is an agent or does not carry the person token, when the issue is not
 one the daemon holds, and when the stages take more than 65,536 bytes as JSON; that refusal
-gives their size.
+gives their size. A set naming an issue the daemon never took in, such as one closed before it
+started, waits for it to be read from its tracker, as an import does.
 
 A client that must not overwrite a change it has not seen adds `expect`: the `at_ms` of the
 workflow it read, or `0` when it read none. The set is then kept only while that is still the
@@ -1242,9 +1243,9 @@ ends it. A step is refused, and nothing is imported, when it
 names no stage, when it has a result and no `ended_ms` or the other way round, or when its
 note result is not a uuid.
 
-An import, a change or an end, or a person's or outside client's note, that names an issue
-the daemon never took in, such as one closed before it started, waits while the daemon that
-takes in its project's issues reads that one issue from its tracker. The issue is then kept
+An import, a change or an end, or a person's or outside client's note or workflow set, that
+names an issue the daemon never took in, such as one closed before it started, waits while the
+daemon that takes in its project's issues reads that one issue from its tracker. The issue is then kept
 as its tracker has it, done when it is closed, and the command goes on. One its tracker has
 none of is refused: `there is no issue ankh#9`.
 

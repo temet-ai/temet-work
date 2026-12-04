@@ -1355,9 +1355,18 @@ fn history_naming_an_issue_never_taken_in_asks_for_its_read_from_the_projects_tr
     let read = Some(Effect::ReadIssue {
         issue: nine.clone(),
     });
+    let workflow = Command::SetWorkflow {
+        issue: nine.clone(),
+        stages: None,
+        planned: false,
+        runs: false,
+        at_ms: 100,
+        expect: None,
+    };
     let agent = AgentId::new("author-1");
     assert_eq!(w.unread_issue(None, &import(&nine)), read);
     assert_eq!(w.unread_issue(None, &note), read);
+    assert_eq!(w.unread_issue(None, &workflow), read, "a workflow set");
     assert_eq!(w.unread_issue(Some(&agent), &note), None, "an agent's");
     assert_eq!(
         w.unread_issue(None, &start(&nine, "plan", "morpork", false)),
