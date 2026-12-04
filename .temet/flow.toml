@@ -15,9 +15,10 @@ by a test that fails without the change. Change no file. With the command's `--k
 form, record what a later stage must know, with `--kind tried` an approach you dropped and why, \
 and with `--kind handoff` what is left if you stop early. Read AGENTS.md and \
 docs/architecture.md first: the core names no tool or service and does no I/O, a part depends \
-on the core only, a service on the parts it serves only. Name the folders the branch will work \
-in, as `scripts/scope` takes them. Where the issue leaves a choice open, take the one you would \
-defend and say why in the plan."""
+on the core only, a service on the parts it serves only. Use `ask` (`about: "code"`) to map \
+files and locate symbols before reading files directly, and read only the regions you need. \
+Name the folders the branch will work in, as `scripts/scope` takes them. Where the issue \
+leaves a choice open, take the one you would defend and say why in the plan."""
 
 [[stage]]
 name = "plan-review"
