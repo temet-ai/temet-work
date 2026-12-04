@@ -22,7 +22,6 @@ use serde::{Deserialize, Serialize};
 use crate::command::Command;
 use crate::event::Event;
 use crate::ids::{AgentId, ProjectId};
-use crate::model::NOTE_BYTES;
 use crate::objects::{Object, ObjectKey};
 use crate::reply::Reply;
 use crate::stream::Stream;
@@ -31,8 +30,11 @@ use crate::world::World;
 /// The most bytes a record's body takes, as JSON.
 pub const RECORD_BYTES: usize = 64 * 1024;
 
-/// The most bytes a text takes: as many as a note's.
-pub const TEXT_BYTES: usize = NOTE_BYTES;
+/// The most bytes a text takes. A text has no search index, so the 1 MB a note's
+/// index takes ([`crate::model::NOTE_BYTES`]) does not bound it; this bounds the
+/// one request line the daemon holds in memory to keep it. A review round's diff
+/// since the commit reviewed has reached 2.3 MB.
+pub const TEXT_BYTES: usize = 16_000_000;
 
 /// The most characters a kind or a key holds.
 pub const NAME_CHARS: usize = 100;
