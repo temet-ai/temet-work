@@ -5,8 +5,9 @@ worktrees = 3
 
 [[stage]]
 name = "plan"
-program = "agy"
-model = "gemini-4-hydrogen-high"
+program = "claude"
+model = "opus"
+effort = "high"
 brief = """
 Record the plan as your result note, with the `temet note` command your prompt gives: what \
 changes, in which crates, files and functions, and how each done-when of the issue is checked \
@@ -50,12 +51,13 @@ round, answer each review point by its number."""
 
 [[stage]]
 name = "review"
-program = "agy"
+program = "claude"
 reviewers = ["code-reviewer"]
 # The arbiter rules from round 2, as in temet-herdr: on 1-2 Dec, rounds 3-7 cost $141 of
 # the night's $1,136 at list prices.
 rounds = 2
-model = "gemini-4-hydrogen-high"
+model = "opus"
+effort = "high"
 on_revise = "implement"
 brief = """
 Judge the pull request against the issue's done-when and the plan. Read it on GitHub. A finding \
