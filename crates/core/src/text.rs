@@ -2086,6 +2086,21 @@ Problems
             does: None,
             agents: Default::default(),
         });
+        // The day watch takes ankh's Later issues to author them, refining none,
+        // so watch does not take ankh#100 for ankh#1 and no group refines it.
+        w.apply(&Event::GroupCreated {
+            group: GroupId::new("guard"),
+            name: "Day watch".into(),
+            projects: vec![ProjectId::new("ankh")],
+            areas: Vec::new(),
+            milestones: vec![MilestoneId::new("Later")],
+            refining_at_once: 1,
+            model: None,
+            queue_low: None,
+            investigate_every: None,
+            does: Some(vec![crate::model::Step::Author]),
+            agents: Default::default(),
+        });
         // ankh#2 waits for a folder on a machine that has none.
         w.apply(&Event::SettingSet {
             scope: crate::settings::Scope::Task(IssueId::new("ankh", "2")),

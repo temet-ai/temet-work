@@ -503,7 +503,11 @@ impl<T: BlockingTracker> Tracker for Blocked<T> {
 
 /// The keys an issue's text says it depends on: on each line that starts with
 /// "Depends on" (any case), every `#123` or `KEY-123`, and every `other#12` or
-/// `owner/repo#12`, an issue in another project or area.
+/// `owner/repo#12`, an issue in another project or area. A line may give its
+/// reason after the keys, as `Depends on #12: why` or `Depends on #12 (why)`:
+/// the keys end where the reason starts, so an issue the reason mentions is not
+/// one this issue depends on. A colon or bold marks straight after "Depends
+/// on", as `Depends on: #12` or `**Depends on:** #12`, come before the keys.
 pub fn depends_on(body: &str) -> Vec<String> {
     let mut out = Vec::new();
     for line in body.lines() {
@@ -511,9 +515,10 @@ pub fn depends_on(body: &str) -> Vec<String> {
         if !trimmed.to_lowercase().starts_with("depends on") {
             continue;
         }
-        for word in
-            trimmed["depends on".len()..].split(|c: char| c.is_whitespace() || c == ',' || c == ';')
-        {
+        let keys = trimmed["depends on".len()..]
+            .trim_start_matches(|c: char| c == ':' || c == '*' || c.is_whitespace());
+        let keys = keys.find(['(', ':']).map_or(keys, |at| &keys[..at]);
+        for word in keys.split(|c: char| c.is_whitespace() || c == ',' || c == ';') {
             // A full stop ends a sentence, and a repository's name may hold one.
             let word = word.trim_end_matches('.');
             if names_elsewhere(word) {
@@ -3405,6 +3410,21 @@ mod tests {
             depends_on("No dependencies here, see #5."),
             Vec::<String>::new()
         );
+    }
+
+    #[test]
+    fn a_depends_on_line_that_gives_its_reason_names_only_its_keys() {
+        let body = "## Out of scope\n\n- More than one change.\n\nPart of #392 (evals).\nDepends on #390: it starts experiments, as #12 does\nRelated: #382";
+        assert_eq!(depends_on(body), ["390"]);
+        assert_eq!(
+            depends_on("Depends on #371 (the plan says: #371's outcomes, which #9 reads)"),
+            ["371"]
+        );
+        assert_eq!(depends_on("Depends on #385, #387: both"), ["385", "387"]);
+        assert_eq!(depends_on("Depends on klatch#5: why"), ["klatch#5"]);
+        assert_eq!(depends_on("Depends on: #12"), ["12"]);
+        assert_eq!(depends_on("- **Depends on:** #12, #13"), ["12", "13"]);
+        assert_eq!(depends_on("Depends on: #12: why, unlike #4"), ["12"]);
     }
 
     /// A part over the fake, synced once into `w`, with the fake still in reach.

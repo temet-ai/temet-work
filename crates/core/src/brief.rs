@@ -1868,7 +1868,7 @@ pub(crate) mod tests {
              as a case it breaks or a test that asserts a bug: what review finds is fixed in this \
              pull request, never in a new issue.",
             "Something the change does not make worse, such as a wider case the issue never asked \
-             for, is no block and no new issue; leave it out.",
+             for, is no block: list it under \"Outside this change\" as your role file says.",
             "confirm that the test or evidence named under \"shown by\" shows the whole of what \
              the check states, including any failure or persistent case it names.",
             "A test that shows only part of its check is a block.",
