@@ -1,0 +1,11 @@
+# Installed by temet-work's scripts/build-gate/install. Agents' and people's builds, scheduled
+# test runs. While a build runs, scripts/build-gate/heavy-build.sh sets this slice's MemoryHigh
+# (systemctl --user set-property --runtime) to what keeps available memory above its floor, so
+# work builds are reclaimed and throttled before the machine runs short.
+[Unit]
+Description=Work builds
+Before=slices.target
+
+[Slice]
+CPUWeight=100
+IOWeight=100
