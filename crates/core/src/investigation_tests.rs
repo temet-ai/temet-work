@@ -1335,6 +1335,7 @@ fn an_ended_investigator_ends_the_investigation() {
         issue: IssueId::new("ankh", "7"),
         title: "Wind the clock".into(),
         milestone: Some(MilestoneId::new("First")),
+        unlinked: Vec::new(),
     });
     w.apply(&Event::AgentChanged {
         agent: AgentId::new("investigator-1"),
@@ -1508,8 +1509,9 @@ fn file(project: &str, title: &str, milestone: Option<&str>) -> Command {
     Command::File {
         project: ProjectId::new(project),
         title: title.into(),
-        body: "Depends on #1".into(),
+        body: "Wind it".into(),
         milestone: milestone.map(String::from),
+        depends_on: vec![IssueId::new("ankh", "1")],
     }
 }
 
@@ -1524,8 +1526,9 @@ fn file_takes_the_groups_last_milestone_by_default() {
             agent: me.clone(),
             source: ankh(),
             title: "Wind the clock".into(),
-            body: "Depends on #1".into(),
+            body: "Wind it".into(),
             milestone: Some(MilestoneId::new("Second")),
+            depends_on: vec![IssueId::new("ankh", "1")],
         })
     );
     let named = w
@@ -1548,6 +1551,34 @@ fn file_takes_the_groups_last_milestone_by_default() {
             ..
         })
     ));
+}
+
+#[test]
+fn file_links_each_issue_it_waits_for_once_and_refuses_one_no_tracker_can_name() {
+    let w = investigating();
+    let me = AgentId::new("investigator-1");
+    let twice = Command::File {
+        project: ankh(),
+        title: "Wind the clock".into(),
+        body: String::new(),
+        milestone: None,
+        depends_on: vec![IssueId::new("ankh", "1"), IssueId::new("ankh", "1")],
+    };
+    assert!(matches!(
+        w.filing(Some(&me), &twice),
+        Ok(Effect::File { depends_on, .. }) if depends_on == [IssueId::new("ankh", "1")]
+    ));
+    let elsewhere = Command::File {
+        project: ankh(),
+        title: "Wind the clock".into(),
+        body: String::new(),
+        milestone: None,
+        depends_on: vec![IssueId::new("pseudopolis", "4")],
+    };
+    assert_eq!(
+        w.filing(Some(&me), &elsewhere),
+        Err("pseudopolis#4 is in pseudopolis, which is no configured project or area".into())
+    );
 }
 
 #[test]
@@ -2021,6 +2052,7 @@ fn a_filed_issue_counts_toward_the_queue_and_reaches_the_group() {
         issue: IssueId::new("ankh", "2"),
         title: "Wind the clock".into(),
         milestone: Some(MilestoneId::new("Second")),
+        unlinked: Vec::new(),
     });
     assert_eq!(
         w.investigations[&watch()].filed,

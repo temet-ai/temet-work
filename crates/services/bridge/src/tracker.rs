@@ -355,6 +355,33 @@ impl Tracker for Bridged {
         })
     }
 
+    /// Asked only of a program that speaks tracker 1.2 or later, which added
+    /// it.
+    fn block<'a>(&'a self, project: &'a str, key: &'a str, on: &'a str) -> Call<'a, ()> {
+        Box::pin(async move {
+            if self.minor < 2 {
+                return Err(TrackerError::Other(format!(
+                    "extension {} speaks {}/{}.{}, which cannot link an issue as blocked by \
+                     another; {}/{}.2 added it",
+                    self.rpc.id(),
+                    wire::FAMILY,
+                    wire::MAJOR,
+                    self.minor,
+                    wire::FAMILY,
+                    wire::MAJOR
+                )));
+            }
+            self.ask_for(
+                &Request::Block {
+                    project: project.into(),
+                    key: key.into(),
+                    on: on.into(),
+                },
+                |r| matches!(r, Reply::Block).then_some(()),
+            )
+        })
+    }
+
     fn create<'a>(
         &'a self,
         project: &'a str,

@@ -1967,6 +1967,7 @@ Problems
             issue: IssueId::new("radar", key),
             title: format!("Issue {key}"),
             milestone: None,
+            unlinked: Vec::new(),
         };
         let mut w = world();
         for e in [group("guard"), group("watch")]

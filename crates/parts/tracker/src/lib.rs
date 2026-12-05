@@ -36,7 +36,10 @@ pub struct TrackedIssue {
     pub body: String,
     /// Its milestone's title, if any.
     pub milestone: Option<String>,
-    /// Keys of the issues it says it depends on, read from its text.
+    /// Keys of the issues it depends on: those its tracker links it as blocked
+    /// by (GitHub's blocked-by relationship, Jira's "is blocked by" links) and,
+    /// for a tracker that reads them (GitLab, Jira), those its text names on a
+    /// line starting "Depends on". A key of another project is `owner/repo#N`.
     pub depends_on: Vec<String>,
     /// The tracker's order, oldest first.
     pub order: u64,
@@ -87,6 +90,13 @@ pub enum TrackerError {
 /// What a tracker that reads no single issue answers when asked for one.
 fn no_single_read(id: &str) -> TrackerError {
     TrackerError::Other(format!("the {id} tracker reads no single issue"))
+}
+
+/// What a tracker that keeps no blocked-by links answers when asked to make one.
+fn no_links(id: &str) -> TrackerError {
+    TrackerError::Other(format!(
+        "the {id} tracker cannot link an issue as blocked by another"
+    ))
 }
 
 impl fmt::Display for TrackerError {
@@ -161,6 +171,15 @@ pub trait Tracker: Send + Sync {
     /// Gives an issue a new title, for a person's refine. An error, `NotFound`
     /// among them, when the tracker has no such issue or refuses the title.
     fn retitle<'a>(&'a self, project: &'a str, key: &'a str, title: &'a str) -> Call<'a, ()>;
+
+    /// Links issue `key` of the project as blocked by issue `on`: a key of the
+    /// same project, or `owner/repo#N` for another's. The issue then lists `on`
+    /// in its [`TrackedIssue::depends_on`]. A tracker that keeps no such links
+    /// says so as an error.
+    fn block<'a>(&'a self, project: &'a str, key: &'a str, on: &'a str) -> Call<'a, ()> {
+        let _ = (project, key, on);
+        Box::pin(async move { Err(no_links(self.id())) })
+    }
 
     /// Files a new open issue in the project, in `milestone` when one is named,
     /// and returns it as the tracker will list it.
@@ -267,6 +286,12 @@ pub trait BlockingTracker: Send {
     /// among them, when the tracker has no such issue or refuses the title.
     fn retitle(&mut self, project: &str, key: &str, title: &str) -> Result<(), TrackerError>;
 
+    /// As [`Tracker::block`].
+    fn block(&mut self, project: &str, key: &str, on: &str) -> Result<(), TrackerError> {
+        let _ = (project, key, on);
+        Err(no_links(self.id()))
+    }
+
     /// Files a new open issue in the project, in `milestone` when one is named,
     /// and returns it as the tracker will list it.
     fn create(
@@ -318,6 +343,9 @@ impl<T: BlockingTracker + ?Sized> BlockingTracker for Box<T> {
     }
     fn retitle(&mut self, project: &str, key: &str, title: &str) -> Result<(), TrackerError> {
         (**self).retitle(project, key, title)
+    }
+    fn block(&mut self, project: &str, key: &str, on: &str) -> Result<(), TrackerError> {
+        (**self).block(project, key, on)
     }
     fn create(
         &mut self,
@@ -372,6 +400,9 @@ impl<T: BlockingTracker + ?Sized> BlockingTracker for &mut T {
     }
     fn retitle(&mut self, project: &str, key: &str, title: &str) -> Result<(), TrackerError> {
         (**self).retitle(project, key, title)
+    }
+    fn block(&mut self, project: &str, key: &str, on: &str) -> Result<(), TrackerError> {
+        (**self).block(project, key, on)
     }
     fn create(
         &mut self,
@@ -463,6 +494,10 @@ impl<T: BlockingTracker> Tracker for Blocked<T> {
 
     fn retitle<'a>(&'a self, project: &'a str, key: &'a str, title: &'a str) -> Call<'a, ()> {
         Box::pin(async move { self.now(|t| t.retitle(project, key, title)) })
+    }
+
+    fn block<'a>(&'a self, project: &'a str, key: &'a str, on: &'a str) -> Call<'a, ()> {
+        Box::pin(async move { self.now(|t| t.block(project, key, on)) })
     }
 
     fn create<'a>(
@@ -752,6 +787,23 @@ impl BlockingTracker for FakeTracker {
         Ok(())
     }
 
+    /// Lists `on` in the issue's dependencies, once, as GitHub's blocked-by
+    /// list does; an issue of the project that it does not have is refused.
+    fn block(&mut self, project: &str, key: &str, on: &str) -> Result<(), TrackerError> {
+        if !on.contains('#') && !self.issues.iter().any(|(p, i)| p == project && i.key == on) {
+            return Err(TrackerError::NotFound(format!("{project}#{on}")));
+        }
+        let issue = self
+            .issues
+            .iter_mut()
+            .find(|(p, i)| p == project && i.key == key)
+            .ok_or_else(|| TrackerError::NotFound(format!("{project}#{key}")))?;
+        if !issue.1.depends_on.iter().any(|d| d == on) {
+            issue.1.depends_on.push(on.to_string());
+        }
+        Ok(())
+    }
+
     /// Numbers the new issue after the highest of the project's, as GitHub does.
     fn create(
         &mut self,
@@ -970,6 +1022,17 @@ enum Called {
         group: temet_work_core::ids::GroupId,
         agent: temet_work_core::ids::AgentId,
         created: Result<TrackedIssue, TrackerError>,
+        /// The tracker's keys of the issues it was linked as blocked by.
+        linked: Vec<String>,
+        /// Each link the tracker did not make, as the issue and why.
+        unlinked: Vec<String>,
+    },
+    Linked {
+        issue: IssueId,
+        on: IssueId,
+        tracker_id: &'static str,
+        name: String,
+        result: Result<(), TrackerError>,
     },
     Closed {
         issue: IssueId,
@@ -1133,6 +1196,23 @@ fn dependency(world: &World, project: &ProjectId, key: &str) -> IssueId {
     key.split_once('#')
         .and_then(|(source, n)| resolve(world, source).map(|s| IssueId::new(s.0, n)))
         .unwrap_or_else(|| IssueId::new(project.0.clone(), key))
+}
+
+/// How the tracker of `source` names `on`, an issue it is to link one of its own
+/// as blocked by: its key for one of its own, else the tracker's name for the
+/// issue's project or area before `#` and its key (`owner/repo#12`), which
+/// [`dependency`] reads back.
+fn tracker_key(world: &World, source: &ProjectId, on: &IssueId) -> String {
+    if &on.project == source {
+        return on.key.clone();
+    }
+    let name = sources(world)
+        .into_iter()
+        .find(|(id, _, _)| id == &on.project)
+        .map(|(_, _, name)| name)
+        .filter(|n| !n.is_empty())
+        .unwrap_or_else(|| on.project.0.clone());
+    format!("{name}#{}", on.key)
 }
 
 /// The project or area a dependency names: by its id, or by its tracker's or code
@@ -1652,7 +1732,8 @@ impl Part for Trackers {
         let source = match effect {
             Effect::Close { issue }
             | Effect::ReadIssue { issue }
-            | Effect::Retitle { issue, .. } => &issue.project,
+            | Effect::Retitle { issue, .. }
+            | Effect::BlockedBy { issue, .. } => &issue.project,
             Effect::File { source, .. } => source,
             _ => return Outcome::NotMine,
         };
@@ -1700,37 +1781,85 @@ impl Part for Trackers {
                 title,
                 body,
                 milestone,
-                ..
-            } => work(
-                blocks,
-                async move {
-                    let created = tracker
-                        .create(
-                            &name,
-                            &title,
-                            &body,
-                            milestone.as_ref().map(|m| m.0.as_str()),
-                        )
-                        .await;
-                    Called::Filed {
-                        source,
-                        name,
-                        group,
-                        agent,
-                        created,
-                    }
-                },
-                {
-                    let (source, name, group, agent) = filing;
-                    move |why| Called::Filed {
-                        source,
-                        name,
-                        group,
-                        agent,
-                        created: Err(TrackerError::Other(why)),
-                    }
-                },
-            ),
+                depends_on,
+            } => {
+                // Each issue it waits for, as the tracker names it.
+                let links: Vec<(IssueId, String)> = depends_on
+                    .into_iter()
+                    .map(|on| {
+                        let key = tracker_key(world, &source, &on);
+                        (on, key)
+                    })
+                    .collect();
+                work(
+                    blocks,
+                    async move {
+                        let created = tracker
+                            .create(
+                                &name,
+                                &title,
+                                &body,
+                                milestone.as_ref().map(|m| m.0.as_str()),
+                            )
+                            .await;
+                        // Linked once it exists; a link that fails leaves it filed.
+                        let (mut linked, mut unlinked) = (Vec::new(), Vec::new());
+                        if let Ok(new) = &created {
+                            for (on, key) in links {
+                                match tracker.block(&name, &new.key, &key).await {
+                                    Ok(()) => linked.push(key),
+                                    Err(e) => unlinked.push(format!("{on}: {e}")),
+                                }
+                            }
+                        }
+                        Called::Filed {
+                            source,
+                            name,
+                            group,
+                            agent,
+                            created,
+                            linked,
+                            unlinked,
+                        }
+                    },
+                    {
+                        let (source, name, group, agent) = filing;
+                        move |why| Called::Filed {
+                            source,
+                            name,
+                            group,
+                            agent,
+                            created: Err(TrackerError::Other(why)),
+                            linked: Vec::new(),
+                            unlinked: Vec::new(),
+                        }
+                    },
+                )
+            }
+            Effect::BlockedBy { issue, on } => {
+                let key = tracker_key(world, &issue.project, &on);
+                let lost = (issue.clone(), on.clone(), name.clone());
+                work(
+                    blocks,
+                    async move {
+                        let result = tracker.block(&name, &issue.key, &key).await;
+                        Called::Linked {
+                            issue,
+                            on,
+                            tracker_id,
+                            name,
+                            result,
+                        }
+                    },
+                    move |why| Called::Linked {
+                        issue: lost.0,
+                        on: lost.1,
+                        tracker_id,
+                        name: lost.2,
+                        result: Err(TrackerError::Other(why)),
+                    },
+                )
+            }
             Effect::Close { issue } => {
                 let lost = issue.clone();
                 work(
@@ -2007,8 +2136,15 @@ impl Trackers {
                 group,
                 agent,
                 created,
+                linked,
+                unlinked,
             } => match created {
-                Ok(created) => {
+                Ok(mut created) => {
+                    for key in linked {
+                        if !created.depends_on.contains(&key) {
+                            created.depends_on.push(key);
+                        }
+                    }
                     let synced = synced(world, &source, &created);
                     let issue = IssueId::new(source.0.clone(), created.key.as_str());
                     if self.syncing.contains(&source) {
@@ -2026,6 +2162,7 @@ impl Trackers {
                                 issue,
                                 title: created.title,
                                 milestone: created.milestone.map(MilestoneId::new),
+                                unlinked,
                             },
                         ],
                         effects: Vec::new(),
@@ -2073,6 +2210,42 @@ impl Trackers {
                 }
                 Err(e) => Outcome::Failed(format!(
                     "the {tracker_id} tracker did not take the title of issue {} of {name}: {e}",
+                    issue.key
+                )),
+            },
+            // The world has the link at once, not only at the next sync, which
+            // then finds it unchanged. An issue that finished meanwhile is left
+            // as it is.
+            Called::Linked {
+                issue,
+                on,
+                tracker_id,
+                name,
+                result,
+            } => match result {
+                Ok(()) => {
+                    let Some(i) = world.issues.get(&issue).filter(|i| i.stage != Stage::Done)
+                    else {
+                        return Outcome::done();
+                    };
+                    let mut depends_on = i.depends_on.clone();
+                    if !depends_on.contains(&on) {
+                        depends_on.push(on);
+                    }
+                    Outcome::Done {
+                        events: vec![Event::IssueSynced {
+                            issue,
+                            title: i.title.clone(),
+                            milestone: i.milestone.clone(),
+                            depends_on,
+                            order: i.order,
+                            closed: false,
+                        }],
+                        effects: Vec::new(),
+                    }
+                }
+                Err(e) => Outcome::Failed(format!(
+                    "the {tracker_id} tracker did not link issue {} of {name} as blocked by {on}: {e}",
                     issue.key
                 )),
             },
@@ -2905,6 +3078,7 @@ mod tests {
             title: "Wind the clock".into(),
             body: String::new(),
             milestone: Some(MilestoneId::new("Watch")),
+            depends_on: Vec::new(),
         };
         let Outcome::Done { events, .. } = carry_out_here(&mut part, &file, &w, 1) else {
             panic!("not filed");
@@ -2948,13 +3122,16 @@ mod tests {
         part.add(Box::new(fake()));
         let first = due_here(&mut part, &w, 0).events;
         apply(&mut w, &first);
+        // Its text names nothing: it waits for issue 1 by the link the
+        // tracker makes once it is filed.
         let file = Effect::File {
             group: GroupId::new("watch"),
             agent: AgentId::new("investigator-1"),
             source: ProjectId::new("ankh"),
             title: "Wind the clock".into(),
-            body: "Depends on #1".into(),
+            body: "Wind it".into(),
             milestone: Some(MilestoneId::new("Watch")),
+            depends_on: vec![IssueId::new("ankh", "1")],
         };
         let Outcome::Done { events, effects } = carry_out_here(&mut part, &file, &w, 0) else {
             panic!("not filed");
@@ -2978,6 +3155,7 @@ mod tests {
                     issue,
                     title: "Wind the clock".into(),
                     milestone: Some(MilestoneId::new("Watch")),
+                    unlinked: Vec::new(),
                 },
             ]
         );
@@ -2994,11 +3172,113 @@ mod tests {
             title: "Wind the clock".into(),
             body: String::new(),
             milestone: None,
+            depends_on: Vec::new(),
         };
         assert!(matches!(
             carry_out_here(&mut part, &elsewhere, &w, 0),
             Outcome::Failed(_)
         ));
+    }
+
+    #[test]
+    fn a_link_the_tracker_does_not_make_is_said_and_the_issue_stays_filed() {
+        let mut w = configured();
+        let mut part = Trackers::default().every(0);
+        part.add(Box::new(fake()));
+        let first = due_here(&mut part, &w, 0).events;
+        apply(&mut w, &first);
+        let file = Effect::File {
+            group: GroupId::new("watch"),
+            agent: AgentId::new("investigator-1"),
+            source: ProjectId::new("ankh"),
+            title: "Wind the clock".into(),
+            body: String::new(),
+            milestone: None,
+            depends_on: vec![IssueId::new("ankh", "2"), IssueId::new("ankh", "99")],
+        };
+        let Outcome::Done { events, .. } = carry_out_here(&mut part, &file, &w, 0) else {
+            panic!("not filed");
+        };
+        let issue = IssueId::new("ankh", "3");
+        assert!(matches!(
+            &events[0],
+            Event::IssueSynced { issue: i, depends_on, .. }
+                if *i == issue && *depends_on == [IssueId::new("ankh", "2")]
+        ));
+        assert!(matches!(
+            &events[1],
+            Event::IssueFiled { unlinked, .. }
+                if *unlinked == ["ankh#99: not found: ankh/morpork#99"]
+        ));
+    }
+
+    #[test]
+    fn a_link_is_made_in_the_tracker_and_the_world_has_it_at_once() {
+        let mut w = configured();
+        let mut part = Trackers::default().every(0);
+        part.add(Box::new(fake()));
+        let first = due_here(&mut part, &w, 0).events;
+        apply(&mut w, &first);
+        let link = Effect::BlockedBy {
+            issue: IssueId::new("ankh", "2"),
+            on: IssueId::new("ankh", "1"),
+        };
+        let Outcome::Done { events, .. } = carry_out_here(&mut part, &link, &w, 0) else {
+            panic!("not linked");
+        };
+        assert_eq!(
+            events,
+            [Event::IssueSynced {
+                issue: IssueId::new("ankh", "2"),
+                title: "issue 2".into(),
+                milestone: None,
+                depends_on: vec![IssueId::new("ankh", "1")],
+                order: 2,
+                closed: false,
+            }]
+        );
+        apply(&mut w, &events);
+        assert_eq!(
+            due_here(&mut part, &w, 1).events,
+            vec![],
+            "the next sync lists the link the tracker made"
+        );
+        // A tracker that refuses the link says so, naming the issue.
+        let missing = Effect::BlockedBy {
+            issue: IssueId::new("ankh", "2"),
+            on: IssueId::new("ankh", "99"),
+        };
+        assert_eq!(
+            carry_out_here(&mut part, &missing, &w, 0),
+            Outcome::Failed(
+                "the fake tracker did not link issue 2 of ankh/morpork as blocked by ankh#99: \
+                 not found: ankh/morpork#99"
+                    .into()
+            )
+        );
+    }
+
+    #[test]
+    fn an_issue_of_another_project_is_named_as_its_tracker_names_that_project() {
+        let mut w = configured();
+        w.apply(&Event::ProjectAdded {
+            project: ProjectId::new("klatch"),
+            tracker: "fake".into(),
+            name: "klatch/desert".into(),
+            code_host: None,
+            repo: None,
+        });
+        let on = IssueId::new("klatch", "4");
+        assert_eq!(
+            tracker_key(&w, &ProjectId::new("ankh"), &on),
+            "klatch/desert#4"
+        );
+        assert_eq!(tracker_key(&w, &ProjectId::new("klatch"), &on), "4");
+        assert_eq!(
+            dependency(&w, &ProjectId::new("ankh"), "klatch/desert#4"),
+            on,
+            "and read back"
+        );
     }
 
     /// A part whose one tracker is the fake with `body` as issue 1's text.

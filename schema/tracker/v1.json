@@ -137,6 +137,19 @@
           "type": "object"
         },
         {
+          "description": "The issue is linked as blocked by the other.",
+          "properties": {
+            "method": {
+              "const": "block",
+              "type": "string"
+            }
+          },
+          "required": [
+            "method"
+          ],
+          "type": "object"
+        },
+        {
           "description": "The issue filed, as the tracker will list it.",
           "properties": {
             "method": {
@@ -447,6 +460,42 @@
           "type": "object"
         },
         {
+          "description": "Links an issue as blocked by another. Added in 1.2.",
+          "properties": {
+            "method": {
+              "const": "block",
+              "type": "string"
+            },
+            "params": {
+              "properties": {
+                "key": {
+                  "description": "The key of the issue that waits.",
+                  "type": "string"
+                },
+                "on": {
+                  "description": "The issue it waits for: a key of the same project, or\n`owner/repo#N` for another's.",
+                  "type": "string"
+                },
+                "project": {
+                  "description": "The tracker's name for the project.",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "project",
+                "key",
+                "on"
+              ],
+              "type": "object"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ],
+          "type": "object"
+        },
+        {
           "description": "Files a new open issue.",
           "properties": {
             "method": {
@@ -555,7 +604,7 @@
           "type": "boolean"
         },
         "depends_on": {
-          "description": "Keys of the issues it says it depends on, read from its text.",
+          "description": "Keys of the issues it depends on: those its tracker links it as blocked\nby (GitHub's blocked-by relationship, Jira's \"is blocked by\" links) and,\nfor a tracker that reads them (GitLab, Jira), those its text names on a\nline starting \"Depends on\". A key of another project is `owner/repo#N`.",
           "items": {
             "type": "string"
           },
@@ -684,5 +733,5 @@
     "$ref": "#/$defs/Request"
   },
   "title": "temet-work tracker contract",
-  "version": "1.1"
+  "version": "1.2"
 }

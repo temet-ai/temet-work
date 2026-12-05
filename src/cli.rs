@@ -89,10 +89,14 @@ temet-work assign ISSUE AGENT               a person's: move a running refiner, 
 temet-work unassign ISSUE AGENT             a person's: take an agent off the issue it works on and
                                             stop its session now; the issue gets a fresh agent of
                                             that role once it has ended, if its stage needs one
-temet-work file PROJECT TITLE BODY [--milestone M]
+temet-work file PROJECT TITLE BODY [--milestone M] [--depends-on ISSUE]...
                                             an investigator's: file an issue in a project or area its
-                                            group takes; BODY - reads it from standard input; the
-                                            reply names the new issue
+                                            group takes; BODY - reads it from standard input; each
+                                            --depends-on links it in the tracker as blocked by that
+                                            issue; the reply names the new issue
+temet-work depend ISSUE ON [ON...]           a person's, or the issue's refiner's or author's: link
+                                            the issue in its tracker as blocked by each ON, so it
+                                            waits for them
 temet-work investigated GROUP               an investigator's: its group's investigation is done
 temet-work set TARGET [--role ROLE] KEY VALUE
                                             give a setting a value at one level
@@ -196,6 +200,29 @@ fn take(args: &[String], flag: &str) -> Result<(Vec<String>, Option<String>), St
         }
     }
     Ok((rest, value))
+}
+
+/// Takes every `flag ISSUE` out of `args`, wherever it is, each ISSUE read as
+/// `project#key`.
+fn take_issues(args: &[String], flag: &str) -> Result<(Vec<String>, Vec<IssueId>), String> {
+    let mut rest = Vec::new();
+    let mut issues = Vec::new();
+    let mut it = args.iter();
+    while let Some(a) = it.next() {
+        if a == flag {
+            let v = it.next().ok_or_else(|| format!("{flag} needs an issue"))?;
+            issues.push(parsed_issue(v)?);
+        } else {
+            rest.push(a.clone());
+        }
+    }
+    Ok((rest, issues))
+}
+
+/// `s` as an issue, or why it is not one.
+fn parsed_issue(s: &str) -> Result<IssueId, String> {
+    IssueId::parse(s)
+        .ok_or_else(|| format!("{s} is not an issue; write project#key, such as radar#44"))
 }
 
 /// Takes every `flag N` out of `args`, wherever it is, with each N read as a
@@ -678,16 +705,40 @@ pub fn request(
             target: Target::parse(arg(1, "TARGET")?),
             role,
         },
-        "file" => Command::File {
-            project: ProjectId::new(arg(1, "PROJECT")?),
-            title: arg(2, "TITLE")?.to_string(),
-            // `-` is standard input, so a body can run over several lines.
-            body: match arg(3, "BODY")? {
-                "-" => read(Path::new("-"))?,
-                _ => args[3..].join(" "),
-            },
-            milestone,
-        },
+        "file" => {
+            let (rest, depends_on) = take_issues(args, "--depends-on")?;
+            let arg = |i: usize, what: &str| {
+                rest.get(i)
+                    .map(String::as_str)
+                    .ok_or_else(|| format!("missing {what}\n\n{USAGE}"))
+            };
+            Command::File {
+                project: ProjectId::new(arg(1, "PROJECT")?),
+                title: arg(2, "TITLE")?.to_string(),
+                // `-` is standard input, so a body can run over several lines.
+                body: match arg(3, "BODY")? {
+                    "-" => read(Path::new("-"))?,
+                    _ => rest[3..].join(" "),
+                },
+                milestone,
+                depends_on,
+            }
+        }
+        "depend" => {
+            let issue = issue()?;
+            let on = args
+                .get(2..)
+                .unwrap_or_default()
+                .iter()
+                .map(|s| parsed_issue(s))
+                .collect::<Result<Vec<_>, _>>()?;
+            if on.is_empty() {
+                return Err(format!(
+                    "missing ON, the issue {issue} waits for\n\n{USAGE}"
+                ));
+            }
+            Command::Depend { issue, on }
+        }
         "investigated" => Command::Investigated {
             group: GroupId::new(arg(1, "GROUP")?),
         },
@@ -1208,7 +1259,39 @@ pub(crate) mod tests {
                 title: "Wind the clock".into(),
                 body: "Wind it nightly.\nDepends on #12\n".into(),
                 milestone: Some("First".into()),
+                depends_on: Vec::new(),
             }
+        );
+        let linked = request(
+            &line(&[
+                "file",
+                "ankh",
+                "Wind the clock",
+                "--depends-on",
+                "ankh#12",
+                "Wind",
+                "it",
+                "--depends-on",
+                "klatch#4",
+            ]),
+            None,
+            no_files,
+        )
+        .expect("request");
+        assert!(matches!(
+            linked.command,
+            Command::File { body, depends_on, .. }
+                if body == "Wind it"
+                    && depends_on == [IssueId::new("ankh", "12"), IssueId::new("klatch", "4")]
+        ));
+        assert!(
+            request(
+                &args("file ankh title body --depends-on twelve"),
+                None,
+                no_files
+            )
+            .is_err_and(|why| why.contains("twelve is not an issue")),
+            "an issue is project#key"
         );
         let inline = request(
             &line(&["file", "ankh", "Wind the clock", "Wind", "it"]),
@@ -1229,6 +1312,26 @@ pub(crate) mod tests {
             Ok(Command::Investigated {
                 group: GroupId::new("watch")
             })
+        );
+    }
+
+    #[test]
+    fn depend_reads_the_issue_and_each_issue_it_waits_for() {
+        assert_eq!(
+            request(&args("depend ankh#2 ankh#1 klatch#4"), None, no_files).map(|r| r.command),
+            Ok(Command::Depend {
+                issue: IssueId::new("ankh", "2"),
+                on: vec![IssueId::new("ankh", "1"), IssueId::new("klatch", "4")],
+            })
+        );
+        assert!(
+            request(&args("depend ankh#2"), None, no_files)
+                .is_err_and(|why| why.starts_with("missing ON, the issue ankh#2 waits for")),
+            "nothing to wait for"
+        );
+        assert!(
+            request(&args("depend ankh#2 one"), None, no_files)
+                .is_err_and(|why| why.contains("one is not an issue")),
         );
     }
 

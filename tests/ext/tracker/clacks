@@ -20,8 +20,8 @@ Flags, for temet-work's own tests:
   --print-env         lists one issue, whose title is the names of the
                       variables in its environment
   --drop-milestones   lists no milestones
-  --protocol VERSION  says it speaks VERSION, such as tracker/1.0, instead of
-                      tracker/1.1, as an older extension does
+  --protocol VERSION  says it speaks VERSION, such as tracker/1.1, instead of
+                      tracker/1.2, as an older extension does
 """
 
 import json
@@ -42,7 +42,7 @@ LEAK = "--leak" in args
 EXIT_AFTER = int(flag("--exit-after")) if "--exit-after" in args else None
 PRINT_ENV = "--print-env" in args
 DROP_MILESTONES = "--drop-milestones" in args
-PROTOCOL = flag("--protocol") or "tracker/1.1"
+PROTOCOL = flag("--protocol") or "tracker/1.2"
 
 SOURCE = FILE or os.path.join(os.path.dirname(os.path.abspath(__file__)), "watch.json")
 with open(SOURCE, encoding="utf-8") as f:
@@ -131,6 +131,15 @@ def answer(method, params, sent):
         return None
     if method == "tracker.retitle":
         issue(found, params["key"])["title"] = params["title"]
+        save()
+        return None
+    if method == "tracker.block":
+        waits = issue(found, params["key"])
+        on = params["on"]
+        if "#" not in on:
+            issue(found, on)
+        if on not in waits["depends_on"]:
+            waits["depends_on"].append(on)
         save()
         return None
     if method == "tracker.create":

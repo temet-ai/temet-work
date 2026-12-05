@@ -714,6 +714,10 @@ pub enum Event {
         title: String,
         /// The milestone it was filed in, if any.
         milestone: Option<MilestoneId>,
+        /// Each link to an issue it waits for that its tracker did not make,
+        /// with why; the issue stays filed without it.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        unlinked: Vec<String>,
     },
     /// An investigator said its investigation is done.
     Investigated {
