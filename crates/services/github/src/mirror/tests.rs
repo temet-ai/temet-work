@@ -47,7 +47,10 @@ fn issue(number: u64, title: &str, state: &str, closed_days_ago: Option<u64>) ->
     json!({
         "number": number,
         "title": title,
-        "body": "Depends on #2\nRelated: #3",
+        // GitHub links it as blocked by #2; its text's line names #9, which
+        // does not count.
+        "body": "Depends on #9\nRelated: #3",
+        "issue_dependencies_summary": {"blocked_by": 1, "total_blocked_by": 1},
         "html_url": format!("https://example.com/{REPO}/issues/{number}"),
         "state": state,
         "milestone": {"number": 1},
@@ -244,6 +247,15 @@ fn route(state: &mut State, method: &str, path: &str, body: &Value) -> (u16, Val
             200,
             json!([{"name": "area: boots", "color": "d94fb0", "description": null, "id": 7}]),
         ),
+        // Every issue is blocked by #2 here, and by an issue of another
+        // repository, which is not one of this one's.
+        ("GET", ["issues", _, "dependencies", "blocked_by"]) => (
+            200,
+            json!([
+                {"number": 2, "repository_url": format!("https://api.github.com/repos/{REPO}")},
+                {"number": 4, "repository_url": "https://api.github.com/repos/klatch/watch"},
+            ]),
+        ),
         ("GET", ["branches"]) => (
             200,
             json!([{"name": "main", "commit": {"sha": "mmm"}},
@@ -416,8 +428,9 @@ fn the_state_has_the_cache_files_shape() {
         state["labels"],
         json!([{"name": "area: boots", "color": "#d94fb0", "description": "", "id": 7}])
     );
-    // The open issue, with what its description says and its linked branch
-    // on this repository; the pull request the list also holds is left out.
+    // The open issue, with what GitHub links it as blocked by in this
+    // repository, what its description relates and its linked branch on this
+    // repository; the pull request the list also holds is left out.
     let issues = state["issues"].as_array().expect("issues");
     assert_eq!(issues.len(), 1, "{issues:?}");
     let one = &issues[0];

@@ -102,6 +102,9 @@ mod issues {
         pub issues: Vec<Value>,
         /// The open milestones, as GitHub gives them.
         pub milestones: Vec<Value>,
+        /// The issues each issue is blocked by, as GitHub lists them, by number.
+        /// An issue's `issue_dependencies_summary` counts them.
+        pub blocked_by: std::collections::BTreeMap<u64, Vec<Value>>,
         /// Issues whose writes GitHub refuses.
         pub denied: BTreeSet<u64>,
         /// Every request, in order.
@@ -134,6 +137,7 @@ mod issues {
             let state = Arc::new(Mutex::new(State {
                 issues,
                 milestones,
+                blocked_by: Default::default(),
                 denied: BTreeSet::new(),
                 seen: Vec::new(),
             }));
@@ -201,6 +205,15 @@ mod issues {
                 .iter()
                 .position(|i| i["number"].as_u64() == Some(n))
         };
+        // An issue as GitHub gives it, with its blocked-by links counted.
+        let summed = |state: &State, issue: &Value| {
+            let mut issue = issue.clone();
+            let n = issue["number"].as_u64().unwrap_or(0);
+            let count = state.blocked_by.get(&n).map_or(0, Vec::len);
+            issue["issue_dependencies_summary"] =
+                json!({ "blocked_by": count, "total_blocked_by": count });
+            issue
+        };
         match (method, parts.as_slice()) {
             ("GET", ["issues"]) => (
                 200,
@@ -209,14 +222,21 @@ mod issues {
                         .issues
                         .iter()
                         .filter(|i| i["state"] == "open")
-                        .cloned()
+                        .map(|i| summed(state, i))
                         .collect(),
                 ),
             ),
             ("GET", ["milestones"]) => (200, Value::Array(state.milestones.clone())),
             ("GET", ["issues", n]) => match number(n).and_then(|n| find(state, n)) {
-                Some(at) => (200, state.issues[at].clone()),
+                Some(at) => (200, summed(state, &state.issues[at])),
                 None => missing,
+            },
+            ("GET", ["issues", n, "dependencies", "blocked_by"]) => match number(n) {
+                Some(n) if find(state, n).is_some() => (
+                    200,
+                    Value::Array(state.blocked_by.get(&n).cloned().unwrap_or_default()),
+                ),
+                _ => missing,
             },
             ("PATCH", ["issues", n]) => {
                 let Some(n) = number(n) else { return missing };

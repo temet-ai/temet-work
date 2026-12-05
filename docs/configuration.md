@@ -828,18 +828,23 @@ the group covers and no group's milestones take them, as an issue with no milest
 `Later` that an issue in `First` needs. It holds such an issue while one of its issues still
 needs it. A group that authors starts an author on a ready issue when one of the
 project's folders is free (on the issue's `machine`, when that setting names one) and every
-issue in the issue's "Depends on" lines is done. A project with `authors = 2` has at most two
+issue it depends on is done. A project with `authors = 2` has at most two
 authors working at once. A folder whose issue has merged or been closed is not free while
 that issue's author still runs, as when its stop failed. Reviewers and arbiters come from the
 group that holds the issue when it does that stage, else from the group that does the stage
 for the issue's project and milestone.
 
-A merged pull request named in a "Depends on" line counts as done. In such a line, `#491` is
-number 491 of the same project. An issue of another project or area has that project's or
-area's id, or its tracker's name for it, before the number: `klatch#4` or `owner/repo#4`.
-The line may give its reason after the issues it names, after a colon or in brackets, as
-`Depends on #390: it starts experiments` or `Depends on #371 (its outcomes)`; an issue the
-reason mentions is not a dependency.
+An issue depends on the issues its tracker links it as blocked by. On GitHub that is the
+issue's blocked-by relationship (Relationships, in the issue's sidebar), which a sync reads for
+each issue whose summary counts any; a "Depends on" line in its text does not count there. A
+blocking issue of another repository is `owner/repo#4`. Jira's "is blocked by" links count as
+well (see Jira). GitLab, whose links temet-work does not read, takes the issues named on a
+line of the issue's text starting "Depends on": `#491` is number 491 of the same project, and
+an issue of another project or area has that project's or area's id, or its tracker's name for
+it, before the number: `klatch#4` or `owner/repo#4`. The line may give its reason after the
+issues it names, after a colon or in brackets, as `Depends on #390: it starts experiments` or
+`Depends on #371 (its outcomes)`; an issue the reason mentions is not a dependency. A merged
+pull request it names counts as done.
 For a dependency the daemon has not synced, a sync asks the tracker of its project or area
 whether it is closed. When no configured tracker can be asked about it, or the tracker answers
 with an error, `temet-work status` lists the dependency under Problems with the reason, and
@@ -852,7 +857,7 @@ pull request among the issues. The daemon then never syncs it, and the issue wai
 An issue leaves a group's scope when the group no longer lists its milestone, project or
 area, because the issue moved or the group changed. An issue the group took because another
 issue depended on it also leaves once nothing open depends on it any longer: the issues that
-needed it merged or closed, or dropped it from their "Depends on" lines. An agent already working on it
+needed it merged or closed, or no longer depend on it. An agent already working on it
 finishes its step: a refiner its plan, an author its change or the fixes it has heard, a
 reviewer its round, an arbiter its ruling. After that the group does not start an agent on
 it, send a fix or a new review round, or merge an approved change. The issue keeps its
@@ -880,7 +885,7 @@ not started, and those no group has taken yet. An issue moved out of them does n
 an investigator, and counts again once it is back. Refining and new issues count whatever
 they depend on. A ready issue counts only while it would start once a folder is free, even
 in a project with none yet, decided by the same rule that starts its author: its group
-covers it and every issue in its "Depends on" lines is done. A group that only investigates
+covers it and every issue it depends on is done. A group that only investigates
 holds no issue, so its queue is the open issues of its projects and milestones, whichever
 group holds them.
 
@@ -905,7 +910,7 @@ An open dependency in scope is followed to its own dependencies, and the line na
 where that walk ends: one whose own open dependencies all lead back to it, as in a cycle,
 where each of two issues names the other. `through rota#47` names the issues between when
 rota#44 reaches it through rota#47. The issue counts again once nothing holds it: the
-dependency is done or back in scope, its "Depends on" line is gone, or the issue is back in its
+dependency is done or back in scope, the issue no longer depends on it, or the issue is back in its
 group's lists.
 
 When the queue of a group that investigates holds fewer than `queue_low` issues, the daemon

@@ -16,8 +16,7 @@ use std::sync::Arc;
 use crate::rest::{GITHUB, Kind, web_host};
 use crate::{Api, Channels};
 use ::tracker::{
-    Call, Channel, Heard, TrackedIssue, TrackedMilestone, Tracker, TrackerError, Wake, depends_on,
-    is_date,
+    Call, Channel, Heard, TrackedIssue, TrackedMilestone, Tracker, TrackerError, Wake, is_date,
 };
 use serde_json::{Value, json};
 
@@ -123,8 +122,8 @@ impl GitHub {
     }
 }
 
-/// An issue as GitHub's REST API lists it; `None` for a pull request, which
-/// the same list holds.
+/// An issue as GitHub's REST API lists it, with what it is blocked by left for
+/// [`blocked_by`] to fill; `None` for a pull request, which the same list holds.
 fn issue_of(i: &Value) -> Option<TrackedIssue> {
     if i.get("pull_request").is_some() {
         return None;
@@ -142,7 +141,7 @@ fn issue_of(i: &Value) -> Option<TrackedIssue> {
             .and_then(Value::as_str)
             .unwrap_or_default()
             .to_string(),
-        depends_on: depends_on(&body),
+        depends_on: Vec::new(),
         body,
         milestone: i
             .pointer("/milestone/title")
@@ -150,6 +149,48 @@ fn issue_of(i: &Value) -> Option<TrackedIssue> {
             .map(String::from),
         order: number,
         closed: i.get("state").and_then(Value::as_str) == Some("closed"),
+    })
+}
+
+/// The issues GitHub links `issue` of `project` as blocked by, as keys: the
+/// number of one of `project`'s own, `owner/repo#N` for another repository's.
+/// The list is asked for only when the issue's summary counts any, so a sync
+/// sends no more than its issue list for an issue blocked by nothing.
+async fn blocked_by(
+    api: &Calls,
+    project: &str,
+    issue: &Value,
+) -> Result<Vec<String>, TrackerError> {
+    let linked = issue
+        .pointer("/issue_dependencies_summary/total_blocked_by")
+        .and_then(Value::as_u64)
+        .unwrap_or(0);
+    let Some(number) = issue
+        .get("number")
+        .and_then(Value::as_u64)
+        .filter(|_| linked > 0)
+    else {
+        return Ok(Vec::new());
+    };
+    let route = format!("/repos/{project}/issues/{number}/dependencies/blocked_by");
+    let listed = api.all(&route, &[("per_page", "100")], usize::MAX).await?;
+    Ok(listed
+        .iter()
+        .filter_map(|b| blocker_key(project, b))
+        .collect())
+}
+
+/// The key of a blocking issue as GitHub gives it, by its repository.
+fn blocker_key(project: &str, blocker: &Value) -> Option<String> {
+    let number = blocker.get("number")?.as_u64()?;
+    let url = blocker.get("repository_url")?.as_str()?;
+    let mut tail = url.rsplit('/');
+    let (name, owner) = (tail.next()?, tail.next()?);
+    let repo = format!("{owner}/{name}");
+    Some(if repo.eq_ignore_ascii_case(project) {
+        number.to_string()
+    } else {
+        format!("{repo}#{number}")
     })
 }
 
@@ -251,7 +292,15 @@ impl Tracker for GitHub {
                      reads at most {LIMIT}"
                 )));
             }
-            Ok(listed.iter().filter_map(issue_of).collect())
+            let api = self.api()?;
+            let mut out = Vec::new();
+            for i in &listed {
+                if let Some(mut issue) = issue_of(i) {
+                    issue.depends_on = blocked_by(api, project, i).await?;
+                    out.push(issue);
+                }
+            }
+            Ok(out)
         })
     }
 
@@ -298,11 +347,13 @@ impl Tracker for GitHub {
     fn issue<'a>(&'a self, project: &'a str, key: &'a str) -> Call<'a, Option<TrackedIssue>> {
         Box::pin(async move {
             // A pull request's number reads as an issue too, and is none.
-            let issue = self
-                .api()?
-                .get(&format!("/repos/{project}/issues/{key}"))
-                .await?;
-            Ok(issue_of(&issue))
+            let api = self.api()?;
+            let issue = api.get(&format!("/repos/{project}/issues/{key}")).await?;
+            let Some(mut read) = issue_of(&issue) else {
+                return Ok(None);
+            };
+            read.depends_on = blocked_by(api, project, &issue).await?;
+            Ok(Some(read))
         })
     }
 
@@ -400,7 +451,8 @@ impl Tracker for GitHub {
                 title: title.to_string(),
                 body: body.to_string(),
                 milestone: milestone.map(String::from),
-                depends_on: depends_on(body),
+                // A new issue is blocked by nothing until a link is added.
+                depends_on: Vec::new(),
                 order: number,
                 closed: false,
             })
@@ -566,15 +618,64 @@ mod tests {
         ));
     }
 
+    /// A blocking issue as GitHub's blocked-by list gives it.
+    fn blocker(repo: &str, number: u64) -> Value {
+        json!({
+            "number": number,
+            "repository_url": format!("https://api.github.com/repos/{repo}"),
+        })
+    }
+
+    #[test]
+    fn an_issue_depends_on_the_issues_github_links_it_as_blocked_by_not_its_text() {
+        let fake = Fake::new();
+        {
+            let mut state = fake.state.lock().expect("state");
+            state.issues.push(json!({
+                "number": 48, "title": "Oil the clock", "body": "Depends on #9",
+                "state": "open", "milestone": null,
+            }));
+            state.blocked_by.insert(
+                48,
+                vec![blocker("temet-ai/radar", 44), blocker("ankh/morpork", 7)],
+            );
+        }
+        let gh = fake.github();
+        let listed = wait(gh.issues("temet-ai/radar")).expect("listed");
+        let oil = listed.iter().find(|i| i.key == "48").expect("listed");
+        assert_eq!(oil.depends_on, ["44", "ankh/morpork#7"]);
+        let read = wait(gh.issue("temet-ai/radar", "48"))
+            .expect("read")
+            .expect("an issue");
+        assert_eq!(read.depends_on, oil.depends_on);
+        // Only the issue whose summary counts links has its list asked for.
+        let asked: Vec<String> = fake
+            .seen()
+            .into_iter()
+            .filter(|s| s.path.contains("/dependencies/blocked_by"))
+            .map(|s| s.path)
+            .collect();
+        assert_eq!(
+            asked,
+            [
+                "/repos/temet-ai/radar/issues/48/dependencies/blocked_by?per_page=100",
+                "/repos/temet-ai/radar/issues/48/dependencies/blocked_by?per_page=100",
+            ]
+        );
+    }
+
     #[test]
     fn reads_one_issue_closed_or_open_and_a_pull_requests_number_is_none() {
         let fake = Fake::new();
         {
             let mut state = fake.state.lock().expect("state");
             state.issues.push(json!({
-                "number": 46, "title": "Mend the clock", "body": "Depends on #44",
+                "number": 46, "title": "Mend the clock", "body": "Depends on #9",
                 "state": "closed", "milestone": { "title": "Slack sign-in rework" },
             }));
+            state
+                .blocked_by
+                .insert(46, vec![blocker("temet-ai/radar", 44)]);
             state.issues.push(json!({
                 "number": 47, "title": "Wind the clock", "body": "", "state": "closed",
                 "milestone": null, "pull_request": {},
@@ -626,13 +727,14 @@ mod tests {
             Some("Slack sign-in rework"),
         ))
         .expect("created");
+        // A Depends on line in its text links nothing.
         assert_eq!(
             (
                 created.key.as_str(),
                 created.order,
                 created.depends_on.as_slice()
             ),
-            ("45", 45, ["44".to_string()].as_slice())
+            ("45", 45, [].as_slice())
         );
         let milestone = fake.state.lock().expect("state").milestones[0]["number"].clone();
         let filed = fake
