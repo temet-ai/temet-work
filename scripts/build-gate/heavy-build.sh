@@ -248,14 +248,17 @@ heavy_build_can_govern() {
 }
 
 # heavy_build_govern <pid>: while <pid> lives, keeps build-work.slice's MemoryHigh at what it
-# uses plus what is available minus the floor (256 MB at least), so work builds give memory back
-# before available memory falls under the floor. With a 1024 MB minimum, a 5.4 GB deploy build
-# beside two work builds took available memory 470 MB under the floor for 26 s (5 Dec 2026) while
-# the work builds sat at the minimum; at 256 MB they are held back nearly to a stop instead.
+# uses plus what is available minus the floor and a cushion (BUILD_GATE_CUSHION_MB, 1024), 256 MB
+# at least, so work builds give memory back before available memory falls under the floor. It
+# lowers the limit at once and raises it lazily. On 5 Dec 2026 a deploy build growing 40 MB/s to
+# 6.7 GB beside a work build took available memory under a 2403 MB floor for 65 of 285 s: aiming
+# at the floor itself, the limit came down only after the floor was crossed, and reclaiming the
+# work build into compressed swap took seconds more. A 1024 MB minimum had let a 5.4 GB deploy
+# build take it 470 MB under for 26 s while the work builds sat at that minimum.
 heavy_build_govern() {
-    local watch="$1" slice floor total cg cur avail target high gap
+    local watch="$1" slice floor total cg cur avail target high
     slice="$(heavy_build_slice_for work)"
-    floor="$(heavy_build_floor_mb)"
+    floor=$(( $(heavy_build_floor_mb) + ${BUILD_GATE_CUSHION_MB:-1024} ))
     total="$(heavy_build_total_mb)"
     while kill -0 "${watch}" 2>/dev/null; do
         cg="/sys/fs/cgroup$(systemctl --user show -p ControlGroup --value "${slice}" 2>/dev/null)"
@@ -267,13 +270,11 @@ heavy_build_govern() {
             (( target > total )) && target="${total}"
             high="$(cat "${cg}/memory.high")"
             if [[ "${high}" == max ]]; then high=$(( total * 2 )); else high=$(( high / 1048576 )); fi
-            gap=$(( target - high ))
-            (( gap < 0 )) && gap=$(( -gap ))
-            if (( gap >= 256 )); then
+            if (( target < high - 64 || target > high + 256 )); then
                 systemctl --user set-property --runtime "${slice}" "MemoryHigh=${target}M" >/dev/null 2>&1
             fi
         fi
-        sleep "${BUILD_GATE_GOVERN_SECS:-2}"
+        sleep "${BUILD_GATE_GOVERN_SECS:-1}"
     done
 }
 
