@@ -115,12 +115,25 @@ pub fn issues(items: &[Value]) -> Vec<Value> {
     out
 }
 
-/// The issues an issue's description says it waits for: every `#N` on a line
-/// that starts with `Depends on` (any case, after spaces or a list mark).
-/// A `#N` on any other line does not count, nor a line TemeT added for a
-/// function two plans both change (`(added by TemeT:`): that one is related.
+/// The issues of the same repository an issue's description says it waits for,
+/// by the daemon's own rule ([`::tracker::depends_on`]), so the mirror and the
+/// daemon agree: the `#N` on a line that starts with `Depends on`, up to where
+/// the line gives its reason. A `#N` on any other line does not count, nor a
+/// line TemeT added for a function two plans both change (`(added by TemeT:`):
+/// that one is related.
 pub fn depends_on(body: &str) -> Vec<u64> {
-    numbers_on(body, "depends on", |l| !added_by_temet(l))
+    let mut out = Vec::new();
+    for line in body.lines().filter(|l| !added_by_temet(l)) {
+        for n in ::tracker::depends_on(line)
+            .iter()
+            .filter_map(|k| k.parse::<u64>().ok())
+        {
+            if !out.contains(&n) {
+                out.push(n);
+            }
+        }
+    }
+    out
 }
 
 /// The issues an issue's description names as related, with no waiting:
@@ -597,6 +610,19 @@ mod tests {
         );
         assert_eq!(depends_on("Depends on nothing yet"), Vec::<u64>::new());
         assert_eq!(depends_on(""), Vec::<u64>::new());
+        // As the daemon reads them: a reason after a colon or in brackets names
+        // no dependency, a colon after "Depends on" is fine, and an issue of
+        // another repository is not one of this repository's.
+        assert_eq!(
+            depends_on("Depends on #390: it starts experiments, as #12 does"),
+            vec![390]
+        );
+        assert_eq!(
+            depends_on("Depends on #371 (the plan says: #9 reads it)"),
+            vec![371]
+        );
+        assert_eq!(depends_on("**Depends on:** #12, #13"), vec![12, 13]);
+        assert_eq!(depends_on("Depends on klatch#5 and #6"), vec![6]);
     }
 
     #[test]
