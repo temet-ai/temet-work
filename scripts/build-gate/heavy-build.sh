@@ -34,7 +34,10 @@
 # BUILD_GATE=off runs a build without the gate. BUILD_GATE_SLICE names the work slice; empty
 # turns scopes and the governor off.
 
-HEAVY_BUILD_SUBCOMMANDS=" check clippy build test nextest bench install "
+# cargo's built-in aliases b, c and t count as build, check and test. run and doc stay exempt: a
+# run would hold its slot while the program runs. Cargo plugins that compile (nextest, insta,
+# llvm-lines, sqlx, zigbuild) get the wrapper under their own names (cargo-plugin).
+HEAVY_BUILD_SUBCOMMANDS=" check c clippy build b test t nextest bench install fix rustc "
 
 # heavy_build_is_heavy <subcommand>: 0 for a subcommand that compiles.
 heavy_build_is_heavy() {
