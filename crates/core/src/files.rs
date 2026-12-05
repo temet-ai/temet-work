@@ -474,12 +474,7 @@ pub const KEYS: &[Key] = &[
         "path",
         "a path relative to that folder, or, for the brief, a passage: choices, notes, review, heard, project:ID, rules or end",
     ),
-    key(
-        Machine,
-        "variant.piece",
-        "do",
-        "add, replace or withhold",
-    ),
+    key(Machine, "variant.piece", "do", "add, replace or withhold"),
     key(
         Machine,
         "variant.piece",

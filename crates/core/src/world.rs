@@ -2821,7 +2821,10 @@ impl World {
         // A session never carries on under a different corpus: a variant
         // that changed, in its id or any piece's digest, starts fresh.
         let scope = Scope::Task(issue.clone());
-        if !Self::same_variant(last.variant.as_ref(), self.variant_of(&scope, role).as_ref()) {
+        if !Self::same_variant(
+            last.variant.as_ref(),
+            self.variant_of(&scope, role).as_ref(),
+        ) {
             return None;
         }
         if last.resumed_from.is_some() {

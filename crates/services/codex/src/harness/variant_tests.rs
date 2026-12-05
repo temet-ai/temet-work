@@ -64,12 +64,26 @@ fn git(dir: &Path, args: &[&str]) -> String {
     let out = Command::new("git")
         .arg("-C")
         .arg(dir)
-        .args(["-c", "user.name=Sam Vimes", "-c", "user.email=vimes@example.com"])
-        .args(["-c", "commit.gpgsign=false", "-c", "core.hooksPath=/dev/null"])
+        .args([
+            "-c",
+            "user.name=Sam Vimes",
+            "-c",
+            "user.email=vimes@example.com",
+        ])
+        .args([
+            "-c",
+            "commit.gpgsign=false",
+            "-c",
+            "core.hooksPath=/dev/null",
+        ])
         .args(args)
         .output()
         .expect("git runs");
-    assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
+    assert!(
+        out.status.success(),
+        "git {args:?}: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
     String::from_utf8_lossy(&out.stdout).into_owned()
 }
 
@@ -84,14 +98,22 @@ fn a_variant_replacing_agents_md_builds_a_codex_home_without_touching_the_work_f
     git(&work, &["commit", "-q", "-m", "seed"]);
 
     let layout = layout(&base);
-    let pieces = [piece(Place::Work, "AGENTS.md", Do::Replace, Some("Marker sentence."))];
+    let pieces = [piece(
+        Place::Work,
+        "AGENTS.md",
+        Do::Replace,
+        Some("Marker sentence."),
+    )];
     let edits = variant_edits(&layout, Some(&work), &pieces).expect("edits");
     let dest = dir.join("variants/author-2");
     build(&layout, &dest, &edits).expect("built");
 
     let config = read(&dest.join("config.toml"));
     assert!(config.contains("project_doc_max_bytes = 0"), "{config}");
-    assert!(config.contains("cli_auth_credentials_store = \"file\""), "{config}");
+    assert!(
+        config.contains("cli_auth_credentials_store = \"file\""),
+        "{config}"
+    );
     assert!(config.contains("# Vimes' own settings"), "{config}");
     assert!(config.contains("model = \"gpt-5\""), "{config}");
     assert_eq!(
@@ -129,7 +151,12 @@ fn a_base_override_takes_the_variant_text() {
     let base = codex_home(&dir);
     write(&base.join("AGENTS.override.md"), "The Patrician's override");
     let layout = layout(&base);
-    let pieces = [piece(Place::Work, "AGENTS.md", Do::Add, Some("Marker sentence."))];
+    let pieces = [piece(
+        Place::Work,
+        "AGENTS.md",
+        Do::Add,
+        Some("Marker sentence."),
+    )];
     let edits = variant_edits(&layout, Some(&dir), &pieces).expect("edits");
     let dest = dir.join("variants/author-2");
     build(&layout, &dest, &edits).expect("built");
@@ -138,7 +165,10 @@ fn a_base_override_takes_the_variant_text() {
         "The Patrician's override\n\nMarker sentence."
     );
     let config = read(&dest.join("config.toml"));
-    assert!(!config.contains("project_doc_max_bytes"), "an add keeps the project docs: {config}");
+    assert!(
+        !config.contains("project_doc_max_bytes"),
+        "an add keeps the project docs: {config}"
+    );
     // The base's own AGENTS.md stays a link.
     assert!(
         std::fs::symlink_metadata(dest.join("AGENTS.md"))
@@ -146,7 +176,10 @@ fn a_base_override_takes_the_variant_text() {
             .file_type()
             .is_symlink()
     );
-    assert_eq!(read(&base.join("AGENTS.override.md")), "The Patrician's override");
+    assert_eq!(
+        read(&base.join("AGENTS.override.md")),
+        "The Patrician's override"
+    );
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -164,7 +197,12 @@ fn a_config_piece_on_agents_md_under_a_base_override_is_refused() {
     // Withholding it, or changing the override itself, is fine.
     let withheld = piece(Place::Config, "AGENTS.md", Do::Withhold, None);
     assert!(variant_edits(&layout, None, &[withheld]).is_ok());
-    let own = piece(Place::Config, "AGENTS.override.md", Do::Replace, Some("Mine."));
+    let own = piece(
+        Place::Config,
+        "AGENTS.override.md",
+        Do::Replace,
+        Some("Mine."),
+    );
     assert!(variant_edits(&layout, None, &[own]).is_ok());
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -173,7 +211,12 @@ fn a_config_piece_on_agents_md_under_a_base_override_is_refused() {
 fn a_withheld_global_agents_md_with_a_work_replace_is_refused() {
     let dir = temp("withheld-global");
     let layout = layout(&codex_home(&dir));
-    let work = [piece(Place::Work, "AGENTS.md", Do::Replace, Some("Marker."))];
+    let work = [piece(
+        Place::Work,
+        "AGENTS.md",
+        Do::Replace,
+        Some("Marker."),
+    )];
     let config = piece(Place::Config, "AGENTS.md", Do::Withhold, None);
     let why = variant_edits(&layout, Some(&dir), &[config.clone(), work[0].clone()])
         .expect_err("refused");
@@ -190,9 +233,15 @@ fn a_withheld_global_agents_md_with_a_work_replace_is_refused() {
 fn a_config_override_piece_with_a_work_add_is_refused() {
     let dir = temp("override-piece");
     let layout = layout(&codex_home(&dir));
-    let config = piece(Place::Config, "AGENTS.override.md", Do::Replace, Some("Mine."));
+    let config = piece(
+        Place::Config,
+        "AGENTS.override.md",
+        Do::Replace,
+        Some("Mine."),
+    );
     let work = piece(Place::Work, "AGENTS.md", Do::Add, Some("Marker."));
-    let why = variant_edits(&layout, Some(&dir), &[config.clone(), work.clone()]).expect_err("refused");
+    let why =
+        variant_edits(&layout, Some(&dir), &[config.clone(), work.clone()]).expect_err("refused");
     assert!(why.contains("AGENTS.override.md"), "{why}");
     for alone in [config, work] {
         let edits = variant_edits(&layout, Some(&dir), &[alone]).expect("alone it builds");
@@ -210,7 +259,10 @@ fn an_account_without_auth_json_is_refused_naming_the_keyring() {
     std::fs::remove_file(base.join("auth.json")).expect("removed");
     let layout = layout(&base);
     let why = build(&layout, &dir.join("variants/author-2"), &[]).expect_err("refused");
-    assert!(why.contains("keyring") && why.contains("auth.json"), "{why}");
+    assert!(
+        why.contains("keyring") && why.contains("auth.json"),
+        "{why}"
+    );
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -225,7 +277,10 @@ fn without_an_account_the_base_is_dot_codex_under_home() {
         })
         .expect("a layout");
     assert_eq!(layout.base, home.join(".codex"));
-    assert_eq!(layout.copy, [("config.toml".to_string(), home.join(".codex/config.toml"))]);
+    assert_eq!(
+        layout.copy,
+        [("config.toml".to_string(), home.join(".codex/config.toml"))]
+    );
     assert_eq!(layout.credentials, ["auth.json"]);
     assert_eq!(layout.sessions, ["sessions"]);
     let _ = std::fs::remove_dir_all(&dir);
@@ -293,11 +348,24 @@ fn the_codex_program_names_the_variant_folder_in_codex_home() {
 
     // The build, then the trust step, which is under the variant's folder.
     let before = before.expect("the build and the trust step");
-    assert_eq!(before.argv[..4], ["sh", "-c", "temet-work corpus-folder \"$1\" \"$2\" && shift 2 && { [ $# -eq 0 ] || exec \"$@\"; }", "sh"]);
+    assert_eq!(
+        before.argv[..4],
+        [
+            "sh",
+            "-c",
+            "temet-work corpus-folder \"$1\" \"$2\" && shift 2 && { [ $# -eq 0 ] || exec \"$@\"; }",
+            "sh"
+        ]
+    );
     assert_eq!(before.argv[4..6], ["codex", dest_text.as_str()]);
     assert_eq!(
         before.argv[6..10],
-        ["env", &format!("CODEX_HOME={dest_text}"), "temet-work", "trust-folder"]
+        [
+            "env",
+            &format!("CODEX_HOME={dest_text}"),
+            "temet-work",
+            "trust-folder"
+        ]
     );
     // The build's base is the account's folder, and it never names the
     // variant's folder in CODEX_HOME.
@@ -306,7 +374,12 @@ fn the_codex_program_names_the_variant_folder_in_codex_home() {
     assert_eq!(var(&before, "TEMET_WORK_CORPUS_WORK"), ["/work/a"]);
 
     // A resume starts in the variant's folder and checks the account's.
-    let ResumeRun::Try { check, program: resumed, .. } = *resume.expect("a resume") else {
+    let ResumeRun::Try {
+        check,
+        program: resumed,
+        ..
+    } = *resume.expect("a resume")
+    else {
         panic!("not a try");
     };
     assert_eq!(var(&resumed, "CODEX_HOME"), [dest_text.as_str()]);
@@ -314,6 +387,9 @@ fn the_codex_program_names_the_variant_folder_in_codex_home() {
 
     // Codex reads its sign-in from its own folder: no other variable.
     for p in [&program, &before, &resumed, &check] {
-        assert_eq!(var(p, "CLAUDE_SECURESTORAGE_CONFIG_DIR"), Vec::<&str>::new());
+        assert_eq!(
+            var(p, "CLAUDE_SECURESTORAGE_CONFIG_DIR"),
+            Vec::<&str>::new()
+        );
     }
 }

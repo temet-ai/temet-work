@@ -288,8 +288,9 @@ pub fn build_variant(runtime: &str, dest: &Path) -> Result<(), String> {
     {
         let var = |name: &str| std::env::var(name).ok().filter(|v| !v.is_empty());
         let pieces: Vec<harness::Piece> = match std::env::var(harness::VARIANT_VAR) {
-            Ok(json) => serde_json::from_str(&json)
-                .map_err(|e| format!("{} is not the variant's pieces: {e}", harness::VARIANT_VAR))?,
+            Ok(json) => serde_json::from_str(&json).map_err(|e| {
+                format!("{} is not the variant's pieces: {e}", harness::VARIANT_VAR)
+            })?,
             Err(_) => return Err(format!("{} is not set", harness::VARIANT_VAR)),
         };
         let home = var("HOME").ok_or("HOME is not set")?;

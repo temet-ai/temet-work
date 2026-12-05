@@ -513,7 +513,8 @@ pub fn variant_program(
 
 /// The shell script [`built_then`] runs: the variant folder's build, which is
 /// its first two arguments, then the rest as a program when there is one.
-const BUILD_THEN: &str = r#"temet-work corpus-folder "$1" "$2" && shift 2 && { [ $# -eq 0 ] || exec "$@"; }"#;
+const BUILD_THEN: &str =
+    r#"temet-work corpus-folder "$1" "$2" && shift 2 && { [ $# -eq 0 ] || exec "$@"; }"#;
 
 /// The program that builds a variant folder, then runs `then` (the program
 /// that trusts the work folder) with `var`, the runtime's account variable,

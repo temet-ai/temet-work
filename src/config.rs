@@ -22,8 +22,8 @@ use temet_work_core::accounts;
 use temet_work_core::files::{self, Authors, File};
 use temet_work_core::ids::{FolderId, GroupId, MachineId, MilestoneId, ProjectId};
 use temet_work_core::model::{AgentSpec, FolderKind, INVESTIGATE_EVERY, Role, Step};
-use temet_work_core::variants::{Do, Piece, Place, Variant};
 use temet_work_core::settings::{self, FILE, Key, Scope, Value};
+use temet_work_core::variants::{Do, Piece, Place, Variant};
 use temet_work_core::world::LOCAL;
 use temet_work_core::{Event, Host, World};
 
@@ -262,13 +262,20 @@ impl Config {
             let mut pieces = Vec::new();
             for (n, p) in entries(v, "piece")?.into_iter().enumerate() {
                 let at = format!("{at}, piece {}", n + 1);
-                only(p, "variant.piece", &["in", "path", "do", "text", "from"], &at)?;
+                only(
+                    p,
+                    "variant.piece",
+                    &["in", "path", "do", "text", "from"],
+                    &at,
+                )?;
                 let place = match needed(p, "variant.piece", "in", &at)?.as_str() {
                     "config" => Place::Config,
                     "work" => Place::Work,
                     "brief" => Place::Brief,
                     other => {
-                        return Err(format!("{at}: in is config, work or brief, not \"{other}\""));
+                        return Err(format!(
+                            "{at}: in is config, work or brief, not \"{other}\""
+                        ));
                     }
                 };
                 let action = match needed(p, "variant.piece", "do", &at)?.as_str() {
@@ -1055,8 +1062,7 @@ impl Config {
                     );
                 }
                 "project" | "area" | "milestone" | "agent" | "group" | "machine" | "extension"
-                | "account"
-                | "variant" => {}
+                | "account" | "variant" => {}
                 other => return Err(files::unknown(File::Machine, "", other)),
             }
         }

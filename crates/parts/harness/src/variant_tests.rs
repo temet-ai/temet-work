@@ -223,7 +223,12 @@ fn run_puts_the_variant_folder_in_the_account_variable() {
     assert_eq!(before.argv[4..6], ["hex", dest.as_str()]);
     assert_eq!(
         then(&before)[..4],
-        ["env", &format!("HEX_HOME={dest}"), "temet-work", "trust-folder"]
+        [
+            "env",
+            &format!("HEX_HOME={dest}"),
+            "temet-work",
+            "trust-folder"
+        ]
     );
     // The build carries the login folder as its base, and never the variant
     // folder in the account variable.

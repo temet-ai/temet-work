@@ -211,7 +211,10 @@ impl Harness for Claude {
     /// own; `.credentials.json` is left out; `projects` is the login folder's.
     /// `.claude.json` is in the login folder when one is named, else in the
     /// home folder.
-    fn corpus_layout(&self, base: &::harness::corpus::Base) -> Result<::harness::corpus::Layout, String> {
+    fn corpus_layout(
+        &self,
+        base: &::harness::corpus::Base,
+    ) -> Result<::harness::corpus::Layout, String> {
         let folder = base.folder_or(".claude");
         let claude_json = match &base.folder {
             Some(f) => f.join(".claude.json"),
@@ -294,8 +297,10 @@ pub fn variant_edits(
                 format!("work piece {what} {path} needs a work folder, and this agent has none")
             })
         };
-        let memory = matches!(path, "AGENTS.md" | "CLAUDE.md" | "CLAUDE.local.md" | ".claude/CLAUDE.md")
-            || path.starts_with(".claude/rules/");
+        let memory = matches!(
+            path,
+            "AGENTS.md" | "CLAUDE.md" | "CLAUDE.local.md" | ".claude/CLAUDE.md"
+        ) || path.starts_with(".claude/rules/");
         if memory {
             let folder = work(piece.action.word())?;
             if piece.action != Do::Add {
@@ -380,7 +385,12 @@ fn with_excludes(settings: &str, excludes: &[String]) -> Result<String, String> 
     } else {
         match serde_json::from_str::<Value>(settings) {
             Ok(Value::Object(o)) => o,
-            _ => return Err("settings.json is not a JSON object, so claudeMdExcludes cannot be added".into()),
+            _ => {
+                return Err(
+                    "settings.json is not a JSON object, so claudeMdExcludes cannot be added"
+                        .into(),
+                );
+            }
         }
     };
     let list = root

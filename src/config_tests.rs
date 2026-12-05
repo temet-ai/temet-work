@@ -1362,7 +1362,10 @@ fn a_variants_text_may_come_from_a_file_read_each_time() {
     let why = Config::parse(&toml("rules.md")).expect_err("relative");
     assert!(why.contains("from is a whole path"), "{why}");
     let why = Config::parse(&toml("/no/such/file.md")).expect_err("missing");
-    assert!(why.contains("variant lamp") || why.contains("[[variant]] lamp"), "{why}");
+    assert!(
+        why.contains("variant lamp") || why.contains("[[variant]] lamp"),
+        "{why}"
+    );
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -1434,10 +1437,15 @@ fn a_variant_piece_that_cannot_be_run_is_refused_when_the_file_is_read() {
     );
     let big = "x".repeat(100 * 1024 + 1);
     refused(
-        &format!("\n[[variant.piece]]\nin = \"config\"\npath = \"x\"\ndo = \"add\"\ntext = \"{big}\"\n"),
+        &format!(
+            "\n[[variant.piece]]\nin = \"config\"\npath = \"x\"\ndo = \"add\"\ntext = \"{big}\"\n"
+        ),
         "variant lamp",
     );
-    refused("\n[[variant]]\nid = \"lamp\"\n", "[[variant]] lamp is listed twice");
+    refused(
+        "\n[[variant]]\nid = \"lamp\"\n",
+        "[[variant]] lamp is listed twice",
+    );
 }
 
 #[test]
@@ -1451,5 +1459,8 @@ fn a_setting_naming_an_undeclared_variant_is_refused() {
     assert_eq!(listed("variant = \"lamp\""), Vec::<String>::new());
     let refused = listed("variant = \"torch\"");
     assert_eq!(refused.len(), 1, "{refused:?}");
-    assert!(refused[0].contains("variant torch") && refused[0].contains("lamp"), "{refused:?}");
+    assert!(
+        refused[0].contains("variant torch") && refused[0].contains("lamp"),
+        "{refused:?}"
+    );
 }

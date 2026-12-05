@@ -143,16 +143,7 @@ fn a_variant_withholds_choices_replaces_a_projects_text_and_adds_one_before_stop
     };
     let issue = planned(&[]).issues[&rota12()].clone();
     let task = |passages: Passages| {
-        crate::brief::write(
-            Role::Refiner,
-            &issue,
-            None,
-            &[],
-            place(passages),
-            &[],
-            &[],
-        )
-        .task
+        crate::brief::write(Role::Refiner, &issue, None, &[], place(passages), &[], &[]).task
     };
     let own = task(Passages::default());
     assert!(own.contains("Sam Vimes' rules"), "{own}");
@@ -167,7 +158,10 @@ fn a_variant_withholds_choices_replaces_a_projects_text_and_adds_one_before_stop
     );
     let replaced = task(replaced.passages());
     assert!(!replaced.contains("Sam Vimes' rules"), "{replaced}");
-    assert!(replaced.contains("Carrot's rules for rota#12"), "{replaced}");
+    assert!(
+        replaced.contains("Carrot's rules for rota#12"),
+        "{replaced}"
+    );
 
     // An added paragraph comes before STOP, which stays the last paragraph.
     let added = variant(
@@ -180,7 +174,9 @@ fn a_variant_withholds_choices_replaces_a_projects_text_and_adds_one_before_stop
         )],
     );
     let added = task(added.passages());
-    let at = added.find("Mind the dragons.").expect("the added paragraph");
+    let at = added
+        .find("Mind the dragons.")
+        .expect("the added paragraph");
     let stop = added.find("If a person types").expect("STOP");
     assert!(at < stop, "{added}");
     assert!(added.ends_with("outside any agent's terminal."), "{added}");
@@ -212,7 +208,9 @@ fn a_variant_replaces_the_reviewers_reading_and_adds_to_the_notes_passages() {
 
 #[test]
 fn a_piece_naming_stop_or_a_command_is_refused() {
-    for name in ["stop", "STOP", "issue", "checks", "points", "fixes", "command", "ready"] {
+    for name in [
+        "stop", "STOP", "issue", "checks", "points", "fixes", "command", "ready",
+    ] {
         let v = variant("lamp", vec![piece(Place::Brief, name, Do::Withhold, None)]);
         let why = v.check().expect_err(name);
         assert!(why.contains("variant lamp"), "{why}");
@@ -252,20 +250,33 @@ fn a_piece_that_cannot_be_run_is_refused_naming_the_variant_and_the_piece() {
         .check(),
         Ok(())
     );
-    assert!(check(piece(Place::Config, ".credentials.json", Do::Withhold, None)).contains("sign-in"));
+    assert!(
+        check(piece(
+            Place::Config,
+            ".credentials.json",
+            Do::Withhold,
+            None
+        ))
+        .contains("sign-in")
+    );
     assert!(check(piece(Place::Config, "auth.json", Do::Add, Some("x"))).contains("sign-in"));
     assert!(check(piece(Place::Config, "../rules/x.md", Do::Add, Some("x"))).contains(".."));
     assert!(check(piece(Place::Work, "/etc/passwd", Do::Add, Some("x"))).contains("not relative"));
     assert!(check(piece(Place::Config, "rules/x.md", Do::Add, None)).contains("takes text"));
     assert!(check(piece(Place::Config, "rules/x.md", Do::Withhold, Some("x"))).contains("no text"));
     let big = "x".repeat(TEXT_LIMIT + 1);
-    assert!(check(piece(Place::Config, "rules/x.md", Do::Add, Some(&big))).contains("variant lamp"));
+    assert!(
+        check(piece(Place::Config, "rules/x.md", Do::Add, Some(&big))).contains("variant lamp")
+    );
 }
 
 #[test]
 fn the_variant_setting_is_read_per_role_nearest_first() {
     let lamp = variant("lamp", vec![piece(Place::Brief, "end", Do::Add, Some("a"))]);
-    let torch = variant("torch", vec![piece(Place::Brief, "end", Do::Add, Some("b"))]);
+    let torch = variant(
+        "torch",
+        vec![piece(Place::Brief, "end", Do::Add, Some("b"))],
+    );
     let mut w = planned(&[lamp.clone(), torch.clone()]);
     let task = Scope::Task(rota12());
     assert_eq!(w.variant_for(&task, Role::Author), None);
@@ -275,7 +286,12 @@ fn the_variant_setting_is_read_per_role_nearest_first() {
     assert_eq!(w.variant_of(&task, Role::Author), Some(lamp.clone()));
 
     // A nearer level wins, and a role's own value wins over the level's.
-    set_variant(&mut w, Scope::Project(ProjectId::new("rota")), None, "torch");
+    set_variant(
+        &mut w,
+        Scope::Project(ProjectId::new("rota")),
+        None,
+        "torch",
+    );
     assert_eq!(w.variant_for(&task, Role::Author).as_deref(), Some("torch"));
     set_variant(
         &mut w,
@@ -283,7 +299,10 @@ fn the_variant_setting_is_read_per_role_nearest_first() {
         Some(Role::Reviewer),
         "lamp",
     );
-    assert_eq!(w.variant_for(&task, Role::Reviewer).as_deref(), Some("lamp"));
+    assert_eq!(
+        w.variant_for(&task, Role::Reviewer).as_deref(),
+        Some("lamp")
+    );
     assert_eq!(w.variant_for(&task, Role::Author).as_deref(), Some("torch"));
 
     // The launch carries it, and another role's carries its own.
@@ -296,9 +315,15 @@ fn an_undeclared_variant_is_refused() {
     let w = planned(&[variant("lamp", Vec::new())]);
     assert_eq!(w.check_variants(VARIANT, "lamp"), Ok(()));
     let why = w.check_variants(VARIANT, "rincewind").unwrap_err();
-    assert!(why.contains("does not declare") && why.contains("lamp"), "{why}");
+    assert!(
+        why.contains("does not declare") && why.contains("lamp"),
+        "{why}"
+    );
     assert_eq!(w.check_variants("model", "rincewind"), Ok(()));
-    assert!(w.check_choice(VARIANT, &Value::Text("rincewind".into())).is_err());
+    assert!(
+        w.check_choice(VARIANT, &Value::Text("rincewind".into()))
+            .is_err()
+    );
 }
 
 #[test]
@@ -309,7 +334,10 @@ fn a_launch_names_a_folder_for_a_variant_with_config_or_work_pieces_only() {
             "files",
             vec![piece(Place::Config, "rules/x.md", Do::Add, Some("x"))],
         ),
-        variant("words", vec![piece(Place::Brief, "end", Do::Add, Some("x"))]),
+        variant(
+            "words",
+            vec![piece(Place::Brief, "end", Do::Add, Some("x"))],
+        ),
     ]);
     w.variant_folders = folders;
     set_variant(&mut w, Scope::Global, None, "files");
@@ -378,7 +406,7 @@ fn a_resume_starts_fresh_when_the_variant_changed() {
     assert!(!run(&lamp, Some(&renamed)), "its id changed");
 
     // The other way: it ran one, and none is named now.
-    let mut w = planned(&[lamp.clone()]);
+    let mut w = planned(std::slice::from_ref(&lamp));
     w.apply_at(0, &start("author-1"));
     w.apply_at(
         0,
@@ -403,7 +431,10 @@ fn agent_variant_records_digests_and_no_text() {
     );
     let used = VariantUsed::of(&v);
     assert_eq!(used.id, "lamp");
-    assert_eq!(used.pieces[0].digest.as_deref(), Some(digest(secret).as_str()));
+    assert_eq!(
+        used.pieces[0].digest.as_deref(),
+        Some(digest(secret).as_str())
+    );
     assert_eq!(used.pieces[0].digest.as_ref().map(String::len), Some(64));
     assert_eq!(used.pieces[1].digest, None);
     let json = serde_json::to_string(&used).expect("json");
@@ -441,7 +472,7 @@ fn agent_variant_records_digests_and_no_text() {
 fn variants_round_trip_through_objects_and_replay() {
     use crate::objects::{Object, ObjectKey};
     let lamp = variant("lamp", vec![piece(Place::Brief, "end", Do::Add, Some("a"))]);
-    let w = planned(&[lamp.clone()]);
+    let w = planned(std::slice::from_ref(&lamp));
     assert_eq!(w.variants.get("lamp"), Some(&lamp));
     let objects = w.objects();
     assert_eq!(
@@ -451,4 +482,21 @@ fn variants_round_trip_through_objects_and_replay() {
     let mut w = w;
     w.apply_at(0, &Event::VariantRemoved { id: "lamp".into() });
     assert!(w.variants.is_empty());
+}
+
+#[test]
+fn the_digest_is_sha_256() {
+    assert_eq!(
+        digest(""),
+        "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    );
+    assert_eq!(
+        digest("abc"),
+        "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+    );
+    let long = "abcdbcdecdefdefgefghfghighijhijkijkljklmklmnlmnomnopnopq";
+    assert_eq!(
+        digest(long),
+        "248d6a61d20638b8e5c026930c3e6039a33ce45964ff2167f6ecedd419db06c1"
+    );
 }

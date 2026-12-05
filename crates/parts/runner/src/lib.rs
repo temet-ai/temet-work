@@ -4253,19 +4253,27 @@ mod tests {
             panic!("{events:?}");
         };
         assert_eq!(used.id, "lamp");
-        assert_eq!(used.pieces[0].digest.as_deref(), Some(digest(secret).as_str()));
+        assert_eq!(
+            used.pieces[0].digest.as_deref(),
+            Some(digest(secret).as_str())
+        );
         assert!(!format!("{events:?}").contains("Vimes"), "{events:?}");
         for e in &events {
             w.apply(e);
         }
         let agent = w.agents.values().next().expect("started");
         assert_eq!(agent.variant, Some(VariantUsed::of(&variant)));
-        assert_eq!(agent.account.as_ref().map(|a| a.name.as_str()), Some("work"));
+        assert_eq!(
+            agent.account.as_ref().map(|a| a.name.as_str()),
+            Some("work")
+        );
 
         // None gives no AgentVariant.
         let (_, events) = start(None, true);
         assert!(
-            events.iter().all(|e| !matches!(e, Event::AgentVariant { .. })),
+            events
+                .iter()
+                .all(|e| !matches!(e, Event::AgentVariant { .. })),
             "{events:?}"
         );
     }

@@ -250,14 +250,12 @@ fn apply(dest: &Path, edit: &Edit) -> Result<(), String> {
     match edit {
         Edit::Withhold { .. } => {
             if fs::symlink_metadata(&target).is_ok() {
-                remove(&target)
-                    .map_err(|e| format!("leaving {} out: {e}", target.display()))?;
+                remove(&target).map_err(|e| format!("leaving {} out: {e}", target.display()))?;
             }
         }
         Edit::Write { text, .. } => {
             if fs::symlink_metadata(&target).is_ok() {
-                remove(&target)
-                    .map_err(|e| format!("replacing {}: {e}", target.display()))?;
+                remove(&target).map_err(|e| format!("replacing {}: {e}", target.display()))?;
             }
             fs::write(&target, text).map_err(|e| format!("writing {}: {e}", target.display()))?;
         }
@@ -344,7 +342,9 @@ fn sweep_before(parent: &Path, keep: &Path, now: SystemTime) {
         let mut newest = m.modified().ok();
         if let Ok(children) = fs::read_dir(&path) {
             for child in children.flatten() {
-                let time = fs::symlink_metadata(child.path()).and_then(|m| m.modified()).ok();
+                let time = fs::symlink_metadata(child.path())
+                    .and_then(|m| m.modified())
+                    .ok();
                 newest = newest.max(time);
             }
         }
@@ -369,10 +369,8 @@ mod tests {
     }
 
     fn scratch(name: &str) -> Scratch {
-        let dir = std::env::temp_dir().join(format!(
-            "temet-work-corpus-{}-{name}",
-            std::process::id()
-        ));
+        let dir =
+            std::env::temp_dir().join(format!("temet-work-corpus-{}-{name}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).expect("scratch folder");
         Scratch(dir)
@@ -434,7 +432,10 @@ mod tests {
         // The settings are real copies: a write to the copy leaves the account's alone.
         for name in ["settings.json", ".claude.json"] {
             let m = fs::symlink_metadata(dest.join(name)).expect(name);
-            assert!(m.is_file() && !m.file_type().is_symlink(), "{name} is a copy");
+            assert!(
+                m.is_file() && !m.file_type().is_symlink(),
+                "{name} is a copy"
+            );
         }
         fs::write(dest.join("settings.json"), "{\"changed\": true}").expect("write");
         assert_eq!(
@@ -503,8 +504,14 @@ mod tests {
         assert!(!base.join("projects").exists());
         let dest = s.0.join("variants/refiner-1");
         build(&claude_shaped(&base), &dest, &[]).expect("built");
-        assert!(base.join("projects").is_dir(), "made in the account's folder");
-        assert_eq!(fs::read_dir(base.join("projects")).expect("read").count(), 0);
+        assert!(
+            base.join("projects").is_dir(),
+            "made in the account's folder"
+        );
+        assert_eq!(
+            fs::read_dir(base.join("projects")).expect("read").count(),
+            0
+        );
         assert_eq!(
             fs::read_link(dest.join("projects")).expect("a link"),
             base.join("projects")

@@ -338,9 +338,10 @@ pub fn variant_edits(
             config.path
         ));
     }
-    if let Some(config) = pieces.iter().find(|p| {
-        p.place == Place::Config && p.path == "AGENTS.md" && p.action != Do::Withhold
-    }) && !global("AGENTS.override.md").trim().is_empty()
+    if let Some(config) = pieces
+        .iter()
+        .find(|p| p.place == Place::Config && p.path == "AGENTS.md" && p.action != Do::Withhold)
+        && !global("AGENTS.override.md").trim().is_empty()
     {
         return Err(format!(
             "config piece {} AGENTS.md would never be loaded: the login folder's \

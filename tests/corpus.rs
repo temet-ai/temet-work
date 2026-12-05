@@ -27,8 +27,18 @@ fn git(dir: &Path, args: &[&str]) -> String {
     let out = Command::new("git")
         .arg("-C")
         .arg(dir)
-        .args(["-c", "user.name=Sam Vimes", "-c", "user.email=vimes@example.com"])
-        .args(["-c", "commit.gpgsign=false", "-c", "core.hooksPath=/dev/null"])
+        .args([
+            "-c",
+            "user.name=Sam Vimes",
+            "-c",
+            "user.email=vimes@example.com",
+        ])
+        .args([
+            "-c",
+            "commit.gpgsign=false",
+            "-c",
+            "core.hooksPath=/dev/null",
+        ])
         .args(args)
         .output()
         .expect("git runs");
@@ -49,7 +59,11 @@ fn files(dir: &Path) -> BTreeMap<String, Vec<u8>> {
             if path.is_dir() {
                 walk(root, &path, out);
             } else {
-                let name = path.strip_prefix(root).expect("under").to_string_lossy().into_owned();
+                let name = path
+                    .strip_prefix(root)
+                    .expect("under")
+                    .to_string_lossy()
+                    .into_owned();
                 out.insert(name, std::fs::read(&path).expect("read"));
             }
         }
@@ -159,7 +173,11 @@ fn an_author_under_a_variant_replacing_agents_md_commits_no_agents_md_change() {
     let claude = claude::harness::Claude;
     let Effect::Run {
         program, before, ..
-    } = harness::run(&claude, harness::Harness::program(&claude, &launch.brief), launch)
+    } = harness::run(
+        &claude,
+        harness::Harness::program(&claude, &launch.brief),
+        launch,
+    )
     else {
         panic!("not a run");
     };
@@ -193,10 +211,21 @@ fn an_author_under_a_variant_replacing_agents_md_commits_no_agents_md_change() {
         .envs(program.env.iter().map(|(k, v)| (k.as_str(), v.as_str())))
         .output()
         .expect("commit");
-    assert!(commit.status.success(), "{}", String::from_utf8_lossy(&commit.stderr));
+    assert!(
+        commit.status.success(),
+        "{}",
+        String::from_utf8_lossy(&commit.stderr)
+    );
 
-    let changed = git(&worktree, &["diff", "--name-only", &format!("{base}..HEAD")]);
-    assert_eq!(changed.trim(), "tock.rs", "the branch holds no AGENTS.md change");
+    let changed = git(
+        &worktree,
+        &["diff", "--name-only", &format!("{base}..HEAD")],
+    );
+    assert_eq!(
+        changed.trim(),
+        "tock.rs",
+        "the branch holds no AGENTS.md change"
+    );
     assert_eq!(
         std::fs::read_to_string(worktree.join("AGENTS.md")).expect("read"),
         "Sam Vimes' rules"
@@ -217,7 +246,10 @@ fn an_author_under_a_variant_replacing_agents_md_commits_no_agents_md_change() {
         .filter_map(|v| v.as_str())
         .collect();
     let agents = worktree.join("AGENTS.md");
-    assert!(excludes.contains(&agents.to_string_lossy().as_ref()), "{excludes:?}");
+    assert!(
+        excludes.contains(&agents.to_string_lossy().as_ref()),
+        "{excludes:?}"
+    );
     assert_eq!(
         std::fs::read_to_string(dest.join("rules/temet-variant/AGENTS.md.md")).expect("rule"),
         "Marker sentence."
@@ -225,7 +257,10 @@ fn an_author_under_a_variant_replacing_agents_md_commits_no_agents_md_change() {
     // The trust step wrote into the variant's copy, not the account's.
     let trusted = std::fs::read_to_string(dest.join(".claude.json")).expect("trusted");
     assert!(trusted.contains("hasTrustDialogAccepted"), "{trusted}");
-    assert!(!dest.join(".credentials.json").exists(), "no sign-in copied");
+    assert!(
+        !dest.join(".credentials.json").exists(),
+        "no sign-in copied"
+    );
 
     // Every file in the account's folder is as it was.
     assert_eq!(files(&account), before_files);
