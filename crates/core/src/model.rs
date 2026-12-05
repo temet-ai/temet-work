@@ -584,6 +584,34 @@ pub struct Agent {
     /// later, since its session's files are in that folder.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub account: Option<AgentAccount>,
+    /// What it used, from its last reading when it ended
+    /// ([`crate::Event::AgentUsed`]); none while it runs, for an agent that
+    /// ended with no reading, and in older logs.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub used: Option<Used>,
+}
+
+/// What an ended agent used: its last reading, and what that adds to its
+/// predecessor's when it carried on a lost agent's session
+/// ([`Agent::resumed_from`]).
+#[derive(
+    Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize, schemars::JsonSchema,
+)]
+pub struct Used {
+    /// The tokens its last reading gave, counted from the start of its session:
+    /// those of the session it carried on included.
+    pub tokens: u64,
+    /// The cost its last reading gave, in cents; none when its runtime reports
+    /// none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cost_cents: Option<u64>,
+    /// The tokens it added: `tokens` less its predecessor's, when it carried on
+    /// a session, and `tokens` otherwise.
+    pub added_tokens: u64,
+    /// The cost it added, in cents: `cost_cents` less its predecessor's when
+    /// both are known, and `cost_cents` otherwise.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub added_cents: Option<u64>,
 }
 
 /// The account an agent was started under: the account's name and its config
@@ -680,8 +708,9 @@ pub struct Limit {
 
 /// The latest reading of an agent's session, from its runtime's own file on the
 /// agent's machine: how full its context is and what it has used. The host puts
-/// each live agent's latest reading in the world ([`crate::World::readings`]);
-/// none is logged, so a restart reads them again.
+/// each live agent's latest reading in the world ([`crate::World::readings`]).
+/// A live agent's is not logged, so a restart reads them again; the last one of
+/// an agent that ends is, as [`crate::Event::AgentUsed`].
 #[derive(
     Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize, schemars::JsonSchema,
 )]
