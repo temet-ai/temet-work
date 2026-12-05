@@ -135,6 +135,7 @@ impl World {
                 .map_or(Stream::Global, |d| issue(&d.issue)),
             E::AgentStarted { issue: i, .. } => i.as_ref().map_or(Stream::Global, issue),
             E::AgentChanged { agent: a, .. }
+            | E::AgentUsed { agent: a, .. }
             | E::AgentNotStarted { agent: a, .. }
             | E::SessionResumed { agent: a, .. }
             | E::SessionNotResumed { agent: a, .. }

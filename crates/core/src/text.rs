@@ -1143,6 +1143,13 @@ pub fn issue(
             agent_state(&a.state)
         );
     }
+    let used = crate::used::by_role(world, id);
+    if !used.is_empty() {
+        let _ = writeln!(out, "Used:");
+        for u in &used {
+            let _ = writeln!(out, "  {}", used_line(u));
+        }
+    }
     let on = world.notes_on(id);
     if !on.is_empty() {
         let _ = writeln!(out, "Notes (temet-work notes {id} prints each whole):");
@@ -1166,6 +1173,25 @@ pub fn issue(
         role,
     ));
     Some(out)
+}
+
+/// One line of an issue's Used section: the role, its runtime and model, how
+/// many agents, the tokens they added and, when a runtime reported one, the
+/// cost in dollars.
+fn used_line(u: &crate::used::RoleUse) -> String {
+    let runtime = u.runtime.as_deref().unwrap_or("unknown runtime");
+    let model = u
+        .model
+        .as_ref()
+        .map_or_else(String::new, |m| format!(" {m}"));
+    let agents = if u.agents == 1 { "agent" } else { "agents" };
+    let cost = u
+        .cost_cents
+        .map_or_else(String::new, |c| format!("  ${}.{:02}", c / 100, c % 100));
+    format!(
+        "{}  {runtime}{model}  {} {agents}  {} tokens{cost}",
+        u.role, u.agents, u.tokens
+    )
 }
 
 /// A note as one line of `temet-work issue`: its kind, writer, stage and
@@ -3129,5 +3155,42 @@ pub(crate) mod stages {
         done.issues.get_mut(&rota("12")).expect("synced").stage = Stage::Done;
         let shown = issue(&done, &rota("12"), &unread).expect("known");
         assert!(!shown.contains("Roles:"), "{shown}");
+    }
+}
+
+#[cfg(test)]
+mod used {
+    use super::*;
+    use crate::event::Event;
+    use crate::ids::IssueId;
+
+    fn shown(w: &World) -> String {
+        let unread: Result<IssueText, String> = Err("not read here".into());
+        issue(w, &IssueId::new("ankh", "1"), &unread).expect("known")
+    }
+
+    #[test]
+    fn an_issue_lists_what_its_ended_agents_used_by_role_runtime_and_model() {
+        let (w, _) = World::replay(&crate::used::tests::sums());
+        let text = shown(&w);
+        let section = text.split("Used:\n").nth(1).expect("a Used section");
+        let lines: Vec<&str> = section.lines().take(2).collect();
+        assert_eq!(
+            lines,
+            [
+                "  author  claude sonnet  2 agents  180000 tokens  $3.00",
+                "  reviewer  codex gpt-5  1 agent  50000 tokens",
+            ]
+        );
+    }
+
+    #[test]
+    fn an_issue_with_no_agent_that_used_anything_has_no_used_section() {
+        let mut events = crate::used::tests::sums();
+        events.retain(|e| !matches!(e, Event::AgentUsed { .. }));
+        let (w, _) = World::replay(&events);
+        let text = shown(&w);
+        assert!(!text.contains("Used:"), "{text}");
+        assert!(text.contains("Agents:"), "{text}");
     }
 }
