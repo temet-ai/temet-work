@@ -156,7 +156,7 @@ fn an_ended_agent_logs_its_last_reading_and_a_replay_gives_the_same_totals() {
         vec![Vec::new(), vec![ended("author-1", false)]],
         &[("author-1", reading(120_000, Some(450)))],
     );
-    h.handle(1, started("author-1", Role::Author, "claude", "sonnet"))
+    h.handle(1, started("author-1", Role::Author, "vimes", "sonnet"))
         .expect("started");
     h.advance(2).expect("a quiet advance");
     assert!(
@@ -180,7 +180,7 @@ fn an_ended_agent_logs_its_last_reading_and_a_replay_gives_the_same_totals() {
 
     let want = vec![RoleUse {
         role: "author".into(),
-        runtime: Some("claude".into()),
+        runtime: Some("vimes".into()),
         model: Some("sonnet".into()),
         agents: 1,
         tokens: 120_000,
@@ -197,7 +197,7 @@ fn a_resumed_agent_counts_only_what_it_added() {
         vec![
             vec![ended("author-1", true)],
             vec![
-                started("author-2", Role::Author, "claude", "sonnet"),
+                started("author-2", Role::Author, "vimes", "sonnet"),
                 Event::SessionResumed {
                     agent: agent("author-2"),
                     from: agent("author-1"),
@@ -211,7 +211,7 @@ fn a_resumed_agent_counts_only_what_it_added() {
             ("author-2", reading(200_000, Some(900))),
         ],
     );
-    h.handle(1, started("author-1", Role::Author, "claude", "sonnet"))
+    h.handle(1, started("author-1", Role::Author, "vimes", "sonnet"))
         .expect("started");
     for at in 2..5 {
         h.advance(at).expect("advance");
@@ -228,7 +228,7 @@ fn a_resumed_agent_counts_only_what_it_added() {
         by_role(w, &ankh("1")),
         vec![RoleUse {
             role: "author".into(),
-            runtime: Some("claude".into()),
+            runtime: Some("vimes".into()),
             model: Some("sonnet".into()),
             agents: 2,
             tokens: 200_000,
@@ -240,10 +240,10 @@ fn a_resumed_agent_counts_only_what_it_added() {
 #[test]
 fn the_cost_a_resumed_agent_added_is_taken_only_when_both_are_known_and_never_below_zero() {
     let mut events: Vec<Event> = setup();
-    events.push(started("author-1", Role::Author, "claude", "sonnet"));
+    events.push(started("author-1", Role::Author, "vimes", "sonnet"));
     events.push(used("author-1", 120_000, Some(450)));
     events.push(ended("author-1", true));
-    events.push(started("author-2", Role::Author, "claude", "sonnet"));
+    events.push(started("author-2", Role::Author, "vimes", "sonnet"));
     events.push(Event::SessionResumed {
         agent: agent("author-2"),
         from: agent("author-1"),
@@ -268,7 +268,7 @@ fn the_cost_a_resumed_agent_added_is_taken_only_when_both_are_known_and_never_be
 fn a_parked_end_logs_the_reading_it_had_when_parked() {
     // Issue 1 done, its rows left in the store, and a live author on it.
     let mut events = setup();
-    events.push(started("author-1", Role::Author, "claude", "sonnet"));
+    events.push(started("author-1", Role::Author, "vimes", "sonnet"));
     events.push(Event::IssueSynced {
         issue: ankh("1"),
         title: "The lamp on Treacle Mine Road".into(),
@@ -337,7 +337,7 @@ fn a_parked_end_logs_the_reading_it_had_when_parked() {
 #[test]
 fn an_end_with_no_reading_logs_no_used_event() {
     let (mut h, _) = host(vec![vec![ended("author-1", false)]], &[]);
-    h.handle(1, started("author-1", Role::Author, "claude", "sonnet"))
+    h.handle(1, started("author-1", Role::Author, "vimes", "sonnet"))
         .expect("started");
     h.advance(2).expect("the end");
     let events = logged(&h);
@@ -359,9 +359,9 @@ fn an_agent_that_already_ended_or_already_has_used_logs_no_second_one() {
             ("reviewer-1", reading(50_000, None)),
         ],
     );
-    h.handle(1, started("author-1", Role::Author, "claude", "sonnet"))
+    h.handle(1, started("author-1", Role::Author, "vimes", "sonnet"))
         .expect("started");
-    h.handle(1, started("reviewer-1", Role::Reviewer, "codex", "gpt-5"))
+    h.handle(1, started("reviewer-1", Role::Reviewer, "carrot", "gpt-5"))
         .expect("started");
     // Its reading was already logged: the end builds no second.
     h.handle(1, used("reviewer-1", 40_000, None)).expect("used");
@@ -389,7 +389,7 @@ fn the_sums_are_by_role_then_runtime_and_model_and_leave_out_agents_with_no_read
         vec![
             RoleUse {
                 role: "author".into(),
-                runtime: Some("claude".into()),
+                runtime: Some("vimes".into()),
                 model: Some("sonnet".into()),
                 agents: 2,
                 tokens: 180_000,
@@ -397,7 +397,7 @@ fn the_sums_are_by_role_then_runtime_and_model_and_leave_out_agents_with_no_read
             },
             RoleUse {
                 role: "reviewer".into(),
-                runtime: Some("codex".into()),
+                runtime: Some("carrot".into()),
                 model: Some("gpt-5".into()),
                 agents: 1,
                 tokens: 50_000,
@@ -408,21 +408,21 @@ fn the_sums_are_by_role_then_runtime_and_model_and_leave_out_agents_with_no_read
     assert!(by_role(&w, &ankh("2")).is_empty());
 }
 
-/// The events of issue 1 of ankh with two ended authors on claude/sonnet, one
-/// of which reported a cost, a reviewer on codex/gpt-5 that reported none, and
+/// The events of issue 1 of ankh with two ended authors on vimes/sonnet, one
+/// of which reported a cost, a reviewer on carrot/gpt-5 that reported none, and
 /// a refiner that ended with no reading.
 pub(crate) fn sums() -> Vec<Event> {
     let mut events = setup();
     events.extend([
-        started("refiner-1", Role::Refiner, "claude", "sonnet"),
+        started("refiner-1", Role::Refiner, "vimes", "sonnet"),
         ended("refiner-1", false),
-        started("author-1", Role::Author, "claude", "sonnet"),
+        started("author-1", Role::Author, "vimes", "sonnet"),
         used("author-1", 100_000, Some(300)),
         ended("author-1", false),
-        started("author-2", Role::Author, "claude", "sonnet"),
+        started("author-2", Role::Author, "vimes", "sonnet"),
         used("author-2", 80_000, None),
         ended("author-2", false),
-        started("reviewer-1", Role::Reviewer, "codex", "gpt-5"),
+        started("reviewer-1", Role::Reviewer, "carrot", "gpt-5"),
         used("reviewer-1", 50_000, None),
         ended("reviewer-1", false),
     ]);

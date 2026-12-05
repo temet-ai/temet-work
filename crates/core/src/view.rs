@@ -2832,8 +2832,8 @@ mod tests {
         assert_eq!(
             view.issues[0].used,
             [
-                used("author", "claude", "sonnet", 2, 180_000, Some(300)),
-                used("reviewer", "codex", "gpt-5", 1, 50_000, None),
+                used("author", "vimes", "sonnet", 2, 180_000, Some(300)),
+                used("reviewer", "carrot", "gpt-5", 1, 50_000, None),
             ]
         );
         let json = serde_json::to_value(&view).expect("json");

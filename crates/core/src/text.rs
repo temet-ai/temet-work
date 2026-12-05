@@ -3197,8 +3197,8 @@ mod used {
         assert_eq!(
             lines,
             [
-                "  author  claude sonnet  2 agents  180000 tokens  $3.00",
-                "  reviewer  codex gpt-5  1 agent  50000 tokens",
+                "  author  vimes sonnet  2 agents  180000 tokens  $3.00",
+                "  reviewer  carrot gpt-5  1 agent  50000 tokens",
             ]
         );
     }
