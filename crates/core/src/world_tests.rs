@@ -111,6 +111,56 @@ fn takes_issues_in_the_groups_milestone_order_then_tracker_order() {
 }
 
 #[test]
+fn refines_what_an_issue_depends_on_before_it() {
+    // Issue 1 comes first in the group's order but waits on 3, which waits on 2.
+    let (_, effects) = World::replay(&[
+        sync("1", "m1", 1, &["3"]),
+        sync("2", "m1", 2, &[]),
+        sync("3", "m1", 3, &["2"]),
+        sync("4", "m1", 4, &[]),
+        group(&["m1"], 3),
+    ]);
+    assert_eq!(effects, vec![refiner("2"), refiner("3"), refiner("1")]);
+}
+
+#[test]
+fn takes_what_its_issues_depend_on_when_no_groups_milestones_take_it() {
+    let none = Event::IssueSynced {
+        issue: issue("3"),
+        title: "issue 3".into(),
+        milestone: None,
+        depends_on: vec![],
+        order: 3,
+        closed: false,
+    };
+    let mut w = World::default();
+    w.apply(&sync("1", "m1", 1, &["2", "3"]));
+    w.apply(&sync("2", "Later", 2, &[]));
+    w.apply(&none);
+    w.apply(&sync("4", "Later", 4, &[]));
+    // Issue 2 in a milestone the group does not list and 3 in none come before
+    // the issue that needs them; 4, which nothing needs, is left.
+    assert_eq!(
+        w.apply(&group(&["m1"], 3)),
+        vec![refiner("2"), refiner("3"), refiner("1")]
+    );
+    assert_eq!(stage(&w, "4"), Stage::New);
+    w.apply(&planned("1"));
+    w.apply(&planned("2"));
+    let watch = &w.groups[&GroupId::new("watch")];
+    let waits: Vec<String> = w
+        .start_waits(watch, &w.issues[&issue("1")])
+        .into_iter()
+        .map(|s| match s.why {
+            crate::placement::Why::On { on, hold, .. } => format!("{on} {hold:?}"),
+            other => format!("{other:?}"),
+        })
+        .collect();
+    assert_eq!(waits, ["ankh#2 NotDone(Ready)", "ankh#3 NotDone(Refining)"]);
+    assert!(!w.out_of_scope(&w.issues[&issue("2")]));
+}
+
+#[test]
 fn leaves_issues_outside_the_groups_projects_and_milestones() {
     let other_project = Event::IssueSynced {
         issue: IssueId::new("unseen", "9"),

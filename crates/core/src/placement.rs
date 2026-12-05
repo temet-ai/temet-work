@@ -322,10 +322,11 @@ impl World {
     ///
     /// The issue waits when its group no longer covers it, and on each issue it
     /// depends on that is not done. Open dependencies in the group's scope are
-    /// followed to their own, nearest first, each issue once. One the world never
-    /// synced, and one out of scope (no group covers it, or the group does not
-    /// take its milestone, whoever else does), holds the issue where the walk
-    /// meets it. An open one in scope holds it where the walk ends: when every
+    /// followed to their own, nearest first, each issue once. An open dependency
+    /// in a project the group covers that no group's milestones take is in the
+    /// group's scope ([`World::needed_by`]). One the world never synced, and one
+    /// out of scope (no group covers its project, or another group's milestones
+    /// take it), holds the issue where the walk meets it. An open one in scope holds it where the walk ends: when every
     /// issue it leads to leads back to it, and none leads to a dependency that
     /// holds for one of the other reasons. A cycle is named once, by the first of
     /// its issues the walk meets, so in a cycle of two each issue names the other.
@@ -433,7 +434,9 @@ impl World {
             .milestone
             .as_ref()
             .filter(|m| !group.milestones.is_empty() && !group.milestones.contains(m));
-        if left_out.is_none() && self.groups.values().any(|g| self.takes(g, on)) {
+        if self.takes(group, on)
+            || (left_out.is_none() && self.groups.values().any(|g| self.takes(g, on)))
+        {
             Step::Open(on)
         } else {
             Step::Holds(Hold::OutOfScope(left_out.cloned()))

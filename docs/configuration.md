@@ -821,7 +821,12 @@ issues with no milestone` for an issue with no milestone.
 ### Taking issues and starting authors
 
 A group that refines takes its projects' new issues in milestone order, then in the
-tracker's order. A group that authors starts an author on a ready issue when one of the
+tracker's order, each after the open issues it depends on: an issue in the group's first
+milestone that waits on another is refined after that one. A group also takes the open issues
+its own issues depend on, directly or through each other, when they are in a project or area
+the group covers and no group's milestones take them, as an issue with no milestone or one in
+`Later` that an issue in `First` needs. It holds such an issue while one of its issues still
+needs it. A group that authors starts an author on a ready issue when one of the
 project's folders is free (on the issue's `machine`, when that setting names one) and every
 issue in the issue's "Depends on" lines is done. A project with `authors = 2` has at most two
 authors working at once. A folder whose issue has merged or been closed is not free while
@@ -832,6 +837,9 @@ for the issue's project and milestone.
 A merged pull request named in a "Depends on" line counts as done. In such a line, `#491` is
 number 491 of the same project. An issue of another project or area has that project's or
 area's id, or its tracker's name for it, before the number: `klatch#4` or `owner/repo#4`.
+The line may give its reason after the issues it names, after a colon or in brackets, as
+`Depends on #390: it starts experiments` or `Depends on #371 (its outcomes)`; an issue the
+reason mentions is not a dependency.
 For a dependency the daemon has not synced, a sync asks the tracker of its project or area
 whether it is closed. When no configured tracker can be asked about it, or the tracker answers
 with an error, `temet-work status` lists the dependency under Problems with the reason, and
@@ -880,8 +888,8 @@ for each reason:
 - `rota#44 waiting on rota#51, never synced`: the daemon holds no issue by that name, in the
   issue's own project or another, so nothing says it is done.
 - `rota#44 waiting on rota#51, out of scope (Later is not a milestone of core)`: the
-  dependency is open and in a milestone the group does not take, even when another group takes
-  it. The brackets say `no group covers it` when no group covers the dependency at all. A
+  dependency is open and in a milestone another group takes. The brackets say `no group covers
+  it` when no group covers the dependency's project or area at all. A
   dependency on a repository that no project or area matches is one no group covers: no tracker
   is asked about it, and the line shows it as the issue's text writes it, such as `nowhere#5`.
 - `rota#44 waiting on rota#51, not done (working)`: the dependency is open and in scope, at

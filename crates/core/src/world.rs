@@ -3134,8 +3134,96 @@ impl World {
 
     /// What `group` does not list that it would need to for `issue` to be in its
     /// scope; `None` when it is. Its project or area comes first, since without
-    /// it the milestone does not matter.
+    /// it the milestone does not matter. An issue whose milestone the group does
+    /// not list is in its scope all the same when the group needs it
+    /// ([`World::needed_by`]).
     pub(crate) fn unlisted(&self, group: &Group, issue: &Issue) -> Option<Unlisted> {
+        match self.unlisted_by_lists(group, issue) {
+            Some(Unlisted::Milestone(_) | Unlisted::NoMilestone)
+                if self.needed_by(group, issue) =>
+            {
+                None
+            }
+            unlisted => unlisted,
+        }
+    }
+
+    /// Whether `group` needs `issue` done: an open issue the group's own lists
+    /// take depends on it, directly or through other issues no group's lists
+    /// take. `issue` is open, in a project or area the group covers, and no
+    /// group's lists take it, since the issues an issue waits on are worked,
+    /// first ([`World::dependencies_first`]), and not left out of every scope.
+    pub(crate) fn needed_by(&self, group: &Group, issue: &Issue) -> bool {
+        let unclaimed = |i: &Issue| {
+            i.stage != Stage::Done
+                && !self
+                    .groups
+                    .values()
+                    .any(|g| self.unlisted_by_lists(g, i).is_none())
+        };
+        if !unclaimed(issue) {
+            return false;
+        }
+        let mut seen = BTreeSet::from([&issue.id]);
+        let mut next = vec![&issue.id];
+        while let Some(on) = next.pop() {
+            let dependents = self
+                .issues
+                .values()
+                .filter(|i| i.stage != Stage::Done && i.depends_on.contains(on));
+            for i in dependents {
+                if !seen.insert(&i.id) {
+                    continue;
+                }
+                match self.unlisted_by_lists(group, i) {
+                    None => return true,
+                    Some(Unlisted::Milestone(_) | Unlisted::NoMilestone) if unclaimed(i) => {
+                        next.push(&i.id);
+                    }
+                    Some(_) => {}
+                }
+            }
+        }
+        false
+    }
+
+    /// `issues`, in their order, with what each depends on and is still open
+    /// moved ahead of it, followed through open issues that are not among them,
+    /// so what an issue waits on is worked first. A cycle keeps the order it is
+    /// met in.
+    pub(crate) fn dependencies_first<'a>(&'a self, issues: Vec<&'a Issue>) -> Vec<&'a Issue> {
+        let among: BTreeSet<&IssueId> = issues.iter().map(|i| &i.id).collect();
+        let mut seen = BTreeSet::new();
+        let mut out = Vec::with_capacity(issues.len());
+        for issue in issues {
+            self.after_its_dependencies(issue, &among, &mut seen, &mut out);
+        }
+        out
+    }
+
+    fn after_its_dependencies<'a>(
+        &'a self,
+        issue: &'a Issue,
+        among: &BTreeSet<&IssueId>,
+        seen: &mut BTreeSet<&'a IssueId>,
+        out: &mut Vec<&'a Issue>,
+    ) {
+        if !seen.insert(&issue.id) {
+            return;
+        }
+        for id in &issue.depends_on {
+            if let Some(on) = self.issues.get(id).filter(|on| on.stage != Stage::Done) {
+                self.after_its_dependencies(on, among, seen, out);
+            }
+        }
+        if among.contains(&issue.id) {
+            out.push(issue);
+        }
+    }
+
+    /// What `group`'s own lists leave out for `issue` to be in its scope, as
+    /// [`World::unlisted`] says without the issues the group needs.
+    fn unlisted_by_lists(&self, group: &Group, issue: &Issue) -> Option<Unlisted> {
         let from = &issue.id.project;
         let taken = group.projects.contains(from)
             || group.areas.contains(from)
@@ -3258,7 +3346,8 @@ impl World {
     }
 
     /// Takes the new issues `group` covers for refining, as many as its
-    /// `refining_at_once` leaves room for, and starts their refiners.
+    /// `refining_at_once` leaves room for, and starts their refiners: in the
+    /// group's order, each after the issues it depends on.
     fn take_for_refining(&mut self, group: &Group) -> Vec<Effect> {
         let mut out = Vec::new();
         {
@@ -3274,6 +3363,7 @@ impl World {
                 .filter(|i| !self.stopped_issues.contains_key(&i.id))
                 .collect();
             new.sort_by_key(|i| Self::rank(group, i));
+            let new = self.dependencies_first(new);
             let take: Vec<IssueId> = new
                 .iter()
                 .take(group.refining_at_once.saturating_sub(refining))

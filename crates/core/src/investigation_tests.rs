@@ -350,6 +350,31 @@ fn unstaffed() -> World {
     .0
 }
 
+/// The day watch, which refines ankh's Later issues and nothing else: an issue
+/// in Later is its own, so watch does not take one when its issues need it.
+fn day_watch() -> Event {
+    Event::GroupCreated {
+        group: GroupId::new("guard"),
+        name: "Day watch".into(),
+        projects: vec![ankh()],
+        areas: Vec::new(),
+        milestones: vec![MilestoneId::new("Later")],
+        refining_at_once: 1,
+        model: None,
+        queue_low: None,
+        investigate_every: None,
+        does: Some(vec![crate::model::Step::Refine]),
+        agents: Default::default(),
+    }
+}
+
+/// [`unstaffed`] with the day watch beside watch.
+fn unstaffed_beside_day_watch() -> World {
+    let mut w = unstaffed();
+    w.apply(&day_watch());
+    w
+}
+
 /// Every wait of a ready issue that would not start once a work folder is free.
 fn start_waits(w: &World) -> Vec<crate::placement::StartWait> {
     w.issues
@@ -384,7 +409,7 @@ fn status(w: &World) -> String {
 
 #[test]
 fn ready_issues_on_an_out_of_scope_dependency_leave_the_queue() {
-    let mut w = unstaffed();
+    let mut w = unstaffed_beside_day_watch();
     let later = ankh_issue("100");
     w.apply(&sync_on(&later, Some("Later"), &[]));
     for key in 1..=8 {
@@ -412,24 +437,20 @@ fn ready_issues_on_an_out_of_scope_dependency_leave_the_queue() {
             )
         })
         .collect();
+    // The day watch refines ankh#100, so it waits on nothing.
     assert!(
-        status.contains(&format!(
-            "Waiting\n{lines}  ankh#100 waits: no group refines ankh's Later issues\nAgents\n"
-        )),
+        status.contains(&format!("Waiting\n{lines}Agents\n")),
         "{status}"
     );
 }
 
 #[test]
 fn a_dependency_no_group_covers_keeps_a_ready_issue_out_of_the_queue() {
-    // In a project no group covers, with and without a milestone watch takes,
-    // and in watch's own project with no milestone.
+    // In a project no group covers, with and without a milestone watch takes.
+    // One in watch's own project that no group's milestones take is watch's
+    // (`a_dependency_no_groups_milestones_take_is_refined_first_then_waited_on`).
     let klatch = IssueId::new("klatch", "3");
-    for (on, milestone) in [
-        (&klatch, None),
-        (&klatch, Some("First")),
-        (&ankh_issue("100"), None),
-    ] {
+    for (on, milestone) in [(&klatch, None), (&klatch, Some("First"))] {
         let mut w = unstaffed();
         w.apply(&project("klatch", "desert/klatch"));
         w.apply(&sync_on(on, milestone, &[]));
@@ -443,6 +464,55 @@ fn a_dependency_no_group_covers_keeps_a_ready_issue_out_of_the_queue() {
             "{status}"
         );
     }
+}
+
+#[test]
+fn a_dependency_no_groups_milestones_take_is_refined_first_then_waited_on() {
+    let mut w = unstaffed();
+    let (later, one) = (ankh_issue("100"), ankh_issue("1"));
+    w.apply(&sync_on(&later, Some("Later"), &[]));
+    // Nothing needs it yet, so it is no group's.
+    assert_eq!(w.issues[&later].stage, Stage::New);
+    assert!(
+        status(&w).contains("  ankh#100 waits: no group refines ankh's Later issues\n"),
+        "{}",
+        status(&w)
+    );
+
+    // ankh#1 in First needs it: watch takes it and refines it first.
+    w.apply(&sync_on(&one, Some("First"), &[&later]));
+    assert_eq!(w.issues[&later].stage, Stage::Refining);
+    assert_eq!(w.issues[&one].stage, Stage::New);
+    for issue in [&later, &one] {
+        w.apply(&Event::PlanWritten {
+            issue: issue.clone(),
+            plan: Plan::default(),
+        });
+    }
+    assert_eq!(w.issues[&one].stage, Stage::Ready);
+    assert_eq!(waits(&w), [wait("ankh#1", "ankh#100")]);
+    let status_now = status(&w);
+    assert!(
+        status_now.contains("  ankh#1 waiting on ankh#100, not done (ready)\n"),
+        "{status_now}"
+    );
+    assert!(!status_now.contains("ankh#100 waits:"), "{status_now}");
+    assert_eq!(
+        queued(&w),
+        1,
+        "ankh#100, ready to start once a folder is free"
+    );
+
+    // Once nothing needs it, it leaves watch's scope.
+    w.apply(&Event::IssueSynced {
+        issue: one.clone(),
+        title: "issue 1".into(),
+        milestone: Some(MilestoneId::new("First")),
+        depends_on: vec![],
+        order: 1,
+        closed: true,
+    });
+    assert!(w.out_of_scope(&w.issues[&later]));
 }
 
 #[test]
@@ -502,7 +572,7 @@ fn a_dependency_in_a_milestone_another_group_takes_keeps_it_out_too() {
 
 #[test]
 fn done_dependencies_keep_a_ready_issue_in_the_queue() {
-    let mut w = unstaffed();
+    let mut w = unstaffed_beside_day_watch();
     let (working, done, later) = (ankh_issue("7"), ankh_issue("50"), ankh_issue("100"));
     let unseen = ankh_issue("999");
     w.apply(&sync_on(&later, Some("Later"), &[]));
@@ -537,13 +607,12 @@ fn done_dependencies_keep_a_ready_issue_in_the_queue() {
     assert_eq!(queued(&w), 3);
     assert_eq!(waits(&w), waiting);
     let status = status(&w);
-    // ankh#100 in Later says why it stays new: no group refines Later.
+    // ankh#100 in Later is the day watch's to refine.
     assert!(
         status.contains(
             "Waiting\n  \
              ankh#1 waiting on ankh#7, not done (working)\n  \
-             ankh#3 waiting on ankh#999, never synced\n  \
-             ankh#100 waits: no group refines ankh's Later issues\n\
+             ankh#3 waiting on ankh#999, never synced\n\
              Agents\n"
         ),
         "{status}"
@@ -566,7 +635,7 @@ fn done_dependencies_keep_a_ready_issue_in_the_queue() {
 
 #[test]
 fn closing_the_dependency_or_dropping_the_line_counts_the_issue_again() {
-    let mut w = unstaffed();
+    let mut w = unstaffed_beside_day_watch();
     let later = ankh_issue("100");
     w.apply(&sync_on(&later, Some("Later"), &[]));
     make_ready(&mut w, "1", &[&later]);
@@ -609,7 +678,7 @@ fn closing_the_dependency_or_dropping_the_line_counts_the_issue_again() {
 
 #[test]
 fn an_out_of_scope_dependency_through_another_issue_leaves_the_queue() {
-    let mut w = unstaffed();
+    let mut w = unstaffed_beside_day_watch();
     let (near, far, later) = (ankh_issue("5"), ankh_issue("6"), ankh_issue("100"));
     w.apply(&sync_on(&later, Some("Later"), &[]));
     make_ready(&mut w, "5", &[&later]);
@@ -621,8 +690,7 @@ fn an_out_of_scope_dependency_through_another_issue_leaves_the_queue() {
             "Waiting\n  \
              ankh#1 waiting on ankh#100 through ankh#5, out of scope \
              (Later is not a milestone of watch)\n  \
-             ankh#5 waiting on ankh#100, out of scope (Later is not a milestone of watch)\n  \
-             ankh#100 waits: no group refines ankh's Later issues\n\
+             ankh#5 waiting on ankh#100, out of scope (Later is not a milestone of watch)\n\
              Agents\n"
         ),
         "{chained}"
@@ -915,6 +983,7 @@ fn every_ready_issue_starts_once_a_folder_is_free_or_says_why() {
             does: None,
             agents: Default::default(),
         },
+        day_watch(),
     ]);
     let lancre = IssueId::new("lancre", "71");
     w.apply(&sync_on(&lancre, Some("First"), &[]));
@@ -974,7 +1043,17 @@ fn every_ready_issue_starts_once_a_folder_is_free_or_says_why() {
         .collect();
     assert_eq!(ready.len(), 2 * shapes.len() + 4);
     assert!(!w.folders.values().any(|f| f.project == ankh()));
-    let before = named(&status(&w));
+    let shown = status(&w);
+    let mut before = named(&shown);
+    // ankh#42, moved to Later, is the day watch's, which authors nothing, and
+    // says so.
+    before.extend(
+        shown
+            .lines()
+            .filter(|l| l.contains(" waits: no group authors "))
+            .filter_map(|l| l.split_whitespace().next())
+            .map(str::to_string),
+    );
     let counted = queued(&w);
 
     for n in 0..ready.len() {
