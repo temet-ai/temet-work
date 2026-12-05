@@ -466,7 +466,7 @@ pub const KEYS: &[Key] = &[
         Machine,
         "variant.piece",
         "in",
-        "where the piece applies: config (the session's config folder), work (the work folder) or brief (a passage of the stage brief)",
+        "where the piece applies: config (the config folder of the session), work (the work folder) or brief (a passage of the stage brief)",
     ),
     key(
         Machine,
