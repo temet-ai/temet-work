@@ -506,7 +506,8 @@ impl<T: BlockingTracker> Tracker for Blocked<T> {
 /// `owner/repo#12`, an issue in another project or area. A line may give its
 /// reason after the keys, as `Depends on #12: why` or `Depends on #12 (why)`:
 /// the keys end where the reason starts, so an issue the reason mentions is not
-/// one this issue depends on.
+/// one this issue depends on. A colon or bold marks straight after "Depends
+/// on", as `Depends on: #12` or `**Depends on:** #12`, come before the keys.
 pub fn depends_on(body: &str) -> Vec<String> {
     let mut out = Vec::new();
     for line in body.lines() {
@@ -514,7 +515,8 @@ pub fn depends_on(body: &str) -> Vec<String> {
         if !trimmed.to_lowercase().starts_with("depends on") {
             continue;
         }
-        let keys = &trimmed["depends on".len()..];
+        let keys = trimmed["depends on".len()..]
+            .trim_start_matches(|c: char| c == ':' || c == '*' || c.is_whitespace());
         let keys = keys.find(['(', ':']).map_or(keys, |at| &keys[..at]);
         for word in keys.split(|c: char| c.is_whitespace() || c == ',' || c == ';') {
             // A full stop ends a sentence, and a repository's name may hold one.
@@ -3420,6 +3422,9 @@ mod tests {
         );
         assert_eq!(depends_on("Depends on #385, #387: both"), ["385", "387"]);
         assert_eq!(depends_on("Depends on klatch#5: why"), ["klatch#5"]);
+        assert_eq!(depends_on("Depends on: #12"), ["12"]);
+        assert_eq!(depends_on("- **Depends on:** #12, #13"), ["12", "13"]);
+        assert_eq!(depends_on("Depends on: #12: why, unlike #4"), ["12"]);
     }
 
     /// A part over the fake, synced once into `w`, with the fake still in reach.

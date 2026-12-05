@@ -3148,20 +3148,25 @@ impl World {
         }
     }
 
-    /// Whether `group` needs `issue` done: an open issue the group's own lists
-    /// take depends on it, directly or through other issues no group's lists
-    /// take. `issue` is open, in a project or area the group covers, and no
-    /// group's lists take it, since the issues an issue waits on are worked,
-    /// first ([`World::dependencies_first`]), and not left out of every scope.
+    /// Whether `group` takes `issue` because work depends on it: an open issue
+    /// some group's lists take, in any project, depends on it, directly or
+    /// through other open issues no group's lists take but some group covers
+    /// the project or area of. `issue` is open, in a project or area `group`
+    /// covers, and no group's lists take it, since the issues an issue waits
+    /// on are worked, first ([`World::order`]), and not left out of every scope.
     pub(crate) fn needed_by(&self, group: &Group, issue: &Issue) -> bool {
-        let unclaimed = |i: &Issue| {
-            i.stage != Stage::Done
-                && !self
-                    .groups
-                    .values()
-                    .any(|g| self.unlisted_by_lists(g, i).is_none())
+        let by_milestone = |g: &Group, i: &Issue| {
+            matches!(
+                self.unlisted_by_lists(g, i),
+                Some(Unlisted::Milestone(_) | Unlisted::NoMilestone)
+            )
         };
-        if !unclaimed(issue) {
+        let claimed = |i: &Issue| {
+            self.groups
+                .values()
+                .any(|g| self.unlisted_by_lists(g, i).is_none())
+        };
+        if issue.stage == Stage::Done || !by_milestone(group, issue) || claimed(issue) {
             return false;
         }
         let mut seen = BTreeSet::from([&issue.id]);
@@ -3175,16 +3180,37 @@ impl World {
                 if !seen.insert(&i.id) {
                     continue;
                 }
-                match self.unlisted_by_lists(group, i) {
-                    None => return true,
-                    Some(Unlisted::Milestone(_) | Unlisted::NoMilestone) if unclaimed(i) => {
-                        next.push(&i.id);
-                    }
-                    Some(_) => {}
+                if claimed(i) {
+                    return true;
+                }
+                if self.groups.values().any(|g| by_milestone(g, i)) {
+                    next.push(&i.id);
                 }
             }
         }
         false
+    }
+
+    /// The order `group` works its issues in, as each one's place: the open
+    /// issues it holds or would take, in milestone order, then the tracker's
+    /// order, then the key ([`World::rank`]), each after the open issues it
+    /// depends on ([`World::dependencies_first`]). Refining, authors and build
+    /// slots all go by it, so what an issue waits on comes first at each.
+    pub(crate) fn order(&self, group: &Group) -> BTreeMap<IssueId, usize> {
+        let mut open: Vec<&Issue> = self
+            .issues
+            .values()
+            .filter(|i| {
+                i.stage != Stage::Done
+                    && (i.group.as_ref() == Some(&group.id) || self.in_scope(group, i))
+            })
+            .collect();
+        open.sort_by_key(|i| Self::rank(group, i));
+        self.dependencies_first(open)
+            .into_iter()
+            .enumerate()
+            .map(|(n, i)| (i.id.clone(), n))
+            .collect()
     }
 
     /// `issues`, in their order, with what each depends on and is still open
@@ -3362,8 +3388,8 @@ impl World {
                 .filter(|i| i.stage == Stage::New && i.group.is_none() && self.takes(group, i))
                 .filter(|i| !self.stopped_issues.contains_key(&i.id))
                 .collect();
-            new.sort_by_key(|i| Self::rank(group, i));
-            let new = self.dependencies_first(new);
+            let order = self.order(group);
+            new.sort_by_key(|i| (order.get(&i.id).copied().unwrap_or(usize::MAX), &i.id));
             let take: Vec<IssueId> = new
                 .iter()
                 .take(group.refining_at_once.saturating_sub(refining))
@@ -3403,7 +3429,8 @@ impl World {
                         && self.start_waits(group, i).is_empty()
                 })
                 .collect();
-            ready.sort_by_key(|i| Self::rank(group, i));
+            let order = self.order(group);
+            ready.sort_by_key(|i| (order.get(&i.id).copied().unwrap_or(usize::MAX), &i.id));
             let ready: Vec<IssueId> = ready.iter().map(|i| i.id.clone()).collect();
             for id in ready {
                 let Some(mut picked) = self.issues.get(&id).and_then(|i| self.author_folders(i))

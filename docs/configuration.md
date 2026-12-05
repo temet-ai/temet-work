@@ -850,7 +850,9 @@ pull request among the issues. The daemon then never syncs it, and the issue wai
 ### Out of scope
 
 An issue leaves a group's scope when the group no longer lists its milestone, project or
-area, because the issue moved or the group changed. An agent already working on it
+area, because the issue moved or the group changed. An issue the group took because another
+issue depended on it also leaves once nothing open depends on it any longer: the issues that
+needed it merged or closed, or dropped it from their "Depends on" lines. An agent already working on it
 finishes its step: a refiner its plan, an author its change or the fixes it has heard, a
 reviewer its round, an arbiter its ruling. After that the group does not start an agent on
 it, send a fix or a new review round, or merge an approved change. The issue keeps its

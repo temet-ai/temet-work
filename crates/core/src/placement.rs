@@ -246,14 +246,20 @@ impl World {
             .filter(|i| !self.slot_holders.contains_key(&i.id) && !self.paused(i))
             .filter_map(|i| Some((i, self.slot_wanted(i)?)))
             .collect();
+        // Each group's order puts what an issue waits on first.
+        let orders: BTreeMap<&GroupId, BTreeMap<IssueId, usize>> = waiting
+            .iter()
+            .filter_map(|(i, _)| i.group.as_ref())
+            .filter_map(|g| Some((g, self.order(self.groups.get(g)?))))
+            .collect();
         waiting.sort_by_key(|(i, _)| {
-            i.group
+            let place = i
+                .group
                 .as_ref()
-                .and_then(|g| self.groups.get(g))
-                .map_or_else(
-                    || (usize::MAX, i.order, i.id.key.clone()),
-                    |g| Self::rank(g, i),
-                )
+                .and_then(|g| orders.get(g))
+                .and_then(|o| o.get(&i.id).copied())
+                .unwrap_or(usize::MAX);
+            (place, i.order, i.id.key.clone())
         });
         let waiting: Vec<(IssueId, MachineId)> = waiting
             .into_iter()
@@ -434,7 +440,14 @@ impl World {
             .milestone
             .as_ref()
             .filter(|m| !group.milestones.is_empty() && !group.milestones.contains(m));
+        // One a group took because work depends on it is in scope wherever the
+        // issue that waits on it is.
+        let needed = self
+            .groups
+            .values()
+            .any(|g| !g.leaving && self.needed_by(g, on));
         if self.takes(group, on)
+            || needed
             || (left_out.is_none() && self.groups.values().any(|g| self.takes(g, on)))
         {
             Step::Open(on)

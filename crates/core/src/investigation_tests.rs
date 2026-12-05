@@ -1019,7 +1019,9 @@ fn every_ready_issue_starts_once_a_folder_is_free_or_says_why() {
     for (key, on) in &shapes {
         make_ready(&mut w, key, &on.iter().collect::<Vec<_>>());
     }
-    // A chain through each of them, a cycle of two, and one out of scope.
+    // A chain through each of them, a cycle of two, one on an issue moved to the
+    // day watch's Later, and one out of scope itself: moved to a milestone no
+    // group lists, with nothing depending on it.
     for (key, _) in &shapes {
         make_ready(&mut w, &format!("2{key}"), &[&ankh_issue(key)]);
     }
@@ -1028,6 +1030,8 @@ fn every_ready_issue_starts_once_a_folder_is_free_or_says_why() {
     make_ready(&mut w, "42", &[]);
     w.apply(&sync_on(&ankh_issue("42"), Some("Later"), &[]));
     make_ready(&mut w, "43", &[&ankh_issue("42")]);
+    make_ready(&mut w, "44", &[]);
+    w.apply(&sync_on(&ankh_issue("44"), Some("Someday"), &[]));
     // Its dependencies that are refining and new come last: watch refines one at
     // a time.
     w.apply(&sync_on(&ankh_issue("72"), Some("First"), &[]));
@@ -1041,7 +1045,13 @@ fn every_ready_issue_starts_once_a_folder_is_free_or_says_why() {
         .filter(|i| i.stage == Stage::Ready)
         .map(|i| i.id.to_string())
         .collect();
-    assert_eq!(ready.len(), 2 * shapes.len() + 4);
+    assert_eq!(ready.len(), 2 * shapes.len() + 5);
+    assert!(
+        status(&w)
+            .contains("  ankh#44 waiting, out of scope (Someday is not a milestone of watch)\n"),
+        "{}",
+        status(&w)
+    );
     assert!(!w.folders.values().any(|f| f.project == ankh()));
     let shown = status(&w);
     let mut before = named(&shown);
