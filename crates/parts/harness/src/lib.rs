@@ -22,9 +22,17 @@ use std::path::{Path, PathBuf};
 use temet_work_core::launch::ResumeRun;
 use temet_work_core::model::AgentState;
 use temet_work_core::settings::Choice;
-use temet_work_core::{Effect, Note, Outcome, Part, Work, World};
+use temet_work_core::{Note, Outcome, Part, Work, World};
 
+pub mod corpus;
 pub mod wire;
+
+/// What a service that builds a variant's config folder, and its tests, name
+/// without a dependency on the core: the variant and its pieces, the launch a
+/// start carries and the effect it comes to.
+pub use temet_work_core::Effect;
+pub use temet_work_core::launch::Launch;
+pub use temet_work_core::variants::{Do, Piece, Place, Variant};
 
 /// The core types this contract uses, re-exported so services need no other crate.
 pub use temet_work_core::ids::{AgentId, IssueId};
@@ -173,6 +181,46 @@ pub trait Harness: Send {
     /// program it gives for such an agent, in place of the daemon's own value.
     /// `None`, the default, for a runtime that takes no account.
     fn account_var(&self) -> Option<String> {
+        None
+    }
+
+    /// Whether this runtime takes a variant's config and work pieces
+    /// ([`temet_work_core::variants`]): the part builds a config folder for
+    /// such a session ([`Harness::corpus_layout`], [`Harness::variant_edits`])
+    /// and puts it in [`Harness::account_var`]. False, the default: a start
+    /// whose variant has such a piece fails, naming the piece.
+    fn takes_corpus(&self) -> bool {
+        false
+    }
+
+    /// Where each thing of this runtime's config folder goes in a variant's,
+    /// from where the login folder is. The default refuses.
+    fn corpus_layout(&self, _base: &corpus::Base) -> Result<corpus::Layout, String> {
+        Err(format!("{} takes no corpus pieces", self.id()))
+    }
+
+    /// The edits `pieces` come to in a variant folder laid out as `layout`,
+    /// for a session whose work folder is `work_folder`: the config pieces
+    /// ([`corpus::config_edits`]), and for each work piece what makes this
+    /// runtime read the replacement or leave the original out, without a file
+    /// of the work folder changing. A piece this runtime cannot carry is
+    /// refused, with why. The default refuses.
+    fn variant_edits(
+        &self,
+        _layout: &corpus::Layout,
+        _work_folder: Option<&Path>,
+        _pieces: &[Piece],
+    ) -> Result<Vec<corpus::Edit>, String> {
+        Err(format!("{} takes no corpus pieces", self.id()))
+    }
+
+    /// The environment variable that names the folder this runtime reads its
+    /// sign-in from, when it is not the folder [`Harness::account_var`] names:
+    /// a runtime whose sign-in cannot be linked into a variant's folder reads
+    /// it from the login folder, which the part names in this variable in
+    /// every program it gives for a session that runs a variant. `None`, the
+    /// default, when the sign-in is linked.
+    fn credential_var(&self) -> Option<String> {
         None
     }
 
@@ -418,6 +466,95 @@ pub fn trust_folder_program(runtime: &str, folder: &Path) -> Program {
     }
 }
 
+/// The variable that carries a variant's pieces, as JSON, to the program that
+/// builds the variant's config folder.
+pub const VARIANT_VAR: &str = "TEMET_WORK_VARIANT";
+
+/// The variable that names the login folder the variant folder is built from;
+/// empty means the runtime's own folder under the home folder.
+pub const CORPUS_BASE_VAR: &str = "TEMET_WORK_CORPUS_BASE";
+
+/// The variable that names the work folder a variant's work pieces are for.
+pub const CORPUS_WORK_VAR: &str = "TEMET_WORK_CORPUS_WORK";
+
+/// The command line's hidden command that builds a variant's config folder,
+/// `temet-work corpus-folder RUNTIME DEST`. It reads the variant's `pieces`
+/// from [`VARIANT_VAR`], the `login` folder from [`CORPUS_BASE_VAR`] and the
+/// `work` folder from [`CORPUS_WORK_VAR`].
+pub fn variant_program(
+    runtime: &str,
+    dest: &Path,
+    login: &str,
+    pieces: &[Piece],
+    work: Option<&Path>,
+) -> Program {
+    Program {
+        argv: vec![
+            "temet-work".into(),
+            "corpus-folder".into(),
+            runtime.into(),
+            dest.to_string_lossy().into_owned(),
+        ],
+        env: vec![
+            (
+                VARIANT_VAR.to_string(),
+                serde_json::to_string(pieces).unwrap_or_default(),
+            ),
+            (CORPUS_BASE_VAR.to_string(), login.to_string()),
+            (
+                CORPUS_WORK_VAR.to_string(),
+                work.map(|w| w.to_string_lossy().into_owned())
+                    .unwrap_or_default(),
+            ),
+        ],
+    }
+}
+
+/// The shell script [`built_then`] runs: the variant folder's build, which is
+/// its first two arguments, then the rest as a program when there is one.
+const BUILD_THEN: &str = r#"temet-work corpus-folder "$1" "$2" && shift 2 && { [ $# -eq 0 ] || exec "$@"; }"#;
+
+/// The program that builds a variant folder, then runs `then` (the program
+/// that trusts the work folder) with `var`, the runtime's account variable,
+/// set to the folder just built: the build itself never carries it, since it
+/// reads the login folder from [`CORPUS_BASE_VAR`] only.
+fn built_then(build: Program, var: &str, dest: &Path, then: Option<Program>) -> Program {
+    let runtime = build.argv.get(2).cloned().unwrap_or_default();
+    let mut argv: Vec<String> = vec![
+        "sh".into(),
+        "-c".into(),
+        BUILD_THEN.into(),
+        "sh".into(),
+        runtime,
+        dest.to_string_lossy().into_owned(),
+    ];
+    let mut env = build.env;
+    if let Some(then) = then {
+        argv.push("env".into());
+        argv.push(format!("{var}={}", dest.to_string_lossy()));
+        argv.extend(then.argv);
+        for (k, v) in then.env {
+            if !env.iter().any(|(e, _)| *e == k) {
+                env.push((k, v));
+            }
+        }
+    }
+    Program { argv, env }
+}
+
+/// What a session that runs a variant with config or work pieces starts with:
+/// the folder the part builds, the login folder everything else about the
+/// session is read from, and the pieces.
+struct Corpus<'a> {
+    /// The variant folder.
+    dest: &'a Path,
+    /// The login folder: the account's folder, else the start program's own
+    /// value of the runtime's account variable, else empty.
+    login: String,
+    /// The variant's pieces.
+    pieces: &'a [Piece],
+}
+
 /// The command line's hidden command that checks an account's sign-in for a
 /// harness, `temet-work signed-in RUNTIME`, with `var`, the runtime's
 /// [`Harness::account_var`], set to the account's `folder`. It prints one
@@ -646,6 +783,34 @@ impl Harnesses {
                 )
             })?;
         runtime.trust(folder, &home)
+    }
+
+    /// Builds the config folder `dest` for a session of the harness `id` that
+    /// runs a variant with `pieces`, from the login folder `base` names, for a
+    /// session whose work folder is `work_folder`. `temet-work corpus-folder`
+    /// runs this on the session's machine, as the first program of its start.
+    pub fn build_variant(
+        &self,
+        id: &str,
+        dest: &Path,
+        base: &corpus::Base,
+        pieces: &[Piece],
+        work_folder: Option<&Path>,
+    ) -> Result<(), String> {
+        let runtime = self.runtime(id)?;
+        if !runtime.takes_corpus() {
+            return Err(format!("{id} takes no corpus pieces"));
+        }
+        let layout = runtime.corpus_layout(base)?;
+        let edits = runtime.variant_edits(&layout, work_folder, pieces)?;
+        corpus::build(&layout, dest, &edits)
+    }
+
+    /// The variables a runtime's sign-in check takes to look at the folder
+    /// `dest`: its account variable set to `dest`. `None` for a runtime that
+    /// takes no account.
+    pub fn account_var_of(&self, id: &str) -> Option<String> {
+        self.runtime(id).ok().and_then(|r| r.account_var())
     }
 
     /// Whether the account signed in where the harness `id`'s user files are
@@ -956,6 +1121,9 @@ impl Part for Harnesses {
             Ok(r) => r,
             Err(e) => return Outcome::Failed(e),
         };
+        if let Some(why) = corpus_refused(runtime, &launch) {
+            return Outcome::Failed(why);
+        }
         let takes_id = runtime.takes_session_id();
         let id = runtime.id();
         // A runtime from another process makes the program away from the loop;
@@ -1051,15 +1219,63 @@ fn starting_what(launch: &temet_work_core::launch::Launch) -> String {
     }
 }
 
+/// Why a launch's variant cannot start under `runtime`: a runtime that takes
+/// no config or work pieces and the first it is given, or no folder to build
+/// the variant's in.
+fn corpus_refused(runtime: &dyn Harness, launch: &Launch) -> Option<String> {
+    let variant = launch.variant.as_ref().filter(|v| v.takes_folder())?;
+    let what = starting_what(launch);
+    if !runtime.takes_corpus() || runtime.account_var().is_none() {
+        let piece = variant.pieces.iter().find(|p| p.place != Place::Brief)?;
+        return Some(format!(
+            "variant {} cannot start {what}: runtime {} takes no corpus pieces, and the variant \
+             has the {} piece {} {}; a variant with passages of the brief only runs on any runtime",
+            variant.id,
+            runtime.id(),
+            piece.place.word(),
+            piece.action.word(),
+            piece.path
+        ));
+    }
+    if launch.variant_folder.is_none() {
+        return Some(format!(
+            "variant {} cannot start {what}: the daemon keeps no folder for variant folders",
+            variant.id
+        ));
+    }
+    None
+}
+
 /// The run of `program` for `launch` with `runtime`: the program run first in
 /// its folder, and how a lost agent's session is resumed.
-fn run(
-    runtime: &dyn Harness,
-    mut program: Program,
-    launch: temet_work_core::launch::Launch,
-) -> Effect {
+pub fn run(runtime: &dyn Harness, mut program: Program, launch: Launch) -> Effect {
     let account = launch.account.as_ref();
     put_account(runtime, account, &mut program);
+    // A session that runs a variant with config or work pieces starts with a
+    // config folder of its own, which the first program builds. It takes the
+    // place of the login folder in the start, resume and trust programs; the
+    // login folder, which holds the sign-in, the transcripts and the readings,
+    // stays where every other reader looks.
+    let corpus = match (&launch.variant, &launch.variant_folder) {
+        (Some(v), Some(dest)) if v.takes_folder() && runtime.account_var().is_some() => {
+            let var = runtime.account_var().unwrap_or_default();
+            let login = program
+                .env
+                .iter()
+                .find(|(k, _)| *k == var)
+                .map(|(_, v)| v.clone())
+                .unwrap_or_default();
+            Some(Corpus {
+                dest,
+                login,
+                pieces: &v.pieces,
+            })
+        }
+        _ => None,
+    };
+    if let Some(c) = &corpus {
+        put_corpus(runtime, c, &mut program);
+    }
     // An agent that holds no work folder, a reader, runs in its readers'
     // folder, which is made before it starts. An author's work folder is a
     // checkout that is already there, and is never made. Making and trusting
@@ -1080,19 +1296,44 @@ fn run(
                     p
                 })
             };
+            let trust = match &corpus {
+                Some(c) => Some(built_then(
+                    variant_program(
+                        runtime.id(),
+                        c.dest,
+                        &c.login,
+                        c.pieces,
+                        launch.brief.folder.as_deref(),
+                    ),
+                    &runtime.account_var().unwrap_or_default(),
+                    c.dest,
+                    trust,
+                ))
+                .map(|p| with_credentials(runtime, c, p)),
+                None => trust,
+            };
             if readers {
                 Some(made_then(dir, trust))
             } else {
                 trust
             }
         }
-        None => None,
+        None => corpus.as_ref().map(|c| {
+            with_credentials(
+                runtime,
+                c,
+                variant_program(runtime.id(), c.dest, &c.login, c.pieces, None),
+            )
+        }),
     };
     let resume = launch.resume.as_ref().map(|r| {
         let mut run = resume_run(runtime, &launch.brief, r);
         if let ResumeRun::Try { check, program, .. } = &mut run {
             put_account(runtime, account, check);
             put_account(runtime, account, program);
+            if let Some(c) = &corpus {
+                put_corpus(runtime, c, program);
+            }
         }
         Box::new(run)
     });
@@ -1103,6 +1344,27 @@ fn run(
         before,
         resume,
     }
+}
+
+/// Points `program` at the variant's folder: the runtime's account variable
+/// names it, and the variable its sign-in is read through, when it has one,
+/// names the login folder ([`Harness::credential_var`]).
+fn put_corpus(runtime: &dyn Harness, corpus: &Corpus, program: &mut Program) {
+    if let Some(var) = runtime.account_var() {
+        with_account(program, &var, &corpus.dest.to_string_lossy());
+    }
+    if let Some(var) = runtime.credential_var() {
+        with_account(program, &var, &corpus.login);
+    }
+}
+
+/// The build program with the login folder in the runtime's credential
+/// variable too, which the sign-in check it runs inherits.
+fn with_credentials(runtime: &dyn Harness, corpus: &Corpus, mut program: Program) -> Program {
+    if let Some(var) = runtime.credential_var() {
+        with_account(&mut program, &var, &corpus.login);
+    }
+    program
 }
 
 /// Sets `runtime`'s account variable ([`Harness::account_var`]) in `program`
@@ -2863,3 +3125,6 @@ mod account_tests {
         }
     }
 }
+
+#[cfg(test)]
+mod variant_tests;
