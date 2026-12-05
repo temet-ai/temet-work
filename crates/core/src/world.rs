@@ -234,6 +234,17 @@ pub struct World {
     /// store. The `account` setting names those an agent may start under
     /// ([`crate::accounts`]).
     pub account_folders: BTreeMap<String, crate::model::AccountFolder>,
+    /// The corpus variants the machine file declares, by name
+    /// ([`Event::VariantSet`], [`Event::VariantRemoved`]), so built from the log
+    /// and kept in the store. The `variant` setting names the one a role's
+    /// agents run ([`crate::variants`]).
+    pub variants: BTreeMap<String, crate::variants::Variant>,
+    /// The daemon's folder of variant config folders, beside its event log: an
+    /// agent that runs a variant with config or work pieces gets
+    /// `<this>/<its id>`, built on its machine. Put in by the daemon at start;
+    /// it is not built from events. None builds no folder, so such a variant
+    /// cannot start.
+    pub variant_folders: Option<std::path::PathBuf>,
     /// The program that checks each declared account's sign-in on its
     /// machine, for an account whose runtime has a check, put in by the host
     /// after each batch from what the parts give
@@ -966,6 +977,7 @@ impl World {
                         not_started: false,
                         heard: 0,
                         account: None,
+                        variant: None,
                     },
                 );
                 // The issue's first agent starts it, for the group it was
@@ -1157,6 +1169,17 @@ impl World {
             }
             Event::AccountRemoved { account } => {
                 self.account_folders.remove(account);
+            }
+            Event::AgentVariant { agent, variant } => {
+                if let Some(a) = self.agents.get_mut(agent) {
+                    a.variant = Some(variant.clone());
+                }
+            }
+            Event::VariantSet { id, variant } => {
+                self.variants.insert(id.clone(), variant.clone());
+            }
+            Event::VariantRemoved { id } => {
+                self.variants.remove(id);
             }
             Event::LimitReset { account, opens_ms } => {
                 // A limit recorded after this one was made, that opens later,
@@ -2688,13 +2711,24 @@ impl World {
             Some(r) => self.agents.get(&r.from).and_then(|a| a.account.clone()),
             None => self.start_account(&Scope::Task(issue.clone()), role, &chosen, &machine),
         };
+        // The variant is the one the setting names now, which a resume checked
+        // is the one the lost agent ran.
+        let variant = self.variant_of(&Scope::Task(issue.clone()), role);
+        let agent = self.agent_id(role, n);
+        let variant_folder = self.variant_folder_of(variant.as_ref(), &agent);
+        let passages = variant
+            .as_ref()
+            .map(crate::variants::Variant::passages)
+            .unwrap_or_default();
         Some(Launch {
-            agent: self.agent_id(role, n),
+            agent,
             group: group.clone(),
             machine,
             folder: folder.cloned(),
             resume,
             account,
+            variant,
+            variant_folder,
             brief: {
                 crate::launch::Brief {
                     runtime: chosen.runtime,
@@ -2720,6 +2754,7 @@ impl World {
                                 .into_iter()
                                 .cloned()
                                 .collect(),
+                            passages,
                         },
                         &self.pulled(i),
                         &self.rules_for(issue, group),
@@ -2781,6 +2816,12 @@ impl World {
             || &last.machine != machine
             || last.folder.as_ref() != folder
         {
+            return None;
+        }
+        // A session never carries on under a different corpus: a variant
+        // that changed, in its id or any piece's digest, starts fresh.
+        let scope = Scope::Task(issue.clone());
+        if !Self::same_variant(last.variant.as_ref(), self.variant_of(&scope, role).as_ref()) {
             return None;
         }
         if last.resumed_from.is_some() {

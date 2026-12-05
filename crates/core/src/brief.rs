@@ -11,6 +11,7 @@ use crate::ids::ProjectId;
 use crate::launch::Brief;
 use crate::model::{Check, Issue, Note, Role};
 use crate::text::indented;
+use crate::variants::{Do, Passage, Passages};
 
 /// A work folder an author holds: the project it is a checkout of, the code
 /// host's name for that repository, and where it is.
@@ -41,6 +42,52 @@ pub struct Workplace {
     /// The notes on the issue the agent's role needs, the latest handoff of
     /// its role first ([`crate::World::brief_notes_for`]).
     pub issue_notes: Vec<Note>,
+    /// The passages of the brief a corpus variant withholds, replaces or adds
+    /// to ([`crate::variants`]); none for an agent that runs no variant.
+    pub passages: Passages,
+}
+
+/// `parts` of passage `which` as a variant leaves them: none when withheld,
+/// the replacement alone when replaced, and the added text after them when
+/// added to. The text is cut as a project's own text is, when the brief is
+/// over its limit.
+fn passage(
+    passages: &Passages,
+    which: &Passage,
+    parts: Vec<Part>,
+    issue: Option<&IssueId>,
+) -> Vec<Part> {
+    let mut parts = parts;
+    for (how, text) in passages.changes(which, issue.map(ToString::to_string).as_deref()) {
+        match how {
+            Do::Withhold => parts.clear(),
+            Do::Replace => {
+                parts = vec![from_variant(&text)];
+            }
+            Do::Add => parts.push(from_variant(&text)),
+        }
+    }
+    parts
+}
+
+/// A variant's text as a paragraph of the brief, which gives way before what
+/// the reader acts on when the brief is over its limit.
+fn from_variant(text: &str) -> Part {
+    Part::Cut(
+        Rank::Project,
+        crate::variants::paragraph(text),
+        "[The rest of this variant's text is left out to hold this to 100 KiB.]\n\n".into(),
+    )
+}
+
+/// The text of passage `which`, `text`, as a variant leaves it.
+fn passage_text(
+    passages: &Passages,
+    which: &Passage,
+    text: String,
+    issue: Option<&IssueId>,
+) -> Vec<Part> {
+    passage(passages, which, vec![Part::Whole(text)], issue)
 }
 
 /// One of an issue's pull requests: the project, the code host's name for its
@@ -436,17 +483,31 @@ fn recording_notes(issue: &IssueId, role: Role) -> Vec<Part> {
 
 /// `parts` of a brief for `role` on `issue` with, before the command they end
 /// with, how to record notes and the notes `heard` the role needs.
-fn with_notes(mut parts: Vec<Part>, issue: &IssueId, role: Role, heard: &[Note]) -> Vec<Part> {
+fn with_notes(
+    mut parts: Vec<Part>,
+    issue: &IssueId,
+    role: Role,
+    heard: &[Note],
+    passages: &Passages,
+) -> Vec<Part> {
     let at = match parts.last() {
         Some(Part::Command(_)) => parts.len() - 1,
         _ => parts.len(),
     };
-    let mut added = recording_notes(issue, role);
-    added.extend(issue_notes_part(
+    let how = recording_notes(issue, role);
+    // An investigator hears none of how to record notes, so a variant has
+    // nothing to change there.
+    let mut added = if how.is_empty() {
+        how
+    } else {
+        passage(passages, &Passage::Notes, how, Some(issue))
+    };
+    let heard = issue_notes_part(
         issue,
         heard,
         "Notes earlier agents wrote on it, a handoff of your role first",
-    ));
+    );
+    added.extend(passage(passages, &Passage::Heard, heard, Some(issue)));
     parts.splice(at..at, added);
     parts
 }
@@ -518,18 +579,20 @@ pub fn write(
         held,
         notes,
         issue_notes,
+        passages,
         ..
     } = place;
     let parts = with_notes(
-        role_parts(role, issue, source, repos, &held, pulls),
+        role_parts(role, issue, source, repos, &held, pulls, &passages),
         &issue.id,
         role,
         &issue_notes,
+        &passages,
     );
     Brief {
         role,
         issue: Some(issue.id.clone()),
-        task: with_rules(parts, &notes, rules),
+        task: with_rules(parts, &notes, rules, &passages, Some(&issue.id)),
         runtime: None,
         model: None,
         effort: None,
@@ -570,11 +633,14 @@ pub fn moved(
     rules: &Rules,
 ) -> String {
     let mut parts = vec![Part::Whole(line.to_string())];
-    parts.extend(role_parts(role, issue, source, repos, &[], pulls));
+    let none = Passages::default();
+    parts.extend(role_parts(role, issue, source, repos, &[], pulls, &none));
     with_rules(
-        with_notes(parts, &issue.id, role, rules.heard),
+        with_notes(parts, &issue.id, role, rules.heard, &none),
         rules.own,
         rules.kept,
+        &none,
+        Some(&issue.id),
     )
 }
 
@@ -601,6 +667,7 @@ fn role_parts(
     repos: &[ProjectId],
     held: &[Held],
     pulls: &[Pulled],
+    passages: &Passages,
 ) -> Vec<Part> {
     let id = &issue.id;
     let source = source.map_or_else(
@@ -671,7 +738,12 @@ fn role_parts(
                 "The person's checks, each a point your plan must hold:\n",
                 &pointer,
             ));
-            parts.push(Part::Whole(record_choices(id)));
+            parts.extend(passage_text(
+                passages,
+                &Passage::Choices,
+                record_choices(id),
+                Some(id),
+            ));
             parts.push(Part::Command(format!(
                 "Then send the plan, one entry per check, as YAML on standard input:\n\
                  temet-work plan {id} - <<'PLAN'\n\
@@ -700,7 +772,12 @@ fn role_parts(
                 read = read_the_issue(id),
             ))];
             parts.extend(fixes);
-            parts.push(Part::Whole(record_choices(id)));
+            parts.extend(passage_text(
+                passages,
+                &Passage::Choices,
+                record_choices(id),
+                Some(id),
+            ));
             parts.push(Part::Whole(
                 "The plan's checks, each to hold before you finish:\n".into(),
             ));
@@ -725,14 +802,24 @@ fn role_parts(
                 "The person's checks; one the change does not meet is a point to block on:\n",
                 &pointer,
             ));
-            parts.push(Part::Whole(format!(
-                "{LEAVE_THE_FOLDER}\n\
-                 Read the whole change, not only the last commit. Run the checks yourself where you can, \
-                 in that separate checkout.\n\
-                 {hold}\n",
-                hold = hold_to_the_issue(id),
-            )));
-            parts.push(Part::Whole(record_choices(id)));
+            parts.extend(passage_text(
+                passages,
+                &Passage::Review,
+                format!(
+                    "{LEAVE_THE_FOLDER}\n\
+                     Read the whole change, not only the last commit. Run the checks yourself where you can, \
+                     in that separate checkout.\n\
+                     {hold}\n",
+                    hold = hold_to_the_issue(id),
+                ),
+                Some(id),
+            ));
+            parts.extend(passage_text(
+                passages,
+                &Passage::Choices,
+                record_choices(id),
+                Some(id),
+            ));
             parts.push(Part::Command(how_to_judge(
                 issue,
                 round,
@@ -752,13 +839,18 @@ fn role_parts(
             ];
             parts.extend(person_checks(issue, "The person's checks:\n", &pointer));
             parts.extend(rounds(issue, &pointer));
-            parts.push(Part::Whole(format!(
-                "{LEAVE_THE_FOLDER}\n\
-                 Read the pull request and the review rounds listed above, with the author's replies; \
-                 temet-work issue {id} lists the rounds again. Decide whether it merges.\n\
-                 {hold}\n",
-                hold = hold_to_the_issue(id),
-            )));
+            parts.extend(passage_text(
+                passages,
+                &Passage::Review,
+                format!(
+                    "{LEAVE_THE_FOLDER}\n\
+                     Read the pull request and the review rounds listed above, with the author's replies; \
+                     temet-work issue {id} lists the rounds again. Decide whether it merges.\n\
+                     {hold}\n",
+                    hold = hold_to_the_issue(id),
+                ),
+                Some(id),
+            ));
             parts.push(Part::Command(format!(
                 "Then run: temet-work rule {id} approve \"<why>\"\n\
                  or: temet-work rule {id} fix \"<what must change, and why>\""
@@ -824,23 +916,32 @@ pub(crate) fn before_stop(task: &str) -> &str {
 }
 
 /// The brief's parts laid out, ending with [`STOP`] and then the kept rules.
-fn with_rules(mut parts: Vec<Part>, notes: &[(ProjectId, String)], rules: &[String]) -> String {
+fn with_rules(
+    mut parts: Vec<Part>,
+    notes: &[(ProjectId, String)],
+    rules: &[String],
+    passages: &Passages,
+    issue: Option<&IssueId>,
+) -> String {
     // A project's own rules come before the command the brief ends with, as in
     // a next round's message, so that command stays the last thing its reader
-    // is told before it stops.
+    // is told before it stops. What a variant adds to the end comes after them,
+    // and before STOP.
     let at = match parts.last() {
         Some(Part::Command(_)) => parts.len() - 1,
         _ => parts.len(),
     };
-    parts.splice(at..at, project_notes(notes));
+    let mut before = project_notes_under(notes, passages, issue);
+    before.extend(passage(passages, &Passage::End, Vec::new(), issue));
+    parts.splice(at..at, before);
     parts.push(Part::Whole(format!("\n\n{STOP}")));
     if !rules.is_empty() {
-        parts.push(Part::Whole("\n\nRules from overturned decisions:\n".into()));
+        let mut kept = vec![Part::Whole("\n\nRules from overturned decisions:\n".into())];
         let entries = rules
             .iter()
             .map(|r| entry("- ".into(), r, RULE_POINTER))
             .collect();
-        parts.push(Part::latest(Rank::Rules, entries, |left: Range<usize>| {
+        kept.push(Part::latest(Rank::Rules, entries, |left: Range<usize>| {
             let rules = if left.len() == 1 {
                 "rule is"
             } else {
@@ -852,8 +953,25 @@ fn with_rules(mut parts: Vec<Part>, notes: &[(ProjectId, String)], rules: &[Stri
                 left.len()
             )
         }));
+        parts.extend(passage(passages, &Passage::Rules, kept, issue));
     }
     fit::laid_out(parts)
+}
+
+/// [`project_notes`] as a variant leaves them: each project's text is its own
+/// passage, `project:ID`.
+fn project_notes_under(
+    notes: &[(ProjectId, String)],
+    passages: &Passages,
+    issue: Option<&IssueId>,
+) -> Vec<Part> {
+    notes
+        .iter()
+        .flat_map(|n| {
+            let own = project_notes(std::slice::from_ref(n));
+            passage(passages, &Passage::Project(n.0.clone()), own, issue)
+        })
+        .collect()
 }
 
 /// Each repository's own text for the role, under the repository's name: what
@@ -1185,7 +1303,7 @@ pub fn investigate(what: &Investigating, place: Workplace, rules: &[String]) -> 
     Brief {
         role: Role::Investigator,
         issue: None,
-        task: with_rules(parts, &place.notes, rules),
+        task: with_rules(parts, &place.notes, rules, &place.passages, None),
         runtime: None,
         model: None,
         effort: None,

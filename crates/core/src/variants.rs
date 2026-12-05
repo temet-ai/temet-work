@@ -1,0 +1,520 @@
+//! Corpus variants (temet-work#393). The corpus a session runs under is what
+//! its runtime loads: the instruction files and settings in its config
+//! folder, the project's files in its work folder, and the stage brief
+//! temet-work writes. A variant names pieces of it to add, replace or
+//! withhold; a session that runs a variant gets them and nothing else changes,
+//! for it or for any other session.
+//!
+//! The machine file declares each variant (`[[variant]]`, with a
+//! `[[variant.piece]]` for each piece). The `variant` setting names the one a
+//! role's agents run, at every level of the settings chain, as `account`
+//! names accounts. The core keeps the definitions and the brief's passages;
+//! the part that makes programs builds the config folder, and a runtime's
+//! service says where each piece goes.
+
+use std::collections::BTreeMap;
+
+use sha2::{Digest, Sha256};
+
+use crate::ids::ProjectId;
+use crate::model::Role;
+use crate::settings::Scope;
+use crate::world::World;
+
+/// The setting that names the variant a role's agents run.
+pub const VARIANT: &str = "variant";
+
+/// The most text a variant holds in all, in bytes. A variant's pieces travel
+/// to the machine it runs on in one value of the program that builds its
+/// folder, which the operating system limits.
+pub const TEXT_LIMIT: usize = 100 * 1024;
+
+/// Where a piece applies.
+#[derive(
+    Clone,
+    Copy,
+    Debug,
+    PartialEq,
+    Eq,
+    PartialOrd,
+    Ord,
+    serde::Serialize,
+    serde::Deserialize,
+    schemars::JsonSchema,
+)]
+#[serde(rename_all = "lowercase")]
+pub enum Place {
+    /// A file in the session's config folder.
+    Config,
+    /// A file in the work folder.
+    Work,
+    /// A passage of the stage brief.
+    Brief,
+}
+
+impl Place {
+    /// The word the machine file uses.
+    pub fn word(self) -> &'static str {
+        match self {
+            Self::Config => "config",
+            Self::Work => "work",
+            Self::Brief => "brief",
+        }
+    }
+}
+
+/// What a piece does.
+#[derive(
+    Clone,
+    Copy,
+    Debug,
+    PartialEq,
+    Eq,
+    PartialOrd,
+    Ord,
+    serde::Serialize,
+    serde::Deserialize,
+    schemars::JsonSchema,
+)]
+#[serde(rename_all = "lowercase")]
+pub enum Do {
+    /// Adds text, or a file the corpus lacks.
+    Add,
+    /// Puts text in place of what is there.
+    Replace,
+    /// Takes what is there out.
+    Withhold,
+}
+
+impl Do {
+    /// The word the machine file uses.
+    pub fn word(self) -> &'static str {
+        match self {
+            Self::Add => "add",
+            Self::Replace => "replace",
+            Self::Withhold => "withhold",
+        }
+    }
+}
+
+/// One change to a session's corpus.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize, schemars::JsonSchema)]
+pub struct Piece {
+    /// Where it applies.
+    #[serde(rename = "in")]
+    pub place: Place,
+    /// A path relative to the config folder or the work folder, or, for the
+    /// brief, a passage's name ([`Passage`]).
+    pub path: String,
+    /// What it does.
+    #[serde(rename = "do")]
+    pub action: Do,
+    /// The text to add or put in place; none for a withhold.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub text: Option<String>,
+}
+
+/// A variant the machine file declares: a name and its pieces.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize, schemars::JsonSchema)]
+pub struct Variant {
+    /// Its name, as the `variant` setting gives it.
+    pub id: String,
+    /// What it changes.
+    pub pieces: Vec<Piece>,
+}
+
+impl Variant {
+    /// Whether it changes the config folder or the work folder, which is what
+    /// makes a folder for the session to run under. A variant with brief
+    /// pieces only builds none.
+    pub fn takes_folder(&self) -> bool {
+        self.pieces.iter().any(|p| p.place != Place::Brief)
+    }
+
+    /// The pieces that apply at `place`.
+    pub fn at(&self, place: Place) -> impl Iterator<Item = &Piece> {
+        self.pieces.iter().filter(move |p| p.place == place)
+    }
+
+    /// Refuses a variant that cannot be run as it stands, naming the variant
+    /// and the piece and why: a piece's text missing, or given where none is
+    /// taken; a path that is not relative or climbs out with `..`; one that
+    /// names a credentials file, or lies in a session folder, where the
+    /// session's transcripts are; a passage that does not exist or is not
+    /// one; and more text than a variant holds.
+    pub fn check(&self) -> Result<(), String> {
+        let mut total = 0usize;
+        for (n, p) in self.pieces.iter().enumerate() {
+            let at = format!(
+                "variant {}, piece {} ({} {} {})",
+                self.id,
+                n + 1,
+                p.place.word(),
+                p.action.word(),
+                p.path
+            );
+            match (p.action, &p.text) {
+                (Do::Withhold, Some(_)) => {
+                    return Err(format!("{at}: a withhold takes no text"));
+                }
+                (Do::Add | Do::Replace, None) => {
+                    return Err(format!(
+                        "{at}: {} takes text, inline or from a file",
+                        p.action.word()
+                    ));
+                }
+                _ => {}
+            }
+            total += p.text.as_deref().map_or(0, str::len);
+            match p.place {
+                Place::Brief => {
+                    Passage::parse(&p.path).map_err(|why| format!("{at}: {why}"))?;
+                    if p.path == "end" && p.action != Do::Add {
+                        return Err(format!("{at}: the end passage can only be added to"));
+                    }
+                }
+                Place::Config | Place::Work => {
+                    path_refused(&p.path, p.place).map_err(|why| format!("{at}: {why}"))?;
+                }
+            }
+        }
+        if total > TEXT_LIMIT {
+            return Err(format!(
+                "variant {}: its pieces hold {total} bytes of text, over the {TEXT_LIMIT} a \
+                 variant holds",
+                self.id
+            ));
+        }
+        Ok(())
+    }
+
+    /// The brief passages the variant changes.
+    pub fn passages(&self) -> Passages {
+        Passages(
+            self.at(Place::Brief)
+                .filter_map(|p| {
+                    Passage::parse(&p.path)
+                        .ok()
+                        .map(|which| (which, p.action, p.text.clone().unwrap_or_default()))
+                })
+                .collect(),
+        )
+    }
+}
+
+/// The files a runtime keeps its sign-in in: no piece names one, since a
+/// variant folder never holds a copy.
+const CREDENTIALS: [&str; 2] = [".credentials.json", "auth.json"];
+
+/// The folders a runtime keeps its sessions in, under its config folder: a
+/// variant never moves them, since the readers of usage, limits and resumes
+/// look for the session's transcripts there.
+const SESSION_FOLDERS: [&str; 2] = ["projects", "sessions"];
+
+/// Why `path` cannot be a piece's path, when it cannot.
+fn path_refused(path: &str, place: Place) -> Result<(), String> {
+    if path.trim().is_empty() {
+        return Err("its path is empty".into());
+    }
+    if path.starts_with('/') || path.starts_with('~') || path.contains('\\') {
+        return Err(format!("the path {path} is not relative"));
+    }
+    let parts: Vec<&str> = path.split('/').filter(|s| !s.is_empty() && *s != ".").collect();
+    if parts.is_empty() {
+        return Err("its path names no file".into());
+    }
+    if parts.contains(&"..") {
+        return Err(format!("the path {path} climbs out of its folder with .."));
+    }
+    if place == Place::Config {
+        if let Some(name) = parts.iter().find(|s| CREDENTIALS.contains(s)) {
+            return Err(format!(
+                "{name} holds a sign-in, which a variant never copies or changes"
+            ));
+        }
+        if SESSION_FOLDERS.contains(&parts[0]) {
+            return Err(format!(
+                "{} is a session folder, where the session's transcripts live; a variant must \
+                 not move them out of the reach of the usage, limit and resume readers",
+                parts[0]
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// A passage of the stage brief that a variant can withhold, replace or add
+/// to. The parts the loop's own steps depend on are not passages: the line that
+/// names the issue and its pull requests, the lists of checks, points and
+/// fixes, the commands an agent reports its step with, and the STOP paragraph.
+/// A brief without them leaves its issue stalled, and STOP is a person's way
+/// to halt an agent.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Passage {
+    /// How to record a choice.
+    Choices,
+    /// How to record notes.
+    Notes,
+    /// How a reviewer reads the change.
+    Review,
+    /// The notes heard on the issue.
+    Heard,
+    /// A project's own text for the role, from its `[briefs]`.
+    Project(ProjectId),
+    /// The kept rules.
+    Rules,
+    /// A paragraph before STOP: add only.
+    End,
+}
+
+/// The names of the passages, as docs/configuration.md lists them.
+pub const PASSAGES: [&str; 7] = [
+    "choices",
+    "notes",
+    "review",
+    "heard",
+    "project:ID",
+    "rules",
+    "end",
+];
+
+impl Passage {
+    /// The passage a name stands for, or why it stands for none.
+    pub fn parse(name: &str) -> Result<Self, String> {
+        let list = || PASSAGES.join(", ");
+        match name {
+            "choices" => Ok(Self::Choices),
+            "notes" => Ok(Self::Notes),
+            "review" => Ok(Self::Review),
+            "heard" => Ok(Self::Heard),
+            "rules" => Ok(Self::Rules),
+            "end" => Ok(Self::End),
+            "issue" | "opening" => Err(format!(
+                "{name} is the line that names the issue and its pull requests, which the \
+                 loop's steps depend on and a variant never changes; the passages are {}",
+                list()
+            )),
+            "checks" | "points" | "fixes" => Err(format!(
+                "{name} is a list the agent acts on, which a variant never changes; the \
+                 passages are {}",
+                list()
+            )),
+            "command" | "commands" | "ready" | "report" => Err(format!(
+                "{name} is a command an agent reports its step with, which a variant never \
+                 changes; the passages are {}",
+                list()
+            )),
+            "stop" | "STOP" => Err(format!(
+                "STOP is a person's way to halt an agent, which a variant never changes; the \
+                 passages are {}",
+                list()
+            )),
+            other => match other.strip_prefix("project:") {
+                Some(id) if !id.is_empty() && !id.contains(char::is_whitespace) => {
+                    Ok(Self::Project(ProjectId::new(id)))
+                }
+                _ => Err(format!(
+                    "{other} is not a passage of the brief; the passages are {}",
+                    list()
+                )),
+            },
+        }
+    }
+}
+
+/// The brief passages a variant changes, each with what it does and its text.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Passages(Vec<(Passage, Do, String)>);
+
+impl Passages {
+    /// Whether none is changed.
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
+    /// The text of `which`, which is `original` in the brief as it stands,
+    /// after the variant: nothing when withheld, the replacement when
+    /// replaced, and the original with the added text after it when added to.
+    /// `{issue}` in added or replaced text stands for the issue's id.
+    pub fn shape(&self, which: &Passage, original: String, issue: Option<&str>) -> String {
+        let mut text = original;
+        for (how, new) in self.changes(which, issue) {
+            text = match how {
+                Do::Withhold => String::new(),
+                Do::Replace => paragraph(&new),
+                Do::Add => format!("{text}{}", paragraph(&new)),
+            };
+        }
+        text
+    }
+
+    /// What the variant does to `which`, in order, each with its text where
+    /// `{issue}` stands for the issue's id.
+    pub fn changes(&self, which: &Passage, issue: Option<&str>) -> Vec<(Do, String)> {
+        self.0
+            .iter()
+            .filter(|(p, _, _)| p == which)
+            .map(|(_, how, new)| {
+                let new = match issue {
+                    Some(id) => new.replace("{issue}", id),
+                    None => new.clone(),
+                };
+                (*how, new)
+            })
+            .collect()
+    }
+
+    /// The paragraph a variant adds before STOP, if any.
+    pub fn end(&self, issue: Option<&str>) -> String {
+        self.shape(&Passage::End, String::new(), issue)
+    }
+}
+
+/// `text` as a paragraph that ends with a blank line.
+pub(crate) fn paragraph(text: &str) -> String {
+    let t = text.trim_end();
+    if t.is_empty() {
+        String::new()
+    } else {
+        format!("{t}\n\n")
+    }
+}
+
+/// A variant as an agent started under it, for the record: the variant's id
+/// and, for each piece, where, what and the SHA-256 of its text, never the
+/// text. A session's corpus record names it ([`crate::model::Agent::variant`]).
+#[derive(
+    Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize, schemars::JsonSchema,
+)]
+pub struct VariantUsed {
+    /// The variant's id.
+    pub id: String,
+    /// Its pieces.
+    pub pieces: Vec<PieceUsed>,
+}
+
+/// One piece of a variant an agent started under.
+#[derive(
+    Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize, schemars::JsonSchema,
+)]
+pub struct PieceUsed {
+    /// Where it applied.
+    #[serde(rename = "in")]
+    pub place: Place,
+    /// Its path or passage.
+    pub path: String,
+    /// What it did.
+    #[serde(rename = "do")]
+    pub action: Do,
+    /// The SHA-256 of its text, in hex; none for a withhold.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub digest: Option<String>,
+}
+
+impl VariantUsed {
+    /// The record of `variant`.
+    pub fn of(variant: &Variant) -> Self {
+        Self {
+            id: variant.id.clone(),
+            pieces: variant
+                .pieces
+                .iter()
+                .map(|p| PieceUsed {
+                    place: p.place,
+                    path: p.path.clone(),
+                    action: p.action,
+                    digest: p.text.as_deref().map(digest),
+                })
+                .collect(),
+        }
+    }
+}
+
+/// The SHA-256 of `text`, in hex.
+pub fn digest(text: &str) -> String {
+    Sha256::digest(text.as_bytes())
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
+}
+
+impl World {
+    /// The name of the variant the `variant` setting gives an agent of `role`
+    /// over `scope`'s chain: at each level, nearest first, the role's own
+    /// value before the one for every role. `None` when no level sets one.
+    pub fn variant_for(&self, scope: &Scope, role: Role) -> Option<String> {
+        self.chain(scope).into_iter().find_map(|(_, at)| {
+            self.settings
+                .get(&(at.clone(), Some(role), VARIANT.to_string()))
+                .or_else(|| self.settings.get(&(at.clone(), None, VARIANT.to_string())))
+                .map(|e| e.value.to_string().trim().to_string())
+                .filter(|n| !n.is_empty())
+        })
+    }
+
+    /// The variant an agent of `role` over `scope` runs: the declared one the
+    /// setting names. `None` when none is named, and when the one named is no
+    /// longer declared: the setting is refused for an undeclared name
+    /// ([`World::check_variants`]), so only a removal leaves one, and an agent
+    /// then runs the corpus it would have without the setting.
+    pub fn variant_of(&self, scope: &Scope, role: Role) -> Option<Variant> {
+        let name = self.variant_for(scope, role)?;
+        self.variants.get(&name).cloned()
+    }
+
+    /// The folder `variant`'s config folder is built in for `agent`, when it
+    /// has config or work pieces and the daemon keeps a folder of them
+    /// ([`World::variant_folders`]).
+    pub(crate) fn variant_folder_of(
+        &self,
+        variant: Option<&Variant>,
+        agent: &crate::ids::AgentId,
+    ) -> Option<std::path::PathBuf> {
+        variant
+            .filter(|v| v.takes_folder())
+            .and_then(|_| self.variant_folders.as_ref())
+            .map(|f| f.join(&agent.0))
+    }
+
+    /// Refuses a `variant` value that names a variant the machine file does
+    /// not declare.
+    pub fn check_variants(&self, key: &str, value: &str) -> Result<(), String> {
+        if key != VARIANT {
+            return Ok(());
+        }
+        let name = value.trim();
+        if name.is_empty() {
+            return Err(format!("{key} takes the name of a variant"));
+        }
+        if self.variants.contains_key(name) {
+            return Ok(());
+        }
+        let declared: Vec<&str> = self.variants.keys().map(String::as_str).collect();
+        Err(format!(
+            "{key} names variant {name}, which the machine file does not declare; it declares: {}",
+            if declared.is_empty() {
+                "none".to_string()
+            } else {
+                declared.join(", ")
+            }
+        ))
+    }
+
+    /// Whether an agent started under `last` may be resumed by an agent that
+    /// would run `now`: the same variant by its id and by the digest of each
+    /// piece. A session never carries on under a different corpus.
+    pub(crate) fn same_variant(last: Option<&VariantUsed>, now: Option<&Variant>) -> bool {
+        match (last, now) {
+            (None, None) => true,
+            (Some(last), Some(now)) => *last == VariantUsed::of(now),
+            _ => false,
+        }
+    }
+}
+
+/// The declared variants, by id, as the world keeps them.
+pub type Variants = BTreeMap<String, Variant>;
+
+#[cfg(test)]
+#[path = "variants_tests.rs"]
+mod tests;

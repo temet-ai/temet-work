@@ -77,6 +77,9 @@ pub enum ObjectKey {
     /// An account the machine file declares, by name
     /// ([`World::account_folders`]).
     Account(String),
+    /// A corpus variant the machine file declares, by name
+    /// ([`World::variants`]).
+    Variant(String),
     /// A group.
     Group(GroupId),
     /// A group's investigation.
@@ -170,6 +173,8 @@ pub enum Object {
     Usage(crate::usage::Windows),
     /// [`ObjectKey::Account`].
     Account(crate::model::AccountFolder),
+    /// [`ObjectKey::Variant`].
+    Variant(crate::variants::Variant),
     /// [`ObjectKey::Group`].
     Group(Group),
     /// [`ObjectKey::Investigation`].
@@ -490,6 +495,8 @@ impl World {
             limits: _,
             usage: _,
             account_folders: _,
+            variants: _,
+            variant_folders: _,
             channels: _,
             writes: _,
             notes: _,
@@ -592,6 +599,9 @@ impl World {
         });
         each(&self.account_folders, &mut o, |k, v| {
             (ObjectKey::Account(k.clone()), Object::Account(v.clone()))
+        });
+        each(&self.variants, &mut o, |k, v| {
+            (ObjectKey::Variant(k.clone()), Object::Variant(v.clone()))
         });
         each(&self.groups, &mut o, |k, v| {
             (ObjectKey::Group(k.clone()), Object::Group(v.clone()))
@@ -734,6 +744,9 @@ impl World {
                 }
                 (ObjectKey::Account(k), Object::Account(v)) => {
                     w.account_folders.insert(k, v);
+                }
+                (ObjectKey::Variant(k), Object::Variant(v)) => {
+                    w.variants.insert(k, v);
                 }
                 (ObjectKey::Group(k), Object::Group(v)) => {
                     w.groups.insert(k, v);
@@ -980,6 +993,13 @@ impl Snapshot {
             &now.account_folders,
             |k| ObjectKey::Account(k.clone()),
             |v| Object::Account(v.clone()),
+        );
+        walk(
+            &mut c,
+            &mut old.variants,
+            &now.variants,
+            |k| ObjectKey::Variant(k.clone()),
+            |v| Object::Variant(v.clone()),
         );
         walk(
             &mut c,

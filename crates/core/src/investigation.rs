@@ -337,6 +337,12 @@ impl World {
             .collect();
         let chosen = self.chosen(group, Role::Investigator, None);
         let account = self.start_account(&scope, Role::Investigator, &chosen, &machine);
+        let variant = self.variant_of(&scope, Role::Investigator);
+        let variant_folder = self.variant_folder_of(variant.as_ref(), &investigation.agent);
+        let passages = variant
+            .as_ref()
+            .map(crate::variants::Variant::passages)
+            .unwrap_or_default();
         Some(Launch {
             agent: investigation.agent.clone(),
             group: group.clone(),
@@ -344,6 +350,8 @@ impl World {
             folder: None,
             resume: None,
             account,
+            variant,
+            variant_folder,
             brief: crate::launch::Brief {
                 runtime: chosen.runtime,
                 model: chosen.model,
@@ -367,6 +375,7 @@ impl World {
                         held: Vec::new(),
                         notes: self.brief_notes(&self.group_repos(g), Role::Investigator),
                         issue_notes: Vec::new(),
+                        passages,
                     },
                     &self.kept_rules(),
                 )

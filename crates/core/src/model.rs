@@ -584,6 +584,11 @@ pub struct Agent {
     /// later, since its session's files are in that folder.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub account: Option<AgentAccount>,
+    /// The corpus variant it was started under ([`crate::Event::AgentVariant`]),
+    /// as digests and never text; none for an agent started with its corpus
+    /// as it is, and in older logs. A resume carries on only under the same one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub variant: Option<crate::variants::VariantUsed>,
 }
 
 /// The account an agent was started under: the account's name and its config

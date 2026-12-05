@@ -42,6 +42,7 @@ pub mod stream;
 pub mod text;
 pub mod trial;
 pub mod usage;
+pub mod variants;
 pub mod view;
 pub mod wire;
 pub mod work;
