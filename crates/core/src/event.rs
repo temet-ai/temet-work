@@ -714,6 +714,22 @@ pub enum Event {
         title: String,
         /// The milestone it was filed in, if any.
         milestone: Option<MilestoneId>,
+        /// Each issue it waits for that its tracker did not link it to, with
+        /// why; the issue stays filed without the link.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        unlinked: Vec<(IssueId, String)>,
+    },
+    /// temet-work linked `issue` in its tracker as blocked by `on`, at `at_ms`:
+    /// the issue waits for `on` from now on. A sync whose list was read before
+    /// the link, or before the tracker lists it, does not drop it for a while
+    /// ([`crate::World::links_made`]).
+    DependencyLinked {
+        /// The issue that waits.
+        issue: IssueId,
+        /// The issue it waits for.
+        on: IssueId,
+        /// When the link was made, in milliseconds since the Unix epoch.
+        at_ms: u64,
     },
     /// An investigator said its investigation is done.
     Investigated {
@@ -984,6 +1000,7 @@ kinds!(
     PullConflicts,
     InvestigationStarted,
     IssueFiled,
+    DependencyLinked,
     Investigated,
     InvestigationEnded,
     PullBranch,

@@ -387,6 +387,7 @@ fn index(c: &Command) -> usize {
         Command::RenewLease { .. } => 53,
         Command::GiveLease { .. } => 54,
         Command::Leases { .. } => 55,
+        Command::Depend { .. } => 56,
     }
 }
 
@@ -487,6 +488,7 @@ fn commands() -> Vec<Command> {
             title: "Oil the gate".into(),
             body: String::new(),
             milestone: None,
+            depends_on: Vec::new(),
         },
         Command::Investigated {
             group: GroupId::new("night-watch"),
@@ -653,6 +655,10 @@ fn commands() -> Vec<Command> {
             epoch: 1,
         },
         Command::Leases { project: watch() },
+        Command::Depend {
+            issue: issue(),
+            on: vec![IssueId::new("watch", "1")],
+        },
     ]
 }
 

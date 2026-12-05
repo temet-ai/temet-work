@@ -9,8 +9,8 @@ pub trait Harness {
     /// A project with open issues and at least one open milestone.
     fn project(&self) -> String;
 
-    /// An issue the contract may comment on, close and reopen, when the
-    /// harness allows writes. A live tracker's harness answers `None`: the
+    /// An issue the contract may retitle, link as blocked by another open
+    /// issue, comment on, close and reopen, when the harness allows writes. A live tracker's harness answers `None`: the
     /// contract never changes a real project.
     fn writable_issue(&self) -> Option<String>;
 
@@ -123,6 +123,31 @@ pub fn check(tracker: &dyn Tracker, harness: &dyn Harness) -> Result<(), String>
             block_on(tracker.retitle(&project, "999999999", title)).is_err(),
             "retitling an issue the tracker does not have is an error",
         )?;
+        let other = retitled
+            .iter()
+            .find(|i| i.key != key)
+            .map(|i| i.key.clone())
+            .ok_or("the project lists an open issue besides the writable one, to link it to")?;
+        if tracker.links() {
+            block_on(tracker.block(&project, &key, &other)).map_err(|e| format!("block: {e}"))?;
+            let linked = block_on(tracker.issues(&project))
+                .map_err(|e| format!("issues after block: {e}"))?;
+            ensure(
+                linked
+                    .iter()
+                    .any(|i| i.key == key && i.depends_on.contains(&other)),
+                "a linked issue is then listed as depending on the issue it is blocked by",
+            )?;
+            ensure(
+                block_on(tracker.block(&project, &key, &other)).is_ok(),
+                "linking an issue to one it is blocked by already counts as linked",
+            )?;
+        } else {
+            ensure(
+                block_on(tracker.block(&project, &key, &other)).is_err(),
+                "a tracker that says it does not link issues refuses a link",
+            )?;
+        }
         block_on(tracker.comment(&project, &key, "contract check"))
             .map_err(|e| format!("comment: {e}"))?;
         block_on(tracker.close(&project, &key)).map_err(|e| format!("close: {e}"))?;

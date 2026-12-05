@@ -568,6 +568,19 @@ pub enum Command {
         /// Its milestone; the last of the group's when none is named.
         #[serde(default)]
         milestone: Option<String>,
+        /// The issues it waits for, linked in its tracker as blocking it once it
+        /// is filed.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        depends_on: Vec<IssueId>,
+    },
+    /// Links an issue in its tracker as blocked by each of `on`, so it waits for
+    /// them: a person's, or the refiner's or author's working on the issue. The
+    /// world takes the links in as soon as they are made.
+    Depend {
+        /// The issue that waits.
+        issue: IssueId,
+        /// The issues it waits for.
+        on: Vec<IssueId>,
     },
     /// An investigator says its group's investigation is done.
     Investigated {
@@ -747,6 +760,7 @@ impl Command {
             | Self::Choose { issue, .. }
             | Self::Move { issue, .. }
             | Self::Refine { issue, .. }
+            | Self::Depend { issue, .. }
             | Self::Assign { issue, .. }
             | Self::Unassign { issue, .. } => Some(issue),
         }
@@ -1391,6 +1405,7 @@ impl World {
             title,
             body,
             milestone,
+            depends_on,
         } = command
         else {
             return Err(format!("{} is not file", command.name()));
@@ -1450,6 +1465,15 @@ impl World {
                 closed.id, closed.title
             ));
         }
+        for on in depends_on {
+            self.may_wait_for(on)?;
+        }
+        let mut depends: Vec<IssueId> = Vec::with_capacity(depends_on.len());
+        for on in depends_on {
+            if !depends.contains(on) {
+                depends.push(on.clone());
+            }
+        }
         Ok(Effect::File {
             group: group.id.clone(),
             agent: by.cloned().unwrap_or_else(|| AgentId::new(PERSON)),
@@ -1457,7 +1481,90 @@ impl World {
             title: title.to_string(),
             body: body.clone(),
             milestone,
+            depends_on: depends,
         })
+    }
+
+    /// Why an issue may not be linked as waiting for `on`: its project or area
+    /// is not configured, so no tracker can name it.
+    fn may_wait_for(&self, on: &IssueId) -> Result<(), String> {
+        if self.projects.contains_key(&on.project) || self.areas.contains_key(&on.project) {
+            return Ok(());
+        }
+        Err(format!(
+            "{on} is in {}, which is no configured project or area",
+            on.project
+        ))
+    }
+
+    /// The links a `depend` command becomes, one effect for each issue the
+    /// issue does not wait for yet, or why it is refused. A person may link any
+    /// open issue; an agent only the issue it works on as its refiner or
+    /// author, or, as a running investigator, an issue its investigation filed
+    /// (to make a link its filing could not). An issue cannot wait for itself,
+    /// and each issue it waits for is in a configured project or area. None
+    /// when it waits for all of them already.
+    pub fn depending(
+        &self,
+        by: Option<&AgentId>,
+        command: &Command,
+    ) -> Result<Vec<Effect>, String> {
+        let Command::Depend { issue, on } = command else {
+            return Err(format!("{} is not depend", command.name()));
+        };
+        if let Some(by) = by {
+            let whose = format!(
+                "depend on {issue} is a person's, its refiner's or author's, or the running \
+                 investigator's that filed it"
+            );
+            let agent = self
+                .agents
+                .get(by)
+                .ok_or_else(|| format!("{whose}: {by} is not an agent this daemon started"))?;
+            let filed = agent.role == Role::Investigator
+                && self
+                    .investigating(&agent.group)
+                    .is_some_and(|i| i.agent == *by && !i.done && i.filed.contains(issue));
+            let works = (matches!(agent.role, Role::Refiner | Role::Author)
+                && agent.works_on(issue)
+                && Self::taken_off(agent, issue).is_none())
+                || filed;
+            if !works {
+                return Err(format!(
+                    "{whose}: {by} is the {} of {}",
+                    agent.role.name(),
+                    agent
+                        .issue
+                        .as_ref()
+                        .map_or_else(|| agent.group.to_string(), ToString::to_string)
+                ));
+            }
+        }
+        let i = self
+            .issues
+            .get(issue)
+            .ok_or_else(|| format!("there is no issue {issue}"))?;
+        if i.stage == Stage::Done {
+            return Err(format!("{issue} is done; it waits for nothing"));
+        }
+        if on.is_empty() {
+            return Err(format!("depend names no issue for {issue} to wait for"));
+        }
+        let mut effects = Vec::new();
+        for o in on {
+            if o == issue {
+                return Err(format!("{issue} cannot wait for itself"));
+            }
+            self.may_wait_for(o)?;
+            let new = Effect::BlockedBy {
+                issue: issue.clone(),
+                on: o.clone(),
+            };
+            if !i.depends_on.contains(o) && !effects.contains(&new) {
+                effects.push(new);
+            }
+        }
+        Ok(effects)
     }
 
     /// The event a command becomes, or why the loop refuses it. A command that
@@ -1544,6 +1651,12 @@ impl World {
             // through `World::filing`, not as an event of its own.
             Command::File { .. } => {
                 self.filing(by, command)?;
+                return Ok(None);
+            }
+            // So does a link: the daemon carries it out through
+            // `World::depending`, and the tracker part reports the issue synced.
+            Command::Depend { .. } => {
+                self.depending(by, command)?;
                 return Ok(None);
             }
             Command::Investigated { group } => {
@@ -2371,6 +2484,118 @@ mod tests {
             model: None,
             session_id: None,
         }
+    }
+
+    fn depend(on: &[&str]) -> Command {
+        Command::Depend {
+            issue: issue(),
+            on: on.iter().map(|k| IssueId::new("ankh", *k)).collect(),
+        }
+    }
+
+    /// `refining`, with ankh a configured project that has an issue 2, on
+    /// which ankh#1 already waits, and an issue 3.
+    fn depending_world() -> World {
+        let mut w = refining();
+        for e in [
+            Event::ProjectAdded {
+                project: ProjectId::new("ankh"),
+                tracker: "fake".into(),
+                name: "city/ankh".into(),
+                code_host: None,
+                repo: None,
+            },
+            Event::IssueSynced {
+                issue: issue(),
+                title: "Mend the clock".into(),
+                milestone: None,
+                depends_on: vec![IssueId::new("ankh", "2")],
+                order: 1,
+                closed: false,
+            },
+        ] {
+            w.apply(&e);
+        }
+        w
+    }
+
+    #[test]
+    fn depend_links_each_issue_not_waited_for_yet_and_becomes_no_event() {
+        let w = depending_world();
+        let blocked_by = |k: &str| Effect::BlockedBy {
+            issue: issue(),
+            on: IssueId::new("ankh", k),
+        };
+        assert_eq!(
+            w.depending(None, &depend(&["2", "3", "3", "4"])),
+            Ok(vec![blocked_by("3"), blocked_by("4")])
+        );
+        assert_eq!(w.depending(None, &depend(&["2"])), Ok(vec![]));
+        // The links are the tracker's to make: the command logs nothing itself.
+        assert_eq!(w.events(None, &depend(&["3"])), Ok(vec![]));
+    }
+
+    #[test]
+    fn depend_is_a_persons_or_the_refiners_or_authors_on_that_issue() {
+        let w = depending_world();
+        for by in ["refiner-1", "author-1"] {
+            assert!(
+                w.depending(Some(&AgentId::new(by)), &depend(&["3"]))
+                    .is_ok(),
+                "{by}"
+            );
+        }
+        let reviewer = w
+            .depending(Some(&AgentId::new("reviewer-1")), &depend(&["3"]))
+            .expect_err("a reviewer");
+        assert_eq!(
+            reviewer,
+            "depend on ankh#1 is a person's, its refiner's or author's, or the running \
+             investigator's that filed it: reviewer-1 is the reviewer of ankh#1"
+        );
+        let other = w
+            .depending(Some(&AgentId::new("author-2")), &depend(&["3"]))
+            .expect_err("another issue's author");
+        assert!(
+            other.contains("author-2 is the author of ankh#2"),
+            "{other}"
+        );
+        let stranger = w
+            .depending(Some(&AgentId::new("author-9")), &depend(&["3"]))
+            .expect_err("not started");
+        assert!(
+            stranger.contains("not an agent this daemon started"),
+            "{stranger}"
+        );
+    }
+
+    #[test]
+    fn depend_is_refused_on_itself_an_unknown_project_or_issue_and_nothing_named() {
+        let w = depending_world();
+        assert_eq!(
+            w.depending(None, &depend(&["1"])),
+            Err("ankh#1 cannot wait for itself".into())
+        );
+        assert_eq!(
+            w.depending(None, &depend(&[])),
+            Err("depend names no issue for ankh#1 to wait for".into())
+        );
+        let elsewhere = Command::Depend {
+            issue: issue(),
+            on: vec![IssueId::new("klatch", "4")],
+        };
+        assert_eq!(
+            w.depending(None, &elsewhere),
+            Err("klatch#4 is in klatch, which is no configured project or area".into())
+        );
+        let unknown = Command::Depend {
+            issue: IssueId::new("ankh", "9"),
+            on: vec![issue()],
+        };
+        assert_eq!(
+            w.depending(None, &unknown),
+            Err("there is no issue ankh#9".into())
+        );
     }
 
     /// The agent whose step the command is, on ankh#1.

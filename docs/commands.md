@@ -60,8 +60,9 @@ without the app gets the list of commands that `temet-work help` prints.
 | `temet-work start ISSUE` | a person only: agents start on the issue again; the agent a person stopped stays stopped | any, while a person has stopped an agent of it and not started it since |
 | `temet-work assign ISSUE AGENT` | a person only: moves AGENT, a running refiner, reviewer or arbiter of the issue's group now on another issue of the same project, onto ISSUE; the agent of that role ISSUE had is unassigned and stopped, and the issue AGENT left gets a fresh one (see "Assigning an agent") | refining for a refiner, in review with no approval in for a reviewer, with the arbiter with no ruling in for an arbiter; not while paused |
 | `temet-work unassign ISSUE AGENT` | a person only: takes AGENT, of any role but the investigator, off ISSUE and stops its session at once; ISSUE gets a fresh agent of that role once it has ended, if its stage still needs one (see "Assigning an agent") | any, paused too |
-| `temet-work file PROJECT TITLE BODY [--milestone M]` | only the investigator of a group whose investigation is running, for a project or area its group takes issues from; `BODY` `-` reads it from standard input. The reply names the new issue and how a "Depends on" line names it | no issue: while the group's investigation runs. The milestone is the last in the group's list when none is named; one the group does not take is refused, and a group with no milestones files with none. A title an open issue of that project already has is refused, and so is the title of an issue a person closed in that project (one the loop did not close after its merge, with none of its pull requests merged); the reply names the issue |
+| `temet-work file PROJECT TITLE BODY [--milestone M] [--depends-on ISSUE]...` | only the investigator of a group whose investigation is running, for a project or area its group takes issues from; `BODY` `-` reads it from standard input. Each `--depends-on ISSUE` (as `project#key`, in a configured project or area) links the new issue in its tracker as blocked by that one once it is filed. A tracker that does not link issues (GitLab, Jira) gets them instead on a line `Depends on #1, owner/repo#4` at the end of BODY, which it reads them from. A link the tracker does not make is said in the reply with why and the `temet-work depend` that retries it, and the issue stays filed. The reply names the new issue, the issues it is blocked by, and the `--depends-on` a later issue that waits for it is filed with | no issue: while the group's investigation runs. The milestone is the last in the group's list when none is named; one the group does not take is refused, and a group with no milestones files with none. A title an open issue of that project already has is refused, and so is the title of an issue a person closed in that project (one the loop did not close after its merge, with none of its pull requests merged); the reply names the issue |
 | `temet-work investigated GROUP` | only the investigator of GROUP whose investigation is running: the investigation ends and the investigator's session is stopped | no issue: while GROUP's investigation runs |
+| `temet-work depend ISSUE ON [ON...]` | a person, the refiner or author working on ISSUE, or the running investigator whose investigation filed ISSUE (to retry a link its filing could not make): links ISSUE in its tracker as blocked by each ON (`project#key`, in a configured project or area), one after the other. A link holds ISSUE's author start until the issues it waits for are done, and changes nothing once its author has started. The world has each link as soon as the tracker has made it, not at the next sync, and a sync whose list lacks it keeps it until a list includes it or ten minutes have passed, so a list read before the link cannot drop it. An ON it waits for already is left as it is, and a depend that adds none answers that nothing changed. ISSUE itself as ON is refused. The reply names the links made and, for each the tracker did not make, why; a depend whose links all failed is refused. GitHub makes the link, and one it has already counts as made; GitLab and Jira say they cannot | any stage but done |
 | `temet-work set TARGET [--role ROLE] KEY VALUE` | a person; a refiner for the task level of the issue it refines, except `runtime`, `runner`, `permission`, `review_rounds`, `ci`, `investigate`, `setup`, `brief`, `webhook_channel` and `notify`, which only a person sets; a refiner's `model` and `effort` are recorded for the author, and refused for another role. `runtime`, `model` and `effort` are taken for one issue only, since otherwise they come from the groups' agents. `--role` is for the settings that take a role (`docs/settings.md`, Roles) | any for a person; refining for a refiner |
 | `temet-work unset TARGET [--role ROLE] KEY` | the same, `--role` included | any for a person; refining for a refiner |
 | `temet-work settings TARGET [--role ROLE]` | anyone | any |
@@ -94,6 +95,9 @@ issue's stage, so a wrong sender is told whose step it is, not what stage the is
 - `file` and `investigated` belong to a group's running investigator, which works for its
   group and on no issue. A person, another agent, or an investigator whose investigation
   has ended is refused with the reason; a person files issues in the tracker itself.
+- `depend` is a person's, the refiner's or author's working on the issue it links, and the
+  running investigator's on an issue its investigation filed. Any other agent is refused with
+  the role and issue it has.
 - `hold`, `resume`, `move`, `refine`, `stop`, `start`, `assign` and `unassign` are a
   person's alone, as `overturn` and `proposal` are. An agent is refused, even with its own secret: it
   finishes its step, a refiner sends its plan with `plan`, and a person stops agents from
@@ -123,7 +127,7 @@ itself is in no log, reply, status or issue text.
   no digest in the log and is taken by its id until it ends.
 - A command that names no agent is a person's. It may read from anywhere. A command that
   changes something (`rule`, `overturn`, `proposal` with `keep`, `drop` or `trial`, `hold`, `resume`, `move`,
-  `refine`, `stop`, `start`, `assign`, `unassign`, `set` and `unset`) is refused when it
+  `refine`, `depend`, `stop`, `start`, `assign`, `unassign`, `set` and `unset`) is refused when it
   carries an agent's secret, and done only when it carries the person token. This holds on
   the local socket, through `temet-work relay` and over TCP, on Linux and on macOS; the
   daemon reads no process.
@@ -269,8 +273,8 @@ standard input and output, for an agent's MCP client. At `read`, the default, it
 `status`, `issue`, `closed`, `screen`, `settings`, `timeline`, `decisions`, `notes`,
 `change`, `show`, `search` and `ci`, each answering with its command's text; `act` adds
 `note`, `plan`, `ready`, `review`, `rule`, `choose`, `overturn`, `proposal`, `hold`, `resume`,
-`move`, `refine`, `stop`, `start`, `assign`, `unassign`, `file`, `investigated`, `set` and
-`unset`. A tool above the server's level is not listed, and calling it is refused.
+`move`, `refine`, `depend`, `stop`, `start`, `assign`, `unassign`, `file`, `investigated`,
+`set` and `unset`. A tool above the server's level is not listed, and calling it is refused.
 
 `temet-work parts` prints the version and the parts compiled in, without asking the
 daemon.

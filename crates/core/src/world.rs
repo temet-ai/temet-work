@@ -307,6 +307,12 @@ pub struct World {
     /// events and not kept. `None` for a lone daemon, which writes and
     /// decides everything.
     pub claims: Option<crate::claims::Claims>,
+    /// When temet-work linked each issue as blocked by another, by (issue, the
+    /// issue it waits for), from [`Event::DependencyLinked`]: what the tracker
+    /// part keeps against a sync whose list lacks the link yet. Built from the
+    /// events this daemon applied and not kept, so a restart forgets them,
+    /// which only ends that wait early.
+    pub links_made: BTreeMap<(IssueId, IssueId), u64>,
 }
 
 /// When each issue last changed: the time of the last event after which its
@@ -1787,6 +1793,14 @@ impl World {
                         group: group.clone(),
                     });
                 }
+            }
+            Event::DependencyLinked { issue, on, at_ms } => {
+                if let Some(i) = self.issues.get_mut(issue)
+                    && !i.depends_on.contains(on)
+                {
+                    i.depends_on.push(on.clone());
+                }
+                self.links_made.insert((issue.clone(), on.clone()), *at_ms);
             }
             Event::IssueFiled {
                 group,
