@@ -1221,7 +1221,7 @@ changes and the command is refused with what changed:
 {"by":null,"command":{"command":"change_step","issue":{"project":"ankh","key":"6"},"step":1,"set":{"acted":true},"expect":1}}
 {"reply":"refused","why":"step 1 of ankh#6 is at version 2, not 1"}
 {"by":null,"command":{"command":"start_step","issue":{"project":"ankh","key":"6"},"stage":"plan","kind":"session","machine":"morpork","body":{},"again":true,"expect":0}}
-{"reply":"refused","why":"the last session step of stage plan on ankh#6 is 1, not 0"}
+{"reply":"refused","why":"the last step of stage plan on ankh#6 is 1, not 0"}
 ```
 
 Without `expect` the rules above hold as they are. The daemon that holds the issue's claim

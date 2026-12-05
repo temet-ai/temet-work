@@ -635,10 +635,7 @@ fn a_start_is_refused_unless_the_stages_last_step_is_the_one_the_client_read() {
     started(&mut w, &start(&six, "review", "morpork", false));
     let steps = w.steps.clone();
     let why = run(&mut w, &with(0, true)).expect_err("refused");
-    assert_eq!(
-        why,
-        "the last session step of stage plan on ankh#6 is 1, not 0"
-    );
+    assert_eq!(why, "the last step of stage plan on ankh#6 is 1, not 0");
     assert_eq!(w.steps, steps, "a refused start changes nothing");
     assert_eq!(started(&mut w, &with(1, true)).step, 3);
 }
@@ -720,7 +717,7 @@ fn two_seats_of_one_stage_each_start_a_step_and_a_seat_starts_one_at_a_time() {
     .expect_err("refused");
     assert_eq!(
         why,
-        "the last session step of stage review, seat reviewer-1 on ankh#6 is 1, not 2"
+        "the last step of stage review, seat reviewer-1 on ankh#6 is 1, not 2"
     );
     let three = started(
         &mut w,
@@ -750,6 +747,18 @@ fn a_stages_check_is_no_second_start_of_its_session() {
     assert_eq!(
         (check.step, check.kind, check.seat),
         (2, StepKind::Command, None)
+    );
+    // A stale read of the check's steps is refused in the words TemeT knows.
+    end(&mut w, &six, 2);
+    w.clock.now_ms = T0 + STEP_LEASE_MS;
+    let why = run(
+        &mut w,
+        &start_in(&six, "implement", None, StepKind::Command, Some(0)),
+    )
+    .expect_err("refused");
+    assert_eq!(
+        why,
+        "the last step of stage implement on ankh#6, of its command steps, is 2, not 0"
     );
 }
 

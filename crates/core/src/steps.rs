@@ -462,13 +462,15 @@ impl World {
         if let Some(expect) = *expect
             && expect != last
         {
+            // TemeT knows a start from a stale read by this opening, "the
+            // last step of stage ", so the kind of a command comes after it.
             return Err(format!(
-                "the last {} step of stage {} on {issue} is {last}, not {expect}",
-                match kind {
-                    crate::model::StepKind::Session => "session",
-                    crate::model::StepKind::Command => "command",
-                },
+                "the last step of stage {} on {issue}{} is {last}, not {expect}",
                 stage_seat(stage, seat.as_deref()),
+                match kind {
+                    crate::model::StepKind::Session => "",
+                    crate::model::StepKind::Command => ", of its command steps,",
+                },
             ));
         }
         if let Some(running) = of_stage().find(|s| self.holds(s, now_ms)) {
