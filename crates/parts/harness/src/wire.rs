@@ -24,19 +24,8 @@ pub const MINOR: u32 = 1;
 
 /// The trait methods no request names: the runtime's id; whether it is the
 /// build's default, which the build decides; and its input box check, a
-/// function the part that runs terminals calls on a screen's text; and the four
-/// methods that build a corpus variant's config folder (`takes_corpus`,
-/// `corpus_layout`, `variant_edits`, `credential_var`), which a runtime from
-/// another process takes none of: its start with a config or work piece fails.
-pub const IN_PROCESS: &[&str] = &[
-    "id",
-    "is_default",
-    "input_check",
-    "takes_corpus",
-    "corpus_layout",
-    "variant_edits",
-    "credential_var",
-];
+/// function the part that runs terminals calls on a screen's text.
+pub const IN_PROCESS: &[&str] = &["id", "is_default", "input_check"];
 
 /// A call to a runtime, by its method's name.
 #[derive(
