@@ -61,8 +61,17 @@ else
 fi
 
 # Cargo plugins that compile run their builds through $CARGO, the real cargo, past the wrapper.
+# A plugin can be anywhere on PATH (Homebrew puts cargo-nextest in /opt/homebrew/bin on macOS).
+plugin_installed() {
+  local d
+  [[ -x "$HOME/.cargo/bin/$1" ]] && return 0
+  while IFS= read -r d; do
+    [[ -n "$d" && "$d" != "$HOME/.local/bin" && -x "$d/$1" ]] && return 0
+  done <<< "${PATH//:/$'\n'}"
+  return 1
+}
 for plugin in cargo-nextest cargo-insta cargo-llvm-lines cargo-sqlx cargo-zigbuild; do
-  [[ -x "$HOME/.cargo/bin/$plugin" ]] || continue
+  plugin_installed "$plugin" || continue
   dst="$HOME/.local/bin/$plugin"
   if [[ -e "$dst" ]] && ! grep -q 'build-gate/install' "$dst" 2>/dev/null; then
     echo "build-gate: ${dst} exists and was not written by a build-gate installer; ${plugin} is not gated" >&2
