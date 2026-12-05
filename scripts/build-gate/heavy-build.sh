@@ -245,8 +245,10 @@ heavy_build_can_govern() {
 }
 
 # heavy_build_govern <pid>: while <pid> lives, keeps build-work.slice's MemoryHigh at what it
-# uses plus what is available minus the floor (1024 MB at least), so work builds give memory back
-# before available memory falls under the floor.
+# uses plus what is available minus the floor (256 MB at least), so work builds give memory back
+# before available memory falls under the floor. With a 1024 MB minimum, a 5.4 GB deploy build
+# beside two work builds took available memory 470 MB under the floor for 26 s (5 Dec 2026) while
+# the work builds sat at the minimum; at 256 MB they are held back nearly to a stop instead.
 heavy_build_govern() {
     local watch="$1" slice floor total cg cur avail target high gap
     slice="$(heavy_build_slice_for work)"
@@ -258,7 +260,7 @@ heavy_build_govern() {
             cur=$(( $(cat "${cg}/memory.current") / 1048576 ))
             avail="$(heavy_build_available_mb)"
             target=$(( cur + avail - floor ))
-            (( target < 1024 )) && target=1024
+            (( target < 256 )) && target=256
             (( target > total )) && target="${total}"
             high="$(cat "${cg}/memory.high")"
             if [[ "${high}" == max ]]; then high=$(( total * 2 )); else high=$(( high / 1048576 )); fi
