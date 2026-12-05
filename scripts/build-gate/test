@@ -93,6 +93,9 @@ eq "+toolchain and flags before the subcommand" "test" "$(heavy_build_subcommand
 eq "--config takes a value" "clippy" "$(heavy_build_subcommand --config 'build.jobs=2' clippy)"
 eq "no subcommand" "" "$(heavy_build_subcommand --version)"
 heavy_build_is_heavy install && ok "install is a heavy build" || bad "install is a heavy build"
+for alias in b c t; do
+  heavy_build_is_heavy "$alias" && ok "cargo's alias $alias is a heavy build" || bad "cargo's alias $alias is a heavy build"
+done
 heavy_build_is_heavy run && bad "run is exempt (it would hold a slot while the program runs)" \
   || ok "run is exempt (it would hold a slot while the program runs)"
 
@@ -111,7 +114,19 @@ out="$(shim +stable check -p x)"
   || bad "a heavy subcommand runs holding a slot, past the shim on PATH twice" "$out"
 eq "BUILD_GATE=off skips the gate" "real::test" "$(BUILD_GATE=off shim test)"
 eq "inside a held build the shim passes through" "real:9:build" "$(BUILD_GATE_HELD=9 shim build)"
-eq "no gate installed: plain cargo" "real::check" "$(HOME="$scratch/nohome" PATH="$shim_path" cargo check)"
+out="$(HOME="$scratch/nohome" PATH="$shim_path" cargo check 2>&1)"
+[[ "$out" == *"runs without the build gate"* && "$out" == *"real::check" ]] \
+  && ok "no gate installed: plain cargo, and it says so" || bad "no gate installed: plain cargo, and it says so" "$out"
+
+# ── a cargo plugin that compiles ────────────────────────────────────────────
+printf '#!/bin/sh\necho "plug:${BUILD_GATE_HELD:-}:$*"\n' > "$scratch/realbin/cargo-fakeplug"
+chmod +x "$scratch/realbin/cargo-fakeplug"
+cp "$root/scripts/build-gate/cargo-plugin" "$scratch/shimbin/cargo-fakeplug"
+plug() { HOME="$home" PATH="$shim_path" BUILD_GATE_DIR="$scratch/shim" cargo-fakeplug "$@"; }
+out="$(plug test -p x)"
+[[ "$out" =~ ^plug:[0-9]+:test\ -p\ x$ ]] && ok "a plugin runs holding a slot, past its wrapper on PATH twice" \
+  || bad "a plugin runs holding a slot, past its wrapper on PATH twice" "$out"
+eq "inside a held build a plugin passes through" "plug:9:test" "$(BUILD_GATE_HELD=9 plug test)"
 
 # ── the installer ───────────────────────────────────────────────────────────
 ihome="$scratch/ihome"
@@ -127,6 +142,15 @@ printf '#!/bin/sh\n# not ours\n' > "$ihome/.local/bin/cargo"
 out="$(inst)"
 [[ "$out" == *"was not written by a build-gate installer"* && "$(cat "$ihome/.local/bin/cargo")" == *"not ours"* ]] \
   && ok "a ~/.local/bin/cargo it did not write is left alone" || bad "a ~/.local/bin/cargo it did not write is left alone" "$out"
+
+[[ ! -e "$ihome/.local/bin/cargo-nextest" ]] && ok "no plugin wrapper without the plugin" \
+  || bad "no plugin wrapper without the plugin"
+mkdir -p "$ihome/.cargo/bin"
+printf '#!/bin/sh\n' > "$ihome/.cargo/bin/cargo-nextest"
+chmod +x "$ihome/.cargo/bin/cargo-nextest"
+out="$(inst)"
+[[ "$out" == *"installed $ihome/.local/bin/cargo-nextest"* && -x "$ihome/.local/bin/cargo-nextest" ]] \
+  && ok "a plugin in ~/.cargo/bin gets the wrapper" || bad "a plugin in ~/.cargo/bin gets the wrapper" "$out"
 
 # ── an earlier installer's files ───────────────────────────────────────────
 printf '#!/bin/sh\n# Installed by scripts/install-build-gate\n' > "$ihome/.local/bin/cargo"

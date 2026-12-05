@@ -4,7 +4,11 @@
 #   ~/.local/share/temet-work/build-gate.sh   the gate (heavy-build.sh), for build scripts to source
 #   ~/.local/bin/cargo                        plain cargo through the gate (cargo, in this folder);
 #                                             ~/.local/bin has to come before ~/.cargo/bin on PATH
+#   ~/.local/bin/cargo-<plugin>               the same for each cargo plugin that compiles, when
+#                                             it is in ~/.cargo/bin (cargo-plugin, in this folder)
 #   ~/.config/systemd/user/build*.slice       the slices builds run in (Linux with a user manager)
+#   ~/.config/environment.d/50-build-gate.conf  ~/.local/bin first for services the user manager
+#                                             starts (Linux)
 # It writes only what differs and says what it changed. It replaces a ~/.local/bin/cargo only
 # when an earlier build-gate installer wrote it, and removes the copy of the gate such an earlier
 # installer left in ~/.local/share/mike. Run it again from a checkout after pulling.
@@ -56,6 +60,24 @@ else
   put "$here/cargo" "$shim" 755 || true
 fi
 
+# Cargo plugins that compile run their builds through $CARGO, the real cargo, past the wrapper.
+for plugin in cargo-nextest cargo-insta cargo-llvm-lines cargo-sqlx cargo-zigbuild; do
+  [[ -x "$HOME/.cargo/bin/$plugin" ]] || continue
+  dst="$HOME/.local/bin/$plugin"
+  if [[ -e "$dst" ]] && ! grep -q 'build-gate/install' "$dst" 2>/dev/null; then
+    echo "build-gate: ${dst} exists and was not written by a build-gate installer; ${plugin} is not gated" >&2
+    stale=1
+  else
+    put "$here/cargo-plugin" "$dst" 755 || true
+  fi
+done
+
+# Only a shell whose PATH has ~/.local/bin before ~/.cargo/bin finds the wrapper.
+first="$(grep -m1 -xE "$HOME/\.local/bin|$HOME/\.cargo/bin" <<< "${PATH//:/$'\n'}" || true)"
+if [[ "$first" == "$HOME/.cargo/bin" ]]; then
+  echo "build-gate: this shell's PATH has ~/.cargo/bin before ~/.local/bin, so its plain cargo skips the gate" >&2
+fi
+
 if [[ "$(uname -s)" == Linux ]] && command -v systemctl >/dev/null 2>&1 \
   && systemctl --user show-environment >/dev/null 2>&1; then
   units="$HOME/.config/systemd/user"
@@ -64,6 +86,14 @@ if [[ "$(uname -s)" == Linux ]] && command -v systemctl >/dev/null 2>&1 \
   done
   if (( slices_changed )); then
     systemctl --user daemon-reload
+  fi
+  # Services the user manager starts (terminal multiplexers, agent daemons) pass their PATH to
+  # every agent and script under them; environment.d puts ~/.local/bin first for them. A service
+  # already running keeps the PATH it started with until it restarts.
+  if put "$here/50-build-gate.conf" "$HOME/.config/environment.d/50-build-gate.conf" 644; then
+    manager_path="$(systemctl --user show-environment | sed -n 's/^PATH=//p')"
+    systemctl --user set-environment "PATH=$HOME/.local/bin:${manager_path}"
+    echo "build-gate: services the user manager starts from now on put ~/.local/bin first"
   fi
 fi
 

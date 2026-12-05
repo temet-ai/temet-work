@@ -1,0 +1,30 @@
+#!/usr/bin/env bash
+# cargo-<plugin> — a cargo plugin that compiles, through the machine's build gate.
+# scripts/build-gate/install (temet-work) installs this under the name of each such plugin found
+# in ~/.cargo/bin (cargo-nextest, cargo-insta, cargo-llvm-lines, cargo-sqlx, cargo-zigbuild) as
+# ~/.local/bin/cargo-<plugin>. cargo finds plugins on PATH, and a plugin's own builds run through
+# $CARGO, the real cargo, so the cargo wrapper never sees them: `cargo insta test`, `cargo sqlx
+# prepare` and a script that runs cargo-nextest directly all come here instead. Inside a build
+# that holds a slot, or with BUILD_GATE=off, it runs the real plugin as it is.
+self="${BASH_SOURCE[0]}"
+name="${0##*/}"
+real=""
+IFS=: read -r -a plugin_gate_dirs <<< "${PATH}"
+for d in "${plugin_gate_dirs[@]}"; do
+  if [[ -n "${d}" && -x "${d}/${name}" && ! "${d}/${name}" -ef "${self}" ]]; then
+    real="${d}/${name}"
+    break
+  fi
+done
+if [[ -z "${real}" && -x "${HOME}/.cargo/bin/${name}" ]]; then real="${HOME}/.cargo/bin/${name}"; fi
+if [[ -z "${real}" ]]; then
+  echo "${name}: no ${name} on PATH besides ${self}" >&2
+  exit 127
+fi
+lib="${HOME}/.local/share/temet-work/build-gate.sh"
+if [[ -n "${BUILD_GATE_HELD:-}" || "${BUILD_GATE:-}" == off || ! -r "${lib}" ]]; then
+  exec "${real}" "$@"
+fi
+# shellcheck source=heavy-build.sh
+source "${lib}"
+heavy_build_run "${BUILD_GATE_CLASS:-work}" "${real}" "$@"

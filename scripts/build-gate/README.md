@@ -13,10 +13,19 @@ scripts/build-gate/install           # again after pulling; --check reports what
 ```
 
 It installs the gate as `~/.local/share/temet-work/build-gate.sh`, a `cargo` wrapper as
-`~/.local/bin/cargo`, and on Linux the slices `build.slice`, `build-work.slice` and
-`build-deploy.slice` in `~/.config/systemd/user`. `~/.local/bin` has to come before
-`~/.cargo/bin` on PATH. `scripts/build-gate/test` checks the gate, the wrapper and the
-installer in a scratch folder.
+`~/.local/bin/cargo`, the same wrapper for each cargo plugin that compiles and is in
+`~/.cargo/bin` (`cargo-nextest`, `cargo-insta`, `cargo-llvm-lines`, `cargo-sqlx`,
+`cargo-zigbuild`), and on Linux the slices `build.slice`, `build-work.slice` and
+`build-deploy.slice` in `~/.config/systemd/user`. `scripts/build-gate/test` checks the gate, the
+wrappers and the installer in a scratch folder.
+
+`~/.local/bin` has to come before `~/.cargo/bin` on PATH, and `~/.cargo/env` puts `~/.cargo/bin`
+first wherever a shell sources it. On Linux the installer adds
+`~/.config/environment.d/50-build-gate.conf`, so the services the user manager starts (terminal
+multiplexers, agent daemons) and everything under them put `~/.local/bin` first. A service already
+running keeps its PATH until it restarts. Shells read their own startup files as well: put
+`~/.local/bin` first at the end of `~/.zshenv` and `~/.profile`. The installer warns when the
+shell it runs in has them the wrong way round.
 
 ## How it works
 
@@ -48,3 +57,13 @@ the command as it is when the file is missing.
 
 `BUILD_GATE=off` runs a build without the gate. `BUILD_GATE_SLICE=` (empty) turns the scopes
 and the memory governor off.
+
+## What it does not cover
+
+- Cargo started by absolute path (`~/.cargo/bin/cargo`), or from a shell whose PATH has
+  `~/.cargo/bin` first.
+- `cargo run` and `cargo doc`, and plugins other than the five above.
+- Memory that is not a cargo build: agent sessions themselves, frontend and browser tests,
+  containers, and a test suite's own processes once it runs.
+- A deploy build that alone needs more memory than the machine has free above the floor: the
+  gate never squeezes a deploy build.

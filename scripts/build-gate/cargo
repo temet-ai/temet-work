@@ -22,7 +22,11 @@ if [[ -z "${real}" ]]; then
   exit 127
 fi
 lib="${HOME}/.local/share/temet-work/build-gate.sh"
-if [[ -n "${BUILD_GATE_HELD:-}" || "${BUILD_GATE:-}" == off || ! -r "${lib}" ]]; then
+if [[ -n "${BUILD_GATE_HELD:-}" || "${BUILD_GATE:-}" == off ]]; then
+  exec "${real}" "$@"
+fi
+if [[ ! -r "${lib}" ]]; then
+  echo "cargo: ${lib} is missing, so this cargo runs without the build gate; scripts/build-gate/install (temet-work) puts it back" >&2
   exec "${real}" "$@"
 fi
 # shellcheck source=heavy-build.sh
