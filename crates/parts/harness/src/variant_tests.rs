@@ -15,9 +15,9 @@ const WORK: &str = "/home/vimes/.hex-work";
 const DEST_DIR: &str = "/srv/state/variants";
 const SESSION: &str = "1b4e28ba-2fa1-41d2-883f-0016d3cca427";
 
-/// A runtime that keeps its user files in the folder `HEX_HOME` names and its
-/// sign-in where `HEX_LOGIN` says, and that takes corpus pieces when told to.
-struct Hex(bool);
+/// A runtime that keeps its user files in the folder `HEX_HOME` names and reads its
+/// sign-in where `HEX_LOGIN` says, when it has a [`HexCorpus`].
+struct Hex;
 
 impl Harness for Hex {
     fn id(&self) -> &'static str {
@@ -37,12 +37,6 @@ impl Harness for Hex {
     }
     fn account_var(&self) -> Option<String> {
         Some("HEX_HOME".into())
-    }
-    fn takes_corpus(&self) -> bool {
-        self.0
-    }
-    fn credential_var(&self) -> Option<String> {
-        self.0.then(|| "HEX_LOGIN".to_string())
     }
     fn resume_program(&self, brief: &Brief, resume: &Resume) -> Option<Program> {
         let mut p = self.program(brief);
@@ -165,7 +159,8 @@ fn then(before: &Program) -> &[String] {
 #[test]
 fn run_puts_the_variant_folder_in_the_account_variable() {
     let mut part = Harnesses::default();
-    part.add(Box::new(Hex(true)));
+    part.add(Box::new(Hex));
+    part.add_corpus(Box::new(HexCorpus));
     let mut world = world(&part, true, vec![config_piece()]);
     // A lost author that ran the same variant, whose session is resumed.
     let author = AgentId::new("author-1");
@@ -254,7 +249,8 @@ fn run_puts_the_variant_folder_in_the_account_variable() {
 #[test]
 fn without_an_account_the_login_folder_is_the_one_the_start_program_carries() {
     let mut part = Harnesses::default();
-    part.add(Box::new(Hex(true)));
+    part.add(Box::new(Hex));
+    part.add_corpus(Box::new(HexCorpus));
     let world = world(&part, false, vec![config_piece()]);
     let Effect::Run {
         program, before, ..
@@ -271,7 +267,7 @@ fn without_an_account_the_login_folder_is_the_one_the_start_program_carries() {
 #[test]
 fn a_variant_of_the_brief_only_builds_no_folder() {
     let mut part = Harnesses::default();
-    part.add(Box::new(Hex(false)));
+    part.add(Box::new(Hex));
     let piece = Piece {
         place: Place::Brief,
         path: "end".into(),
@@ -297,7 +293,7 @@ fn a_variant_of_the_brief_only_builds_no_folder() {
 #[test]
 fn a_runtime_that_takes_no_corpus_pieces_fails_the_start_naming_the_piece() {
     let mut part = Harnesses::default();
-    part.add(Box::new(Hex(false)));
+    part.add(Box::new(Hex));
     let world = world(&part, true, vec![config_piece()]);
     let Outcome::Failed(why) = part.carry_out(&start(), &world, 0) else {
         panic!("it started");
@@ -308,11 +304,36 @@ fn a_runtime_that_takes_no_corpus_pieces_fails_the_start_naming_the_piece() {
 
     // The same variant with no folder to build in fails too.
     let mut part = Harnesses::default();
-    part.add(Box::new(Hex(true)));
+    part.add(Box::new(Hex));
+    part.add_corpus(Box::new(HexCorpus));
     let mut world = self::world(&part, true, vec![config_piece()]);
     world.variant_folders = None;
     let Outcome::Failed(why) = part.carry_out(&start(), &world, 0) else {
         panic!("it started");
     };
     assert!(why.contains("no folder for variant folders"), "{why}");
+}
+
+/// What builds `hex`'s variant folders: only the variable its sign-in is read
+/// through matters to the programs the part gives.
+struct HexCorpus;
+
+impl Corpus for HexCorpus {
+    fn id(&self) -> &'static str {
+        "hex"
+    }
+    fn corpus_layout(&self, _base: &corpus::Base) -> Result<corpus::Layout, String> {
+        Err("not built here".into())
+    }
+    fn variant_edits(
+        &self,
+        _layout: &corpus::Layout,
+        _work_folder: Option<&Path>,
+        _pieces: &[Piece],
+    ) -> Result<Vec<corpus::Edit>, String> {
+        Err("not built here".into())
+    }
+    fn credential_var(&self) -> Option<String> {
+        Some("HEX_LOGIN".into())
+    }
 }

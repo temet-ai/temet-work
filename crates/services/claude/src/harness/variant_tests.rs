@@ -4,7 +4,7 @@
 use std::path::{Path, PathBuf};
 
 use ::harness::corpus::{Base, Edit, build};
-use ::harness::{Do, Effect, Harness, Launch, Piece, Place, Resume, run};
+use ::harness::{Corpus, Do, Effect, Harness, Launch, Piece, Place, Resume, run};
 
 use super::{Claude, status_folder, variant_edits};
 
@@ -158,7 +158,12 @@ fn without_an_account_the_login_base_and_readings_are_one_folder() {
         before,
         resume,
         ..
-    } = run(&Claude, start(&launch, Some(&login)), launch.clone())
+    } = run(
+        &Claude,
+        Some(&Claude),
+        start(&launch, Some(&login)),
+        launch.clone(),
+    )
     else {
         panic!("not a run");
     };
@@ -196,7 +201,7 @@ fn without_an_account_the_login_base_and_readings_are_one_folder() {
     // reads ~/.claude, and the build takes it from HOME.
     let Effect::Run {
         program, before, ..
-    } = run(&Claude, start(&launch, None), launch.clone())
+    } = run(&Claude, Some(&Claude), start(&launch, None), launch.clone())
     else {
         panic!("not a run");
     };

@@ -175,6 +175,7 @@ fn an_author_under_a_variant_replacing_agents_md_commits_no_agents_md_change() {
         program, before, ..
     } = harness::run(
         &claude,
+        Some(&claude),
         harness::Harness::program(&claude, &launch.brief),
         launch,
     )

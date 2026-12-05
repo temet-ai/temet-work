@@ -185,46 +185,6 @@ pub trait Harness: Send {
         None
     }
 
-    /// Whether this runtime takes a variant's config and work pieces
-    /// ([`temet_work_core::variants`]): the part builds a config folder for
-    /// such a session ([`Harness::corpus_layout`], [`Harness::variant_edits`])
-    /// and puts it in [`Harness::account_var`]. False, the default: a start
-    /// whose variant has such a piece fails, naming the piece.
-    fn takes_corpus(&self) -> bool {
-        false
-    }
-
-    /// Where each thing of this runtime's config folder goes in a variant's,
-    /// from where the login folder is. The default refuses.
-    fn corpus_layout(&self, _base: &corpus::Base) -> Result<corpus::Layout, String> {
-        Err(format!("{} takes no corpus pieces", self.id()))
-    }
-
-    /// The edits `pieces` come to in a variant folder laid out as `layout`,
-    /// for a session whose work folder is `work_folder`: the config pieces
-    /// ([`corpus::config_edits`]), and for each work piece what makes this
-    /// runtime read the replacement or leave the original out, without a file
-    /// of the work folder changing. A piece this runtime cannot carry is
-    /// refused, with why. The default refuses.
-    fn variant_edits(
-        &self,
-        _layout: &corpus::Layout,
-        _work_folder: Option<&Path>,
-        _pieces: &[Piece],
-    ) -> Result<Vec<corpus::Edit>, String> {
-        Err(format!("{} takes no corpus pieces", self.id()))
-    }
-
-    /// The environment variable that names the folder this runtime reads its
-    /// sign-in from, when it is not the folder [`Harness::account_var`] names:
-    /// a runtime whose sign-in cannot be linked into a variant's folder reads
-    /// it from the login folder, which the part names in this variable in
-    /// every program it gives for a session that runs a variant. `None`, the
-    /// default, when the sign-in is linked.
-    fn credential_var(&self) -> Option<String> {
-        None
-    }
-
     /// Where this runtime's user files are on this machine, as the process
     /// that asks finds it: the folder [`Harness::trust`] is given. The default
     /// is [`user_home`].
@@ -255,6 +215,44 @@ pub trait Harness: Send {
     /// runtime. `None`, the default, for a runtime with no check: its agents
     /// are typed into without one.
     fn input_check(&self) -> Option<InputCheck> {
+        None
+    }
+}
+
+/// What builds a corpus variant's config folder for a runtime
+/// ([`temet_work_core::variants`]), beside its [`Harness`] and registered
+/// separately ([`Harnesses::add_corpus`]): it runs only on the session's
+/// machine, inside `temet-work corpus-folder` and in the part's own programs, so
+/// no request of the harness contract names it. A runtime with none takes no
+/// config or work piece: a start whose variant has one fails, naming the piece.
+pub trait Corpus: Send {
+    /// The runtime it builds for, as its [`Harness::id`].
+    fn id(&self) -> &'static str;
+
+    /// Where each thing of this runtime's config folder goes in a variant's,
+    /// from where the login folder is.
+    fn corpus_layout(&self, base: &corpus::Base) -> Result<corpus::Layout, String>;
+
+    /// The edits `pieces` come to in a variant folder laid out as `layout`,
+    /// for a session whose work folder is `work_folder`: the config pieces
+    /// ([`corpus::config_edits`]), and for each work piece what makes this
+    /// runtime read the replacement or leave the original out, without a file
+    /// of the work folder changing. A piece this runtime cannot carry is
+    /// refused, with why.
+    fn variant_edits(
+        &self,
+        layout: &corpus::Layout,
+        work_folder: Option<&Path>,
+        pieces: &[Piece],
+    ) -> Result<Vec<corpus::Edit>, String>;
+
+    /// The environment variable that names the folder this runtime reads its
+    /// sign-in from, when it is not the folder [`Harness::account_var`] names:
+    /// a runtime whose sign-in cannot be linked into a variant's folder reads
+    /// it from the login folder, which the part names in this variable in
+    /// every program it gives for a session that runs a variant. `None`, the
+    /// default, when the sign-in is linked.
+    fn credential_var(&self) -> Option<String> {
         None
     }
 }
@@ -547,7 +545,7 @@ fn built_then(build: Program, var: &str, dest: &Path, then: Option<Program>) -> 
 /// What a session that runs a variant with config or work pieces starts with:
 /// the folder the part builds, the login folder everything else about the
 /// session is read from, and the pieces.
-struct Corpus<'a> {
+struct Building<'a> {
     /// The variant folder.
     dest: &'a Path,
     /// The login folder: the account's folder, else the start program's own
@@ -555,6 +553,9 @@ struct Corpus<'a> {
     login: String,
     /// The variant's pieces.
     pieces: &'a [Piece],
+    /// The variable the runtime reads its sign-in through, when it has one
+    /// ([`Corpus::credential_var`]).
+    credential_var: Option<String>,
 }
 
 /// The command line's hidden command that checks an account's sign-in for a
@@ -667,6 +668,8 @@ pub struct Harnesses {
     adapters: Vec<Box<dyn Harness>>,
     /// The readers of accounts' usage windows, by runtime.
     readers: Vec<Box<dyn AccountReader>>,
+    /// The builders of variants' config folders, by runtime.
+    corpora: Vec<Box<dyn Corpus>>,
     /// Where the harnesses' user files are, for [`Harness::trust`], when a test
     /// gives one; each runtime's own [`Harness::home`] otherwise.
     home: Option<PathBuf>,
@@ -751,6 +754,20 @@ impl Harnesses {
         self.readers.push(reader);
     }
 
+    /// Adds a runtime's builder of variants' config folders. The root package
+    /// calls this for each compiled-in service that has one.
+    pub fn add_corpus(&mut self, corpus: Box<dyn Corpus>) {
+        self.corpora.push(corpus);
+    }
+
+    /// The builder of the runtime `id`, when it has one.
+    fn corpus(&self, id: &str) -> Option<&dyn Corpus> {
+        self.corpora
+            .iter()
+            .find(|c| c.id() == id)
+            .map(AsRef::as_ref)
+    }
+
     /// The reader of the runtime `id`, or why there is none.
     fn reader(&self, id: &str) -> Result<&dyn AccountReader, String> {
         self.readers
@@ -799,12 +816,11 @@ impl Harnesses {
         pieces: &[Piece],
         work_folder: Option<&Path>,
     ) -> Result<(), String> {
-        let runtime = self.runtime(id)?;
-        if !runtime.takes_corpus() {
+        let Some(builder) = self.corpus(id) else {
             return Err(format!("{id} takes no corpus pieces"));
-        }
-        let layout = runtime.corpus_layout(base)?;
-        let edits = runtime.variant_edits(&layout, work_folder, pieces)?;
+        };
+        let layout = builder.corpus_layout(base)?;
+        let edits = builder.variant_edits(&layout, work_folder, pieces)?;
         corpus::build(&layout, dest, &edits)
     }
 
@@ -1123,7 +1139,7 @@ impl Part for Harnesses {
             Ok(r) => r,
             Err(e) => return Outcome::Failed(e),
         };
-        if let Some(why) = corpus_refused(runtime, &launch) {
+        if let Some(why) = corpus_refused(runtime, self.corpus(runtime.id()).is_some(), &launch) {
             return Outcome::Failed(why);
         }
         let takes_id = runtime.takes_session_id();
@@ -1159,7 +1175,7 @@ impl Part for Harnesses {
                     key,
                     made: away
                         .try_program(&launch.brief)
-                        .map(|program| run(away.as_ref(), program, launch))
+                        .map(|program| run(away.as_ref(), None, program, launch))
                         .map_err(|why| {
                             format!("runtime {id} could not make the program of {what}: {why}")
                         }),
@@ -1176,7 +1192,7 @@ impl Part for Harnesses {
         let program = runtime.program(&launch.brief);
         Outcome::Done {
             events: Vec::new(),
-            effects: vec![run(runtime.as_ref(), program, launch)],
+            effects: vec![run(runtime.as_ref(), self.corpus(id), program, launch)],
         }
     }
 
@@ -1224,10 +1240,10 @@ fn starting_what(launch: &temet_work_core::launch::Launch) -> String {
 /// Why a launch's variant cannot start under `runtime`: a runtime that takes
 /// no config or work pieces and the first it is given, or no folder to build
 /// the variant's in.
-fn corpus_refused(runtime: &dyn Harness, launch: &Launch) -> Option<String> {
+fn corpus_refused(runtime: &dyn Harness, has_corpus: bool, launch: &Launch) -> Option<String> {
     let variant = launch.variant.as_ref().filter(|v| v.takes_folder())?;
     let what = starting_what(launch);
-    if !runtime.takes_corpus() || runtime.account_var().is_none() {
+    if !has_corpus || runtime.account_var().is_none() {
         let piece = variant.pieces.iter().find(|p| p.place != Place::Brief)?;
         return Some(format!(
             "variant {} cannot start {what}: runtime {} takes no corpus pieces, and the variant \
@@ -1250,7 +1266,12 @@ fn corpus_refused(runtime: &dyn Harness, launch: &Launch) -> Option<String> {
 
 /// The run of `program` for `launch` with `runtime`: the program run first in
 /// its folder, and how a lost agent's session is resumed.
-pub fn run(runtime: &dyn Harness, mut program: Program, launch: Launch) -> Effect {
+pub fn run(
+    runtime: &dyn Harness,
+    corpus: Option<&dyn Corpus>,
+    mut program: Program,
+    launch: Launch,
+) -> Effect {
     let account = launch.account.as_ref();
     put_account(runtime, account, &mut program);
     // A session that runs a variant with config or work pieces starts with a
@@ -1258,8 +1279,10 @@ pub fn run(runtime: &dyn Harness, mut program: Program, launch: Launch) -> Effec
     // place of the login folder in the start, resume and trust programs; the
     // login folder, which holds the sign-in, the transcripts and the readings,
     // stays where every other reader looks.
-    let corpus = match (&launch.variant, &launch.variant_folder) {
-        (Some(v), Some(dest)) if v.takes_folder() && runtime.account_var().is_some() => {
+    let building = match (&launch.variant, &launch.variant_folder, corpus) {
+        (Some(v), Some(dest), Some(corpus))
+            if v.takes_folder() && runtime.account_var().is_some() =>
+        {
             let var = runtime.account_var().unwrap_or_default();
             let login = program
                 .env
@@ -1267,7 +1290,8 @@ pub fn run(runtime: &dyn Harness, mut program: Program, launch: Launch) -> Effec
                 .find(|(k, _)| *k == var)
                 .map(|(_, v)| v.clone())
                 .unwrap_or_default();
-            Some(Corpus {
+            Some(Building {
+                credential_var: corpus.credential_var(),
                 dest,
                 login,
                 pieces: &v.pieces,
@@ -1275,7 +1299,7 @@ pub fn run(runtime: &dyn Harness, mut program: Program, launch: Launch) -> Effec
         }
         _ => None,
     };
-    if let Some(c) = &corpus {
+    if let Some(c) = &building {
         put_corpus(runtime, c, &mut program);
     }
     // An agent that holds no work folder, a reader, runs in its readers'
@@ -1298,7 +1322,7 @@ pub fn run(runtime: &dyn Harness, mut program: Program, launch: Launch) -> Effec
                     p
                 })
             };
-            let trust = match &corpus {
+            let trust = match &building {
                 Some(c) => Some(built_then(
                     variant_program(
                         runtime.id(),
@@ -1311,7 +1335,7 @@ pub fn run(runtime: &dyn Harness, mut program: Program, launch: Launch) -> Effec
                     c.dest,
                     trust,
                 ))
-                .map(|p| with_credentials(runtime, c, p)),
+                .map(|p| with_credentials(c, p)),
                 None => trust,
             };
             if readers {
@@ -1320,9 +1344,8 @@ pub fn run(runtime: &dyn Harness, mut program: Program, launch: Launch) -> Effec
                 trust
             }
         }
-        None => corpus.as_ref().map(|c| {
+        None => building.as_ref().map(|c| {
             with_credentials(
-                runtime,
                 c,
                 variant_program(runtime.id(), c.dest, &c.login, c.pieces, None),
             )
@@ -1333,7 +1356,7 @@ pub fn run(runtime: &dyn Harness, mut program: Program, launch: Launch) -> Effec
         if let ResumeRun::Try { check, program, .. } = &mut run {
             put_account(runtime, account, check);
             put_account(runtime, account, program);
-            if let Some(c) = &corpus {
+            if let Some(c) = &building {
                 put_corpus(runtime, c, program);
             }
         }
@@ -1350,21 +1373,21 @@ pub fn run(runtime: &dyn Harness, mut program: Program, launch: Launch) -> Effec
 
 /// Points `program` at the variant's folder: the runtime's account variable
 /// names it, and the variable its sign-in is read through, when it has one,
-/// names the login folder ([`Harness::credential_var`]).
-fn put_corpus(runtime: &dyn Harness, corpus: &Corpus, program: &mut Program) {
+/// names the login folder ([`Corpus::credential_var`]).
+fn put_corpus(runtime: &dyn Harness, corpus: &Building, program: &mut Program) {
     if let Some(var) = runtime.account_var() {
         with_account(program, &var, &corpus.dest.to_string_lossy());
     }
-    if let Some(var) = runtime.credential_var() {
-        with_account(program, &var, &corpus.login);
+    if let Some(var) = &corpus.credential_var {
+        with_account(program, var, &corpus.login);
     }
 }
 
 /// The build program with the login folder in the runtime's credential
 /// variable too, which the sign-in check it runs inherits.
-fn with_credentials(runtime: &dyn Harness, corpus: &Corpus, mut program: Program) -> Program {
-    if let Some(var) = runtime.credential_var() {
-        with_account(&mut program, &var, &corpus.login);
+fn with_credentials(corpus: &Building, mut program: Program) -> Program {
+    if let Some(var) = &corpus.credential_var {
+        with_account(&mut program, var, &corpus.login);
     }
     program
 }

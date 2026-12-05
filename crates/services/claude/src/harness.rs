@@ -191,10 +191,27 @@ impl Harness for Claude {
         Some(ACCOUNT_VAR.into())
     }
 
-    /// A session that runs a variant takes the corpus pieces of
-    /// [`variant_edits`](Harness::variant_edits).
-    fn takes_corpus(&self) -> bool {
-        true
+    /// `claude auth status --json` with the folder `CLAUDE_CONFIG_DIR` names
+    /// ([`judge_auth_status`]).
+    fn signed_in(&self) -> Result<::harness::SignIn, String> {
+        let out = std::process::Command::new("claude")
+            .args(["auth", "status", "--json"])
+            .stdin(std::process::Stdio::null())
+            .output()
+            .map_err(|e| format!("cannot run claude auth status: {e}"))?;
+        let folder = std::env::var(ACCOUNT_VAR).ok().filter(|v| !v.is_empty());
+        judge_auth_status(&String::from_utf8_lossy(&out.stdout), folder.as_deref())
+    }
+}
+
+/// The variable that names the folder Claude Code keeps a sign-in in.
+pub const ACCOUNT_VAR: &str = "CLAUDE_CONFIG_DIR";
+
+/// A session of Claude Code that runs a corpus variant takes its config and
+/// work pieces ([`variant_edits`]).
+impl ::harness::Corpus for Claude {
+    fn id(&self) -> &'static str {
+        "claude"
     }
 
     /// A variant session reads and refreshes its login in the login folder,
@@ -241,22 +258,7 @@ impl Harness for Claude {
     ) -> Result<Vec<::harness::corpus::Edit>, String> {
         variant_edits(layout, work_folder, pieces)
     }
-
-    /// `claude auth status --json` with the folder `CLAUDE_CONFIG_DIR` names
-    /// ([`judge_auth_status`]).
-    fn signed_in(&self) -> Result<::harness::SignIn, String> {
-        let out = std::process::Command::new("claude")
-            .args(["auth", "status", "--json"])
-            .stdin(std::process::Stdio::null())
-            .output()
-            .map_err(|e| format!("cannot run claude auth status: {e}"))?;
-        let folder = std::env::var(ACCOUNT_VAR).ok().filter(|v| !v.is_empty());
-        judge_auth_status(&String::from_utf8_lossy(&out.stdout), folder.as_deref())
-    }
 }
-
-/// The variable that names the folder Claude Code keeps a sign-in in.
-pub const ACCOUNT_VAR: &str = "CLAUDE_CONFIG_DIR";
 
 /// The variable that names the folder Claude Code reads and refreshes its
 /// login in, when that is not the folder `CLAUDE_CONFIG_DIR` names. Claude

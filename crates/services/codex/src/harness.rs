@@ -197,46 +197,6 @@ impl Harness for Codex {
         usage::home()
     }
 
-    /// A session that runs a variant takes the corpus pieces of
-    /// [`variant_edits`](Harness::variant_edits).
-    fn takes_corpus(&self) -> bool {
-        true
-    }
-
-    /// The variant's `CODEX_HOME`: `config.toml` is a copy, so the trust step
-    /// and Codex write into the copy; `auth.json` is a link to the login
-    /// folder's, which Codex resolves when it refreshes the token; `sessions`
-    /// is the login folder's. The login folder is `CODEX_HOME` for an account,
-    /// else `~/.codex`.
-    fn corpus_layout(
-        &self,
-        base: &::harness::corpus::Base,
-    ) -> Result<::harness::corpus::Layout, String> {
-        let folder = base.folder_or(".codex");
-        Ok(::harness::corpus::Layout {
-            copy: vec![("config.toml".into(), folder.join("config.toml"))],
-            credentials: vec!["auth.json".into()],
-            credentials_missing: format!(
-                "the login folder {} has no auth.json: Codex keeps this login in the system \
-                 keyring, and a variant session needs it in a file; sign in again with \
-                 cli_auth_credentials_store = \"file\" in that folder's config.toml",
-                folder.display()
-            ),
-            sessions: vec!["sessions".into()],
-            base: folder,
-            ..::harness::corpus::Layout::default()
-        })
-    }
-
-    fn variant_edits(
-        &self,
-        layout: &::harness::corpus::Layout,
-        work_folder: Option<&Path>,
-        pieces: &[::harness::Piece],
-    ) -> Result<Vec<::harness::corpus::Edit>, String> {
-        variant_edits(layout, work_folder, pieces)
-    }
-
     /// Only an account's folder: `~/.codex/config.toml` is the person's own.
     fn trusts_only_accounts(&self) -> bool {
         true
@@ -286,6 +246,48 @@ impl Harness for Codex {
 
 /// The variable that names the folder Codex keeps its sign-in in.
 pub const ACCOUNT_VAR: &str = "CODEX_HOME";
+
+/// A session of Codex that runs a corpus variant takes its config and work
+/// pieces ([`variant_edits`]).
+impl ::harness::Corpus for Codex {
+    fn id(&self) -> &'static str {
+        "codex"
+    }
+
+    /// The variant's `CODEX_HOME`: `config.toml` is a copy, so the trust step
+    /// and Codex write into the copy; `auth.json` is a link to the login
+    /// folder's, which Codex resolves when it refreshes the token; `sessions`
+    /// is the login folder's. The login folder is `CODEX_HOME` for an account,
+    /// else `~/.codex`.
+    fn corpus_layout(
+        &self,
+        base: &::harness::corpus::Base,
+    ) -> Result<::harness::corpus::Layout, String> {
+        let folder = base.folder_or(".codex");
+        Ok(::harness::corpus::Layout {
+            copy: vec![("config.toml".into(), folder.join("config.toml"))],
+            credentials: vec!["auth.json".into()],
+            credentials_missing: format!(
+                "the login folder {} has no auth.json: Codex keeps this login in the system \
+                 keyring, and a variant session needs it in a file; sign in again with \
+                 cli_auth_credentials_store = \"file\" in that folder's config.toml",
+                folder.display()
+            ),
+            sessions: vec!["sessions".into()],
+            base: folder,
+            ..::harness::corpus::Layout::default()
+        })
+    }
+
+    fn variant_edits(
+        &self,
+        layout: &::harness::corpus::Layout,
+        work_folder: Option<&Path>,
+        pieces: &[::harness::Piece],
+    ) -> Result<Vec<::harness::corpus::Edit>, String> {
+        variant_edits(layout, work_folder, pieces)
+    }
+}
 
 /// The edits a variant's pieces come to for Codex.
 ///

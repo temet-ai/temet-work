@@ -215,10 +215,14 @@ fn harnesses_with(extensions: &ext::Extensions) -> Result<harness::Harnesses, St
     part.add(Box::new(claude::harness::Claude));
     #[cfg(feature = "harness-claude")]
     part.add_reader(Box::new(claude::harness::Claude));
+    #[cfg(feature = "harness-claude")]
+    part.add_corpus(Box::new(claude::harness::Claude));
     #[cfg(feature = "harness-codex")]
     part.add(Box::new(codex::harness::Codex));
     #[cfg(feature = "harness-codex")]
     part.add_reader(Box::new(codex::harness::Codex));
+    #[cfg(feature = "harness-codex")]
+    part.add_corpus(Box::new(codex::harness::Codex));
     #[cfg(feature = "harness-gemini")]
     part.add(Box::new(gemini::harness::Gemini));
     #[cfg(feature = "harness-opencode")]

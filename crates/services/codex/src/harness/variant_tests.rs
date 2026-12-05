@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use ::harness::corpus::{Base, Layout, build};
-use ::harness::{Do, Effect, Harness, Launch, Piece, Place, Resume, ResumeRun, run};
+use ::harness::{Corpus, Do, Effect, Harness, Launch, Piece, Place, Resume, ResumeRun, run};
 
 use super::{Codex, variant_edits};
 
@@ -339,7 +339,12 @@ fn the_codex_program_names_the_variant_folder_in_codex_home() {
         before,
         resume,
         ..
-    } = run(&Codex, Codex.program(&launch.brief), launch.clone())
+    } = run(
+        &Codex,
+        Some(&Codex),
+        Codex.program(&launch.brief),
+        launch.clone(),
+    )
     else {
         panic!("not a run");
     };
