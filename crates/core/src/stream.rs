@@ -110,6 +110,7 @@ impl World {
             | E::Briefed { issue: i, .. }
             | E::PullConflicts { issue: i, .. }
             | E::IssueFiled { issue: i, .. }
+            | E::DependencyLinked { issue: i, .. }
             | E::PullBranch { issue: i, .. }
             | E::PullHead { issue: i, .. }
             | E::PullClosed { issue: i, .. }

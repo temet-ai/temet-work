@@ -1500,9 +1500,10 @@ impl World {
     /// The links a `depend` command becomes, one effect for each issue the
     /// issue does not wait for yet, or why it is refused. A person may link any
     /// open issue; an agent only the issue it works on as its refiner or
-    /// author. An issue cannot wait for itself, and each issue it waits for is
-    /// in a configured project or area. None when it waits for all of them
-    /// already.
+    /// author, or, as a running investigator, an issue its investigation filed
+    /// (to make a link its filing could not). An issue cannot wait for itself,
+    /// and each issue it waits for is in a configured project or area. None
+    /// when it waits for all of them already.
     pub fn depending(
         &self,
         by: Option<&AgentId>,
@@ -1512,16 +1513,25 @@ impl World {
             return Err(format!("{} is not depend", command.name()));
         };
         if let Some(by) = by {
-            let agent = self.agents.get(by).ok_or_else(|| {
-                format!("depend on {issue} is a person's, or its refiner's or author's: {by} is not an agent this daemon started")
-            })?;
-            let works = matches!(agent.role, Role::Refiner | Role::Author)
+            let whose = format!(
+                "depend on {issue} is a person's, its refiner's or author's, or the running \
+                 investigator's that filed it"
+            );
+            let agent = self
+                .agents
+                .get(by)
+                .ok_or_else(|| format!("{whose}: {by} is not an agent this daemon started"))?;
+            let filed = agent.role == Role::Investigator
+                && self
+                    .investigating(&agent.group)
+                    .is_some_and(|i| i.agent == *by && !i.done && i.filed.contains(issue));
+            let works = (matches!(agent.role, Role::Refiner | Role::Author)
                 && agent.works_on(issue)
-                && Self::taken_off(agent, issue).is_none();
+                && Self::taken_off(agent, issue).is_none())
+                || filed;
             if !works {
                 return Err(format!(
-                    "depend on {issue} is a person's, or its refiner's or author's: {by} is the {} \
-                     of {}",
+                    "{whose}: {by} is the {} of {}",
                     agent.role.name(),
                     agent
                         .issue
@@ -2540,8 +2550,8 @@ mod tests {
             .expect_err("a reviewer");
         assert_eq!(
             reviewer,
-            "depend on ankh#1 is a person's, or its refiner's or author's: reviewer-1 is the \
-             reviewer of ankh#1"
+            "depend on ankh#1 is a person's, its refiner's or author's, or the running \
+             investigator's that filed it: reviewer-1 is the reviewer of ankh#1"
         );
         let other = w
             .depending(Some(&AgentId::new("author-2")), &depend(&["3"]))

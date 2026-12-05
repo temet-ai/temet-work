@@ -328,7 +328,7 @@ fn tools() -> Vec<Tool> {
         },
         Tool {
             name: "file",
-            description: "An investigator's: file an issue in a project or area its group takes issues from. The milestone is the last of the group's when none is named. Each issue in depends_on is linked in the tracker as blocking the new one, once it is filed; a link the tracker does not make is said in the reply, and the issue stays filed. The reply names the new issue, so a later one can depend on it.",
+            description: "An investigator's: file an issue in a project or area its group takes issues from. The milestone is the last of the group's when none is named. Each issue in depends_on is linked in the tracker as blocking the new one, once it is filed, or, for a tracker that does not link issues, named on a Depends on line at the end of the body; a link the tracker does not make is said in the reply with the depend that retries it, and the issue stays filed. The reply names the new issue, so a later one can depend on it.",
             acts: true,
             schema: json!({"type": "object", "properties": {
                 "project": {"type": "string", "description": "The project or area id, as the investigator's brief lists it."},
@@ -340,7 +340,7 @@ fn tools() -> Vec<Tool> {
         },
         Tool {
             name: "depend",
-            description: "Link an issue in its tracker as blocked by each issue in on, so it waits for them until they are done. The issue's own data has the links at once. A person's, or the refiner's or author's working on that issue; refused from any other agent, on a done issue, on the issue itself, and for an issue in no configured project or area. A tracker that cannot link issues says so.",
+            description: "Link an issue in its tracker as blocked by each issue in on. A link holds the issue's author start until the issues it waits for are done, and changes nothing once its author has started. The issue's own data has the links at once. A person's, the refiner's or author's working on that issue, or the running investigator's that filed it; refused from any other agent, on a done issue, on the issue itself, and for an issue in no configured project or area. A tracker that cannot link issues says so.",
             acts: true,
             schema: json!({"type": "object", "properties": {
                 "issue": issue_field(),

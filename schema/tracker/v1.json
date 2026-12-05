@@ -724,7 +724,8 @@
     "channel",
     "blocks",
     "kept",
-    "seed"
+    "seed",
+    "links"
   ],
   "reply": {
     "$ref": "#/$defs/Reply"

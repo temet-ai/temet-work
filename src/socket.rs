@@ -2112,9 +2112,13 @@ fn filed(result: Result<Vec<temet_work_core::Event>, String>) -> Reply {
     let unlinked = if unlinked.is_empty() {
         String::new()
     } else {
+        let each: Vec<String> = unlinked
+            .iter()
+            .map(|(on, why)| format!("{on} ({why}); retry: temet-work depend {issue} {on}"))
+            .collect();
         format!(
-            "; its tracker did not link it as blocked by {}, and it stays filed",
-            unlinked.join("; ")
+            "; it stays filed, and its tracker did not link it as blocked by {}",
+            each.join("; ")
         )
     };
     Reply::Done {

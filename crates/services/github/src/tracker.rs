@@ -172,12 +172,22 @@ async fn blocked_by(
     else {
         return Ok(Vec::new());
     };
-    let route = format!("/repos/{project}/issues/{number}/dependencies/blocked_by");
-    let listed = api.all(&route, &[("per_page", "100")], usize::MAX).await?;
-    Ok(listed
+    Ok(blocked_by_list(api, project, &number.to_string())
+        .await?
         .iter()
         .filter_map(|b| blocker_key(project, b))
         .collect())
+}
+
+/// The issues GitHub links issue `key` of `project` as blocked by, as it gives
+/// them.
+async fn blocked_by_list(
+    api: &Calls,
+    project: &str,
+    key: &str,
+) -> Result<Vec<Value>, TrackerError> {
+    let route = format!("/repos/{project}/issues/{key}/dependencies/blocked_by");
+    api.all(&route, &[("per_page", "100")], usize::MAX).await
 }
 
 /// The key of a blocking issue as GitHub gives it, by its repository.
@@ -416,8 +426,14 @@ impl Tracker for GitHub {
         })
     }
 
+    fn links(&self) -> bool {
+        true
+    }
+
     /// GitHub links an issue as blocked by another by the blocking issue's
-    /// numeric id, not its number, so that issue is read first.
+    /// numeric id, not its number, so that issue is read first. GitHub
+    /// refuses a link it has already with a 422 ("Target issue has already
+    /// been taken"); the issue's blocked-by list then says whether it has it.
     fn block<'a>(&'a self, project: &'a str, key: &'a str, on: &'a str) -> Call<'a, ()> {
         Box::pin(async move {
             let api = self.api()?;
@@ -426,12 +442,28 @@ impl Tracker for GitHub {
             let id = blocking.get("id").and_then(Value::as_u64).ok_or_else(|| {
                 TrackerError::Other(format!("GitHub named no id for issue {number} of {repo}"))
             })?;
-            api.post(
-                &format!("/repos/{project}/issues/{key}/dependencies/blocked_by"),
-                &json!({ "issue_id": id }),
-            )
-            .await
-            .map(|_| ())
+            let posted = api
+                .0
+                .post(
+                    &format!("/repos/{project}/issues/{key}/dependencies/blocked_by"),
+                    &json!({ "issue_id": id }),
+                )
+                .await;
+            match posted {
+                Ok(_) => Ok(()),
+                Err(e) if e.status == Some(422) => {
+                    let listed = blocked_by_list(api, project, key).await?;
+                    if listed
+                        .iter()
+                        .any(|b| b.get("id").and_then(Value::as_u64) == Some(id))
+                    {
+                        Ok(())
+                    } else {
+                        Err(error(e))
+                    }
+                }
+                Err(e) => Err(error(e)),
+            }
         })
     }
 
@@ -812,6 +844,16 @@ mod tests {
             wait(gh.block("temet-ai/radar", "44", "temet-ai/radar#12")),
             Ok(())
         );
+        // A link GitHub has already is refused with a 422, and counts as made.
+        assert_eq!(wait(gh.block("temet-ai/radar", "44", "43")), Ok(()));
+        let statuses: Vec<u16> = fake
+            .seen()
+            .into_iter()
+            .filter(|s| s.method == "POST")
+            .map(|s| s.status)
+            .collect();
+        assert_eq!(statuses, [201, 201, 422]);
+        assert!(gh.links());
         let read = wait(gh.issue("temet-ai/radar", "44"))
             .expect("read")
             .expect("an issue");

@@ -111,6 +111,7 @@ fn a_bridged_tracker_reads_one_issue_and_asks_none_of_a_program_before_tracker_1
 #[test]
 fn a_bridged_tracker_links_a_blocker_and_asks_none_of_a_program_before_tracker_1_2() {
     let current = bridge::tracker::start("clacks", clacks(&[]), None).expect("clacks starts");
+    assert!(current.links());
     now(current.block("night-watch", "1", "3")).expect("linked");
     let one = now(current.issue("night-watch", "1"))
         .expect("read")
@@ -122,6 +123,7 @@ fn a_bridged_tracker_links_a_blocker_and_asks_none_of_a_program_before_tracker_1
     );
     let older = bridge::tracker::start("clacks", clacks(&["--protocol", "tracker/1.1"]), None)
         .expect("clacks starts");
+    assert!(!older.links());
     assert_eq!(
         now(older.block("night-watch", "1", "3")),
         Err(TrackerError::Other(

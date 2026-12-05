@@ -842,8 +842,9 @@ an investigator's `temet-work file --depends-on ISSUE` links the issue it files,
 `temet-work depend ISSUE ON` links an existing one, run by a person or by the issue's refiner
 when its plan finds the issue waits for another (`docs/commands.md`). Jira takes both its "is
 blocked by" links and the issues named on a line of the issue's text starting "Depends on" (see
-Jira), though temet-work does not make links there, and GitLab, whose links temet-work does
-not read, takes those lines alone. In such a line, `#491` is number 491 of the same project, and
+Jira), and GitLab, whose links temet-work does not read, takes those lines alone. temet-work
+makes no links in either: an investigator's `--depends-on` there ends the filed issue's text
+with such a line instead. In such a line, `#491` is number 491 of the same project, and
 an issue of another project or area has that project's or area's id, or its tracker's name for
 it, before the number: `klatch#4` or `owner/repo#4`. The line may give its reason after the
 issues it names, after a colon or in brackets, as `Depends on #390: it starts experiments` or

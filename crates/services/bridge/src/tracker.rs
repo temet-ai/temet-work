@@ -355,6 +355,12 @@ impl Tracker for Bridged {
         })
     }
 
+    /// A program that speaks tracker 1.2 or later links issues: 1.2 added
+    /// `block`.
+    fn links(&self) -> bool {
+        self.minor >= 2
+    }
+
     /// Asked only of a program that speaks tracker 1.2 or later, which added
     /// it.
     fn block<'a>(&'a self, project: &'a str, key: &'a str, on: &'a str) -> Call<'a, ()> {

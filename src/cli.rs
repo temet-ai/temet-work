@@ -93,10 +93,13 @@ temet-work file PROJECT TITLE BODY [--milestone M] [--depends-on ISSUE]...
                                             an investigator's: file an issue in a project or area its
                                             group takes; BODY - reads it from standard input; each
                                             --depends-on links it in the tracker as blocked by that
-                                            issue; the reply names the new issue
-temet-work depend ISSUE ON [ON...]           a person's, or the issue's refiner's or author's: link
-                                            the issue in its tracker as blocked by each ON, so it
-                                            waits for them
+                                            issue, or, for a tracker that does not link, names it
+                                            on a Depends on line of BODY; the reply names the new
+                                            issue
+temet-work depend ISSUE ON [ON...]          a person's, the issue's refiner's or author's, or the
+                                            investigator's that filed it: link the issue in its
+                                            tracker as blocked by each ON; its author does not start
+                                            until they are done, and one already started carries on
 temet-work investigated GROUP               an investigator's: its group's investigation is done
 temet-work set TARGET [--role ROLE] KEY VALUE
                                             give a setting a value at one level

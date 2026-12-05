@@ -3654,8 +3654,8 @@ agent = "clerk"
                     .into()
             }
         );
-        // An agent that does not work on the issue may not link it.
-        let refused = ask(
+        // The investigator may link an issue it filed, and no other.
+        let mine = ask(
             &mut host,
             from(
                 &starts,
@@ -3667,8 +3667,36 @@ agent = "clerk"
             ),
         );
         assert!(
+            matches!(&mine, Reply::Done { text } if text.starts_with("nothing changed")),
+            "{mine:?}"
+        );
+        let refused = ask(
+            &mut host,
+            from(
+                &starts,
+                Some("investigator-1"),
+                Command::Depend {
+                    issue: IssueId::new("ankh", "1"),
+                    on: vec![two.clone()],
+                },
+            ),
+        );
+        assert!(
             matches!(&refused, Reply::Refused { why } if why.contains("investigator-1 is the investigator")),
             "{refused:?}"
+        );
+        // A link its filing could not make is named with the depend that retries it.
+        let mut failing = file("Oil the gate");
+        if let Command::File { depends_on, .. } = &mut failing {
+            *depends_on = vec![IssueId::new("ankh", "9")];
+        }
+        let reply = ask(&mut host, from(&starts, Some("investigator-1"), failing));
+        assert!(
+            matches!(&reply, Reply::Done { text } if text.contains(
+                "it stays filed, and its tracker did not link it as blocked by ankh#9 (not found: \
+                 city/ankh#9); retry: temet-work depend ankh#3 ankh#9"
+            )),
+            "{reply:?}"
         );
     }
 

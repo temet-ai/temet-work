@@ -174,11 +174,18 @@ pub trait Tracker: Send + Sync {
 
     /// Links issue `key` of the project as blocked by issue `on`: a key of the
     /// same project, or `owner/repo#N` for another's. The issue then lists `on`
-    /// in its [`TrackedIssue::depends_on`]. A tracker that keeps no such links
-    /// says so as an error.
+    /// in its [`TrackedIssue::depends_on`]. A link it has already counts as
+    /// made. A tracker that keeps no such links says so as an error.
     fn block<'a>(&'a self, project: &'a str, key: &'a str, on: &'a str) -> Call<'a, ()> {
         let _ = (project, key, on);
         Box::pin(async move { Err(no_links(self.id())) })
+    }
+
+    /// Whether it links issues with [`Tracker::block`]. One that does not
+    /// reads what an issue waits for from a "Depends on" line in its text, so
+    /// a filed issue's dependencies go there. It asks the tracker nothing.
+    fn links(&self) -> bool {
+        false
     }
 
     /// Files a new open issue in the project, in `milestone` when one is named,
@@ -292,6 +299,11 @@ pub trait BlockingTracker: Send {
         Err(no_links(self.id()))
     }
 
+    /// As [`Tracker::links`].
+    fn links(&self) -> bool {
+        false
+    }
+
     /// Files a new open issue in the project, in `milestone` when one is named,
     /// and returns it as the tracker will list it.
     fn create(
@@ -346,6 +358,9 @@ impl<T: BlockingTracker + ?Sized> BlockingTracker for Box<T> {
     }
     fn block(&mut self, project: &str, key: &str, on: &str) -> Result<(), TrackerError> {
         (**self).block(project, key, on)
+    }
+    fn links(&self) -> bool {
+        (**self).links()
     }
     fn create(
         &mut self,
@@ -404,6 +419,9 @@ impl<T: BlockingTracker + ?Sized> BlockingTracker for &mut T {
     fn block(&mut self, project: &str, key: &str, on: &str) -> Result<(), TrackerError> {
         (**self).block(project, key, on)
     }
+    fn links(&self) -> bool {
+        (**self).links()
+    }
     fn create(
         &mut self,
         project: &str,
@@ -430,6 +448,7 @@ impl<T: BlockingTracker + ?Sized> BlockingTracker for &mut T {
 pub struct Blocked<T> {
     tracker: Mutex<T>,
     id: &'static str,
+    links: bool,
     channel: Option<Arc<dyn Channel>>,
 }
 
@@ -438,6 +457,7 @@ impl<T: BlockingTracker> Blocked<T> {
     pub fn new(tracker: T) -> Self {
         Self {
             id: tracker.id(),
+            links: tracker.links(),
             channel: tracker.channel(),
             tracker: Mutex::new(tracker),
         }
@@ -498,6 +518,10 @@ impl<T: BlockingTracker> Tracker for Blocked<T> {
 
     fn block<'a>(&'a self, project: &'a str, key: &'a str, on: &'a str) -> Call<'a, ()> {
         Box::pin(async move { self.now(|t| t.block(project, key, on)) })
+    }
+
+    fn links(&self) -> bool {
+        self.links
     }
 
     fn create<'a>(
@@ -621,6 +645,9 @@ pub struct FakeTracker {
     /// How many lists it was asked for with an ETag it had kept, as a
     /// conditional request.
     pub conditional: Arc<std::sync::atomic::AtomicUsize>,
+    /// Whether it links issues, as GitHub does; when not, as GitLab, it reads
+    /// what an issue waits for from its text only, and refuses a link.
+    pub links: bool,
 }
 
 impl Default for FakeTracker {
@@ -644,6 +671,7 @@ impl FakeTracker {
             etags: BTreeMap::new(),
             changed: Vec::new(),
             conditional: Arc::default(),
+            links: true,
         }
     }
 }
@@ -787,9 +815,16 @@ impl BlockingTracker for FakeTracker {
         Ok(())
     }
 
+    fn links(&self) -> bool {
+        self.links
+    }
+
     /// Lists `on` in the issue's dependencies, once, as GitHub's blocked-by
     /// list does; an issue of the project that it does not have is refused.
     fn block(&mut self, project: &str, key: &str, on: &str) -> Result<(), TrackerError> {
+        if !self.links {
+            return Err(no_links(self.id));
+        }
         if !on.contains('#') && !self.issues.iter().any(|(p, i)| p == project && i.key == on) {
             return Err(TrackerError::NotFound(format!("{project}#{on}")));
         }
@@ -896,6 +931,10 @@ pub struct Trackers {
     refused: BTreeMap<ProjectId, String>,
     /// The wake each service's channel is given.
     wake: Wake,
+    /// The links temet-work made ([`World::links_made`]) that a sync's list has
+    /// since included, so a later list without them is a change in the
+    /// tracker, not a list read before the link ([`Trackers::keep_linked`]).
+    listed_links: BTreeSet<(IssueId, IssueId)>,
     /// The issues whose close failed and whose tracker did not show them
     /// closed, until a close succeeds. Each next sync asks for them again,
     /// whether or not it lists them: the tracker may have closed the issue
@@ -1022,10 +1061,10 @@ enum Called {
         group: temet_work_core::ids::GroupId,
         agent: temet_work_core::ids::AgentId,
         created: Result<TrackedIssue, TrackerError>,
-        /// The tracker's keys of the issues it was linked as blocked by.
-        linked: Vec<String>,
+        /// The issues it was linked as blocked by, each with the tracker's key.
+        linked: Vec<(IssueId, String)>,
         /// Each link the tracker did not make, as the issue and why.
-        unlinked: Vec<String>,
+        unlinked: Vec<(IssueId, String)>,
     },
     Linked {
         issue: IssueId,
@@ -1215,6 +1254,23 @@ fn tracker_key(world: &World, source: &ProjectId, on: &IssueId) -> String {
     format!("{name}#{}", on.key)
 }
 
+/// The line that says, in an issue's text, what it waits for, for a tracker
+/// that reads it there ([`depends_on`]): each issue by its tracker key, `#12`
+/// for a number of the same project.
+fn depends_on_line(links: &[(IssueId, String)]) -> String {
+    let keys: Vec<String> = links
+        .iter()
+        .map(|(_, key)| {
+            if key.chars().all(|c| c.is_ascii_digit()) {
+                format!("#{key}")
+            } else {
+                key.clone()
+            }
+        })
+        .collect();
+    format!("Depends on {}", keys.join(", "))
+}
+
 /// The project or area a dependency names: by its id, or by its tracker's or code
 /// host's name for it.
 fn resolve(world: &World, name: &str) -> Option<ProjectId> {
@@ -1342,6 +1398,47 @@ impl Trackers {
                 t.title.clone_from(&w.title);
             } else {
                 self.written.remove(&id);
+            }
+        }
+        open
+    }
+
+    /// `open`, the issues the tracker of `source` lists now, with each link
+    /// temet-work made to one of them ([`World::links_made`]) that the list
+    /// lacks, while the link is under [`KEEP_WRITTEN_MS`] old and no list has
+    /// included it yet: the list may have been read before the link was made,
+    /// or before the tracker listed it, and an author must not start on the
+    /// issue meanwhile. Once a list includes it, or the wait is over, the
+    /// tracker's list counts, as for a link removed there since.
+    fn keep_linked(
+        &mut self,
+        world: &World,
+        source: &ProjectId,
+        mut open: Vec<TrackedIssue>,
+        now_ms: u64,
+    ) -> Vec<TrackedIssue> {
+        let young = |at: u64| now_ms.saturating_sub(at) < KEEP_WRITTEN_MS;
+        self.listed_links.retain(|link| {
+            &link.0.project != source || world.links_made.get(link).is_some_and(|at| young(*at))
+        });
+        for t in &mut open {
+            let id = IssueId::new(source.0.clone(), t.key.as_str());
+            let made = world
+                .links_made
+                .iter()
+                .filter(|((issue, _), _)| *issue == id);
+            for ((issue, on), at) in made {
+                let key = tracker_key(world, source, on);
+                let link = (issue.clone(), on.clone());
+                let listed = t.depends_on.contains(&key)
+                    || t.depends_on
+                        .iter()
+                        .any(|k| dependency(world, source, k) == *on);
+                if listed {
+                    self.listed_links.insert(link);
+                } else if young(*at) && !self.listed_links.contains(&link) {
+                    t.depends_on.push(key);
+                }
             }
         }
         open
@@ -1699,7 +1796,7 @@ impl Part for Trackers {
             Err(note) => note,
         };
         match note.downcast::<Called>() {
-            Ok(called) => self.after_call(*called, world),
+            Ok(called) => self.after_call(*called, world, now_ms),
             // Work that ended with nothing: every call here catches its panic,
             // so this is not a sync's.
             Err(_) => Outcome::done(),
@@ -1784,13 +1881,26 @@ impl Part for Trackers {
                 depends_on,
             } => {
                 // Each issue it waits for, as the tracker names it.
-                let links: Vec<(IssueId, String)> = depends_on
+                let mut links: Vec<(IssueId, String)> = depends_on
                     .into_iter()
                     .map(|on| {
                         let key = tracker_key(world, &source, &on);
                         (on, key)
                     })
                     .collect();
+                // A tracker that does not link reads them from a line of the
+                // issue's text, so they go there.
+                let body = if links.is_empty() || tracker.links() {
+                    body
+                } else {
+                    let line = depends_on_line(&links);
+                    links.clear();
+                    if body.trim().is_empty() {
+                        line
+                    } else {
+                        format!("{}\n\n{line}", body.trim_end())
+                    }
+                };
                 work(
                     blocks,
                     async move {
@@ -1807,8 +1917,8 @@ impl Part for Trackers {
                         if let Ok(new) = &created {
                             for (on, key) in links {
                                 match tracker.block(&name, &new.key, &key).await {
-                                    Ok(()) => linked.push(key),
-                                    Err(e) => unlinked.push(format!("{on}: {e}")),
+                                    Ok(()) => linked.push((on, key)),
+                                    Err(e) => unlinked.push((on, e.to_string())),
                                 }
                             }
                         }
@@ -1946,6 +2056,7 @@ impl Trackers {
             }
         };
         let open = self.keep_written(&source, open, now_ms);
+        let open = self.keep_linked(world, &source, open, now_ms);
         let sources = sources(world);
         let tracker = sources
             .iter()
@@ -2126,7 +2237,7 @@ impl Trackers {
     }
 
     /// Takes in what a call an effect asked for did.
-    fn after_call(&mut self, called: Called, world: &World) -> Outcome {
+    fn after_call(&mut self, called: Called, world: &World, now_ms: u64) -> Outcome {
         match called {
             // Reported as synced at once, so the loop has it before the next
             // sync; that sync then finds nothing changed.
@@ -2140,31 +2251,38 @@ impl Trackers {
                 unlinked,
             } => match created {
                 Ok(mut created) => {
-                    for key in linked {
-                        if !created.depends_on.contains(&key) {
-                            created.depends_on.push(key);
+                    for (_, key) in &linked {
+                        if !created.depends_on.contains(key) {
+                            created.depends_on.push(key.clone());
                         }
                     }
                     let synced = synced(world, &source, &created);
                     let issue = IssueId::new(source.0.clone(), created.key.as_str());
+                    // Each link with its time, so a sync read before it does
+                    // not drop it.
+                    let made = linked.into_iter().map(|(on, _)| Event::DependencyLinked {
+                        issue: issue.clone(),
+                        on,
+                        at_ms: now_ms,
+                    });
                     if self.syncing.contains(&source) {
                         self.filed_during
                             .entry(source.clone())
                             .or_default()
                             .insert(issue.clone());
                     }
+                    let mut events = vec![synced];
+                    events.extend(made);
+                    events.push(Event::IssueFiled {
+                        group,
+                        agent,
+                        issue,
+                        title: created.title,
+                        milestone: created.milestone.map(MilestoneId::new),
+                        unlinked,
+                    });
                     Outcome::Done {
-                        events: vec![
-                            synced,
-                            Event::IssueFiled {
-                                group,
-                                agent,
-                                issue,
-                                title: created.title,
-                                milestone: created.milestone.map(MilestoneId::new),
-                                unlinked,
-                            },
-                        ],
+                        events,
                         effects: Vec::new(),
                     }
                 }
@@ -2213,9 +2331,9 @@ impl Trackers {
                     issue.key
                 )),
             },
-            // The world has the link at once, not only at the next sync, which
-            // then finds it unchanged. An issue that finished meanwhile is left
-            // as it is.
+            // The world has the link at once, with its time, not only at the
+            // next sync, which then finds it unchanged; a sync read before it
+            // keeps it ([`Trackers::keep_linked`]).
             Called::Linked {
                 issue,
                 on,
@@ -2223,27 +2341,14 @@ impl Trackers {
                 name,
                 result,
             } => match result {
-                Ok(()) => {
-                    let Some(i) = world.issues.get(&issue).filter(|i| i.stage != Stage::Done)
-                    else {
-                        return Outcome::done();
-                    };
-                    let mut depends_on = i.depends_on.clone();
-                    if !depends_on.contains(&on) {
-                        depends_on.push(on);
-                    }
-                    Outcome::Done {
-                        events: vec![Event::IssueSynced {
-                            issue,
-                            title: i.title.clone(),
-                            milestone: i.milestone.clone(),
-                            depends_on,
-                            order: i.order,
-                            closed: false,
-                        }],
-                        effects: Vec::new(),
-                    }
-                }
+                Ok(()) => Outcome::Done {
+                    events: vec![Event::DependencyLinked {
+                        issue,
+                        on,
+                        at_ms: now_ms,
+                    }],
+                    effects: Vec::new(),
+                },
                 Err(e) => Outcome::Failed(format!(
                     "the {tracker_id} tracker did not link issue {} of {name} as blocked by {on}: {e}",
                     issue.key
@@ -2636,6 +2741,12 @@ mod tests {
         }
         fn retitle(&mut self, project: &str, key: &str, title: &str) -> Result<(), TrackerError> {
             self.fake().retitle(project, key, title)
+        }
+        fn block(&mut self, project: &str, key: &str, on: &str) -> Result<(), TrackerError> {
+            self.fake().block(project, key, on)
+        }
+        fn links(&self) -> bool {
+            self.fake().links
         }
         fn create(
             &mut self,
@@ -3149,6 +3260,11 @@ mod tests {
                     order: 3,
                     closed: false,
                 },
+                Event::DependencyLinked {
+                    issue: issue.clone(),
+                    on: IssueId::new("ankh", "1"),
+                    at_ms: 0,
+                },
                 Event::IssueFiled {
                     group: GroupId::new("watch"),
                     agent: AgentId::new("investigator-1"),
@@ -3206,10 +3322,123 @@ mod tests {
                 if *i == issue && *depends_on == [IssueId::new("ankh", "2")]
         ));
         assert!(matches!(
-            &events[1],
+            &events[2],
             Event::IssueFiled { unlinked, .. }
-                if *unlinked == ["ankh#99: not found: ankh/morpork#99"]
+                if *unlinked == [(IssueId::new("ankh", "99"), "not found: ankh/morpork#99".to_string())]
         ));
+    }
+
+    #[test]
+    fn a_tracker_that_does_not_link_gets_a_depends_on_line_in_the_filed_issues_text() {
+        let mut w = configured();
+        let mut part = Trackers::default().every(0);
+        let shared = Shared(std::sync::Arc::new(std::sync::Mutex::new(FakeTracker {
+            links: false,
+            ..fake()
+        })));
+        part.add(Box::new(shared.clone()));
+        let first = due_here(&mut part, &w, 0).events;
+        apply(&mut w, &first);
+        let file = Effect::File {
+            group: GroupId::new("watch"),
+            agent: AgentId::new("investigator-1"),
+            source: ProjectId::new("ankh"),
+            title: "Wind the clock".into(),
+            body: "Wind it nightly.\n".into(),
+            milestone: None,
+            depends_on: vec![IssueId::new("ankh", "1"), IssueId::new("ankh", "2")],
+        };
+        let Outcome::Done { events, .. } = carry_out_here(&mut part, &file, &w, 0) else {
+            panic!("not filed");
+        };
+        let issue = IssueId::new("ankh", "3");
+        assert!(matches!(
+            &events[0],
+            Event::IssueSynced { issue: i, depends_on, .. }
+                if *i == issue
+                    && *depends_on == [IssueId::new("ankh", "1"), IssueId::new("ankh", "2")]
+        ));
+        assert!(matches!(
+            &events[1],
+            Event::IssueFiled { unlinked, .. } if unlinked.is_empty()
+        ));
+        assert_eq!(events.len(), 2, "no link was asked for: {events:?}");
+        let body = shared.fake().issues[2].1.body.clone();
+        assert_eq!(body, "Wind it nightly.\n\nDepends on #1, #2");
+    }
+
+    #[test]
+    fn a_sync_read_before_a_link_does_not_drop_it_until_a_list_includes_it() {
+        let mut w = configured();
+        let mut part = Trackers::default().every(0);
+        let shared = Shared(std::sync::Arc::new(std::sync::Mutex::new(fake())));
+        part.add(Box::new(shared.clone()));
+        let first = due_here(&mut part, &w, 0).events;
+        apply(&mut w, &first);
+        let two = IssueId::new("ankh", "2");
+        // The next sync reads its list, and before its answer is taken in the
+        // issue is linked as blocked by issue 1.
+        let read: Vec<_> = part.due(&w, 1).work.into_iter().map(Work::wait).collect();
+        assert_eq!(read.len(), 1);
+        let link = Effect::BlockedBy {
+            issue: two.clone(),
+            on: IssueId::new("ankh", "1"),
+        };
+        let Outcome::Done { events, .. } = carry_out_here(&mut part, &link, &w, 1) else {
+            panic!("not linked");
+        };
+        apply(&mut w, &events);
+        let mut after = Vec::new();
+        for note in read {
+            if let Outcome::Done { events, .. } = settle(&mut part, note, &w) {
+                after.extend(events);
+            }
+        }
+        assert!(
+            !after
+                .iter()
+                .any(|e| matches!(e, Event::IssueSynced { issue, .. } if *issue == two)),
+            "the list was read before the link: {after:?}"
+        );
+        apply(&mut w, &after);
+        assert_eq!(w.issues[&two].depends_on, [IssueId::new("ankh", "1")]);
+        // The next list includes it; once it has, a list without it is a
+        // change in the tracker, such as a person removing the link.
+        assert_eq!(due_here(&mut part, &w, 2).events, vec![]);
+        shared.fake().issues[1].1.depends_on.clear();
+        let removed = due_here(&mut part, &w, 3).events;
+        assert!(
+            removed.iter().any(|e| matches!(
+                e,
+                Event::IssueSynced { issue, depends_on, .. } if *issue == two && depends_on.is_empty()
+            )),
+            "{removed:?}"
+        );
+    }
+
+    #[test]
+    fn a_link_no_list_has_included_is_kept_only_for_keep_written_ms() {
+        let mut w = configured();
+        let mut part = Trackers::default().every(0);
+        part.add(Box::new(fake()));
+        let first = due_here(&mut part, &w, 0).events;
+        apply(&mut w, &first);
+        let two = IssueId::new("ankh", "2");
+        // Made by another daemon: this one's fake never lists it.
+        w.apply(&Event::DependencyLinked {
+            issue: two.clone(),
+            on: IssueId::new("ankh", "1"),
+            at_ms: 1,
+        });
+        assert_eq!(due_here(&mut part, &w, 2).events, vec![], "kept");
+        let later = due_here(&mut part, &w, 1 + KEEP_WRITTEN_MS).events;
+        assert!(
+            later.iter().any(|e| matches!(
+                e,
+                Event::IssueSynced { issue, depends_on, .. } if *issue == two && depends_on.is_empty()
+            )),
+            "{later:?}"
+        );
     }
 
     #[test]
@@ -3228,16 +3457,17 @@ mod tests {
         };
         assert_eq!(
             events,
-            [Event::IssueSynced {
+            [Event::DependencyLinked {
                 issue: IssueId::new("ankh", "2"),
-                title: "issue 2".into(),
-                milestone: None,
-                depends_on: vec![IssueId::new("ankh", "1")],
-                order: 2,
-                closed: false,
+                on: IssueId::new("ankh", "1"),
+                at_ms: 0,
             }]
         );
         apply(&mut w, &events);
+        assert_eq!(
+            w.issues[&IssueId::new("ankh", "2")].depends_on,
+            [IssueId::new("ankh", "1")]
+        );
         assert_eq!(
             due_here(&mut part, &w, 1).events,
             vec![],
