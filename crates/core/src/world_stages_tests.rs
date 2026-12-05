@@ -249,6 +249,8 @@ impl Run {
                 reason: "the lamp lights".into(),
                 overturned_to: None,
                 overturn_reason: String::new(),
+                outcome: None,
+                ran_as: None,
                 cost: None,
                 point: None,
             },

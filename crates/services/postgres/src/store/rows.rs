@@ -412,7 +412,7 @@ pub(crate) fn get(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use ::store::core::model::Stage;
+    use ::store::core::model::{Outcome, Stage};
     use ::store::core::settings::Value as SettingValue;
 
     /// One object of every kind with values in it, as a world keeps them.
@@ -454,6 +454,12 @@ mod tests {
             renewed_at: None,
             started_by: None,
             measured: None,
+            outcomes: vec![::store::core::model::OutcomeCount {
+                role: Role::Reviewer,
+                ran_as: Some("vimes".into()),
+                outcome: Outcome::BorneOut,
+                count: 2,
+            }],
         };
         issue.plan = None;
         let _ = world;
@@ -508,6 +514,8 @@ mod tests {
                     points: vec!["name the tower".into()],
                     replies: vec![],
                     states: vec![],
+                    outcome: Some(Outcome::BorneOut),
+                    ran_as: Some("vimes".into()),
                 }),
             ),
             (
@@ -682,6 +690,8 @@ mod tests {
                     reason: "it holds".into(),
                     overturned_to: None,
                     overturn_reason: String::new(),
+                    outcome: Some(Outcome::Kept),
+                    ran_as: Some("vetinari".into()),
                     cost: Some(cost),
                     point: Some(point),
                 })

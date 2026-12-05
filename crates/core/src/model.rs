@@ -230,6 +230,13 @@ pub struct Issue {
     /// trial compares; none until then, and again after a reopen.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub measured: Option<Measured>,
+    /// How many of its verdicts and rulings came to each outcome, by role and
+    /// the `[[agent]]` the agent ran as, sorted by those and without zero
+    /// counts. Kept on the issue so a load that holds out a done issue's rounds
+    /// and decisions still counts them. Empty until one is settled, and in older
+    /// logs.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub outcomes: Vec<OutcomeCount>,
 }
 
 impl Issue {
@@ -310,6 +317,70 @@ pub struct Review {
     /// then open or resolved. Empty for a round from an older log.
     #[serde(default)]
     pub states: Vec<PointState>,
+    /// What came of the verdict once its issue settled it; none until then, and
+    /// for a round from an older build.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub outcome: Option<Outcome>,
+    /// The `[[agent]]` its reviewer ran as; none for a person's review, for an
+    /// agent a person's or plan's setting made run something else, and for a
+    /// round from an older build.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ran_as: Option<String>,
+}
+
+/// What came of a review verdict or an arbiter's ruling once its issue settled
+/// it.
+#[derive(
+    Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, serde::Serialize, serde::Deserialize,
+)]
+#[serde(rename_all = "snake_case")]
+pub enum Outcome {
+    /// An approval: the issue merged with no later send-back.
+    Merged,
+    /// An approval: the change went back to its author afterwards, by CI, an
+    /// arbiter or a person.
+    SentBack,
+    /// A block: a later round approved after the author's fix.
+    BorneOut,
+    /// A block: the issue merged without one, by an arbiter's ruling or a
+    /// person.
+    Overruled,
+    /// A ruling: it stood to the issue's merge.
+    Kept,
+    /// A ruling: a person overturned it.
+    Overturned,
+    /// A word this build lacks, from a newer one.
+    #[serde(other)]
+    Unknown,
+}
+
+impl Outcome {
+    /// The outcome in its one snake-case word, as the JSON writes it.
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Merged => "merged",
+            Self::SentBack => "sent_back",
+            Self::BorneOut => "borne_out",
+            Self::Overruled => "overruled",
+            Self::Kept => "kept",
+            Self::Overturned => "overturned",
+            Self::Unknown => "unknown",
+        }
+    }
+}
+
+/// How many of one issue's verdicts or rulings by one role, run as one
+/// `[[agent]]`, came to one outcome.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, serde::Serialize, serde::Deserialize)]
+pub struct OutcomeCount {
+    /// Reviewer for a verdict, arbiter for a ruling.
+    pub role: Role,
+    /// The `[[agent]]` id the agent ran as; none as for [`Review::ran_as`].
+    pub ran_as: Option<String>,
+    /// What came of them.
+    pub outcome: Outcome,
+    /// How many.
+    pub count: u64,
 }
 
 impl Review {
@@ -1167,6 +1238,14 @@ pub struct Decision {
     /// a choice and a ruling alike; none only for a ruling from an older log.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub point: Option<Point>,
+    /// What came of a ruling once its issue settled it; none for a choice, until
+    /// then, and for a ruling from an older build.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub outcome: Option<Outcome>,
+    /// The `[[agent]]` the arbiter that ruled ran as; none for a choice, for a
+    /// person's ruling, and as [`Review::ran_as`] says.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ran_as: Option<String>,
 }
 
 /// What overturning a decision costs: how much work it throws away.

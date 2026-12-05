@@ -2336,6 +2336,8 @@ fn an_overturn_and_a_keep_go_through_the_daemon_and_reach_the_next_brief() {
                 reason: "easiest to undo".into(),
                 overturned_to: None,
                 overturn_reason: String::new(),
+                outcome: None,
+                ran_as: None,
                 cost: None,
                 point: None,
             },
@@ -3262,6 +3264,8 @@ agent = "clerk"
                 reason: "quieter".into(),
                 overturned_to: None,
                 overturn_reason: String::new(),
+                outcome: None,
+                ran_as: None,
                 cost: None,
                 point: None,
             };

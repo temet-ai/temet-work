@@ -43,6 +43,8 @@ fn decided(id: u64, key: &str, chosen: usize) -> Event {
             reason: format!("{MARK}-reason"),
             overturned_to: None,
             overturn_reason: String::new(),
+            outcome: None,
+            ran_as: None,
             cost: Some(Cost::Medium),
             point: Some(Point::Merge),
         },
@@ -260,6 +262,8 @@ fn world() -> World {
         points: vec![format!("{MARK}-point")],
         replies: vec![format!("{MARK}-reply")],
         states: Vec::new(),
+        outcome: None,
+        ran_as: None,
     }];
     w.issues.get_mut(&watch("5")).expect("synced").fix = vec![format!("{MARK}-fix")];
     w.addresses = [

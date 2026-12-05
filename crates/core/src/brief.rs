@@ -1935,6 +1935,8 @@ pub(crate) mod tests {
             points: vec!["the wick is untrimmed".into(), "the glass is sooty".into()],
             replies: vec!["trimmed it".into()],
             states: Vec::new(),
+            outcome: None,
+            ran_as: None,
         }];
         let numbered = "The plan's checks, numbered as --failed takes them:\n\
                         1. a lamp with no oil is refused (shown by: the dry lamp test)\n\
@@ -2150,6 +2152,8 @@ pub(crate) mod tests {
             states: vec![crate::model::PointState::Open; points.len()],
             points,
             replies: Vec::new(),
+            outcome: None,
+            ran_as: None,
         }
     }
 
@@ -2394,6 +2398,8 @@ pub(crate) mod tests {
             points: points.clone(),
             replies: Vec::new(),
             states: Vec::new(),
+            outcome: None,
+            ran_as: None,
         }];
         // The running author hears the points numbered, once, and how to reply.
         let told = fixes(&issue, &watch, &points);

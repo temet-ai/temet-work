@@ -22,8 +22,8 @@ use crate::launch::{Launch, Program};
 use crate::model::Decision;
 use crate::model::{
     Addresses, Agent, AgentState, Area, CheckState, ClosedPull, DecisionKind, Escalation, Folder,
-    FolderKind, Group, INVESTIGATE_EVERY, Investigation, Issue, PointState, Project, Reading,
-    Review, Role, Rule, RuleState, Stage, Step,
+    FolderKind, Group, INVESTIGATE_EVERY, Investigation, Issue, Outcome, PointState, Project,
+    Reading, Review, Role, Rule, RuleState, Stage, Step,
 };
 use crate::placement::Unlisted;
 use crate::settings::{self, FILE, Scope, Value};
@@ -854,6 +854,7 @@ impl World {
                     renewed_at: None,
                     started_by: None,
                     measured: None,
+                    outcomes: Vec::new(),
                 });
                 entry.was_open |= !*closed;
                 entry.title = title.clone();
@@ -1294,6 +1295,7 @@ impl World {
                 let person = self.person_merges(issue);
                 let arbiter_running = self.running(issue, Role::Arbiter).is_some();
                 let reviewer = self.running(issue, Role::Reviewer).map(|a| a.id.clone());
+                let ran_as = reviewer.as_ref().and_then(|r| self.ran_as(r));
                 let arbiters = self.stop(issue, &[Role::Arbiter]);
                 let failed_again = self.failed_again(issue, *round, "review block", false);
                 // The author the event before replaced with a fresh one.
@@ -1305,6 +1307,12 @@ impl World {
                     && i.stage == (Stage::InReview { round: *round })
                 {
                     Self::judge(i, *round, failed.as_deref(), open.as_deref());
+                    // An approval settles the blocks before it, and a block takes
+                    // back the approvals before it.
+                    match verdict {
+                        Verdict::Approve => i.settle_blocks(Outcome::BorneOut),
+                        Verdict::Block { .. } => i.settle_approvals(Outcome::SentBack),
+                    }
                     let points = match verdict {
                         Verdict::Approve => Vec::new(),
                         Verdict::Block { points } => points.clone(),
@@ -1320,6 +1328,8 @@ impl World {
                         },
                         points,
                         replies: Vec::new(),
+                        outcome: None,
+                        ran_as,
                     });
                     // The latest verdict counts: a block takes an approval back.
                     i.review_ok = matches!(verdict, Verdict::Approve);
@@ -1371,6 +1381,7 @@ impl World {
                                 Self::try_merge(i, person, &mut out);
                             } else {
                                 i.review_ok = false;
+                                i.settle_approvals(Outcome::SentBack);
                                 let points = if failing.is_empty() {
                                     vec!["CI failed".into()]
                                 } else {
@@ -1388,7 +1399,11 @@ impl World {
                 }
             }
             Event::DecisionMade { decision } => {
-                self.decisions.insert(decision.id, decision.clone());
+                let mut stored = decision.clone();
+                if matches!(decision.kind, DecisionKind::Ruling { .. }) {
+                    stored.ran_as = self.ran_as(&decision.by);
+                }
+                self.decisions.insert(decision.id, stored);
                 self.counters.last_decision = self.counters.last_decision.max(decision.id.0);
                 // A choice is only recorded: the agent that made it carries on,
                 // and no stage or agent changes.
@@ -1410,6 +1425,7 @@ impl World {
                             Self::try_merge(i, person, &mut out);
                         } else {
                             let points = vec![decision.reason.clone()];
+                            i.settle_approvals(Outcome::SentBack);
                             Self::send_back(i, round, points, false, done, &mut out);
                             Self::step_up(i, failed_again, &mut out);
                         }
@@ -1431,6 +1447,7 @@ impl World {
                     d.overturn_reason.clone_from(reason);
                     if let DecisionKind::Ruling { approve } = d.kind {
                         let issue = d.issue.clone();
+                        self.ruling_overturned(*decision);
                         let reviewers = self.stop(&issue, &[Role::Reviewer]);
                         let arbiters = self.stop(&issue, &[Role::Arbiter]);
                         let person = self.person_merges(&issue);
@@ -1443,6 +1460,7 @@ impl World {
                                 i, approve, person, reason, reviewers, arbiters, &mut out,
                             );
                             if sent_back {
+                                i.settle_approvals(Outcome::SentBack);
                                 Self::step_up(i, failed_again, &mut out);
                             }
                         }
@@ -1547,6 +1565,9 @@ impl World {
                         // ended (`World::in_use`).
                         i.stage = Stage::Done;
                         i.closed_by_loop = true;
+                        // The approvals stood and the blocks were merged past.
+                        i.settle_approvals(Outcome::Merged);
+                        i.settle_blocks(Outcome::Overruled);
                         // Its numbers as they stand now: a later overturn is
                         // not counted, on any issue, so every issue a trial
                         // compares is measured from its start to its merge.
@@ -1564,6 +1585,7 @@ impl World {
                             self.stop(issue, &[Role::Author, Role::Reviewer, Role::Arbiter]),
                         );
                         self.release(folders, &mut out);
+                        self.settle_rulings_kept(issue);
                     } else {
                         // The next repository's pull request merges after this one's,
                         // and a person merges it when they judge it fit.
