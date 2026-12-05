@@ -47,8 +47,11 @@ onto origin/main and run `scripts/check-changed` once. A real run goes on a seco
 temet-workd started from your branch with its own --config, --log and TEMET_WORK_SOCKET; \
 never touch the live temet-workd service or ~/.config/temet-work/config.toml. A change to \
 what temet-work stores or sends updates docs/privacy.md in the same commit. Test data uses \
-Discworld names. Open the pull request with `Closes #N` in its description. On a later \
-round, answer each review point by its number."""
+Discworld names. Before you push, run the code-reviewer agent on your branch's diff against \
+origin/main with the issue and the plan, and fix what it raises within the issue. Open the \
+pull request with `Closes #N` in its description. On a later round, fix only what the review \
+points name, answer each by its number, and before you push run the check each point names \
+and the tests of the crates you touched."""
 
 [[stage]]
 name = "review"

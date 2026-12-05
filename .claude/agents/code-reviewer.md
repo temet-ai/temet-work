@@ -16,18 +16,24 @@ What TemeT gathered (plan and implement results, diff, changed functions as on t
 
 ## Later rounds: earlier points first
 
-List every point of every earlier review and arbiter FIX on this issue, from the prompt's "steps before you". Check each one against the code at the new head, not against the implement's claim, and mark it met, not met, or said fixed but not.
+List every point of every earlier review and arbiter FIX on this issue, from the prompt's "steps before you". Check each one against the code at the new head, not against the implement's claim, and mark it met, not met, or said fixed but not. Then judge only the commits since the round before: a new point must be something those commits brought in. Raise nothing else on a later round.
+
+## Early review
+
+When implement calls you before a pull request exists, read the branch's diff against origin/main in the worktree instead of GitHub, judge it as below, and answer with the result text; record no note.
 
 ## What to judge
 
 - **The whole goal.** Map each done-when to the code that meets it and a test that fails without the change; a test that passes on the base commit proves nothing. Any part of the goal missing or stubbed is REVISE.
-- **The plan.** Each step is done, or the implement's result says why not. Unasked-for work is a point.
+- **The plan.** Each step is done, or the implement's result says why not. Unasked-for work is a point, except a small cosmetic or quality-of-life fix inside the code the change touches that fits it. A check the approved plan gives to a person (a person's look, a run the session cannot reach) is not a point: list it under Done-when as `for <who>: <check>`.
 - **Architecture** (`docs/architecture.md`, AGENTS.md). The core names no tool or service and does no I/O; a part depends on the core only; a service depends on the parts it serves only; only a front end uses a UI library (`tests/parts.rs`). The change sits in the crate that owns the behaviour. A change to what temet-work stores or sends updates `docs/privacy.md`. Test data uses Discworld names and `example.com` or `.invalid` hosts. A test takes milliseconds.
 - **DRY.** An existing helper not reused (ask `code` "is there a function that does X"), or the same logic in two crates.
 - **Efficiency.** New I/O, a query or a whole-history read on a path the daemon runs for every event or brief.
 - **Failure modes.** State or events an older temet-work wrote, a restart mid-write, two daemons or clients at once, the database unreachable, an agent that ends early: each handled or named.
 
 On round 1 raise every point; one held back costs a round. No two points may contradict each other or the done-when.
+
+A fault outside the code the change touches, or one the change does not make worse, is not a point. Ask `github` whether an open issue already covers it; if none does, file one with `gh issue create` (what is wrong at file:line, and a `## Done when` line), and list it under `## Outside this change` with its number. It does not block PASS.
 
 ## Result
 
@@ -45,7 +51,10 @@ Verdict: REVISE
    - Do: <the change>
 
 ## Done-when
-- <line>: met by <file:line>, tested by <test> | not met: <why>
+- <line>: met by <file:line>, tested by <test> | not met: <why> | for <who>: <check>
+
+## Outside this change
+- #<issue>: <what is wrong> <file:line>
 ```
 
 PASS needs every done-when met and nothing under "Must change". Do not narrate what you read. As arbiter, start with the prompt's `Ruling:` line instead.
