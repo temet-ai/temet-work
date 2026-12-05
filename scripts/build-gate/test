@@ -131,7 +131,8 @@ eq "inside a held build a plugin passes through" "plug:9:test" "$(BUILD_GATE_HEL
 # ── the installer ───────────────────────────────────────────────────────────
 ihome="$scratch/ihome"
 mkdir -p "$ihome"
-inst() { HOME="$ihome" XDG_RUNTIME_DIR='' "$root/scripts/build-gate/install" "$@" 2>&1; }
+inst() { HOME="$ihome" XDG_RUNTIME_DIR='' PATH="$scratch/ipath:/usr/bin:/bin" "$root/scripts/build-gate/install" "$@" 2>&1; }
+mkdir -p "$scratch/ipath"
 out="$(inst)"
 [[ "$out" == *"installed $ihome/.local/bin/cargo"* && -x "$ihome/.local/bin/cargo" \
    && -f "$ihome/.local/share/temet-work/build-gate.sh" ]] \
@@ -151,6 +152,11 @@ chmod +x "$ihome/.cargo/bin/cargo-nextest"
 out="$(inst)"
 [[ "$out" == *"installed $ihome/.local/bin/cargo-nextest"* && -x "$ihome/.local/bin/cargo-nextest" ]] \
   && ok "a plugin in ~/.cargo/bin gets the wrapper" || bad "a plugin in ~/.cargo/bin gets the wrapper" "$out"
+printf '#!/bin/sh\n' > "$scratch/ipath/cargo-insta"
+chmod +x "$scratch/ipath/cargo-insta"
+out="$(inst)"
+[[ "$out" == *"installed $ihome/.local/bin/cargo-insta"* ]] \
+  && ok "a plugin elsewhere on PATH (Homebrew) gets the wrapper" || bad "a plugin elsewhere on PATH (Homebrew) gets the wrapper" "$out"
 
 # ── an earlier installer's files ───────────────────────────────────────────
 printf '#!/bin/sh\n# Installed by scripts/install-build-gate\n' > "$ihome/.local/bin/cargo"
