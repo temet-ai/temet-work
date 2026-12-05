@@ -1,0 +1,74 @@
+#!/usr/bin/env bash
+# install — puts every heavy cargo build on this machine through the build gate in this folder,
+# plain cargo in any repository included:
+#   ~/.local/share/temet-work/build-gate.sh   the gate (heavy-build.sh), for build scripts to source
+#   ~/.local/bin/cargo                        plain cargo through the gate (cargo, in this folder);
+#                                             ~/.local/bin has to come before ~/.cargo/bin on PATH
+#   ~/.config/systemd/user/build*.slice       the slices builds run in (Linux with a user manager)
+# It writes only what differs and says what it changed. It replaces a ~/.local/bin/cargo only
+# when an earlier build-gate installer wrote it, and removes the copy of the gate such an earlier
+# installer left in ~/.local/share/mike. Run it again from a checkout after pulling.
+#
+# Usage: scripts/build-gate/install [--check]   --check changes nothing; exit 1 when out of date.
+set -euo pipefail
+here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+check=0
+[[ "${1:-}" == --check ]] && check=1
+stale=0
+slices_changed=0
+
+# put <src> <dst> <mode>: copies src over dst when they differ. Returns 0 when it wrote.
+put() {
+  local src="$1" dst="$2" mode="$3"
+  [[ -f "$dst" ]] && cmp -s "$src" "$dst" && return 1
+  stale=1
+  if (( check )); then
+    echo "build-gate: ${dst} is missing or out of date"
+    return 1
+  fi
+  mkdir -p "$(dirname "$dst")"
+  cp "$src" "$dst.tmp.$$"
+  chmod "$mode" "$dst.tmp.$$"
+  mv -f "$dst.tmp.$$" "$dst"
+  echo "build-gate: installed ${dst}"
+  return 0
+}
+
+put "$here/heavy-build.sh" "$HOME/.local/share/temet-work/build-gate.sh" 644 || true
+
+old="$HOME/.local/share/mike/heavy-build.sh"
+if [[ -f "$old" ]] && grep -q 'heavy_build_acquire' "$old"; then
+  stale=1
+  if (( check )); then
+    echo "build-gate: ${old} is an earlier copy of the gate"
+  else
+    rm -f "$old"
+    rmdir "$HOME/.local/share/mike" 2>/dev/null || true
+    echo "build-gate: removed the earlier copy ${old}"
+  fi
+fi
+
+shim="$HOME/.local/bin/cargo"
+if [[ -e "$shim" ]] && ! grep -qE 'build-gate/install|scripts/install-build-gate' "$shim" 2>/dev/null; then
+  echo "build-gate: ${shim} exists and was not written by a build-gate installer; plain cargo is not gated" >&2
+  stale=1
+else
+  put "$here/cargo" "$shim" 755 || true
+fi
+
+if [[ "$(uname -s)" == Linux ]] && command -v systemctl >/dev/null 2>&1 \
+  && systemctl --user show-environment >/dev/null 2>&1; then
+  units="$HOME/.config/systemd/user"
+  for slice in build.slice build-deploy.slice build-work.slice; do
+    put "$here/$slice" "$units/$slice" 644 && slices_changed=1
+  done
+  if (( slices_changed )); then
+    systemctl --user daemon-reload
+  fi
+fi
+
+if (( check )); then
+  (( stale == 0 )) && echo "build-gate: up to date"
+  exit "$stale"
+fi
+exit 0

@@ -46,6 +46,10 @@ This installs `temet-workd`, the daemon, and `temet-work`, its command line, int
 `scripts/install-app` puts the desktop app. Agents run `temet-work` to report each step, so
 it must be on the `PATH` their terminals get.
 
+Agents building and testing at once can take a machine out of memory. `scripts/build-gate/install`
+puts every heavy cargo build on the machine through one limit; see
+[`scripts/build-gate/README.md`](scripts/build-gate/README.md).
+
 ## First run
 
 Start a database, and put its address in a file only you may read. From a checkout of this
