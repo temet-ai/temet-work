@@ -33,7 +33,7 @@ When implement calls you before a pull request exists, read the branch's diff ag
 
 On round 1 raise every point; one held back costs a round. No two points may contradict each other or the done-when.
 
-A fault outside the code the change touches, or one the change does not make worse, is not a point. Ask `github` whether an open issue already covers it; if none does, file one with `gh issue create` (what is wrong at file:line, and a `## Done when` line), and list it under `## Outside this change` with its number. It does not block PASS.
+A fault outside the code the change touches, or one the change does not make worse, is not a point. Ask `github` whether an open issue already covers it; if none does, file one with `gh issue create` in the issue format (What it is for, What changes, Done when, Out of scope; name the file:line), and list it under `## Outside this change` with its number. It does not block PASS.
 
 ## Result
 
