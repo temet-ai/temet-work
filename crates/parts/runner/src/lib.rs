@@ -4211,7 +4211,7 @@ mod tests {
             }],
         };
         let start = |variant: Option<Variant>, account: bool| {
-            let mut w = world();
+            let w = world();
             let mut part = runners();
             let mut launch = w
                 .launch(

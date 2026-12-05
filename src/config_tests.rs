@@ -1308,3 +1308,148 @@ fn an_unquoted_runtimes_list_reads_as_that_runtimes_account_setting() {
         "home"
     );
 }
+
+/// [`ROTA`] with the variant `lamp`: a piece for each place, and `extra` after
+/// it.
+fn with_variants(extra: &str) -> String {
+    format!(
+        "{ROTA}\n[[variant]]\nid = \"lamp\"\n\n\
+         [[variant.piece]]\nin = \"config\"\npath = \"rules/vimes.md\"\ndo = \"withhold\"\n\n\
+         [[variant.piece]]\nin = \"work\"\npath = \"AGENTS.md\"\ndo = \"replace\"\ntext = \"Marker sentence.\"\n\n\
+         [[variant.piece]]\nin = \"brief\"\npath = \"project:rota\"\ndo = \"add\"\ntext = \"Mind the dragons.\"\n{extra}"
+    )
+}
+
+#[test]
+fn variants_are_read_with_their_pieces_and_become_events_once() {
+    let config = Config::parse(&with_variants("")).expect("parsed");
+    let [lamp] = config.variants.as_slice() else {
+        panic!("{:?}", config.variants);
+    };
+    assert_eq!(lamp.id, "lamp");
+    assert_eq!(lamp.pieces.len(), 3);
+    assert_eq!(lamp.pieces[1].text.as_deref(), Some("Marker sentence."));
+    let world = world_of(&with_variants(""));
+    assert_eq!(world.variants.keys().collect::<Vec<_>>(), ["lamp"]);
+
+    // One the file no longer declares is removed.
+    let none = Config::parse(ROTA).expect("parsed");
+    assert_eq!(
+        none.events(&world)[..1],
+        [Event::VariantRemoved { id: "lamp".into() }]
+    );
+}
+
+#[test]
+fn a_variants_text_may_come_from_a_file_read_each_time() {
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("target/tw-test")
+        .join(format!("variant-from-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).expect("folder");
+    let file = dir.join("vimes.md");
+    std::fs::write(&file, "Sam Vimes' rules").expect("file");
+    let toml = |from: &str| {
+        format!(
+            "{ROTA}\n[[variant]]\nid = \"lamp\"\n\n[[variant.piece]]\nin = \"config\"\n\
+             path = \"rules/vimes.md\"\ndo = \"replace\"\nfrom = \"{from}\"\n"
+        )
+    };
+    let config = Config::parse(&toml(&file.to_string_lossy())).expect("parsed");
+    assert_eq!(
+        config.variants[0].pieces[0].text.as_deref(),
+        Some("Sam Vimes' rules")
+    );
+    let why = Config::parse(&toml("rules.md")).expect_err("relative");
+    assert!(why.contains("from is a whole path"), "{why}");
+    let why = Config::parse(&toml("/no/such/file.md")).expect_err("missing");
+    assert!(why.contains("variant lamp") || why.contains("[[variant]] lamp"), "{why}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_config_piece_under_a_session_folder_is_refused() {
+    let refused = |piece: &str, said: &[&str]| {
+        let why = Config::parse(&with_variants(piece)).expect_err(piece);
+        for s in said {
+            assert!(why.contains(s), "{why}");
+        }
+    };
+    // The refusal names the variant, the piece and the reason.
+    refused(
+        "\n[[variant.piece]]\nin = \"config\"\npath = \"projects/k/memory/MEMORY.md\"\ndo = \"add\"\ntext = \"x\"\n",
+        &["variant lamp", "piece 4", "session folder", "transcripts"],
+    );
+    refused(
+        "\n[[variant.piece]]\nin = \"config\"\npath = \"sessions/x\"\ndo = \"withhold\"\n",
+        &["variant lamp", "sessions"],
+    );
+    // A work piece at projects/x names a path in the work folder.
+    Config::parse(&with_variants(
+        "\n[[variant.piece]]\nin = \"work\"\npath = \"projects/x\"\ndo = \"add\"\ntext = \"x\"\n",
+    ))
+    .expect("accepted");
+}
+
+#[test]
+fn a_variant_piece_that_cannot_be_run_is_refused_when_the_file_is_read() {
+    let refused = |piece: &str, said: &str| {
+        let why = Config::parse(&with_variants(piece)).expect_err(said);
+        assert!(why.contains(said), "{why}");
+    };
+    refused(
+        "\n[[variant.piece]]\nin = \"config\"\npath = \".credentials.json\"\ndo = \"withhold\"\n",
+        "sign-in",
+    );
+    refused(
+        "\n[[variant.piece]]\nin = \"config\"\npath = \"auth.json\"\ndo = \"replace\"\ntext = \"x\"\n",
+        "sign-in",
+    );
+    refused(
+        "\n[[variant.piece]]\nin = \"brief\"\npath = \"stop\"\ndo = \"withhold\"\n",
+        "STOP",
+    );
+    refused(
+        "\n[[variant.piece]]\nin = \"brief\"\npath = \"tea\"\ndo = \"withhold\"\n",
+        "not a passage",
+    );
+    refused(
+        "\n[[variant.piece]]\nin = \"config\"\npath = \"../x\"\ndo = \"add\"\ntext = \"x\"\n",
+        "..",
+    );
+    refused(
+        "\n[[variant.piece]]\nin = \"config\"\npath = \"x\"\ndo = \"add\"\ntext = \"a\"\nfrom = \"/b\"\n",
+        "text or from, not both",
+    );
+    refused(
+        "\n[[variant.piece]]\nin = \"config\"\npath = \"x\"\ndo = \"add\"\n",
+        "takes text",
+    );
+    refused(
+        "\n[[variant.piece]]\nin = \"elsewhere\"\npath = \"x\"\ndo = \"add\"\ntext = \"x\"\n",
+        "in is config, work or brief",
+    );
+    refused(
+        "\n[[variant.piece]]\nin = \"config\"\npath = \"x\"\ndo = \"add\"\ntext = \"x\"\nmode = \"1\"\n",
+        "mode",
+    );
+    let big = "x".repeat(100 * 1024 + 1);
+    refused(
+        &format!("\n[[variant.piece]]\nin = \"config\"\npath = \"x\"\ndo = \"add\"\ntext = \"{big}\"\n"),
+        "variant lamp",
+    );
+    refused("\n[[variant]]\nid = \"lamp\"\n", "[[variant]] lamp is listed twice");
+}
+
+#[test]
+fn a_setting_naming_an_undeclared_variant_is_refused() {
+    let world = runtimes();
+    let listed = |settings: &str| {
+        Config::parse(&format!("{}\n[settings]\n{settings}\n", with_variants("")))
+            .expect("parsed")
+            .build_refused(&world)
+    };
+    assert_eq!(listed("variant = \"lamp\""), Vec::<String>::new());
+    let refused = listed("variant = \"torch\"");
+    assert_eq!(refused.len(), 1, "{refused:?}");
+    assert!(refused[0].contains("variant torch") && refused[0].contains("lamp"), "{refused:?}");
+}

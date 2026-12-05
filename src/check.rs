@@ -393,6 +393,17 @@ pub fn check(
             ));
         }
     }
+    if !config.variants.is_empty() {
+        text.push_str("Variants\n");
+        for v in &config.variants {
+            let pieces: Vec<String> = v
+                .pieces
+                .iter()
+                .map(|p| format!("{} {} {}", p.place.word(), p.action.word(), p.path))
+                .collect();
+            text.push_str(&format!("  {}: {}\n", v.id, pieces.join("; ")));
+        }
+    }
     r.untrue.extend(untrue(&config, here, program));
     if r.untrue.is_empty() {
         text.push_str("Every value is true of this machine.\n");

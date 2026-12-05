@@ -22,6 +22,7 @@ use temet_work_core::accounts;
 use temet_work_core::files::{self, Authors, File};
 use temet_work_core::ids::{FolderId, GroupId, MachineId, MilestoneId, ProjectId};
 use temet_work_core::model::{AgentSpec, FolderKind, INVESTIGATE_EVERY, Role, Step};
+use temet_work_core::variants::{Do, Piece, Place, Variant};
 use temet_work_core::settings::{self, FILE, Key, Scope, Value};
 use temet_work_core::world::LOCAL;
 use temet_work_core::{Event, Host, World};
@@ -63,6 +64,9 @@ pub struct Config {
     pub extensions: Vec<ExtensionConf>,
     /// The accounts agents may start under, each a runtime's config folder.
     pub accounts: Vec<AccountConf>,
+    /// The corpus variants sessions may run, each a list of pieces to add,
+    /// replace or withhold ([`temet_work_core::variants`]).
+    pub variants: Vec<Variant>,
 }
 
 /// One `[[extension]]`: a runtime, a runner or a tracker from outside the
@@ -232,6 +236,103 @@ impl Config {
             });
         }
         Ok(out)
+    }
+
+    /// Reads the `[[variant]]` tables, each with its `[[variant.piece]]` tables
+    /// ([`temet_work_core::variants`]): an unknown key, a duplicate or unusable
+    /// id, a piece with both `text` and `from`, a `from` that is not a whole
+    /// path or cannot be read, and what [`Variant::check`] refuses (a path in a
+    /// session folder or naming a sign-in, one that climbs out with `..`, a
+    /// passage that is not one, text over 100 KiB), each naming the variant
+    /// and the piece.
+    fn variants(table: &toml::Table) -> Result<Vec<Variant>, String> {
+        let mut out: Vec<Variant> = Vec::new();
+        for v in entries(table, "variant")? {
+            let id = id_of(v, "variant")?;
+            let at = format!("[[variant]] {id}");
+            only(v, "variant", &["id", "piece"], &at)?;
+            if id.contains(|c: char| c == ',' || c.is_whitespace()) {
+                return Err(format!(
+                    "{at}: a variant's id is one word, with no comma or space"
+                ));
+            }
+            if out.iter().any(|o| o.id == id) {
+                return Err(format!("{at} is listed twice"));
+            }
+            let mut pieces = Vec::new();
+            for (n, p) in entries(v, "piece")?.into_iter().enumerate() {
+                let at = format!("{at}, piece {}", n + 1);
+                only(p, "variant.piece", &["in", "path", "do", "text", "from"], &at)?;
+                let place = match needed(p, "variant.piece", "in", &at)?.as_str() {
+                    "config" => Place::Config,
+                    "work" => Place::Work,
+                    "brief" => Place::Brief,
+                    other => {
+                        return Err(format!("{at}: in is config, work or brief, not \"{other}\""));
+                    }
+                };
+                let action = match needed(p, "variant.piece", "do", &at)?.as_str() {
+                    "add" => Do::Add,
+                    "replace" => Do::Replace,
+                    "withhold" => Do::Withhold,
+                    other => {
+                        return Err(format!(
+                            "{at}: do is add, replace or withhold, not \"{other}\""
+                        ));
+                    }
+                };
+                let text = match (p.get("text"), p.get("from")) {
+                    (Some(_), Some(_)) => {
+                        return Err(format!("{at}: give text or from, not both"));
+                    }
+                    (Some(t), None) => Some(word(t, &format!("{at} text"))?),
+                    (None, Some(f)) => {
+                        let path = word(f, &format!("{at} from"))?;
+                        if !Path::new(&path).is_absolute() {
+                            return Err(format!(
+                                "{at}: from is a whole path, such as /home/vimes/rules.md, not \"{path}\""
+                            ));
+                        }
+                        Some(
+                            std::fs::read_to_string(&path)
+                                .map_err(|e| format!("{at}: cannot read from {path}: {e}"))?,
+                        )
+                    }
+                    (None, None) => None,
+                };
+                pieces.push(Piece {
+                    place,
+                    path: needed(p, "variant.piece", "path", &at)?,
+                    action,
+                    text,
+                });
+            }
+            let variant = Variant { id, pieces };
+            variant.check()?;
+            out.push(variant);
+        }
+        Ok(out)
+    }
+
+    /// The events that bring the world's variants in line with the file, as
+    /// [`Config::account_events`] does for accounts. An agent already running
+    /// keeps the variant it started with.
+    fn variant_events(&self, world: &World) -> Vec<Event> {
+        let mut out: Vec<Event> = world
+            .variants
+            .keys()
+            .filter(|id| !self.variants.iter().any(|v| &v.id == *id))
+            .map(|id| Event::VariantRemoved { id: id.clone() })
+            .collect();
+        for v in &self.variants {
+            if world.variants.get(&v.id) != Some(v) {
+                out.push(Event::VariantSet {
+                    id: v.id.clone(),
+                    variant: v.clone(),
+                });
+            }
+        }
+        out
     }
 
     /// The events that bring the world's accounts in line with the file: one
@@ -954,7 +1055,8 @@ impl Config {
                     );
                 }
                 "project" | "area" | "milestone" | "agent" | "group" | "machine" | "extension"
-                | "account" => {}
+                | "account"
+                | "variant" => {}
                 other => return Err(files::unknown(File::Machine, "", other)),
             }
         }
@@ -1014,6 +1116,7 @@ impl Config {
         config.machines = Self::machines(&table, &config.projects)?;
         config.extensions = Self::extensions(&table)?;
         config.accounts = Self::accounts(&table, &config.projects)?;
+        config.variants = Self::variants(&table)?;
         config.check()?;
         Ok(config)
     }
@@ -1742,6 +1845,9 @@ impl Config {
         for e in self.account_events(&world) {
             world.apply(&e);
         }
+        for e in self.variant_events(&world) {
+            world.apply(&e);
+        }
         let mut out: Vec<String> = wanted
             .iter()
             .filter_map(|((scope, _, key), value)| {
@@ -1807,6 +1913,7 @@ impl Config {
         let mut out = self.slot_events(world);
         // The accounts before the settings that name them.
         out.extend(self.account_events(world));
+        out.extend(self.variant_events(world));
         // First, so an issue in the loop of a project removed is never out of
         // its group's scope while the group's new list leaves the project out.
         let groups: BTreeSet<&str> = self.groups.iter().map(|g| g.id.as_str()).collect();
