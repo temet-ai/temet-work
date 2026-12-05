@@ -347,6 +347,23 @@ pub enum Event {
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         lost: bool,
     },
+    /// An agent's last reading, logged just before its end
+    /// ([`Event::AgentChanged`] to ended), so what an issue's agents used
+    /// outlives them: `AgentChanged` events are pruned after a time, this one
+    /// is not. Built by the host from the reading the world held
+    /// ([`crate::used::at_end`]); an agent that ends with no reading logs none.
+    /// A world keeps it as the agent's [`crate::model::Agent::used`], which a
+    /// second one for the same agent replaces.
+    AgentUsed {
+        /// The agent.
+        agent: AgentId,
+        /// The tokens it had used in all, cached input included, counted from
+        /// the start of its session ([`crate::model::Reading::total_tokens`]).
+        tokens: u64,
+        /// What it had cost, in cents, where its runtime reports a cost.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        cost_cents: Option<u64>,
+    },
     /// The terminal of an agent the daemon recorded as started did not start,
     /// as when its runner could not be reached: the agent ends. It ran nothing,
     /// so its end counts toward neither the `starts` limit nor the limit on
@@ -963,6 +980,7 @@ kinds!(
     AccountSet,
     AccountRemoved,
     AgentChanged,
+    AgentUsed,
     AgentNotStarted,
     LimitReset,
     UsageRead,
