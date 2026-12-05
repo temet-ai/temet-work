@@ -507,6 +507,16 @@ pub fn request(
             let (rest, kind) = take(args, "--kind")?;
             let (rest, replaces) = take(&rest, "--replaces")?;
             let (rest, id) = take(&rest, "--id")?;
+            let (rest, step) = take(&rest, "--step")?;
+            let step = step
+                .map(|s| {
+                    s.parse::<u32>().map_err(|_| {
+                        format!(
+                            "--step takes the number of a step of the issue, and {s} is not one"
+                        )
+                    })
+                })
+                .transpose()?;
             let kind = kind
                 .ok_or_else(|| "note needs --kind result, finding, tried or handoff".to_string())?;
             let issue = rest.get(1).map(String::as_str).ok_or("missing ISSUE")?;
@@ -523,6 +533,7 @@ pub fn request(
                 kind,
                 text: read(Path::new(from))?,
                 replaces,
+                step,
             }
         }
         "notes" => {

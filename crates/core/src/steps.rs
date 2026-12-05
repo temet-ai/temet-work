@@ -5,9 +5,11 @@
 //! steps; anyone may read them. The body is the client's: the core keeps it
 //! as it came and reads none of it.
 //!
-//! A start is refused while a step of the same stage on the issue has no
-//! result and its lease has not passed, and, unless a person asked to run
-//! the stage again, within a minute of the stage's last start. A machine
+//! A start is refused while a step of the same stage, seat and kind on the
+//! issue has no result and its lease has not passed, and, unless a person
+//! asked to run the stage again, within a minute of the last start of that
+//! stage, seat and kind: two reviewer seats of one stage run at once, and a
+//! stage's check runs while its session does. A machine
 //! renews the lease of each step it runs (`renew_steps`), which makes no
 //! event and writes nothing: the daemon that decides for the issue keeps
 //! the lease in memory ([`Leases`]) and ends a step whose lease passed as
@@ -27,8 +29,8 @@ use crate::effect::Effect;
 use crate::event::Event;
 use crate::ids::{AgentId, IssueId, MachineId, ProjectId};
 use crate::model::{
-    ImportedStep, IssueStep, STEP_BODY_BYTES, STEP_LEASE_MS, STEP_ONCE_MS, Stage, StepRef,
-    StepResult, WasStep,
+    ImportedStep, IssueStep, STEP_BODY_BYTES, STEP_LEASE_MS, STEP_ONCE_MS, STEP_SEAT_CHARS, Stage,
+    StepRef, StepResult, WasStep,
 };
 use crate::reply::Reply;
 use crate::stream::Stream;
@@ -159,8 +161,22 @@ fn result_refusal(result: &StepResult) -> Result<(), String> {
     }
 }
 
-/// Why an imported step `s` is refused: it names no stage, its result and
-/// its end do not agree, or its result or body is refused.
+/// Why `seat` is refused: one that is given is empty or takes more than
+/// [`STEP_SEAT_CHARS`] characters.
+pub fn seat_refusal(seat: Option<&str>) -> Result<(), String> {
+    match seat {
+        Some("") => Err("a step's seat, when it names one, is not empty".into()),
+        Some(s) if s.chars().count() > STEP_SEAT_CHARS => Err(format!(
+            "a step's seat takes at most {STEP_SEAT_CHARS} characters, and this one takes {}",
+            s.chars().count()
+        )),
+        _ => Ok(()),
+    }
+}
+
+/// Why an imported step `s` is refused: it names no stage, its seat is
+/// refused, its result and its end do not agree, or its result or body is
+/// refused.
 fn imported_refusal(machine: &MachineId, s: &ImportedStep) -> Result<(), String> {
     if s.stage.is_empty() {
         return Err(format!(
@@ -168,6 +184,8 @@ fn imported_refusal(machine: &MachineId, s: &ImportedStep) -> Result<(), String>
             s.step
         ));
     }
+    seat_refusal(s.seat.as_deref())
+        .map_err(|why| format!("step {} from {machine}: {why}", s.step))?;
     if s.result.is_some() != s.ended_ms.is_some() {
         return Err(format!(
             "step {} from {machine} has {}: a step that ended has both, and one that runs neither",
@@ -204,12 +222,20 @@ fn version_refusal(kept: &IssueStep, expect: Option<u64>) -> Result<(), String> 
     }
 }
 
+/// The words for a stage and its seat: `review` or `review, seat reviewer-2`.
+fn stage_seat(stage: &str, seat: Option<&str>) -> String {
+    match seat {
+        Some(seat) => format!("{stage}, seat {seat}"),
+        None => stage.to_string(),
+    }
+}
+
 /// The name a refusal gives a step.
 fn named(step: &IssueStep) -> String {
     format!(
         "step {} ({} on {}, {} on {})",
         step.step,
-        step.stage,
+        stage_seat(&step.stage, step.seat.as_deref()),
         step.issue,
         match step.kind {
             crate::model::StepKind::Session => "a session",
@@ -407,6 +433,7 @@ impl World {
         let Command::StartStep {
             issue,
             stage,
+            seat,
             kind,
             machine,
             body,
@@ -420,17 +447,28 @@ impl World {
         if stage.is_empty() {
             return Err("a step names the stage it runs".into());
         }
+        seat_refusal(seat.as_deref())?;
         body_refusal(body)?;
         let now_ms = self.clock.now_ms;
-        let of_stage = || self.steps_on(issue).filter(|s| s.stage == *stage);
-        // A compare-and-set: the client read the stage's last step as
-        // `expect`, or none when 0, and the start is refused unless it still is.
+        // A stage's seats run apart, and so do its session and its check.
+        let of_stage = || {
+            self.steps_on(issue)
+                .filter(|s| s.stage == *stage && s.seat == *seat && s.kind == *kind)
+        };
+        // A compare-and-set: the client read the last step of the stage, seat
+        // and kind as `expect`, or none when 0, and the start is refused
+        // unless it still is.
         let last = of_stage().map(|s| s.step).max().unwrap_or(0);
         if let Some(expect) = *expect
             && expect != last
         {
             return Err(format!(
-                "the last step of stage {stage} on {issue} is {last}, not {expect}"
+                "the last {} step of stage {} on {issue} is {last}, not {expect}",
+                match kind {
+                    crate::model::StepKind::Session => "session",
+                    crate::model::StepKind::Command => "command",
+                },
+                stage_seat(stage, seat.as_deref()),
             ));
         }
         if let Some(running) = of_stage().find(|s| self.holds(s, now_ms)) {
@@ -454,6 +492,7 @@ impl World {
             issue: issue.clone(),
             step: self.steps_on(issue).map(|s| s.step).max().unwrap_or(0) + 1,
             stage: stage.clone(),
+            seat: seat.clone(),
             kind: *kind,
             machine: machine.clone(),
             started_ms: now_ms,
@@ -582,6 +621,7 @@ impl World {
             issue: issue.clone(),
             step: number,
             stage: s.stage.clone(),
+            seat: s.seat.clone(),
             kind: s.kind,
             machine: machine.clone(),
             started_ms: s.started_ms,

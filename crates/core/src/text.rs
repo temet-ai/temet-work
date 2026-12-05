@@ -1199,6 +1199,9 @@ pub fn note_whole(n: &crate::model::Note) -> String {
     if let Some(r) = n.round {
         let _ = write!(out, ", round {r}");
     }
+    if let Some(s) = n.step {
+        let _ = write!(out, ", step {s}");
+    }
     if let Some(s) = &n.session {
         let _ = write!(out, ", session {s}");
     }

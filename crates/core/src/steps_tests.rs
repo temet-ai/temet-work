@@ -63,6 +63,7 @@ fn start(on: &IssueId, stage: &str, from: &str, again: bool) -> Command {
     Command::StartStep {
         issue: on.clone(),
         stage: stage.into(),
+        seat: None,
         kind: StepKind::Session,
         machine: machine(from),
         body: body(json!({"prompt": "Sam Vimes walks the beat", "tab": 3})),
@@ -331,6 +332,7 @@ fn imported(step: u32, stage: &str, started_ms: u64) -> ImportedStep {
     ImportedStep {
         step,
         stage: stage.into(),
+        seat: None,
         kind: StepKind::Command,
         started_ms,
         ended_ms: Some(started_ms + 1_000),
@@ -439,6 +441,7 @@ fn an_agents_start_is_refused_and_so_is_an_issue_not_held_or_a_body_over_its_cap
     let big = Command::StartStep {
         issue: six.clone(),
         stage: "plan".into(),
+        seat: None,
         kind: StepKind::Session,
         machine: machine("morpork"),
         body: body(json!({"prompt": "x".repeat(STEP_BODY_BYTES)})),
@@ -562,6 +565,7 @@ fn the_wire_forms_are_the_contracts() {
         issue: issue("ankh", "6"),
         step: 2,
         stage: "plan".into(),
+        seat: None,
         kind: StepKind::Session,
         machine: machine("morpork"),
         started_ms: 1,
@@ -631,9 +635,160 @@ fn a_start_is_refused_unless_the_stages_last_step_is_the_one_the_client_read() {
     started(&mut w, &start(&six, "review", "morpork", false));
     let steps = w.steps.clone();
     let why = run(&mut w, &with(0, true)).expect_err("refused");
-    assert_eq!(why, "the last step of stage plan on ankh#6 is 1, not 0");
+    assert_eq!(
+        why,
+        "the last session step of stage plan on ankh#6 is 1, not 0"
+    );
     assert_eq!(w.steps, steps, "a refused start changes nothing");
     assert_eq!(started(&mut w, &with(1, true)).step, 3);
+}
+
+/// A start of `stage` in `seat` on `on`, of `kind`, reading `expect` as the
+/// last step of that stage, seat and kind.
+fn start_in(
+    on: &IssueId,
+    stage: &str,
+    seat: Option<&str>,
+    kind: StepKind,
+    expect: Option<u32>,
+) -> Command {
+    Command::StartStep {
+        issue: on.clone(),
+        stage: stage.into(),
+        seat: seat.map(str::to_string),
+        kind,
+        machine: machine("morpork"),
+        body: Map::new(),
+        again: false,
+        expect,
+    }
+}
+
+fn end(w: &mut World, on: &IssueId, step: u32) {
+    run(
+        w,
+        &Command::EndStep {
+            issue: on.clone(),
+            step,
+            result: StepResult::Stopped(()),
+            expect: None,
+        },
+    )
+    .expect("ended");
+}
+
+#[test]
+fn two_seats_of_one_stage_each_start_a_step_and_a_seat_starts_one_at_a_time() {
+    let mut w = world();
+    let six = issue("ankh", "6");
+    let one = started(
+        &mut w,
+        &start_in(&six, "review", Some("reviewer-1"), StepKind::Session, None),
+    );
+    let two = started(
+        &mut w,
+        &start_in(&six, "review", Some("reviewer-2"), StepKind::Session, None),
+    );
+    assert_eq!((one.step, two.step), (1, 2));
+    assert_eq!(two.stage, "review");
+    assert_eq!(two.seat.as_deref(), Some("reviewer-2"));
+    // A second start of reviewer-2 is refused while its step runs.
+    w.clock.now_ms = T0 + 5_000;
+    let mut again = start_in(&six, "review", Some("reviewer-2"), StepKind::Session, None);
+    if let Command::StartStep { again: a, .. } = &mut again {
+        *a = true;
+    }
+    let why = run(&mut w, &again).expect_err("refused");
+    assert!(
+        why.contains("step 2 (review, seat reviewer-2 on ankh#6"),
+        "{why}"
+    );
+    // Once both end, each seat's last step is its own.
+    end(&mut w, &six, 1);
+    end(&mut w, &six, 2);
+    w.clock.now_ms = T0 + STEP_LEASE_MS;
+    let why = run(
+        &mut w,
+        &start_in(
+            &six,
+            "review",
+            Some("reviewer-1"),
+            StepKind::Session,
+            Some(2),
+        ),
+    )
+    .expect_err("refused");
+    assert_eq!(
+        why,
+        "the last session step of stage review, seat reviewer-1 on ankh#6 is 1, not 2"
+    );
+    let three = started(
+        &mut w,
+        &start_in(
+            &six,
+            "review",
+            Some("reviewer-1"),
+            StepKind::Session,
+            Some(1),
+        ),
+    );
+    assert_eq!(three.step, 3);
+}
+
+#[test]
+fn a_stages_check_is_no_second_start_of_its_session() {
+    let mut w = world();
+    let six = issue("ankh", "6");
+    started(
+        &mut w,
+        &start_in(&six, "implement", None, StepKind::Session, None),
+    );
+    let check = started(
+        &mut w,
+        &start_in(&six, "implement", None, StepKind::Command, Some(0)),
+    );
+    assert_eq!(
+        (check.step, check.kind, check.seat),
+        (2, StepKind::Command, None)
+    );
+}
+
+#[test]
+fn a_seat_is_refused_when_empty_or_too_long() {
+    let mut w = world();
+    let six = issue("ankh", "6");
+    let why = run(
+        &mut w,
+        &start_in(&six, "review", Some(""), StepKind::Session, None),
+    )
+    .expect_err("refused");
+    assert!(why.contains("not empty"), "{why}");
+    let long = "r".repeat(crate::model::STEP_SEAT_CHARS + 1);
+    let why = run(
+        &mut w,
+        &start_in(&six, "review", Some(&long), StepKind::Session, None),
+    )
+    .expect_err("refused");
+    assert!(why.contains("at most 64 characters"), "{why}");
+    let mut empty = imported(1, "review", 100);
+    empty.seat = Some(String::new());
+    let why = run(
+        &mut w,
+        &Command::ImportSteps {
+            issue: six.clone(),
+            machine: machine("morpork"),
+            steps: vec![empty],
+        },
+    )
+    .expect_err("refused");
+    assert!(
+        why.contains("step 1 from morpork") && why.contains("not empty"),
+        "{why}"
+    );
+    assert!(
+        w.steps.is_empty(),
+        "a refused start or import keeps no step"
+    );
 }
 
 #[test]
@@ -1213,8 +1368,13 @@ fn an_imported_open_step_holds_a_lease_and_ends_as_lost_when_not_renewed() {
     // The same import a minute on changes nothing, its lease too.
     w.clock.now_ms = T0 + 60_000;
     assert_eq!(run(&mut w, &import).expect("taken"), None);
-    // While it holds, its stage does not start again; unrenewed, it is lost.
-    let why = run(&mut w, &start(&six, "plan", "morpork", true)).expect_err("refused");
+    // While it holds, its stage's command does not start again; unrenewed,
+    // it is lost.
+    let why = run(
+        &mut w,
+        &start_in(&six, "plan", None, StepKind::Command, None),
+    )
+    .expect_err("refused");
     assert!(why.contains("step 1"), "{why}");
     let lapsed = w.lapsed_steps(T0 + STEP_LEASE_MS);
     assert!(
@@ -1351,6 +1511,7 @@ fn history_naming_an_issue_never_taken_in_asks_for_its_read_from_the_projects_tr
         kind: "finding".into(),
         text: "The lamp was out before the watch came".into(),
         replaces: None,
+        step: None,
     };
     let read = Some(Effect::ReadIssue {
         issue: nine.clone(),

@@ -135,6 +135,7 @@ fn main() -> ExitCode {
             | Reply::Write { .. }
             | Reply::Workflow { .. }
             | Reply::Steps { .. }
+            | Reply::Notes { .. }
             | Reply::Records { .. }
             | Reply::Text { .. }
             | Reply::Leases { .. }),

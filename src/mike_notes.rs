@@ -130,6 +130,7 @@ mod tests {
             by: None,
             stage: Some("implement".into()),
             round: Some(2),
+            step: None,
             session: Some("5c1d6e2a-8b3f-4c7d-9e0a-1f2b3c4d5e6f".into()),
             heads: Default::default(),
             replaces: None,

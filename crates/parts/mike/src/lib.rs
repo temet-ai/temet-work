@@ -132,6 +132,7 @@ mod tests {
                 by: None,
                 stage: None,
                 round: None,
+                step: None,
                 session: session.map(String::from),
                 heads: Default::default(),
                 replaces: None,
