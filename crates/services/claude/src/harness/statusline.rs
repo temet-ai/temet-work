@@ -153,6 +153,24 @@ pub fn claude_json(get: impl Fn(&str) -> Option<String>) -> Option<PathBuf> {
         .map(|d| PathBuf::from(d).join(".claude.json"))
 }
 
+/// The folder the login lives in, which keys the readings file: where Claude
+/// Code finds the sign-in, from the environment `get` reads.
+/// `CLAUDE_SECURESTORAGE_CONFIG_DIR` names it when it is set (empty means
+/// `.claude` under the home folder), which a session that runs a corpus
+/// variant has, since its `CLAUDE_CONFIG_DIR` names the variant's folder; else
+/// `CLAUDE_CONFIG_DIR`, else `.claude` in the home folder.
+pub fn status_folder(get: impl Fn(&str) -> Option<String>) -> Option<PathBuf> {
+    let home = || get("HOME").map(|h| PathBuf::from(h).join(".claude"));
+    match get("CLAUDE_SECURESTORAGE_CONFIG_DIR") {
+        Some(v) if v.is_empty() => home(),
+        Some(v) => Some(PathBuf::from(v)),
+        None => get("CLAUDE_CONFIG_DIR")
+            .filter(|v| !v.is_empty())
+            .map(PathBuf::from)
+            .or_else(home),
+    }
+}
+
 /// A digest of the login in the Claude user file `claude_json`
 /// (`oauthAccount.accountUuid`), never the login itself; none when it names
 /// none.

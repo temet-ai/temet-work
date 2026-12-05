@@ -19,7 +19,6 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
-use temet_work_core::launch::ResumeRun;
 use temet_work_core::model::AgentState;
 use temet_work_core::settings::Choice;
 use temet_work_core::{Note, Outcome, Part, Work, World};
@@ -36,7 +35,9 @@ pub use temet_work_core::variants::{Do, Piece, Place, Variant};
 
 /// The core types this contract uses, re-exported so services need no other crate.
 pub use temet_work_core::ids::{AgentId, IssueId};
-pub use temet_work_core::launch::{BIN_VAR, Brief, InputBox, InputCheck, Program, Resume};
+pub use temet_work_core::launch::{
+    BIN_VAR, Brief, InputBox, InputCheck, Program, Resume, ResumeRun,
+};
 
 pub mod input;
 pub use temet_work_core::launch::SignIn;

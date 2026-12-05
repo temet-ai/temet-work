@@ -191,6 +191,54 @@ impl Harness for Claude {
         Some(ACCOUNT_VAR.into())
     }
 
+    /// A session that runs a variant takes the corpus pieces of
+    /// [`variant_edits`](Harness::variant_edits).
+    fn takes_corpus(&self) -> bool {
+        true
+    }
+
+    /// A variant session reads and refreshes its login in the login folder,
+    /// through `CLAUDE_SECURESTORAGE_CONFIG_DIR`: Claude Code refuses a linked
+    /// `.credentials.json` where its newer credential store is on, and replaces
+    /// the file by a temporary file and a rename on every token refresh, which
+    /// would leave a spent token in the login folder's file.
+    fn credential_var(&self) -> Option<String> {
+        Some(CREDENTIAL_VAR.into())
+    }
+
+    /// The variant folder: `settings.json` and `.claude.json` are copies, so
+    /// the trust step and Claude Code write into the copy; `backups` is its
+    /// own; `.credentials.json` is left out; `projects` is the login folder's.
+    /// `.claude.json` is in the login folder when one is named, else in the
+    /// home folder.
+    fn corpus_layout(&self, base: &::harness::corpus::Base) -> Result<::harness::corpus::Layout, String> {
+        let folder = base.folder_or(".claude");
+        let claude_json = match &base.folder {
+            Some(f) => f.join(".claude.json"),
+            None => base.home.join(".claude.json"),
+        };
+        Ok(::harness::corpus::Layout {
+            copy: vec![
+                ("settings.json".into(), folder.join("settings.json")),
+                (".claude.json".into(), claude_json),
+            ],
+            own: vec!["backups".into()],
+            leave_out: vec![".credentials.json".into()],
+            sessions: vec!["projects".into()],
+            base: folder,
+            ..::harness::corpus::Layout::default()
+        })
+    }
+
+    fn variant_edits(
+        &self,
+        layout: &::harness::corpus::Layout,
+        work_folder: Option<&Path>,
+        pieces: &[::harness::Piece],
+    ) -> Result<Vec<::harness::corpus::Edit>, String> {
+        variant_edits(layout, work_folder, pieces)
+    }
+
     /// `claude auth status --json` with the folder `CLAUDE_CONFIG_DIR` names
     /// ([`judge_auth_status`]).
     fn signed_in(&self) -> Result<::harness::SignIn, String> {
@@ -206,6 +254,149 @@ impl Harness for Claude {
 
 /// The variable that names the folder Claude Code keeps a sign-in in.
 pub const ACCOUNT_VAR: &str = "CLAUDE_CONFIG_DIR";
+
+/// The variable that names the folder Claude Code reads and refreshes its
+/// login in, when that is not the folder `CLAUDE_CONFIG_DIR` names. Claude
+/// Code does not document it; the build of a variant folder proves it works
+/// with the sign-in check, and a start fails where it does not.
+pub const CREDENTIAL_VAR: &str = "CLAUDE_SECURESTORAGE_CONFIG_DIR";
+
+pub use statusline::status_folder;
+
+/// The folder under the config folder the replacement and added text of a
+/// work piece goes in, as user rules Claude Code loads.
+const VARIANT_RULES: &str = "rules/temet-variant";
+
+/// The edits a variant's pieces come to for Claude Code.
+///
+/// Config pieces are plain edits of the folder. A work piece never changes the
+/// work folder: a project memory file (`AGENTS.md`, `CLAUDE.md`,
+/// `.claude/rules/…`) is left out by listing its path in `claudeMdExcludes` in
+/// the variant's `settings.json`, and its replacement or addition is a user
+/// rule, `rules/temet-variant/<path>.md`. A project skill is a personal skill
+/// of the variant folder, which outranks it; an added project agent goes in
+/// `agents/`. A project agent withheld or replaced, and a project skill
+/// withheld, are refused: a project's agents outrank the user's.
+pub fn variant_edits(
+    layout: &::harness::corpus::Layout,
+    work_folder: Option<&Path>,
+    pieces: &[::harness::Piece],
+) -> Result<Vec<::harness::corpus::Edit>, String> {
+    use ::harness::corpus::{Edit, config_edits};
+    use ::harness::{Do, Place};
+    let mut edits = config_edits(layout, pieces);
+    let mut excludes: Vec<String> = Vec::new();
+    for piece in pieces.iter().filter(|p| p.place == Place::Work) {
+        let path = piece.path.trim_start_matches("./");
+        let text = || piece.text.clone().unwrap_or_default();
+        let work = |what: &str| {
+            work_folder.ok_or_else(|| {
+                format!("work piece {what} {path} needs a work folder, and this agent has none")
+            })
+        };
+        let memory = matches!(path, "AGENTS.md" | "CLAUDE.md" | "CLAUDE.local.md" | ".claude/CLAUDE.md")
+            || path.starts_with(".claude/rules/");
+        if memory {
+            let folder = work(piece.action.word())?;
+            if piece.action != Do::Add {
+                let file = folder.join(path);
+                excludes.push(file.to_string_lossy().into_owned());
+                if let Ok(real) = std::fs::canonicalize(&file) {
+                    excludes.push(real.to_string_lossy().into_owned());
+                }
+            }
+            if piece.action != Do::Withhold {
+                edits.push(Edit::Write {
+                    path: format!("{VARIANT_RULES}/{}.md", path.replace('/', "__")),
+                    text: text(),
+                });
+            }
+        } else if let Some(skill) = path.strip_prefix(".claude/skills/") {
+            if piece.action == Do::Withhold {
+                return Err(format!(
+                    "work piece withhold {path}: a project skill cannot be left out, since \
+                     Claude Code reads it from the work folder; replace it instead"
+                ));
+            }
+            edits.push(Edit::Write {
+                path: format!("skills/{skill}"),
+                text: text(),
+            });
+        } else if let Some(agent) = path.strip_prefix(".claude/agents/") {
+            if piece.action != Do::Add {
+                return Err(format!(
+                    "work piece {} {path}: a project agent outranks one in the config folder, \
+                     so it can be neither withheld nor replaced; add a new one instead",
+                    piece.action.word()
+                ));
+            }
+            edits.push(Edit::Write {
+                path: format!("agents/{agent}"),
+                text: text(),
+            });
+        } else {
+            return Err(format!(
+                "work piece {} {path}: Claude Code reads AGENTS.md, CLAUDE.md, CLAUDE.local.md and \
+                 .claude/rules, skills and agents from the work folder, and a variant carries no \
+                 other path",
+                piece.action.word()
+            ));
+        }
+    }
+    if !excludes.is_empty() {
+        let settings = layout
+            .copy
+            .iter()
+            .find(|(name, _)| name == "settings.json")
+            .map(|(_, from)| from.clone());
+        let held = edits.iter().rev().find_map(|e| match e {
+            Edit::Write { path, text } if path == "settings.json" => Some(Some(text.clone())),
+            Edit::Withhold { path } if path == "settings.json" => Some(None),
+            _ => None,
+        });
+        let text = match held {
+            Some(Some(text)) => text,
+            Some(None) => String::new(),
+            None => settings
+                .and_then(|f| std::fs::read_to_string(f).ok())
+                .unwrap_or_default(),
+        };
+        let merged = with_excludes(&text, &excludes)?;
+        edits.retain(|e| e.path() != "settings.json");
+        edits.push(Edit::Write {
+            path: "settings.json".into(),
+            text: merged,
+        });
+    }
+    Ok(edits)
+}
+
+/// `settings` with `excludes` added to its `claudeMdExcludes`, every other key
+/// kept as it is. Empty `settings` is an empty object.
+fn with_excludes(settings: &str, excludes: &[String]) -> Result<String, String> {
+    use serde_json::{Map, Value};
+    let mut root = if settings.trim().is_empty() {
+        Map::new()
+    } else {
+        match serde_json::from_str::<Value>(settings) {
+            Ok(Value::Object(o)) => o,
+            _ => return Err("settings.json is not a JSON object, so claudeMdExcludes cannot be added".into()),
+        }
+    };
+    let list = root
+        .entry("claudeMdExcludes")
+        .or_insert_with(|| Value::Array(Vec::new()));
+    let Some(list) = list.as_array_mut() else {
+        return Err("claudeMdExcludes in settings.json is not a list".into());
+    };
+    for path in excludes {
+        let item = Value::String(path.clone());
+        if !list.contains(&item) {
+            list.push(item);
+        }
+    }
+    serde_json::to_string_pretty(&root).map_err(|e| e.to_string())
+}
 
 /// Whether `claude auth status --json`'s output says the account in `folder`
 /// is signed in: `loggedIn` is true, and `configDirectory`, which Claude Code
@@ -253,7 +444,10 @@ impl ::harness::AccountReader for Claude {
         state: &Path,
         now_ms: u64,
     ) -> Option<::harness::StatusLine> {
-        let home = usage::home()?;
+        // The readings are kept for the folder the login lives in, which for a
+        // session that runs a corpus variant is not the folder it reads its
+        // files from.
+        let home = statusline::status_folder(|k| std::env::var(k).ok())?;
         let user_file = statusline::claude_json(|k| std::env::var(k).ok())?;
         let nested = std::env::var_os(statusline::NESTED_VAR).is_some();
         Some(statusline::run(
@@ -792,3 +986,6 @@ mod sign_in_tests {
         assert!(judge_auth_status("error: unknown command", Some("/x")).is_err());
     }
 }
+
+#[cfg(test)]
+mod variant_tests;
