@@ -6,7 +6,7 @@
 //! on a local socket; the live test reads a public repository and never writes.
 //!
 //! A project's `webhook_channel` is followed through [`crate::channel`]: an
-//! `issues`, `milestone` or `label` delivery says to sync it ([`Deliveries`]).
+//! `issues`, `issue_dependencies`, `milestone` or `label` delivery says to sync it ([`Deliveries`]).
 //!
 //! While `TEMET_WORK_SANDBOX` is set to anything but empty, as it is in every
 //! test run, the service that [`GitHub::default`] makes calls nothing.
@@ -214,15 +214,22 @@ fn milestone_of(m: &Value) -> TrackedMilestone {
 }
 
 /// A repository's webhook deliveries, as the tracker part hears them: an
-/// `issues`, `milestone` or `label` delivery says its issues or milestones
-/// changed. Every other event is the code host's, or nobody's.
+/// `issues`, `issue_dependencies`, `milestone` or `label` delivery says its
+/// issues, the links between them or its milestones changed. Every other event
+/// is the code host's, or nobody's.
 pub struct Deliveries(Arc<Channels>);
 
 /// The name the tracker follows a channel under.
 const WHO: crate::channel::Who = "tracker";
 
-/// The events that change what a sync reads.
-pub const EVENTS: [&str; 3] = ["issues", "milestone", "label"];
+/// The events that change what a sync reads. GitHub sends a blocked-by link
+/// added or removed as `issue_dependencies`, not as `issues`.
+pub const EVENTS: [&str; 4] = ["issues", "issue_dependencies", "milestone", "label"];
+
+/// Whether a delivery of `event` changes what a sync reads.
+fn syncs_on(event: &str) -> bool {
+    EVENTS.contains(&event)
+}
 
 impl Channel for Deliveries {
     fn follow(&self, project: &str, url: &str) {
@@ -234,10 +241,7 @@ impl Channel for Deliveries {
         Heard {
             connected: news.connected,
             connects: news.connects,
-            changed: news
-                .deliveries
-                .iter()
-                .any(|d| EVENTS.contains(&d.event.as_str())),
+            changed: news.deliveries.iter().any(|d| syncs_on(&d.event)),
             refused: news.refused,
         }
     }
@@ -616,6 +620,16 @@ mod tests {
             wait(gh.closed("temet-ai/radar", "999999999")),
             Err(TrackerError::NotFound(_))
         ));
+    }
+
+    #[test]
+    fn a_blocked_by_link_added_or_removed_syncs_as_an_issue_change_does() {
+        for event in ["issues", "issue_dependencies", "milestone", "label"] {
+            assert!(syncs_on(event), "{event}");
+        }
+        for event in ["pull_request", "push", "check_run", "ping"] {
+            assert!(!syncs_on(event), "{event}");
+        }
     }
 
     /// A blocking issue as GitHub's blocked-by list gives it.

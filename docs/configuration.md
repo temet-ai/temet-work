@@ -837,9 +837,10 @@ for the issue's project and milestone.
 An issue depends on the issues its tracker links it as blocked by. On GitHub that is the
 issue's blocked-by relationship (Relationships, in the issue's sidebar), which a sync reads for
 each issue whose summary counts any; a "Depends on" line in its text does not count there. A
-blocking issue of another repository is `owner/repo#4`. Jira's "is blocked by" links count as
-well (see Jira). GitLab, whose links temet-work does not read, takes the issues named on a
-line of the issue's text starting "Depends on": `#491` is number 491 of the same project, and
+blocking issue of another repository is `owner/repo#4`. Jira takes both its "is blocked by"
+links and the issues named on a line of the issue's text starting "Depends on" (see Jira), and
+GitLab, whose links temet-work does not read, takes those lines alone. In such a line, `#491`
+is number 491 of the same project, and
 an issue of another project or area has that project's or area's id, or its tracker's name for
 it, before the number: `klatch#4` or `owner/repo#4`. The line may give its reason after the
 issues it names, after a colon or in brackets, as `Depends on #390: it starts experiments` or
@@ -1092,14 +1093,14 @@ the channel or the webhook. To set one up for `ankh-morpork/watch`:
    (`~/.config` when `XDG_CONFIG_HOME` is not set).
 3. Add the webhook in the repository's settings, under Webhooks: the payload URL is the
    channel's address, the content type `application/json`, the secret the file's text, and
-   the events Issues, Milestones, Labels, Pull requests, Pull request reviews, Check runs,
+   the events Issues, Issue dependencies, Milestones, Labels, Pull requests, Pull request reviews, Check runs,
    Check suites, Workflow runs, Statuses and Pushes. With the GitHub CLI:
 
    ```sh
    gh api -X POST repos/ankh-morpork/watch/hooks -f name=web -F active=true \
      -f 'config[url]=https://smee.io/AbCdEf123' -f 'config[content_type]=json' \
      -f "config[secret]=$(cat ~/.config/temet-work/webhook-secrets/ankh-morpork/watch)" \
-     -f 'events[]=issues' -f 'events[]=milestone' -f 'events[]=label' \
+     -f 'events[]=issues' -f 'events[]=issue_dependencies' -f 'events[]=milestone' -f 'events[]=label' \
      -f 'events[]=pull_request' -f 'events[]=pull_request_review' -f 'events[]=check_run' \
      -f 'events[]=check_suite' -f 'events[]=workflow_run' -f 'events[]=status' \
      -f 'events[]=push'
@@ -1122,7 +1123,7 @@ leads to:
 
 | Delivery | Read |
 |---|---|
-| `issues`, `milestone`, `label` | one sync of the project's issues and milestones |
+| `issues`, `issue_dependencies` (a blocked-by link added or removed), `milestone`, `label` | one sync of the project's issues and milestones |
 | `pull_request`, `pull_request_review`, `check_run`, `check_suite`, `workflow_run` | each pull request in review that it names, with its CI while its round's CI has not finished |
 | `status`, and CI that names no pull request, as for a fork's | each of the repository's pull requests in review |
 | `push` to the default branch | each of the repository's pull requests in review, which may now conflict: at once, and again `ci_every` later, since GitHub works the conflict out after the push and sends no delivery when it has; and the main pipeline an issue that merges waits on |
