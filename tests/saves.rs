@@ -70,6 +70,15 @@ fn file(path: &Path) -> String {
     )
 }
 
+/// Save the complete replacement, as an editor that renames its temporary file
+/// does. The watch's initial read must not see the empty file between truncate
+/// and write: that is a valid configuration which removes every project.
+fn save(path: &Path, text: &str) {
+    let pending = path.with_extension("pending");
+    std::fs::write(&pending, text).expect("write replacement");
+    std::fs::rename(pending, path).expect("save replacement");
+}
+
 /// The daemon on `config`, held to this machine, answering at `at`.
 fn start(at: &Path, config: &Path, text: &str) {
     let mut host = Host::new(
@@ -148,11 +157,10 @@ fn a_saved_old_file_or_one_untrue_here_is_refused_and_the_last_good_one_stays() 
     start(&at, &config, &good);
     let mut follower = follow(&at);
     // A file in the old shape.
-    std::fs::write(
+    save(
         &config,
         "[[project]]\nid = \"watch\"\ntracker = \"github\"\nname = \"ankh-morpork/watch\"\n",
-    )
-    .expect("write");
+    );
     let view = view_saying(&mut follower, "before temet-work#271");
     let said: Vec<&String> = view.problems.values().collect();
     assert!(
@@ -165,7 +173,7 @@ fn a_saved_old_file_or_one_untrue_here_is_refused_and_the_last_good_one_stays() 
         "the good file's project stays"
     );
     // A file whose checkout is not there.
-    std::fs::write(&config, file(&dir.join("gone"))).expect("write");
+    save(&config, &file(&dir.join("gone")));
     let view = view_saying(&mut follower, "not true of this machine");
     assert!(
         view.problems

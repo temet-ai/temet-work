@@ -824,15 +824,24 @@
       ]
     },
     "Resume": {
-      "description": "The session a new agent is to carry on: that of an agent of the same role\non the same issue whose program was lost.",
+      "description": "The session a new agent is to carry on: that of an agent of the same role\non the same issue, for interrupted work, a later round or a message.",
       "properties": {
         "from": {
           "$ref": "#/$defs/AgentId",
-          "description": "The agent whose program was lost."
+          "description": "The earlier agent whose session is resumed."
         },
         "message": {
-          "description": "What the resumed session is told: that its program was lost and to\ncarry on ([`crate::brief::resume_message`]).",
+          "description": "What the resumed session is told first: that its program was lost and\nto carry on ([`crate::brief::resume_message`]), what its stage needs it\nto hear (the fixes or the next round), or the messages it was resumed\nto hear.",
           "type": "string"
+        },
+        "messages": {
+          "description": "The numbers of the messages on its issue (`temet-work tell`) that\n`message` carries, for a session resumed only to hear them. Such a\nresume never falls back to a fresh start: an agent started fresh would\nknow nothing the message asks about. Empty for any other resume.",
+          "items": {
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "type": "array"
         },
         "session_id": {
           "description": "The id its runtime knows its session by.",
@@ -973,7 +982,8 @@
   "in_process": [
     "id",
     "is_default",
-    "input_check"
+    "input_check",
+    "resumes"
   ],
   "reply": {
     "$ref": "#/$defs/Reply"
@@ -982,5 +992,5 @@
     "$ref": "#/$defs/Request"
   },
   "title": "temet-work harness contract",
-  "version": "1.2"
+  "version": "1.3"
 }

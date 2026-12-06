@@ -66,6 +66,7 @@ fn catalog() -> BTreeMap<String, Choice> {
             ]
             .into(),
             accounts: Vec::new(),
+            resumes: Vec::new(),
         },
     )]
     .into()

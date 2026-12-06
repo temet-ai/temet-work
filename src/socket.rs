@@ -1554,6 +1554,12 @@ fn answer_here(
                 temet_work_core::Event::DecisionMade { decision } => Some(decision.id),
                 _ => None,
             });
+            let sent = events.iter().find_map(|e| match e {
+                temet_work_core::Event::MessageSent { message } => {
+                    Some(temet_work_core::text::sent(host.world(), message))
+                }
+                _ => None,
+            });
             for event in events {
                 host.handle(now_ms, event)?;
             }
@@ -1575,6 +1581,11 @@ fn answer_here(
                     return Ok(Reply::Done {
                         text: format!("note {id} is recorded on {issue}"),
                     });
+                }
+                temet_work_core::Command::Tell { .. } => {
+                    if let Some(text) = sent {
+                        return Ok(Reply::Done { text });
+                    }
                 }
                 temet_work_core::Command::Overturn {
                     decision, option, ..

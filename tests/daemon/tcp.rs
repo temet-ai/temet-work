@@ -546,11 +546,12 @@ fn variant(command: &Command) -> usize {
         Command::GiveLease { .. } => 54,
         Command::Leases { .. } => 55,
         Command::Depend { .. } => 56,
+        Command::Tell { .. } => 57,
     }
 }
 
 /// How many variants [`variant`] numbers.
-const VARIANTS: usize = 57;
+const VARIANTS: usize = 58;
 
 /// One command of each variant, in [`variant`]'s order. Each is one that a
 /// second sending answers as the first did: a read, or a change refiner-1 may
@@ -836,6 +837,11 @@ fn one_of_each() -> Vec<Command> {
         Command::Depend {
             issue: IssueId::new("ankh", "1"),
             on: vec![IssueId::new("ankh", "1")],
+        },
+        Command::Tell {
+            issue: IssueId::new("ankh", "1"),
+            role: "author".into(),
+            text: "Does the rota cover Pseudopolis Yard?".into(),
         },
     ];
     assert_eq!(

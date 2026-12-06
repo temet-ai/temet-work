@@ -866,6 +866,7 @@ impl World {
                     started_by: None,
                     measured: None,
                     outcomes: Vec::new(),
+                    messages: Vec::new(),
                 });
                 entry.was_open |= !*closed;
                 entry.title = title.clone();
@@ -952,6 +953,14 @@ impl World {
                 }
                 // An author holds its issue's folders, one per repository; an
                 // older log's author may name none of them.
+                // Started while its stage needs no agent of its role and a
+                // message waits for the role: it resumed a session to hear it.
+                let called = issue
+                    .as_ref()
+                    .and_then(|id| self.issues.get(id))
+                    .is_some_and(|i| {
+                        !self.needs(i, *role) && !self.unheard(&i.id, *role).is_empty()
+                    });
                 let held = match issue.as_ref().and_then(|id| self.issues.get(id)) {
                     _ if *role != Role::Author => Vec::new(),
                     Some(i) if folder.is_none() || *folder == i.folder => {
@@ -988,6 +997,9 @@ impl World {
                         account: None,
                         variant: None,
                         used: None,
+                        called,
+                        worked_since_heard: false,
+                        stopped_idle: false,
                     },
                 );
                 // The issue's first agent starts it, for the group it was
@@ -1089,6 +1101,55 @@ impl World {
                     self.notes.insert(kept.id.clone(), kept);
                 }
             }
+            Event::MessageSent { message } => {
+                let at = self.applied;
+                let list = self.issues.get_mut(&message.issue).map(|i| &mut i.messages);
+                if let Some(list) = list
+                    && !list.iter().any(|m| m.n == message.n)
+                {
+                    let mut kept = message.clone();
+                    kept.at = at;
+                    kept.heard_by = None;
+                    kept.not_heard = None;
+                    list.push(kept);
+                    out.extend(self.deliveries(&message.issue));
+                }
+            }
+            Event::MessageHeard {
+                issue,
+                message,
+                agent,
+                resumed,
+            } => {
+                let heard = self
+                    .issues
+                    .get_mut(issue)
+                    .and_then(|i| i.messages.iter_mut().find(|m| m.n == *message))
+                    .filter(|m| m.heard_by.is_none());
+                if let Some(m) = heard {
+                    m.heard_by = Some(agent.clone());
+                    m.not_heard = None;
+                    // Its turn on the message is still to come; a resumed
+                    // session's first prompt began the turn it is in.
+                    if !resumed && let Some(a) = self.agents.get_mut(agent) {
+                        a.worked_since_heard = false;
+                    }
+                }
+            }
+            Event::MessageNotHeard {
+                issue,
+                message,
+                why,
+            } => {
+                if let Some(m) = self
+                    .issues
+                    .get_mut(issue)
+                    .and_then(|i| i.messages.iter_mut().find(|m| m.n == *message))
+                    .filter(|m| m.heard_by.is_none())
+                {
+                    m.not_heard = Some(why.clone());
+                }
+            }
             Event::AgentChanged { agent, state, lost } => {
                 let waited_on = self.agents.get(agent).is_some_and(|a| self.waiting_on(a));
                 // An ended session stays ended: an update already on its way when it
@@ -1100,13 +1161,27 @@ impl World {
                     let ended = *state == AgentState::Ended && waited_on;
                     a.ended_waited_on = ended && !lost;
                     a.lost_waited_on = ended && *lost;
+                    if matches!(state, AgentState::Working { .. }) {
+                        a.worked_since_heard = true;
+                    }
+                }
+                // One started to hear a message has had its turn on it.
+                if self.agents.get(agent).is_some_and(|a| self.call_over(a)) {
+                    out.push(Effect::StopAgent {
+                        agent: agent.clone(),
+                    });
+                }
+            }
+            Event::StoppedAfterReminders { agent } => {
+                if let Some(a) = self.agents.get_mut(agent) {
+                    a.stopped_idle = true;
                 }
             }
             // Its terminal never ran, so it is no try at the step: its end is
             // counted toward no limit, and a fresh agent takes its place. An
             // investigator's investigation goes on with a fresh id, which
             // `missing` asks to start, as it does for one never started.
-            Event::AgentNotStarted { agent, .. } => {
+            Event::AgentNotStarted { agent, why } => {
                 if let Some(a) = self.agents.get_mut(agent)
                     && a.state != AgentState::Ended
                 {
@@ -1114,6 +1189,16 @@ impl World {
                     a.ended_waited_on = false;
                     a.lost_waited_on = false;
                     a.not_started = true;
+                }
+                // A session resumed to hear a message that ended at once did
+                // not hear it, and cannot: its resume is not tried again.
+                for m in self.issues.values_mut().flat_map(|i| &mut i.messages) {
+                    if m.heard_by.as_ref() == Some(agent) {
+                        m.heard_by = None;
+                        m.not_heard = Some(format!(
+                            "the session {agent} resumed to hear it ended at once: {why}"
+                        ));
+                    }
                 }
                 let investigating = self
                     .investigations
@@ -2419,6 +2504,7 @@ impl World {
         out.start.extend(self.removals_again());
         out.start.extend(self.switch_backs_again());
         out.start.extend(self.briefs_again());
+        out.start.extend(self.deliveries_again());
         out.start.extend(self.missing_investigators());
         for i in self.issues.values().filter(|i| !self.paused(i)) {
             // A merge lost to a restart or a failure is asked for again; the
@@ -2498,7 +2584,9 @@ impl World {
                             .filter(|a| {
                                 a.role == Role::Arbiter
                                     && a.works_on(&i.id)
-                                    && !self.waiting_on(a)
+                                    // One started to hear a message has not
+                                    // heard this dispute.
+                                    && (a.called || !self.waiting_on(a))
                                     // Asked for with every agent a person stopped.
                                     && !self.person_stops.contains_key(&a.id)
                             })
@@ -2625,6 +2713,7 @@ impl World {
         match effect {
             Effect::StartAgent { issue, .. } => self.stopped_issues.contains_key(issue),
             Effect::StartReview { issue, .. } => stopped(issue, Role::Reviewer),
+            Effect::Tell { agent, .. } => self.person_stops.contains_key(agent),
             Effect::RequestFix { issue, .. } => self
                 .running(issue, Role::Author)
                 .is_some_and(|a| self.person_stops.contains_key(&a.id)),
@@ -2658,6 +2747,11 @@ impl World {
         };
         if self.before_move(agent) {
             return true;
+        }
+        // Started to hear a message: done once its turn on it has ended and
+        // nothing waits for it, unless its stage has come to need it.
+        if agent.called && i.stage != Stage::Done && !self.needs(i, agent.role) {
+            return self.call_over(agent);
         }
         match i.stage {
             // Back to new or ready, every agent on it is from before: a reopen
@@ -2748,7 +2842,7 @@ impl World {
             Vec::new()
         };
         let chosen = self.chosen(group, role, Some(issue));
-        let resume = self.resume_of(issue, role, &machine, folder, &chosen);
+        let resume = self.start_resume(issue, role, &machine, folder, &chosen);
         // A resumed session's files are in the lost agent's account folder,
         // so it carries on under that account, limited or not.
         let account = match &resume {
@@ -2808,17 +2902,40 @@ impl World {
         })
     }
 
+    /// The session the next agent of `role` on `issue` is to carry on: the
+    /// session of the role's last agent, resumed to hear the messages waiting
+    /// for the role ([`Self::call_resume`]), else the one [`Self::resume_of`]
+    /// takes.
+    pub fn start_resume(
+        &self,
+        issue: &IssueId,
+        role: Role,
+        machine: &MachineId,
+        folder: Option<&FolderId>,
+        chosen: &crate::stages::Chosen,
+    ) -> Option<crate::launch::Resume> {
+        self.call_resume(issue, role, machine, folder)
+            .or_else(|| self.resume_of(issue, role, machine, folder, chosen))
+    }
+
     /// The session the next agent of `role` on `issue` is to carry on: that of
     /// the last agent of the role on it, when that agent's program was lost
-    /// while the issue waited on it and its session id is known. The new agent
+    /// while the issue waited on it and its session id is known. When a fix
+    /// needs an author or a review round a reviewer, the last one is taken
+    /// back too when it ended for any other reason than these: a person
+    /// stopped it, took it off the issue or moved the issue, the runner part
+    /// stopped it after its last reminder, or its context was renewed
+    /// ([`crate::Event::AuthorRenewed`]). The new agent
     /// must run where it ran (`machine`, and the work folder `folder`, none for
     /// a reader) with the runtime and model `chosen` now, so a person's change
     /// of model starts it fresh. An agent whose terminal never ran is passed
     /// over, unless it was itself a resume, which then failed: the next start is
     /// fresh. So is the next start after an agent that resumed a session and
-    /// was lost again within [`RESUME_LOST_WITHIN_MS`] of its own start, or when
+    /// ended again within [`RESUME_LOST_WITHIN_MS`] of its own start, or when
     /// either time is not known. Agents started before a person moved the issue
-    /// worked on what that replaced, and are not resumed.
+    /// worked on what that replaced, and are not resumed. The resumed session
+    /// first hears what a running agent of the role would hear now: the fixes,
+    /// or the next round; else that its session was started again.
     pub fn resume_of(
         &self,
         issue: &IssueId,
@@ -2830,27 +2947,38 @@ impl World {
         let mut of_role: Vec<&Agent> = self
             .agents
             .values()
-            .filter(|a| a.issue.as_ref() == Some(issue) && a.role == role && !a.unassigned)
+            .filter(|a| a.issue.as_ref() == Some(issue) && a.role == role)
             .collect();
         of_role.sort_by_key(|a| a.started);
         let last = of_role
             .into_iter()
             .rev()
             .find(|a| !a.not_started || a.resumed_from.is_some())?;
-        if !last.lost_waited_on || last.not_started || self.before_move(last) {
+        if last.not_started
+            || last.unassigned
+            || self.before_move(last)
+            || self.person_stops.contains_key(&last.id)
+            || last.stopped_idle
+            || self.renewed_past(last)
+        {
             return None;
         }
-        // The session must already hold what the stage needs the agent to
-        // hear: the fixes, or a new round, which a fresh agent's brief holds;
-        // and, for an agent a person moved, the brief of this issue.
-        let untold = self.issues.get(issue).is_some_and(|i| {
-            !i.told
-                && matches!(
-                    (i.stage, role),
-                    (Stage::Fixing { .. }, Role::Author) | (Stage::InReview { .. }, Role::Reviewer)
-                )
-        });
-        if untold || (last.moved_from.is_some() && !last.briefed) {
+        let i = self.issues.get(issue)?;
+        let round = match (i.stage, role) {
+            (Stage::Fixing { .. }, Role::Author) => Some(None),
+            (Stage::InReview { round }, Role::Reviewer) => Some(Some(round)),
+            _ => None,
+        };
+        let ended_between = round.is_some()
+            && last.state == AgentState::Ended
+            && !self.person_stops.contains_key(&last.id)
+            && !last.stopped_idle
+            && !self.renewed_past(last);
+        if !last.lost_waited_on && !ended_between {
+            return None;
+        }
+        // An agent a person moved here must have had this issue's brief.
+        if last.moved_from.is_some() && !last.briefed {
             return None;
         }
         let session_id = last.session_id.clone()?;
@@ -2878,10 +3006,27 @@ impl World {
                 return None;
             }
         }
+        let heard = || -> Vec<crate::model::Note> {
+            self.notes_since(&last.id).into_iter().cloned().collect()
+        };
+        let message = match round {
+            // The fixes, or the round, as a running agent would hear them.
+            Some(None) if !i.told => brief::fixes_hearing(i, &self.repos_of(i), &i.fix, &heard()),
+            Some(Some(n)) if !i.told => brief::next_round_hearing(
+                i,
+                n,
+                &self.pulled(i),
+                &self.brief_notes(&self.repos_of(i), Role::Reviewer),
+                &heard(),
+            ),
+            _ if last.lost_waited_on => brief::resume_message(role, issue, &last.id),
+            _ => brief::resume_after_end(role, issue, &last.id),
+        };
         Some(crate::launch::Resume {
             from: last.id.clone(),
             session_id,
-            message: brief::resume_message(role, issue, &last.id),
+            message,
+            messages: Vec::new(),
         })
     }
 
@@ -3620,6 +3765,10 @@ mod escalation;
 #[cfg(test)]
 #[path = "world_resume_tests.rs"]
 mod resume;
+
+#[cfg(test)]
+#[path = "world_rounds_tests.rs"]
+mod rounds;
 
 #[cfg(test)]
 #[path = "world_slots_tests.rs"]

@@ -248,6 +248,16 @@ fn tools() -> Vec<Tool> {
             }, "required": ["issue", "question", "options", "took", "why"]}),
         },
         Tool {
+            name: "tell",
+            description: "An agent's: send a message to the agent of another role on the issue you work on: refiner, author, reviewer or arbiter. Ask the one who knows instead of guessing, answer a question another agent of this issue sent you, or tell it what you changed that it relies on or will judge. It arrives once that agent's turn ends; one that has ended is resumed to read it. A message moves no stage. Agents of other issues, investigators and people are not reached, and cannot send one.",
+            acts: true,
+            schema: json!({"type": "object", "properties": {
+                "issue": issue_field(),
+                "role": {"type": "string", "enum": ["refiner", "author", "reviewer", "arbiter"], "description": "The role of the agent it is for."},
+                "text": {"type": "string", "description": "The message."}
+            }, "required": ["issue", "role", "text"]}),
+        },
+        Tool {
             name: "overturn",
             description: "A person's: choose another option of a decision an agent made. The option is its number as status lists it, counted from 1; the reason is required. It sends an approved issue back to its author before it merges, and proposes a rule.",
             acts: true,
@@ -640,6 +650,21 @@ fn command(name: &str, args: &Value) -> Result<Command, String> {
                 cost: args.get("cost").and_then(Value::as_str).map(String::from),
             }
         }
+        // A field left out is sent empty: the daemon refuses the message with
+        // the reason, as it does the command line's.
+        "tell" => {
+            let given = |key: &str| {
+                args.get(key)
+                    .and_then(Value::as_str)
+                    .map(String::from)
+                    .unwrap_or_default()
+            };
+            Command::Tell {
+                issue: issue(args)?,
+                role: given("role"),
+                text: given("text"),
+            }
+        }
         "overturn" => Command::Overturn {
             decision: DecisionId(number(args, "decision")?),
             option: usize::try_from(number(args, "option")?)
@@ -895,7 +920,7 @@ mod tests {
                 "timeline"
             ]
         );
-        assert_eq!(names(Level::Act).len(), 33);
+        assert_eq!(names(Level::Act).len(), 34);
         assert!(names(Level::Act).contains(&"note".to_string()));
     }
 
@@ -1370,6 +1395,29 @@ mod tests {
             &mut sent,
         );
         assert!(matches!(&sent[0].command, Command::Plan { plan, .. } if plan.checks.len() == 1));
+    }
+
+    #[test]
+    fn tell_is_an_act_tool_and_preserves_the_sender_and_message() {
+        assert!(names(Level::Act).contains(&"tell".into()));
+        assert!(!names(Level::Read).contains(&"tell".into()));
+        let args =
+            json!({"issue": "watch#12", "role": "author", "text": "Does the rota cover the Yard?"});
+        let mut sent = Vec::new();
+        let answer = call(Level::Read, "tell", args.clone(), &mut sent);
+        assert_eq!(answer["result"]["isError"], true);
+        assert!(sent.is_empty());
+        call(Level::Act, "tell", args, &mut sent);
+        assert_eq!(sent.len(), 1);
+        assert_eq!(sent[0].by, Some(AgentId::new("reviewer-1")));
+        assert_eq!(
+            sent[0].command,
+            Command::Tell {
+                issue: IssueId::new("watch", "12"),
+                role: "author".into(),
+                text: "Does the rota cover the Yard?".into(),
+            }
+        );
     }
 
     #[test]

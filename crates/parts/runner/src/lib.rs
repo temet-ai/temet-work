@@ -443,6 +443,10 @@ struct Message {
     /// ([`Effect::Brief`]), so its arrival is reported as
     /// [`Event::Briefed`].
     briefs: bool,
+    /// For a message from another agent of its issue (`temet-work tell`):
+    /// its number on the issue, so its arrival is reported as
+    /// [`Event::MessageHeard`].
+    hears: Option<u32>,
     /// Whether its send is running. It stays queued until the send comes
     /// back, so the same message asked for again is not queued twice.
     sending: bool,
@@ -782,9 +786,11 @@ pub struct Runners {
     refused: BTreeMap<String, Refused>,
     /// The agents whose terminal is starting, by the runner starting it.
     starting: BTreeMap<String, usize>,
-    /// The agents whose start is to resume a lost agent's session: that agent
-    /// and the session's id, until the start comes back.
-    resuming: BTreeMap<String, (AgentId, String)>,
+    /// The agents whose start is to resume an earlier agent's session: that
+    /// agent, the session's id and the numbers of the messages on its issue
+    /// the resume was started to hear (none for any other resume), until the
+    /// start comes back.
+    resuming: BTreeMap<String, (AgentId, String, Vec<u32>)>,
     /// The agents whose terminal resumed a session and has not yet shown it is
     /// past starting ([`Runners::begun`]): one that ends before it does, as
     /// when the runtime finds no such session, is reported as not started, so
@@ -1231,7 +1237,7 @@ impl Runners {
         for a in world
             .agents
             .values()
-            .filter(|a| world.waiting_on(a) && world.looks_after(&a.id))
+            .filter(|a| world.reminds(a) && world.looks_after(&a.id))
         {
             let before = counts.remove(&a.id.0);
             work.extend(self.remind_one(world, a, before, seen, now_ms, next));
@@ -1341,6 +1347,7 @@ impl Runners {
                 tells: false,
                 upto: 0,
                 briefs: false,
+                hears: None,
                 sending: false,
             });
             return None;
@@ -1682,6 +1689,7 @@ impl Runners {
             tells: false,
             upto: 0,
             briefs: true,
+            hears: None,
             sending: false,
         });
     }
@@ -2218,6 +2226,24 @@ impl Runners {
         // which is the agent as the fresh program would be: the same id,
         // secret and way back to the daemon.
         let mut not_resumed = None;
+        // A resume started only to hear messages never falls back to a fresh
+        // start, which would know nothing they ask about.
+        let hears = launch
+            .resume
+            .as_ref()
+            .map(|r| r.messages.clone())
+            .unwrap_or_default();
+        if let (Some(ResumeRun::Skipped { why, .. }), false) = (resume, hears.is_empty()) {
+            eprintln!("not resumed: {}: {why}", launch.agent);
+            let issue = brief.issue.clone();
+            return Outcome::Done {
+                events: issue
+                    .map(|issue| not_heard(&issue, &hears, why))
+                    .unwrap_or_default(),
+                effects: Vec::new(),
+            };
+        }
+        let fresh = hears.is_empty();
         let resume = match resume {
             Some(ResumeRun::Try {
                 from,
@@ -2229,8 +2255,10 @@ impl Runners {
                 check.env.extend(path);
                 let mut resumed = resumed.clone();
                 resumed.env.extend(added);
-                self.resuming
-                    .insert(launch.agent.0.clone(), (from.clone(), session_id.clone()));
+                self.resuming.insert(
+                    launch.agent.0.clone(),
+                    (from.clone(), session_id.clone(), hears.clone()),
+                );
                 Some((check, resumed))
             }
             Some(ResumeRun::Skipped { from, why }) => {
@@ -2261,8 +2289,14 @@ impl Runners {
         let lost = (agent.clone(), machine.clone());
         let work = Work::blocking_or(
             move || {
-                let (result, resumed) =
-                    start_terminal(&held, &agent, &start, before.as_ref(), resume.as_ref());
+                let (result, resumed) = start_terminal(
+                    &held,
+                    &agent,
+                    &start,
+                    before.as_ref(),
+                    resume.as_ref(),
+                    fresh,
+                );
                 Called::Started {
                     agent,
                     runner: chosen,
@@ -2450,6 +2484,7 @@ impl Runners {
         // call brought in, as when it reached a restarted herdr-core, is not
         // its doing.
         let lost_now = || self.adapters[runner].feed.latest(&terminal) == Some(Status::Lost);
+        let reminded = matches!(stop, Stop::Reminded { .. });
         let lost = match (stop, how) {
             (Stop::Asked, Err(e)) => {
                 let why = e.to_string();
@@ -2506,12 +2541,18 @@ impl Runners {
         self.end_session(&agent);
         self.refused.remove(&agent);
         self.counts.remove(&agent);
+        // Stopped for sitting idle after its last reminder: the next agent of
+        // its role starts fresh.
+        let idle = (reminded && !lost).then(|| Event::StoppedAfterReminders { agent: id.clone() });
         Outcome::Done {
-            events: vec![Event::AgentChanged {
-                agent: id,
-                state: AgentState::Ended,
-                lost,
-            }],
+            events: idle
+                .into_iter()
+                .chain([Event::AgentChanged {
+                    agent: id,
+                    state: AgentState::Ended,
+                    lost,
+                }])
+                .collect(),
             effects: Vec::new(),
         }
     }
@@ -2608,6 +2649,13 @@ impl Runners {
                                 agent: id.clone(),
                                 issue,
                             }));
+                        } else if let (Some(n), Some(issue)) = (m.hears, m.issue) {
+                            events.push(Event::MessageHeard {
+                                issue,
+                                message: n,
+                                agent: id.clone(),
+                                resumed: false,
+                            });
                         }
                     }
                 }
@@ -2717,7 +2765,7 @@ impl Runners {
         let stop = world
             .agents
             .get(&id)
-            .filter(|a| world.waiting_on(a))
+            .filter(|a| world.reminds(a))
             .and_then(|a| {
                 let before = self.counts.remove(&id.0);
                 self.remind_one(world, a, before, &seen, seen_ms, &mut Next::after(seen_ms))
@@ -3192,6 +3240,19 @@ struct NotUp {
     sent: bool,
 }
 
+/// That the messages `hears` of `issue` cannot reach the session resumed to
+/// hear them, for the reason `why`.
+fn not_heard(issue: &IssueId, hears: &[u32], why: &str) -> Vec<Event> {
+    hears
+        .iter()
+        .map(|n| Event::MessageNotHeard {
+            issue: issue.clone(),
+            message: *n,
+            why: why.to_string(),
+        })
+        .collect()
+}
+
 /// Starts `start`'s terminal for `agent` through `held`, after running
 /// `before` to its end on its machine when there is one: the terminal, or why
 /// it did not start. With `resume`, a check and the program that resumes a
@@ -3204,6 +3265,7 @@ fn start_terminal(
     start: &Start,
     before: Option<&Program>,
     resume: Option<&(Program, Program)>,
+    fresh: bool,
 ) -> (Result<TerminalId, NotUp>, Option<Result<(), String>>) {
     let place = start.machine.as_deref().unwrap_or("this machine");
     // The folder is trusted on its own machine first; an agent started in a
@@ -3233,6 +3295,18 @@ fn start_terminal(
             }
         },
     );
+    // A resume started only to hear messages starts nothing when its check
+    // fails.
+    if let (Some(Err(why)), false) = (&resumed, fresh) {
+        let why = format!("cannot resume its session: {why}");
+        return (
+            Err(NotUp {
+                why: why.clone(),
+                sent: false,
+            }),
+            Some(Err(why)),
+        );
+    }
     let how = if resumed_start.is_some() {
         ", resumed"
     } else {
@@ -3381,6 +3455,7 @@ impl Part for Runners {
             default: self.default_id().map(String::from),
             takes: Default::default(),
             accounts: Vec::new(),
+            resumes: Vec::new(),
         }]
     }
 
@@ -3793,7 +3868,9 @@ impl Part for Runners {
                 resumed,
             } => {
                 let resuming = self.resuming.remove(&agent);
-                let up = result.is_ok();
+                // A lost start reply may already have been recovered through
+                // the terminal feed. That session received its first prompt too.
+                let up = result.is_ok() || self.terminals.contains_key(&agent);
                 let ended = world
                     .agents
                     .get(&AgentId::new(agent.clone()))
@@ -3804,28 +3881,58 @@ impl Part for Runners {
                 // whether it resumed the session; one that did not come up, or
                 // came up for an agent that has ended, is stopped or reported
                 // as not started.
-                if let (true, false, Some((from, session_id)), Some(resumed)) =
-                    (up, ended, resuming, resumed)
+                let issue = world
+                    .agents
+                    .get(&AgentId::new(agent.clone()))
+                    .and_then(|a| a.issue.clone());
+                if let (true, false, Some((from, session_id, hears)), Some(resumed)) =
+                    (up, ended, resuming.clone(), resumed.clone())
                 {
-                    let event = match resumed {
+                    let mut events = vec![match resumed {
                         Ok(()) => {
                             self.resumed.insert(agent.clone());
                             Event::SessionResumed {
-                                agent: AgentId::new(agent),
+                                agent: AgentId::new(agent.clone()),
                                 from,
                                 session_id,
                             }
                         }
                         Err(why) => Event::SessionNotResumed {
-                            agent: AgentId::new(agent),
+                            agent: AgentId::new(agent.clone()),
                             from,
                             why: format!("cannot resume its session {session_id}: {why}"),
                         },
-                    };
+                    }];
+                    // Its first prompt held the messages it was resumed to hear.
+                    if let Some(issue) = issue {
+                        events.extend(hears.into_iter().map(|n| Event::MessageHeard {
+                            issue: issue.clone(),
+                            message: n,
+                            agent: AgentId::new(agent.clone()),
+                            resumed: true,
+                        }));
+                    }
                     return Outcome::Done {
-                        events: vec![event],
+                        events,
                         effects: Vec::new(),
                     };
+                }
+                // A message-only resume that could not start cannot hear its
+                // first prompt, whether its check or its terminal start failed.
+                if let (Some((_, _, hears)), Some(issue)) = (resuming, issue)
+                    && !hears.is_empty()
+                    && let Outcome::Done {
+                        mut events,
+                        effects,
+                    } = outcome
+                {
+                    if let Some(why) = events.iter().find_map(|event| match event {
+                        Event::AgentNotStarted { why, .. } => Some(why.clone()),
+                        _ => None,
+                    }) {
+                        events.extend(not_heard(&issue, &hears, &why));
+                    }
+                    return Outcome::Done { events, effects };
                 }
                 outcome
             }
@@ -4003,6 +4110,7 @@ impl Part for Runners {
                     tells: true,
                     upto: world.applied,
                     briefs: false,
+                    hears: None,
                     sending: false,
                 });
                 self.deliver_to(world, &author.id.0)
@@ -4043,6 +4151,7 @@ impl Part for Runners {
                     tells: true,
                     upto: world.applied,
                     briefs: false,
+                    hears: None,
                     sending: false,
                 });
                 self.deliver_to(world, &reviewer.id.0)
@@ -4051,6 +4160,33 @@ impl Part for Runners {
             // fresh agent there would start with once its turn ends.
             Effect::Brief { agent, issue } => {
                 self.brief_moved(world, agent, issue);
+                self.deliver_to(world, &agent.0)
+            }
+            // A message from another agent of its issue: typed in once its turn
+            // ends. One whose session is being resumed to hear its messages
+            // waits for that start; the loop asks again after it.
+            Effect::Tell {
+                agent,
+                issue,
+                message,
+            } => {
+                let Some(m) = world.message(issue, *message) else {
+                    return Outcome::done();
+                };
+                if self.resuming.contains_key(&agent.0) {
+                    return Outcome::done();
+                }
+                self.queue(Message {
+                    id: 0,
+                    agent: agent.0.clone(),
+                    issue: Some(issue.clone()),
+                    text: brief::told(m),
+                    tells: false,
+                    upto: 0,
+                    briefs: false,
+                    hears: Some(*message),
+                    sending: false,
+                });
                 self.deliver_to(world, &agent.0)
             }
             Effect::StopAgent { agent } => self.stop_asked(agent),
@@ -4410,6 +4546,58 @@ mod tests {
         carry(&mut part, &again, &w);
         let screen = screen_of(&terminals);
         assert!(screen.contains("The hands are glued on"), "{screen}");
+    }
+
+    #[test]
+    fn a_message_from_the_reviewer_waits_for_the_authors_turn_to_end() {
+        let mut w = world();
+        let (mut part, handle) = shared();
+        let terminals = handle.fake.clone();
+        let author = run(&mut part, &mut w, &[fake::PROMPT_PROGRAM]);
+        let issue = IssueId::new("ankh", "1");
+        w.apply(&Event::MessageSent {
+            message: temet_work_core::model::Message {
+                n: 1,
+                issue: issue.clone(),
+                from: AgentId::new("reviewer-9"),
+                from_role: Role::Reviewer,
+                to: Role::Author,
+                text: "Why does the clock skip Hogswatch night?".into(),
+                at: 0,
+                heard_by: None,
+                not_heard: None,
+            },
+        });
+        let tell = Effect::Tell {
+            agent: author.clone(),
+            issue: issue.clone(),
+            message: 1,
+        };
+        carry(&mut part, &tell, &w);
+        carry(&mut part, &tell, &w);
+        assert_eq!(part.waiting(), 1, "it waits once, for the turn to end");
+        assert!(!screen_of(&terminals).contains("Hogswatch"));
+        terminals
+            .lock()
+            .expect("lock")
+            .unblock(&TerminalId("t1".into()));
+        let polled = step(&mut part, &mut w, 1);
+        assert!(
+            polled.contains(&Event::MessageHeard {
+                issue,
+                message: 1,
+                agent: author,
+                resumed: false,
+            }),
+            "{polled:?}"
+        );
+        let screen = screen_of(&terminals);
+        assert!(
+            screen.contains("Message 1 on ankh#1 from reviewer-9, its reviewer:")
+                && screen.contains("Why does the clock skip Hogswatch night?")
+                && screen.contains("temet-work tell ankh#1 reviewer -"),
+            "{screen}"
+        );
     }
 
     #[test]
@@ -5646,11 +5834,16 @@ mod tests {
         assert_eq!(due_here(&mut part, &w, 0).events, vec![]);
         assert_eq!(
             due_here(&mut part, &w, 60_000).events,
-            vec![Event::AgentChanged {
-                agent,
-                state: AgentState::Ended,
-                lost: false,
-            }]
+            vec![
+                Event::StoppedAfterReminders {
+                    agent: agent.clone(),
+                },
+                Event::AgentChanged {
+                    agent,
+                    state: AgentState::Ended,
+                    lost: false,
+                },
+            ]
         );
     }
 
@@ -5889,6 +6082,121 @@ mod tests {
         let a = &w.agents[agent];
         assert_eq!(a.resumed_from, Some(AgentId::new("author-1")));
         assert_eq!(a.session_id.as_deref(), Some(LOST_SESSION));
+    }
+
+    /// A message-only resume whose first prompt carries message 1.
+    fn message_run(w: &mut World) -> Effect {
+        let issue = IssueId::new("ankh", "1");
+        w.apply(&Event::MessageSent {
+            message: temet_work_core::model::Message {
+                n: 1,
+                issue: issue.clone(),
+                from: AgentId::new("reviewer-9"),
+                from_role: Role::Reviewer,
+                to: Role::Author,
+                text: "Why does the clock skip Hogswatch night?".into(),
+                at: 0,
+                heard_by: None,
+                not_heard: None,
+            },
+        });
+        let mut launch = w
+            .launch(
+                &GroupId::new("watch"),
+                Role::Author,
+                &issue,
+                Some(&FolderId::new("f1")),
+            )
+            .expect("launch");
+        launch.resume = Some(temet_work_core::launch::Resume {
+            from: AgentId::new("author-1"),
+            session_id: LOST_SESSION.into(),
+            message: "Why does the clock skip Hogswatch night?".into(),
+            messages: vec![1],
+        });
+        Effect::Run {
+            launch: Box::new(launch),
+            before: None,
+            resume: Some(Box::new(resume_lost())),
+            program: Program {
+                argv: vec!["fresh-agent".into()],
+                env: vec![],
+            },
+            runtime: "fake".into(),
+        }
+    }
+
+    #[test]
+    fn a_message_whose_resume_cannot_start_is_not_queued_again() {
+        for check_fails in [true, false] {
+            let why = "the octarine fuse blew";
+            let mut fake = FakeRunner::default();
+            if check_fails {
+                fake = fake.exec_fails(RunnerError::Other(why.into()));
+            } else {
+                fake.fail_next_start(RunnerError::Other(why.into()));
+            }
+            let mut part = Runners::default();
+            part.add(Box::new(fake));
+            let mut w = world();
+            let issue = IssueId::new("ankh", "1");
+            let run = message_run(&mut w);
+            let Outcome::Later { events, work } = part.carry_out(&run, &w, 0) else {
+                panic!("the start is work");
+            };
+            // The host commits the new agent before settling its terminal start.
+            apply(&mut w, &events);
+            let Outcome::Done { events, .. } = part.settled(work.wait(), &w, 0) else {
+                panic!("the failed resume is reported");
+            };
+            assert!(
+                events.iter().any(|e| matches!(e,
+                    Event::MessageNotHeard { message: 1, why: reason, .. }
+                        if reason.contains(why)
+                )),
+                "{events:?}"
+            );
+            apply(&mut w, &events);
+            assert!(w.unheard(&issue, Role::Author).is_empty());
+            assert_eq!(w.message(&issue, 1).expect("message").heard_by, None);
+        }
+    }
+
+    #[test]
+    fn a_message_only_resume_reported_by_the_feed_is_heard_once() {
+        let mut part = Runners::default();
+        part.add(Box::new(Unanswered::default()));
+        let mut w = world();
+        let run = message_run(&mut w);
+        let Outcome::Later { events, work } = part.carry_out(&run, &w, 0) else {
+            panic!("the start is work");
+        };
+        apply(&mut w, &events);
+        let note = work.wait();
+        // Its terminal reports before the failed start reply arrives.
+        step(&mut part, &mut w, 0);
+        let Outcome::Done { events, .. } = part.settled(note, &w, 0) else {
+            panic!("the feed recovered the start");
+        };
+        assert!(
+            matches!(
+                events.as_slice(),
+                [
+                    Event::SessionResumed { .. },
+                    Event::MessageHeard {
+                        message: 1,
+                        resumed: true,
+                        ..
+                    },
+                ]
+            ),
+            "{events:?}"
+        );
+        apply(&mut w, &events);
+        assert!(
+            w.unheard(&IssueId::new("ankh", "1"), Role::Author)
+                .is_empty()
+        );
     }
 
     #[test]
@@ -9886,6 +10194,9 @@ mod tests {
             Err(RunnerError::Other(
                 "herdr-core: no answer to terminal.run within 10 s (io)".into(),
             ))
+        }
+        fn exec(&self, machine: Option<&str>, program: &Program) -> Result<String, RunnerError> {
+            self.0.exec(machine, program)
         }
         fn send(
             &self,
