@@ -26,7 +26,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use ::runner::{
     Delivery, Feed, Program, Runner, RunnerError, Start, Status, TerminalId, Update, Wake,
@@ -86,6 +86,8 @@ struct Shared {
     updates: Vec<Update>,
     listed: Option<Vec<Update>>,
     problem: Option<String>,
+    failures: u32,
+    retry_at: Option<Instant>,
     following: bool,
     polling: bool,
     /// Whether the next poll is the first, or the first after tmux could not
@@ -169,12 +171,28 @@ fn name_part(text: &str) -> String {
 
 /// Reads every session once and records what changed ([`Tmux::poll_now`]).
 fn poll(server: &Server, shared: &Mutex<Shared>) {
+    poll_with_clock(server, shared, Instant::now);
+}
+
+fn poll_with_clock(server: &Server, shared: &Mutex<Shared>, clock: impl Fn() -> Instant) {
+    if lock(shared).retry_at.is_some_and(|at| clock() < at) {
+        return;
+    }
     let sessions = match server.list() {
         Ok(sessions) => sessions,
         Err(e) => {
             let wake = {
                 let mut s = lock(shared);
-                s.problem = Some(format!("agents' states in tmux are not coming in: {e}"));
+                s.failures = s.failures.saturating_add(1);
+                let delay = POLL_EVERY
+                    .saturating_mul(1u32 << s.failures.saturating_sub(1).min(31))
+                    .min(Duration::from_secs(60));
+                s.retry_at = Some(clock() + delay);
+                s.problem = Some(format!(
+                    "agents' states in tmux are not coming in: {e}; failed {} time(s), retry in {} s",
+                    s.failures,
+                    delay.as_secs()
+                ));
                 s.read_before = false;
                 s.wake.clone()
             };
@@ -204,6 +222,8 @@ fn poll(server: &Server, shared: &Mutex<Shared>) {
     let (wake, first, live) = {
         let mut s = lock(shared);
         s.problem = None;
+        s.failures = 0;
+        s.retry_at = None;
         let first = !s.read_before;
         s.read_before = true;
         let live: BTreeSet<String> = read
@@ -994,11 +1014,42 @@ mod tests {
         assert!(feed.problem().is_some_and(|p| p.contains("not coming in")));
         tmux.fail_lists(false);
         runner.poll_now();
+        assert!(feed.problem().is_some(), "not retried before its deadline");
+        let due = lock(&runner.shared).retry_at.expect("retry due");
+        poll_with_clock(&runner.server(), &runner.shared, || due);
         assert_eq!(feed.problem(), None);
         assert!(
             feed.listed().is_some(),
             "the first read after lists in full"
         );
+    }
+
+    #[test]
+    fn failed_lists_back_off_to_a_minute_and_a_good_list_resets_the_wait() {
+        let (runner, tmux) = emulated("retry");
+        tmux.fail_lists(true);
+        let mut now = Instant::now();
+        for (n, seconds) in [1, 2, 4, 8, 16, 32, 60, 60].into_iter().enumerate() {
+            poll_with_clock(&runner.server(), &runner.shared, || now);
+            assert_eq!(
+                lock(&runner.shared).retry_at,
+                Some(now + Duration::from_secs(seconds))
+            );
+            let calls = tmux.calls().len();
+            poll_with_clock(&runner.server(), &runner.shared, || {
+                now + Duration::from_secs(seconds) - Duration::from_nanos(1)
+            });
+            assert_eq!(tmux.calls().len(), calls, "no early external request");
+            assert_eq!(lock(&runner.shared).failures, (n + 1) as u32);
+            now += Duration::from_secs(seconds);
+        }
+        tmux.fail_lists(false);
+        poll_with_clock(&runner.server(), &runner.shared, || now);
+        assert!(runner.feed().problem().is_none());
+        tmux.fail_lists(true);
+        poll_with_clock(&runner.server(), &runner.shared, || now);
+        assert_eq!(lock(&runner.shared).retry_at, Some(now + POLL_EVERY));
+        assert_eq!(lock(&runner.shared).failures, 1);
     }
 
     #[test]

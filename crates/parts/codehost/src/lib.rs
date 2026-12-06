@@ -780,6 +780,12 @@ fn pulls_in_order(world: &World, issue: &Issue) -> Vec<(ProjectId, String)> {
 /// How long after a failed merge it is tried again.
 pub const MERGE_RETRY_AFTER: Duration = Duration::from_secs(60);
 
+fn merge_retry_delay(failures: u32) -> u64 {
+    millis(MERGE_RETRY_AFTER)
+        .saturating_mul(1u64 << failures.saturating_sub(1).min(31))
+        .min(30 * 60_000)
+}
+
 /// The code-host part: the code hosts compiled into this build, in the order
 /// they were added.
 ///
@@ -820,7 +826,7 @@ pub struct CodeHosts {
     /// the read before had found none either.
     no_run: BTreeMap<(IssueId, ProjectId, String), bool>,
     /// Why each issue's last merge failed, and when, on the daemon's clock.
-    merge_failed: BTreeMap<IssueId, (String, u64)>,
+    merge_failed: BTreeMap<IssueId, (String, u64, u32)>,
     /// What the main pipeline after a merge said when last read, by issue,
     /// repository and pull request.
     main_read: BTreeMap<(IssueId, ProjectId, String), Main>,
@@ -2203,10 +2209,13 @@ impl CodeHosts {
         let Some(number) = i.pulls.get(&repo).cloned() else {
             return Outcome::Failed(format!("{issue} has no pull request on record for {repo}"));
         };
-        if let Some((why, at)) = self.merge_failed.get(issue)
-            && now_ms < at + millis(MERGE_RETRY_AFTER)
+        if let Some((why, at, failures)) = self.merge_failed.get(issue)
+            && now_ms < at.saturating_add(merge_retry_delay(*failures))
         {
-            return Outcome::Failed(format!("{why}; tried again a minute after it failed"));
+            return Outcome::Failed(format!(
+                "{why}; merge failed {failures} time(s), next attempt at {} ms",
+                at.saturating_add(merge_retry_delay(*failures))
+            ));
         }
         // The repository before this one must be passing on its main branch first.
         if let Some(before) = at.checked_sub(1).map(|b| &repos[b])
@@ -2278,7 +2287,12 @@ impl CodeHosts {
                 refused(&issue, reason)
             }
             Err(e) => {
-                self.merge_failed.insert(issue, (e.clone(), now_ms));
+                let failures = self
+                    .merge_failed
+                    .get(&issue)
+                    .map_or(1, |(_, _, n)| n.saturating_add(1));
+                self.merge_failed
+                    .insert(issue, (e.clone(), now_ms, failures));
                 Outcome::Failed(e)
             }
         }
@@ -2685,7 +2699,7 @@ impl Part for CodeHosts {
         self.merge_failed.retain(|id, _| merging(id));
         self.main_read
             .retain(|(id, ..), main| merging(id) && !matches!(main.wait, Wait::Passed));
-        // A failed merge is tried again a minute later, and a main pipeline that
+        // Failed merges use increasing retry delays, and a main pipeline that
         // is not through yet is read again once its last answer is `ci_every`
         // old: the loop asks for the merge again then. Not one that runs while
         // its repository's channel is connected, which a delivery wakes; not
@@ -2699,7 +2713,7 @@ impl Part for CodeHosts {
             .merge_failed
             .iter()
             .filter(|(id, _)| offered(id))
-            .map(|(_, (_, at))| left(*at, millis(MERGE_RETRY_AFTER)));
+            .map(|(_, (_, at, failures))| left(*at, merge_retry_delay(*failures)));
         let rereads = self
             .main_read
             .iter()
@@ -2765,6 +2779,7 @@ impl Part for CodeHosts {
                      false for {repo} if it runs none there"
                     )
                 }))
+                .chain(self.merge_failed.iter().map(|(issue, (why, at, failures))| format!("{issue}: merge failed {failures} time(s): {why}; next attempt at {} ms", at.saturating_add(merge_retry_delay(*failures)))))
                 .chain(self.refused.iter().map(|(repo, why)| {
                     format!("{repo}: a delivery on its channel was refused: {why}")
                 }))
@@ -3165,7 +3180,7 @@ mod tests {
         };
         let _ = part.merge_tried(tried, 9_000);
         assert_eq!(
-            part.merge_failed.get(&issue).map(|(_, at)| *at),
+            part.merge_failed.get(&issue).map(|(_, at, _)| *at),
             Some(9_000)
         );
     }
@@ -4340,7 +4355,7 @@ mod tests {
             let mut w = world(Stage::Merging);
             let mut part = part(host(Checks::Passed, Checks::Passed));
             part.merge_failed
-                .insert(gld(), ("Base branch was modified".into(), 1_000));
+                .insert(gld(), ("Base branch was modified".into(), 1_000, 1));
             let next = part.due(&w, 1_000).next_ms.expect("a retry is due");
             assert!(next > 1_000 + 59_000 && next <= 1_000 + 60_000, "{next}");
             part.merging.insert(gld());
@@ -4361,6 +4376,56 @@ mod tests {
                 part.merge_failed.is_empty(),
                 "forgotten once it left merging"
             );
+        }
+
+        #[test]
+        fn repeated_merge_errors_wait_longer_and_a_success_resets_the_count() {
+            let w = world(Stage::Merging);
+            let fake = host(Checks::Passed, Checks::Passed);
+            let calls = fake.merged_repos.clone();
+            let mut part = part(fake);
+            let mut at = 0;
+            for (n, delay) in [
+                60_000, 120_000, 240_000, 480_000, 960_000, 1_800_000, 1_800_000,
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                part.merge_tried(
+                    MergeTried {
+                        issue: gld(),
+                        repo: pid("ui"),
+                        number: "1".into(),
+                        tried: Err("the clacks are down".into()),
+                    },
+                    at,
+                );
+                let problem = part.problem().expect("merge failure is visible");
+                assert!(problem.contains(&gld().to_string()), "{problem}");
+                assert!(
+                    problem.contains(&format!("merge failed {} time(s)", n + 1)),
+                    "{problem}"
+                );
+                assert_eq!(part.due(&w, at).next_ms, Some(at + delay));
+                assert!(matches!(
+                    carry_out_here(&mut part, &merge(), &w, at + delay - 1),
+                    Outcome::Failed(_)
+                ));
+                assert!(calls.lock().unwrap().is_empty(), "no early merge request");
+                at += delay;
+            }
+            assert_eq!(carry_out_here(&mut part, &merge(), &w, at), merged("ui"));
+            assert!(part.merge_failed.is_empty());
+            part.merge_tried(
+                MergeTried {
+                    issue: gld(),
+                    repo: pid("svc"),
+                    number: "2".into(),
+                    tried: Err("another outage".into()),
+                },
+                at,
+            );
+            assert_eq!(part.merge_failed[&gld()].2, 1);
         }
 
         #[test]
