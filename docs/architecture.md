@@ -795,3 +795,5 @@ In this order:
 5. GitLab as a code host and as a tracker. Done: `gitlab::codehost` and `gitlab::tracker`.
 6. Overturning a decision by command, and rules proposed from overturns. Done: the loop applies an
    overturn itself, and a kept rule ends every brief written afterwards (`docs/commands.md`).
+
+External runner feed errors back off: extension polls start at 250 ms and tmux polls at one second, doubling to one minute. Healthy polling retains its normal cadence. Bridge process-exit notifications are handled during a retry delay, and a successful start or reconnect clears the delay. Merge transport errors double their wait from one to thirty minutes per issue; a successful merge clears the count. Problems shows each failed operation and its retry state.
