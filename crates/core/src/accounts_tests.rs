@@ -114,6 +114,10 @@ fn replayed(events: &[(u64, Event)]) -> World {
 /// `agent`'s start at `at`, under `account` when one is given.
 fn started(at: u64, agent: &str, account: Option<&str>) -> Vec<(u64, Event)> {
     let start = Event::AgentStarted {
+        effort: None,
+        brief: None,
+        base: None,
+        issue_text: None,
         agent: AgentId::new(agent),
         group: GroupId::new("watch"),
         role: Role::Refiner,

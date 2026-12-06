@@ -136,8 +136,17 @@ impl World {
                     .find(|f| &f.machine == machine && &f.path == path)
                     .map_or(Stream::Global, |f| Stream::Project(f.project.clone())),
             ),
+            // A step's manifest is read under the claim of its issue; an agent's
+            // follows the start this daemon decided on, as do the reads it leads to.
+            Effect::ReadCorpus { ask } => match &ask.subject {
+                crate::corpus::Subject::Step { issue: i, .. } => issue(i),
+                crate::corpus::Subject::Agent { .. } => true,
+            },
             // A program to run follows a start this daemon already decided on.
             Effect::Run { .. }
+            | Effect::ReadConfig { .. }
+            | Effect::ReadWork { .. }
+            | Effect::KeepTexts { .. }
             | Effect::ReleaseFolder { .. }
             | Effect::Notify { .. }
             | Effect::Noted { .. } => true,

@@ -315,6 +315,10 @@ fn an_agent_started_before_secrets_reads_with_no_digest_runtime_or_model_and_eac
     );
     let digest = Digest("ab".repeat(32));
     let event = Event::AgentStarted {
+        effort: None,
+        brief: None,
+        base: None,
+        issue_text: None,
         agent: AgentId::new("reviewer-1"),
         group: GroupId::new("watch"),
         role: store::core::model::Role::Reviewer,
@@ -346,6 +350,10 @@ fn replaying_the_log_keeps_whether_an_ended_agent_had_lost_its_program() {
     let author = AgentId::new("author-1");
     let mut events = events();
     events.push(Event::AgentStarted {
+        effort: None,
+        brief: None,
+        base: None,
+        issue_text: None,
         agent: author.clone(),
         group: GroupId::new("watch"),
         role: Role::Author,
@@ -398,6 +406,10 @@ fn replaying_the_log_keeps_a_resumed_session_and_when_it_was_lost() {
     const HOUR: u64 = 60 * 60 * 1000;
     let p = path("agent-resumed");
     let author = |n: u32, session: &str| Event::AgentStarted {
+        effort: None,
+        brief: None,
+        base: None,
+        issue_text: None,
         agent: AgentId::new(format!("author-{n}")),
         group: GroupId::new("watch"),
         role: Role::Author,
@@ -483,6 +495,10 @@ fn replaying_the_log_keeps_an_agent_whose_terminal_never_started_ended_and_count
     let author = AgentId::new("author-1");
     let mut events = events();
     events.push(Event::AgentStarted {
+        effort: None,
+        brief: None,
+        base: None,
+        issue_text: None,
         agent: author.clone(),
         group: GroupId::new("watch"),
         role: Role::Author,
@@ -533,6 +549,10 @@ fn replaying_the_log_keeps_an_agents_limit_and_the_reset_it_was_continued_after(
     let mut events = events();
     events.extend([
         Event::AgentStarted {
+            effort: None,
+            brief: None,
+            base: None,
+            issue_text: None,
             agent: author.clone(),
             group: GroupId::new("watch"),
             role: Role::Author,
@@ -660,6 +680,10 @@ fn replaying_the_log_gives_the_same_check_states_replies_and_point_states_as_app
 
     let issue = IssueId::new("ankh", "1");
     let started = |agent: &str, role| Event::AgentStarted {
+        effort: None,
+        brief: None,
+        base: None,
+        issue_text: None,
         agent: AgentId::new(agent),
         group: GroupId::new("watch"),
         role,
@@ -825,6 +849,10 @@ fn a_persons_assign_and_unassign_and_a_moved_agents_brief_survive_the_log_and_re
     let issue = |key: &str| IssueId::new("ankh", key);
     let agent = |id: &str| store::core::ids::AgentId::new(id);
     let reader = |id: &str, role, key: &str| Event::AgentStarted {
+        effort: None,
+        brief: None,
+        base: None,
+        issue_text: None,
         agent: agent(id),
         group: GroupId::new("watch"),
         role,

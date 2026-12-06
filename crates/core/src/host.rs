@@ -27,6 +27,7 @@ use crate::event::Event;
 use crate::model::{Agent, AgentState};
 use crate::notice::Notice;
 use crate::objects::{Changes, Snapshot};
+use crate::records::claim_free;
 use crate::work::{Due, Note, Wake, Work};
 use crate::world::World;
 
@@ -1162,7 +1163,12 @@ impl Host {
                     );
                 }
                 Step::Effect(effect) => {
-                    let (part, outcome) = self.offer(&effect, now_ms);
+                    let (part, mut outcome) = self.offer(&effect, now_ms);
+                    // An agent's start is filled with its brief, base and issue
+                    // text before it is applied, and its manifest is read once
+                    // it is.
+                    let reads = self.stamp_start(&effect, &mut outcome, now_ms);
+                    stack.extend(reads.into_iter().rev().map(Step::Effect));
                     let origin = Origin {
                         effect: Some(effect.describe()),
                         ticket: None,
@@ -1492,17 +1498,27 @@ impl Host {
         let mut owners = BTreeSet::new();
         if self.world.claims.is_some() {
             let w = &self.world;
-            changes.put.retain(|k, o| w.writes(&w.owner(k, Some(o))));
+            // A text kept by its content has one possible content, so no claim
+            // covers it: every daemon that writes it writes the same row.
+            changes
+                .put
+                .retain(|k, o| claim_free(k) || w.writes(&w.owner(k, Some(o))));
             changes.removed.retain(|k| w.writes(&w.owner(k, None)));
             let gained = std::mem::take(&mut self.gained);
             if !gained.is_empty() {
                 for (k, o) in w.objects().objects {
-                    if gained.contains(&w.owner(&k, Some(&o))) {
+                    if !claim_free(&k) && gained.contains(&w.owner(&k, Some(&o))) {
                         changes.put.entry(k).or_insert(o);
                     }
                 }
             }
-            owners.extend(changes.put.iter().map(|(k, o)| w.owner(k, Some(o))));
+            owners.extend(
+                changes
+                    .put
+                    .iter()
+                    .filter(|(k, _)| !claim_free(k))
+                    .map(|(k, o)| w.owner(k, Some(o))),
+            );
             owners.extend(changes.removed.iter().map(|k| w.owner(k, None)));
         }
         // Only a store shared with other daemons keeps them: a lone daemon
@@ -1605,7 +1621,27 @@ impl Host {
         }
     }
 
+    /// Carries out `effects` and what they lead to, in order. The host's own
+    /// effects (a step's manifest read) run here; a part's I/O waits for the
+    /// batch like any other.
+    pub(crate) fn run_effects(&mut self, now_ms: u64, effects: Vec<Effect>) -> Result<(), String> {
+        if effects.is_empty() {
+            return Ok(());
+        }
+        self.run(
+            now_ms,
+            effects.into_iter().rev().map(Step::Effect).collect(),
+        )
+    }
+
     fn offer(&mut self, effect: &Effect, now_ms: u64) -> (&'static str, Outcome) {
+        // The host keeps texts a part read, by their keys, itself.
+        if let Effect::KeepTexts { project, texts } = effect {
+            for (key, text) in &texts.0 {
+                self.put_text(project, key.clone(), text.clone(), now_ms);
+            }
+            return ("host", Outcome::done());
+        }
         for part in &mut self.parts {
             match part.carry_out(effect, &self.world, now_ms) {
                 Outcome::NotMine => {}

@@ -77,6 +77,10 @@ fn sync(project: &str, key: &str, order: u64) -> Event {
 
 fn started(agent: &str, group: &str, role: Role, on: IssueId, runtime: &str, at: &str) -> Event {
     Event::AgentStarted {
+        effort: None,
+        brief: None,
+        base: None,
+        issue_text: None,
         agent: AgentId::new(agent),
         group: GroupId::new(group),
         role,

@@ -73,6 +73,10 @@ fn twelve() -> IssueId {
 /// own tests cut them into batches of their own.
 pub fn batches() -> Vec<Vec<Event>> {
     let started = |agent: &str, role, folder: Option<&str>| Event::AgentStarted {
+        effort: None,
+        brief: None,
+        base: None,
+        issue_text: None,
         agent: AgentId::new(agent),
         group: GroupId::new("watch"),
         role,

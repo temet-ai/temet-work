@@ -20,6 +20,10 @@ fn watch4() -> IssueId {
 
 fn started(agent: &str, role: Role) -> Event {
     Event::AgentStarted {
+        effort: None,
+        brief: None,
+        base: None,
+        issue_text: None,
         agent: AgentId::new(agent),
         group: GroupId::new("night-watch"),
         role,

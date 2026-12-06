@@ -6,8 +6,10 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
+use temet_work_core::corpus::{self, CorpusFile, Rule};
 use temet_work_core::files::{File, parse_project};
 use temet_work_core::ids::ProjectId;
+use temet_work_core::records::TEXT_BYTES;
 
 use crate::copy::{Copies, Copy, Point};
 use crate::{CheckRun, RunState};
@@ -306,6 +308,90 @@ pub fn touched(copies: Arc<Copies>, pull: Pull, folder: &str) -> Result<TouchedA
             found.push((path.to_string(), touch));
         }
         Ok(TouchedAt { head, files: found })
+    })
+}
+
+/// One instruction file of a commit, as a corpus read found it: its facts, and
+/// its text when that is to be kept. It prints no text.
+pub struct Instruction {
+    /// Its path, hash, size and whether its text is kept.
+    pub file: CorpusFile,
+    /// Its text, when `file.kept`.
+    pub text: Option<String>,
+}
+
+impl std::fmt::Debug for Instruction {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Instruction")
+            .field("file", &self.file)
+            .field(
+                "text",
+                &self.text.as_ref().map(|t| format!("{} bytes", t.len())),
+            )
+            .finish()
+    }
+}
+
+/// The files `rules` take in the commit `commit` names, by path: each regular
+/// file (not a link or a submodule) in the commit's tree, with the hash of its
+/// bytes and its size, and its text when that is UTF-8 and at most
+/// [`TEXT_BYTES`]. A file over that is hashed and listed, its text dropped.
+pub fn instructions(
+    copies: Arc<Copies>,
+    repo: Repo,
+    commit: String,
+    rules: &[Rule],
+) -> Result<Vec<Instruction>, String> {
+    let what = repo.what();
+    repo.with(&copies, |copy| {
+        let commit = copy.resolve(&Point::Commit(commit), &what)?;
+        let listed = copy.read(&["ls-tree", "-r", "-z", &commit])?;
+        // The same blob under two paths is read once.
+        let mut read: BTreeMap<String, (String, u64, Option<String>)> = BTreeMap::new();
+        let mut found = Vec::new();
+        for entry in listed.split(|b| *b == 0).filter(|e| !e.is_empty()) {
+            let Some(at) = entry.iter().position(|b| *b == b'\t') else {
+                continue;
+            };
+            let (meta, path) = (&entry[..at], &entry[at + 1..]);
+            let Ok(meta) = std::str::from_utf8(meta) else {
+                continue;
+            };
+            let Ok(path) = std::str::from_utf8(path) else {
+                continue;
+            };
+            let mut meta = meta.split(' ');
+            let (Some(mode), Some("blob"), Some(object)) = (meta.next(), meta.next(), meta.next())
+            else {
+                continue;
+            };
+            if !matches!(mode, "100644" | "100755") || !corpus::matches(rules, path) {
+                continue;
+            }
+            if !read.contains_key(object) {
+                let bytes = copy.read(&["cat-file", "blob", object])?;
+                let sha256 = corpus::hash_of(&bytes);
+                let size = bytes.len() as u64;
+                let kept = if bytes.len() <= TEXT_BYTES {
+                    String::from_utf8(bytes).ok()
+                } else {
+                    None
+                };
+                read.insert(object.to_string(), (sha256, size, kept));
+            }
+            let (sha256, size, text) = &read[object];
+            found.push(Instruction {
+                file: CorpusFile {
+                    path: path.to_string(),
+                    sha256: sha256.clone(),
+                    size: *size,
+                    kept: text.is_some(),
+                },
+                text: text.clone(),
+            });
+        }
+        found.sort_by(|a, b| a.file.path.cmp(&b.file.path));
+        Ok(found)
     })
 }
 

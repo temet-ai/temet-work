@@ -682,6 +682,10 @@ fn the_same_events_give_the_same_state_and_effects() {
 
 fn started(agent: &str, role: Role, key: &str) -> Event {
     Event::AgentStarted {
+        effort: None,
+        brief: None,
+        base: None,
+        issue_text: None,
         agent: AgentId::new(agent),
         group: GroupId::new("watch"),
         role,
@@ -844,6 +848,10 @@ fn on_watch_12(event: Event) -> Event {
             session_id,
             ..
         } => Event::AgentStarted {
+            effort: None,
+            brief: None,
+            base: None,
+            issue_text: None,
             agent,
             group,
             role,
@@ -1168,6 +1176,10 @@ fn a_reviewer_of_several_repositories_is_given_the_replacement_of_a_closed_one()
         number: "34".into(),
     });
     w.apply(&Event::AgentStarted {
+        effort: None,
+        brief: None,
+        base: None,
+        issue_text: None,
         agent: AgentId::new("author-1"),
         group: GroupId::new("watch"),
         role: Role::Author,
@@ -1247,6 +1259,10 @@ fn reviewing_two() -> World {
     plan_two(&mut w);
     ready_both(&mut w);
     w.apply(&Event::AgentStarted {
+        effort: None,
+        brief: None,
+        base: None,
+        issue_text: None,
         agent: AgentId::new("reviewer-1"),
         group: GroupId::new("watch"),
         role: Role::Reviewer,
@@ -1425,6 +1441,10 @@ fn a_closed_pull_request_in_one_repository_is_reopened_or_replaced_there() {
     );
 
     w.apply(&Event::AgentStarted {
+        effort: None,
+        brief: None,
+        base: None,
+        issue_text: None,
         agent: AgentId::new("author-1"),
         group: GroupId::new("watch"),
         role: Role::Author,

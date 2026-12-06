@@ -115,6 +115,13 @@ impl Harness for Claude {
         true
     }
 
+    /// The files Claude Code loads: its config folder (`CLAUDE_CONFIG_DIR` in
+    /// the start's environment, else `~/.claude`) and the work folder's own
+    /// `CLAUDE.md`, `AGENTS.md` and `.claude` folder ([`corpus`]).
+    fn corpus(&self, ask: &::harness::Ask) -> ::harness::Spec {
+        corpus(ask)
+    }
+
     /// What Claude Code's input box shows ([`input::input_box`]).
     fn input_check(&self) -> Option<::harness::InputCheck> {
         Some(::harness::InputCheck(input::input_box))
@@ -206,6 +213,55 @@ impl Harness for Claude {
 
 /// The variable that names the folder Claude Code keeps a sign-in in.
 pub const ACCOUNT_VAR: &str = "CLAUDE_CONFIG_DIR";
+
+/// What Claude Code loads, for the manifest of the corpus an agent or a step
+/// ran under. The config folder is the one `CLAUDE_CONFIG_DIR` names in the
+/// start's environment, else `~/.claude`. The memory files of the agent's work
+/// folder are in the config folder, under `projects/` and the folder's path
+/// written as Claude Code names it ([`usage::project_dir`]); a step has no
+/// folder and so no memory files.
+pub fn corpus(ask: &::harness::Ask) -> ::harness::Spec {
+    use ::harness::{Dir, Rule};
+    let dir = ask
+        .env
+        .iter()
+        .find(|(k, v)| k == ACCOUNT_VAR && !v.is_empty())
+        .map_or_else(
+            || Dir::Home(".claude".into()),
+            |(_, v)| Dir::Path(v.clone()),
+        );
+    let mut config = vec![
+        Rule::at("", "CLAUDE.md"),
+        Rule::below("rules", "*.md"),
+        Rule::below("agents", "*.md"),
+        Rule::below("commands", "*.md"),
+        Rule::below("skills", "SKILL.md"),
+        Rule::below("hooks", "*"),
+        Rule::at("", "settings.json"),
+    ];
+    if let Some(folder) = &ask.folder {
+        let projects = usage::project_dir(Path::new(""), Path::new(folder));
+        config.push(Rule::at(
+            &format!("{}/memory", projects.to_string_lossy()),
+            "*.md",
+        ));
+    }
+    let work = vec![
+        Rule::at("", "CLAUDE.md"),
+        Rule::at("", "AGENTS.md"),
+        Rule::at(".claude", "CLAUDE.md"),
+        Rule::at(".claude", "settings.json"),
+        Rule::below(".claude/rules", "*.md"),
+        Rule::below(".claude/agents", "*.md"),
+        Rule::below(".claude/skills", "SKILL.md"),
+        Rule::below(".claude/commands", "*.md"),
+    ];
+    ::harness::Spec {
+        dir: Some(dir),
+        config,
+        work,
+    }
+}
 
 /// Whether `claude auth status --json`'s output says the account in `folder`
 /// is signed in: `loggedIn` is true, and `configDirectory`, which Claude Code
@@ -755,6 +811,96 @@ mod tests {
         assert_eq!(has_session(&home, folder, SESSION), Ok(()));
         let _ = std::fs::remove_dir_all(&home);
         let _ = std::fs::remove_dir_all(&other_home);
+    }
+}
+
+#[cfg(test)]
+mod corpus_tests {
+    use super::corpus;
+    use ::harness::{Ask, Dir, MachineId, ProjectId, Rule, Subject};
+
+    fn ask(env: &[(&str, &str)], folder: Option<&str>) -> Ask {
+        Ask {
+            subject: Subject::Agent {
+                agent: ::harness::AgentId::new("agent-1"),
+            },
+            project: ProjectId::new("ankh-morpork/watch"),
+            runtime: "claude".into(),
+            machine: MachineId::new("pseudopolis"),
+            env: env
+                .iter()
+                .map(|(k, v)| (k.to_string(), v.to_string()))
+                .collect(),
+            folder: folder.map(String::from),
+            base: Some("abc123".into()),
+        }
+    }
+
+    fn config_base() -> Vec<Rule> {
+        vec![
+            Rule::at("", "CLAUDE.md"),
+            Rule::below("rules", "*.md"),
+            Rule::below("agents", "*.md"),
+            Rule::below("commands", "*.md"),
+            Rule::below("skills", "SKILL.md"),
+            Rule::below("hooks", "*"),
+            Rule::at("", "settings.json"),
+        ]
+    }
+
+    #[test]
+    fn without_a_config_dir_the_home_folder_is_read_and_a_step_has_no_memory_files() {
+        let spec = corpus(&ask(&[], None));
+        assert_eq!(spec.dir, Some(Dir::Home(".claude".into())));
+        assert_eq!(spec.config, config_base());
+        assert_eq!(
+            spec.work,
+            vec![
+                Rule::at("", "CLAUDE.md"),
+                Rule::at("", "AGENTS.md"),
+                Rule::at(".claude", "CLAUDE.md"),
+                Rule::at(".claude", "settings.json"),
+                Rule::below(".claude/rules", "*.md"),
+                Rule::below(".claude/agents", "*.md"),
+                Rule::below(".claude/skills", "SKILL.md"),
+                Rule::below(".claude/commands", "*.md"),
+            ]
+        );
+    }
+
+    #[test]
+    fn the_config_dir_the_start_names_is_read_and_an_empty_one_is_not() {
+        let named = corpus(&ask(
+            &[("CLAUDE_CONFIG_DIR", "/home/vimes/.claude-watch")],
+            None,
+        ));
+        assert_eq!(
+            named.dir,
+            Some(Dir::Path("/home/vimes/.claude-watch".into()))
+        );
+        let empty = corpus(&ask(&[("CLAUDE_CONFIG_DIR", "")], None));
+        assert_eq!(empty.dir, Some(Dir::Home(".claude".into())));
+    }
+
+    #[test]
+    fn an_agent_with_a_folder_adds_the_memory_files_of_its_project() {
+        let spec = corpus(&ask(&[], Some("/mnt/data/projects/temet-work/5.x_y")));
+        let mut want = config_base();
+        want.push(Rule::at(
+            "projects/-mnt-data-projects-temet-work-5-x-y/memory",
+            "*.md",
+        ));
+        assert_eq!(spec.config, want);
+    }
+
+    #[test]
+    fn the_agents_secret_is_not_needed_and_no_other_variable_changes_the_spec() {
+        let plain = corpus(&ask(&[], None));
+        let noisy = corpus(&ask(
+            &[("GITHUB_TOKEN", "secret"), ("HTTPS_PROXY", "http://proxy")],
+            None,
+        ));
+        assert_eq!(plain, noisy);
     }
 }
 

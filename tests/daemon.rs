@@ -3237,6 +3237,10 @@ agent = "clerk"
         }
         for (id, role, secret) in agents {
             w.apply(&Event::AgentStarted {
+                effort: None,
+                brief: None,
+                base: None,
+                issue_text: None,
                 agent: AgentId::new(*id),
                 group: GroupId::new("watch"),
                 role: *role,
@@ -4844,6 +4848,9 @@ mod limits;
 #[cfg(all(feature = "harness-claude", feature = "harness-codex"))]
 #[path = "daemon/accounts.rs"]
 mod accounts;
+#[cfg(feature = "harness-claude")]
+#[path = "daemon/corpus.rs"]
+mod corpus;
 
 /// Agents on the fake runner and on tmux at once, in a file of its own.
 #[cfg(feature = "runner-tmux")]
@@ -4853,3 +4860,152 @@ mod runners;
 /// A database of a test's own for each second daemon a test starts.
 #[cfg(feature = "store-postgres")]
 mod with_database;
+
+mod setup {
+    //! What a step and a loop agent keep of the setup they started with
+    //! (temet-work#385): the base commit, the issue's text at the last sync,
+    //! the brief, and what the client sent.
+    use super::*;
+    use temet_work::socket::{self, Reply};
+    use temet_work_core::event::Event;
+    use temet_work_core::ids::MachineId;
+    use temet_work_core::model::StepKind;
+    use temet_work_core::records::text_key;
+
+    /// The default branch's head as the code host read it.
+    const READ_HEAD: &str = "a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0";
+    /// The head the author's folder was prepared at, which the code host has
+    /// not read yet.
+    const FOLDER_HEAD: &str = "b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1";
+    const BODY: &str = "The clock in the square is slow.\n\nDone is a clock that strikes on time.";
+
+    fn tracker() -> FakeTracker {
+        let (name, mut issue) = tracked("city/ankh", "1", 1);
+        issue.body = BODY.into();
+        FakeTracker {
+            issues: vec![(name, issue)],
+            ..FakeTracker::default()
+        }
+    }
+
+    fn read_head(host: &mut Host) {
+        host.handle(
+            0,
+            Event::ProjectFileRead {
+                project: temet_work_core::ids::ProjectId::new("ankh"),
+                commit: READ_HEAD.into(),
+                text: None,
+                briefs: Default::default(),
+            },
+        )
+        .expect("the project file");
+    }
+
+    fn start_step() -> Command {
+        Command::StartStep {
+            issue: IssueId::new("ankh", "1"),
+            stage: "plan".into(),
+            kind: StepKind::Session,
+            machine: MachineId::new("morpork"),
+            body: Default::default(),
+            again: false,
+            expect: None,
+            brief: Some("Walk the beat".into()),
+            runtime: Some("claude".into()),
+            model: Some("opus".into()),
+            effort: Some("high".into()),
+            session: Some("vimes-1".into()),
+        }
+    }
+
+    #[test]
+    fn an_authors_start_keeps_the_head_its_folder_was_prepared_at() {
+        let (mut host, starts) = host_running(
+            world(),
+            fake_runtimes(),
+            CONFIG,
+            None,
+            Box::new(tracker()),
+            runner::Runners::default(),
+            FakeRunner::default().prints("-c", &format!("done {FOLDER_HEAD}\n")),
+        );
+        read_head(&mut host);
+        host.advance(0).expect("sync");
+        plan_one_check(&mut host, &starts);
+        let author = &host.world().agents[&AgentId::new("author-1")];
+        // Not the default branch's head the code host read, which is another
+        // commit.
+        assert_eq!(author.base.as_deref(), Some(FOLDER_HEAD));
+        assert_eq!(author.issue_text, Some(text_key(BODY)));
+        assert_eq!(author.effort.as_deref(), Some("high"));
+        let task = starts
+            .lock()
+            .expect("starts")
+            .iter()
+            .find_map(|s| {
+                s.labels
+                    .get("agent")
+                    .filter(|a| *a == "author-1")
+                    .map(|_| ())
+            })
+            .is_some();
+        assert!(task, "the author started");
+        assert!(author.brief.is_some());
+        assert!(
+            issue_view(&mut host).contains(&format!("from {FOLDER_HEAD}")),
+            "{}",
+            issue_view(&mut host)
+        );
+    }
+
+    fn started(host: &mut Host) -> Reply {
+        let request = Request::new(None, start_step());
+        socket::answer(host, 1, &request, &Peer::Person).expect("answer")
+    }
+
+    #[test]
+    fn a_step_start_keeps_the_default_branch_head_and_the_synced_text() {
+        let (mut host, _) = host_tracking(world(), fake_runtimes(), CONFIG, None, tracker());
+        read_head(&mut host);
+        host.advance(0).expect("sync");
+        let Reply::Steps { steps } = started(&mut host) else {
+            panic!("not steps")
+        };
+        let step = &steps[0];
+        assert_eq!(step.base.as_deref(), Some(READ_HEAD));
+        assert_eq!(step.issue_text, Some(text_key(BODY)));
+        assert_eq!(step.brief, Some(text_key("Walk the beat")));
+    }
+
+    #[test]
+    fn the_steps_reply_and_the_issue_command_show_a_steps_setup() {
+        let (mut host, _) = host_tracking(world(), fake_runtimes(), CONFIG, None, tracker());
+        read_head(&mut host);
+        host.advance(0).expect("sync");
+        let reply = started(&mut host);
+        let json = serde_json::to_value(&reply).expect("JSON");
+        let step = &json["steps"][0];
+        for (field, want) in [
+            ("brief", text_key("Walk the beat")),
+            ("runtime", "claude".into()),
+            ("model", "opus".into()),
+            ("effort", "high".into()),
+            ("session", "vimes-1".into()),
+            ("base", READ_HEAD.into()),
+            ("issue_text", text_key(BODY)),
+        ] {
+            assert_eq!(step[field], want, "{field} in {json}");
+        }
+        let shown = issue_view(&mut host);
+        for line in [
+            "\nSteps:\n",
+            "1 plan on morpork: runs",
+            "runs claude opus high; session vimes-1; base ",
+            &format!("base {READ_HEAD}"),
+            &format!("brief {}", text_key("Walk the beat")),
+            &format!("issue text {}", text_key(BODY)),
+        ] {
+            assert!(shown.contains(line), "missing {line:?} in:\n{shown}");
+        }
+    }
+}

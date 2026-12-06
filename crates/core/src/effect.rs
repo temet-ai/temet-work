@@ -183,6 +183,51 @@ pub enum Effect {
         /// The note, as the world keeps it, with its session.
         note: Box<crate::model::Note>,
     },
+    /// Read the corpus manifest of a step or an agent just started
+    /// ([`crate::corpus`]). The harness part answers with the reads of the
+    /// two halves, for the runtime's own rules; it starts no agent.
+    ReadCorpus {
+        /// What the start tells. Boxed, so the effect stays small.
+        ask: Box<crate::corpus::Ask>,
+    },
+    /// Read the config half of a manifest on `machine`, from `dir`, for the
+    /// files `rules` take. The part that runs programs on machines answers with
+    /// [`crate::Event::CorpusRead`] and the texts to keep.
+    ReadConfig {
+        /// What the manifest is of.
+        subject: crate::corpus::Subject,
+        /// The issue's project, whose texts hold the files.
+        project: ProjectId,
+        /// The machine.
+        machine: MachineId,
+        /// The config folder.
+        dir: crate::corpus::Dir,
+        /// The files to list.
+        rules: Vec<crate::corpus::Rule>,
+    },
+    /// Read the work half of a manifest from the project's repository at
+    /// `commit`, for the files `rules` take. The part that reads repositories
+    /// answers with [`crate::Event::CorpusRead`] and the texts to keep.
+    ReadWork {
+        /// What the manifest is of.
+        subject: crate::corpus::Subject,
+        /// The project.
+        project: ProjectId,
+        /// The commit to read at.
+        commit: String,
+        /// The files to list.
+        rules: Vec<crate::corpus::Rule>,
+    },
+    /// Keep texts by their keys under `project`: the host puts each in the
+    /// store with the next batch, at version 1. A part sends only the texts
+    /// whose key has no mark ([`crate::corpus::unkept`]). It prints keys, not
+    /// texts.
+    KeepTexts {
+        /// The project.
+        project: ProjectId,
+        /// The texts, by key.
+        texts: crate::corpus::Texts,
+    },
 }
 
 impl Effect {
@@ -209,6 +254,14 @@ impl Effect {
             Self::RemoveWorktree { path, .. } => format!("remove the worktree {path}"),
             Self::Notify { notice } => format!("tell of {}", notice.summary()),
             Self::Noted { note } => format!("keep note {} on its session", note.id),
+            Self::ReadCorpus { ask } => format!("read the corpus of {}", ask.subject.name()),
+            Self::ReadConfig {
+                subject, machine, ..
+            } => format!("read the config folder of {} on {machine}", subject.name()),
+            Self::ReadWork { subject, .. } => {
+                format!("read the work files of {}", subject.name())
+            }
+            Self::KeepTexts { texts, .. } => format!("keep {} texts", texts.0.len()),
             Self::CheckReady { event } => match event.as_ref() {
                 crate::Event::PullRequestReady { issue, .. } => format!("check {issue} is ready"),
                 _ => "check a pull request is ready".to_string(),
@@ -221,7 +274,14 @@ impl Effect {
     pub fn needs_a_part(&self) -> bool {
         !matches!(
             self,
-            Self::ReleaseFolder { .. } | Self::Notify { .. } | Self::Noted { .. }
+            Self::ReleaseFolder { .. }
+                | Self::Notify { .. }
+                | Self::Noted { .. }
+                | Self::KeepTexts { .. }
+                // A build with no part that reads a manifest keeps none.
+                | Self::ReadCorpus { .. }
+                | Self::ReadConfig { .. }
+                | Self::ReadWork { .. }
         )
     }
 }

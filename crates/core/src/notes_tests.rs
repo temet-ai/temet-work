@@ -19,6 +19,10 @@ fn id(n: u32) -> String {
 
 fn started(agent: &str, role: Role, key: &str) -> Event {
     Event::AgentStarted {
+        effort: None,
+        brief: None,
+        base: None,
+        issue_text: None,
         agent: AgentId::new(agent),
         group: GroupId::new("watch"),
         role,

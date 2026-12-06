@@ -182,6 +182,10 @@ fn an_accounts_usage_limit_is_kept_and_its_end_removes_it() {
     // limited until a minute after the reset.
     events.push(vec![
         Event::AgentStarted {
+            effort: None,
+            brief: None,
+            base: None,
+            issue_text: None,
             agent: AgentId::new("arbiter-1"),
             group: GroupId::new("watch"),
             role: Role::Arbiter,
@@ -535,6 +539,14 @@ fn a_step_written_on_an_issue_another_daemon_wrote_past_keeps_no_row() {
     let carrot = db.store("carrot");
     let twelve = IssueId::new("ankh", "12");
     let started = IssueStep {
+        brief: None,
+        runtime: None,
+        model: None,
+        effort: None,
+        session: None,
+        base: None,
+        issue_text: None,
+        corpus: None,
         issue: twelve.clone(),
         step: 1,
         stage: "plan".into(),
@@ -597,6 +609,14 @@ fn steps_survive_a_restart_and_a_projects_open_steps_come_in_one_query() {
         closed: false,
     };
     let step = |project: &str, key: &str, n: u32, stage: &str| IssueStep {
+        brief: None,
+        runtime: None,
+        model: None,
+        effort: None,
+        session: None,
+        base: None,
+        issue_text: None,
+        corpus: None,
         issue: IssueId::new(project, key),
         step: n,
         stage: stage.into(),
@@ -821,4 +841,136 @@ fn a_lease_survives_a_restart_and_its_holder_keeps_it_with_a_whole_term() {
         matches!(&reply, Reply::Leases { leases } if leases[0].epoch == 2),
         "{reply:?}"
     );
+}
+
+#[test]
+fn a_steps_setup_an_agents_and_a_folders_read_back_and_older_rows_read_back_as_none() {
+    use store::core::corpus::{CorpusFile, Half, Side, Subject, hash_of};
+    use store::core::ids::{AgentId, FolderId, MachineId};
+    use store::core::model::{IssueStep, StepKind};
+    let db = Db::new();
+    let store = db.store("vimes");
+    let twelve = IssueId::new("ankh", "12");
+    let mut events = batches();
+    // The author starts with what the daemon keeps of its start.
+    for e in events.iter_mut().flatten() {
+        if let Event::AgentStarted {
+            agent,
+            effort,
+            brief,
+            base,
+            issue_text,
+            ..
+        } = e
+            && *agent == AgentId::new("author-1")
+        {
+            *effort = Some("high".into());
+            *brief = Some(format!("sha256:{}", hash_of(b"Walk the beat")));
+            *base = Some("c0ffee0000000000000000000000000000000000".into());
+            *issue_text = Some(format!("sha256:{}", hash_of(b"Find who rang the bell")));
+        }
+    }
+    let half = Half {
+        from: "/home/vimes/.claude".into(),
+        files: vec![CorpusFile {
+            path: "CLAUDE.md".into(),
+            sha256: hash_of(b"Sam Vimes writes the tests first"),
+            size: 32,
+            kept: true,
+        }],
+        why: None,
+    };
+    let step = IssueStep {
+        issue: twelve.clone(),
+        step: 1,
+        stage: "plan".into(),
+        kind: StepKind::Session,
+        machine: MachineId::new("morpork"),
+        started_ms: 1_764_770_000_000,
+        ended_ms: None,
+        until_ms: Some(1_764_770_180_000),
+        result: None,
+        version: 1,
+        again: false,
+        was: None,
+        body: serde_json::Map::new(),
+        brief: Some(format!("sha256:{}", hash_of(b"Walk the beat"))),
+        runtime: Some("claude".into()),
+        model: Some("opus".into()),
+        effort: Some("high".into()),
+        session: Some("vimes-1".into()),
+        base: Some("c0ffee0000000000000000000000000000000000".into()),
+        issue_text: Some(format!("sha256:{}", hash_of(b"Find who rang the bell"))),
+        corpus: None,
+    };
+    events.push(vec![
+        Event::StepStarted { step },
+        Event::CorpusRead {
+            subject: Subject::Step {
+                issue: twelve.clone(),
+                step: 1,
+            },
+            side: Side::Config,
+            half: half.clone(),
+        },
+        Event::CorpusRead {
+            subject: Subject::Agent {
+                agent: AgentId::new("author-1"),
+            },
+            side: Side::Config,
+            half,
+        },
+        Event::FolderPrepared {
+            folder: FolderId::new("f1"),
+            issue: twelve.clone(),
+            commit: Some("f01de70000000000000000000000000000000000".into()),
+        },
+    ]);
+    let (made, world) = made(events);
+    let author = &world.agents[&AgentId::new("author-1")];
+    assert_eq!(author.effort.as_deref(), Some("high"));
+    assert!(author.corpus.is_some());
+    assert!(world.steps[&(twelve.clone(), 1)].corpus.is_some());
+    assert_eq!(
+        world.folders[&FolderId::new("f1")]
+            .prepared_commit
+            .as_deref(),
+        Some("f01de70000000000000000000000000000000000")
+    );
+    block_on(store.commit(made)).expect("a commit");
+    assert_eq!(loaded(&store).expect("a load"), world);
+
+    // Rows written before the fields existed read back with none of them.
+    let mut conn = db.conn();
+    // mike-keep: rust-sql-from-string each statement is a string literal of this array and takes no input
+    for sql in [
+        "UPDATE temet_work.steps SET body = body - 'brief' - 'runtime' - 'model' - 'effort'
+            - 'session' - 'base' - 'issue_text' - 'corpus'",
+        "UPDATE temet_work.agents SET body = body - 'effort' - 'brief' - 'base' - 'issue_text'
+            - 'corpus'",
+        "UPDATE temet_work.folders SET body = body - 'prepared_commit'",
+    ] {
+        // mike-keep: rust-sql-from-string `sql` is one of the three literals above and takes no input
+        db.rt
+            .block_on(sqlx::raw_sql(sql).execute(&mut conn))
+            .expect("the row is made old");
+    }
+    let old = loaded(&store).expect("a load");
+    let step = &old.steps[&(twelve, 1)];
+    assert_eq!(
+        (
+            &step.brief,
+            &step.runtime,
+            &step.base,
+            &step.issue_text,
+            &step.corpus
+        ),
+        (&None, &None, &None, &None, &None)
+    );
+    let author = &old.agents[&AgentId::new("author-1")];
+    assert_eq!(
+        (&author.effort, &author.brief, &author.base, &author.corpus),
+        (&None, &None, &None, &None)
+    );
+    assert_eq!(old.folders[&FolderId::new("f1")].prepared_commit, None);
 }

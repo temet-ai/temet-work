@@ -566,6 +566,11 @@ fn commands() -> Vec<Command> {
             project: Some(watch()),
         },
         Command::StartStep {
+            brief: None,
+            runtime: None,
+            model: None,
+            effort: None,
+            session: None,
             issue: issue(),
             stage: "plan".into(),
             kind: temet_work_core::model::StepKind::Session,
@@ -1098,6 +1103,10 @@ fn private_world() -> World {
             agents: Default::default(),
         },
         Event::AgentStarted {
+            effort: None,
+            brief: None,
+            base: None,
+            issue_text: None,
             agent: AgentId::new("author-2"),
             group: GroupId::new("night-watch"),
             role: Role::Author,

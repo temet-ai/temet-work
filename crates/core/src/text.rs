@@ -5,8 +5,8 @@ use std::collections::BTreeMap;
 use std::fmt::Write;
 
 use crate::IssueText;
-use crate::ids::GroupId;
-use crate::model::{AgentState, Issue, PointState, Review, Role, Stage, Step};
+use crate::ids::{GroupId, IssueId};
+use crate::model::{Agent, AgentState, Issue, PointState, Review, Role, Stage, Step};
 use crate::placement::{Hold, StartWait, Unlisted, Why};
 use crate::world::World;
 
@@ -1137,12 +1137,14 @@ pub fn issue(
         };
         let _ = writeln!(
             out,
-            "  {} ({}){by_a_person}: {}{stopped}",
+            "  {} ({}){by_a_person}: {}{stopped}{}",
             a.id,
             a.role.name(),
-            agent_state(&a.state)
+            agent_state(&a.state),
+            agent_setup(a)
         );
     }
+    out.push_str(&steps_section(world, id));
     let on = world.notes_on(id);
     if !on.is_empty() {
         let _ = writeln!(out, "Notes (temet-work notes {id} prints each whole):");
@@ -1166,6 +1168,109 @@ pub fn issue(
         role,
     ));
     Some(out)
+}
+
+/// What an agent started with, as the end of its line in `temet-work issue`:
+/// its runtime, model and effort, the commit its work started from and the
+/// size of its manifest; nothing for an agent that kept none of it.
+fn agent_setup(a: &Agent) -> String {
+    let run = [&a.runtime, &a.model, &a.effort]
+        .into_iter()
+        .flatten()
+        .cloned()
+        .collect::<Vec<_>>();
+    let mut parts = Vec::new();
+    if !run.is_empty() {
+        parts.push(format!("runs {}", run.join(" ")));
+    }
+    if let Some(base) = &a.base {
+        parts.push(format!("from {base}"));
+    }
+    if let Some(c) = &a.corpus {
+        parts.push(format!("manifest about {} tokens", c.tokens()));
+    }
+    if parts.is_empty() {
+        String::new()
+    } else {
+        format!("; {}", parts.join(", "))
+    }
+}
+
+/// One half of a manifest as lines of `temet-work issue`.
+fn half_lines(out: &mut String, side: crate::corpus::Side, half: &crate::corpus::Half) {
+    let _ = write!(out, "      {} from {}", side.name(), half.from);
+    match &half.why {
+        Some(why) => {
+            let _ = writeln!(out, ": not read, {why}");
+        }
+        None => {
+            let _ = writeln!(out, ": {} files", half.files.len());
+            for f in &half.files {
+                let kept = if f.kept { "" } else { ", text not kept" };
+                let _ = writeln!(
+                    out,
+                    "        {} sha256:{} {} bytes{kept}",
+                    f.path, f.sha256, f.size
+                );
+            }
+        }
+    }
+}
+
+/// The `Steps:` section of `temet-work issue`: each step of the issue with what
+/// it started with ([`crate::model::IssueStep`]) and its manifest; empty when
+/// the issue has no step.
+fn steps_section(world: &World, id: &IssueId) -> String {
+    let mut out = String::new();
+    for s in world.steps_on(id) {
+        if out.is_empty() {
+            out.push_str("Steps:\n");
+        }
+        let ended = match &s.result {
+            None => "runs".to_string(),
+            Some(crate::model::StepResult::Note(note)) => format!("ended with note {note}"),
+            Some(crate::model::StepResult::Lost(())) => "lost".to_string(),
+            Some(crate::model::StepResult::Stopped(())) => "stopped".to_string(),
+            Some(crate::model::StepResult::Failed(why)) => format!("failed: {why}"),
+        };
+        let _ = writeln!(out, "  {} {} on {}: {ended}", s.step, s.stage, s.machine);
+        let run = [&s.runtime, &s.model, &s.effort]
+            .into_iter()
+            .flatten()
+            .cloned()
+            .collect::<Vec<_>>();
+        let mut fields = Vec::new();
+        if !run.is_empty() {
+            fields.push(format!("runs {}", run.join(" ")));
+        }
+        for (name, value) in [
+            ("session", &s.session),
+            ("base", &s.base),
+            ("brief", &s.brief),
+            ("issue text", &s.issue_text),
+        ] {
+            if let Some(v) = value {
+                fields.push(format!("{name} {v}"));
+            }
+        }
+        if let Some(c) = &s.corpus {
+            fields.push(format!("manifest about {} tokens", c.tokens()));
+        }
+        if !fields.is_empty() {
+            let _ = writeln!(out, "    {}", fields.join("; "));
+        }
+        if let Some(c) = &s.corpus {
+            for (side, half) in [
+                (crate::corpus::Side::Config, &c.config),
+                (crate::corpus::Side::Work, &c.work),
+            ] {
+                if let Some(half) = half {
+                    half_lines(&mut out, side, half);
+                }
+            }
+        }
+    }
+    out
 }
 
 /// A note as one line of `temet-work issue`: its kind, writer, stage and
@@ -1948,6 +2053,10 @@ Problems
                     at_ms,
                 },
                 Event::AgentStarted {
+                    effort: None,
+                    brief: None,
+                    base: None,
+                    issue_text: None,
                     agent: AgentId::new(agent),
                     group: GroupId::new(group),
                     role: Role::Investigator,
@@ -2303,6 +2412,10 @@ mod review_rounds {
     fn working() -> World {
         let group = GroupId::new("night-watch");
         let started = |agent: &str, role| Event::AgentStarted {
+            effort: None,
+            brief: None,
+            base: None,
+            issue_text: None,
             agent: AgentId::new(agent),
             group: group.clone(),
             role,
@@ -2816,6 +2929,10 @@ mod person_stops {
 
     fn started(agent: &str, role: Role) -> Event {
         Event::AgentStarted {
+            effort: None,
+            brief: None,
+            base: None,
+            issue_text: None,
             agent: AgentId::new(agent),
             group: GroupId::new("watch"),
             role,

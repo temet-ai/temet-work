@@ -1328,6 +1328,10 @@ mod tests {
         ];
         for (n, (agent, role, key, state, runtime, model)) in (1..).zip(agents()) {
             events.push(Event::AgentStarted {
+                effort: None,
+                brief: None,
+                base: None,
+                issue_text: None,
                 agent: AgentId::new(agent),
                 group: GroupId::new("night-watch"),
                 role,
@@ -1726,6 +1730,10 @@ mod tests {
         w.apply_at(
             at_ms,
             &Event::AgentStarted {
+                effort: None,
+                brief: None,
+                base: None,
+                issue_text: None,
                 agent: AgentId::new(agent),
                 group: GroupId::new("night-watch"),
                 role: Role::Reviewer,
@@ -1870,6 +1878,10 @@ mod tests {
     fn a_world_replayed_without_times_has_no_time_in_state_series_or_view_time_but_keeps_lines() {
         let events = [
             Event::AgentStarted {
+                effort: None,
+                brief: None,
+                base: None,
+                issue_text: None,
                 agent: AgentId::new("reviewer-1"),
                 group: GroupId::new("night-watch"),
                 role: Role::Reviewer,
@@ -1930,6 +1942,10 @@ mod tests {
     #[test]
     fn an_agents_session_id_comes_back_when_its_log_is_replayed() {
         let started = Event::AgentStarted {
+            effort: None,
+            brief: None,
+            base: None,
+            issue_text: None,
             agent: AgentId::new("author-1"),
             group: GroupId::new("night-watch"),
             role: Role::Author,
@@ -2086,6 +2102,10 @@ mod tests {
                 agents: Default::default(),
             },
             Event::AgentStarted {
+                effort: None,
+                brief: None,
+                base: None,
+                issue_text: None,
                 agent: AgentId::new("refiner-1"),
                 group: GroupId::new("night-watch"),
                 role: Role::Refiner,
@@ -2329,6 +2349,10 @@ mod tests {
     fn to_the_first_ready(older: bool) -> World {
         let watch4 = IssueId::new("watch", "4");
         let started = |agent: &str, role| Event::AgentStarted {
+            effort: None,
+            brief: None,
+            base: None,
+            issue_text: None,
             agent: AgentId::new(agent),
             group: GroupId::new("night-watch"),
             role,

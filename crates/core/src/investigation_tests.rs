@@ -81,6 +81,10 @@ fn tick(w: &mut World, now_ms: u64) -> Vec<Launch> {
             if let Effect::Investigate { group } = effect {
                 let launch = w.launch_investigator(&group).expect("a launch");
                 w.apply(&Event::AgentStarted {
+                    effort: None,
+                    brief: None,
+                    base: None,
+                    issue_text: None,
                     agent: launch.agent.clone(),
                     group: launch.group.clone(),
                     role: launch.brief.role,
@@ -270,6 +274,10 @@ fn out_of_scope_by_project_or_area_leaves_the_queue() {
     }
     w.apply(&sync("3", Some("Second")));
     w.apply(&Event::AgentStarted {
+        effort: None,
+        brief: None,
+        base: None,
+        issue_text: None,
         agent: AgentId::new("refiner-3"),
         group: watch(),
         role: Role::Refiner,
@@ -1311,6 +1319,10 @@ fn an_investigator_whose_terminal_never_started_gives_way_to_a_fresh_one_in_the_
     );
     // Replayed from the log, the world says the same.
     let started = Event::AgentStarted {
+        effort: None,
+        brief: None,
+        base: None,
+        issue_text: None,
         agent: first,
         group: watch(),
         role: Role::Investigator,
@@ -1401,6 +1413,10 @@ fn investigating() -> World {
     .0;
     tick(&mut w, 0);
     w.apply(&Event::AgentStarted {
+        effort: None,
+        brief: None,
+        base: None,
+        issue_text: None,
         agent: AgentId::new("refiner-9"),
         group: watch(),
         role: Role::Refiner,

@@ -132,6 +132,10 @@ fn log() -> Vec<(u64, Event)> {
     log.push((
         next(),
         Event::AgentStarted {
+            effort: None,
+            brief: None,
+            base: None,
+            issue_text: None,
             agent: AgentId::new("author-2"),
             group: GroupId::new("night-watch"),
             role: Role::Author,
@@ -157,6 +161,10 @@ fn log() -> Vec<(u64, Event)> {
     log.push((
         next(),
         Event::AgentStarted {
+            effort: None,
+            brief: None,
+            base: None,
+            issue_text: None,
             agent: AgentId::new("reviewer-3"),
             group: GroupId::new("night-watch"),
             role: Role::Reviewer,

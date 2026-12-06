@@ -2840,6 +2840,10 @@ mod tests {
                 closed: false,
             },
             Event::AgentStarted {
+                effort: None,
+                brief: None,
+                base: None,
+                issue_text: None,
                 agent: AgentId::new("author-1"),
                 group: GroupId::new("night"),
                 role: Role::Author,

@@ -153,6 +153,7 @@ impl Run {
                     self.started.push((group.clone(), Role::Investigator));
                 }
                 Effect::Prepare { issue, folder } => reported.push_back(Event::FolderPrepared {
+                    commit: None,
                     folder: folder.clone(),
                     issue: issue.clone(),
                 }),
@@ -181,6 +182,10 @@ impl Run {
     ) -> Event {
         self.started.push((group.clone(), role));
         Event::AgentStarted {
+            effort: None,
+            brief: None,
+            base: None,
+            issue_text: None,
             agent: AgentId::new(format!("{}-{}", role.name(), self.started.len())),
             group: group.clone(),
             role,
@@ -546,6 +551,7 @@ fn an_author_starts_in_a_worktree_or_main_folder_only_once_it_is_prepared_for_it
         // A report for another issue is history.
         assert_eq!(
             w.apply(&Event::FolderPrepared {
+                commit: None,
                 folder: FolderId::new("f1"),
                 issue: rota("99"),
             }),
@@ -560,6 +566,7 @@ fn an_author_starts_in_a_worktree_or_main_folder_only_once_it_is_prepared_for_it
         };
         assert_eq!(
             w.apply(&Event::FolderPrepared {
+                commit: None,
                 folder: FolderId::new("f1"),
                 issue: rota("12"),
             }),

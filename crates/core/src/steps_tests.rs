@@ -39,6 +39,10 @@ fn world() -> World {
         });
     }
     events.push(Event::AgentStarted {
+        effort: None,
+        brief: None,
+        base: None,
+        issue_text: None,
         agent: AgentId::new("author-1"),
         group: GroupId::new("watch"),
         role: Role::Author,
@@ -61,6 +65,11 @@ fn body(v: Value) -> Map<String, Value> {
 
 fn start(on: &IssueId, stage: &str, from: &str, again: bool) -> Command {
     Command::StartStep {
+        brief: None,
+        runtime: None,
+        model: None,
+        effort: None,
+        session: None,
         issue: on.clone(),
         stage: stage.into(),
         kind: StepKind::Session,
@@ -437,6 +446,11 @@ fn an_agents_start_is_refused_and_so_is_an_issue_not_held_or_a_body_over_its_cap
     );
 
     let big = Command::StartStep {
+        brief: None,
+        runtime: None,
+        model: None,
+        effort: None,
+        session: None,
         issue: six.clone(),
         stage: "plan".into(),
         kind: StepKind::Session,
@@ -559,6 +573,14 @@ fn the_wire_forms_are_the_contracts() {
     ));
 
     let step = IssueStep {
+        brief: None,
+        runtime: None,
+        model: None,
+        effort: None,
+        session: None,
+        base: None,
+        issue_text: None,
+        corpus: None,
         issue: issue("ankh", "6"),
         step: 2,
         stage: "plan".into(),
@@ -1405,3 +1427,324 @@ fn history_naming_an_issue_never_taken_in_asks_for_its_read_from_the_projects_tr
     });
     assert_eq!(w.unread_issue(None, &import(&nine)), None, "another's");
 }
+
+// A step's setup and its manifest (temet-work#385).
+
+use crate::corpus::{self, Corpus, CorpusFile, Half, Side, Subject, Texts};
+use crate::effect::Effect;
+use crate::host::Outcome;
+use crate::model::Agent;
+use crate::records::text_key;
+use crate::{IssueText, ObjectKey, Part};
+use std::sync::{Arc, Mutex};
+
+const DEFAULT_HEAD: &str = "c0ffee0000000000000000000000000000000000";
+const ISSUE_TEXT: &str = "The Watch needs a new clock";
+const CLAUDE_MD: &str = "Sam Vimes writes the tests first";
+const AGENTS_MD: &str = "Take names from Discworld";
+
+/// A part that answers issue text, and a manifest read with one config file and
+/// one work file, as the parts that read them would, and keeps what it was
+/// offered.
+struct Probe {
+    offered: Arc<Mutex<Vec<Effect>>>,
+    /// How many texts each read sent.
+    sent: Arc<Mutex<Vec<usize>>>,
+}
+
+fn file_of(path: &str, text: &str) -> CorpusFile {
+    CorpusFile {
+        path: path.into(),
+        sha256: corpus::hash_of(text.as_bytes()),
+        size: text.len() as u64,
+        kept: true,
+    }
+}
+
+impl Part for Probe {
+    fn id(&self) -> &'static str {
+        "probe"
+    }
+
+    fn issue_text(&self, _: &World, _: &IssueId) -> Option<Result<IssueText, String>> {
+        Some(Ok(IssueText {
+            from: "the last sync".into(),
+            text: ISSUE_TEXT.into(),
+        }))
+    }
+
+    fn carry_out(&mut self, effect: &Effect, world: &World, _: u64) -> Outcome {
+        self.offered.lock().expect("lock").push(effect.clone());
+        let Effect::ReadCorpus { ask } = effect else {
+            return Outcome::NotMine;
+        };
+        let halves = [
+            (Side::Config, "CLAUDE.md", CLAUDE_MD),
+            (Side::Work, "AGENTS.md", AGENTS_MD),
+        ];
+        let mut events = Vec::new();
+        let mut texts = Vec::new();
+        for (side, path, text) in halves {
+            let files = vec![file_of(path, text)];
+            for f in corpus::unkept(world, &ask.project, &files) {
+                texts.push((f.key(), text.to_string()));
+            }
+            events.push(Event::CorpusRead {
+                subject: ask.subject.clone(),
+                side,
+                half: Half {
+                    from: format!("the {} half", side.name()),
+                    files,
+                    why: None,
+                },
+            });
+        }
+        self.sent.lock().expect("lock").push(texts.len());
+        let effects = if texts.is_empty() {
+            Vec::new()
+        } else {
+            vec![Effect::KeepTexts {
+                project: ask.project.clone(),
+                texts: Texts(texts),
+            }]
+        };
+        Outcome::Done { events, effects }
+    }
+}
+
+type Probed = (Host, Arc<Mutex<Vec<Effect>>>, Arc<Mutex<Vec<usize>>>);
+
+/// A host over `world()` with a probe, and the default branch of ankh read at
+/// `DEFAULT_HEAD`.
+fn probed() -> Probed {
+    let mut w = world();
+    w.apply(&Event::ProjectAdded {
+        project: ProjectId::new("ankh"),
+        tracker: "fake".into(),
+        name: "city/ankh".into(),
+        code_host: None,
+        repo: None,
+    });
+    w.apply(&Event::ProjectFileRead {
+        project: ProjectId::new("ankh"),
+        commit: DEFAULT_HEAD.into(),
+        text: None,
+        briefs: Default::default(),
+    });
+    let offered = Arc::new(Mutex::new(Vec::new()));
+    let sent = Arc::new(Mutex::new(Vec::new()));
+    let probe = Probe {
+        offered: offered.clone(),
+        sent: sent.clone(),
+    };
+    (Host::new(w, vec![Box::new(probe)]), offered, sent)
+}
+
+fn setup_start(on: &IssueId, stage: &str, brief: &str) -> Command {
+    let Command::StartStep {
+        issue,
+        stage,
+        kind,
+        machine,
+        body,
+        again,
+        expect,
+        ..
+    } = start(on, stage, "morpork", false)
+    else {
+        unreachable!()
+    };
+    Command::StartStep {
+        issue,
+        stage,
+        kind,
+        machine,
+        body,
+        again,
+        expect,
+        brief: Some(brief.into()),
+        runtime: Some("claude".into()),
+        model: Some("opus".into()),
+        effort: Some("high".into()),
+        session: Some("vimes-1".into()),
+    }
+}
+
+fn started_on(host: &mut Host, command: &Command) -> IssueStep {
+    match host
+        .step_command(T0, None, command)
+        .expect("a step command")
+        .expect("logged")
+    {
+        Reply::Steps { mut steps } => steps.remove(0),
+        other => panic!("{other:?}"),
+    }
+}
+
+/// The texts a batch puts, by key.
+fn texts_put(host: &mut Host) -> std::collections::BTreeMap<String, String> {
+    host.take_batch()
+        .changes
+        .put
+        .into_iter()
+        .filter_map(|(k, o)| match (k, o) {
+            (ObjectKey::Text(_, key), crate::Object::Text(t)) => Some((key, t.text?)),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn a_step_start_keeps_its_setup() {
+    let (mut host, _, _) = probed();
+    let six = issue("ankh", "6");
+    let step = started_on(&mut host, &setup_start(&six, "plan", "Walk the beat"));
+    assert_eq!(step.brief, Some(text_key("Walk the beat")));
+    assert_eq!(step.runtime.as_deref(), Some("claude"));
+    assert_eq!(step.model.as_deref(), Some("opus"));
+    assert_eq!(step.effort.as_deref(), Some("high"));
+    assert_eq!(step.session.as_deref(), Some("vimes-1"));
+    assert_eq!(step.base.as_deref(), Some(DEFAULT_HEAD));
+    assert_eq!(step.issue_text, Some(text_key(ISSUE_TEXT)));
+    // The reads of the two halves are applied, and the world's step holds them.
+    let kept = &host.world().steps[&(six.clone(), step.step)];
+    let corpus = kept.corpus.as_ref().expect("a manifest");
+    assert_eq!(
+        corpus.config.as_ref().map(|h| h.files.clone()),
+        Some(vec![file_of("CLAUDE.md", CLAUDE_MD)])
+    );
+    assert_eq!(
+        corpus.work.as_ref().map(|h| h.files.clone()),
+        Some(vec![file_of("AGENTS.md", AGENTS_MD)])
+    );
+    // The first batch holds every text, whole, with the start.
+    let texts = texts_put(&mut host);
+    for text in ["Walk the beat", ISSUE_TEXT, CLAUDE_MD, AGENTS_MD] {
+        assert_eq!(texts.get(&text_key(text)).map(String::as_str), Some(text));
+    }
+    assert_eq!(texts.len(), 4, "{:?}", texts.keys());
+}
+
+#[test]
+fn two_steps_with_one_brief_share_one_text() {
+    let (mut host, _, _) = probed();
+    let six = issue("ankh", "6");
+    let one = started_on(&mut host, &setup_start(&six, "plan", "Walk the beat"));
+    assert!(texts_put(&mut host).contains_key(&text_key("Walk the beat")));
+    let two = started_on(&mut host, &setup_start(&six, "review", "Walk the beat"));
+    assert_eq!(one.brief, two.brief);
+    let second = texts_put(&mut host);
+    assert!(
+        !second.contains_key(&text_key("Walk the beat")),
+        "{second:?}"
+    );
+    // Another brief is a text of its own.
+    started_on(
+        &mut host,
+        &setup_start(&six, "arbitrate", "Walk another beat"),
+    );
+    let third = texts_put(&mut host);
+    assert!(
+        third.contains_key(&text_key("Walk another beat")),
+        "{third:?}"
+    );
+}
+
+#[test]
+fn two_steps_that_loaded_one_file_share_one_text() {
+    let (mut host, _, sent) = probed();
+    let six = issue("ankh", "6");
+    let one = started_on(&mut host, &setup_start(&six, "plan", "Walk the beat"));
+    let first = texts_put(&mut host);
+    assert_eq!(
+        first.get(&text_key(CLAUDE_MD)).map(String::as_str),
+        Some(CLAUDE_MD)
+    );
+    let two = started_on(&mut host, &setup_start(&six, "review", "Walk the beat"));
+    let second = texts_put(&mut host);
+    assert!(!second.contains_key(&text_key(CLAUDE_MD)), "{second:?}");
+    assert!(!second.contains_key(&text_key(AGENTS_MD)), "{second:?}");
+    // The second read, filtered by `unkept`, sent nothing, and both manifests
+    // name the file.
+    assert_eq!(*sent.lock().expect("lock"), vec![2, 0]);
+    let w = host.world();
+    let names = |n: u32| -> Vec<String> {
+        w.steps[&(six.clone(), n)]
+            .corpus
+            .as_ref()
+            .map(Corpus::files)
+            .into_iter()
+            .flatten()
+            .map(CorpusFile::key)
+            .collect()
+    };
+    assert!(names(one.step).contains(&text_key(CLAUDE_MD)));
+    assert_eq!(names(one.step), names(two.step));
+}
+
+#[test]
+fn a_daemon_that_holds_only_the_issue_keeps_its_texts() {
+    let (mut host, _, _) = probed();
+    let six = issue("ankh", "6");
+    host.set_claims(Some(claims("vimes", std::slice::from_ref(&six), "")));
+    started_on(&mut host, &setup_start(&six, "plan", "Walk the beat"));
+    let batch = host.take_batch();
+    let texts: Vec<&ObjectKey> = batch
+        .changes
+        .put
+        .keys()
+        .filter(|k| matches!(k, ObjectKey::Text(..)))
+        .collect();
+    assert_eq!(texts.len(), 4, "{texts:?}");
+    assert!(
+        !batch
+            .writes()
+            .contains(&Stream::Project(ProjectId::new("ankh"))),
+        "{:?}",
+        batch.writes()
+    );
+}
+
+#[test]
+fn a_step_start_and_its_manifest_start_no_agent() {
+    let (mut host, offered, _) = probed();
+    let six = issue("ankh", "6");
+    started_on(&mut host, &setup_start(&six, "plan", "Walk the beat"));
+    let offered = offered.lock().expect("lock");
+    assert!(!offered.is_empty());
+    assert!(
+        offered
+            .iter()
+            .all(|e| matches!(e, Effect::ReadCorpus { ask }
+            if matches!(&ask.subject, Subject::Step { issue, step: 1 } if *issue == six))),
+        "{offered:?}"
+    );
+}
+
+#[test]
+fn a_step_with_no_runtime_reads_no_manifest() {
+    let (mut host, offered, _) = probed();
+    let six = issue("ankh", "6");
+    let step = started_on(&mut host, &start(&six, "plan", "morpork", false));
+    assert_eq!((step.brief, step.runtime, step.corpus), (None, None, None));
+    assert_eq!(step.base.as_deref(), Some(DEFAULT_HEAD));
+    assert!(offered.lock().expect("lock").is_empty());
+}
+
+#[test]
+fn a_brief_or_setup_field_over_its_limit_is_refused() {
+    let mut w = world();
+    let six = issue("ankh", "6");
+    let Command::StartStep { .. } = setup_start(&six, "plan", "x") else {
+        unreachable!()
+    };
+    let mut command = setup_start(&six, "plan", "x");
+    if let Command::StartStep { session, .. } = &mut command {
+        *session = Some("s".repeat(101));
+    }
+    let why = run(&mut w, &command).expect_err("refused");
+    assert!(why.contains("session"), "{why}");
+}
+
+#[allow(dead_code)]
+fn unused(_: Agent) {}

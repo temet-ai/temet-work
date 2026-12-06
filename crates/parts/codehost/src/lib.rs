@@ -902,6 +902,64 @@ struct FileRead {
     read: Result<read::ProjectFileAt, String>,
 }
 
+/// What a read of a manifest's work half found: the instruction files of the
+/// commit, with their texts, or why they could not be read. It has no `Debug`:
+/// it holds texts.
+struct WorkRead {
+    subject: temet_work_core::corpus::Subject,
+    project: ProjectId,
+    /// Where it was read, in words.
+    from: String,
+    found: Result<Vec<read::Instruction>, String>,
+}
+
+/// Takes in a work half's read: the event that says what it listed, and the
+/// texts of the files whose key the world has no mark for, once each. A read
+/// that failed lists nothing and says why.
+fn work_read(world: &World, read: WorkRead) -> Outcome {
+    use temet_work_core::corpus::{self, Half, Side};
+    let WorkRead {
+        subject,
+        project,
+        from,
+        found,
+    } = read;
+    let (files, texts, why) = match found {
+        Ok(found) => {
+            let files: Vec<_> = found.iter().map(|i| i.file.clone()).collect();
+            let texts: Vec<(String, String)> = corpus::unkept(world, &project, &files)
+                .into_iter()
+                .filter_map(|file| {
+                    let text = found
+                        .iter()
+                        .find(|i| i.file.sha256 == file.sha256)?
+                        .text
+                        .clone()?;
+                    Some((file.key(), text))
+                })
+                .collect();
+            (files, texts, None)
+        }
+        Err(why) => (Vec::new(), Vec::new(), Some(why)),
+    };
+    let effects = if texts.is_empty() {
+        Vec::new()
+    } else {
+        vec![Effect::KeepTexts {
+            project,
+            texts: corpus::Texts(texts),
+        }]
+    };
+    Outcome::Done {
+        events: vec![Event::CorpusRead {
+            subject,
+            side: Side::Work,
+            half: Half { from, files, why },
+        }],
+        effects,
+    }
+}
+
 /// A pull request ready names, or one about to merge, with the files its
 /// change adds, edits or removes under `.temet-work/` and the commit at its
 /// head they were read at.
@@ -2323,6 +2381,53 @@ impl CodeHosts {
         }
     }
 
+    /// Reads the work half of a manifest: the instruction files `rules` take in
+    /// the project's repository at `commit`, from the shared copy, away from
+    /// the daemon's loop. A project this part holds no repository for, or a
+    /// part that keeps no copies, leaves it to another part.
+    fn read_work(
+        &mut self,
+        world: &World,
+        subject: &temet_work_core::corpus::Subject,
+        project: &ProjectId,
+        commit: &str,
+        rules: &[temet_work_core::corpus::Rule],
+    ) -> Outcome {
+        let Ok(copies) = self.shared_copies() else {
+            return Outcome::NotMine;
+        };
+        let Ok(route) = self.host_for(world, project) else {
+            return Outcome::NotMine;
+        };
+        let from = format!("{project} at {commit}");
+        let (subject, project, commit, rules) = (
+            subject.clone(),
+            project.clone(),
+            commit.to_string(),
+            rules.to_vec(),
+        );
+        let (lost_subject, lost_project, lost_from) =
+            (subject.clone(), project.clone(), from.clone());
+        Outcome::later(Work::blocking_or(
+            move || {
+                let found = repo_of(&route, &project)
+                    .and_then(|repo| read::instructions(copies, repo, commit, &rules));
+                WorkRead {
+                    subject,
+                    project,
+                    from,
+                    found,
+                }
+            },
+            move |why| WorkRead {
+                subject: lost_subject,
+                project: lost_project,
+                from: lost_from,
+                found: Err(why),
+            },
+        ))
+    }
+
     /// Checks what an author named ready before it counts: reads the change of
     /// each pull request the issue has open once it does (those it names, and
     /// those on record that have not merged, whose branch may have moved since
@@ -2749,6 +2854,10 @@ impl Part for CodeHosts {
             Ok(read) => return self.file_read(world, *read),
             Err(note) => note,
         };
+        let note = match note.downcast::<WorkRead>() {
+            Ok(read) => return work_read(world, *read),
+            Err(note) => note,
+        };
         match note.downcast::<ReadyChecked>() {
             Ok(checked) => ready_checked(world, *checked),
             Err(_) => Outcome::done(),
@@ -2758,6 +2867,15 @@ impl Part for CodeHosts {
     fn carry_out(&mut self, effect: &Effect, world: &World, now_ms: u64) -> Outcome {
         if let Effect::CheckReady { event } = effect {
             return self.check_ready(world, event);
+        }
+        if let Effect::ReadWork {
+            subject,
+            project,
+            commit,
+            rules,
+        } = effect
+        {
+            return self.read_work(world, subject, project, commit, rules);
         }
         let Effect::Merge { issue } = effect else {
             return Outcome::NotMine;

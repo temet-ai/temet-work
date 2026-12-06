@@ -589,3 +589,21 @@ fn the_worlds_own_check_refuses_a_write_only_the_host_keeps_whole() {
         assert!(why.contains("is kept by the daemon's host"), "{why}");
     }
 }
+
+#[test]
+fn keep_text_refuses_a_key_that_starts_with_sha256() {
+    let w = world();
+    let key = crate::records::text_key("Sam Vimes");
+    let why = w
+        .record_event(None, &keep(&key, "Another text under its hash", Some(0)))
+        .expect_err("refused");
+    assert!(
+        why.contains("sha256:") && why.contains("the daemon's own"),
+        "{why}"
+    );
+    // Another key is kept as before, and so is one that only holds the word.
+    w.record_event(None, &keep("sha256", "ok", Some(0)))
+        .expect("kept");
+    w.record_event(None, &keep("not-sha256:abc", "ok", Some(0)))
+        .expect("kept");
+}

@@ -337,6 +337,22 @@ pub enum Command {
         /// the start is refused unless it is still the stage's last.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         expect: Option<u32>,
+        /// The stage brief the step starts with, kept whole in `texts` under
+        /// its hash; the step records the hash.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        brief: Option<String>,
+        /// The runtime it runs under.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        runtime: Option<String>,
+        /// The model it runs.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        model: Option<String>,
+        /// The effort it runs at.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        effort: Option<String>,
+        /// The id of its Claude Code or Codex session.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        session: Option<String>,
     },
     /// Sets top-level fields of a step's body; `null` removes one, and a
     /// field it does not name stays. It applies after the step has ended too.
@@ -2360,6 +2376,10 @@ mod tests {
             format!("{}-{key}", role.name())
         };
         Event::AgentStarted {
+            effort: None,
+            brief: None,
+            base: None,
+            issue_text: None,
             agent: AgentId::new(&id),
             group: GroupId::new("watch"),
             role,
@@ -3556,6 +3576,10 @@ mod plan_settings {
                 closed: false,
             },
             Event::AgentStarted {
+                effort: None,
+                brief: None,
+                base: None,
+                issue_text: None,
                 agent: AgentId::new("refiner-1"),
                 group: GroupId::new("watch"),
                 role: Role::Refiner,
@@ -4762,6 +4786,10 @@ mod ready_in_several_repositories {
             },
         });
         events.push(Event::AgentStarted {
+            effort: None,
+            brief: None,
+            base: None,
+            issue_text: None,
             agent: AgentId::new("author-1"),
             group: GroupId::new("watch"),
             role: Role::Author,

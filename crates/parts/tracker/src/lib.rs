@@ -3268,6 +3268,10 @@ mod tests {
                     plan: Plan::default(),
                 },
                 Event::AgentStarted {
+                    effort: None,
+                    brief: None,
+                    base: None,
+                    issue_text: None,
                     agent: AgentId::new("author-1"),
                     group: GroupId::new("watch"),
                     role: Role::Author,

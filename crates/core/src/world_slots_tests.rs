@@ -97,6 +97,10 @@ fn on(key: &str, role: Role, at: &str) -> Event {
 
 fn started(agent: &str, role: Role, key: &str, at: &str) -> Event {
     Event::AgentStarted {
+        effort: None,
+        brief: None,
+        base: None,
+        issue_text: None,
         agent: AgentId::new(agent),
         group: GroupId::new("watch"),
         role,
