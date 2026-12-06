@@ -6141,7 +6141,12 @@ mod tests {
             let mut w = world();
             let issue = IssueId::new("ankh", "1");
             let run = message_run(&mut w);
-            let Outcome::Done { events, .. } = carry(&mut part, &run, &w) else {
+            let Outcome::Later { events, work } = part.carry_out(&run, &w, 0) else {
+                panic!("the start is work");
+            };
+            // The host commits the new agent before settling its terminal start.
+            apply(&mut w, &events);
+            let Outcome::Done { events, .. } = part.settled(work.wait(), &w, 0) else {
                 panic!("the failed resume is reported");
             };
             assert!(
