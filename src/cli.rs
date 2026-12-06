@@ -23,7 +23,7 @@ temet-work tell ISSUE ROLE -                an agent's: sends a message to the a
                                             text on standard input; it arrives once that agent's turn
                                             ends, and an ended one is resumed to read it
 temet-work notes --search WORDS [--project P] [--kind K]  the notes on any issue holding WORDS
-temet-work timeline ISSUE                   what happened to an issue, one event a line
+temet-work thread ISSUE [--after N]         the issue's recorded activity (also: timeline)
 temet-work decisions ISSUE                  the decisions made on an issue, done or open
 temet-work closed GROUP                     every issue a person closed where GROUP takes issues from
 temet-work screen AGENT                     what an agent's terminal shows now
@@ -569,13 +569,13 @@ pub fn request(
                 after,
             }
         }
-        "timeline" | "decisions" => {
+        "thread" | "timeline" | "decisions" => {
             let (rest, after) = take(args, "--after")?;
             let s = rest.get(1).map(String::as_str).ok_or("missing ISSUE")?;
             let issue = IssueId::parse(s).ok_or_else(|| {
                 format!("{s} is not an issue; write project#key, such as radar#44")
             })?;
-            if name == "timeline" {
+            if name != "decisions" {
                 Command::Timeline { issue, after }
             } else {
                 Command::Decisions { issue, after }
@@ -810,6 +810,19 @@ pub(crate) mod tests {
 
     fn no_files(_: &Path) -> Result<String, String> {
         Err("no files in this test".into())
+    }
+
+    #[test]
+    fn thread_reuses_the_paginated_timeline_command_and_cache_key() {
+        let words = |name: &str| [name, "watch#12", "--after", "51"].map(str::to_owned);
+        let thread = request(&words("thread"), None, no_files).unwrap();
+        let timeline = request(&words("timeline"), None, no_files).unwrap();
+        assert_eq!(thread, timeline);
+        assert_eq!(
+            crate::history::key(&thread.command),
+            crate::history::key(&timeline.command)
+        );
+        assert!(request(&["thread".into(), "invalid".into()], None, no_files).is_err());
     }
 
     #[test]

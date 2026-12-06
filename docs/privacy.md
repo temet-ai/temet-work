@@ -201,12 +201,20 @@ view does not.
 TemeT also keeps project records of kind `issue_thread`, keyed by issue number, for
 workflow activity and retry checkpoints. Each holds the stage states and their update
 times, failed start counts and times, retry deadlines, and up to 48 recent state changes
-with stage, time, step number, reason and attempt count. A reason is at most 600 characters
+with stage, time, step number, reason and attempt count. Stage checkpoints also retain up
+to 16 recent step numbers and session references, including agent/program, machine, terminal,
+start time, completion and resume metadata. Notes and transcript bodies are not copied into
+these records. A reason is at most 600 characters
 and can contain part of a runner or command error. Earlier changes leave the recent list,
 with their count retained, but each saved snapshot remains in the event log under the
 record policy above. These records have the same access as other project records; TemeT
 shows them in the issue's Activity card and its `thread` command. No new message to an
-agent or GitHub comment is sent for this history.
+agent or GitHub comment is sent for this history. The read command joins up to 48 session
+references and note previews (at most 600 characters each) from existing step storage, plus
+cached issue metadata and moves. The Activity card uses already loaded records, with a
+one-issue derived cache; failed reads preserve the last successful data and show its stale
+state. Fresh and resumed sessions are told how to read the thread. Native agents use
+`temet-work thread`, an alias for the existing timeline read with the same access and cache.
 
 A project's leases (`take_lease`, `docs/commands.md`) are stored in the database, one row per
 project, kind and key in `temet_work.leases`: the kind and key the client named, the name of

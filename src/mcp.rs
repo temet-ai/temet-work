@@ -119,6 +119,12 @@ fn tools() -> Vec<Tool> {
             }}),
         },
         Tool {
+            name: "thread",
+            description: "The issue's recorded activity, including agent starts, notes and stage changes. Same paginated history as timeline; read notes for full findings and handoffs. after continues the previous page.",
+            acts: false,
+            schema: json!({"type": "object", "properties": {"issue": issue_field(), "after": {"type": "string"}}, "required": ["issue"]}),
+        },
+        Tool {
             name: "timeline",
             description: "What happened to an issue, done or open: one event a line, with its time in milliseconds since 1970 and its kind. A page at a time.",
             acts: false,
@@ -468,7 +474,7 @@ fn command(name: &str, args: &Value) -> Result<Command, String> {
             project: maybe(args, "project").map(temet_work_core::ids::ProjectId::new),
             after: maybe(args, "after"),
         },
-        "timeline" => Command::Timeline {
+        "thread" | "timeline" => Command::Timeline {
             issue: issue(args)?,
             after: maybe(args, "after"),
         },
@@ -917,11 +923,30 @@ mod tests {
                 "settings",
                 "show",
                 "status",
+                "thread",
                 "timeline"
             ]
         );
-        assert_eq!(names(Level::Act).len(), 34);
+        assert_eq!(names(Level::Act).len(), 35);
         assert!(names(Level::Act).contains(&"note".to_string()));
+    }
+
+    #[test]
+    fn thread_is_available_as_a_read_and_sends_the_existing_history_command() {
+        let mut sent = Vec::new();
+        call(
+            Level::Read,
+            "thread",
+            json!({"issue":"watch#12","after":"51"}),
+            &mut sent,
+        );
+        assert_eq!(
+            sent[0].command,
+            Command::Timeline {
+                issue: IssueId::new("watch", "12"),
+                after: Some("51".into()),
+            }
+        );
     }
 
     #[test]

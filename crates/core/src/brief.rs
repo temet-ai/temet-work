@@ -544,6 +544,14 @@ fn with_notes(
         _ => parts.len(),
     };
     let mut added = working_together(issue, role);
+    if role != Role::Investigator {
+        added.push(Part::Whole(format!(
+            "Read `temet-work thread {issue}` before continuing work. It shows this issue's recorded \
+             activity; follow its next-page command when needed. Read `temet-work notes {issue}` \
+             for full findings, results, attempted approaches and handoffs. Continue from that work \
+             and record new findings and unfinished work with the note commands below.\n"
+        )));
+    }
     let how = recording_notes(issue, role);
     // An investigator hears none of how to record notes, so a variant has
     // nothing to change there.
