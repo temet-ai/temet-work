@@ -780,6 +780,15 @@ fn pulls_in_order(world: &World, issue: &Issue) -> Vec<(ProjectId, String)> {
 /// How long after a failed merge it is tried again.
 pub const MERGE_RETRY_AFTER: Duration = Duration::from_secs(60);
 
+fn read_retry_delay(base: u64, failures: u32) -> u64 {
+    if failures == 0 {
+        return base;
+    }
+    base.max(1)
+        .saturating_mul(1u64 << failures.saturating_sub(1).min(31))
+        .min(base.max(30 * 60_000))
+}
+
 fn merge_retry_delay(failures: u32) -> u64 {
     millis(MERGE_RETRY_AFTER)
         .saturating_mul(1u64 << failures.saturating_sub(1).min(31))
@@ -821,6 +830,7 @@ pub struct CodeHosts {
     every_ms: Option<u64>,
     read_at: BTreeMap<IssueId, u64>,
     errors: BTreeMap<IssueId, String>,
+    read_retries: BTreeMap<IssueId, (u32, u64)>,
     /// The pull requests under review that showed no run when last read, though
     /// their repository runs CI, by issue, repository and pull request: true once
     /// the read before had found none either.
@@ -900,6 +910,7 @@ struct Watched {
     owed: bool,
     /// Why the last read failed, until one works.
     error: Option<String>,
+    retry: Option<(u32, u64)>,
 }
 
 /// What a read of a project's own file found.
@@ -1336,6 +1347,7 @@ impl Wait {
 
 /// The main pipeline after a merge, as last read.
 struct Main {
+    failures: u32,
     /// When it was read, on the daemon's clock.
     at_ms: u64,
     /// What it said.
@@ -1459,6 +1471,23 @@ async fn try_merge(
 }
 
 impl CodeHosts {
+    fn read_failed(&mut self, world: &World, issue: IssueId, why: String, now_ms: u64) {
+        let n = self
+            .read_retries
+            .get(&issue)
+            .map_or(1, |(n, _)| n.saturating_add(1));
+        let base = self.every_ms.unwrap_or_else(|| {
+            world
+                .setting_number(&issue, None, "ci_every")
+                .saturating_mul(1000)
+        });
+        self.read_retries.insert(
+            issue.clone(),
+            (n, now_ms.saturating_add(read_retry_delay(base, n))),
+        );
+        self.errors.insert(issue, why);
+    }
+
     /// Adds a code host whose calls block, as one that runs a program per
     /// call: the part makes one call to it at a time, on a thread of the
     /// daemon's pool ([`Blocked`]). The root package calls this or
@@ -2076,7 +2105,11 @@ impl CodeHosts {
         let connected = self.connected.contains(repo);
         if let Some(last) = self.main_read.get(&key)
             && !last.woken
-            && (now_ms < last.at_ms + every || (connected && matches!(last.wait, Wait::Running)))
+            && (now_ms
+                < last
+                    .at_ms
+                    .saturating_add(read_retry_delay(every, last.failures))
+                || (connected && matches!(last.wait, Wait::Running)))
         {
             return match &last.wait {
                 Wait::Passed => None,
@@ -2131,6 +2164,13 @@ impl CodeHosts {
         now_ms: u64,
     ) -> Option<Outcome> {
         let key = (issue.clone(), repo.clone(), number);
+        let failures = if checks.is_err() {
+            self.main_read
+                .get(&key)
+                .map_or(1, |m| m.failures.saturating_add(1))
+        } else {
+            0
+        };
         let wait = match checks {
             Ok(Checks::Passed) => Wait::Passed,
             Ok(Checks::Pending) => Wait::Running,
@@ -2163,6 +2203,7 @@ impl CodeHosts {
         self.main_read.insert(
             key,
             Main {
+                failures,
                 at_ms: now_ms,
                 wait,
                 woken,
@@ -2328,7 +2369,10 @@ impl CodeHosts {
             let at = match file.at_ms {
                 None => now_ms,
                 Some(_) if file.pushed => now_ms,
-                Some(last) if file.error.is_some() || file.owed || !connected => last + every,
+                Some(_) if file.retry.is_some() && !file.owed => file.retry.expect("checked").1,
+                Some(last) if file.error.is_some() || file.owed || !connected => {
+                    last.saturating_add(every)
+                }
                 // Connected and read: a push says when the head moves.
                 Some(_) => continue,
             };
@@ -2366,7 +2410,7 @@ impl CodeHosts {
     /// Takes in what a read of a project's own file found: the file and its
     /// briefs at the new head, reported once for each commit the world has not
     /// read; or why it failed, listed until a read works.
-    fn file_read(&mut self, world: &World, read: FileRead) -> Outcome {
+    fn file_read(&mut self, world: &World, read: FileRead, now_ms: u64) -> Outcome {
         let FileRead { project, read } = read;
         let Some(file) = self.files.get_mut(&project) else {
             return Outcome::done();
@@ -2376,10 +2420,16 @@ impl CodeHosts {
             Ok(at) => at,
             Err(e) => {
                 file.error = Some(e);
+                let n = file.retry.map_or(1, |(n, _)| n.saturating_add(1));
+                let base = world
+                    .source_number(&project, "sync_every")
+                    .saturating_mul(1000);
+                file.retry = Some((n, now_ms.saturating_add(read_retry_delay(base, n))));
                 return Outcome::done();
             }
         };
         file.error = None;
+        file.retry = None;
         let held = world.project_files.get(&project).map(|s| s.commit.as_str());
         match at.file {
             Some(found) if held != Some(at.commit.as_str()) => Outcome::Done {
@@ -2556,6 +2606,7 @@ impl Part for CodeHosts {
             .collect();
         let still_waiting = |id: &IssueId| waiting.iter().any(|w| &w.id == id);
         self.errors.retain(|id, _| still_waiting(id));
+        self.read_retries.retain(|id, _| still_waiting(id));
         self.no_run.retain(|(id, ..), _| still_waiting(id));
         let events = self.hear(world, &waiting, now_ms);
         // Checks held for an issue out of review stand only while a channel
@@ -2607,7 +2658,10 @@ impl Part for CodeHosts {
             let every = self
                 .every_ms
                 .unwrap_or_else(|| world.setting_number(&issue, None, "ci_every") * 1000);
-            if !woken {
+            if changed {
+                self.read_retries.remove(&issue);
+            }
+            if !woken && !changed {
                 if quiet && !changed {
                     if let Some(at) = recheck {
                         next_ms = Some(next_ms.map_or(at, |n| n.min(at)));
@@ -2615,7 +2669,11 @@ impl Part for CodeHosts {
                     continue;
                 }
                 if !quiet
-                    && let Some(at) = self.read_at.get(&issue).map(|at| at + every)
+                    && let Some(at) = self
+                        .read_retries
+                        .get(&issue)
+                        .map(|(_, at)| *at)
+                        .or_else(|| self.read_at.get(&issue).map(|at| at.saturating_add(every)))
                     && now_ms < at
                 {
                     next_ms = Some(next_ms.map_or(at, |n| n.min(at)));
@@ -2650,7 +2708,8 @@ impl Part for CodeHosts {
                 }
             }
             if let Some(e) = missing {
-                self.errors.insert(issue.clone(), format!("{issue}: {e}"));
+                self.read_failed(world, issue.clone(), format!("{issue}: {e}"), now_ms);
+                let next = self.read_retries[&issue].1;
                 next_ms = Some(next_ms.map_or(next, |n| n.min(next)));
                 continue;
             }
@@ -2730,7 +2789,7 @@ impl Part for CodeHosts {
                 if main.woken {
                     now_ms + 1
                 } else {
-                    left(main.at_ms, every)
+                    left(main.at_ms, read_retry_delay(every, main.failures))
                 }
             });
         // A connect's read put off until `ci_every` after the last one.
@@ -2771,8 +2830,11 @@ impl Part for CodeHosts {
         let no_run = self.no_run.iter().filter(|(_, again)| **again);
         let problems: Vec<String> =
             self.errors
-                .values()
-                .cloned()
+                .iter()
+                .map(|(issue, why)| match self.read_retries.get(issue) {
+                    Some((n, at)) if *n > 1 => format!("{why}; read failed {n} time(s), next attempt at {at} ms"),
+                    _ => why.clone(),
+                })
                 .chain(no_run.map(|((issue, repo, number), _)| {
                     format!(
                         "{issue}: still no CI run on pull request {number} in {repo}; set ci to \
@@ -2780,13 +2842,18 @@ impl Part for CodeHosts {
                     )
                 }))
                 .chain(self.merge_failed.iter().map(|(issue, (why, at, failures))| format!("{issue}: merge failed {failures} time(s): {why}; next attempt at {} ms", at.saturating_add(merge_retry_delay(*failures)))))
+                .chain(self.main_read.iter().filter_map(|((issue, repo, _), main)| match &main.wait {
+                    Wait::Stuck(why) if main.failures > 1 => Some(format!("{issue}: reading main CI in {repo} failed {} time(s): {why}; retry delay increases up to thirty minutes", main.failures)),
+                    _ => None,
+                }))
                 .chain(self.refused.iter().map(|(repo, why)| {
                     format!("{repo}: a delivery on its channel was refused: {why}")
                 }))
                 .chain(self.files.iter().filter_map(|(project, file)| {
                     let why = file.error.as_ref()?;
+                    let suffix = file.retry.filter(|(n, _)| *n > 1).map_or(String::new(), |(n, at)| format!("; read failed {n} time(s), next attempt at {at} ms"));
                     Some(format!(
-                        "{project}: its {} at the default branch's head could not be read: {why}",
+                        "{project}: its {} at the default branch's head could not be read: {why}{suffix}",
                         temet_work_core::files::File::Project.path()
                     ))
                 }))
@@ -2808,13 +2875,14 @@ impl Part for CodeHosts {
                 return match self.found(world, &i, pulls) {
                     Ok(events) => {
                         self.errors.remove(&issue);
+                        self.read_retries.remove(&issue);
                         Outcome::Done {
                             events,
                             effects: Vec::new(),
                         }
                     }
                     Err(e) => {
-                        self.errors.insert(issue.clone(), format!("{issue}: {e}"));
+                        self.read_failed(world, issue.clone(), format!("{issue}: {e}"), now_ms);
                         Outcome::done()
                     }
                 };
@@ -2866,7 +2934,7 @@ impl Part for CodeHosts {
             Err(note) => note,
         };
         let note = match note.downcast::<FileRead>() {
-            Ok(read) => return self.file_read(world, *read),
+            Ok(read) => return self.file_read(world, *read, now_ms),
             Err(note) => note,
         };
         let note = match note.downcast::<WorkRead>() {
@@ -3941,12 +4009,16 @@ mod tests {
         let mut part = watching_57();
         let error = "lancre#1: no code host \"nonesuch\" in this build";
         assert_eq!(due_here(&mut part, &w, 0).problem.as_deref(), Some(error));
+        let repeated = format!("{error}; read failed 2 time(s), next attempt at 3 ms");
         assert_eq!(
             due_here(&mut part, &w, 1).problem,
-            Some(format!("{error}; {}", no_run("1", "57")))
+            Some(format!("{repeated}; {}", no_run("1", "57")))
         );
         set_57(&mut part, Checks::Pending);
-        assert_eq!(due_here(&mut part, &w, 2).problem.as_deref(), Some(error));
+        assert_eq!(
+            due_here(&mut part, &w, 2).problem.as_deref(),
+            Some(repeated.as_str())
+        );
         set_57(&mut part, Checks::None);
         due_here(&mut part, &w, 3);
         due_here(&mut part, &w, 4);
@@ -4426,6 +4498,42 @@ mod tests {
                 at,
             );
             assert_eq!(part.merge_failed[&gld()].2, 1);
+        }
+
+        #[test]
+        fn main_pipeline_read_errors_back_off_without_delaying_healthy_ci() {
+            let w = world(Stage::Merging);
+            let mut part = part(host(Checks::Passed, Checks::Passed));
+            part.every_ms = Some(30_000);
+            let issue = gld();
+            let repo = pid("ui");
+            let mut at = 0;
+            for delay in [
+                30_000, 60_000, 120_000, 240_000, 480_000, 960_000, 1_800_000, 1_800_000,
+            ] {
+                part.waited(
+                    issue.clone(),
+                    repo.clone(),
+                    "1".into(),
+                    Err("clacks down".into()),
+                    at,
+                );
+                assert_eq!(part.due(&w, at).next_ms, Some(at + delay));
+                assert!(matches!(
+                    part.wait_for_main(&w, &issue, &repo, "1", at + delay - 1),
+                    Some(Outcome::Failed(_))
+                ));
+                at += delay;
+            }
+            part.waited(
+                issue.clone(),
+                repo.clone(),
+                "1".into(),
+                Ok(Checks::Pending),
+                at,
+            );
+            assert_eq!(part.due(&w, at).next_ms, Some(at + 30_000));
+            assert_eq!(part.main_read[&(issue, repo, "1".into())].failures, 0);
         }
 
         #[test]

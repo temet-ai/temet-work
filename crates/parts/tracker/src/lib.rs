@@ -904,6 +904,7 @@ pub struct Trackers {
     every_ms: Option<u64>,
     synced_at: BTreeMap<ProjectId, u64>,
     errors: BTreeMap<ProjectId, String>,
+    retries: BTreeMap<ProjectId, (u32, u64)>,
     /// For each source that has synced, the text of each open issue by key, as
     /// its last sync that worked listed it, and of each issue whose close is
     /// held ([`held`]) as the last sync that listed it did.
@@ -1348,6 +1349,27 @@ pub fn unknown_dependencies(
 }
 
 impl Trackers {
+    fn sync_failed(&mut self, world: &World, source: ProjectId, why: String, now_ms: u64) {
+        let count = self
+            .retries
+            .get(&source)
+            .map_or(1, |(n, _)| n.saturating_add(1));
+        let base = self
+            .every_ms
+            .unwrap_or_else(|| {
+                world
+                    .source_number(&source, "sync_every")
+                    .saturating_mul(1000)
+            })
+            .max(1);
+        let delay = base
+            .saturating_mul(1u64 << count.saturating_sub(1).min(31))
+            .min(base.max(30 * 60_000));
+        self.retries
+            .insert(source.clone(), (count, now_ms.saturating_add(delay)));
+        self.errors.insert(source, why);
+    }
+
     /// Where to ask whether `issue` is closed, the tracker of its project or
     /// area, or why that cannot be known, to follow "an issue depends on KEY".
     fn route(&self, sources: &[(ProjectId, String, String)], issue: &IssueId) -> Route {
@@ -1695,7 +1717,11 @@ impl Part for Trackers {
                 if quiet {
                     continue;
                 }
-                let at = self.synced_at.get(&source).map(|at| at + every);
+                let at = self.retries.get(&source).map(|(_, at)| *at).or_else(|| {
+                    self.synced_at
+                        .get(&source)
+                        .map(|at| at.saturating_add(every))
+                });
                 if at.is_some_and(|at| now_ms < at) {
                     next_ms = next_ms.min(at).or(at);
                     continue;
@@ -1703,12 +1729,14 @@ impl Part for Trackers {
             }
             self.pending.remove(&source);
             self.synced_at.insert(source.clone(), now_ms);
-            let next = (now_ms + every).max(now_ms + 1);
             let Some(tracker) = self.adapter(&tracker_id).map(|a| Arc::clone(&a.tracker)) else {
-                self.errors.insert(
+                self.sync_failed(
+                    world,
                     source.clone(),
                     format!("{source}: no tracker \"{tracker_id}\" in this build"),
+                    now_ms,
                 );
+                let next = self.retries[&source].1;
                 next_ms = Some(next_ms.map_or(next, |n| n.min(next)));
                 continue;
             };
@@ -1759,7 +1787,17 @@ impl Part for Trackers {
         let refused = self.refused.iter().map(|(project, why)| {
             format!("{project}: a delivery on its channel was refused: {why}")
         });
-        let problems: Vec<String> = self.errors.values().cloned().chain(refused).collect();
+        let problems: Vec<String> = self
+            .errors
+            .iter()
+            .map(|(source, why)| match self.retries.get(source) {
+                Some((n, at)) if *n > 1 => {
+                    format!("{why}; sync failed {n} time(s), next attempt at {at} ms")
+                }
+                _ => why.clone(),
+            })
+            .chain(refused)
+            .collect();
         (!problems.is_empty()).then(|| problems.join("; "))
     }
 
@@ -1781,14 +1819,14 @@ impl Part for Trackers {
                     Ok(checked) => {
                         let effects = checked.closes.clone();
                         Outcome::Done {
-                            events: self.after_checks(checked, world),
+                            events: self.after_checks(checked, world, now_ms),
                             effects,
                         }
                     }
                     // The sync ends with nothing changed, and says why.
                     Err((SyncLost { source, name }, why)) => {
                         self.syncing.remove(&source);
-                        self.errors.insert(source, format!("{name}: {why}"));
+                        self.sync_failed(world, source, format!("{name}: {why}"), now_ms);
                         Outcome::done()
                     }
                 };
@@ -2051,7 +2089,7 @@ impl Trackers {
             Ok(open) => open,
             Err(e) => {
                 self.syncing.remove(&source);
-                self.errors.insert(source, format!("{name}: {e}"));
+                self.sync_failed(world, source, format!("{name}: {e}"), now_ms);
                 return Outcome::done();
             }
         };
@@ -2107,7 +2145,7 @@ impl Trackers {
                 dependencies: Vec::new(),
             };
             return Outcome::Done {
-                events: self.after_checks(checked, world),
+                events: self.after_checks(checked, world, now_ms),
                 effects: closes,
             };
         }
@@ -2150,7 +2188,7 @@ impl Trackers {
     }
 
     /// Takes in a whole sync: the changes it found, and what it could not do.
-    fn after_checks(&mut self, checked: Checked, world: &World) -> Vec<Event> {
+    fn after_checks(&mut self, checked: Checked, world: &World, now_ms: u64) -> Vec<Event> {
         let Checked {
             source,
             name,
@@ -2195,9 +2233,15 @@ impl Trackers {
                 Err(why) => unsure.push(format!("an issue depends on {written}{why}")),
             }
         }
-        if !unsure.is_empty() {
-            self.errors
-                .insert(source.clone(), format!("{}: {}", name, unsure.join("; ")));
+        if unsure.is_empty() {
+            self.retries.remove(&source);
+        } else {
+            self.sync_failed(
+                world,
+                source.clone(),
+                format!("{}: {}", name, unsure.join("; ")),
+                now_ms,
+            );
         }
         // An issue filed while this sync ran is missing from its list because the
         // list was read first, not because it closed.

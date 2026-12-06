@@ -304,3 +304,5 @@ Failed extension and tmux feed polls keep an in-memory failure count and retry d
 The runner keeps consecutive failure counts and retry deadlines in memory for terminal starts and stops, folder preparation, switch-back and removal. Problems exposes the operation, existing failure reason, count and next attempt time. These counters are not written to the event store and reset on daemon restart.
 
 Periodic usage, account-limit and disk read errors also back off from one minute to thirty minutes; failed sign-in checks back off from ten to thirty minutes. Each exposes its last error, consecutive count and next attempt time under Problems. A successful read restores the normal cadence. These retry counters stay in memory.
+
+Tracker syncs and codehost pull-request, project-file and main-pipeline reads retain in-memory consecutive failure counts and retry deadlines. Repeated failures expose their count in Problems and delay further polling up to thirty minutes (or the configured healthy interval, when longer). Successful reads clear the error history. New deliveries, pushes and changed pull requests can prompt an earlier read.
