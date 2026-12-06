@@ -414,6 +414,14 @@ pub enum Event {
         /// Why its terminal did not start, as the runner said.
         why: String,
     },
+    /// The runner part stopped an agent its issue waited on, which sat idle
+    /// after its last reminder. Logged just before the end it led to: the next
+    /// agent of its role starts fresh rather than resuming its session
+    /// ([`crate::World::resume_of`]).
+    StoppedAfterReminders {
+        /// The agent.
+        agent: AgentId,
+    },
     /// An account's usage limit is over: agents start on it again. Made from
     /// the clock once the time it opens has come ([`crate::World::limit_events`]);
     /// the limit was recorded from the agent's error ([`Event::AgentChanged`]).
@@ -525,6 +533,36 @@ pub enum Event {
         /// 0 in older logs, where it heard every note applied by its arrival.
         #[serde(default, skip_serializing_if = "crate::event::is_zero")]
         upto: u64,
+    },
+    /// An agent of an issue sent the agent of another role on it a message
+    /// (`temet-work tell`). It moves no stage.
+    MessageSent {
+        /// The message, with its number on the issue.
+        message: crate::model::Message,
+    },
+    /// A message reached the agent it was for: typed into its terminal once
+    /// its turn ended, or given as the first prompt of the session resumed to
+    /// hear it (`resumed`).
+    MessageHeard {
+        /// The issue.
+        issue: IssueId,
+        /// The message's number on the issue.
+        message: u32,
+        /// The agent it reached.
+        agent: AgentId,
+        /// Whether it was the first prompt of a resumed session.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        resumed: bool,
+    },
+    /// A message cannot reach its role: the session resumed to hear it could
+    /// not be resumed, for the reason given. No fresh agent starts in its place.
+    MessageNotHeard {
+        /// The issue.
+        issue: IssueId,
+        /// The message's number on the issue.
+        message: u32,
+        /// Why.
+        why: String,
     },
     /// The reviewer finished a round.
     ReviewFinished {
@@ -1036,6 +1074,7 @@ kinds!(
     AgentChanged,
     AgentUsed,
     AgentNotStarted,
+    StoppedAfterReminders,
     LimitReset,
     UsageRead,
     SessionResumed,
@@ -1046,6 +1085,9 @@ kinds!(
     Refined,
     PullRequestReady,
     Told,
+    MessageSent,
+    MessageHeard,
+    MessageNotHeard,
     ReviewFinished,
     AuthorRenewed,
     ChecksFinished,

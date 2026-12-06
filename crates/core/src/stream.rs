@@ -96,6 +96,8 @@ impl World {
             | E::Refined { issue: i, .. }
             | E::PullRequestReady { issue: i, .. }
             | E::Told { issue: i, .. }
+            | E::MessageHeard { issue: i, .. }
+            | E::MessageNotHeard { issue: i, .. }
             | E::ReviewFinished { issue: i, .. }
             | E::AuthorRenewed { issue: i, .. }
             | E::ChecksFinished { issue: i, .. }
@@ -117,6 +119,7 @@ impl World {
             | E::MergeRefused { issue: i, .. } => issue(i),
             E::DecisionMade { decision } => issue(&decision.issue),
             E::NoteWritten { note } => issue(&note.issue),
+            E::MessageSent { message } => issue(&message.issue),
             E::WorkflowSet { workflow } => issue(&workflow.issue),
             E::StepStarted { step }
             | E::StepChanged { step }
@@ -142,6 +145,7 @@ impl World {
             E::AgentChanged { agent: a, .. }
             | E::AgentUsed { agent: a, .. }
             | E::AgentNotStarted { agent: a, .. }
+            | E::StoppedAfterReminders { agent: a }
             | E::SessionResumed { agent: a, .. }
             | E::SessionNotResumed { agent: a, .. }
             | E::SessionFound { agent: a, .. }

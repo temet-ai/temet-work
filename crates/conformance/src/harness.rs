@@ -30,6 +30,7 @@ fn resumes(runtime: &dyn Harness, folder: &std::path::Path) -> Result<(), String
         from: temet_work_core::ids::AgentId::new("author-1"),
         session_id: "contract-session".into(),
         message: "Carry on with the contract-check test.".into(),
+        messages: Vec::new(),
     };
     let Some(program) = runtime.resume_program(&brief(Some("contract-model")), &resume) else {
         return Ok(());

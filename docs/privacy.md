@@ -272,3 +272,23 @@ Labels). Agents started on tmux run in the daemon's own tmux server,
 `tmux -L temet-work-XXXXXXXX`, until you stop it with `tmux -L temet-work-XXXXXXXX
 kill-server`. Their sessions carry the start's labels, `owner` and `program`, and no `herdr.*`
 label.
+
+## Messages between agents
+
+`temet-work tell` stores the message text, issue, sender id and role, recipient role,
+and event order in `MessageSent`. Delivery records the recipient agent in
+`MessageHeard`, or a reason in `MessageNotHeard`. The issue row keeps the same messages,
+so replay and database reload preserve them. These events follow the existing log and
+issue retention; delivery does not delete the text. `StoppedAfterReminders` records
+that an agent exhausted its idle reminders, so its session is not resumed next round.
+
+The runner sends a message to the recipient's terminal, or includes the oldest pending
+message in the first prompt when resuming its session and queues the rest. Messages
+are limited to 64 KiB. The recipient's model provider sees
+that text through the runtime, as it sees the rest of the conversation. Messages are
+not posted to the issue tracker. `temet-work issue` exposes them in full to its readers;
+`status --json` and the watched view expose the first 1,000 characters, sender, destination,
+delivery status and a truncation marker. Message text and delivery reasons may contain
+file paths and other details the sender included. The MCP tools use the same commands
+and authentication rules. Message-only resumes receive a new agent id and secret while
+keeping the prior session id; the secret is never included in the message or view.

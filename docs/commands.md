@@ -35,6 +35,7 @@ without the app gets the list of commands that `temet-work help` prints.
 |---|---|---|
 | `temet-work status [--json]` | anyone; `--json` prints the state as data (below). The text form prints each rule's text, and each decision's question, options, reason and overturn reason, with every control character dropped but the line feed and the tab, and each later line indented 4 spaces under its row | any |
 | `temet-work issue ISSUE` | anyone: the issue in full, with its text from its tracker's last sync (or one line saying why it was not read, or that it is empty), its plan, pull requests, fixes, review rounds and agents, each agent's line ending with its runtime, model and effort, the commit its work started from and the size of its manifest, and a `Steps:` section: each step with its machine and how it ended, then its runtime, model and effort, session id, base commit, brief and issue-text keys, the manifest's size in tokens (an estimate, the bytes of each file divided by four and rounded up) and each manifest file with its path, SHA-256 and size. Under `Used:`, one line for each role, runtime and model among its ended agents: how many agents, the tokens they added and, where a runtime reported one, the cost (`status --json` gives the same as each issue's `used`; a resumed agent counts only what it added over the lost agent whose session it carried on, and the section is left out when no ended agent had a reading). The review rounds are every finished round in the order they finished: its number and whether it approved or blocked, and for a block each point with the author's reply to it, or "none on record", and whether the next round kept it open or resolved it, naming that round; a point no later round judged, or whose state an older log does not hold, says so. Each later line of a check, point to fix, point or reply is indented under it, and no control character is printed. An arbiter's brief holds the last of these rounds always, and as many of the earlier ones as fit in the room the rest of the brief leaves, with a line counting those it leaves out; a last round too long for the room is cut there, with a line saying so (see "What a brief holds"). `temet-work issue` still holds every check, point to fix, round, point and reply whole. The text is the one the last sync that worked listed, so an edit in the tracker shows after the next sync (`sync_every`, 60 s unless set otherwise). An issue that is merging keeps the text of the last sync that listed it | any |
+| `temet-work tell ISSUE ROLE -` | an agent working on ISSUE tells another of its roles: `refiner`, `author`, `reviewer` or `arbiter`. Reads the message from standard input; people, investigators and agents of other issues are refused. The message waits for the recipient's turn to end, or resumes its last session when possible. A message moves no stage | any open issue, while its agents are allowed to work |
 | `temet-work closed GROUP` | anyone: every issue a person closed in the projects and areas GROUP takes issues from, one `ID TITLE` line each in the tracker's order, the same issues its investigator's brief lists (as many as fit there). A close counts as a person's by the rule in `docs/configuration.md`. Each title is printed with every control character dropped but the line feed and the tab, and each later line of it indented. A group with none says so in one line, and a group the daemon does not have is refused with its name | no issue: any group |
 | `temet-work screen AGENT` | anyone: what the agent's terminal shows now | any |
 | `temet-work change ISSUE [PROJECT] [--by-commit]` | anyone: each open pull request of the issue whole, read from the code host without a checkout (see "Reading code and CI") | any |
@@ -111,6 +112,31 @@ issue's stage, so a wrong sender is told whose step it is, not what stage the is
 - An agent a person unassigned from an issue, or moved from it to another, is refused every
   step on that issue from then on, with the reason. A moved agent runs the steps of its role
   on its new issue; a moved reviewer judges once its brief has reached it.
+
+## Messages between an issue's agents
+
+`temet-work tell watch#12 author -` reads a message on standard input. The recipient
+hears the sender's role and id, the message, and the command to reply. Each role's brief
+names the other roles on its issue and asks it to clarify uncertainties, answer questions,
+and share changes that affect their work. Findings still belong in notes; messages do
+not replace `plan`, `ready`, `review` or `rule`.
+
+A message holds at most 64 KiB. Put a longer finding in a note and send a short message
+pointing to it. A resumed session starts with the oldest pending message; the others
+wait for its later turns, so the initial prompt stays within its size limit.
+
+A message waits until the recipient's current turn ends. If that role has ended and
+its stage needs no agent, the daemon resumes its last session on the same machine and
+in the same folder, with the same runtime and model, to answer. That agent is not
+reminded and its end consumes no start; it stops after its turn with no pending message.
+A session that cannot resume is refused with a reason and a suggestion to write a note.
+A person's stop, move or unassignment is respected.
+
+`temet-work issue ISSUE` lists messages in full with the sender, destination role and
+whether an agent heard them or delivery failed. `status --json` includes each issue's
+`messages`, with text cut to 1,000 characters and `cut` marking that. A sender's idle
+reminders pause while the recipient works on an unanswered message and restart when
+an answer arrives or the recipient stops working. Crash retry limits still apply.
 
 ## How the daemon knows who sent a command
 
@@ -274,7 +300,7 @@ has its connection closed, and follows again from a new view.
 standard input and output, for an agent's MCP client. At `read`, the default, it offers
 `status`, `issue`, `closed`, `screen`, `settings`, `timeline`, `decisions`, `notes`,
 `change`, `show`, `search` and `ci`, each answering with its command's text; `act` adds
-`note`, `plan`, `ready`, `review`, `rule`, `choose`, `overturn`, `proposal`, `hold`, `resume`,
+`note`, `tell`, `plan`, `ready`, `review`, `rule`, `choose`, `overturn`, `proposal`, `hold`, `resume`,
 `move`, `refine`, `depend`, `stop`, `start`, `assign`, `unassign`, `file`, `investigated`,
 `set` and `unset`. A tool above the server's level is not listed, and calling it is refused.
 

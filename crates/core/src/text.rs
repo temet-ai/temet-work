@@ -1159,6 +1159,12 @@ pub fn issue(
             let _ = writeln!(out, "  {}", note_summary(n));
         }
     }
+    if !i.messages.is_empty() {
+        let _ = writeln!(out, "Messages:");
+        for m in &i.messages {
+            let _ = writeln!(out, "  {}", message_line(m));
+        }
+    }
     // Who each stage's agent is, until the issue is past its agents.
     if !matches!(i.stage, Stage::Merging | Stage::Done) {
         let _ = writeln!(out, "Roles:");
@@ -1296,6 +1302,52 @@ fn used_line(u: &crate::used::RoleUse) -> String {
     format!(
         "{}  {runtime}{model}  {} {agents}  {} tokens{cost}",
         u.role, u.agents, u.tokens
+    )
+}
+
+/// The reply to a `tell`, said from the world before `message` is applied:
+/// who it goes to and when it arrives.
+pub fn sent(world: &World, message: &crate::model::Message) -> String {
+    let issue = &message.issue;
+    let role = message.to.name();
+    let to = match world.running(issue, message.to) {
+        Some(a) => format!("{}, the {role}, once its turn ends", a.id),
+        None if world
+            .issues
+            .get(issue)
+            .is_some_and(|i| world.needs(i, message.to)) =>
+        {
+            format!("the {role} the loop starts next, once it runs")
+        }
+        None => world.call_of(issue, message.to).map_or_else(
+            |_| format!("the {role}"),
+            |last| {
+                format!(
+                    "the {role}, in {}'s session, which is resumed to read it",
+                    last.id
+                )
+            },
+        ),
+    };
+    format!("message {} on {issue} is sent; it reaches {to}", message.n)
+}
+
+/// A message between two agents of an issue as `temet-work issue` lists it:
+/// its number, sender, role told and whether it reached an agent, then its
+/// whole text, indented.
+pub fn message_line(m: &crate::model::Message) -> String {
+    let reached = match (&m.heard_by, &m.not_heard) {
+        (Some(a), _) => format!("heard by {a}"),
+        (None, Some(why)) => format!("not heard: {why}"),
+        (None, None) => "waiting".to_string(),
+    };
+    format!(
+        "{n}. {from} ({from_role}) to the {to}, {reached}:\n    {text}",
+        n = m.n,
+        from = m.from,
+        from_role = m.from_role.name(),
+        to = m.to.name(),
+        text = indented(&m.text, 4),
     )
 }
 
@@ -1526,6 +1578,7 @@ mod settings {
                 default: Some("alpha".into()),
                 takes: Default::default(),
                 accounts: Vec::new(),
+                resumes: Vec::new(),
             },
         );
         let id = IssueId::new("radar", "44");
@@ -3280,6 +3333,7 @@ pub(crate) mod stages {
                 default: Some("alpha".into()),
                 takes: Default::default(),
                 accounts: Vec::new(),
+                resumes: Vec::new(),
             },
         );
         let shown = issue(&old, &rota("12"), &unread).expect("known");

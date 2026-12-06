@@ -466,6 +466,7 @@ mod tests {
                 outcome: Outcome::BorneOut,
                 count: 2,
             }],
+            messages: Vec::new(),
         };
         issue.plan = None;
         let _ = world;

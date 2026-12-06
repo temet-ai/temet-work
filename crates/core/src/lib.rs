@@ -42,6 +42,7 @@ pub mod socket;
 mod stages;
 pub mod steps;
 pub mod stream;
+mod tell;
 pub mod text;
 pub mod trial;
 pub mod usage;

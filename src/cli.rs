@@ -18,6 +18,10 @@ temet-work issue ISSUE                      one issue in full, with its text fro
 temet-work note ISSUE --kind KIND -         records a note on an open issue, its text on standard input:
                                             KIND is result, finding, tried or handoff
 temet-work notes ISSUE [--kind K] [--stage S]  the notes on an issue, done or open
+temet-work tell ISSUE ROLE -                an agent's: sends a message to the agent of ROLE (refiner,
+                                            author, reviewer or arbiter) on the issue it works on, its
+                                            text on standard input; it arrives once that agent's turn
+                                            ends, and an ended one is resumed to read it
 temet-work notes --search WORDS [--project P] [--kind K]  the notes on any issue holding WORDS
 temet-work timeline ISSUE                   what happened to an issue, one event a line
 temet-work decisions ISSUE                  the decisions made on an issue, done or open
@@ -536,6 +540,14 @@ pub fn request(
                 step,
             }
         }
+        "tell" => Command::Tell {
+            issue: issue()?,
+            role: arg(2, "ROLE")?.to_string(),
+            text: read(Path::new(arg(
+                3,
+                "the message: give - and send it on standard input, or a FILE",
+            )?))?,
+        },
         "notes" => {
             let (rest, kind) = take(args, "--kind")?;
             let (rest, stage) = take(&rest, "--stage")?;

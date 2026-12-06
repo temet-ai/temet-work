@@ -209,6 +209,20 @@ pub enum Command {
         /// Why, or what must change.
         reason: String,
     },
+    /// An agent working on an issue sends a message to the agent of another of
+    /// its roles (`temet-work tell ISSUE ROLE -`), as a question, an answer or
+    /// what it changed. It moves no stage. The fields may be empty here, so the
+    /// loop refuses an incomplete message with its reason.
+    Tell {
+        /// The issue.
+        issue: IssueId,
+        /// The role it is for: refiner, author, reviewer or arbiter.
+        #[serde(default)]
+        role: String,
+        /// What it says.
+        #[serde(default)]
+        text: String,
+    },
     /// An agent records a choice it made on the issue it works on, as a decision
     /// a person can overturn later. The agent carries on at once; the reply
     /// names the new decision. Every field may be missing here, so that the loop
@@ -781,6 +795,7 @@ impl Command {
             | Self::Review { issue, .. }
             | Self::Rule { issue, .. }
             | Self::Choose { issue, .. }
+            | Self::Tell { issue, .. }
             | Self::Move { issue, .. }
             | Self::Refine { issue, .. }
             | Self::Depend { issue, .. }
@@ -1226,7 +1241,7 @@ impl World {
 
     /// Why `agent` no longer works on `issue`, when a person took it off: it was
     /// unassigned from it, or moved from it to another issue.
-    fn taken_off(agent: &crate::model::Agent, issue: &IssueId) -> Option<String> {
+    pub(crate) fn taken_off(agent: &crate::model::Agent, issue: &IssueId) -> Option<String> {
         if agent.unassigned && agent.issue.as_ref() == Some(issue) {
             return Some(format!(
                 "a person unassigned {} from it, and its session is being stopped",
@@ -2251,6 +2266,10 @@ impl World {
             // A choice moves no work: its agent carries on at once.
             Command::Choose { .. } => Event::DecisionMade {
                 decision: self.choice(by, command)?,
+            },
+            // A message moves no work either: the runner part delivers it.
+            Command::Tell { .. } => Event::MessageSent {
+                message: self.tell(by, command)?,
             },
             Command::Overturn {
                 decision,
@@ -3992,6 +4011,7 @@ mod plan_settings {
                 default: Some("alpha".into()),
                 takes: Default::default(),
                 accounts: Vec::new(),
+                resumes: Vec::new(),
             },
         );
         let roles = [Role::Refiner, Role::Author, Role::Reviewer, Role::Arbiter];

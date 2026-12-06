@@ -39,6 +39,7 @@ fn launch(account: Option<&str>, dest: &Path, pieces: &[Piece], resume: bool) ->
         from: ::harness::AgentId::new("author-1"),
         session_id: "1b4e28ba-2fa1-41d2-883f-0016d3cca427".into(),
         message: "carry on".into(),
+        messages: Vec::new(),
     });
     serde_json::from_value(serde_json::json!({
         "agent": "author-2",
