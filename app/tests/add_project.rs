@@ -194,6 +194,7 @@ fn next_waits_for_each_needed_answer_and_sends_only_what_was_asked() {
             runtime: Some("claude".into()),
             model: Some("opus".into()),
             effort: Some("high".into()),
+            no_group: false,
         })
     );
     // Joining a group the machine file lists sends no stages or agent, though they were typed.

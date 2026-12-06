@@ -874,3 +874,88 @@ fn the_daemons_read_repo_answer_carries_the_machine_files_group_and_agent_ids() 
         "and what the repository says"
     );
 }
+
+#[test]
+fn no_group_asks_no_group_question_and_writes_the_project_and_no_group() {
+    let dir = folder("no-group");
+    let watch = fixture(&dir, "lilac", &[]);
+    let host = Fake {
+        dir: dir.clone(),
+        ..Fake::default()
+    };
+    let added = add(
+        &dir,
+        answers(&watch, &["--authors", "1", "--no-group", "--print"]),
+        &host,
+        true,
+    )
+    .expect("added with no terminal and no group flag");
+    assert!(
+        added.machine_file.contains("id = \"lilac\""),
+        "{}",
+        added.machine_file
+    );
+    assert_eq!(
+        added.machine_file.matches("[[group]]").count(),
+        MACHINE.matches("[[group]]").count(),
+        "no group written"
+    );
+    assert!(
+        added.machine_file.contains("projects = [\"watch\"]"),
+        "the existing group's projects are unchanged"
+    );
+    assert_eq!(
+        added.machine_file.matches("[[agent]]").count(),
+        MACHINE.matches("[[agent]]").count()
+    );
+    let config = temet_work::config::Config::parse(&added.machine_file).expect("reads");
+    assert!(
+        config
+            .groups
+            .iter()
+            .all(|g| !g.projects.contains(&"lilac".to_string()))
+    );
+}
+
+#[test]
+fn no_group_with_a_group_flag_is_refused_naming_the_conflict() {
+    let dir = folder("no-group-conflict");
+    let watch = fixture(&dir, "lilac", &[]);
+    let host = Fake {
+        dir: dir.clone(),
+        ..Fake::default()
+    };
+    let why = add(
+        &dir,
+        answers(
+            &watch,
+            &[
+                "--authors",
+                "1",
+                "--no-group",
+                "--group",
+                "night",
+                "--model",
+                "opus",
+            ],
+        ),
+        &host,
+        true,
+    )
+    .expect_err("refused");
+    assert_eq!(
+        why,
+        "--no-group adds a project no group takes, so --group, --model cannot go with it: \
+         leave them out, or leave --no-group out"
+    );
+}
+
+#[test]
+fn no_group_is_a_field_of_the_daemons_add_answers_that_is_false_when_left_out() {
+    let on: AddAnswers =
+        serde_json::from_str(r#"{"source":"github:ankh-morpork/watch","no_group":true}"#).unwrap();
+    assert!(on.no_group);
+    let off: AddAnswers =
+        serde_json::from_str(r#"{"source":"github:ankh-morpork/watch"}"#).unwrap();
+    assert!(!off.no_group);
+}

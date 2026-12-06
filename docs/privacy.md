@@ -247,6 +247,9 @@ done issue is reopened, its rows are read back into memory before it is worked a
 | `~/.claude.json`, Claude Code's user file, on the daemon's machine and on each other machine a work folder is on or an agent runs on | `projects.<folder>.hasTrustDialogAccepted` for each work folder on that machine, and for each readers' folder (`readers/PROJECT`) an agent has run in there, so a Claude Code agent does not stop at the folder-trust question. On another machine `temet-work trust-folder` writes it there. Nothing else in the file changes | `CLAUDE_CONFIG_DIR`; for an agent under an `[[account]]`, the account's folder |
 | `config.toml` in the folder of a Codex `[[account]]`, on the account's machine | `[projects."<folder>"] trust_level = "trusted"` for each work folder and readers' folder a Codex agent under that account has run in, so it does not stop at Codex's folder-trust question. The file's comments and other keys stay. temet-work writes no `config.toml` for a Codex agent on the daemon's own sign-in, so `~/.codex/config.toml` is not written unless an `[[account]]` names that folder | the account's `folder` |
 
+An `add_project` request sends the `no_group` choice to the daemon with the other onboarding
+answers. The resulting machine file lists the project without adding it to a group.
+
 ## Removing it
 
 Uninstall with `cargo uninstall temet-work`. Then delete `~/.config/temet-work/` and
