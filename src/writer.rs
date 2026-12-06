@@ -22,6 +22,7 @@ use temet_work_core::{Batch, Loaded, Reply, Work};
 use tokio::sync::{Semaphore, broadcast, mpsc, watch};
 
 use crate::daemon::{Input, answer};
+use crate::retry::Retry;
 use crate::socket::Pending;
 
 /// A store's answer, for a task of its own.
@@ -57,6 +58,42 @@ const SAMPLE_EVERY: u64 = 30;
 
 /// How long between two prunes.
 const PRUNE_EVERY_MS: u64 = 24 * 60 * 60 * 1000;
+
+/// Each maintenance operation has its own failure history.
+#[cfg_attr(not(feature = "store"), allow(dead_code))]
+#[derive(Default)]
+struct Upkeep {
+    renewal: Retry,
+    sample: Retry,
+    prune: Retry,
+}
+
+#[cfg(feature = "store")]
+async fn report_retry(
+    retry: &mut Retry,
+    inbox: &mpsc::Sender<Input>,
+    key: &'static str,
+    result: Result<(), String>,
+    base_ms: u64,
+    max_ms: u64,
+    healthy_wait_ms: u64,
+) {
+    let now = crate::daemon::now_ms();
+    let why = match result {
+        Ok(()) => {
+            if !retry.succeeded(now, healthy_wait_ms) {
+                return;
+            }
+            None
+        }
+        Err(why) => {
+            let why = retry.failed(now, base_ms, max_ms, &why);
+            eprintln!("temet-workd: {key}: {why}");
+            Some(why)
+        }
+    };
+    let _ = inbox.send(Input::Problem { key, why }).await;
+}
 
 impl Keep {
     /// Keeps nothing: every commit succeeds, and a start begins empty.
@@ -226,44 +263,70 @@ impl Keep {
         Box::pin(async { Ok(true) })
     }
 
-    /// What the writer does between commits, on its timer: renews the claims
-    /// unless a claimer does (`renew`), every fifth minute samples what the statements cost, and once a day
-    /// prunes what the retention windows no longer keep. Each failure is said
-    /// on standard error and waits for the next turn.
-    async fn upkeep(&self, turn: u64, last_prune_ms: &mut Option<u64>, renew: bool) {
+    /// Independent maintenance retries; each failure stays visible until recovery.
+    async fn upkeep(
+        &self,
+        turn: u64,
+        retry: &mut Upkeep,
+        renew: bool,
+        inbox: &mpsc::Sender<Input>,
+    ) {
         #[cfg(feature = "store")]
         if let Some(store) = self.store.clone() {
-            if renew && let Err(e) = store.renew().await {
-                eprintln!("temet-workd: renewing the daemon's claims failed: {e}");
+            if renew && retry.renewal.due(crate::daemon::now_ms()) {
+                let result = store.renew().await.map(|_| ()).map_err(|e| e.to_string());
+                report_retry(
+                    &mut retry.renewal,
+                    inbox,
+                    "store-claims",
+                    result,
+                    10_000,
+                    300_000,
+                    0,
+                )
+                .await;
             }
-            if turn.is_multiple_of(SAMPLE_EVERY)
-                && let Err(e) = store.sample().await
-            {
-                eprintln!("temet-workd: sampling the store's statements failed: {e}");
+            if turn.is_multiple_of(SAMPLE_EVERY) && retry.sample.due(crate::daemon::now_ms()) {
+                let result = store.sample().await.map_err(|e| e.to_string());
+                report_retry(
+                    &mut retry.sample,
+                    inbox,
+                    "store-sample",
+                    result,
+                    300_000,
+                    1_800_000,
+                    0,
+                )
+                .await;
             }
             let now = crate::daemon::now_ms();
-            let due = last_prune_ms.is_none_or(|at| now.saturating_sub(at) >= PRUNE_EVERY_MS);
             let windows = *self.retention.lock().unwrap_or_else(|e| e.into_inner());
-            if let (true, Some((agents, writes))) = (due, windows) {
-                *last_prune_ms = Some(now);
-                match store
+            if let (true, Some((agents, writes))) = (retry.prune.due(now), windows) {
+                let result = store
                     .prune(store::Retention::days(now, agents, writes))
-                    .await
+                    .await;
+                if let Ok(p) = &result
+                    && *p != store::Pruned::default()
                 {
-                    Ok(p) if p == store::Pruned::default() => {}
-                    Ok(p) => {
-                        cache(&self.history).clear();
-                        eprintln!(
-                            "temet-workd: the store let go of {} agent state changes and {} \
-                             finished writes past their windows",
-                            p.agent_changes, p.writes
-                        );
-                    }
-                    Err(e) => eprintln!("temet-workd: pruning the store failed: {e}"),
+                    cache(&self.history).clear();
+                    eprintln!(
+                        "temet-workd: the store let go of {} agent state changes and {} finished writes past their windows",
+                        p.agent_changes, p.writes
+                    );
                 }
+                report_retry(
+                    &mut retry.prune,
+                    inbox,
+                    "store-prune",
+                    result.map(|_| ()).map_err(|e| e.to_string()),
+                    PRUNE_EVERY_MS,
+                    7 * PRUNE_EVERY_MS,
+                    PRUNE_EVERY_MS,
+                )
+                .await;
             }
         }
-        let _ = (turn, last_prune_ms, renew);
+        let _ = (turn, retry, renew, inbox);
     }
 
     /// Everything kept, or none when nothing is.
@@ -406,7 +469,7 @@ impl Writer {
         timer.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         // The first tick is at once; the claims were just taken at start.
         timer.tick().await;
-        let (mut turn, mut last_prune_ms) = (0u64, None);
+        let (mut turn, mut retry) = (0u64, Upkeep::default());
         loop {
             let first = tokio::select! {
                 got = self.batches.recv() => match got {
@@ -415,8 +478,8 @@ impl Writer {
                 },
                 _ = timer.tick() => {
                     turn += 1;
-                    let renew = !self.claim().await;
-                    self.keep.upkeep(turn, &mut last_prune_ms, renew).await;
+                    let renew = !self.claim(&mut retry.renewal).await;
+                    self.keep.upkeep(turn, &mut retry, renew, &self.starter.inbox).await;
                     continue;
                 }
             };
@@ -481,22 +544,35 @@ impl Writer {
         }
     }
 
-    /// One turn of the claimer, whose claims go to the loop: whether there is
-    /// a claimer, which renews in place of [`Keep::upkeep`]. A turn that
-    /// fails is said and waits for the next; the loop pauses itself when the
-    /// renewals stop.
-    async fn claim(&mut self) -> bool {
+    /// A failed claim turn backs off. The loop still pauses after twenty
+    /// seconds without renewal, before another daemon can take its leases.
+    async fn claim(&mut self, retry: &mut Retry) -> bool {
         #[cfg(feature = "store")]
         if let Some((claimer, wants)) = &mut self.claimer {
+            if !retry.due(crate::daemon::now_ms()) {
+                return true;
+            }
             let now = wants.borrow().clone();
-            match claimer.turn(&now).await {
+            let result = match claimer.turn(&now).await {
                 Ok(claims) => {
                     let _ = self.starter.inbox.send(Input::Claims(claims)).await;
+                    Ok(())
                 }
-                Err(e) => eprintln!("temet-workd: renewing and taking claims failed: {e}"),
-            }
+                Err(e) => Err(e),
+            };
+            report_retry(
+                retry,
+                &self.starter.inbox,
+                "store-claims",
+                result,
+                10_000,
+                300_000,
+                0,
+            )
+            .await;
             return true;
         }
+        let _ = retry;
         false
     }
 
@@ -627,4 +703,50 @@ async fn read_history(
         }
         _ => return Ok(None),
     }))
+}
+
+#[cfg(all(test, feature = "store"))]
+mod retry_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn renewal_failures_are_visible_and_recovery_preserves_the_normal_tick() {
+        let (tx, mut rx) = mpsc::channel(4);
+        let mut retry = Retry::default();
+        for n in 1..=2 {
+            report_retry(
+                &mut retry,
+                &tx,
+                "store-claims",
+                Err("the clacks are down".into()),
+                10_000,
+                300_000,
+                0,
+            )
+            .await;
+            let Some(Input::Problem {
+                key,
+                why: Some(why),
+            }) = rx.recv().await
+            else {
+                panic!("failure is visible")
+            };
+            assert_eq!(key, "store-claims");
+            assert!(why.contains(&format!("failed {n} time(s)")));
+            assert!(!retry.due(crate::daemon::now_ms()));
+        }
+        report_retry(&mut retry, &tx, "store-claims", Ok(()), 10_000, 300_000, 0).await;
+        assert!(matches!(
+            rx.recv().await,
+            Some(Input::Problem {
+                key: "store-claims",
+                why: None
+            })
+        ));
+        assert_eq!(retry.failures, 0);
+        assert!(
+            retry.due(crate::daemon::now_ms()),
+            "the next timer tick must renew even if it is slightly under ten seconds after completion"
+        );
+    }
 }

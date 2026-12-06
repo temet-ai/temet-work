@@ -59,6 +59,12 @@ pub enum Input {
         /// The store's reason.
         why: String,
     },
+    /// An I/O task's current failure, or recovery, for the public Problems view.
+    #[cfg(feature = "store")]
+    Problem {
+        key: &'static str,
+        why: Option<String>,
+    },
     /// The socket stopped listening.
     Closed,
     /// The claims the daemon holds in the store it shares, as the writer's
@@ -435,28 +441,7 @@ impl Daemon {
     /// stops at an event this build cannot read is the last.
     #[cfg(feature = "store")]
     fn follow(&self, from: store::contract::Cursor) -> Result<(), String> {
-        let mut follower = self.keep.follow(from)?;
-        let tx = self.tx.clone();
-        tokio::spawn(async move {
-            loop {
-                match follower.next().await {
-                    Ok(page) => {
-                        let last = page.unread.is_some();
-                        if tx.send(Input::Followed(page)).await.is_err() || last {
-                            return;
-                        }
-                    }
-                    Err(e) => {
-                        eprintln!(
-                            "temet-workd: reading what other daemons commit failed, and is \
-                             tried again in a second: {e}"
-                        );
-                        tokio::time::sleep(Duration::from_secs(1)).await;
-                    }
-                }
-            }
-        });
-        Ok(())
+        crate::follow::start(self.keep.clone(), from, self.tx.clone())
     }
 
     /// Hands a batch, with what waits on it, to the writer: on a shared
@@ -712,6 +697,8 @@ impl Daemon {
                 return Err(format!("a failed commit was not recovered from: {why}"));
             }
             Input::Closed => return Err("the socket stopped listening".into()),
+            #[cfg(feature = "store")]
+            Input::Problem { key, why } => self.host.set_problem(key, why),
             #[cfg(feature = "store")]
             Input::Claims(claims) => {
                 if let Some(shared) = &mut self.shared {
