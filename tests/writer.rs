@@ -359,7 +359,7 @@ fn a_repeated_history_read_comes_from_the_cache_until_a_commit_changes_its_issue
     let keep = Keep::store(Arc::new(fake.clone()));
     let (batches, _) = store::tests::made(vec![
         vec![noted("1", 1, "The lamp oil is watered")],
-        vec![noted("1", 2, "The wick is short")],
+        vec![noted("1", 2, "The lamp wick is short")],
         vec![noted("1", 3, "The glass is cracked")],
         vec![noted("2", 4, "The lamp post leans")],
     ]);
@@ -407,7 +407,7 @@ fn a_repeated_history_read_comes_from_the_cache_until_a_commit_changes_its_issue
             stream: temet_work_core::Stream::Issue(temet_work_core::ids::IssueId::new("ankh", "1")),
             seq: 2,
             daemon: "lancre".into(),
-            event: noted("1", 2, "The wick is short"),
+            event: noted("1", 2, "The lamp wick is short"),
         }],
         ..Default::default()
     });
