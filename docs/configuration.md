@@ -630,7 +630,9 @@ from = "/home/vimes/variants/end.md"
 
 An `add` or `replace` takes exactly one of `text` and `from`, a whole path to a file on this
 machine whose text is read each time the machine file is read; a `withhold` takes neither. A
-variant's text is held to 100 KiB in all.
+variant's text is held to 100 KiB in all. Each path takes one piece; combine
+several additions in that piece's text. A file that cannot be read refuses
+the variant, so its instructions or settings cannot be silently discarded.
 
 **Config pieces** (`in = "config"`) change the session's config folder. temet-work builds a
 folder for that one session, under `variants/` beside the event log: the login folder with

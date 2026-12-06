@@ -500,3 +500,31 @@ fn the_digest_is_sha_256() {
         "248d6a61d20638b8e5c026930c3e6039a33ce45964ff2167f6ecedd419db06c1"
     );
 }
+
+#[test]
+fn pieces_cannot_silently_overwrite_another_change_to_the_same_path() {
+    for place in [Place::Config, Place::Work, Place::Brief] {
+        let path = if place == Place::Brief {
+            "end"
+        } else {
+            "AGENTS.md"
+        };
+        let alias = if place == Place::Brief {
+            path.to_string()
+        } else {
+            format!("./{path}")
+        };
+        let v = variant(
+            "watch",
+            vec![
+                piece(place, path, Do::Add, Some("Mind the dragons.")),
+                piece(place, &alias, Do::Add, Some("Check the lamps.")),
+            ],
+        );
+        assert!(
+            v.check()
+                .expect_err("ambiguous edits")
+                .contains("one change per path")
+        );
+    }
+}

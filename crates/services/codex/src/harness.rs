@@ -314,10 +314,10 @@ pub fn variant_edits(
     work_folder: Option<&Path>,
     pieces: &[::harness::Piece],
 ) -> Result<Vec<::harness::corpus::Edit>, String> {
-    use ::harness::corpus::{Edit, config_edits};
+    use ::harness::corpus::{Edit, config_edits, read_optional};
     use ::harness::{Do, Place};
-    let mut edits = config_edits(layout, pieces);
-    let global = |name: &str| std::fs::read_to_string(layout.base.join(name)).unwrap_or_default();
+    let mut edits = config_edits(layout, pieces)?;
+    let global = |name: &str| read_optional(&layout.base.join(name));
     let work: Vec<&::harness::Piece> = pieces.iter().filter(|p| p.place == Place::Work).collect();
     let config_global = pieces.iter().find(|p| {
         p.place == Place::Config && matches!(p.path.as_str(), "AGENTS.md" | "AGENTS.override.md")
@@ -343,7 +343,7 @@ pub fn variant_edits(
     if let Some(config) = pieces
         .iter()
         .find(|p| p.place == Place::Config && p.path == "AGENTS.md" && p.action != Do::Withhold)
-        && !global("AGENTS.override.md").trim().is_empty()
+        && !global("AGENTS.override.md")?.trim().is_empty()
     {
         return Err(format!(
             "config piece {} AGENTS.md would never be loaded: the login folder's \
@@ -363,10 +363,10 @@ pub fn variant_edits(
             no_project_docs = true;
         }
         if piece.action != Do::Withhold {
-            let held = if global("AGENTS.override.md").trim().is_empty() {
-                global("AGENTS.md")
+            let held = if global("AGENTS.override.md")?.trim().is_empty() {
+                global("AGENTS.md")?
             } else {
-                global("AGENTS.override.md")
+                global("AGENTS.override.md")?
             };
             let text = piece.text.clone().unwrap_or_default();
             let text = if held.trim().is_empty() {
@@ -391,7 +391,8 @@ pub fn variant_edits(
             .copy
             .iter()
             .find(|(name, _)| name == "config.toml")
-            .and_then(|(_, from)| std::fs::read_to_string(from).ok())
+            .map(|(_, from)| read_optional(from))
+            .transpose()?
             .unwrap_or_default(),
     };
     edits.retain(|e| e.path() != "config.toml");

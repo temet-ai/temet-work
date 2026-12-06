@@ -95,13 +95,13 @@ impl Edit {
 /// a replace writes the piece's text, an add appends it to what the login
 /// folder holds there (a file the folder lacks gets just the text), and a
 /// withhold leaves the entry out.
-pub fn config_edits(layout: &Layout, pieces: &[Piece]) -> Vec<Edit> {
+pub fn config_edits(layout: &Layout, pieces: &[Piece]) -> Result<Vec<Edit>, String> {
     pieces
         .iter()
         .filter(|p| p.place == Place::Config)
         .map(|p| {
             let text = p.text.clone().unwrap_or_default();
-            match p.action {
+            Ok(match p.action {
                 Do::Withhold => Edit::Withhold {
                     path: p.path.clone(),
                 },
@@ -110,7 +110,7 @@ pub fn config_edits(layout: &Layout, pieces: &[Piece]) -> Vec<Edit> {
                     text,
                 },
                 Do::Add => {
-                    let held = fs::read_to_string(layout.base.join(&p.path)).unwrap_or_default();
+                    let held = read_optional(&layout.base.join(&p.path))?;
                     let text = if held.is_empty() {
                         text
                     } else if held.ends_with('\n') {
@@ -123,9 +123,19 @@ pub fn config_edits(layout: &Layout, pieces: &[Piece]) -> Vec<Edit> {
                         text,
                     }
                 }
-            }
+            })
         })
         .collect()
+}
+
+/// Reads an optional corpus file. Only a missing file is empty; other read
+/// failures refuse the variant rather than discard instructions or settings.
+pub fn read_optional(path: &Path) -> Result<String, String> {
+    match fs::read_to_string(path) {
+        Ok(text) => Ok(text),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(String::new()),
+        Err(e) => Err(format!("reading {}: {e}", path.display())),
+    }
 }
 
 /// Builds the folder `dest` from `layout` with `edits` applied.
@@ -462,7 +472,12 @@ mod tests {
             action: Do::Add,
             text: Some("Always say please.".into()),
         }];
-        build(&layout, &dest, &config_edits(&layout, &pieces)).expect("built");
+        build(
+            &layout,
+            &dest,
+            &config_edits(&layout, &pieces).expect("edits"),
+        )
+        .expect("built");
         let m = fs::symlink_metadata(dest.join("CLAUDE.md")).expect("CLAUDE.md");
         assert!(m.is_file() && !m.file_type().is_symlink(), "a real file");
         assert_eq!(
@@ -485,7 +500,12 @@ mod tests {
             text: Some("Always say please.".into()),
         }];
         let dest = s.0.join("variants/author-3");
-        build(&layout, &dest, &config_edits(&layout, &pieces)).expect("built");
+        build(
+            &layout,
+            &dest,
+            &config_edits(&layout, &pieces).expect("edits"),
+        )
+        .expect("built");
         assert_eq!(
             fs::read_to_string(dest.join("CLAUDE.md")).expect("read"),
             "Mind the dragons.\n\nAlways say please."
@@ -494,6 +514,22 @@ mod tests {
             fs::read_to_string(base.join("CLAUDE.md")).expect("read"),
             "Mind the dragons.\n"
         );
+    }
+
+    #[test]
+    fn adding_to_an_unreadable_corpus_refuses_instead_of_replacing_it() {
+        let s = scratch("unreadable");
+        let base = account(&s);
+        fs::write(base.join("CLAUDE.md"), [0xff]).expect("write");
+        let pieces = [Piece {
+            place: Place::Config,
+            path: "CLAUDE.md".into(),
+            action: Do::Add,
+            text: Some("Mind the dragons.".into()),
+        }];
+        let why = config_edits(&claude_shaped(&base), &pieces).expect_err("refused");
+        assert!(why.contains("CLAUDE.md"), "{why}");
+        assert_eq!(fs::read(base.join("CLAUDE.md")).expect("read"), [0xff]);
     }
 
     #[test]

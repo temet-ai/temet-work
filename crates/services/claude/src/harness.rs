@@ -287,9 +287,9 @@ pub fn variant_edits(
     work_folder: Option<&Path>,
     pieces: &[::harness::Piece],
 ) -> Result<Vec<::harness::corpus::Edit>, String> {
-    use ::harness::corpus::{Edit, config_edits};
+    use ::harness::corpus::{Edit, config_edits, read_optional};
     use ::harness::{Do, Place};
-    let mut edits = config_edits(layout, pieces);
+    let mut edits = config_edits(layout, pieces)?;
     let mut excludes: Vec<String> = Vec::new();
     for piece in pieces.iter().filter(|p| p.place == Place::Work) {
         let path = piece.path.trim_start_matches("./");
@@ -365,7 +365,8 @@ pub fn variant_edits(
             Some(Some(text)) => text,
             Some(None) => String::new(),
             None => settings
-                .and_then(|f| std::fs::read_to_string(f).ok())
+                .map(|f| read_optional(&f))
+                .transpose()?
                 .unwrap_or_default(),
         };
         let merged = with_excludes(&text, &excludes)?;

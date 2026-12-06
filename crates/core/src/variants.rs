@@ -146,6 +146,7 @@ impl Variant {
     /// one; and more text than a variant holds.
     pub fn check(&self) -> Result<(), String> {
         let mut total = 0usize;
+        let mut paths = std::collections::BTreeSet::new();
         for (n, p) in self.pieces.iter().enumerate() {
             let at = format!(
                 "variant {}, piece {} ({} {} {})",
@@ -166,6 +167,17 @@ impl Variant {
                     ));
                 }
                 _ => {}
+            }
+            let path = p
+                .path
+                .split('/')
+                .filter(|s| !s.is_empty() && *s != ".")
+                .collect::<Vec<_>>()
+                .join("/");
+            if !paths.insert((p.place, path)) {
+                return Err(format!(
+                    "{at}: a variant takes one change per path; combine its text in one piece"
+                ));
             }
             total += p.text.as_deref().map_or(0, str::len);
             match p.place {
