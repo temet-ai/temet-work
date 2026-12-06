@@ -552,7 +552,9 @@ build with no default runtime or runner, and no global value for it, does not st
 Milestones are written `project:Milestone name` or `area:Milestone name`, in the commands
 and in the listing; in the machine file, `of` and `name`, and in the project file, `name`. An
 issue is matched to its milestone through the tracker's milestone field. Units:
-`remind_after` is in minutes, `sync_every` and `ci_every` in seconds.
+`remind_after` is in minutes, `sync_every` and `ci_every` in seconds. An account outage
+also waits `remind_after` between recovery attempts, using the value for the agent whose
+failed turn started that wait.
 
 ## Seeing them
 

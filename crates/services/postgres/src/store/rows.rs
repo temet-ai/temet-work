@@ -90,6 +90,10 @@ pub(crate) fn place(key: &ObjectKey) -> Place {
             "limit",
             serde_json::to_string(a).unwrap_or_else(|_| String::new()),
         ),
+        ObjectKey::Health(a) => fact(
+            "account_health",
+            serde_json::to_string(a).unwrap_or_else(|_| String::new()),
+        ),
         ObjectKey::Usage(a) => fact(
             "usage",
             serde_json::to_string(a).unwrap_or_else(|_| String::new()),
@@ -203,6 +207,7 @@ pub(crate) fn put(key: &ObjectKey, object: &Object) -> Result<(Place, String), S
         Object::MachineSlots(v) => to(v)?,
         Object::SlotHolder(v) => to(v)?,
         Object::Limit(v) => to(v)?,
+        Object::Health(v) => to(v)?,
         Object::Usage(v) => to(v)?,
         Object::Account(v) => to(v)?,
         Object::Variant(v) => to(v)?,
@@ -290,6 +295,13 @@ pub(crate) fn get(
         ("facts", "limit") => {
             let account: Account = serde_json::from_str(key).map_err(|e| e.to_string())?;
             (ObjectKey::Limit(account), Object::Limit(from::<Limit>(v)?))
+        }
+        ("facts", "account_health") => {
+            let account: Account = serde_json::from_str(key).map_err(|e| e.to_string())?;
+            (
+                ObjectKey::Health(account),
+                Object::Health(from::<::store::core::outage::Health>(v)?),
+            )
         }
         ("facts", "usage") => {
             let account: Account = serde_json::from_str(key).map_err(|e| e.to_string())?;
@@ -546,6 +558,20 @@ mod tests {
                 Object::Limit(Limit {
                     resets_ms: 60_000,
                     opens_ms: 120_000,
+                }),
+            ),
+            (
+                ObjectKey::Health(Account::of("hex", MachineId::new("sto-lat"))),
+                Object::Health(::store::core::outage::Health {
+                    failures: 3,
+                    issues: [IssueId::new("watch", "1"), IssueId::new("watch", "2")].into(),
+                    line: "API Error: 529 overloaded".into(),
+                    retry_ms: Some(600_000),
+                    probe: Some(::store::core::outage::Probe::Issue {
+                        issue: IssueId::new("watch", "1"),
+                        role: Role::Refiner,
+                    }),
+                    agent: Some(AgentId::new("refiner-3")),
                 }),
             ),
             (

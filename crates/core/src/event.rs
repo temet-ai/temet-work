@@ -432,6 +432,15 @@ pub enum Event {
         /// that opens after this, stays.
         opens_ms: u64,
     },
+    /// Admit one recovery start after an account outage cooldown.
+    AccountProbe {
+        /// The failing account.
+        account: crate::model::Account,
+        /// The cooldown this attempt belongs to; stale events change nothing.
+        retry_ms: u64,
+        /// The eligible start, or none when its issue no longer needs it.
+        probe: Option<crate::outage::Probe>,
+    },
     /// An account's runtime reported a usage window with figures the world
     /// did not hold ([`crate::World::usage_news`]): logged by the runner part
     /// from the reading of the account's reader, checked
@@ -1076,6 +1085,7 @@ kinds!(
     AgentNotStarted,
     StoppedAfterReminders,
     LimitReset,
+    AccountProbe,
     UsageRead,
     SessionResumed,
     SessionNotResumed,
