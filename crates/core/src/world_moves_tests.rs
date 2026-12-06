@@ -105,6 +105,10 @@ fn ended(id: &str) -> Event {
 
 fn started(id: &str, role: Role, issue: IssueId, folder: Option<&str>) -> Event {
     Event::AgentStarted {
+        effort: None,
+        brief: None,
+        base: None,
+        issue_text: None,
         agent: agent(id),
         group: group(),
         role,

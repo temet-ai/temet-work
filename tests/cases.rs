@@ -122,6 +122,10 @@ impl Run {
                     .and_then(|i| i.folder.clone());
                 let agent = AgentId::new(format!("{}-{}", role.name(), self.agents));
                 self.apply(Event::AgentStarted {
+                    effort: None,
+                    brief: None,
+                    base: None,
+                    issue_text: None,
                     agent: agent.clone(),
                     group,
                     role,
@@ -176,7 +180,11 @@ impl Run {
             let Effect::Prepare { folder, issue } = p else {
                 unreachable!()
             };
-            self.apply(Event::FolderPrepared { folder, issue });
+            self.apply(Event::FolderPrepared {
+                commit: None,
+                folder,
+                issue,
+            });
         }
         assert!(self.started.contains(&Role::Author), "{:?}", self.started);
         self.apply(Event::PullRequestReady {
@@ -393,7 +401,11 @@ fn case_2_a_python_project_sets_up_each_worktree_before_its_author_and_runs_noth
             .as_deref(),
         Some("uv sync")
     );
-    run.apply(Event::FolderPrepared { folder, issue });
+    run.apply(Event::FolderPrepared {
+        commit: None,
+        folder,
+        issue,
+    });
     assert!(
         run.started.contains(&Role::Author),
         "the author starts once it is set up"
@@ -647,6 +659,10 @@ agents = { refiner = "deep", author = "coder", reviewer = "gem", arbiter = "wide
     );
     // A plan's plain model for the codex author is refused: opus is claude's.
     run.apply(Event::AgentStarted {
+        effort: None,
+        brief: None,
+        base: None,
+        issue_text: None,
         agent: AgentId::new("refiner-9"),
         group: group.clone(),
         role: Role::Refiner,

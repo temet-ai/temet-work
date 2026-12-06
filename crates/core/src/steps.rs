@@ -439,6 +439,11 @@ impl World {
             body,
             again,
             expect,
+            brief,
+            runtime,
+            model,
+            effort,
+            session,
         } = command
         else {
             return Err(format!("{} is not start_step", command.name()));
@@ -449,6 +454,30 @@ impl World {
         }
         seat_refusal(seat.as_deref())?;
         body_refusal(body)?;
+        if let Some(brief) = brief
+            && brief.len() > crate::records::TEXT_BYTES
+        {
+            return Err(format!(
+                "a brief takes at most {} bytes, and this one takes {}",
+                crate::records::TEXT_BYTES,
+                brief.len()
+            ));
+        }
+        for (what, value) in [
+            ("runtime", runtime),
+            ("model", model),
+            ("effort", effort),
+            ("session", session),
+        ] {
+            if let Some(value) = value
+                && value.chars().count() > crate::records::NAME_CHARS
+            {
+                return Err(format!(
+                    "a step's {what} takes at most {} characters",
+                    crate::records::NAME_CHARS
+                ));
+            }
+        }
         let now_ms = self.clock.now_ms;
         // A stage's seats run apart, and so do its session and its check.
         let of_stage = || {
@@ -505,6 +534,14 @@ impl World {
             again: *again,
             was: None,
             body: body.clone(),
+            brief: brief.as_deref().map(crate::records::text_key),
+            runtime: runtime.clone(),
+            model: model.clone(),
+            effort: effort.clone(),
+            session: session.clone(),
+            base: self.base_of(issue, None),
+            issue_text: None,
+            corpus: None,
         })
     }
 
@@ -637,6 +674,14 @@ impl World {
                 step: s.step,
             }),
             body: s.body.clone(),
+            brief: None,
+            runtime: None,
+            model: None,
+            effort: None,
+            session: None,
+            base: None,
+            issue_text: None,
+            corpus: None,
         };
         let mut incoming: Vec<&ImportedStep> = steps.iter().collect();
         incoming.sort_by_key(|s| (s.started_ms, s.step));
@@ -839,6 +884,16 @@ impl World {
             _ => self.leases.remove(&key),
         }
         self.steps.insert(key, step.clone());
+        self.keep_start_texts(
+            &step.issue,
+            step.brief.iter().chain(&step.issue_text).cloned(),
+        );
+        if let Some(corpus) = &step.corpus {
+            let at_ms = self.clock.now_ms;
+            for file in corpus.files().filter(|f| f.kept) {
+                self.keep_text_mark(&step.issue.project, &file.key(), 1, at_ms);
+            }
+        }
     }
 
     /// Keeps every step of `issue` as an import gave them. The lease this
@@ -924,10 +979,30 @@ impl crate::Host {
         if let Some(why) = self.rows_wait(by, command) {
             return refused(why);
         }
-        let events = match self.world().events(by, command) {
+        let mut events = match self.world().events(by, command) {
             Ok(events) => events,
             Err(why) => return refused(why),
         };
+        // A start's texts, the brief and the issue's text at the last sync, go
+        // into the batch before the start that marks them kept. The step names
+        // them by their hash.
+        if let Command::StartStep {
+            brief, issue: on, ..
+        } = command
+        {
+            let mut texts = Vec::new();
+            if let Some(brief) = brief {
+                texts.push((crate::records::text_key(brief), brief.clone()));
+            }
+            let kept = self.issue_text_kept(on);
+            for event in &mut events {
+                if let Event::StepStarted { step } = event {
+                    step.issue_text = kept.as_ref().map(|(key, _)| key.clone());
+                }
+            }
+            texts.extend(kept);
+            self.put_texts(&on.project.clone(), texts, now_ms);
+        }
         let number = match command {
             Command::ChangeStep { step, .. } | Command::EndStep { step, .. } => Some(*step),
             Command::StartStep { .. } => events.iter().find_map(|e| match e {
@@ -936,10 +1011,34 @@ impl crate::Host {
             }),
             _ => None,
         };
+        let mut reads = Vec::new();
         for event in events {
+            if let Event::StepStarted { step } = &event
+                && let Some(runtime) = &step.runtime
+            {
+                reads.push(Effect::ReadCorpus {
+                    ask: Box::new(crate::corpus::Ask {
+                        subject: crate::corpus::Subject::Step {
+                            issue: step.issue.clone(),
+                            step: step.step,
+                        },
+                        project: step.issue.project.clone(),
+                        runtime: runtime.clone(),
+                        machine: step.machine.clone(),
+                        env: Vec::new(),
+                        folder: None,
+                        base: step.base.clone(),
+                    }),
+                });
+            }
             if let Err(why) = self.handle(now_ms, event) {
                 return Some(Err(why));
             }
+        }
+        // The manifest is read once the start is applied and kept; it starts
+        // no agent.
+        if let Err(why) = self.run_effects(now_ms, reads) {
+            return Some(Err(why));
         }
         let w = self.world();
         Some(Ok(Reply::Steps {

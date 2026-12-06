@@ -75,6 +75,10 @@ fn planned(key: &str) -> Event {
 
 fn author_started(agent: &str, key: &str, folder: &str) -> Event {
     Event::AgentStarted {
+        effort: None,
+        brief: None,
+        base: None,
+        issue_text: None,
         agent: AgentId::new(agent),
         group: watch(),
         role: Role::Author,
@@ -644,6 +648,7 @@ fn a_held_worktree_is_removed_only_once_its_issue_is_done_and_its_author_has_end
         sync("3", "Clocks", 1),
         planned("3"),
         Event::FolderPrepared {
+            commit: None,
             folder: ankh_1.clone(),
             issue: issue("3"),
         },

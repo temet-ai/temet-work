@@ -583,6 +583,7 @@ impl World {
                         leaving: false,
                         kind: kind.clone(),
                         prepared: None,
+                        prepared_commit: None,
                         removing: None,
                         switch_back: None,
                         clones: false,
@@ -593,6 +594,7 @@ impl World {
                 // prepared for the issue that owed the switch back.
                 if f.path != *path || f.machine != *machine || f.kind != *kind {
                     f.prepared = None;
+                    f.prepared_commit = None;
                     f.switch_back = None;
                 }
                 f.project = project.clone();
@@ -616,6 +618,7 @@ impl World {
                     // configuration lists it again, and then it is free and
                     // made anew.
                     f.prepared = None;
+                    f.prepared_commit = None;
                     if f.leaving {
                         self.folders.remove(folder);
                     }
@@ -629,13 +632,18 @@ impl World {
                     f.switch_back = None;
                 }
             }
-            Event::FolderPrepared { folder, issue } => {
+            Event::FolderPrepared {
+                folder,
+                issue,
+                commit,
+            } => {
                 // Only for the issue that holds it now: a late report for one
                 // that has let it go is history.
                 if let Some(f) = self.folders.get_mut(folder)
                     && f.holder.as_ref() == Some(issue)
                 {
                     f.prepared = Some(issue.clone());
+                    f.prepared_commit = commit.clone();
                 }
                 // Its author starts once every folder it holds is ready.
                 if let Some(i) = self.issues.get(issue)
@@ -947,6 +955,10 @@ impl World {
                 runtime,
                 model,
                 session_id,
+                effort,
+                brief,
+                base,
+                issue_text,
             } => {
                 if !self.agents.contains_key(agent) {
                     *self.counters.agents.entry(*role).or_default() += 1;
@@ -995,6 +1007,11 @@ impl World {
                         not_started: false,
                         heard: 0,
                         account: None,
+                        effort: effort.clone(),
+                        brief: brief.clone(),
+                        base: base.clone(),
+                        issue_text: issue_text.clone(),
+                        corpus: None,
                         variant: None,
                         used: None,
                         called,
@@ -1002,6 +1019,9 @@ impl World {
                         stopped_idle: false,
                     },
                 );
+                if let Some(id) = issue {
+                    self.keep_start_texts(id, brief.iter().chain(issue_text).cloned());
+                }
                 // The issue's first agent starts it, for the group it was
                 // started for; then it joins that group's open trial, if any.
                 if let Some(id) = issue
@@ -1070,6 +1090,11 @@ impl World {
                         .insert(workflow.issue.clone(), workflow.clone());
                 }
             }
+            Event::CorpusRead {
+                subject,
+                side,
+                half,
+            } => self.keep_corpus(subject, *side, half),
             Event::StepStarted { step }
             | Event::StepChanged { step }
             | Event::StepEnded { step }
@@ -3258,6 +3283,7 @@ impl World {
             if let Some(f) = self.folders.get_mut(&id) {
                 f.holder = None;
                 f.prepared = None;
+                f.prepared_commit = None;
                 out.push(Effect::ReleaseFolder { folder: id });
             }
         }

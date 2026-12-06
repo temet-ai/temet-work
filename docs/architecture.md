@@ -474,7 +474,7 @@ project's stream (`IssueSynced`), so the claimant writes it for every issue of t
 the issue's holder hears it from that daemon. A batch keeps only the rows of the streams the daemon writes (`World::writes`,
 `World::owner`): those it holds, an issue no daemon holds of a project it holds, and a project
 no daemon holds when it holds `global`, as a new one its configuration adds. The rows of each
-stream it gains go whole in its next batch. A store refuses a commit that writes a stream
+stream it gains go whole in its next batch. A text kept by its content (a key that starts with `sha256:`: a brief, an issue's text, an instruction file of a manifest) is claim-free: it has one possible content, so every daemon that writes it writes the same row, and a batch keeps its put whether or not the daemon writes the project's stream, and names no owner for it. A store refuses a commit that writes a stream
 another daemon holds, lapsed or not, and names that daemon.
 
 The claim decides who writes; each stream's version guards a handover. A daemon that takes a

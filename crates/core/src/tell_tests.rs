@@ -36,6 +36,10 @@ fn started_on(id: &str, role: Role, issue: &IssueId, runtime: &str) -> Event {
         runtime: Some(runtime.into()),
         model: None,
         session_id: Some(SESSION.into()),
+        effort: None,
+        brief: None,
+        base: None,
+        issue_text: None,
     }
 }
 
@@ -424,6 +428,10 @@ fn a_tell_from_a_person_another_issues_agent_or_an_investigator_is_refused() {
         runtime: Some("alpha".into()),
         model: None,
         session_id: None,
+        effort: None,
+        brief: None,
+        base: None,
+        issue_text: None,
     });
     let why = w
         .events(

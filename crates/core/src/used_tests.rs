@@ -58,6 +58,10 @@ fn setup() -> Vec<Event> {
 
 fn started(id: &str, role: Role, runtime: &str, model: &str) -> Event {
     Event::AgentStarted {
+        effort: None,
+        brief: None,
+        base: None,
+        issue_text: None,
         agent: agent(id),
         group: GroupId::new("watch"),
         role,

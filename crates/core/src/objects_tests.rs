@@ -25,6 +25,10 @@ fn logs() -> Vec<Vec<Event>> {
     let mut limited = in_review().log;
     limited.extend([
         Event::AgentStarted {
+            effort: None,
+            brief: None,
+            base: None,
+            issue_text: None,
             agent: agent("arbiter-9"),
             group: crate::ids::GroupId::new("watch"),
             role: crate::model::Role::Arbiter,
@@ -289,4 +293,35 @@ fn a_world_started_from_its_objects_is_the_replayed_one() {
         assert_eq!(a.apply_at(1, &next), b.apply_at(1, &next));
         assert_eq!(a, b);
     }
+}
+
+#[test]
+fn a_loop_agents_start_records_its_effort() {
+    let mut w = World::replay(&in_review().log).0;
+    w.apply(&Event::AgentStarted {
+        agent: agent("arbiter-3"),
+        group: crate::ids::GroupId::new("watch"),
+        role: crate::model::Role::Arbiter,
+        issue: Some(twelve()),
+        machine: crate::ids::MachineId::new(crate::world::LOCAL),
+        folder: None,
+        secret_digest: None,
+        runtime: Some("night".into()),
+        model: Some("deep".into()),
+        session_id: Some("vimes-1".into()),
+        effort: Some("high".into()),
+        brief: Some("sha256:abc".into()),
+        base: Some("c0ffee".into()),
+        issue_text: Some("sha256:def".into()),
+    });
+    let a = &w.agents[&agent("arbiter-3")];
+    assert_eq!(a.effort.as_deref(), Some("high"));
+    assert_eq!(a.runtime.as_deref(), Some("night"));
+    assert_eq!(a.model.as_deref(), Some("deep"));
+    assert_eq!(a.session_id.as_deref(), Some("vimes-1"));
+    assert_eq!(a.base.as_deref(), Some("c0ffee"));
+    // The record is an object the store keeps whole, and a world loaded from
+    // the objects holds it.
+    let loaded = World::from_loaded(w.objects(), w.catalog.clone());
+    assert_eq!(loaded.agents[&agent("arbiter-3")], *a);
 }

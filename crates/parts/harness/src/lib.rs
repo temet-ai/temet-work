@@ -34,7 +34,8 @@ pub use temet_work_core::launch::Launch;
 pub use temet_work_core::variants::{Do, Piece, Place, Variant};
 
 /// The core types this contract uses, re-exported so services need no other crate.
-pub use temet_work_core::ids::{AgentId, IssueId};
+pub use temet_work_core::corpus::{Ask, Dir, Rule, Spec, Subject};
+pub use temet_work_core::ids::{AgentId, IssueId, MachineId, ProjectId};
 pub use temet_work_core::launch::{
     BIN_VAR, Brief, InputBox, InputCheck, Program, Resume, ResumeRun,
 };
@@ -109,6 +110,15 @@ pub trait Harness: Send {
     /// changes nothing else. The default does nothing.
     fn trust(&self, _folder: &Path, _home: &Path) -> Result<(), String> {
         Ok(())
+    }
+
+    /// What this runtime loads, for the manifest of the corpus a step or an
+    /// agent runs under (temet-work#385): its config folder as the start
+    /// program names it, and the rules for the instruction files in the
+    /// config and work folders. The default loads nothing the daemon knows
+    /// of, so no manifest is read.
+    fn corpus(&self, _ask: &temet_work_core::corpus::Ask) -> temet_work_core::corpus::Spec {
+        temet_work_core::corpus::Spec::default()
     }
 
     /// The program that does what [`Harness::trust`] does, run on the machine
@@ -362,6 +372,9 @@ impl Harness for Shared {
     }
     fn takes_session_id(&self) -> bool {
         self.0.takes_session_id()
+    }
+    fn corpus(&self, ask: &temet_work_core::corpus::Ask) -> temet_work_core::corpus::Spec {
+        self.0.corpus(ask)
     }
     fn usage(&self, session: &Session) -> Option<Reading> {
         self.0.usage(session)
@@ -931,6 +944,61 @@ impl Harnesses {
         }
     }
 
+    /// Answers a corpus read: the runtime's own rules ([`Harness::corpus`])
+    /// turned into the read of each half, or into a half that says why it was
+    /// not read. A runtime this build lacks, and one that loads nothing the
+    /// daemon knows of, give nothing. It starts no agent and does no I/O.
+    fn read_corpus(&self, ask: &temet_work_core::corpus::Ask) -> Outcome {
+        use temet_work_core::Event;
+        use temet_work_core::corpus::{Half, Side};
+        let Ok(runtime) = self.runtime(&ask.runtime) else {
+            return Outcome::done();
+        };
+        let spec = runtime.corpus(ask);
+        let mut events = Vec::new();
+        let mut effects = Vec::new();
+        if !spec.config.is_empty() {
+            match spec.dir {
+                Some(dir) => effects.push(Effect::ReadConfig {
+                    subject: ask.subject.clone(),
+                    project: ask.project.clone(),
+                    machine: ask.machine.clone(),
+                    dir,
+                    rules: spec.config,
+                }),
+                None => events.push(Event::CorpusRead {
+                    subject: ask.subject.clone(),
+                    side: Side::Config,
+                    half: Half {
+                        from: "no config folder".into(),
+                        files: Vec::new(),
+                        why: Some("the runtime names no config folder".into()),
+                    },
+                }),
+            }
+        }
+        if !spec.work.is_empty() {
+            match &ask.base {
+                Some(commit) => effects.push(Effect::ReadWork {
+                    subject: ask.subject.clone(),
+                    project: ask.project.clone(),
+                    commit: commit.clone(),
+                    rules: spec.work,
+                }),
+                None => events.push(Event::CorpusRead {
+                    subject: ask.subject.clone(),
+                    side: Side::Work,
+                    half: Half {
+                        from: "no base commit".into(),
+                        files: Vec::new(),
+                        why: Some("no base commit is known for the work folder".into()),
+                    },
+                }),
+            }
+        }
+        Outcome::Done { events, effects }
+    }
+
     /// The ids of the harnesses in this build.
     pub fn ids(&self) -> Vec<&'static str> {
         self.adapters.iter().map(|a| a.id()).collect()
@@ -1111,6 +1179,9 @@ impl Part for Harnesses {
     /// the runtime the loop chose for it ([`Brief::runtime`]), else this build's
     /// default.
     fn carry_out(&mut self, effect: &Effect, world: &World, _now_ms: u64) -> Outcome {
+        if let Effect::ReadCorpus { ask } = effect {
+            return self.read_corpus(ask);
+        }
         let (group, role, issue, folder) = match effect {
             Effect::StartAgent {
                 group,
@@ -1586,6 +1657,10 @@ mod tests {
             runtime: Some(runtime.into()),
             model: None,
             session_id: None,
+            effort: None,
+            brief: None,
+            base: None,
+            issue_text: None,
         };
         world.apply(&started("refiner-1", "reads", "lancre"));
         world.apply(&started("refiner-2", "reads", "lancre"));
@@ -1696,6 +1771,10 @@ mod tests {
                 runtime: Some(runtime.into()),
                 model: None,
                 session_id,
+                effort: None,
+                brief: None,
+                base: None,
+                issue_text: None,
             };
         world.apply_at(
             1_795_000_000_000,
@@ -1818,6 +1897,10 @@ mod tests {
                 runtime: None,
                 model: None,
                 session_id: Some(SESSION.into()),
+                effort: None,
+                brief: None,
+                base: None,
+                issue_text: None,
             },
             Event::AgentChanged {
                 agent: AgentId::new("author-1"),
@@ -3065,6 +3148,10 @@ mod account_tests {
             runtime: Some("hex".into()),
             model: None,
             session_id: Some("s-1".into()),
+            effort: None,
+            brief: None,
+            base: None,
+            issue_text: None,
         });
         world.apply(&Event::AgentAccount {
             agent: author.clone(),
@@ -3119,6 +3206,10 @@ mod account_tests {
             runtime: Some("hex".into()),
             model: None,
             session_id: Some("1b4e28ba-2fa1-41d2-883f-0016d3cca427".into()),
+            effort: None,
+            brief: None,
+            base: None,
+            issue_text: None,
         });
         world.apply(&Event::AgentAccount {
             agent: author.clone(),
@@ -3161,6 +3252,154 @@ mod account_tests {
         };
         for p in [program, check, resumed] {
             assert_eq!(var(p), ["/home/vimes/.hex-home"], "{:?}", p.argv);
+        }
+    }
+}
+
+#[cfg(test)]
+mod corpus_tests {
+    use super::*;
+    use temet_work_core::Event;
+    use temet_work_core::corpus::{Ask, Dir, Rule, Side, Spec, Subject};
+    use temet_work_core::ids::{MachineId, ProjectId};
+
+    /// A runtime that loads the files its spec names.
+    struct Loads(&'static str, Spec);
+
+    impl Harness for Loads {
+        fn id(&self) -> &'static str {
+            self.0
+        }
+        fn program(&self, brief: &Brief) -> Program {
+            FakeHarness.program(brief)
+        }
+        fn corpus(&self, _ask: &Ask) -> Spec {
+            self.1.clone()
+        }
+    }
+
+    fn spec() -> Spec {
+        Spec {
+            dir: Some(Dir::Home(".night".into())),
+            config: vec![Rule::at("", "NIGHT.md")],
+            work: vec![Rule::below("rules", "*.md")],
+        }
+    }
+
+    fn ask(runtime: &str, base: Option<&str>) -> Effect {
+        Effect::ReadCorpus {
+            ask: Box::new(Ask {
+                subject: Subject::Step {
+                    issue: IssueId::new("ankh-morpork/watch", "12"),
+                    step: 2,
+                },
+                project: ProjectId::new("ankh-morpork/watch"),
+                runtime: runtime.into(),
+                machine: MachineId::new("pseudopolis"),
+                env: Vec::new(),
+                folder: None,
+                base: base.map(String::from),
+            }),
+        }
+    }
+
+    fn part(spec: Spec) -> Harnesses {
+        let mut part = Harnesses::default();
+        part.add(Box::new(FakeHarness));
+        part.add(Box::new(Loads("night", spec)));
+        part
+    }
+
+    fn subject() -> Subject {
+        Subject::Step {
+            issue: IssueId::new("ankh-morpork/watch", "12"),
+            step: 2,
+        }
+    }
+
+    #[test]
+    fn a_read_gives_the_read_of_each_half_with_the_runtimes_rules() {
+        let mut part = part(spec());
+        let Outcome::Done { events, effects } =
+            part.carry_out(&ask("night", Some("abc123")), &World::default(), 0)
+        else {
+            panic!("not done");
+        };
+        assert!(events.is_empty(), "{events:?}");
+        assert_eq!(
+            effects,
+            vec![
+                Effect::ReadConfig {
+                    subject: subject(),
+                    project: ProjectId::new("ankh-morpork/watch"),
+                    machine: MachineId::new("pseudopolis"),
+                    dir: Dir::Home(".night".into()),
+                    rules: vec![Rule::at("", "NIGHT.md")],
+                },
+                Effect::ReadWork {
+                    subject: subject(),
+                    project: ProjectId::new("ankh-morpork/watch"),
+                    commit: "abc123".into(),
+                    rules: vec![Rule::below("rules", "*.md")],
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn no_base_commit_gives_a_work_half_that_says_why() {
+        let mut part = part(spec());
+        let Outcome::Done { events, effects } =
+            part.carry_out(&ask("night", None), &World::default(), 0)
+        else {
+            panic!("not done");
+        };
+        assert_eq!(effects.len(), 1, "{effects:?}");
+        assert!(matches!(effects[0], Effect::ReadConfig { .. }));
+        let [Event::CorpusRead { side, half, .. }] = events.as_slice() else {
+            panic!("{events:?}");
+        };
+        assert_eq!(*side, Side::Work);
+        assert_eq!(half.from, "no base commit");
+        assert!(half.files.is_empty());
+        assert_eq!(
+            half.why.as_deref(),
+            Some("no base commit is known for the work folder")
+        );
+    }
+
+    #[test]
+    fn no_config_folder_gives_a_config_half_that_says_why() {
+        let mut part = part(Spec {
+            dir: None,
+            ..spec()
+        });
+        let Outcome::Done { events, effects } =
+            part.carry_out(&ask("night", Some("abc123")), &World::default(), 0)
+        else {
+            panic!("not done");
+        };
+        assert!(matches!(effects.as_slice(), [Effect::ReadWork { .. }]));
+        let [Event::CorpusRead { side, half, .. }] = events.as_slice() else {
+            panic!("{events:?}");
+        };
+        assert_eq!(*side, Side::Config);
+        assert_eq!(
+            half.why.as_deref(),
+            Some("the runtime names no config folder")
+        );
+    }
+
+    #[test]
+    fn a_runtime_that_loads_nothing_and_one_this_build_lacks_give_nothing() {
+        let mut part = part(Spec::default());
+        for runtime in ["night", "fake", "elsewhere"] {
+            let Outcome::Done { events, effects } =
+                part.carry_out(&ask(runtime, Some("abc123")), &World::default(), 0)
+            else {
+                panic!("{runtime} is not done");
+            };
+            assert!(events.is_empty() && effects.is_empty(), "{runtime}");
         }
     }
 }

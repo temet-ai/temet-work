@@ -118,6 +118,10 @@ impl Run {
             .then(|| self.w.issues[issue].folder.clone())
             .flatten();
         self.apply(Event::AgentStarted {
+            effort: None,
+            brief: None,
+            base: None,
+            issue_text: None,
             agent: agent.clone(),
             group,
             role,

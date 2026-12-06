@@ -75,6 +75,30 @@ pub struct Text {
     pub text: Option<String>,
 }
 
+/// What a text's key starts with when the daemon keeps it by its content: a
+/// brief, an issue's text, an instruction file. Such a key is the daemon's
+/// own; `keep_text` refuses it.
+pub const CONTENT_PREFIX: &str = "sha256:";
+
+/// The key a text is kept under by its content: [`CONTENT_PREFIX`] and the 64
+/// hex digits of the SHA-256 of its bytes (71 characters, which
+/// [`name_refusal`] allows).
+pub fn text_key(text: &str) -> String {
+    key_of(&crate::corpus::hash_of(text.as_bytes()))
+}
+
+/// The key of the text whose SHA-256 is `sha256`, in hex.
+pub fn key_of(sha256: &str) -> String {
+    format!("{CONTENT_PREFIX}{sha256}")
+}
+
+/// Whether `key` is a text kept by its content. Its one possible content
+/// makes every daemon that writes it write the same row, so no claim covers
+/// it ([`crate::Host::take_batch`]).
+pub fn claim_free(key: &ObjectKey) -> bool {
+    matches!(key, ObjectKey::Text(_, key) if key.starts_with(CONTENT_PREFIX))
+}
+
 /// The stream a record or text of `project` is written on: the project's, or
 /// the global stream for the machine's own.
 pub fn stream_of(project: &ProjectId) -> Stream {
@@ -268,6 +292,12 @@ impl World {
                 self.record_write_refusal("keep_text", by, project)?;
                 if let Some(why) = name_refusal("key", key) {
                     return Err(why);
+                }
+                if key.starts_with(CONTENT_PREFIX) {
+                    return Err(format!(
+                        "keys that start with {CONTENT_PREFIX} are the daemon's own texts, kept by \
+                         their content"
+                    ));
                 }
                 if text.len() > TEXT_BYTES {
                     return Err(format!(

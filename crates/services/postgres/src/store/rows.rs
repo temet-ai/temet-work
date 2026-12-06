@@ -595,6 +595,14 @@ mod tests {
             (
                 ObjectKey::Step(twelve.clone(), 3),
                 Object::Step(IssueStep {
+                    model: None,
+                    brief: None,
+                    runtime: None,
+                    effort: None,
+                    session: None,
+                    base: None,
+                    issue_text: None,
+                    corpus: None,
                     issue: twelve.clone(),
                     step: 3,
                     stage: "review".into(),

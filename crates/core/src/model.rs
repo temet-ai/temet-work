@@ -659,6 +659,24 @@ pub struct Agent {
     /// later, since its session's files are in that folder.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub account: Option<AgentAccount>,
+    /// The effort its brief named; none when it named none, and in older logs.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub effort: Option<String>,
+    /// The key of the launch text it started with, kept whole in `texts`; none
+    /// for an agent on no issue, and in older logs.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub brief: Option<String>,
+    /// The commit its work started from: its folder's, or the pull request's
+    /// head ([`crate::World::base_of`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub base: Option<String>,
+    /// The key of its issue's text at the start, kept whole in `texts`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub issue_text: Option<String>,
+    /// The instruction files its runtime loaded ([`crate::corpus`]); none
+    /// until a read gives them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub corpus: Option<crate::corpus::Corpus>,
     /// The corpus variant it was started under ([`crate::Event::AgentVariant`]),
     /// as digests and never text; none for an agent started with its corpus
     /// as it is, and in older logs. A resume carries on only under the same one.
@@ -1142,6 +1160,11 @@ pub struct Folder {
     /// person made, which must exist.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub clones: bool,
+    /// The commit the folder's HEAD was at when it was prepared for
+    /// [`Self::prepared`] ([`crate::event::Event::FolderPrepared`]); none when
+    /// the part did not report it, and once the folder is let go.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prepared_commit: Option<String>,
 }
 
 impl Folder {
@@ -1722,6 +1745,34 @@ pub struct IssueStep {
     pub was: Option<WasStep>,
     /// The client's own fields, as it sent and changed them.
     pub body: serde_json::Map<String, serde_json::Value>,
+    /// The key of the stage brief the step started with, kept whole in `texts`
+    /// ([`crate::records::text_key`]); none when the client sent none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub brief: Option<String>,
+    /// The runtime the step ran under, as the client named it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub runtime: Option<String>,
+    /// The model it ran.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    /// The effort it ran at.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub effort: Option<String>,
+    /// The runtime's session id, which injected instruction blocks join on.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session: Option<String>,
+    /// The commit its work folder started from, as the daemon knew it
+    /// ([`crate::World::base_of`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub base: Option<String>,
+    /// The key of the issue's text at the start, the last sync's, kept whole
+    /// in `texts`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub issue_text: Option<String>,
+    /// The instruction files its runtime loaded, by path, hash and size
+    /// ([`crate::corpus`]); none until a read gives them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub corpus: Option<crate::corpus::Corpus>,
 }
 
 impl IssueStep {

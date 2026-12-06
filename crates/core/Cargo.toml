@@ -15,6 +15,9 @@ toml.workspace = true
 # The schema of the core types a family's contract carries (Brief, Program,
 # Takes, Reading and the ids). A derive library: no I/O.
 schemars.workspace = true
+# The SHA-256 key a text kept by its content is stored under (`records::text_key`):
+# pure computation, no I/O.
+sha2.workspace = true
 
 [lints]
 workspace = true

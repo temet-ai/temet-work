@@ -114,6 +114,10 @@ fn by(agent: &str) -> AgentId {
 /// An agent started with no issue, as an investigator is.
 fn investigator(agent: &str) -> Event {
     Event::AgentStarted {
+        effort: None,
+        brief: None,
+        base: None,
+        issue_text: None,
         agent: AgentId::new(agent),
         group: GroupId::new("watch"),
         role: Role::Investigator,
@@ -130,6 +134,10 @@ fn investigator(agent: &str) -> Event {
 /// An agent of `group` started on `on`.
 fn started_on(agent: &str, group: &str, role: Role, on: IssueId) -> Event {
     Event::AgentStarted {
+        effort: None,
+        brief: None,
+        base: None,
+        issue_text: None,
         agent: AgentId::new(agent),
         group: GroupId::new(group),
         role,

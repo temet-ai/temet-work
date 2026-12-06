@@ -983,6 +983,7 @@
     "id",
     "is_default",
     "input_check",
+    "corpus",
     "resumes"
   ],
   "reply": {

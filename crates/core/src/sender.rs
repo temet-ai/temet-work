@@ -274,6 +274,10 @@ mod tests {
 
     fn started(id: &str, role: Role, digest: Option<Digest>) -> Event {
         Event::AgentStarted {
+            effort: None,
+            brief: None,
+            base: None,
+            issue_text: None,
             agent: AgentId::new(id),
             group: GroupId::new("watch"),
             role,
