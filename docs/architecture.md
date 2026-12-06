@@ -235,8 +235,7 @@ restart with no state for the terminal yet, shows `unknown` (`AgentState::Unknow
 working; an agent in any other state keeps it. Nothing is typed into an unknown agent, it is
 neither reminded nor stopped, and once it has been unknown for three times `remind_after`,
 timed from when its state word last changed, it is listed under Problems. A stop that fails, as when the terminal
-service cannot be reached or a request times out, is tried again once a minute has passed since the
-last try, with no further reminder, and is listed under Problems while it keeps failing; no fresh
+service cannot be reached or a request times out, is tried again after one minute, doubling after each failure up to thirty minutes, with no further reminder, and is listed under Problems while it keeps failing; no fresh
 agent starts while the old one runs. A stop answered with the terminal gone or unknown ends the
 agent. Before that stop the runner part reads the latest status its runner holds for the agent's
 terminal: when the runner already reports the program lost, as when the loss arrived after the
@@ -282,19 +281,23 @@ No second arbiter starts as long as one whose stop failed still runs. The daemon
 round to stop one that has ruled, since nothing reminds it, and starts a fresh one once it has
 ended. An approval by ruling is not replaced while the checks run. The author and reviewer stop once the issue's last pull request merges.
 
+Failed terminal starts, folder preparation, switch-back and worktree removal also wait one minute, then double the wait after each consecutive failure, capped at thirty minutes. A successful operation clears its failure count. Problems names the operation, failure count and next attempt time; preparing a folder also names its issue. These counters are in memory and reset when the daemon restarts.
+
+Periodic usage, account-limit and disk read errors also back off from one minute to thirty minutes; failed sign-in checks back off from ten to thirty minutes. Each exposes its last error, consecutive count and next attempt time under Problems. A successful read restores the normal cadence. These retry counters stay in memory.
+
 Any stop the loop asks for that fails, such as the author's and reviewer's after the merge, an
 agent's on an issue closed in its tracker or a refiner's once its plan is in, is tried again by the
-runner part a minute after the last try. It is tried until it works or the runner answers that
+runner part after one minute, doubling after each failure up to thirty minutes. It is tried until it works or the runner answers that
 the terminal is gone or unknown, and the agent is then reported ended. As at the stop after a last
 reminder, a loss reported once a refused try may have reached the runner is an ordinary end. The
 tries stop when the agent's issue waits on it again, as on a reviewer whose stop failed after a
 pull request was closed and that has since heard the next round: the loop has put it back to work.
-When the loop asks for the same stop before that minute is up, the answer is the last try's reason
+When the loop asks for the same stop before the retry is due, the answer is the last try's reason
 and nothing is tried. While the stop fails, Problems lists `stop AGENT`, with the reason the runner
 part gave the last time the loop asked for that stop. The loop asks again after each batch for an agent
 whose step is over for good (below), so for such an agent the reason is the latest try's. For any
 other, such as a reviewer stopped for a closed pull request while its issue is being fixed, it
-stays the reason of the first try while the runner part keeps trying once a minute. The line goes
+stays the reason of the first try while the runner part keeps trying with increasing delays. The line goes
 once the agent has ended, whatever ended it.
 
 A replay at start drops effects, so a stop that failed or was lost to a restart is asked for again:
@@ -382,7 +385,7 @@ merges the rest and is closed.
 A person can also stop one agent (`temet-work stop AGENT`) and let its issue go on
 (`temet-work start ISSUE`; `docs/commands.md`, "Stopping one agent"). Each is an event, so a
 restart keeps it. The stop asks the runner part to stop the agent's terminal, which it
-tries again a minute after a try that fails, as it does the loop's own stops; the loop asks
+retries with increasing delays after a failure, as it does the loop's own stops; the loop asks
 again after each batch until the agent ends, after the start too. Nothing waits on the agent
 (`World::waiting_on`), so its end uses no start, and nothing is typed into it. Until a person
 starts its issue, `World::apply` drops any effect that would start an agent on the issue, and
