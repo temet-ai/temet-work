@@ -298,3 +298,7 @@ and authentication rules. Message-only resumes receive a new agent id and secret
 keeping the prior session id; the secret is never included in the message or view.
 
 Failed extension and tmux feed polls keep an in-memory failure count and retry deadline. Their Problems lines include the count and wait; polling failures back off up to one minute. Failed merge calls keep an in-memory per-issue count and next attempt, exposed under Problems, with waits up to thirty minutes. Success resets these counters; daemon restart clears them.
+
+The runner keeps consecutive failure counts and retry deadlines in memory for terminal starts and stops, folder preparation, switch-back and removal. Problems exposes the operation, existing failure reason, count and next attempt time. These counters are not written to the event store and reset on daemon restart.
+
+Periodic usage, account-limit and disk read errors also back off from one minute to thirty minutes; failed sign-in checks back off from ten to thirty minutes. Each exposes its last error, consecutive count and next attempt time under Problems. A successful read restores the normal cadence. These retry counters stay in memory.
