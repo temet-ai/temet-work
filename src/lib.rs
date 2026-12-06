@@ -215,10 +215,14 @@ fn harnesses_with(extensions: &ext::Extensions) -> Result<harness::Harnesses, St
     part.add(Box::new(claude::harness::Claude));
     #[cfg(feature = "harness-claude")]
     part.add_reader(Box::new(claude::harness::Claude));
+    #[cfg(feature = "harness-claude")]
+    part.add_corpus(Box::new(claude::harness::Claude));
     #[cfg(feature = "harness-codex")]
     part.add(Box::new(codex::harness::Codex));
     #[cfg(feature = "harness-codex")]
     part.add_reader(Box::new(codex::harness::Codex));
+    #[cfg(feature = "harness-codex")]
+    part.add_corpus(Box::new(codex::harness::Codex));
     #[cfg(feature = "harness-gemini")]
     part.add(Box::new(gemini::harness::Gemini));
     #[cfg(feature = "harness-opencode")]
@@ -261,6 +265,73 @@ pub fn signed_in(runtime: &str) -> Result<temet_work_core::launch::SignIn, Strin
     #[cfg(feature = "harness")]
     {
         harnesses().signed_in(runtime)
+    }
+    #[cfg(not(feature = "harness"))]
+    {
+        Err(format!(
+            "no runtime \"{runtime}\" in this build: it was built without runtimes"
+        ))
+    }
+}
+
+/// Builds the config folder `dest` for a session that runs a corpus variant,
+/// on this machine, as the first program of its start does
+/// (`temet-work corpus-folder RUNTIME DEST`). The variant's pieces are the JSON
+/// in `TEMET_WORK_VARIANT`, the login folder it is built from is
+/// `TEMET_WORK_CORPUS_BASE` (empty: the runtime's own folder under `HOME`) and
+/// the work folder its work pieces are for is `TEMET_WORK_CORPUS_WORK`.
+///
+/// Then it asks the runtime, in a child process of its own, whether the folder
+/// is signed in, with the runtime's account variable set to `dest`: the
+/// variable that carries a sign-in into a folder that holds none is the
+/// runtime's own and not all documented, so a build that cannot sign in fails
+/// its start with the reason, and never runs a session signed out.
+#[cfg_attr(not(feature = "harness"), allow(unused_variables))]
+pub fn build_variant(runtime: &str, dest: &Path) -> Result<(), String> {
+    #[cfg(feature = "harness")]
+    {
+        let var = |name: &str| std::env::var(name).ok().filter(|v| !v.is_empty());
+        let pieces: Vec<harness::Piece> = match std::env::var(harness::VARIANT_VAR) {
+            Ok(json) => serde_json::from_str(&json).map_err(|e| {
+                format!("{} is not the variant's pieces: {e}", harness::VARIANT_VAR)
+            })?,
+            Err(_) => return Err(format!("{} is not set", harness::VARIANT_VAR)),
+        };
+        let home = var("HOME").ok_or("HOME is not set")?;
+        let base = harness::corpus::Base {
+            folder: var(harness::CORPUS_BASE_VAR).map(std::path::PathBuf::from),
+            home: std::path::PathBuf::from(home),
+        };
+        let work = var(harness::CORPUS_WORK_VAR).map(std::path::PathBuf::from);
+        let part = harnesses();
+        part.build_variant(runtime, dest, &base, &pieces, work.as_deref())?;
+        let Some(account_var) = part.account_var_of(runtime) else {
+            return Ok(());
+        };
+        let exe = std::env::current_exe().map_err(|e| format!("cannot find myself: {e}"))?;
+        let out = std::process::Command::new(exe)
+            .args(["signed-in", runtime])
+            .env(&account_var, dest)
+            .stdin(std::process::Stdio::null())
+            .output()
+            .map_err(|e| format!("cannot check the sign-in of {}: {e}", dest.display()))?;
+        let said: temet_work_core::launch::SignIn =
+            serde_json::from_slice(&out.stdout).map_err(|_| {
+                format!(
+                    "cannot check the sign-in of {}: {}",
+                    dest.display(),
+                    String::from_utf8_lossy(&out.stderr).trim()
+                )
+            })?;
+        if said.signed_in {
+            Ok(())
+        } else {
+            Err(format!(
+                "the variant folder {} is not signed in{}",
+                dest.display(),
+                said.why.map_or_else(String::new, |w| format!(": {w}"))
+            ))
+        }
     }
     #[cfg(not(feature = "harness"))]
     {
@@ -485,6 +556,7 @@ pub fn start_after(
     };
     world.readers = Some(path.with_file_name("readers"));
     world.worktrees = Some(path.with_file_name("worktrees"));
+    world.variant_folders = Some(path.with_file_name("variants"));
     let mut host = Host::new(world, parts);
     if from_store {
         host.rows_left_in_store();

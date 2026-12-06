@@ -2300,9 +2300,15 @@ impl Runners {
             agent: launch.agent.clone(),
             account,
         });
+        // The variant it runs, by digests and never its text, in the same batch.
+        let variant = launch.variant.as_ref().map(|v| Event::AgentVariant {
+            agent: launch.agent.clone(),
+            variant: temet_work_core::variants::VariantUsed::of(v),
+        });
         Outcome::Later {
             events: std::iter::once(started)
                 .chain(under)
+                .chain(variant)
                 .chain(not_resumed)
                 .collect(),
             work,
@@ -4187,6 +4193,88 @@ mod tests {
         assert_eq!(
             (agent.runtime.as_deref(), agent.model.as_deref()),
             (Some("hex"), Some("octavo"))
+        );
+    }
+
+    #[test]
+    fn a_launch_with_a_variant_starts_recorded_with_its_variant() {
+        use temet_work_core::model::AgentAccount;
+        use temet_work_core::variants::{Do, Piece, Place, Variant, VariantUsed, digest};
+        let secret = "Sam Vimes' rules, which the record never holds";
+        let variant = Variant {
+            id: "lamp".into(),
+            pieces: vec![Piece {
+                place: Place::Config,
+                path: "rules/vimes.md".into(),
+                action: Do::Replace,
+                text: Some(secret.into()),
+            }],
+        };
+        let start = |variant: Option<Variant>, account: bool| {
+            let w = world();
+            let mut part = runners();
+            let mut launch = w
+                .launch(
+                    &GroupId::new("watch"),
+                    Role::Author,
+                    &IssueId::new("ankh", "1"),
+                    Some(&FolderId::new("f1")),
+                )
+                .expect("launch");
+            launch.variant = variant;
+            launch.account = account.then(|| AgentAccount {
+                name: "work".into(),
+                folder: "/home/vimes/.hex-work".into(),
+            });
+            let run = Effect::Run {
+                launch: Box::new(launch),
+                runtime: "hex".into(),
+                program: Program {
+                    argv: vec!["cat".into()],
+                    env: vec![],
+                },
+                before: None,
+                resume: None,
+            };
+            let Outcome::Done { events, .. } = carry(&mut part, &run, &w) else {
+                panic!("not started");
+            };
+            (w, events)
+        };
+
+        // One batch: the start, the account, then the variant by its digests.
+        let (mut w, events) = start(Some(variant.clone()), true);
+        let [
+            Event::AgentStarted { .. },
+            Event::AgentAccount { .. },
+            Event::AgentVariant { variant: used, .. },
+        ] = events.as_slice()
+        else {
+            panic!("{events:?}");
+        };
+        assert_eq!(used.id, "lamp");
+        assert_eq!(
+            used.pieces[0].digest.as_deref(),
+            Some(digest(secret).as_str())
+        );
+        assert!(!format!("{events:?}").contains("Vimes"), "{events:?}");
+        for e in &events {
+            w.apply(e);
+        }
+        let agent = w.agents.values().next().expect("started");
+        assert_eq!(agent.variant, Some(VariantUsed::of(&variant)));
+        assert_eq!(
+            agent.account.as_ref().map(|a| a.name.as_str()),
+            Some("work")
+        );
+
+        // None gives no AgentVariant.
+        let (_, events) = start(None, true);
+        assert!(
+            events
+                .iter()
+                .all(|e| !matches!(e, Event::AgentVariant { .. })),
+            "{events:?}"
         );
     }
 

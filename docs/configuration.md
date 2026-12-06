@@ -587,10 +587,124 @@ in: ...`. A check that could not be made, as on a machine that cannot be reached
 `cannot check the sign-in` and why. An account that is not signed in is still taken; its
 agent stops at the runtime's sign-in screen and is reminded and replaced like any idle agent.
 
+### Variants
+
+The corpus a session runs under is everything its runtime loads: the instruction files and
+settings in its config folder, the project's files in its work folder, and the stage brief
+temet-work writes. A `[[variant]]` changes some of it for the sessions that run it and for no
+other: each `[[variant.piece]]` adds to, replaces or withholds one file or one passage. The
+`variant` setting names the variant a role runs, at every level and per role, as `account`
+names accounts ("Variants" in `docs/settings.md`); a value naming a variant the file does not
+declare is refused. Plugins and MCP servers are not part of it, and nor are the blocks mike
+injects.
+
+```toml
+# ~/.config/temet-work/config.toml
+[[variant]]
+id = "lean"  # a short name the variant setting uses
+
+[[variant.piece]]
+in = "config"  # where the piece applies: config (the config folder of the session), work (the work folder) or brief (a passage of the stage brief)
+path = "rules/vimes.md"  # a path relative to that folder, or, for the brief, a passage: choices, notes, review, heard, project:ID, rules or end
+do = "withhold"  # add, replace or withhold
+
+[[variant.piece]]
+in = "work"  # where the piece applies: config (the config folder of the session), work (the work folder) or brief (a passage of the stage brief)
+path = "AGENTS.md"  # a path relative to that folder, or, for the brief, a passage: choices, notes, review, heard, project:ID, rules or end
+do = "replace"  # add, replace or withhold
+text = "Read the issue, change what it names, stop."  # the text an add or replace puts in, inline; give this or from
+
+[settings.author]
+variant = "lean"  # the [[variant]] an agent runs: pieces of its instructions added, replaced or withheld for that agent alone
+```
+
+A piece of the brief names a passage, and `from` reads its text from a file:
+
+```toml
+[[variant.piece]]
+in = "brief"
+path = "end"
+do = "add"
+from = "/home/vimes/variants/end.md"
+```
+
+An `add` or `replace` takes exactly one of `text` and `from`, a whole path to a file on this
+machine whose text is read each time the machine file is read; a `withhold` takes neither. A
+variant's text is held to 100 KiB in all. Each path takes one piece; combine
+several additions in that piece's text. A file that cannot be read refuses
+the variant, so its instructions or settings cannot be silently discarded.
+
+**Config pieces** (`in = "config"`) change the session's config folder. temet-work builds a
+folder for that one session, under `variants/` beside the event log: the login folder with
+the variant applied. Everything at its top level is a link to the login folder's entry,
+except `settings.json` and `.claude.json` (Claude Code) or `config.toml` (Codex), which are
+copies, so that a write by the runtime or by the trust step lands in the copy. The person's own
+files and the login folder are never changed. An `add` to a file the login folder holds puts
+the text after it. The folders a session writes its transcripts in, `projects` and `sessions`,
+are always links to the login folder's, which is made empty there when it has none; a config
+piece at or under `projects/` or `sessions/` is refused when the file is read, and so is a piece
+that names a sign-in file (`.credentials.json`, `auth.json`) or a path with `..`. The folders
+are removed 30 days after their last change.
+
+**Credentials** are never copied. Claude Code reads and refreshes its login in the login folder
+through `CLAUDE_SECURESTORAGE_CONFIG_DIR`, set in every program of the session, since it
+refuses a linked `.credentials.json` and replaces the file on each token refresh. Codex's
+`auth.json` is a link to the login folder's, and the variant's `config.toml` sets
+`cli_auth_credentials_store = "file"` so that Codex never reads a keyring entry; a login kept in
+the keyring is refused, saying so. Every build asks the runtime whether the new folder is
+signed in (`claude auth status`, `codex login status`) and a start where it is not fails, with
+the reason under Problems.
+
+**The login folder** is the account's folder under an `[[account]]`. Without one it is the
+folder the runtime's variable names for the session (`CLAUDE_CONFIG_DIR` from the daemon's
+environment), else `~/.claude` for Claude Code; Codex without an account always uses
+`~/.codex`. The folder the variant builds from, the one the sign-in is read in and the one the
+usage readings are kept for are that one folder. To use another folder, declare an
+`[[account]]`.
+
+**Work pieces** (`in = "work"`) never change the work folder: a variant's text reaches no
+commit, and the folder's own files stay as they are.
+
+- Claude Code: withholding or replacing a project memory file (`AGENTS.md`, `CLAUDE.md`,
+  `CLAUDE.local.md`, `.claude/rules/…`) lists its path in `claudeMdExcludes` in the variant's
+  `settings.json`; replacing or adding writes the text as a user rule,
+  `rules/temet-variant/<path>.md`. A project skill replaced or added is a skill of the variant
+  folder; an added project agent is an agent there. Withholding or replacing a project agent,
+  withholding a project skill and any other path are refused, since a project's agents
+  outrank the user's.
+- Codex: only `AGENTS.md`. Withholding or replacing it sets `project_doc_max_bytes = 0`,
+  which turns off every project doc, nested `AGENTS.md` files and project `AGENTS.override.md`
+  files too. Replacing or adding writes `AGENTS.override.md` in the variant's `CODEX_HOME`: the
+  login folder's global text (its `AGENTS.override.md` when that is not empty, else its
+  `AGENTS.md`), then the piece's text. Codex loads only the first of those two files that is
+  not empty, so a work piece on `AGENTS.md` together with a config piece on `AGENTS.md` or
+  `AGENTS.override.md` is refused, and so is a config piece that adds to or replaces `AGENTS.md`
+  where the login folder's `AGENTS.override.md` is not empty. A variant that needs both is two
+  variants. Each alone builds.
+- A runtime that takes no corpus pieces (Gemini CLI, opencode and extensions) fails the start of
+  a session whose variant has a config or work piece, naming the piece.
+- The variant's folder is the daemon's `variants/` path, used as it is on the agent's machine,
+  as the readers' folders are. Where that path cannot be made, as a `/home/…` path on a Mac, the
+  start fails with that reason under Problems. A variant of brief pieces only builds no folder
+  and runs anywhere.
+
+**Brief pieces** (`in = "brief"`) change a passage of the stage brief. The passages are
+`choices` (how to record a choice), `notes` (how to record notes), `review` (how a reviewer or
+arbiter reads the change), `heard` (the notes heard on the issue), `project:ID` (that project's
+own text from its `[briefs]`), `rules` (the kept rules) and `end`, a paragraph added before the
+STOP paragraph. `{issue}` in added or replaced text stands for the issue's id. The parts the
+loop's own steps depend on are not passages and a piece naming one is refused: the line that
+names the issue and its pull requests, the lists of checks, points and fixes, the commands an
+agent reports its step with, and STOP.
+
+A session records what it ran under: the variant's id and, for each piece, where, what and
+the SHA-256 of its text, never the text. A resume carries on only under the same variant by id
+and by every digest; one that changed starts fresh. `temet-work check` names each variant.
+
 ### Settings
 
 `[settings]` holds the settings of how this daemon runs agents, for every project: `runner`,
-`permission`, `machine`, `account`, `remind_after`, `reminders`, `starts`, `sync_every`, `ci_every`,
+`permission`, `machine`, `account`, `variant`, `remind_after`, `reminders`, `starts`, `sync_every`, `ci_every`,
 `effort_cap`, `compact_at`, `subagent_model`, `fresh_at` and `trial_issues`.
 A table named for a role, such as `[settings.reviewer]`, holds that role's values.
 `[project.settings]`, an area's `[area.settings]` and a `[[milestone]]`'s

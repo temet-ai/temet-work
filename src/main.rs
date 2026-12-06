@@ -26,6 +26,7 @@ fn main() -> ExitCode {
         Some("token") => return token(&args[1..]),
         Some("trust-folder") => return trust_folder(&args[1..]),
         Some("signed-in") => return signed_in(&args[1..]),
+        Some("corpus-folder") => return corpus_folder(&args[1..]),
         Some("check") => return check(&args[1..]),
         Some("web-token") => return web_token(&args[1..]),
         Some(which @ ("add" | "new")) => return onboard(which, &args[1..]),
@@ -458,6 +459,26 @@ fn trust_folder(args: &[String]) -> ExitCode {
         return ExitCode::from(2);
     };
     match temet_work::trust_folder(runtime, std::path::Path::new(path)) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(e) => {
+            eprintln!("{e}");
+            ExitCode::from(1)
+        }
+    }
+}
+
+/// `temet-work corpus-folder RUNTIME DEST` (hidden): builds the config folder DEST
+/// for a session that runs a corpus variant, from the variant's pieces in
+/// `TEMET_WORK_VARIANT` and the login folder in `TEMET_WORK_CORPUS_BASE`, then
+/// checks that the folder is signed in. The daemon runs it on the agent's machine
+/// as the first program of its start. Exits 0 when the folder is built and signed
+/// in, else 1 with the reason on one line of standard error.
+fn corpus_folder(args: &[String]) -> ExitCode {
+    let [runtime, dest] = args else {
+        eprintln!("temet-work corpus-folder RUNTIME DEST");
+        return ExitCode::from(2);
+    };
+    match temet_work::build_variant(runtime, std::path::Path::new(dest)) {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
             eprintln!("{e}");

@@ -143,7 +143,8 @@ impl World {
             | E::SessionFound { agent: a, .. }
             | E::Continued { agent: a, .. }
             | E::AgentStoppedByPerson { agent: a }
-            | E::AgentAccount { agent: a, .. } => agent(a),
+            | E::AgentAccount { agent: a, .. }
+            | E::AgentVariant { agent: a, .. } => agent(a),
             E::ProjectFileRead { project: p, .. }
             | E::ProjectRemoved { project: p }
             | E::ProjectAdded { project: p, .. }
@@ -183,7 +184,9 @@ impl World {
             | E::LimitReset { .. }
             | E::UsageRead { .. }
             | E::AccountSet { .. }
-            | E::AccountRemoved { .. } => Stream::Global,
+            | E::AccountRemoved { .. }
+            | E::VariantSet { .. }
+            | E::VariantRemoved { .. } => Stream::Global,
         }
     }
 }

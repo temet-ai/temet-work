@@ -95,6 +95,7 @@ pub(crate) fn place(key: &ObjectKey) -> Place {
             serde_json::to_string(a).unwrap_or_else(|_| String::new()),
         ),
         ObjectKey::Account(name) => fact("account", name),
+        ObjectKey::Variant(name) => fact("variant", name),
         ObjectKey::Group(g) => row("groups", g),
         ObjectKey::Investigation(g) => fact("investigation", g),
         ObjectKey::Agent(a) => row("agents", a),
@@ -204,6 +205,7 @@ pub(crate) fn put(key: &ObjectKey, object: &Object) -> Result<(Place, String), S
         Object::Limit(v) => to(v)?,
         Object::Usage(v) => to(v)?,
         Object::Account(v) => to(v)?,
+        Object::Variant(v) => to(v)?,
         Object::Group(v) => to(v)?,
         Object::Investigation(v) => to(v)?,
         Object::Agent(v) => to(v)?,
@@ -299,6 +301,10 @@ pub(crate) fn get(
         ("facts", "account") => (
             ObjectKey::Account(key.to_string()),
             Object::Account(from::<AccountFolder>(v)?),
+        ),
+        ("facts", "variant") => (
+            ObjectKey::Variant(key.to_string()),
+            Object::Variant(from::<::store::core::variants::Variant>(v)?),
         ),
         ("facts", "investigation") => (
             ObjectKey::Investigation(GroupId::new(key)),

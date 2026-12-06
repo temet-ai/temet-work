@@ -224,6 +224,7 @@ impl World {
             | ObjectKey::Limit(_)
             | ObjectKey::Usage(_)
             | ObjectKey::Account(_)
+            | ObjectKey::Variant(_)
             | ObjectKey::Write(_) => Stream::Global,
             ObjectKey::Record(p, _, _) | ObjectKey::RecordTop(p) | ObjectKey::Text(p, _) => {
                 crate::records::stream_of(p)

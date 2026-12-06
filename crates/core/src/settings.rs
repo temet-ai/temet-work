@@ -333,7 +333,7 @@ const PERMISSIONS: &[&str] = &[
 ];
 
 /// Every setting, in the order they are listed.
-pub const SPECS: [Spec; 28] = [
+pub const SPECS: [Spec; 29] = [
     Spec {
         key: "runtime",
         kind: Kind::Text,
@@ -392,6 +392,16 @@ pub const SPECS: [Spec; 28] = [
                 runtime's; the first whose usage limit has not been reached is taken, and the \
                 daemon's own sign-in when none is set",
         agents: Agents::MayNot("an account is a person's subscription"),
+        per_role: true,
+        levels: EVERY_LEVEL,
+    },
+    Spec {
+        key: crate::variants::VARIANT,
+        kind: Kind::Text,
+        about: "the corpus variant an agent runs, as the name a machine file's [[variant]] \
+                gives: pieces of its instructions added, replaced or withheld for that agent \
+                alone; none runs the corpus as it is",
+        agents: Agents::MayNot("a variant changes what a session is told, which a person decides"),
         per_role: true,
         levels: EVERY_LEVEL,
     },
@@ -863,6 +873,7 @@ impl World {
     pub fn check_choice(&self, key: &str, value: &Value) -> Result<(), String> {
         self.check_model_runtime(key)?;
         self.check_accounts(key, &value.to_string())?;
+        self.check_variants(key, &value.to_string())?;
         if key == EFFORT_CAP {
             return self.check_effort_anywhere(key, value);
         }
@@ -1779,6 +1790,7 @@ mod level {
                 "setup",
                 "subagent_model",
                 "trial_issues",
+                "variant",
                 "webhook_channel",
             ]
         );
@@ -1806,6 +1818,7 @@ mod level {
             "runner",
             "machine",
             "account",
+            "variant",
             "permission",
             "remind_after",
             "reminders",

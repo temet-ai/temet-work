@@ -219,6 +219,79 @@ fn an_accounts_usage_limit_is_kept_and_its_end_removes_it() {
 }
 
 #[test]
+fn variant_round_trips() {
+    use store::core::ids::{AgentId, GroupId, MachineId};
+    use store::core::model::Role;
+    use store::core::variants::{Do, Piece, Place, Variant, VariantUsed};
+    let db = Db::new();
+    let store = db.store("vimes");
+    let lamp = Variant {
+        id: "lamp".into(),
+        pieces: vec![
+            Piece {
+                place: Place::Config,
+                path: "rules/vimes.md".into(),
+                action: Do::Replace,
+                text: Some("Sam Vimes' rules".into()),
+            },
+            Piece {
+                place: Place::Work,
+                path: "AGENTS.md".into(),
+                action: Do::Withhold,
+                text: None,
+            },
+            Piece {
+                place: Place::Brief,
+                path: "end".into(),
+                action: Do::Add,
+                text: Some("Mind the dragons.".into()),
+            },
+        ],
+    };
+    let mut events = batches();
+    events.push(vec![
+        Event::VariantSet {
+            id: lamp.id.clone(),
+            variant: lamp.clone(),
+        },
+        Event::AgentStarted {
+            agent: AgentId::new("author-1"),
+            group: GroupId::new("watch"),
+            role: Role::Author,
+            issue: Some(IssueId::new("ankh", "12")),
+            machine: MachineId::new("local"),
+            folder: None,
+            secret_digest: None,
+            runtime: Some("hex".into()),
+            model: None,
+            session_id: None,
+        },
+        Event::AgentVariant {
+            agent: AgentId::new("author-1"),
+            variant: VariantUsed::of(&lamp),
+        },
+    ]);
+    let (made_one, world) = made(events.clone());
+    assert_eq!(world.variants.get("lamp"), Some(&lamp));
+    block_on(store.commit(made_one)).expect("a commit with a variant");
+    let kept = loaded(&store).expect("a load");
+    assert_eq!(kept.variants, world.variants);
+    assert_eq!(
+        kept.agents[&AgentId::new("author-1")].variant,
+        Some(VariantUsed::of(&lamp)),
+        "the agent keeps the record of what it ran under"
+    );
+    assert_eq!(kept, world);
+
+    // Declared no more, its row goes.
+    events.push(vec![Event::VariantRemoved { id: "lamp".into() }]);
+    let (mut removed, world) = made(events);
+    assert!(world.variants.is_empty());
+    block_on(store.commit(vec![removed.pop().expect("the removal")])).expect("a commit");
+    assert_eq!(loaded(&store).expect("a load"), world);
+}
+
+#[test]
 fn a_stage_change_rewrites_neither_the_issues_plan_nor_its_rounds() {
     let db = Db::new();
     let store = db.store("vimes");
