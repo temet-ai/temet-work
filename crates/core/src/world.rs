@@ -202,8 +202,10 @@ pub struct World {
     /// none.
     pub activity: Activity,
     /// Each live agent's latest reading of its session, put in by the host
-    /// after each batch from what the parts give. It is not built from events
-    /// and is not logged, so a restart reads them again.
+    /// after each batch from what the parts give. It is not built from events:
+    /// a live agent's reading is not logged, so a restart reads them again. The
+    /// last one of an agent that ends is, as [`Event::AgentUsed`], built by the
+    /// host from this map just before the end ([`crate::used::at_end`]).
     pub readings: BTreeMap<AgentId, Reading>,
     /// The program that reads each live agent's session on its machine, for an
     /// agent whose runtime has a reader, put in by the host after each batch
@@ -307,6 +309,12 @@ pub struct World {
     /// events and not kept. `None` for a lone daemon, which writes and
     /// decides everything.
     pub claims: Option<crate::claims::Claims>,
+    /// When temet-work linked each issue as blocked by another, by (issue, the
+    /// issue it waits for), from [`Event::DependencyLinked`]: what the tracker
+    /// part keeps against a sync whose list lacks the link yet. Built from the
+    /// events this daemon applied and not kept, so a restart forgets them,
+    /// which only ends that wait early.
+    pub links_made: BTreeMap<(IssueId, IssueId), u64>,
 }
 
 /// When each issue last changed: the time of the last event after which its
@@ -983,6 +991,7 @@ impl World {
                         base: base.clone(),
                         issue_text: issue_text.clone(),
                         corpus: None,
+                        used: None,
                     },
                 );
                 if let Some(id) = issue {
@@ -1142,6 +1151,11 @@ impl World {
             }
             // It started fresh, under the id its start named.
             Event::SessionNotResumed { .. } => {}
+            Event::AgentUsed {
+                agent,
+                tokens,
+                cost_cents,
+            } => crate::used::record(self, agent, *tokens, *cost_cents),
             Event::SessionFound { agent, session_id } => {
                 if let Some(a) = self.agents.get_mut(agent)
                     && a.session_id.is_none()
@@ -1812,6 +1826,14 @@ impl World {
                         group: group.clone(),
                     });
                 }
+            }
+            Event::DependencyLinked { issue, on, at_ms } => {
+                if let Some(i) = self.issues.get_mut(issue)
+                    && !i.depends_on.contains(on)
+                {
+                    i.depends_on.push(on.clone());
+                }
+                self.links_made.insert((issue.clone(), on.clone()), *at_ms);
             }
             Event::IssueFiled {
                 group,
@@ -3160,8 +3182,122 @@ impl World {
 
     /// What `group` does not list that it would need to for `issue` to be in its
     /// scope; `None` when it is. Its project or area comes first, since without
-    /// it the milestone does not matter.
+    /// it the milestone does not matter. An issue whose milestone the group does
+    /// not list is in its scope all the same when the group needs it
+    /// ([`World::needed_by`]).
     pub(crate) fn unlisted(&self, group: &Group, issue: &Issue) -> Option<Unlisted> {
+        match self.unlisted_by_lists(group, issue) {
+            Some(Unlisted::Milestone(_) | Unlisted::NoMilestone)
+                if self.needed_by(group, issue) =>
+            {
+                None
+            }
+            unlisted => unlisted,
+        }
+    }
+
+    /// Whether `group` takes `issue` because work depends on it: an open issue
+    /// some group's lists take, in any project, depends on it, directly or
+    /// through other open issues no group's lists take but some group covers
+    /// the project or area of. `issue` is open, in a project or area `group`
+    /// covers, and no group's lists take it, since the issues an issue waits
+    /// on are worked, first ([`World::order`]), and not left out of every scope.
+    pub(crate) fn needed_by(&self, group: &Group, issue: &Issue) -> bool {
+        let by_milestone = |g: &Group, i: &Issue| {
+            matches!(
+                self.unlisted_by_lists(g, i),
+                Some(Unlisted::Milestone(_) | Unlisted::NoMilestone)
+            )
+        };
+        let claimed = |i: &Issue| {
+            self.groups
+                .values()
+                .any(|g| self.unlisted_by_lists(g, i).is_none())
+        };
+        if issue.stage == Stage::Done || !by_milestone(group, issue) || claimed(issue) {
+            return false;
+        }
+        let mut seen = BTreeSet::from([&issue.id]);
+        let mut next = vec![&issue.id];
+        while let Some(on) = next.pop() {
+            let dependents = self
+                .issues
+                .values()
+                .filter(|i| i.stage != Stage::Done && i.depends_on.contains(on));
+            for i in dependents {
+                if !seen.insert(&i.id) {
+                    continue;
+                }
+                if claimed(i) {
+                    return true;
+                }
+                if self.groups.values().any(|g| by_milestone(g, i)) {
+                    next.push(&i.id);
+                }
+            }
+        }
+        false
+    }
+
+    /// The order `group` works its issues in, as each one's place: the open
+    /// issues it holds or would take, in milestone order, then the tracker's
+    /// order, then the key ([`World::rank`]), each after the open issues it
+    /// depends on ([`World::dependencies_first`]). Refining, authors and build
+    /// slots all go by it, so what an issue waits on comes first at each.
+    pub(crate) fn order(&self, group: &Group) -> BTreeMap<IssueId, usize> {
+        let mut open: Vec<&Issue> = self
+            .issues
+            .values()
+            .filter(|i| {
+                i.stage != Stage::Done
+                    && (i.group.as_ref() == Some(&group.id) || self.in_scope(group, i))
+            })
+            .collect();
+        open.sort_by_key(|i| Self::rank(group, i));
+        self.dependencies_first(open)
+            .into_iter()
+            .enumerate()
+            .map(|(n, i)| (i.id.clone(), n))
+            .collect()
+    }
+
+    /// `issues`, in their order, with what each depends on and is still open
+    /// moved ahead of it, followed through open issues that are not among them,
+    /// so what an issue waits on is worked first. A cycle keeps the order it is
+    /// met in.
+    pub(crate) fn dependencies_first<'a>(&'a self, issues: Vec<&'a Issue>) -> Vec<&'a Issue> {
+        let among: BTreeSet<&IssueId> = issues.iter().map(|i| &i.id).collect();
+        let mut seen = BTreeSet::new();
+        let mut out = Vec::with_capacity(issues.len());
+        for issue in issues {
+            self.after_its_dependencies(issue, &among, &mut seen, &mut out);
+        }
+        out
+    }
+
+    fn after_its_dependencies<'a>(
+        &'a self,
+        issue: &'a Issue,
+        among: &BTreeSet<&IssueId>,
+        seen: &mut BTreeSet<&'a IssueId>,
+        out: &mut Vec<&'a Issue>,
+    ) {
+        if !seen.insert(&issue.id) {
+            return;
+        }
+        for id in &issue.depends_on {
+            if let Some(on) = self.issues.get(id).filter(|on| on.stage != Stage::Done) {
+                self.after_its_dependencies(on, among, seen, out);
+            }
+        }
+        if among.contains(&issue.id) {
+            out.push(issue);
+        }
+    }
+
+    /// What `group`'s own lists leave out for `issue` to be in its scope, as
+    /// [`World::unlisted`] says without the issues the group needs.
+    fn unlisted_by_lists(&self, group: &Group, issue: &Issue) -> Option<Unlisted> {
         let from = &issue.id.project;
         let taken = group.projects.contains(from)
             || group.areas.contains(from)
@@ -3284,7 +3420,8 @@ impl World {
     }
 
     /// Takes the new issues `group` covers for refining, as many as its
-    /// `refining_at_once` leaves room for, and starts their refiners.
+    /// `refining_at_once` leaves room for, and starts their refiners: in the
+    /// group's order, each after the issues it depends on.
     fn take_for_refining(&mut self, group: &Group) -> Vec<Effect> {
         let mut out = Vec::new();
         {
@@ -3299,7 +3436,8 @@ impl World {
                 .filter(|i| i.stage == Stage::New && i.group.is_none() && self.takes(group, i))
                 .filter(|i| !self.stopped_issues.contains_key(&i.id))
                 .collect();
-            new.sort_by_key(|i| Self::rank(group, i));
+            let order = self.order(group);
+            new.sort_by_key(|i| (order.get(&i.id).copied().unwrap_or(usize::MAX), &i.id));
             let take: Vec<IssueId> = new
                 .iter()
                 .take(group.refining_at_once.saturating_sub(refining))
@@ -3339,7 +3477,8 @@ impl World {
                         && self.start_waits(group, i).is_empty()
                 })
                 .collect();
-            ready.sort_by_key(|i| Self::rank(group, i));
+            let order = self.order(group);
+            ready.sort_by_key(|i| (order.get(&i.id).copied().unwrap_or(usize::MAX), &i.id));
             let ready: Vec<IssueId> = ready.iter().map(|i| i.id.clone()).collect();
             for id in ready {
                 let Some(mut picked) = self.issues.get(&id).and_then(|i| self.author_folders(i))

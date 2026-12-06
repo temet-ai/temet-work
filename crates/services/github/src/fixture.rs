@@ -102,6 +102,9 @@ mod issues {
         pub issues: Vec<Value>,
         /// The open milestones, as GitHub gives them.
         pub milestones: Vec<Value>,
+        /// The issues each issue is blocked by, as GitHub lists them, by number.
+        /// An issue's `issue_dependencies_summary` counts them.
+        pub blocked_by: std::collections::BTreeMap<u64, Vec<Value>>,
         /// Issues whose writes GitHub refuses.
         pub denied: BTreeSet<u64>,
         /// Every request, in order.
@@ -125,15 +128,21 @@ mod issues {
     impl Issues {
         /// The fake, on a new local socket.
         pub fn new() -> Self {
-            let issues: Vec<Value> =
+            let mut issues: Vec<Value> =
                 serde_json::from_str(include_str!("../tests/fixtures/radar-issues-rest.json"))
                     .expect("recorded issues");
+            // GitHub gives each issue a numeric id besides its number; the
+            // recording was cut to the fields the service read then.
+            for i in &mut issues {
+                i["id"] = id_of(i["number"].as_u64().unwrap_or(0)).into();
+            }
             let milestones: Vec<Value> =
                 serde_json::from_str(include_str!("../tests/fixtures/radar-milestones-rest.json"))
                     .expect("recorded milestones");
             let state = Arc::new(Mutex::new(State {
                 issues,
                 milestones,
+                blocked_by: Default::default(),
                 denied: BTreeSet::new(),
                 seen: Vec::new(),
             }));
@@ -151,6 +160,12 @@ mod issues {
         pub fn seen(&self) -> Vec<Seen> {
             self.state.lock().expect("state").seen.clone()
         }
+    }
+
+    /// The id the fake gives issue `number`, as GitHub gives each issue one of
+    /// its own.
+    fn id_of(number: u64) -> u64 {
+        2_000_000_000 + number
     }
 
     /// Reads one request from `stream`, answers it, and closes the connection.
@@ -201,6 +216,15 @@ mod issues {
                 .iter()
                 .position(|i| i["number"].as_u64() == Some(n))
         };
+        // An issue as GitHub gives it, with its blocked-by links counted.
+        let summed = |state: &State, issue: &Value| {
+            let mut issue = issue.clone();
+            let n = issue["number"].as_u64().unwrap_or(0);
+            let count = state.blocked_by.get(&n).map_or(0, Vec::len);
+            issue["issue_dependencies_summary"] =
+                json!({ "blocked_by": count, "total_blocked_by": count });
+            issue
+        };
         match (method, parts.as_slice()) {
             ("GET", ["issues"]) => (
                 200,
@@ -209,14 +233,21 @@ mod issues {
                         .issues
                         .iter()
                         .filter(|i| i["state"] == "open")
-                        .cloned()
+                        .map(|i| summed(state, i))
                         .collect(),
                 ),
             ),
             ("GET", ["milestones"]) => (200, Value::Array(state.milestones.clone())),
             ("GET", ["issues", n]) => match number(n).and_then(|n| find(state, n)) {
-                Some(at) => (200, state.issues[at].clone()),
+                Some(at) => (200, summed(state, &state.issues[at])),
                 None => missing,
+            },
+            ("GET", ["issues", n, "dependencies", "blocked_by"]) => match number(n) {
+                Some(n) if find(state, n).is_some() => (
+                    200,
+                    Value::Array(state.blocked_by.get(&n).cloned().unwrap_or_default()),
+                ),
+                _ => missing,
             },
             ("PATCH", ["issues", n]) => {
                 let Some(n) = number(n) else { return missing };
@@ -253,6 +284,7 @@ mod issues {
                 });
                 let issue = json!({
                     "number": next,
+                    "id": id_of(next),
                     "title": body["title"],
                     "body": body["body"],
                     "state": "open",
@@ -260,6 +292,37 @@ mod issues {
                 });
                 state.issues.push(issue.clone());
                 (201, issue)
+            }
+            // Links issue `n` as blocked by the issue whose id the body
+            // names; a link already made is refused, as GitHub refuses it.
+            ("POST", ["issues", n, "dependencies", "blocked_by"]) => {
+                let Some(n) = number(n) else { return missing };
+                if state.denied.contains(&n) {
+                    return (
+                        403,
+                        json!({ "message": "Resource not accessible by integration" }),
+                    );
+                }
+                let id = body.get("issue_id").and_then(Value::as_u64);
+                let blocking = state
+                    .issues
+                    .iter()
+                    .find(|i| id.is_some() && i["id"].as_u64() == id)
+                    .cloned();
+                let (Some(_), Some(blocking)) = (find(state, n), blocking) else {
+                    return missing;
+                };
+                let listed = state.blocked_by.entry(n).or_default();
+                if listed.iter().any(|b| b["id"] == blocking["id"]) {
+                    return (422, json!({ "message": "Validation Failed" }));
+                }
+                let blocker = json!({
+                    "id": blocking["id"],
+                    "number": blocking["number"],
+                    "repository_url": "https://api.github.com/repos/temet-ai/radar",
+                });
+                listed.push(blocker.clone());
+                (201, blocker)
             }
             ("POST", ["issues", n, "comments"]) => match number(n).and_then(|n| find(state, n)) {
                 Some(_) => (201, json!({ "body": body["body"] })),

@@ -44,6 +44,7 @@ pub mod stream;
 pub mod text;
 pub mod trial;
 pub mod usage;
+pub mod used;
 pub mod view;
 pub mod wire;
 pub mod work;
@@ -230,7 +231,9 @@ pub trait Part: Send {
 
     /// The latest reading of each live agent's session this part has taken
     /// in, from the programs in [`World::usage_programs`]. The host puts them
-    /// in the world after each batch ([`World::readings`]); none is logged.
+    /// in the world after each batch ([`World::readings`]). A live agent's is
+    /// not logged; the last one of an agent that ends is, as
+    /// [`Event::AgentUsed`], built by the host ([`used::at_end`]).
     fn readings(&self) -> std::collections::BTreeMap<ids::AgentId, model::Reading> {
         std::collections::BTreeMap::new()
     }

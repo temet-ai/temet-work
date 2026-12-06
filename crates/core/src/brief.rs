@@ -673,6 +673,10 @@ fn role_parts(
             ));
             parts.push(Part::Whole(record_choices(id)));
             parts.push(Part::Command(format!(
+                "When the plan finds {id} must wait for another issue, link it before you send the \
+                 plan: temet-work depend {id} ISSUE [ISSUE...], each ISSUE as project#key.\n"
+            )));
+            parts.push(Part::Command(format!(
                 "Then send the plan, one entry per check, as YAML on standard input:\n\
                  temet-work plan {id} - <<'PLAN'\n\
                  checks:\n  - done_when: one outcome a person can observe\n    proven_by: the command, test or page that shows it\n\
@@ -1167,9 +1171,9 @@ pub fn investigate(what: &Investigating, place: Workplace, rules: &[String]) -> 
             "temet-work file PROJECT \"<title>\" - <<'BODY'\n\
              <what to change, and what done means>\n\
              BODY\n\
-             PROJECT is one of the ids above. The reply names the new issue and the Depends on line \
-             an issue that waits for it carries: file the issue another waits for first, and end the \
-             waiting one's body with that line.\n\
+             PROJECT is one of the ids above. The reply names the new issue. File the issue another \
+             waits for first, then file the waiting one with --depends-on and the id the reply named, \
+             once for each issue it waits for: the tracker links it as blocked by them.\n\
              {never} Change no file.\n"
         )),
     ];
@@ -1570,6 +1574,8 @@ pub(crate) mod tests {
             "never raise them ahead of time",
             "mechanical, self-contained and unambiguous",
             "effort: low",
+            "When the plan finds ankh#1 must wait for another issue, link it before you send the \
+             plan: temet-work depend ankh#1 ISSUE [ISSUE...], each ISSUE as project#key.",
         ] {
             assert!(brief.task.contains(line), "{line} is not in {}", brief.task);
         }
@@ -1868,7 +1874,7 @@ pub(crate) mod tests {
              as a case it breaks or a test that asserts a bug: what review finds is fixed in this \
              pull request, never in a new issue.",
             "Something the change does not make worse, such as a wider case the issue never asked \
-             for, is no block and no new issue; leave it out.",
+             for, is no block: list it under \"Outside this change\" as your role file says.",
             "confirm that the test or evidence named under \"shown by\" shows the whole of what \
              the check states, including any failure or persistent case it names.",
             "A test that shows only part of its check is a block.",
@@ -3152,7 +3158,7 @@ pub(crate) mod tests {
             "2. The open issues of each project, so you know what is covered already.",
             "Then file one issue for each planned item no open issue covers:\ntemet-work file \
              PROJECT \"<title>\" - <<'BODY'\n",
-            "the Depends on line an issue that waits for it carries",
+            "file the waiting one with --depends-on and the id the reply named",
             "Never file an issue an open one already covers. Change no file.",
         ] {
             assert!(t.contains(line), "missing {line:?} in:\n{t}");

@@ -387,6 +387,7 @@ fn index(c: &Command) -> usize {
         Command::RenewLease { .. } => 53,
         Command::GiveLease { .. } => 54,
         Command::Leases { .. } => 55,
+        Command::Depend { .. } => 56,
     }
 }
 
@@ -487,6 +488,7 @@ fn commands() -> Vec<Command> {
             title: "Oil the gate".into(),
             body: String::new(),
             milestone: None,
+            depends_on: Vec::new(),
         },
         Command::Investigated {
             group: GroupId::new("night-watch"),
@@ -535,6 +537,7 @@ fn commands() -> Vec<Command> {
             kind: "finding".into(),
             text: "The gate's hinge is rusted".into(),
             replaces: None,
+            step: None,
         },
         Command::Notes {
             issue: Some(issue()),
@@ -573,6 +576,7 @@ fn commands() -> Vec<Command> {
             session: None,
             issue: issue(),
             stage: "plan".into(),
+            seat: None,
             kind: temet_work_core::model::StepKind::Session,
             machine: temet_work_core::ids::MachineId::new("morpork"),
             body: serde_json::Map::new(),
@@ -658,6 +662,10 @@ fn commands() -> Vec<Command> {
             epoch: 1,
         },
         Command::Leases { project: watch() },
+        Command::Depend {
+            issue: issue(),
+            on: vec![IssueId::new("watch", "1")],
+        },
     ]
 }
 

@@ -547,6 +547,7 @@ fn a_follower_hears_a_step_another_client_started() {
         session: None,
         issue: six.clone(),
         stage: "plan".into(),
+        seat: None,
         kind: StepKind::Session,
         machine: MachineId::new(machine),
         body: serde_json::Map::new(),
@@ -572,6 +573,71 @@ fn a_follower_hears_a_step_another_client_started() {
     };
     assert!(why.contains("step 1"), "{why}");
     assert_eq!(line_within(&mut follower, QUIET), None);
+}
+
+#[test]
+fn a_follower_hears_a_note_another_client_wrote() {
+    use temet_work_core::ids::{IssueId, MachineId};
+    use temet_work_core::model::StepKind;
+    let at = path("notes");
+    let twelve = IssueId::new("ankh-morpork/watch", "12");
+    let synced = Event::IssueSynced {
+        issue: twelve.clone(),
+        title: "The lamp on Treacle Mine Road".into(),
+        milestone: None,
+        depends_on: Vec::new(),
+        order: 1,
+        closed: false,
+    };
+    start_on(&at, World::replay([&synced]).0, vec![]);
+    let mut follower = watch(&at);
+    let (started, _) = timed(
+        &at,
+        Command::StartStep {
+            issue: twelve.clone(),
+            stage: "review".into(),
+            seat: Some("reviewer-2".into()),
+            kind: StepKind::Session,
+            machine: MachineId::new("morpork"),
+            body: serde_json::Map::new(),
+            again: false,
+            expect: None,
+        },
+    );
+    assert!(matches!(started, Reply::Steps { .. }), "{started:?}");
+    let id = "0193a1b2-7c3d-7e4f-8a5b-000000000353";
+    let (written, _) = timed(
+        &at,
+        Command::Note {
+            issue: twelve.clone(),
+            id: id.into(),
+            kind: "result".into(),
+            text: "Vimes walked the beat and found the lamp lit".into(),
+            replaces: None,
+            step: Some(1),
+        },
+    );
+    assert!(matches!(written, Reply::Done { .. }), "{written:?}");
+    // The view and the step come first; read on until the note is heard.
+    let deadline = std::time::Instant::now() + Duration::from_secs(2);
+    let mut heard = None;
+    while heard.is_none() && std::time::Instant::now() < deadline {
+        let Some(line) = line_within(&mut follower, Duration::from_millis(500)) else {
+            continue;
+        };
+        if let Ok(Reply::Notes { notes }) = serde_json::from_str::<Reply>(&line) {
+            heard = Some(notes);
+        }
+    }
+    let notes = heard.expect("the follower heard the note");
+    assert_eq!(notes.len(), 1, "{notes:?}");
+    assert_eq!(notes[0].id, id);
+    assert_eq!(notes[0].issue, twelve);
+    assert_eq!(notes[0].step, Some(1));
+    assert_eq!(
+        notes[0].text,
+        "Vimes walked the beat and found the lamp lit"
+    );
 }
 
 /// The project ankh, as a daemon that has it starts.

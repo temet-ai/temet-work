@@ -111,6 +111,144 @@ fn takes_issues_in_the_groups_milestone_order_then_tracker_order() {
 }
 
 #[test]
+fn refines_what_an_issue_depends_on_before_it() {
+    // Issue 1 comes first in the group's order but waits on 3, which waits on 2.
+    let (_, effects) = World::replay(&[
+        sync("1", "m1", 1, &["3"]),
+        sync("2", "m1", 2, &[]),
+        sync("3", "m1", 3, &["2"]),
+        sync("4", "m1", 4, &[]),
+        group(&["m1"], 3),
+    ]);
+    assert_eq!(effects, vec![refiner("2"), refiner("3"), refiner("1")]);
+}
+
+#[test]
+fn takes_what_its_issues_depend_on_when_no_groups_milestones_take_it() {
+    let none = Event::IssueSynced {
+        issue: issue("3"),
+        title: "issue 3".into(),
+        milestone: None,
+        depends_on: vec![],
+        order: 3,
+        closed: false,
+    };
+    let mut w = World::default();
+    w.apply(&sync("1", "m1", 1, &["2", "3"]));
+    w.apply(&sync("2", "Later", 2, &[]));
+    w.apply(&none);
+    w.apply(&sync("4", "Later", 4, &[]));
+    // Issue 2 in a milestone the group does not list and 3 in none come before
+    // the issue that needs them; 4, which nothing needs, is left.
+    assert_eq!(
+        w.apply(&group(&["m1"], 3)),
+        vec![refiner("2"), refiner("3"), refiner("1")]
+    );
+    assert_eq!(stage(&w, "4"), Stage::New);
+    w.apply(&planned("1"));
+    w.apply(&planned("2"));
+    let watch = &w.groups[&GroupId::new("watch")];
+    let waits: Vec<String> = w
+        .start_waits(watch, &w.issues[&issue("1")])
+        .into_iter()
+        .map(|s| match s.why {
+            crate::placement::Why::On { on, hold, .. } => format!("{on} {hold:?}"),
+            other => format!("{other:?}"),
+        })
+        .collect();
+    assert_eq!(waits, ["ankh#2 NotDone(Ready)", "ankh#3 NotDone(Refining)"]);
+    assert!(!w.out_of_scope(&w.issues[&issue("2")]));
+}
+
+fn no_milestone(key: &str, deps: &[&str]) -> Event {
+    Event::IssueSynced {
+        issue: issue(key),
+        title: format!("issue {key}"),
+        milestone: None,
+        depends_on: deps.iter().map(|d| issue(d)).collect(),
+        order: key.parse().unwrap_or(0),
+        closed: false,
+    }
+}
+
+#[test]
+fn refines_a_ready_issues_dependency_before_unrelated_new_issues() {
+    let mut w = World::default();
+    w.apply(&group(&["m1"], 1));
+    w.apply(&sync("1", "m1", 1, &["3"]));
+    // While issue 1 is refined, issue 2 in m1 and issue 3 in no milestone arrive.
+    w.apply(&sync("2", "m1", 2, &[]));
+    w.apply(&no_milestone("3", &[]));
+    // Issue 1, ready, waits on 3: 3 is refined before 2.
+    assert_eq!(w.apply(&planned("1")), vec![refiner("3")]);
+}
+
+#[test]
+fn starts_an_author_on_a_dependency_before_unrelated_ready_issues() {
+    let mut w = World::default();
+    w.apply(&group(&["m1"], 3));
+    w.apply(&sync("1", "m1", 1, &["3"]));
+    w.apply(&sync("2", "m1", 2, &[]));
+    w.apply(&no_milestone("3", &[]));
+    for key in ["1", "2", "3"] {
+        w.apply(&planned(key));
+    }
+    // One folder: issue 3, which issue 1 waits on, gets it ahead of issue 2.
+    assert_eq!(w.apply(&folder("f1")), vec![author("3", "f1")]);
+}
+
+#[test]
+fn takes_a_dependency_of_an_issue_another_group_takes_in_another_project() {
+    let klatch = Event::GroupCreated {
+        group: GroupId::new("desert"),
+        name: "Desert watch".into(),
+        projects: vec![ProjectId::new("klatch")],
+        areas: Vec::new(),
+        milestones: vec![MilestoneId::new("m1")],
+        refining_at_once: 1,
+        model: None,
+        queue_low: None,
+        investigate_every: None,
+        does: None,
+        agents: Default::default(),
+    };
+    let needs = Event::IssueSynced {
+        issue: IssueId::new("klatch", "3"),
+        title: "issue 3".into(),
+        milestone: Some(MilestoneId::new("m1")),
+        depends_on: vec![issue("100")],
+        order: 3,
+        closed: false,
+    };
+    let three = IssueId::new("klatch", "3");
+    let (w, _) = World::replay(&[
+        group(&["m1"], 1),
+        klatch,
+        sync("100", "Later", 100, &[]),
+        needs,
+        Event::PlanWritten {
+            issue: three.clone(),
+            plan: Plan::default(),
+        },
+    ]);
+    // ankh#100 in Later, which no group lists, is watch's: it covers ankh.
+    let later = &w.issues[&issue("100")];
+    assert_eq!(later.stage, Stage::Refining);
+    assert_eq!(later.group, Some(GroupId::new("watch")));
+    // klatch#3 waits on it as work in progress, not as out of scope.
+    let desert = &w.groups[&GroupId::new("desert")];
+    let waits: Vec<String> = w
+        .start_waits(desert, &w.issues[&three])
+        .into_iter()
+        .map(|s| match s.why {
+            crate::placement::Why::On { on, hold, .. } => format!("{on} {hold:?}"),
+            other => format!("{other:?}"),
+        })
+        .collect();
+    assert_eq!(waits, ["ankh#100 NotDone(Refining)"]);
+}
+
+#[test]
 fn leaves_issues_outside_the_groups_projects_and_milestones() {
     let other_project = Event::IssueSynced {
         issue: IssueId::new("unseen", "9"),

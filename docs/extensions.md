@@ -187,11 +187,13 @@ family's `Request` tags it:
 | any | `discover` |
 | runtime (`harness`) | `harness.program`, `harness.takes`, `harness.takes_session_id`, `harness.trust`, `harness.trust_program`, `harness.resume_program`, `harness.has_session`, `harness.has_session_program`, `harness.usage`, `harness.usage_program`, `harness.found_session_id` |
 | runner | `runner.start`, `runner.exec`, `runner.send`, `runner.enter`, `runner.screen`, `runner.stop`, `runner.follow`, `runner.updates`, `runner.listed`, `runner.latest`, `runner.problem`, `runner.following` |
-| tracker | `tracker.issues`, `tracker.milestones`, `tracker.closed`, `tracker.issue`, `tracker.comment`, `tracker.close`, `tracker.reopen`, `tracker.retitle`, `tracker.create`, `tracker.address`, `tracker.issue_address` |
+| tracker | `tracker.issues`, `tracker.milestones`, `tracker.closed`, `tracker.issue`, `tracker.comment`, `tracker.close`, `tracker.reopen`, `tracker.retitle`, `tracker.block`, `tracker.create`, `tracker.address`, `tracker.issue_address` |
 
 `tracker.issue`, one issue open or closed, came in tracker 1.1; the bridge does not ask it
 of an extension that speaks tracker 1.0, and that extension's issues closed before the
-daemon started cannot take history moved in.
+daemon started cannot take history moved in. `tracker.block`, which links an issue as
+blocked by another, came in tracker 1.2; the bridge does not ask it of an extension that
+speaks an older one, and answers that the extension cannot link issues.
 
 The bridge does not call `harness.usage`, `harness.usage_program` or
 `harness.found_session_id` yet, so a bridged runtime has no usage reader and no finder of a

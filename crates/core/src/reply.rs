@@ -53,6 +53,13 @@ pub enum Reply {
         /// The steps, by issue and number; empty when there are none.
         steps: Vec<crate::model::IssueStep>,
     },
+    /// Notes: a client that follows the view is sent one, with the note
+    /// alone, for each note written ([`news`]). The `notes` command itself
+    /// answers in text.
+    Notes {
+        /// The notes.
+        notes: Vec<crate::model::Note>,
+    },
     /// Records, for `set_record` (the record set) and `records` (one kind,
     /// newest write first); a client that follows the view is sent one, with
     /// the record alone, for each set and removal kept, a removal with no
@@ -88,12 +95,15 @@ pub enum Reply {
 }
 
 /// What a client that follows the view hears of `event` once it is kept,
-/// besides the next view: an issue's workflow, as it was set; a step; a
-/// record set or removed; a text kept, without its text.
+/// besides the next view: an issue's workflow, as it was set; a step; a note
+/// written; a record set or removed; a text kept, without its text.
 pub fn news(event: &crate::Event) -> Option<Reply> {
     match event {
         crate::Event::WorkflowSet { workflow } => Some(Reply::Workflow {
             workflows: vec![workflow.clone()],
+        }),
+        crate::Event::NoteWritten { note } => Some(Reply::Notes {
+            notes: vec![note.clone()],
         }),
         crate::Event::StepStarted { step }
         | crate::Event::StepChanged { step }

@@ -140,7 +140,7 @@ An issue goes through refining, ready, working, in review, fixing, merging and d
 the author writes the code and opens the pull request, the reviewer approves or blocks with
 the points to fix, and an arbiter rules when the review rounds (three unless a setting says
 otherwise) end with the reviewer still blocking. The daemon does the rest in code. It starts an author when a work folder is free
-and the issues named on the issue's "Depends on" lines are done, waits for CI, merges each
+and the issues it is blocked by (GitHub's own blocked-by links) are done, waits for CI, merges each
 repository's pull request in turn, and closes the issue. An idle agent that an issue
 waits on is reminded after 10 and 20 minutes, and replaced after 30.
 

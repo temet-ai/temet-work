@@ -168,7 +168,8 @@ fn lay_over(state: &mut Value, made: &mut Vec<(u64, Made)>, now: u64) {
 /// An issue from GitHub's answer, shaped as the state's issues are, with no
 /// linked branches yet.
 fn made_issue(answer: &Value) -> Option<Made> {
-    let mut issue = shape::issues(std::slice::from_ref(answer))
+    // A new issue is blocked by nothing until a link is added.
+    let mut issue = shape::issues(std::slice::from_ref(answer), &Default::default())
         .into_iter()
         .next()?;
     issue["linked_branches"] = json!([]);
@@ -385,7 +386,18 @@ async fn read(api: &Api, repo: &str, held: &mut Held, now: u64) -> Result<Value,
         .unwrap_or("")
         .to_string();
     let heads = shape::branches(&branches);
-    let mut open = shape::issues(&issues);
+    // What each open issue is blocked by, as GitHub links it, asked only for one
+    // whose summary counts any.
+    let mut blocked = std::collections::BTreeMap::new();
+    for i in issues.iter().filter(|i| shape::links_blockers(i)) {
+        let Some(n) = i["number"].as_u64() else {
+            continue;
+        };
+        let route = format!("{r}/issues/{n}/dependencies/blocked_by?per_page=100");
+        let listed = api.list(&route, None, MOST_ITEMS).await?;
+        blocked.insert(n, shape::blocked_by(repo, &listed));
+    }
+    let mut open = shape::issues(&issues, &blocked);
 
     // The linked branches, read again only when they can have changed.
     if held.linked_for != (open.clone(), heads.clone())

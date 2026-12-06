@@ -83,8 +83,9 @@ pub fn labels(list: &Value) -> Vec<Value> {
         .unwrap_or_default()
 }
 
-/// The open issues, without pull requests (GitHub's issue list holds both), by number.
-pub fn issues(items: &[Value]) -> Vec<Value> {
+/// The open issues, without pull requests (GitHub's issue list holds both), by
+/// number, each depending on what `blocked` says GitHub links it as blocked by.
+pub fn issues(items: &[Value], blocked: &BTreeMap<u64, Vec<u64>>) -> Vec<Value> {
     let mut out: Vec<Value> = items
         .iter()
         .filter(|i| i.get("pull_request").is_none())
@@ -98,7 +99,11 @@ pub fn issues(items: &[Value]) -> Vec<Value> {
                 "number": i["number"],
                 "title": i["title"],
                 "body": i["body"].as_str().unwrap_or(""),
-                "depends": depends_on(i["body"].as_str().unwrap_or("")),
+                "depends": i["number"]
+                    .as_u64()
+                    .and_then(|n| blocked.get(&n))
+                    .cloned()
+                    .unwrap_or_default(),
                 "related": related_to(i["body"].as_str().unwrap_or("")),
                 "url": i["html_url"],
                 "milestone": i["milestone"]["number"],
@@ -115,12 +120,30 @@ pub fn issues(items: &[Value]) -> Vec<Value> {
     out
 }
 
-/// The issues an issue's description says it waits for: every `#N` on a line
-/// that starts with `Depends on` (any case, after spaces or a list mark).
-/// A `#N` on any other line does not count, nor a line TemeT added for a
-/// function two plans both change (`(added by TemeT:`): that one is related.
-pub fn depends_on(body: &str) -> Vec<u64> {
-    numbers_on(body, "depends on", |l| !added_by_temet(l))
+/// Whether GitHub's summary of `issue` counts issues it is blocked by, so its
+/// blocked-by list is worth asking for.
+pub fn links_blockers(issue: &Value) -> bool {
+    issue.get("pull_request").is_none()
+        && issue
+            .pointer("/issue_dependencies_summary/total_blocked_by")
+            .and_then(Value::as_u64)
+            .is_some_and(|n| n > 0)
+}
+
+/// The numbers of `repo`'s issues in a blocked-by list as GitHub gives it; one
+/// of another repository is not one of `repo`'s.
+pub fn blocked_by(repo: &str, listed: &[Value]) -> Vec<u64> {
+    let in_repo = |b: &Value| {
+        b["repository_url"].as_str().is_some_and(|u| {
+            u.to_lowercase()
+                .ends_with(&format!("/repos/{}", repo.to_lowercase()))
+        })
+    };
+    listed
+        .iter()
+        .filter(|b| in_repo(b))
+        .filter_map(|b| b["number"].as_u64())
+        .collect()
 }
 
 /// The issues an issue's description names as related, with no waiting:
@@ -384,8 +407,11 @@ pub fn check_runs(runs: &Value) -> Vec<Value> {
 }
 
 /// A closed issue as the mod shows it: like an open one, with when it closed.
+/// What it was blocked by is not read: nothing waits on a closed issue's own.
 pub fn closed_issue(item: &Value) -> Option<Value> {
-    let mut issue = issues(std::slice::from_ref(item)).into_iter().next()?;
+    let mut issue = issues(std::slice::from_ref(item), &BTreeMap::new())
+        .into_iter()
+        .next()?;
     issue["state"] = item["state"].clone();
     issue["closed_at"] = item["closed_at"].clone();
     Some(issue)
@@ -557,7 +583,7 @@ mod tests {
             json!({"number": 3, "title": "pr", "pull_request": {}}),
             json!({"number": 4, "title": "a", "body": "x", "milestone": null, "labels": [], "assignees": [{"login": "d"}], "user": {"login": "d"}}),
         ];
-        let out = issues(&items);
+        let out = issues(&items, &BTreeMap::new());
         assert_eq!(out.len(), 2);
         assert_eq!(out[0]["number"], 4);
         assert_eq!(out[0]["milestone"], Value::Null);
@@ -584,19 +610,17 @@ mod tests {
     }
 
     #[test]
-    fn an_issue_depends_on_the_issues_its_depends_on_lines_name() {
-        let own = "<!-- slop-lint-ignore -->\nDepends on #2 (Auto works on an issue that follows the project's stages)\n\n## What happens now";
-        assert_eq!(depends_on(own), vec![2]);
-        assert_eq!(depends_on("Depends on #2 and #3"), vec![2, 3]);
-        assert_eq!(depends_on("Depends on #2\n  depends on #9, #2"), vec![2, 9]);
-        assert_eq!(depends_on("- Depends on #4"), vec![4]);
-        assert_eq!(depends_on("Depends on #2\nSee #7 too"), vec![2]);
-        assert_eq!(
-            depends_on("This one depends on #7 a little"),
-            Vec::<u64>::new()
-        );
-        assert_eq!(depends_on("Depends on nothing yet"), Vec::<u64>::new());
-        assert_eq!(depends_on(""), Vec::<u64>::new());
+    fn an_issue_is_blocked_by_its_repositorys_issues_github_links() {
+        let listed = vec![
+            json!({"number": 2, "repository_url": "https://api.github.com/repos/Temet-AI/radar"}),
+            json!({"number": 7, "repository_url": "https://api.github.com/repos/ankh/morpork"}),
+        ];
+        assert_eq!(blocked_by("temet-ai/radar", &listed), vec![2]);
+        let summed =
+            |n: u64| json!({"number": 1, "issue_dependencies_summary": {"total_blocked_by": n}});
+        assert!(links_blockers(&summed(1)));
+        assert!(!links_blockers(&summed(0)));
+        assert!(!links_blockers(&json!({"number": 1})));
     }
 
     #[test]
@@ -613,25 +637,24 @@ mod tests {
     }
 
     #[test]
-    fn a_depends_on_line_temet_added_is_related_and_holds_nothing() {
+    fn a_depends_on_line_temet_added_is_related() {
         let line = "Depends on #78 (added by TemeT: both change Issues.issueRow)";
-        assert_eq!(depends_on(line), Vec::<u64>::new());
         assert_eq!(related_to(line), vec![78]);
         let body = "Depends on #5\n\nDepends on #6 (added by TemeT: both change main::main)\n\nRelated: #6";
-        assert_eq!(depends_on(body), vec![5]);
         assert_eq!(related_to(body), vec![6]);
         let items = vec![
             json!({"number": 9, "title": "x", "body": body, "html_url": "u", "labels": [], "assignees": [], "user": {"login": "a"}}),
         ];
-        assert_eq!(issues(&items)[0]["depends"], json!([5]));
-        assert_eq!(issues(&items)[0]["related"], json!([6]));
+        assert_eq!(issues(&items, &BTreeMap::new())[0]["related"], json!([6]));
     }
 
     #[test]
-    fn an_issue_carries_what_it_depends_on() {
+    fn an_issue_carries_what_github_links_it_as_blocked_by_not_its_text() {
         let items = vec![
             json!({"number": 5, "title": "x", "body": "Depends on #2", "html_url": "u", "labels": [], "assignees": [], "user": {"login": "a"}}),
         ];
-        assert_eq!(issues(&items)[0]["depends"], json!([2]));
+        assert_eq!(issues(&items, &BTreeMap::new())[0]["depends"], json!([]));
+        let blocked = BTreeMap::from([(5, vec![3])]);
+        assert_eq!(issues(&items, &blocked)[0]["depends"], json!([3]));
     }
 }

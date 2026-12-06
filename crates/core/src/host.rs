@@ -514,7 +514,9 @@ impl Host {
     /// the program that reads each live agent's session; and each live agent's
     /// latest reading, the first part to give one winning; and the latest
     /// reading of each machine's free disk space, the first part to give one
-    /// winning.
+    /// winning. A live agent's reading is not logged; the last one of an agent
+    /// that ends is, as [`Event::AgentUsed`], built in [`Host::run`] from what
+    /// this put in the world.
     fn put_addresses(&mut self) {
         let mut all: BTreeMap<crate::ids::ProjectId, crate::model::Addresses> = BTreeMap::new();
         let mut clones = BTreeMap::new();
@@ -1138,7 +1140,13 @@ impl Host {
                 ));
             }
             match step {
-                Step::Event(e) if self.parks(&e) => self.parked.push(e),
+                // An end that waits for its issue's rows takes its agent's
+                // reading with it: the world has dropped the reading by the
+                // time the rows are read, and the reading is logged first.
+                Step::Event(e) if self.parks(&e) => {
+                    self.parked.extend(crate::used::at_end(&self.world, &e));
+                    self.parked.push(e);
+                }
                 // Another daemon holds its stream, and writes it from what its
                 // own parts report: this daemon hears it from that one.
                 Step::Event(e) if !self.world.writes(&self.world.stream(&e)) => {}
@@ -1148,6 +1156,14 @@ impl Host {
                     stack.extend(effects.into_iter().rev().map(Step::Effect));
                 }
                 Step::Event(e) => {
+                    // The reading of an agent that ends is logged first, so
+                    // it is applied before anything reacts to the end. It sets
+                    // the agent's `used`, so the end finds none to build.
+                    if let Some(used) = crate::used::at_end(&self.world, &e) {
+                        stack.push(Step::Event(e));
+                        stack.push(Step::Event(used));
+                        continue;
+                    }
                     self.logged.push((now_ms, e.clone()));
                     let before = self.stages();
                     let effects = self.world.apply_at(now_ms, &e);

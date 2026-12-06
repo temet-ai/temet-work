@@ -6,7 +6,7 @@
 //! on a local socket; the live test reads a public repository and never writes.
 //!
 //! A project's `webhook_channel` is followed through [`crate::channel`]: an
-//! `issues`, `milestone` or `label` delivery says to sync it ([`Deliveries`]).
+//! `issues`, `issue_dependencies`, `milestone` or `label` delivery says to sync it ([`Deliveries`]).
 //!
 //! While `TEMET_WORK_SANDBOX` is set to anything but empty, as it is in every
 //! test run, the service that [`GitHub::default`] makes calls nothing.
@@ -16,8 +16,7 @@ use std::sync::Arc;
 use crate::rest::{GITHUB, Kind, web_host};
 use crate::{Api, Channels};
 use ::tracker::{
-    Call, Channel, Heard, TrackedIssue, TrackedMilestone, Tracker, TrackerError, Wake, depends_on,
-    is_date,
+    Call, Channel, Heard, TrackedIssue, TrackedMilestone, Tracker, TrackerError, Wake, is_date,
 };
 use serde_json::{Value, json};
 
@@ -123,8 +122,8 @@ impl GitHub {
     }
 }
 
-/// An issue as GitHub's REST API lists it; `None` for a pull request, which
-/// the same list holds.
+/// An issue as GitHub's REST API lists it, with what it is blocked by left for
+/// [`blocked_by`] to fill; `None` for a pull request, which the same list holds.
 fn issue_of(i: &Value) -> Option<TrackedIssue> {
     if i.get("pull_request").is_some() {
         return None;
@@ -142,7 +141,7 @@ fn issue_of(i: &Value) -> Option<TrackedIssue> {
             .and_then(Value::as_str)
             .unwrap_or_default()
             .to_string(),
-        depends_on: depends_on(&body),
+        depends_on: Vec::new(),
         body,
         milestone: i
             .pointer("/milestone/title")
@@ -150,6 +149,58 @@ fn issue_of(i: &Value) -> Option<TrackedIssue> {
             .map(String::from),
         order: number,
         closed: i.get("state").and_then(Value::as_str) == Some("closed"),
+    })
+}
+
+/// The issues GitHub links `issue` of `project` as blocked by, as keys: the
+/// number of one of `project`'s own, `owner/repo#N` for another repository's.
+/// The list is asked for only when the issue's summary counts any, so a sync
+/// sends no more than its issue list for an issue blocked by nothing.
+async fn blocked_by(
+    api: &Calls,
+    project: &str,
+    issue: &Value,
+) -> Result<Vec<String>, TrackerError> {
+    let linked = issue
+        .pointer("/issue_dependencies_summary/total_blocked_by")
+        .and_then(Value::as_u64)
+        .unwrap_or(0);
+    let Some(number) = issue
+        .get("number")
+        .and_then(Value::as_u64)
+        .filter(|_| linked > 0)
+    else {
+        return Ok(Vec::new());
+    };
+    Ok(blocked_by_list(api, project, &number.to_string())
+        .await?
+        .iter()
+        .filter_map(|b| blocker_key(project, b))
+        .collect())
+}
+
+/// The issues GitHub links issue `key` of `project` as blocked by, as it gives
+/// them.
+async fn blocked_by_list(
+    api: &Calls,
+    project: &str,
+    key: &str,
+) -> Result<Vec<Value>, TrackerError> {
+    let route = format!("/repos/{project}/issues/{key}/dependencies/blocked_by");
+    api.all(&route, &[("per_page", "100")], usize::MAX).await
+}
+
+/// The key of a blocking issue as GitHub gives it, by its repository.
+fn blocker_key(project: &str, blocker: &Value) -> Option<String> {
+    let number = blocker.get("number")?.as_u64()?;
+    let url = blocker.get("repository_url")?.as_str()?;
+    let mut tail = url.rsplit('/');
+    let (name, owner) = (tail.next()?, tail.next()?);
+    let repo = format!("{owner}/{name}");
+    Some(if repo.eq_ignore_ascii_case(project) {
+        number.to_string()
+    } else {
+        format!("{repo}#{number}")
     })
 }
 
@@ -173,15 +224,22 @@ fn milestone_of(m: &Value) -> TrackedMilestone {
 }
 
 /// A repository's webhook deliveries, as the tracker part hears them: an
-/// `issues`, `milestone` or `label` delivery says its issues or milestones
-/// changed. Every other event is the code host's, or nobody's.
+/// `issues`, `issue_dependencies`, `milestone` or `label` delivery says its
+/// issues, the links between them or its milestones changed. Every other event
+/// is the code host's, or nobody's.
 pub struct Deliveries(Arc<Channels>);
 
 /// The name the tracker follows a channel under.
 const WHO: crate::channel::Who = "tracker";
 
-/// The events that change what a sync reads.
-pub const EVENTS: [&str; 3] = ["issues", "milestone", "label"];
+/// The events that change what a sync reads. GitHub sends a blocked-by link
+/// added or removed as `issue_dependencies`, not as `issues`.
+pub const EVENTS: [&str; 4] = ["issues", "issue_dependencies", "milestone", "label"];
+
+/// Whether a delivery of `event` changes what a sync reads.
+fn syncs_on(event: &str) -> bool {
+    EVENTS.contains(&event)
+}
 
 impl Channel for Deliveries {
     fn follow(&self, project: &str, url: &str) {
@@ -193,10 +251,7 @@ impl Channel for Deliveries {
         Heard {
             connected: news.connected,
             connects: news.connects,
-            changed: news
-                .deliveries
-                .iter()
-                .any(|d| EVENTS.contains(&d.event.as_str())),
+            changed: news.deliveries.iter().any(|d| syncs_on(&d.event)),
             refused: news.refused,
         }
     }
@@ -251,7 +306,15 @@ impl Tracker for GitHub {
                      reads at most {LIMIT}"
                 )));
             }
-            Ok(listed.iter().filter_map(issue_of).collect())
+            let api = self.api()?;
+            let mut out = Vec::new();
+            for i in &listed {
+                if let Some(mut issue) = issue_of(i) {
+                    issue.depends_on = blocked_by(api, project, i).await?;
+                    out.push(issue);
+                }
+            }
+            Ok(out)
         })
     }
 
@@ -298,11 +361,13 @@ impl Tracker for GitHub {
     fn issue<'a>(&'a self, project: &'a str, key: &'a str) -> Call<'a, Option<TrackedIssue>> {
         Box::pin(async move {
             // A pull request's number reads as an issue too, and is none.
-            let issue = self
-                .api()?
-                .get(&format!("/repos/{project}/issues/{key}"))
-                .await?;
-            Ok(issue_of(&issue))
+            let api = self.api()?;
+            let issue = api.get(&format!("/repos/{project}/issues/{key}")).await?;
+            let Some(mut read) = issue_of(&issue) else {
+                return Ok(None);
+            };
+            read.depends_on = blocked_by(api, project, &issue).await?;
+            Ok(Some(read))
         })
     }
 
@@ -361,6 +426,47 @@ impl Tracker for GitHub {
         })
     }
 
+    fn links(&self) -> bool {
+        true
+    }
+
+    /// GitHub links an issue as blocked by another by the blocking issue's
+    /// numeric id, not its number, so that issue is read first. GitHub
+    /// refuses a link it has already with a 422 ("Target issue has already
+    /// been taken"); the issue's blocked-by list then says whether it has it.
+    fn block<'a>(&'a self, project: &'a str, key: &'a str, on: &'a str) -> Call<'a, ()> {
+        Box::pin(async move {
+            let api = self.api()?;
+            let (repo, number) = on.split_once('#').unwrap_or((project, on));
+            let blocking = api.get(&format!("/repos/{repo}/issues/{number}")).await?;
+            let id = blocking.get("id").and_then(Value::as_u64).ok_or_else(|| {
+                TrackerError::Other(format!("GitHub named no id for issue {number} of {repo}"))
+            })?;
+            let posted = api
+                .0
+                .post(
+                    &format!("/repos/{project}/issues/{key}/dependencies/blocked_by"),
+                    &json!({ "issue_id": id }),
+                )
+                .await;
+            match posted {
+                Ok(_) => Ok(()),
+                Err(e) if e.status == Some(422) => {
+                    let listed = blocked_by_list(api, project, key).await?;
+                    if listed
+                        .iter()
+                        .any(|b| b.get("id").and_then(Value::as_u64) == Some(id))
+                    {
+                        Ok(())
+                    } else {
+                        Err(error(e))
+                    }
+                }
+                Err(e) => Err(error(e)),
+            }
+        })
+    }
+
     fn create<'a>(
         &'a self,
         project: &'a str,
@@ -400,7 +506,8 @@ impl Tracker for GitHub {
                 title: title.to_string(),
                 body: body.to_string(),
                 milestone: milestone.map(String::from),
-                depends_on: depends_on(body),
+                // A new issue is blocked by nothing until a link is added.
+                depends_on: Vec::new(),
                 order: number,
                 closed: false,
             })
@@ -567,14 +674,73 @@ mod tests {
     }
 
     #[test]
+    fn a_blocked_by_link_added_or_removed_syncs_as_an_issue_change_does() {
+        for event in ["issues", "issue_dependencies", "milestone", "label"] {
+            assert!(syncs_on(event), "{event}");
+        }
+        for event in ["pull_request", "push", "check_run", "ping"] {
+            assert!(!syncs_on(event), "{event}");
+        }
+    }
+
+    /// A blocking issue as GitHub's blocked-by list gives it.
+    fn blocker(repo: &str, number: u64) -> Value {
+        json!({
+            "number": number,
+            "repository_url": format!("https://api.github.com/repos/{repo}"),
+        })
+    }
+
+    #[test]
+    fn an_issue_depends_on_the_issues_github_links_it_as_blocked_by_not_its_text() {
+        let fake = Fake::new();
+        {
+            let mut state = fake.state.lock().expect("state");
+            state.issues.push(json!({
+                "number": 48, "title": "Oil the clock", "body": "Depends on #9",
+                "state": "open", "milestone": null,
+            }));
+            state.blocked_by.insert(
+                48,
+                vec![blocker("temet-ai/radar", 44), blocker("ankh/morpork", 7)],
+            );
+        }
+        let gh = fake.github();
+        let listed = wait(gh.issues("temet-ai/radar")).expect("listed");
+        let oil = listed.iter().find(|i| i.key == "48").expect("listed");
+        assert_eq!(oil.depends_on, ["44", "ankh/morpork#7"]);
+        let read = wait(gh.issue("temet-ai/radar", "48"))
+            .expect("read")
+            .expect("an issue");
+        assert_eq!(read.depends_on, oil.depends_on);
+        // Only the issue whose summary counts links has its list asked for.
+        let asked: Vec<String> = fake
+            .seen()
+            .into_iter()
+            .filter(|s| s.path.contains("/dependencies/blocked_by"))
+            .map(|s| s.path)
+            .collect();
+        assert_eq!(
+            asked,
+            [
+                "/repos/temet-ai/radar/issues/48/dependencies/blocked_by?per_page=100",
+                "/repos/temet-ai/radar/issues/48/dependencies/blocked_by?per_page=100",
+            ]
+        );
+    }
+
+    #[test]
     fn reads_one_issue_closed_or_open_and_a_pull_requests_number_is_none() {
         let fake = Fake::new();
         {
             let mut state = fake.state.lock().expect("state");
             state.issues.push(json!({
-                "number": 46, "title": "Mend the clock", "body": "Depends on #44",
+                "number": 46, "title": "Mend the clock", "body": "Depends on #9",
                 "state": "closed", "milestone": { "title": "Slack sign-in rework" },
             }));
+            state
+                .blocked_by
+                .insert(46, vec![blocker("temet-ai/radar", 44)]);
             state.issues.push(json!({
                 "number": 47, "title": "Wind the clock", "body": "", "state": "closed",
                 "milestone": null, "pull_request": {},
@@ -626,13 +792,14 @@ mod tests {
             Some("Slack sign-in rework"),
         ))
         .expect("created");
+        // A Depends on line in its text links nothing.
         assert_eq!(
             (
                 created.key.as_str(),
                 created.order,
                 created.depends_on.as_slice()
             ),
-            ("45", 45, ["44".to_string()].as_slice())
+            ("45", 45, [].as_slice())
         );
         let milestone = fake.state.lock().expect("state").milestones[0]["number"].clone();
         let filed = fake
@@ -649,6 +816,55 @@ mod tests {
             .expect("created with no milestone");
         assert!(matches!(
             wait(gh.create("temet-ai/radar", "Mend the clock", "", Some("Snuff"))),
+            Err(TrackerError::NotFound(_))
+        ));
+    }
+
+    #[test]
+    fn block_posts_the_blocking_issues_id_and_the_issue_then_depends_on_it() {
+        let fake = Fake::new();
+        fake.state.lock().expect("state").denied.insert(19);
+        let gh = fake.github();
+        assert_eq!(wait(gh.block("temet-ai/radar", "44", "43")), Ok(()));
+        let blocking_id = fake.state.lock().expect("state").issues[1]["id"].clone();
+        let posted = fake
+            .seen()
+            .into_iter()
+            .rfind(|s| s.method == "POST")
+            .expect("posted");
+        assert_eq!(
+            (posted.path.as_str(), posted.body),
+            (
+                "/repos/temet-ai/radar/issues/44/dependencies/blocked_by",
+                json!({ "issue_id": blocking_id })
+            )
+        );
+        // The same repository's issue may be named as owner/repo#N too.
+        assert_eq!(
+            wait(gh.block("temet-ai/radar", "44", "temet-ai/radar#12")),
+            Ok(())
+        );
+        // A link GitHub has already is refused with a 422, and counts as made.
+        assert_eq!(wait(gh.block("temet-ai/radar", "44", "43")), Ok(()));
+        let statuses: Vec<u16> = fake
+            .seen()
+            .into_iter()
+            .filter(|s| s.method == "POST")
+            .map(|s| s.status)
+            .collect();
+        assert_eq!(statuses, [201, 201, 422]);
+        assert!(gh.links());
+        let read = wait(gh.issue("temet-ai/radar", "44"))
+            .expect("read")
+            .expect("an issue");
+        assert_eq!(read.depends_on, ["43", "12"]);
+        // GitHub refusing the link, and an issue it has none of, are errors.
+        assert!(matches!(
+            wait(gh.block("temet-ai/radar", "19", "43")),
+            Err(TrackerError::Denied(_))
+        ));
+        assert!(matches!(
+            wait(gh.block("temet-ai/radar", "44", "999999999")),
             Err(TrackerError::NotFound(_))
         ));
     }

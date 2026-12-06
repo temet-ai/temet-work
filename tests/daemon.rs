@@ -3595,8 +3595,9 @@ agent = "clerk"
         Command::File {
             project: temet_work_core::ids::ProjectId::new("ankh"),
             title: title.into(),
-            body: "Wind it nightly.\nDepends on #1".into(),
+            body: "Wind it nightly.".into(),
             milestone: None,
+            depends_on: vec![IssueId::new("ankh", "1")],
         }
     }
 
@@ -3605,6 +3606,102 @@ agent = "clerk"
             .iter()
             .filter(|e| matches!(e, Event::AgentStarted { issue: Some(i), .. } if i == issue))
             .count()
+    }
+
+    #[test]
+    fn a_persons_depend_links_the_issue_in_its_tracker_and_the_world_has_it_at_once() {
+        let (mut host, starts) = short();
+        host.advance(0).expect("advance");
+        let mut alone = file("Wind the clock");
+        if let Command::File { depends_on, .. } = &mut alone {
+            depends_on.clear();
+        }
+        let reply = ask(&mut host, from(&starts, Some("investigator-1"), alone));
+        assert!(matches!(reply, Reply::Done { .. }), "{reply:?}");
+        let two = IssueId::new("ankh", "2");
+        assert_eq!(host.world().issues[&two].depends_on, []);
+        let depend = |on: &[&str]| {
+            Request::new(
+                None,
+                Command::Depend {
+                    issue: two.clone(),
+                    on: on.iter().map(|k| IssueId::new("ankh", *k)).collect(),
+                },
+            )
+        };
+        assert_eq!(
+            ask(&mut host, depend(&["1"])),
+            Reply::Done {
+                text: "ankh#2 is linked in its tracker as blocked by ankh#1".into()
+            }
+        );
+        assert_eq!(
+            host.world().issues[&two].depends_on,
+            [IssueId::new("ankh", "1")],
+            "at once, before any sync"
+        );
+        let before = kept(&host).len();
+        assert_eq!(host.advance(60_000), Ok(0), "the next sync finds the link");
+        assert_eq!(kept(&host).len(), before);
+        assert_eq!(
+            ask(&mut host, depend(&["1"])),
+            Reply::Done {
+                text: "nothing changed: ankh#2 waits for each of them already".into()
+            }
+        );
+        assert_eq!(
+            ask(&mut host, depend(&["9"])),
+            Reply::Refused {
+                why: "ankh#2 was not linked; its tracker did not link it as blocked by ankh#9: \
+                      the fake tracker did not link issue 2 of city/ankh as blocked by ankh#9: \
+                      not found: city/ankh#9"
+                    .into()
+            }
+        );
+        // The investigator may link an issue it filed, and no other.
+        let mine = ask(
+            &mut host,
+            from(
+                &starts,
+                Some("investigator-1"),
+                Command::Depend {
+                    issue: two.clone(),
+                    on: vec![IssueId::new("ankh", "1")],
+                },
+            ),
+        );
+        assert!(
+            matches!(&mine, Reply::Done { text } if text.starts_with("nothing changed")),
+            "{mine:?}"
+        );
+        let refused = ask(
+            &mut host,
+            from(
+                &starts,
+                Some("investigator-1"),
+                Command::Depend {
+                    issue: IssueId::new("ankh", "1"),
+                    on: vec![two.clone()],
+                },
+            ),
+        );
+        assert!(
+            matches!(&refused, Reply::Refused { why } if why.contains("investigator-1 is the investigator")),
+            "{refused:?}"
+        );
+        // A link its filing could not make is named with the depend that retries it.
+        let mut failing = file("Oil the gate");
+        if let Command::File { depends_on, .. } = &mut failing {
+            *depends_on = vec![IssueId::new("ankh", "9")];
+        }
+        let reply = ask(&mut host, from(&starts, Some("investigator-1"), failing));
+        assert!(
+            matches!(&reply, Reply::Done { text } if text.contains(
+                "it stays filed, and its tracker did not link it as blocked by ankh#9 (not found: \
+                 city/ankh#9); retry: temet-work depend ankh#3 ankh#9"
+            )),
+            "{reply:?}"
+        );
     }
 
     #[test]
@@ -3632,7 +3729,8 @@ agent = "clerk"
         };
         assert_eq!(
             text,
-            "filed ankh#2 in milestone First; an issue of ankh that waits for it says: Depends on #2"
+            "filed ankh#2 in milestone First, blocked by ankh#1; an issue that waits for it is \
+             filed with --depends-on ankh#2"
         );
         let filed = IssueId::new("ankh", "2");
         let issue = &host.world().issues[&filed];
@@ -3651,6 +3749,7 @@ agent = "clerk"
             issue: filed.clone(),
             title: "Wind the clock".into(),
             milestone: Some(temet_work_core::ids::MilestoneId::new("First")),
+            unlinked: Vec::new(),
         }));
 
         // The next sync finds the issue as filed: nothing changes, nobody else starts.

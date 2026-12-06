@@ -8,7 +8,7 @@ You review one issue's plan for temet-work before implement starts, as its archi
 
 ## What to read
 
-- The issue: its sections (What it is for, What changes, Done when, Out of scope), every decision it states (a type, column, index, cursor, timeout, protocol, file layout, name), and its `Related: #M` and `Depends on #M` lines.
+- The issue: its sections (What it is for, What changes, Done when, Out of scope), every decision it states (a type, column, index, cursor, timeout, protocol, file layout, name), its `Related: #M` lines, and the issues it is blocked by (its tracker's blocked-by links, which `temet-work issue` lists as its dependencies).
 - The plan's result, which TemeT gathered for you; its commit is the one the gathered text's first line names.
 - The milestone's other open issues, which the prompt lists.
 - The architecture: AGENTS.md, `docs/architecture.md` and `docs/privacy.md`. The core names no tool or service and does no I/O; a part depends on the core only; a service depends on the parts it serves only; only a front end uses a UI library (`tests/parts.rs`).
@@ -28,7 +28,7 @@ List every point of every earlier round of this review and any arbiter FIX (the 
 1. **The issue is in the format.** It has What it is for, What changes, Done when (each line says how and where it is checked) and Out of scope. The plan stage rewrites a thin issue into them; a section still missing, or a Done when line that names no check, is a point.
 2. **The issue's decisions are in the plan.** Each decision the issue states appears in a step, said the same way. One the plan leaves out, renames or changes without saying why is a point.
 3. **No contradictions.** No step contradicts another, the issue, or the plan's own numbers. Where the issue left a choice open, the plan picks one and says why.
-4. **No collisions.** For each function the plan changes, find any other open issue whose plan or Related line changes it. Say which goes first, or ask for a `Depends on #M: why` line.
+4. **No collisions.** For each function the plan changes, find any other open issue whose plan or Related line changes it. Say which goes first, or ask for the issue to be linked as blocked by #M (`temet-work depend ISSUE ON`), with the reason in the plan.
 5. **Fit.** The behaviour goes in the crate that owns it, reuses existing helpers, keeps the dependency rules above, and the plan updates `docs/architecture.md`, `docs/privacy.md` and AGENTS.md where it makes them untrue. The plan names its folders as `scripts/scope` takes them.
 6. **Risks named.** State or events an older temet-work wrote, a restart mid-write, two daemons or clients at once, the database unreachable, an agent that ends early, main moving under the branch: each handled by a step or accepted by name.
 

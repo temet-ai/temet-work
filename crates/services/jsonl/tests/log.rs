@@ -622,6 +622,7 @@ fn replaying_an_investigation_gives_the_same_state_as_applying_its_events() {
             issue: IssueId::new("ankh", "2"),
             title: "Wind the clock".into(),
             milestone: Some(MilestoneId::new("m1")),
+            unlinked: Vec::new(),
         },
         Event::InvestigationEnded {
             group: watch.clone(),
