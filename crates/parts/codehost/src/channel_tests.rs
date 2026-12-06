@@ -391,3 +391,87 @@ fn a_conflict_worked_out_after_a_read_with_no_ci_run_is_reported_on_the_second_r
         reported.events
     );
 }
+
+#[test]
+fn repeated_pull_read_errors_back_off_and_recovery_resets_the_count() {
+    let channel = Arc::new(FakeChannel::default());
+    let host = FakeCodeHost {
+        pulls: vec![pull("57"), pull("58")],
+        channel: Some(channel.clone()),
+        ..FakeCodeHost::default()
+    };
+    let reads = host.reads.clone();
+    let answers = host.answers.clone();
+    let mut part = CodeHosts::default().every(30_000);
+    part.add(Box::new(host));
+    let mut w = world();
+    let issue = IssueId::new("ankh", "3");
+    channel.connect(REPO);
+    let mut at = 0;
+    for (n, delay) in [
+        30_000, 60_000, 120_000, 240_000, 480_000, 960_000, 1_800_000, 1_800_000,
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let got = read_at(&mut part, &reads, &mut w, at);
+        assert!(got.contains(&"59".to_string()));
+        assert_eq!(part.read_retries[&issue], ((n + 1) as u32, at + delay));
+        assert!(read_at(&mut part, &reads, &mut w, at + delay - 1).is_empty());
+        at += delay;
+    }
+    answers
+        .lock()
+        .unwrap()
+        .insert((REPO.into(), "59".into()), pull("59").1);
+    channel.changed(REPO, Some("59"));
+    assert_eq!(read_at(&mut part, &reads, &mut w, at - 10), ["59"]);
+    assert!(part.read_retries.is_empty());
+    assert!(part.problem().is_none());
+    answers.lock().unwrap().clear();
+    channel.changed(REPO, Some("59"));
+    assert_eq!(read_at(&mut part, &reads, &mut w, at), ["59"]);
+    assert_eq!(part.read_retries[&issue].0, 1);
+}
+
+#[test]
+fn project_file_errors_back_off_but_a_push_can_retry_and_success_clears_them() {
+    let channel = Arc::new(FakeChannel::default());
+    let (part, _) = part(&channel, &["57", "58", "59"]);
+    let mut part = part.copies("/watch/unused-copy");
+    let w = world();
+    let project = ProjectId::new("ankh");
+    let base = w.source_number(&project, "sync_every") * 1000;
+    let mut at = 0;
+    for n in 1..=8 {
+        let (jobs, _) = part.read_files(&w, at);
+        assert_eq!(jobs.len(), 1);
+        part.file_read(
+            &w,
+            FileRead {
+                project: project.clone(),
+                read: Err("cannot reach the clacks".into()),
+            },
+            at,
+        );
+        let delay = (base * (1 << (n - 1))).min(base.max(1_800_000));
+        assert_eq!(part.files[&project].retry, Some((n, at + delay)));
+        assert!(part.read_files(&w, at + delay - 1).0.is_empty());
+        at += delay;
+    }
+    part.files.get_mut(&project).unwrap().pushed = true;
+    assert_eq!(part.read_files(&w, at - 10).0.len(), 1);
+    part.file_read(
+        &w,
+        FileRead {
+            project: project.clone(),
+            read: Ok(read::ProjectFileAt {
+                commit: "abc123".into(),
+                file: None,
+            }),
+        },
+        at - 10,
+    );
+    assert!(part.files[&project].retry.is_none());
+    assert!(part.problem().is_none());
+}

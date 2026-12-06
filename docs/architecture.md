@@ -797,3 +797,5 @@ In this order:
    overturn itself, and a kept rule ends every brief written afterwards (`docs/commands.md`).
 
 External runner feed errors back off: extension polls start at 250 ms and tmux polls at one second, doubling to one minute. Healthy polling retains its normal cadence. Bridge process-exit notifications are handled during a retry delay, and a successful start or reconnect clears the delay. Merge transport errors double their wait from one to thirty minutes per issue; a successful merge clears the count. Problems shows each failed operation and its retry state.
+
+Failed tracker syncs and codehost pull-request, project-file and main-pipeline reads double the configured polling wait up to thirty minutes; a configured interval longer than that is preserved. Successful reads reset the failure count. Genuine pending or absent CI keeps its normal cadence. New channel deliveries, pushes and changed pull requests can trigger an earlier read, so a failure does not hide new work for the length of its backoff. Repeated errors remain visible under Problems.

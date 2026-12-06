@@ -190,3 +190,54 @@ fn a_sync_that_failed_while_connected_is_tried_again_on_the_timer() {
         "the timer runs while it fails"
     );
 }
+
+#[test]
+fn repeated_sync_errors_back_off_and_success_or_delivery_can_resume_them() {
+    let channel = Arc::new(FakeChannel::default());
+    let mut part = part_on(&channel, false);
+    let mut w = world();
+    channel.connect(NAME);
+    let mut at = 0;
+    for (n, delay) in [
+        60_000, 120_000, 240_000, 480_000, 960_000, 1_800_000, 1_800_000,
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        assert!(synced(&mut part, &mut w, at));
+        assert_eq!(part.retries[&ankh()], ((n + 1) as u32, at + delay));
+        assert!(!synced(&mut part, &mut w, at + delay - 1));
+        if n > 0 {
+            assert!(
+                part.problem()
+                    .unwrap()
+                    .contains(&format!("sync failed {} time(s)", n + 1))
+            );
+        }
+        at += delay;
+    }
+    channel.changed(NAME);
+    assert!(
+        synced(&mut part, &mut w, at - 10),
+        "a new delivery can retry sooner"
+    );
+    part.after_read(
+        Read {
+            source: ankh(),
+            name: NAME.into(),
+            open: Ok(Vec::new()),
+            milestones: Ok(Vec::new()),
+        },
+        &w,
+        at,
+    );
+    assert!(part.retries.is_empty());
+    assert!(part.problem().is_none());
+    assert!(
+        !synced(&mut part, &mut w, at + 120_000),
+        "healthy connected source is quiet"
+    );
+    channel.changed(NAME);
+    assert!(synced(&mut part, &mut w, at + 120_001));
+    assert_eq!(part.retries[&ankh()].0, 1, "a new outage starts afresh");
+}
