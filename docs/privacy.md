@@ -296,3 +296,5 @@ delivery status and a truncation marker. Message text and delivery reasons may c
 file paths and other details the sender included. The MCP tools use the same commands
 and authentication rules. Message-only resumes receive a new agent id and secret while
 keeping the prior session id; the secret is never included in the message or view.
+
+Store-follow, claim-renewal, statement-sampling and retention-prune failures now appear in Problems with their existing error text, consecutive failure count and next retry time. Their counters and deadlines stay in daemon memory and clear after recovery or restart. A failed follower reconnects from the last page already sent to the daemon; it does not persist an additional cursor.

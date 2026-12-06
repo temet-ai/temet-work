@@ -792,3 +792,5 @@ In this order:
 5. GitLab as a code host and as a tracker. Done: `gitlab::codehost` and `gitlab::tracker`.
 6. Overturning a decision by command, and rules proposed from overturns. Done: the loop applies an
    overturn itself, and a kept rule ends every brief written afterwards (`docs/commands.md`).
+
+Store follower failures reconnect from the last successfully delivered page, with waits doubling from one second to one minute. Failed follower objects are replaced, including after a task panic. Claim renewals double their retry wait from ten seconds to five minutes; the shared daemon still pauses after twenty seconds without a successful renewal, before its leases expire. Failed statement samples wait from five to thirty minutes; failed retention prunes from one to seven days. Each operation has an independent count and appears under Problems until it recovers. Successful operations restore their ordinary cadence, and retry counters reset on daemon restart.

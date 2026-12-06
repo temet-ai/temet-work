@@ -11,11 +11,14 @@ pub mod daemon;
 #[cfg(feature = "store-postgres")]
 pub mod database;
 pub mod ext;
+#[cfg(feature = "store")]
+mod follow;
 pub mod history;
 pub mod mcp;
 #[cfg(feature = "mike")]
 pub mod mike_notes;
 pub mod onboard;
+mod retry;
 #[cfg(feature = "store")]
 pub mod shared;
 pub mod socket;
