@@ -109,6 +109,19 @@ pub struct World {
     pub rules: BTreeMap<RuleId, Rule>,
     /// Each group's investigation: the one running, else its last.
     pub investigations: BTreeMap<GroupId, Investigation>,
+    /// Each analyst group's analysis: the one running, else its last.
+    pub analyses: BTreeMap<GroupId, crate::eval::Analysis>,
+    /// The variants analysts offered, by id.
+    pub variants: BTreeMap<crate::ids::VariantId, crate::eval::Variant>,
+    /// The falls of score groups an analysis was started for, by the score
+    /// group's key, until the group recovers.
+    pub falls: BTreeMap<String, crate::eval::Fall>,
+    /// Each score group's recent scores, by its key.
+    pub trends: BTreeMap<String, crate::eval::Trend>,
+    /// The cases and the set each is in, by id.
+    pub cases: BTreeMap<crate::ids::CaseId, crate::eval::EvalCase>,
+    /// The files the steps of each score group loaded, by its key.
+    pub corpora: BTreeMap<String, crate::eval::Corpus>,
     /// Settings by level, role and key (`docs/settings.md`).
     pub settings: BTreeMap<crate::settings::Key, crate::settings::Entry>,
     /// The `model.<runtime>` an older log's last plain `model` at each scope and
@@ -464,6 +477,18 @@ impl World {
             self.held_since = Some(at_ms);
         }
         match event {
+            Event::VariantOffered { id, .. } => {
+                if let Some(v) = self.variants.get_mut(id)
+                    && v.offered_ms == 0
+                {
+                    v.offered_ms = at_ms;
+                    for step in &mut v.steps {
+                        if step.at_ms == 0 {
+                            step.at_ms = at_ms;
+                        }
+                    }
+                }
+            }
             Event::WriteAsked { id, .. } => {
                 if let Some(w) = self.writes.get_mut(id)
                     && w.asked_ms == 0
@@ -534,6 +559,10 @@ impl World {
                 .groups
                 .get(&agent.group)
                 .and_then(|g| self.investigator_place(g).1),
+            (Role::Analyst, _) => self
+                .groups
+                .get(&agent.group)
+                .and_then(|g| self.analyst_place(g).1),
             (role, Some(issue)) => self.reader_place(issue, role).1,
             (_, None) => None,
         }
@@ -1102,6 +1131,17 @@ impl World {
                     let fresh = AgentId::new(self.next_investigator(&[]));
                     if let Some(i) = self.investigations.get_mut(&group) {
                         i.agent = fresh;
+                    }
+                }
+                let analysing = self
+                    .analyses
+                    .values()
+                    .find(|a| a.running() && !a.done && &a.agent == agent)
+                    .map(|a| a.group.clone());
+                if let Some(group) = analysing {
+                    let fresh = AgentId::new(self.next_analyst(&[]));
+                    if let Some(a) = self.analyses.get_mut(&group) {
+                        a.agent = fresh;
                     }
                 }
             }
@@ -1801,6 +1841,7 @@ impl World {
                 {
                     i.filed.push(issue.clone());
                 }
+                self.link_filed_variant(agent, issue);
             }
             Event::Investigated { group, agent } => {
                 if let Some(i) = self.investigations.get_mut(group)
@@ -1827,6 +1868,24 @@ impl World {
                 }
             }
             Event::Briefed { agent, issue } => self.briefed(agent, issue),
+            Event::ScoreRecorded { .. }
+            | Event::CaseFiled { .. }
+            | Event::CorpusRead { .. }
+            | Event::AnalysisStarted { .. }
+            | Event::Analysed { .. }
+            | Event::AnalysisCosted { .. }
+            | Event::AnalysisEnded { .. }
+            | Event::ScoreRecovered { .. }
+            | Event::VariantOffered { .. }
+            | Event::VariantReplayStarted { .. }
+            | Event::VariantReplayed { .. }
+            | Event::VariantHoldoutReplayed { .. }
+            | Event::VariantReplayLost { .. }
+            | Event::VariantJudged { .. }
+            | Event::VariantSettled { .. }
+            | Event::VariantLessonSent { .. }
+            | Event::VariantLessonFailed { .. }
+            | Event::VariantOverturned { .. } => self.fold_eval(event, &mut out),
             Event::Held => self.held = true,
             Event::WriteAsked { id, repo, write } => {
                 self.writes
@@ -2029,6 +2088,7 @@ impl World {
                     .get(&g.id)
                     .is_some_and(Investigation::running)
             })
+            .filter(|g| !self.analyses.get(&g.id).is_some_and(|a| a.running()))
             .map(|g| g.id.clone())
             .collect();
         for g in gone {
@@ -2280,7 +2340,7 @@ impl World {
         {
             return false;
         }
-        if self.investigates(agent) {
+        if self.investigates(agent) || self.analyses_for(agent) {
             return true;
         }
         let Some(i) = agent.issue.as_ref().and_then(|id| self.issues.get(id)) else {
@@ -2353,6 +2413,8 @@ impl World {
         out.start.extend(self.switch_backs_again());
         out.start.extend(self.briefs_again());
         out.start.extend(self.missing_investigators());
+        out.start.extend(self.missing_analysts());
+        out.start.extend(self.missing_closes());
         for i in self.issues.values().filter(|i| !self.paused(i)) {
             // A merge lost to a restart or a failure is asked for again; the
             // code-host part does not repeat a merge already done or running.
@@ -2586,6 +2648,11 @@ impl World {
                 .investigating(&agent.group)
                 .is_none_or(|i| i.agent != agent.id);
         }
+        if agent.role == Role::Analyst && agent.issue.is_none() {
+            return self
+                .analysing(&agent.group)
+                .is_none_or(|a| a.agent != agent.id);
+        }
         let Some(i) = agent.issue.as_ref().and_then(|id| self.issues.get(id)) else {
             return false;
         };
@@ -2626,6 +2693,10 @@ impl World {
                 .groups
                 .get(&agent.group)
                 .and_then(|g| self.investigator_place(g).1),
+            Role::Analyst => self
+                .groups
+                .get(&agent.group)
+                .and_then(|g| self.analyst_place(g).1),
             role => agent
                 .issue
                 .as_ref()
@@ -2648,7 +2719,7 @@ impl World {
         issue: &IssueId,
         folder: Option<&FolderId>,
     ) -> Option<Launch> {
-        if role == Role::Investigator {
+        if matches!(role, Role::Investigator | Role::Analyst) {
             return None;
         }
         let i = self.issues.get(issue)?;

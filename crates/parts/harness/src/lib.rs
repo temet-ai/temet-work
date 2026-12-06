@@ -936,11 +936,13 @@ impl Part for Harnesses {
                 (group, Role::Reviewer, Some(issue), None)
             }
             Effect::Investigate { group } => (group.clone(), Role::Investigator, None, None),
+            Effect::Analyse { group } => (group.clone(), Role::Analyst, None, None),
             _ => return Outcome::NotMine,
         };
-        let launch = match issue {
-            Some(issue) => world.launch(&group, role, issue, folder),
-            None => world.launch_investigator(&group),
+        let launch = match (issue, role) {
+            (Some(issue), _) => world.launch(&group, role, issue, folder),
+            (None, Role::Analyst) => world.launch_analyst(&group),
+            (None, _) => world.launch_investigator(&group),
         };
         let Some(launch) = launch else {
             return Outcome::Failed(match issue {

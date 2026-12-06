@@ -100,12 +100,13 @@ impl World {
                 )
             }
             Effect::Investigate { group } => (group.clone(), Role::Investigator, None, None),
+            Effect::Analyse { group } => (group.clone(), Role::Analyst, None, None),
             _ => return None,
         };
         let machine = self.start_machine(effect)?;
         let chosen = self.chosen(&group, role, issue);
         if let Some(resume) = issue
-            .filter(|_| role != Role::Investigator)
+            .filter(|_| !matches!(role, Role::Investigator | Role::Analyst))
             .and_then(|i| self.resume_of(i, role, &machine, folder, &chosen))
         {
             return self

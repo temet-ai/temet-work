@@ -1,7 +1,8 @@
 //! What the loop asks the daemon to do. The daemon does the I/O and reports
 //! back with events.
 
-use crate::ids::{FolderId, GroupId, IssueId, MachineId, ProjectId};
+use crate::eval::{CaseSet, VariantKind};
+use crate::ids::{FolderId, GroupId, IssueId, MachineId, ProjectId, VariantId};
 use crate::launch::{Launch, Program};
 use crate::model::Role;
 
@@ -24,6 +25,57 @@ pub enum Effect {
     Investigate {
         /// The group.
         group: GroupId,
+    },
+    /// Start a group's analyst, for the analysis the group began. It holds no
+    /// folder and works on no issue ([`crate::World::launch_analyst`]).
+    Analyse {
+        /// The group.
+        group: GroupId,
+    },
+    /// Run a variant again on a set of cases, away from the loop, and report
+    /// the outcome ([`crate::Event::VariantReplayed`],
+    /// [`crate::Event::VariantHoldoutReplayed`]) or why it could not
+    /// ([`crate::Event::VariantReplayLost`]).
+    Replay {
+        /// The variant.
+        variant: VariantId,
+        /// The set of cases.
+        set: CaseSet,
+        /// The stage it is for.
+        stage: crate::model::Step,
+        /// What it changes.
+        kind: VariantKind,
+        /// The daemon run that asks, which the report names.
+        run_ms: u64,
+    },
+    /// Start a live experiment of a variant that won the holdout.
+    Experiment {
+        /// The variant.
+        variant: VariantId,
+        /// The stage it is for.
+        stage: crate::model::Step,
+        /// What it changes.
+        kind: VariantKind,
+    },
+    /// Revert the live experiment of a variant a person withdrew or overturned.
+    RevertExperiment {
+        /// The variant.
+        variant: VariantId,
+    },
+    /// Send a lesson variant to mike, which keeps it and tests it with its
+    /// lesson arms.
+    Lesson {
+        /// The variant.
+        variant: VariantId,
+        /// The lesson's text.
+        text: String,
+    },
+    /// Delete the lesson a withdrawn variant became in mike.
+    ForgetLesson {
+        /// The variant.
+        variant: VariantId,
+        /// The lesson's id in mike.
+        lesson: String,
     },
     /// File an issue in the tracker of `source`, for `agent`, the investigator of
     /// `group`. The part that does it reports the new issue as synced and filed.
@@ -191,6 +243,18 @@ impl Effect {
         match self {
             Self::StartAgent { role, issue, .. } => format!("start a {} on {issue}", role.name()),
             Self::Investigate { group } => format!("start an investigator for {group}"),
+            Self::Analyse { group } => format!("start an analyst for {group}"),
+            Self::Replay { variant, set, .. } => {
+                format!("replay variant {variant} on the {} set", set.name())
+            }
+            Self::Experiment { variant, .. } => format!("start the experiment of variant {variant}"),
+            Self::RevertExperiment { variant } => {
+                format!("revert the experiment of variant {variant}")
+            }
+            Self::Lesson { variant, .. } => format!("send variant {variant}'s lesson to mike"),
+            Self::ForgetLesson { variant, .. } => {
+                format!("delete variant {variant}'s lesson in mike")
+            }
             Self::File { source, title, .. } => format!("file \"{title}\" in {source}"),
             Self::Retitle { issue, .. } => format!("retitle {issue} in its tracker"),
             Self::RequestFix { issue, .. } => format!("send the fixes for {issue} to its author"),
@@ -214,6 +278,23 @@ impl Effect {
                 _ => "check a pull request is ready".to_string(),
             },
         }
+    }
+
+    /// Whether only the daemon that logged the event it comes from carries it
+    /// out: a daemon that follows another's event drops it. One that starts a
+    /// replay, an experiment, an analyst, or files or sends something, would
+    /// otherwise run twice, once per daemon that hears the event.
+    pub fn committer_only(&self) -> bool {
+        matches!(
+            self,
+            Self::Analyse { .. }
+                | Self::Replay { .. }
+                | Self::Experiment { .. }
+                | Self::RevertExperiment { .. }
+                | Self::Lesson { .. }
+                | Self::ForgetLesson { .. }
+                | Self::File { .. }
+        )
     }
 
     /// Whether a part has to do something. A released folder is already free

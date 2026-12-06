@@ -2,7 +2,10 @@
 
 use std::path::Path;
 
-use temet_work_core::ids::{AgentId, DecisionId, GroupId, IssueId, ProjectId, RuleId};
+use temet_work_core::eval::{CaseSet, VariantGate};
+use temet_work_core::ids::{
+    AgentId, CaseId, DecisionId, GroupId, IssueId, ProjectId, RuleId, VariantId,
+};
 use temet_work_core::model::{Plan, Role};
 use temet_work_core::settings::Target;
 use temet_work_core::view::StageWord;
@@ -94,6 +97,18 @@ temet-work file PROJECT TITLE BODY [--milestone M]
                                             group takes; BODY - reads it from standard input; the
                                             reply names the new issue
 temet-work investigated GROUP               an investigator's: its group's investigation is done
+temet-work variant offer FILE               an analyst's: offer one variant, as JSON in FILE (- is
+                                            standard input): the stage, the pattern, what it changes
+                                            (pieces, agent, code or lesson) and the working-set cases
+                                            it expects to fix and to break; the reply names its id
+temet-work analysed GROUP                   an analyst's: its group's analysis is done
+temet-work variants                         every variant offered, with its state, its steps, its
+                                            working-set cases and its holdout outcome
+temet-work variant overturn ID GATE REASON  a person's: overturn a gate of a variant; GATE is offer
+                                            (withdraws it), working, holdout or live
+temet-work cases [CASE] [--set working|holdout]
+                                            the cases of the working set, or of a set, or one case
+                                            with its issue; an analyst is refused the holdout
 temet-work set TARGET [--role ROLE] KEY VALUE
                                             give a setting a value at one level
 temet-work unset TARGET [--role ROLE] KEY   remove it, so the next level answers
@@ -136,7 +151,7 @@ temet-work --version                        the version and the build id
 GROUP is a group's id, as status lists it.
 ISSUE is project#key, such as radar#44. TARGET is global, an area or project id, a
 milestone as project:Milestone name, or an issue. ROLE is refiner, author, reviewer,
-arbiter or investigator. Agents' commands are recorded as theirs
+arbiter, investigator or analyst. Agents' commands are recorded as theirs
 through TEMET_WORK_AGENT and carry the secret in TEMET_WORK_AGENT_TOKEN; the
 daemon sets both when it starts an agent.";
 
@@ -691,6 +706,41 @@ pub fn request(
         "investigated" => Command::Investigated {
             group: GroupId::new(arg(1, "GROUP")?),
         },
+        "analysed" => Command::Analysed {
+            group: GroupId::new(arg(1, "GROUP")?),
+        },
+        "variants" => Command::Variants,
+        "variant" => match arg(1, "offer or overturn")? {
+            "offer" => {
+                let text = read(Path::new(arg(2, "FILE")?))?;
+                Command::OfferVariant {
+                    offer: serde_json::from_str(&text)
+                        .map_err(|e| format!("the variant is not readable: {e}"))?,
+                }
+            }
+            "overturn" => Command::OverturnVariant {
+                id: VariantId(
+                    arg(2, "ID")?
+                        .parse()
+                        .map_err(|_| "ID is the number a variant was given".to_string())?,
+                ),
+                gate: VariantGate::parse(arg(3, "GATE")?)?,
+                reason: args.get(4..).unwrap_or_default().join(" "),
+            },
+            other => return Err(format!("variant offer or variant overturn, not {other}\n\n{USAGE}")),
+        },
+        "cases" => {
+            let (rest, set) = take(args, "--set")?;
+            Command::Cases {
+                case: rest.get(1).map(|c| CaseId::new(c.as_str())),
+                set: match set.as_deref() {
+                    None => None,
+                    Some("working") => Some(CaseSet::Working),
+                    Some("holdout") => Some(CaseSet::Holdout),
+                    Some(other) => return Err(format!("--set is working or holdout, not {other}")),
+                },
+            }
+        }
         other => return Err(format!("no command {other}\n\n{USAGE}")),
     };
     Ok(Request::new(by, command))

@@ -387,6 +387,11 @@ fn index(c: &Command) -> usize {
         Command::RenewLease { .. } => 53,
         Command::GiveLease { .. } => 54,
         Command::Leases { .. } => 55,
+        Command::Analysed { .. } => 56,
+        Command::OfferVariant { .. } => 57,
+        Command::Variants => 58,
+        Command::OverturnVariant { .. } => 59,
+        Command::Cases { .. } => 60,
     }
 }
 
@@ -653,6 +658,30 @@ fn commands() -> Vec<Command> {
             epoch: 1,
         },
         Command::Leases { project: watch() },
+        Command::Analysed {
+            group: GroupId::new("night-watch"),
+        },
+        Command::OfferVariant {
+            offer: temet_work_core::eval::Offer {
+                stage: temet_work_core::model::Step::Review,
+                pattern: "a settled point is raised again".into(),
+                kind: temet_work_core::eval::OfferKind::Lesson {
+                    text: "Do not raise it.".into(),
+                },
+                expects_fix: vec![temet_work_core::ids::CaseId::new("w1")],
+                expects_break: Vec::new(),
+            },
+        },
+        Command::Variants,
+        Command::OverturnVariant {
+            id: temet_work_core::ids::VariantId(1),
+            gate: temet_work_core::eval::VariantGate::Offer,
+            reason: "not worth it".into(),
+        },
+        Command::Cases {
+            case: None,
+            set: None,
+        },
     ]
 }
 

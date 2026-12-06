@@ -1469,6 +1469,12 @@ fn answer_here(
             temet_work_core::Command::Closed { group } => Reply::Done {
                 text: temet_work_core::text::closed(host.world(), group).unwrap_or_default(),
             },
+            temet_work_core::Command::Variants => Reply::Done {
+                text: temet_work_core::text::variants(host.world()),
+            },
+            temet_work_core::Command::Cases { case, set } => Reply::Done {
+                text: temet_work_core::text::cases(host.world(), case.as_ref(), *set),
+            },
             // Sent before: the note is kept already.
             temet_work_core::Command::Note { issue, id, .. } => Reply::Done {
                 text: format!("note {id} is recorded on {issue}"),
@@ -1625,6 +1631,28 @@ fn answer_here(
                 temet_work_core::Command::Start { issue } => {
                     return Ok(Reply::Done {
                         text: started_reply(host.world(), issue),
+                    });
+                }
+                temet_work_core::Command::OfferVariant { .. } => {
+                    let id = host.world().variants.keys().next_back().map_or(0, |v| v.0);
+                    return Ok(Reply::Done {
+                        text: format!(
+                            "variant {id} is offered; temet-work variants shows where it is. \
+                             Your analysis is over: your session is stopped"
+                        ),
+                    });
+                }
+                temet_work_core::Command::OverturnVariant { id, gate, .. } => {
+                    return Ok(Reply::Done {
+                        text: format!("the {} step of variant {id} is overturned", gate.name()),
+                    });
+                }
+                temet_work_core::Command::Analysed { group } => {
+                    return Ok(Reply::Done {
+                        text: format!(
+                            "the analysis for {group} has ended with no variant; your session is \
+                             stopped"
+                        ),
                     });
                 }
                 temet_work_core::Command::Investigated { group } => {

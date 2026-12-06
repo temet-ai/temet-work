@@ -4830,6 +4830,10 @@ fn a_refused_close_clears_at_the_next_sync_when_the_tracker_closed_the_issue_mea
     );
 }
 
+/// What an analyst may read, in a file of its own.
+#[path = "daemon/analyst.rs"]
+mod analyst;
+
 /// The daemon over TCP, in a file of its own.
 #[path = "daemon/tcp.rs"]
 mod tcp;

@@ -380,7 +380,7 @@ fn a_repeated_history_read_comes_from_the_cache_until_a_commit_changes_its_issue
         after: None,
     };
     let read = |c: &Command| {
-        store::block_on(keep.history(c.clone()))
+        store::block_on(keep.history(c.clone(), Vec::new()))
             .expect("read")
             .expect("an answer")
     };

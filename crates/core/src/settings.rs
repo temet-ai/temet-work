@@ -263,6 +263,9 @@ pub enum Kind {
     OneOf(&'static [&'static str]),
     /// A whole number, at least this.
     Count(u64),
+    /// A decimal above zero, such as `1.0`, kept as thousandths in
+    /// [`Value::Number`] and written and shown as a decimal.
+    Ratio,
     /// `true` or `false`.
     Flag,
 }
@@ -332,8 +335,27 @@ const PERMISSIONS: &[&str] = &[
     "bypassPermissions",
 ];
 
+/// How many days after an analysis starts the weekly one may start another.
+pub const ANALYSE_EVERY: &str = "analyse_every";
+/// Cents an analyst's run may cost; 0 starts none.
+pub const ANALYST_BUDGET: &str = "analyst_budget";
+/// How many times the control's cost a variant may cost and still win.
+pub const EVAL_COST_RATIO: &str = "eval_cost_ratio";
+
+/// A value as a person reads it: a ratio as a decimal, `1.0` for 1000 thousandths.
+pub fn shown(key: &str, value: &Value) -> String {
+    match (spec(key).map(|s| s.kind), value) {
+        (Ok(Kind::Ratio), Value::Number(n)) => {
+            let fraction = format!("{:03}", n % 1000);
+            let fraction = fraction.trim_end_matches('0');
+            format!("{}.{}", n / 1000, if fraction.is_empty() { "0" } else { fraction })
+        }
+        _ => value.to_string(),
+    }
+}
+
 /// Every setting, in the order they are listed.
-pub const SPECS: [Spec; 28] = [
+pub const SPECS: [Spec; 31] = [
     Spec {
         key: "runtime",
         kind: Kind::Text,
@@ -551,6 +573,33 @@ pub const SPECS: [Spec; 28] = [
         levels: EVERY_LEVEL,
     },
     Spec {
+        key: ANALYSE_EVERY,
+        kind: Kind::Count(1),
+        about: "how many days after an analysis starts the weekly analysis of the worst score \
+                group may start another",
+        agents: Agents::MayNot("it decides how often an analyst's cost is spent"),
+        per_role: false,
+        levels: ONLY_GLOBAL,
+    },
+    Spec {
+        key: ANALYST_BUDGET,
+        kind: Kind::Count(0),
+        about: "cents an analyst's run may cost before it is stopped; 0 starts no analyst, \
+                for the weekly run and for a fall alike",
+        agents: Agents::MayNot("it decides what an analyst may spend, and whether one starts"),
+        per_role: false,
+        levels: ONLY_GLOBAL,
+    },
+    Spec {
+        key: EVAL_COST_RATIO,
+        kind: Kind::Ratio,
+        about: "how many times the control's cost a variant may cost and still win, as a \
+                decimal; the one cost allowance of the working-set gate and of a live experiment",
+        agents: Agents::MayNot("it decides what a change that costs more may still win"),
+        per_role: false,
+        levels: ONLY_GLOBAL,
+    },
+    Spec {
         key: "investigate",
         kind: Kind::Text,
         about: "lines added to the investigator's brief under the project's name, such as \
@@ -751,6 +800,9 @@ pub fn builtin(key: &str) -> Option<Value> {
         "effort_cap" => Value::Text("high".into()),
         "fresh_at" => Value::Number(200_000),
         "trial_issues" => Value::Number(5),
+        ANALYSE_EVERY => Value::Number(7),
+        ANALYST_BUDGET => Value::Number(0),
+        EVAL_COST_RATIO => Value::Number(1000),
         KEEP_AGENT_CHANGES => Value::Number(30),
         KEEP_WRITES => Value::Number(30),
         _ => return None,
@@ -772,6 +824,8 @@ pub fn check_value(key: &str, value: &Value) -> Result<(), String> {
             wrong(&format!("a whole number from {min} to {COMPACT_MOST}"))
         }
         (Kind::Count(min), _) => wrong(&format!("a whole number, at least {min}")),
+        (Kind::Ratio, Value::Number(n)) if *n > 0 => Ok(()),
+        (Kind::Ratio, _) => wrong("a decimal above zero, such as 1.0"),
         (Kind::OneOf(words), Value::Text(t)) if words.contains(&t.as_str()) => Ok(()),
         (Kind::OneOf(words), _) => wrong(&format!("one of {}", words.join(", "))),
         (Kind::Text, Value::Text(t)) if key == NOTIFY && !t.trim().is_empty() => check_reference(t),
@@ -838,6 +892,12 @@ pub fn parse_value(key: &str, raw: &str) -> Result<Value, String> {
             .parse::<u64>()
             .map(Value::Number)
             .unwrap_or_else(|_| Value::Text(raw.into())),
+        Kind::Ratio => match raw.parse::<f64>() {
+            Ok(r) if r.is_finite() && r > 0.0 && r < 1_000_000.0 => {
+                Value::Number((r * 1000.0).round() as u64)
+            }
+            _ => Value::Text(raw.into()),
+        },
         Kind::OneOf(_) | Kind::Text => Value::Text(raw.into()),
     };
     check_value(key, &value)?;
@@ -1762,10 +1822,13 @@ mod level {
             keys,
             [
                 "account",
+                "analyse_every",
+                "analyst_budget",
                 "brief",
                 "ci",
                 "compact_at",
                 "effort_cap",
+                "eval_cost_ratio",
                 "fresh_at",
                 "investigate",
                 "keep_agent_changes",
@@ -1830,6 +1893,9 @@ mod level {
             "notify",
             "keep_agent_changes",
             "keep_writes",
+            "analyse_every",
+            "analyst_budget",
+            "eval_cost_ratio",
         ];
         for (keys, per_role) in [(&per[..], true), (&every[..], false)] {
             for key in keys {

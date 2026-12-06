@@ -10,8 +10,11 @@ use std::task::Poll;
 use std::time::{Duration, Instant};
 
 use temet_work_core::event::{Event, Verdict};
-use temet_work_core::ids::{AgentId, FolderId, GroupId, IssueId, MachineId, ProjectId};
-use temet_work_core::model::{AgentState, Channel, Check, Note, NoteKind, Plan, Role, Stage};
+use temet_work_core::eval::{CaseSet, PieceChange, Trigger, VariantKind};
+use temet_work_core::ids::{
+    AgentId, CaseId, FolderId, GroupId, IssueId, MachineId, ProjectId, VariantId,
+};
+use temet_work_core::model::{AgentState, Channel, Check, Note, NoteKind, Plan, Role, Stage, Step};
 use temet_work_core::work::block_on;
 use temet_work_core::{Batch, Host, Object, ObjectKey, Stream, World};
 
@@ -157,6 +160,48 @@ pub fn batches() -> Vec<Vec<Event>> {
                 },
                 failed: Some(vec![1]),
                 open: Some(vec![]),
+            },
+        ],
+        // An analyst's work: a score group's trend, the cases and corpus record it
+        // reads, a fall it was started for, and the variant it offered.
+        vec![
+            Event::ScoreRecorded {
+                score_group: "review:v1:deep".into(),
+                stage: Step::Review,
+                higher_is_worse: true,
+                at_ms: 1_700_000_000_000,
+                milli: 3000,
+            },
+            Event::CaseFiled {
+                case: CaseId::new("bell-1"),
+                issue: twelve(),
+                set: CaseSet::Working,
+            },
+            Event::CorpusRead {
+                score_group: "review:v1:deep".into(),
+                paths: vec!["AGENTS.md".into()],
+            },
+            Event::AnalysisStarted {
+                group: GroupId::new("watch"),
+                agent: AgentId::new("analyst-1"),
+                trigger: Trigger::Fell,
+                score_group: "review:v1:deep".into(),
+                at_ms: 1_700_000_100_000,
+            },
+            Event::VariantOffered {
+                id: VariantId(1),
+                group: GroupId::new("watch"),
+                analyst: AgentId::new("analyst-1"),
+                stage: Step::Review,
+                score_group: "review:v1:deep".into(),
+                pattern: "reviewers repeat a settled point".into(),
+                kind: VariantKind::Pieces {
+                    changes: vec![PieceChange::Remove {
+                        path: "AGENTS.md".into(),
+                    }],
+                },
+                expects_fix: vec![CaseId::new("bell-1")],
+                expects_break: vec![],
             },
         ],
     ]

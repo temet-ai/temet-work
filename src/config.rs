@@ -1235,8 +1235,8 @@ impl Config {
             .collect::<Result<Vec<Step>, String>>()?;
         if does.is_empty() {
             return Err(format!(
-                "{at} does nothing: name its stages, from refine, author, review, arbitrate and \
-                 investigate"
+                "{at} does nothing: name its stages, from refine, author, review, arbitrate, \
+                 investigate and analyse"
             ));
         }
         let mut agents = BTreeMap::new();

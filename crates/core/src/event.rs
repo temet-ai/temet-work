@@ -1,8 +1,12 @@
 //! What happened, as the parts and people report it. The loop's state is built
 //! from these alone, in order.
 
+use crate::eval::{
+    CaseResult, CaseSet, EndReason, Outcome, Trigger, VariantGate, VariantKind, VariantState,
+};
 use crate::ids::{
-    AgentId, DecisionId, FolderId, GroupId, IssueId, MachineId, MilestoneId, ProjectId, RuleId,
+    AgentId, CaseId, DecisionId, FolderId, GroupId, IssueId, MachineId, MilestoneId, ProjectId,
+    RuleId, VariantId,
 };
 use crate::model::{AgentSpec, AgentState, Channel, Decision, FolderKind, Plan, Role, Rule, Step};
 use crate::sender::Digest;
@@ -897,6 +901,180 @@ pub enum Event {
         /// The lease, with no holder and when it lapsed.
         lease: crate::model::ClientLease,
     },
+    /// A step of a score group was scored on the main score. The scores part
+    /// logs it; the world keeps a score group's recent scores as a
+    /// [`crate::eval::Trend`], which says whether the group has fallen.
+    ScoreRecorded {
+        /// The score group's key.
+        score_group: String,
+        /// The stage its steps are of.
+        stage: Step,
+        /// Whether a higher score is the worse one.
+        higher_is_worse: bool,
+        /// When the step ended, in milliseconds since the Unix epoch.
+        at_ms: u64,
+        /// The score, in thousandths.
+        milli: i64,
+    },
+    /// A finished issue became a case, in a set.
+    CaseFiled {
+        /// The case.
+        case: CaseId,
+        /// The issue.
+        issue: IssueId,
+        /// The set.
+        set: CaseSet,
+    },
+    /// The files the steps of a score group loaded, as the corpus record names them.
+    CorpusRead {
+        /// The score group.
+        score_group: String,
+        /// Every path some step loaded.
+        paths: Vec<String>,
+    },
+    /// A group's analysis began, to be carried out by `agent`, its analyst.
+    AnalysisStarted {
+        /// The group.
+        group: GroupId,
+        /// The analyst.
+        agent: AgentId,
+        /// What started it.
+        trigger: Trigger,
+        /// The score group it reads.
+        score_group: String,
+        /// When, in milliseconds since the Unix epoch.
+        at_ms: u64,
+    },
+    /// An analyst said its analysis is done.
+    Analysed {
+        /// Its group.
+        group: GroupId,
+        /// The analyst.
+        agent: AgentId,
+    },
+    /// What a group's running analysis has cost so far, in cents, as the parts
+    /// report it.
+    AnalysisCosted {
+        /// The group.
+        group: GroupId,
+        /// The cost.
+        cents: u64,
+    },
+    /// A group's analysis ended.
+    AnalysisEnded {
+        /// The group.
+        group: GroupId,
+        /// When, in milliseconds since the Unix epoch.
+        at_ms: u64,
+        /// Why.
+        reason: EndReason,
+    },
+    /// A score group that had fallen is inside its interval again.
+    ScoreRecovered {
+        /// The score group.
+        score_group: String,
+    },
+    /// An analyst offered a variant.
+    VariantOffered {
+        /// Its id.
+        id: VariantId,
+        /// The analyst's group.
+        group: GroupId,
+        /// The analyst.
+        analyst: AgentId,
+        /// The stage.
+        stage: Step,
+        /// The score group the analyst read.
+        score_group: String,
+        /// The pattern.
+        pattern: String,
+        /// What it changes.
+        kind: VariantKind,
+        /// The cases it expects to fix.
+        expects_fix: Vec<CaseId>,
+        /// The cases it expects to break.
+        expects_break: Vec<CaseId>,
+    },
+    /// The daemon began the replay of a variant on a set of cases.
+    VariantReplayStarted {
+        /// The variant.
+        id: VariantId,
+        /// The set.
+        set: CaseSet,
+        /// The daemon run that began it, in milliseconds.
+        run_ms: u64,
+    },
+    /// The replay of a variant on the working set reported.
+    VariantReplayed {
+        /// The variant.
+        id: VariantId,
+        /// What it found.
+        outcome: Outcome,
+        /// How each case did.
+        cases: Vec<CaseResult>,
+    },
+    /// The replay of a variant on the holdout reported: no case is named.
+    VariantHoldoutReplayed {
+        /// The variant.
+        id: VariantId,
+        /// What it found.
+        outcome: Outcome,
+    },
+    /// A replay was lost: it failed, or its daemon restarted or lost the claim.
+    VariantReplayLost {
+        /// The variant.
+        id: VariantId,
+        /// The set.
+        set: CaseSet,
+        /// Why.
+        reason: String,
+    },
+    /// A variant went through a gate.
+    VariantJudged {
+        /// The variant.
+        id: VariantId,
+        /// The gate.
+        gate: VariantGate,
+        /// Whether it went on.
+        went_on: bool,
+        /// Why.
+        why: String,
+        /// When.
+        at_ms: u64,
+    },
+    /// A variant came to rest: its experiment kept or reverted it, its issue
+    /// merged or closed, or a part reports what became of it.
+    VariantSettled {
+        /// The variant.
+        id: VariantId,
+        /// Where it is now.
+        state: VariantState,
+    },
+    /// A lesson variant went to mike, which gave it an id.
+    VariantLessonSent {
+        /// The variant.
+        id: VariantId,
+        /// The lesson's id in mike.
+        lesson: String,
+    },
+    /// Mike did not take a lesson variant.
+    VariantLessonFailed {
+        /// The variant.
+        id: VariantId,
+        /// Why.
+        reason: String,
+    },
+    /// A person overturned a gate of a variant.
+    VariantOverturned {
+        /// The variant.
+        id: VariantId,
+        /// The gate.
+        gate: VariantGate,
+        /// Why.
+        reason: String,
+        /// Who.
+        by: String,
+    },
 }
 
 /// Names each kind of event, and gives [`Event::KINDS`] and [`Event::kind`]
@@ -1006,6 +1184,24 @@ kinds!(
     LeaseTaken,
     LeaseGiven,
     LeaseLapsed,
+    ScoreRecorded,
+    CaseFiled,
+    CorpusRead,
+    AnalysisStarted,
+    Analysed,
+    AnalysisCosted,
+    AnalysisEnded,
+    ScoreRecovered,
+    VariantOffered,
+    VariantReplayStarted,
+    VariantReplayed,
+    VariantHoldoutReplayed,
+    VariantReplayLost,
+    VariantJudged,
+    VariantSettled,
+    VariantLessonSent,
+    VariantLessonFailed,
+    VariantOverturned,
 );
 
 fn is_zero(n: &u64) -> bool {

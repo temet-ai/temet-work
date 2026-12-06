@@ -343,6 +343,10 @@ pub struct Host {
     deferred: bool,
     /// Work decided on since the last flush.
     queued: Vec<Job>,
+    /// When this run of the daemon first reached its clock, in milliseconds: the
+    /// run a variant's replay is started under. A replay another run started is
+    /// not waited for.
+    run_ms: u64,
     /// When each part asked to be called next.
     next: BTreeMap<&'static str, u64>,
     /// The last ticket given out.
@@ -470,6 +474,7 @@ impl Host {
             problems: BTreeMap::new(),
             deferred: false,
             queued: Vec::new(),
+            run_ms: 0,
             next: BTreeMap::new(),
             tickets: 0,
             performing: BTreeMap::new(),
@@ -1078,9 +1083,16 @@ impl Host {
         if !self.world.decides(&crate::Stream::Global) {
             return Ok(());
         }
+        if self.run_ms == 0 {
+            self.run_ms = now_ms.max(1);
+        }
         let mut due = self.world.investigation_events(now_ms, start);
         due.extend(self.world.trial_events());
         due.extend(self.world.limit_events(now_ms));
+        due.extend(self.world.analysis_events(now_ms, start));
+        if !self.world.held {
+            due.extend(self.world.variant_events(now_ms, self.run_ms));
+        }
         if due.is_empty() {
             return Ok(());
         }
@@ -1143,8 +1155,16 @@ impl Host {
                 Step::Event(e) if !self.world.writes(&self.world.stream(&e)) => {}
                 Step::Effect(effect) if !self.world.acts_on(&effect) => {}
                 Step::Followed(at_ms, e) => {
+                    // What only the daemon that logged the event carries out is
+                    // dropped here, whichever claims this daemon holds by now.
                     let effects = self.world.apply_at(at_ms, &e);
-                    stack.extend(effects.into_iter().rev().map(Step::Effect));
+                    stack.extend(
+                        effects
+                            .into_iter()
+                            .filter(|f| !f.committer_only())
+                            .rev()
+                            .map(Step::Effect),
+                    );
                 }
                 Step::Event(e) => {
                     self.logged.push((now_ms, e.clone()));
@@ -1163,6 +1183,23 @@ impl Host {
                 }
                 Step::Effect(effect) => {
                     let (part, outcome) = self.offer(&effect, now_ms);
+                    // A replay no part runs, or one that failed to start, is
+                    // lost: the variant does not wait for a report that cannot come.
+                    if let Effect::Replay { variant, set, .. } = &effect {
+                        let why = match &outcome {
+                            Outcome::NotMine => Some(no_part(&effect)),
+                            Outcome::Failed(why) => Some(why.clone()),
+                            _ => None,
+                        };
+                        if let Some(reason) = why {
+                            stack.push(Step::Event(Event::VariantReplayLost {
+                                id: *variant,
+                                set: *set,
+                                reason,
+                            }));
+                            continue;
+                        }
+                    }
                     let origin = Origin {
                         effect: Some(effect.describe()),
                         ticket: None,
@@ -1465,6 +1502,7 @@ impl Host {
             .values()
             .copied()
             .chain(self.world.investigation_due_ms(now_ms))
+            .chain(self.world.analysis_due_ms(now_ms))
             .chain(self.world.limit_due_ms(now_ms))
             .chain(self.world.step_due_ms(now_ms))
             .chain(self.world.lease_due_ms(now_ms))

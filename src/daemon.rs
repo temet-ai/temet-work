@@ -690,7 +690,7 @@ impl Daemon {
                     &pending.request,
                     &pending.peer,
                 )?;
-                let answered = self.with_the_store(&pending.request.command, answered);
+                let answered = self.with_the_store(pending.request.by.as_ref(), &pending.request.command, answered);
                 self.answered(pending, answered, replies);
             }
             Input::Finished(finished) => {
@@ -774,8 +774,15 @@ impl Daemon {
     /// the store's figures under it, and `issue` on a done issue whose plan and
     /// rounds the load held back, with them read back. Every other answer, and
     /// a refusal, is as it was.
-    fn with_the_store(&self, command: &temet_work_core::Command, answered: Answered) -> Answered {
+    fn with_the_store(
+        &self,
+        by: Option<&temet_work_core::ids::AgentId>,
+        command: &temet_work_core::Command,
+        answered: Answered,
+    ) -> Answered {
         use temet_work_core::Command;
+        // An analyst's search leaves out the notes of holdout issues.
+        let hide = self.host.world().holdout_hidden_from(by);
         let Answered::Now(Reply::Done { text }) = answered else {
             return answered;
         };
@@ -808,11 +815,11 @@ impl Daemon {
                 .get(issue)
                 .is_some_and(|i| i.stage != Stage::Done) =>
             {
-                self.history_answer(command, text)
+                self.history_answer(command, text, hide)
             }
             Command::Notes { issue: None, .. }
             | Command::Timeline { .. }
-            | Command::Decisions { .. } => self.history_answer(command, text),
+            | Command::Decisions { .. } => self.history_answer(command, text, hide),
             Command::Issue { issue }
                 if self
                     .host
@@ -848,8 +855,13 @@ impl Daemon {
 
     /// The answer to a history read, from the store, or `text`, the world's
     /// answer, when the store has none to give.
-    fn history_answer(&self, command: &temet_work_core::Command, text: String) -> Answered {
-        let read = self.keep.history(command.clone());
+    fn history_answer(
+        &self,
+        command: &temet_work_core::Command,
+        text: String,
+        hide: Vec<temet_work_core::ids::IssueId>,
+    ) -> Answered {
+        let read = self.keep.history(command.clone(), hide);
         Answered::Future(Box::pin(async move {
             match read.await {
                 Ok(Some(text)) => Reply::Done { text },

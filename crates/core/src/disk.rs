@@ -108,6 +108,7 @@ impl World {
             Effect::Investigate { group } => {
                 Some(self.investigator_place(self.groups.get(group)?).0)
             }
+            Effect::Analyse { group } => Some(self.analyst_place(self.groups.get(group)?).0),
             _ => None,
         }
     }

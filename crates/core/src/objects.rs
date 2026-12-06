@@ -81,6 +81,19 @@ pub enum ObjectKey {
     Group(GroupId),
     /// A group's investigation.
     Investigation(GroupId),
+    /// A group's analysis ([`World::analyses`]).
+    Analysis(GroupId),
+    /// A variant an analyst offered ([`World::variants`]).
+    Variant(crate::ids::VariantId),
+    /// A fall of a score group an analysis was started for ([`World::falls`]),
+    /// by the score group's key.
+    Fall(String),
+    /// A score group's recent scores ([`World::trends`]), by its key.
+    Trend(String),
+    /// A case and its set ([`World::cases`]).
+    Case(crate::ids::CaseId),
+    /// The files the steps of a score group loaded ([`World::corpora`]), by its key.
+    Corpus(String),
     /// An agent.
     Agent(AgentId),
     /// When an agent's state word changed ([`World::activity`]).
@@ -174,6 +187,18 @@ pub enum Object {
     Group(Group),
     /// [`ObjectKey::Investigation`].
     Investigation(Investigation),
+    /// [`ObjectKey::Analysis`].
+    Analysis(crate::eval::Analysis),
+    /// [`ObjectKey::Variant`].
+    Variant(crate::eval::Variant),
+    /// [`ObjectKey::Fall`].
+    Fall(crate::eval::Fall),
+    /// [`ObjectKey::Trend`].
+    Trend(crate::eval::Trend),
+    /// [`ObjectKey::Case`].
+    Case(crate::eval::EvalCase),
+    /// [`ObjectKey::Corpus`].
+    Corpus(crate::eval::Corpus),
     /// [`ObjectKey::Agent`].
     Agent(Agent),
     /// [`ObjectKey::Activity`].
@@ -476,6 +501,12 @@ impl World {
             decisions: _,
             rules: _,
             investigations: _,
+            analyses: _,
+            variants: _,
+            falls: _,
+            trends: _,
+            cases: _,
+            corpora: _,
             settings: _,
             plain_models: _,
             project_files: _,
@@ -601,6 +632,24 @@ impl World {
                 ObjectKey::Investigation(k.clone()),
                 Object::Investigation(v.clone()),
             )
+        });
+        each(&self.analyses, &mut o, |k, v| {
+            (ObjectKey::Analysis(k.clone()), Object::Analysis(v.clone()))
+        });
+        each(&self.variants, &mut o, |k, v| {
+            (ObjectKey::Variant(*k), Object::Variant(v.clone()))
+        });
+        each(&self.falls, &mut o, |k, v| {
+            (ObjectKey::Fall(k.clone()), Object::Fall(v.clone()))
+        });
+        each(&self.trends, &mut o, |k, v| {
+            (ObjectKey::Trend(k.clone()), Object::Trend(v.clone()))
+        });
+        each(&self.cases, &mut o, |k, v| {
+            (ObjectKey::Case(k.clone()), Object::Case(v.clone()))
+        });
+        each(&self.corpora, &mut o, |k, v| {
+            (ObjectKey::Corpus(k.clone()), Object::Corpus(v.clone()))
         });
         each(&self.agents, &mut o, |k, v| {
             (ObjectKey::Agent(k.clone()), Object::Agent(v.clone()))
@@ -740,6 +789,24 @@ impl World {
                 }
                 (ObjectKey::Investigation(k), Object::Investigation(v)) => {
                     w.investigations.insert(k, v);
+                }
+                (ObjectKey::Analysis(k), Object::Analysis(v)) => {
+                    w.analyses.insert(k, v);
+                }
+                (ObjectKey::Variant(k), Object::Variant(v)) => {
+                    w.variants.insert(k, v);
+                }
+                (ObjectKey::Fall(k), Object::Fall(v)) => {
+                    w.falls.insert(k, v);
+                }
+                (ObjectKey::Trend(k), Object::Trend(v)) => {
+                    w.trends.insert(k, v);
+                }
+                (ObjectKey::Case(k), Object::Case(v)) => {
+                    w.cases.insert(k, v);
+                }
+                (ObjectKey::Corpus(k), Object::Corpus(v)) => {
+                    w.corpora.insert(k, v);
                 }
                 (ObjectKey::Agent(k), Object::Agent(v)) => {
                     w.agents.insert(k, v);
@@ -994,6 +1061,48 @@ impl Snapshot {
             &now.investigations,
             |k| ObjectKey::Investigation(k.clone()),
             |v| Object::Investigation(v.clone()),
+        );
+        walk(
+            &mut c,
+            &mut old.analyses,
+            &now.analyses,
+            |k| ObjectKey::Analysis(k.clone()),
+            |v| Object::Analysis(v.clone()),
+        );
+        walk(
+            &mut c,
+            &mut old.variants,
+            &now.variants,
+            |k| ObjectKey::Variant(*k),
+            |v| Object::Variant(v.clone()),
+        );
+        walk(
+            &mut c,
+            &mut old.falls,
+            &now.falls,
+            |k| ObjectKey::Fall(k.clone()),
+            |v| Object::Fall(v.clone()),
+        );
+        walk(
+            &mut c,
+            &mut old.trends,
+            &now.trends,
+            |k| ObjectKey::Trend(k.clone()),
+            |v| Object::Trend(v.clone()),
+        );
+        walk(
+            &mut c,
+            &mut old.cases,
+            &now.cases,
+            |k| ObjectKey::Case(k.clone()),
+            |v| Object::Case(v.clone()),
+        );
+        walk(
+            &mut c,
+            &mut old.corpora,
+            &now.corpora,
+            |k| ObjectKey::Corpus(k.clone()),
+            |v| Object::Corpus(v.clone()),
         );
         walk(
             &mut c,

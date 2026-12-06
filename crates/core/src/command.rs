@@ -11,8 +11,10 @@ use serde::{Deserialize, Serialize};
 use crate::brief::{MOST_POINTS, numbered, reply_flags};
 use crate::effect::Effect;
 use crate::event::{Event, Verdict};
+use crate::eval::{CaseSet, Offer, VariantGate};
 use crate::ids::{
-    AgentId, DecisionId, GroupId, IssueId, MachineId, MilestoneId, ProjectId, RuleId,
+    AgentId, CaseId, DecisionId, GroupId, IssueId, MachineId, MilestoneId, ProjectId, RuleId,
+    VariantId,
 };
 use crate::model::{
     CheckState, Cost, Decision, DecisionKind, Plan, Point, Role, Rule, RuleState, Stage,
@@ -574,6 +576,45 @@ pub enum Command {
         /// The group.
         group: GroupId,
     },
+    /// An analyst offers one variant: a change to what a stage runs under, with
+    /// the cases of the working set it expects to fix and to break. The reply
+    /// names its id. Refused for anyone but the group's running analyst, and
+    /// for an offer that names no case, a case outside the working set, a
+    /// scorer, a hidden test, a holdout case, a source file or a file no step of
+    /// the score group loaded.
+    OfferVariant {
+        /// The offer.
+        offer: Offer,
+    },
+    /// An analyst says its group's analysis is done.
+    Analysed {
+        /// The group.
+        group: GroupId,
+    },
+    /// The variants analysts offered, each with its state, its steps, its
+    /// working-set cases and its holdout outcome. It changes nothing.
+    Variants,
+    /// A person's overturn of a gate of a variant: `offer` withdraws it,
+    /// `working` and `holdout` turn that gate's verdict around, `live` reverts
+    /// it.
+    OverturnVariant {
+        /// The variant.
+        id: VariantId,
+        /// The gate.
+        gate: VariantGate,
+        /// Why; required.
+        reason: String,
+    },
+    /// The cases of a set, or one case with the issue it was made from. An
+    /// analyst is refused the holdout. It changes nothing.
+    Cases {
+        /// One case.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        case: Option<CaseId>,
+        /// A set; the working set when neither is named.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        set: Option<CaseSet>,
+    },
     /// A person's change to an issue's title and to the checks they hold it to,
     /// and whether to send it to a refiner now. A new title is written to the
     /// issue in its tracker before anything is logged.
@@ -712,6 +753,11 @@ impl Command {
             | Self::Trial { .. }
             | Self::File { .. }
             | Self::Investigated { .. }
+            | Self::OfferVariant { .. }
+            | Self::Analysed { .. }
+            | Self::Variants
+            | Self::OverturnVariant { .. }
+            | Self::Cases { .. }
             | Self::Hold
             | Self::Resume
             | Self::RenewSteps { .. }
@@ -1396,6 +1442,24 @@ impl World {
             return Err(format!("{} is not file", command.name()));
         };
         let group = self.investigator(by, "file")?;
+        let by = by.cloned().unwrap_or_else(|| AgentId::new(PERSON));
+        self.file_effect(group, &by, project, title, body, milestone.as_deref())
+    }
+
+    /// The effect that files an issue in the tracker of `project` for `agent`,
+    /// whose group is `group`: refused for a project or area `group` does not
+    /// take issues from, for a milestone it does not take, for an empty title,
+    /// and for a title an issue of that project already has, open or closed by a
+    /// person. The milestone is the last of the group's when none is named.
+    pub(crate) fn file_effect(
+        &self,
+        group: &crate::model::Group,
+        agent: &AgentId,
+        project: &ProjectId,
+        title: &str,
+        body: &str,
+        milestone: Option<&str>,
+    ) -> Result<Effect, String> {
         let title = title.trim();
         if title.is_empty() {
             return Err("an issue needs a title".into());
@@ -1413,11 +1477,7 @@ impl World {
                 }
             ));
         }
-        let milestone = match milestone
-            .as_deref()
-            .map(str::trim)
-            .filter(|m| !m.is_empty())
-        {
+        let milestone = match milestone.map(str::trim).filter(|m| !m.is_empty()) {
             Some(m) if group.milestones.is_empty() || group.milestones.iter().any(|g| g.0 == m) => {
                 Some(MilestoneId::new(m))
             }
@@ -1452,10 +1512,10 @@ impl World {
         }
         Ok(Effect::File {
             group: group.id.clone(),
-            agent: by.cloned().unwrap_or_else(|| AgentId::new(PERSON)),
+            agent: agent.clone(),
             source: project.clone(),
             title: title.to_string(),
-            body: body.clone(),
+            body: body.to_string(),
             milestone,
         })
     }
@@ -1483,7 +1543,45 @@ impl World {
                  being stopped"
             ));
         }
+        // An analyst reads the working set only: every command that names the
+        // issue of a holdout case is refused.
+        let named = match command {
+            Command::Show {
+                at: Some(At::Issue(i)),
+                ..
+            }
+            | Command::Search {
+                at: Some(At::Issue(i)),
+                ..
+            } => Some(i),
+            other => other.issue(),
+        };
+        if let Some(why) = named.and_then(|i| self.hidden_from(by, i)) {
+            return Err(why);
+        }
         let event = match command {
+            Command::OfferVariant { offer } => self.offer_variant(by, offer)?,
+            Command::OverturnVariant { id, gate, reason } => {
+                self.overturn_variant(by, *id, *gate, reason)?
+            }
+            Command::Analysed { group } => {
+                let a = self.analyst(by, "analysed")?;
+                if &a.group != group {
+                    return Err(format!(
+                        "analysed {group}: you analyse for {}, not {group}",
+                        a.group
+                    ));
+                }
+                Event::Analysed {
+                    group: group.clone(),
+                    agent: by.cloned().unwrap_or_else(|| AgentId::new(PERSON)),
+                }
+            }
+            Command::Variants => return Ok(None),
+            Command::Cases { case, set } => {
+                self.cases_refusal(by, case.as_ref(), *set)?;
+                return Ok(None);
+            }
             // Answered away from the loop, from the repository and the
             // machine file; nothing here changes.
             Command::ReadRepo { .. } => return Ok(None),
@@ -4236,8 +4334,8 @@ mod plan_settings {
         assert!(
             task.contains(
                 "Only a person sets runtime, runner, account, permission, review_rounds, ci, merged_by, effort_cap, \
-                 compact_at, subagent_model, fresh_at, trial_issues, investigate, setup, brief, \
-                 webhook_channel, notify, keep_agent_changes, \
+                 compact_at, subagent_model, fresh_at, trial_issues, analyse_every, analyst_budget, \
+                 eval_cost_ratio, investigate, setup, brief, webhook_channel, notify, keep_agent_changes, \
                  keep_writes:"
             ),
             "{task}"

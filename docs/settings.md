@@ -81,6 +81,9 @@ which is the one in effect.
 | `notify` | the machine file, `[[project]] notify` | no | project | none: the project sends no notices | the notify part, which posts one text for each of the project's stage changes and decisions, and for each problem line, to the address the variable (`env:NAME`) or file (`file:PATH`) holds, read at each post (`docs/configuration.md`, "Notices to a webhook") |
 | `keep_agent_changes` | the machine file, `[settings] keep_agent_changes` | no | global | 30 days | the daemon, which once a day deletes the state changes of agents whose issue was done and last changed longer ago than this; the agents themselves stay (`docs/privacy.md`) |
 | `keep_writes` | the machine file, `[settings] keep_writes` | no | global | 30 days | the daemon, which once a day deletes the writes an outside client asked for that finished longer ago than this; the events that asked for and finished them stay (`docs/privacy.md`) |
+| `analyse_every` | the machine file, `[settings] analyse_every`, a count of days of 1 or more | no | global | 7 | the daemon, which starts the weekly analysis ("Analyses", below) |
+| `analyst_budget` | the machine file, `[settings] analyst_budget`, in cents | no | global | 0: no analyst starts | the daemon, which starts no analyst while it is 0 and stops a running analysis once its cost reaches it ("Analyses", below) |
+| `eval_cost_ratio` | the machine file, `[settings] eval_cost_ratio`, a decimal above zero such as `1.0` or `1.25` | no | global | 1.0 | the daemon, at each gate a variant is replayed at: how many times the control's cost the variant may cost and still win it (`docs/configuration.md`, "Analyses") |
 
 `temet-work settings` lists the same keys. A setting with no value and no built-in value,
 such as `setup`, is left out of the listing.
@@ -108,7 +111,33 @@ address without repeating it: `temet-work set watch notify env:WATCH_HOOK`, or
 `temet-work set watch notify file:/home/vimes/.config/temet-work/watch-hook`.
 `keep_agent_changes` and `keep_writes` say how long the database keeps what it may let go,
 for every project at once, so they are read at the global level alone, and only a person
-sets them: `temet-work set global keep_writes 90`.
+sets them: `temet-work set global keep_writes 90`. `analyse_every`, `analyst_budget` and
+`eval_cost_ratio` are read at the global level alone too, and only a person sets them: an
+agent's `set` or `unset` of one is refused.
+
+`eval_cost_ratio` is a decimal, a kind of value no other setting has. It is kept as thousandths
+and written and shown as a decimal, `1.0` or `1.25`; a value of zero or less is refused.
+
+## Analyses
+
+`analyse_every` is the days between weekly analyses, counted from the start of the group's last
+analysis. Each weekly run takes the score group with the worst main score over the last 30 days,
+among the groups whose stage holds no replayed variant. Worst is the highest mean when a higher
+score is worse, as it is for review rounds to approval. A group never analysed starts once any
+score group has scores.
+
+`analyst_budget` is the cents an analyst's run may cost, for the weekly run and for a fall alike.
+At 0, the default, no analyst starts, and a daemon restarts no analyst. Above 0 the run is
+stopped, with `AnalysisEnded` and the reason `budget`, once the cost reported for it
+(`AnalysisCosted`, from the per-agent figures of #377) reaches it.
+
+A fall is worked out for each score group. The daemon keeps daily buckets of the group's main
+score for the last 37 days: the count, the sum and the sum of squares, in thousandths. When a
+score is recorded, it compares the mean of the last 7 days with the 95% interval of the 30 days
+before them, the mean plus or minus 1.96 standard deviations of the individual scores. It needs
+at least 8 scores before and 3 in the week. A mean outside the interval on the worse side is a
+fall. A fall starts the analyst once, at once rather than weekly, and never while that group's
+analysis runs; a `Fall` record keeps it until the group is back inside the interval.
 
 ## What each runtime takes
 
@@ -303,7 +332,8 @@ group's investigator agent's, and its other settings (`runner`, `machine`, `perm
 covers: its first project, else the first project of its first area. `investigate` is read
 at each project's level, for that project's lines, so one at a task or milestone level is
 refused (The settings, above). A task or milestone value of one of the other settings
-reaches no investigator.
+reaches no investigator. An analyst is read the same way, with the group's analyst agent in
+place of the investigator agent.
 
 ## Accounts
 
@@ -348,10 +378,10 @@ entry still says where that is (`docs/configuration.md`).
   Pinned issues of every group count, since a folder serves every group that works its
   project. An unpinned issue never waits because of this: with one folder free, the
   higher-ranked of the two takes it.
-- A refiner, reviewer, arbiter or investigator holds no folder and never waits for one,
+- A refiner, reviewer, arbiter, investigator or analyst holds no folder and never waits for one,
   so an author that holds every folder of the project keeps none of them from starting. It
   runs on its machine in an empty folder of the daemon's for its project, `readers/PROJECT`
-  beside the event log. An investigator's project is its group's first repository. That
+  beside the event log. An investigator's or analyst's project is its group's first repository. That
   folder is no checkout, and no author is given it. On another machine the daemon makes it
   there, at the same path, before the agent starts, so that machine's user must be able to
   make that path. The agents of one project share the folder, and the daemon never empties
@@ -430,10 +460,10 @@ effort = "medium"  # how hard it thinks, as the runtime names it; left out for a
 [[group]]
 id = "watch"  # a short name
 projects = ["radar"]  # the projects it takes issues from
-does = ["refine", "author", "review", "arbitrate"]  # the stages it runs, from refine, author, review, arbitrate and investigate; it starts no other agent
+does = ["refine", "author", "review", "arbitrate"]  # the stages it runs, from refine, author, review, arbitrate, investigate and analyse; it starts no other agent
 refining_at_once = 2  # how many issues it refines at once
 agent = "quick"  # the [[agent]] each role it runs is started as
-agents = { reviewer = "coder" }  # an [[agent]] for one role, which wins over agent: refiner, author, reviewer, arbiter, investigator
+agents = { reviewer = "coder" }  # an [[agent]] for one role, which wins over agent: refiner, author, reviewer, arbiter, investigator, analyst
 ```
 
 `tests/documented_example.rs` loads this example and checks the program each role starts.
@@ -472,7 +502,7 @@ wider level is a person's.
 
 A refiner's `model` and `effort` are for the author. How hard the code is to write is what
 the refiner judges; how strong the review is belongs to the person, so the models and
-efforts of reviewers, arbiters, refiners and investigators are a person's to set. A value
+efforts of reviewers, arbiters, refiners, investigators and analysts are a person's to set. A value
 from a plan, or from a refiner's `set` with no role or with `--role author`, is recorded for
 the author, and its `unset` removes the author's value. A `set` or `unset` of either that
 names another role is refused. The refiner's other keys, such as `merge` or `starts`, are

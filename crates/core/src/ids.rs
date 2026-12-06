@@ -47,6 +47,10 @@ id!(
     /// A work folder: a checkout on one machine.
     FolderId
 );
+id!(
+    /// A case: a finished issue a stage can be run again on.
+    CaseId
+);
 
 /// An issue: its project and the key its tracker gives it (`516`, `ENG-41`).
 #[derive(
@@ -108,3 +112,15 @@ pub struct DecisionId(pub u64);
     Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, serde::Serialize, serde::Deserialize,
 )]
 pub struct RuleId(pub u64);
+
+/// A variant an analyst offered, numbered in the order they were offered.
+#[derive(
+    Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, serde::Serialize, serde::Deserialize,
+)]
+pub struct VariantId(pub u64);
+
+impl fmt::Display for VariantId {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}", self.0)
+    }
+}

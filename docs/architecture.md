@@ -77,7 +77,7 @@ for `temet-work ext test`. This table is the design; the one after it says what 
 
 | Crate | Depends on | Holds |
 |---|---|---|
-| `temet-work-core` | nothing in the workspace | The objects (area, project, milestone, issue, plan, check, group, agent, decision, rule), the settings chain (`docs/settings.md`), the work loop as a pure state machine (an event goes in, state and effects come out), commands, and view data with a text form. The `Part` contract. No I/O, no tool or service names, no UI types. |
+| `temet-work-core` | nothing in the workspace | The objects (area, project, milestone, issue, plan, check, group, agent, decision, rule, and for the analyst: analysis, variant, fall, trend, case, corpus), the settings chain (`docs/settings.md`), the work loop as a pure state machine (an event goes in, state and effects come out), commands, and view data with a text form. The `Part` contract. No I/O, no tool or service names, no UI types. |
 | `tracker` | core | The tracker contract, its wire types and the schema made from them (`tracker::wire`, `schema/tracker/v1.json`), and a fake. Its contract tests are in `temet-work-conformance`. |
 | `runner` | core | The runner contract: start a labelled terminal, read it, send to it, wait on it, follow its events. Its wire types and schema (`runner::wire`), and a fake; its contract tests are in `temet-work-conformance`. |
 | `harness` | core | The harness contract: start an agent's session in a harness (Claude Code, Codex, Gemini CLI, opencode) with a brief, a model and an effort, say which models, efforts and permissions each takes, tell working from idle. Its wire types and schema (`harness::wire`), and a fake; its contract tests are in `temet-work-conformance`. |
@@ -293,11 +293,11 @@ issue (`temet-work move`, `docs/commands.md`) or sent it to a refiner (`temet-wo
 agent takes its role and the runner part types nothing more into it; any but the refiner
 on an issue being refined; a refiner whose
 issue's plan is in; an author whose issue holds other folders than the ones it held, as after a
-reopen in the tracker while that author's stop kept failing; and an investigator whose
-investigation has ended. It asks on a paused issue too, since a stop starts no work. Nothing waits on such an agent:
+reopen in the tracker while that author's stop kept failing; and an investigator or analyst
+whose investigation or analysis has ended. It asks on a paused issue too, since a stop starts no work. Nothing waits on such an agent:
 it is not reminded, and its end does not count against `starts`. It asks for none an issue still
 needs: its author or reviewer while it is in review, being fixed or merging, its refiner while it
-is refining, and the investigator of a running investigation. An author holds its issue's work
+is refining, and the investigator or analyst of a running investigation or analysis. An author holds its issue's work
 folders, one in each repository the issue changes. A merge or a close in the tracker takes them
 from the issue, and no author is placed in one while an agent that held it still runs, since that
 session may still change the folder. Either one also owes a main folder among them that was
@@ -330,7 +330,7 @@ repository. The preparation removes anything else and makes the worktree again; 
 removes it as a folder. A folder is removed only where its path lies under the daemon's worktrees
 folder once resolved, with no trailing slash and no symbolic link, and a project id is a plain
 name, so `<worktrees>/<project>/<n>` stays inside that folder. A failed removal or switch back is
-listed under Problems only while it is still asked for. A refiner, reviewer, arbiter or investigator holds no folder.
+listed under Problems only while it is still asked for. A refiner, reviewer, arbiter, investigator or analyst holds no folder.
 It runs in an empty folder of the daemon's for its project, `readers/PROJECT` beside the event log,
 which is made on the agent's machine before it starts. That folder is no checkout, and no author
 is given it. Such an agent never waits for a work folder. An author holds its issue's folders all
@@ -380,7 +380,7 @@ with its session, as any does.
 
 A person can move a running refiner, reviewer or arbiter onto another issue of its group and
 project whose stage needs that role (`temet-work assign`), and take any agent but an
-investigator off its issue (`temet-work unassign`; `docs/commands.md`, "Assigning an agent").
+investigator or analyst off its issue (`temet-work unassign`; `docs/commands.md`, "Assigning an agent").
 Each is an event, and the rule both check is `World::assignment` in `crates/core/src/assign.rs`,
 which the view's `assignable` lists use too. An unassigned agent keeps its issue in the record,
 for its stop, but no longer works on it: `World::running` and the step checks skip it,
@@ -395,6 +395,17 @@ the group's projects and files the next issues through `temet-work file`
 (`docs/configuration.md`). The daemon counts the queue, keeps to one investigator per group
 and waits `investigate_every` between investigations; the clock comes into the core as the
 time `Host::advance` takes, and the loop is called when the next one may start (`World::investigation_due_ms`), and each investigation's start and end times are on its events.
+
+The analyst is the seventh role, run on the same pattern. On a fall of a score group, or once a
+week, the daemon starts one analyst per group; it holds no work folder and runs in the empty
+folder for the group's first repository. The clock comes into the core as it does for an
+investigation, and the loop is called when the next weekly analysis may start
+(`World::analysis_due_ms`). Nothing starts while `analyst_budget` is 0
+(`docs/configuration.md`, "Analyses"). The analyst reads through commands and offers one
+variant (`docs/commands.md`, "Analysts and variants"); the daemon then runs the variant through
+the gates. The new objects are Analysis, Variant, Fall, Trend, Case and Corpus
+(`docs/objects.md`). Their events, and the analyst's own, are all on the global stream, since
+an analysis belongs to a group and no issue.
 
 ## The event loop
 
@@ -450,7 +461,7 @@ epoch, so the old holder's later commits keep nothing). A lapsed claim is never 
 one. What it holds goes to the loop (`Input::Claims`) and into the world (`World::claims`).
 
 The core decides only under those claims and applies every event. An issue's agents, merges,
-reviews, fixes and closes go out only under the issue's own claim; investigations and filed
+reviews, fixes and closes go out only under the issue's own claim; investigations, analyses and filed
 issues under `global`; worktree upkeep under the folder's project (`World::acts_on`). The
 runner reminds, stops and continues after a usage limit only the agents of issues its daemon
 decides for (`World::looks_after`), though it sees every agent waiting. An event
@@ -494,7 +505,18 @@ such as stopping its agents when another daemon's sync closed their issue; the d
 committed the event carried out the rest. A followed event that reopens a done issue loaded
 without its rows waits, as the daemon's own would, until they are read from the store. An event whose kind this build cannot read stops the follower in front of
 it (`Page::unread`) and pauses the work of its project, or of every project for one under
-none, until the daemon is upgraded; it is listed under Problems.
+none, until the daemon is upgraded; it is listed under Problems. The analyst's events are new
+kinds, so an older `temet-workd` on the same database pauses at the first one, as for every new
+event kind: upgrade the daemons together. Migration `20261206010000_variant_facts.sql` widens
+the `facts` kind check with `analysis`, `variant`, `fall`, `trend`, `case` and `corpus`.
+
+Some effects only the daemon that committed the event carries out
+(`Effect::committer_only`): analyse, replay, experiment, revert, lesson, forget-lesson and file.
+They are dropped when a daemon follows another's event. So the holdout replay runs at most once,
+since a daemon that follows its start runs none, and a follower files no issue. The issue filed
+for a withdrawn code variant is closed by whichever daemon holds that issue. The daemon derives
+that close from state each round (`World::missing_closes`), so the issue is closed even when the
+withdrawal was only followed while nobody held the issue.
 
 The loop pauses itself, starting and merging nothing, once 20 s have passed since the last
 renewal that succeeded, on a clock that counts sleep (`CLOCK_BOOTTIME` on Linux, the monotonic

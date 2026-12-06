@@ -9,7 +9,7 @@ use crate::fit::{self, Entry, Item, Part, Rank};
 use crate::ids::IssueId;
 use crate::ids::ProjectId;
 use crate::launch::Brief;
-use crate::model::{Check, Issue, Note, Role};
+use crate::model::{Check, Issue, Note, Role, Step};
 use crate::text::indented;
 
 /// A work folder an author holds: the project it is a checkout of, the code
@@ -419,7 +419,7 @@ fn recording_notes(issue: &IssueId, role: Role) -> Vec<Part> {
         Role::Arbiter => {
             "a result when your ruling is decided, before you send it, with what decided it"
         }
-        Role::Investigator => return Vec::new(),
+        Role::Investigator | Role::Analyst => return Vec::new(),
     };
     vec![Part::Whole(format!(
         "Record what you learn on {issue} as notes, which reach whoever works on it next on any \
@@ -765,7 +765,7 @@ fn role_parts(
             )));
             parts
         }
-        Role::Investigator => vec![Part::Command(format!(
+        Role::Investigator | Role::Analyst => vec![Part::Command(format!(
             "Answer questions about {id}: {title}. It is {source}. Change no file.",
             title = issue.title,
         ))],
@@ -1197,6 +1197,94 @@ pub fn investigate(what: &Investigating, place: Workplace, rules: &[String]) -> 
     }
 }
 
+/// What an analyst is told about its analysis.
+#[derive(Debug)]
+pub struct Analysing<'a> {
+    /// The group whose analyst it is.
+    pub group: &'a crate::model::Group,
+    /// What started the analysis.
+    pub trigger: crate::eval::Trigger,
+    /// The score group it reads.
+    pub score_group: &'a str,
+    /// The stage the score group's steps are of, when it is known.
+    pub stage: Option<Step>,
+    /// What its run may cost, in cents.
+    pub budget_cents: u64,
+}
+
+/// Writes the brief for a group's analyst, run in `place`. It names no tool or
+/// service: the analyst offers its variant through `temet-work variant offer`.
+pub fn analyse(what: &Analysing, place: Workplace, rules: &[String]) -> Brief {
+    let id = &what.group.id;
+    let why = match what.trigger {
+        crate::eval::Trigger::Weekly => format!(
+            "This is the weekly analysis: {} is the score group with the worst main score of \
+             the last 30 days.",
+            what.score_group
+        ),
+        crate::eval::Trigger::Fell => format!(
+            "{} fell: its last 7 days are worse than the interval of the 30 days before them.",
+            what.score_group
+        ),
+    };
+    let stage = what.stage.map_or_else(
+        || "its stage".to_string(),
+        |s| format!("the {} stage", s.name()),
+    );
+    let parts = vec![
+        Part::Whole(format!(
+            "Analyse for group {name} ({id}). {why} Find the pattern behind it and offer one \
+             change to what {stage} runs under, with the cases you expect it to fix and the \
+             cases you expect it to break.\n\
+             Read the scores and the recorded steps of that score group: its plans, review \
+             points, notes, decisions and corrections (temet-work issue, notes, decisions and \
+             timeline name an issue), the whole corpus its sessions ran under, and the effect \
+             each piece of it has had. The working set is listed by temet-work cases; \
+             temet-work cases CASE shows one.\n\
+             You read the working set only. You may not read, list or ask for the holdout, its \
+             cases, its issues or its notes, the hidden tests or the scorers, through any \
+             command, and not from the database, a repository or a checkout either; the daemon \
+             refuses the commands, and a variant that names any of them is refused.\n\
+             One variant, and only one: a piece of the instructions added, rewritten, merged \
+             with another or removed, each a piece the corpus record names or an instruction \
+             file a session reads; or the agent, model and effort of a stage, by an [[agent]] \
+             id; or a change to code, which is filed as an ordinary issue; or a lesson, which \
+             goes to mike. You do not propose changes to a workflow's stages or to settings: \
+             the agent, model and effort for a stage is an agent variant, and nothing else of a \
+             stage is yours to change. A piece, an agent or a lesson is tried on the working \
+             set, then once on the holdout, then on live work, each only if it won the one \
+             before.\n\
+             Your run is stopped at {budget} cents.\n",
+            name = what.group.name,
+            budget = what.budget_cents,
+        )),
+        Part::Command(format!(
+            "temet-work variant offer - <<'JSON'\n\
+             {{\"stage\": \"review\", \"pattern\": \"<what you found, in a few lines>\",\n\
+              \"kind\": {{\"pieces\": {{\"changes\": [{{\"rewrite\": {{\"path\": \"<file>\", \"text\": \"<new text>\"}}}}]}}}},\n\
+              \"expects_fix\": [\"<working-set case>\"], \"expects_break\": []}}\n\
+             JSON\n\
+             A change is add (path, text), rewrite (path, text), merge (from, into, text) or \
+             remove (path); the other kinds are agent (agent), code (title, text) and lesson \
+             (text). Name at least one working-set case in expects_fix or expects_break. When \
+             you have found no change worth trying, run: temet-work analysed {id}\n"
+        )),
+    ];
+    Brief {
+        role: Role::Analyst,
+        issue: None,
+        task: with_rules(parts, &place.notes, rules),
+        runtime: None,
+        model: None,
+        effort: None,
+        permission: builtin_permission(),
+        folder: place.folder,
+        session_id: None,
+        compact_at: None,
+        subagent_model: None,
+    }
+}
+
 /// An issue a person closed, in the words an investigator's brief and
 /// `temet-work closed` give it.
 pub(crate) fn closed_issue(issue: &Issue) -> String {
@@ -1527,7 +1615,9 @@ pub fn nudge(role: Role, issue: &IssueId) -> String {
         ),
         Role::Reviewer => format!("temet-work review {issue} approve, or block with what to fix"),
         Role::Arbiter => format!("temet-work rule {issue} approve or fix, with the reason"),
-        Role::Investigator => return format!("{issue} is still waiting on your answer."),
+        Role::Investigator | Role::Analyst => {
+            return format!("{issue} is still waiting on your answer.");
+        }
     };
     format!(
         "{issue} is still waiting on you. If your step is done, run: {command}. \
@@ -1643,6 +1733,7 @@ pub(crate) mod tests {
                 ".temet-work/briefs/investigator.md",
                 include_str!("../../../.temet-work/briefs/investigator.md"),
             ),
+            Role::Analyst => unreachable!("temet-work keeps no brief file for the analyst"),
         }
     }
 
@@ -1868,7 +1959,7 @@ pub(crate) mod tests {
              as a case it breaks or a test that asserts a bug: what review finds is fixed in this \
              pull request, never in a new issue.",
             "Something the change does not make worse, such as a wider case the issue never asked \
-             for, is no block and no new issue; leave it out.",
+             for, is no block: list it under \"Outside this change\" as your role file says.",
             "confirm that the test or evidence named under \"shown by\" shows the whole of what \
              the check states, including any failure or persistent case it names.",
             "A test that shows only part of its check is a block.",

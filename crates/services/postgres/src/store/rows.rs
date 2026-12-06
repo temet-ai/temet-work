@@ -97,6 +97,12 @@ pub(crate) fn place(key: &ObjectKey) -> Place {
         ObjectKey::Account(name) => fact("account", name),
         ObjectKey::Group(g) => row("groups", g),
         ObjectKey::Investigation(g) => fact("investigation", g),
+        ObjectKey::Analysis(g) => fact("analysis", g),
+        ObjectKey::Variant(v) => fact("variant", v),
+        ObjectKey::Fall(k) => fact("fall", k),
+        ObjectKey::Trend(k) => fact("trend", k),
+        ObjectKey::Case(c) => fact("case", c),
+        ObjectKey::Corpus(k) => fact("corpus", k),
         ObjectKey::Agent(a) => row("agents", a),
         ObjectKey::Activity(a) => fact("activity", a),
         ObjectKey::PersonStop(a) => fact("person_stop", a),
@@ -206,6 +212,12 @@ pub(crate) fn put(key: &ObjectKey, object: &Object) -> Result<(Place, String), S
         Object::Account(v) => to(v)?,
         Object::Group(v) => to(v)?,
         Object::Investigation(v) => to(v)?,
+        Object::Analysis(v) => to(v)?,
+        Object::Variant(v) => to(v)?,
+        Object::Fall(v) => to(v)?,
+        Object::Trend(v) => to(v)?,
+        Object::Case(v) => to(v)?,
+        Object::Corpus(v) => to(v)?,
         Object::Agent(v) => to(v)?,
         Object::Activity(v) => to(v)?,
         Object::PersonStop(v) => to(v)?,
@@ -303,6 +315,26 @@ pub(crate) fn get(
         ("facts", "investigation") => (
             ObjectKey::Investigation(GroupId::new(key)),
             Object::Investigation(from::<Investigation>(v)?),
+        ),
+        ("facts", "analysis") => (
+            ObjectKey::Analysis(GroupId::new(key)),
+            Object::Analysis(from(v)?),
+        ),
+        ("facts", "variant") => (
+            ObjectKey::Variant(::store::core::ids::VariantId(
+                key.parse().map_err(|_| format!("variant key {key} is no number"))?,
+            )),
+            Object::Variant(from(v)?),
+        ),
+        ("facts", "fall") => (ObjectKey::Fall(key.to_string()), Object::Fall(from(v)?)),
+        ("facts", "trend") => (ObjectKey::Trend(key.to_string()), Object::Trend(from(v)?)),
+        ("facts", "case") => (
+            ObjectKey::Case(::store::core::ids::CaseId::new(key)),
+            Object::Case(from(v)?),
+        ),
+        ("facts", "corpus") => (
+            ObjectKey::Corpus(key.to_string()),
+            Object::Corpus(from(v)?),
         ),
         ("facts", "activity") => (
             ObjectKey::Activity(AgentId::new(key)),

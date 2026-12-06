@@ -580,6 +580,109 @@ pub fn closed(world: &World, group: &GroupId) -> Option<String> {
     )
 }
 
+/// Every variant an analyst offered: its stage, its state, what it changes, the
+/// gates it went through, the working-set cases and the outcome of the holdout.
+/// No holdout case is named: no event or object of a variant holds one.
+pub fn variants(world: &World) -> String {
+    if world.variants.is_empty() {
+        return "No analyst has offered a variant.\n".into();
+    }
+    let mut out = String::new();
+    for v in world.variants.values() {
+        let pieces = match &v.kind {
+            crate::eval::VariantKind::Pieces { changes } => format!(
+                " ({})",
+                changes
+                    .iter()
+                    .flat_map(|c| c.paths())
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            ),
+            crate::eval::VariantKind::Agent { agent } => format!(" ({})", agent.id),
+            crate::eval::VariantKind::Code { title, .. } => format!(" ({title})"),
+            crate::eval::VariantKind::Lesson { .. } => String::new(),
+        };
+        out.push_str(&format!(
+            "variant {}: the {} stage of {}, {}{pieces}, {}\n",
+            v.id,
+            v.stage.name(),
+            v.score_group,
+            v.kind.name(),
+            v.state.name()
+        ));
+        out.push_str(&format!("    pattern: {}\n", clean(&v.pattern)));
+        let ids = |c: &[crate::ids::CaseId]| {
+            if c.is_empty() {
+                "none".to_string()
+            } else {
+                c.iter().map(ToString::to_string).collect::<Vec<_>>().join(", ")
+            }
+        };
+        out.push_str(&format!(
+            "    expects to fix: {}; to break: {}\n",
+            ids(&v.expects_fix),
+            ids(&v.expects_break)
+        ));
+        for c in &v.working_cases {
+            out.push_str(&format!(
+                "    case {}: {} to {} thousandths\n",
+                c.case, c.control_milli, c.variant_milli
+            ));
+        }
+        if let Some(h) = &v.holdout {
+            out.push_str(&format!(
+                "    holdout: difference {} thousandths ({} to {})\n",
+                h.diff_milli, h.low_milli, h.high_milli
+            ));
+        }
+        for step in &v.steps {
+            let over = step.overturn.as_ref().map_or_else(String::new, |o| {
+                format!("; overturned by {}: {}", o.by, clean(&o.reason))
+            });
+            out.push_str(&format!(
+                "    {}: {}, {}{over}\n",
+                step.gate.name(),
+                if step.went_on { "went on" } else { "stopped" },
+                clean(&step.why)
+            ));
+        }
+        if let Some(i) = &v.filed {
+            out.push_str(&format!("    filed as {i}\n"));
+        }
+        if let Some(l) = &v.lesson {
+            out.push_str(&format!("    lesson {l} in mike\n"));
+        }
+    }
+    out
+}
+
+/// The cases of a set (the working set when none is named), or one case with
+/// the issue it was made from. A reply carries no hidden test.
+pub fn cases(
+    world: &World,
+    case: Option<&crate::ids::CaseId>,
+    set: Option<crate::eval::CaseSet>,
+) -> String {
+    if let Some(case) = case {
+        return match world.cases.get(case) {
+            Some(c) => format!("{}: {}, from {}\n", c.id, c.set.name(), c.issue),
+            None => format!("there is no case {case}\n"),
+        };
+    }
+    let set = set.unwrap_or(crate::eval::CaseSet::Working);
+    let lines: String = world
+        .cases
+        .values()
+        .filter(|c| c.set == set)
+        .map(|c| format!("{}: from {}\n", c.id, c.issue))
+        .collect();
+    if lines.is_empty() {
+        format!("The {} set holds no case.\n", set.name())
+    } else {
+        lines
+    }
+}
+
 /// The work folders the configuration no longer lists that an issue or an
 /// agent still holds, each with what holds it, and those whose worktree is
 /// being removed, listed again or not; nothing when there are none.

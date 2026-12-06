@@ -370,6 +370,9 @@ impl Shared {
                 | Command::Write { .. }
                 | Command::File { .. }
                 | Command::Investigated { .. }
+                | Command::Analysed { .. }
+                | Command::OfferVariant { .. }
+                | Command::OverturnVariant { .. }
         );
         if global && !world.writes(&Stream::Global) {
             let holder = self

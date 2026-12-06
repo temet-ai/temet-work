@@ -291,6 +291,27 @@ pub const KEYS: &[Key] = &[
     setting(
         Machine,
         "settings",
+        "analyse_every",
+        "analyse_every",
+        "days after an analysis starts before the weekly one may start another: 7 when left out",
+    ),
+    setting(
+        Machine,
+        "settings",
+        "analyst_budget",
+        "analyst_budget",
+        "cents an analyst's run may cost before it is stopped; 0, when left out, starts no analyst",
+    ),
+    setting(
+        Machine,
+        "settings",
+        "eval_cost_ratio",
+        "eval_cost_ratio",
+        "how many times the control's cost a variant may cost and still win, as a decimal: 1.0 when left out",
+    ),
+    setting(
+        Machine,
+        "settings",
         "keep_agent_changes",
         "keep_agent_changes",
         "days the store keeps an agent's state changes after its issue is done: 30 when left out",

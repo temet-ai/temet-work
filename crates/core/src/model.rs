@@ -417,6 +417,9 @@ pub enum Role {
     Arbiter,
     /// Answers questions for the others.
     Investigator,
+    /// Reads the scores of a group's steps and offers one change to what its
+    /// stage runs under.
+    Analyst,
 }
 
 impl Role {
@@ -428,11 +431,15 @@ impl Role {
             Self::Reviewer,
             Self::Arbiter,
             Self::Investigator,
+            Self::Analyst,
         ]
         .into_iter()
         .find(|r| r.name() == s)
         .ok_or_else(|| {
-            format!("no role {s}; the roles are refiner, author, reviewer, arbiter, investigator")
+            format!(
+                "no role {s}; the roles are refiner, author, reviewer, arbiter, investigator, \
+                 analyst"
+            )
         })
     }
 
@@ -444,6 +451,7 @@ impl Role {
             Self::Reviewer => "reviewer",
             Self::Arbiter => "arbiter",
             Self::Investigator => "investigator",
+            Self::Analyst => "analyst",
         }
     }
 }
@@ -769,7 +777,7 @@ pub struct Group {
     /// are finishing ([`crate::event::Event::GroupRemoved`]).
     #[serde(default)]
     pub leaving: bool,
-    /// The stages it does, in [`Step::ALL`]'s order; every one for a group from
+    /// The stages it does, in [`Step::ALL`]'s order; every one but `analyse` for a group from
     /// an older log, made before groups named theirs.
     #[serde(default = "every_step")]
     pub does: Vec<Step>,
@@ -789,7 +797,10 @@ impl Group {
 
 /// Every step, for a group from an older log.
 pub fn every_step() -> Vec<Step> {
-    Step::ALL.to_vec()
+    Step::ALL
+        .into_iter()
+        .filter(|s| *s != Step::Analyse)
+        .collect()
 }
 
 /// A stage of the work a group may do. A group does only the ones it names:
@@ -810,16 +821,19 @@ pub enum Step {
     /// Reads the projects and files issues when the queue runs short: an
     /// investigator.
     Investigate,
+    /// Reads the scores of a group's steps and offers one change: an analyst.
+    Analyse,
 }
 
 impl Step {
     /// Every step, in the order an issue meets them.
-    pub const ALL: [Step; 5] = [
+    pub const ALL: [Step; 6] = [
         Self::Refine,
         Self::Author,
         Self::Review,
         Self::Arbitrate,
         Self::Investigate,
+        Self::Analyse,
     ];
 
     /// Reads a step from its word.
@@ -829,7 +843,8 @@ impl Step {
             .find(|t| t.name() == s)
             .ok_or_else(|| {
                 format!(
-                    "no stage {s}; the stages are refine, author, review, arbitrate, investigate"
+                    "no stage {s}; the stages are refine, author, review, arbitrate, investigate, \
+                     analyse"
                 )
             })
     }
@@ -842,6 +857,7 @@ impl Step {
             Self::Review => "review",
             Self::Arbitrate => "arbitrate",
             Self::Investigate => "investigate",
+            Self::Analyse => "analyse",
         }
     }
 
@@ -853,6 +869,7 @@ impl Step {
             Self::Review => "reviews",
             Self::Arbitrate => "arbitrates",
             Self::Investigate => "investigates",
+            Self::Analyse => "analyses",
         }
     }
 
@@ -864,6 +881,7 @@ impl Step {
             Self::Review => Role::Reviewer,
             Self::Arbitrate => Role::Arbiter,
             Self::Investigate => Role::Investigator,
+            Self::Analyse => Role::Analyst,
         }
     }
 
@@ -875,6 +893,7 @@ impl Step {
             Role::Reviewer => Self::Review,
             Role::Arbiter => Self::Arbitrate,
             Role::Investigator => Self::Investigate,
+            Role::Analyst => Self::Analyse,
         }
     }
 }

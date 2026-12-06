@@ -59,9 +59,14 @@ without the app gets the list of commands that `temet-work help` prints.
 | `temet-work stop AGENT` | a person only: the agent's terminal is stopped, and no agent starts on its issue until a person runs `temet-work start ISSUE` (see "Stopping one agent") | no issue: while the agent runs, if this daemon started it and no person has stopped it |
 | `temet-work start ISSUE` | a person only: agents start on the issue again; the agent a person stopped stays stopped | any, while a person has stopped an agent of it and not started it since |
 | `temet-work assign ISSUE AGENT` | a person only: moves AGENT, a running refiner, reviewer or arbiter of the issue's group now on another issue of the same project, onto ISSUE; the agent of that role ISSUE had is unassigned and stopped, and the issue AGENT left gets a fresh one (see "Assigning an agent") | refining for a refiner, in review with no approval in for a reviewer, with the arbiter with no ruling in for an arbiter; not while paused |
-| `temet-work unassign ISSUE AGENT` | a person only: takes AGENT, of any role but the investigator, off ISSUE and stops its session at once; ISSUE gets a fresh agent of that role once it has ended, if its stage still needs one (see "Assigning an agent") | any, paused too |
+| `temet-work unassign ISSUE AGENT` | a person only: takes AGENT, of any role but the investigator and the analyst, off ISSUE and stops its session at once; ISSUE gets a fresh agent of that role once it has ended, if its stage still needs one (see "Assigning an agent") | any, paused too |
 | `temet-work file PROJECT TITLE BODY [--milestone M]` | only the investigator of a group whose investigation is running, for a project or area its group takes issues from; `BODY` `-` reads it from standard input. The reply names the new issue and how a "Depends on" line names it | no issue: while the group's investigation runs. The milestone is the last in the group's list when none is named; one the group does not take is refused, and a group with no milestones files with none. A title an open issue of that project already has is refused, and so is the title of an issue a person closed in that project (one the loop did not close after its merge, with none of its pull requests merged); the reply names the issue |
 | `temet-work investigated GROUP` | only the investigator of GROUP whose investigation is running: the investigation ends and the investigator's session is stopped | no issue: while GROUP's investigation runs |
+| `temet-work variant offer FILE` | only the running analyst of its group; `FILE` `-` reads it from standard input. `FILE` is JSON that names the variant: the stage, the pattern it answers, its kind and the cases it expects to fix or break (see "Analysts and variants"). The reply names the variant's id; the analysis ends with the reason `offered` and the analyst's session is stopped. A refusal logs nothing. A global command | no issue: while the group's analysis runs |
+| `temet-work analysed GROUP` | only the running analyst of GROUP: its analysis ends with no variant, with the reason `done`, and the analyst's session is stopped | no issue: while GROUP's analysis runs |
+| `temet-work variants` | anyone: every variant with its stage, score group, kind, state, pattern, expected cases, working-set case scores, holdout outcome, each gate step and any overturn (see "Analysts and variants") | no issue |
+| `temet-work variant overturn ID GATE REASON` | a person only; an agent is refused. `GATE` is `offer`, `working`, `holdout` or `live`, and `REASON` is required. A global command (see "Analysts and variants") | no issue: any variant that has the gate's step |
+| `temet-work cases [CASE] [--set working\|holdout]` | anyone: the cases of a set, `working` unless `--set` says otherwise, or one case with the issue it was made from. No reply carries a hidden test. An analyst is refused the holdout set and each case in it | no issue |
 | `temet-work set TARGET [--role ROLE] KEY VALUE` | a person; a refiner for the task level of the issue it refines, except `runtime`, `runner`, `permission`, `review_rounds`, `ci`, `investigate`, `setup`, `brief`, `webhook_channel` and `notify`, which only a person sets; a refiner's `model` and `effort` are recorded for the author, and refused for another role. `runtime`, `model` and `effort` are taken for one issue only, since otherwise they come from the groups' agents. `--role` is for the settings that take a role (`docs/settings.md`, Roles) | any for a person; refining for a refiner |
 | `temet-work unset TARGET [--role ROLE] KEY` | the same, `--role` included | any for a person; refining for a refiner |
 | `temet-work settings TARGET [--role ROLE]` | anyone | any |
@@ -85,7 +90,8 @@ issue's stage, so a wrong sender is told whose step it is, not what stage the is
   there to do. To get a stuck agent moving, a person rules or changes settings with `set`
   and `unset`.
 - `status` (with or without `--json`), `issue`, `closed`, `screen`, `change`, `show`, `search`,
-  `ci` and `settings` are open to anyone and change nothing. `set` and `unset` keep their
+  `ci`, `settings`, `variants` and `cases` are open to anyone and change nothing; an analyst
+  is refused some of what they show (see "Analysts and variants"). `set` and `unset` keep their
   own rule, in the table.
 - `choose` is not a step: any agent working on the issue may record a choice on it. An
   agent working on another issue is refused with the issue it works on, and so is an id
@@ -94,6 +100,10 @@ issue's stage, so a wrong sender is told whose step it is, not what stage the is
 - `file` and `investigated` belong to a group's running investigator, which works for its
   group and on no issue. A person, another agent, or an investigator whose investigation
   has ended is refused with the reason; a person files issues in the tracker itself.
+- `variant offer` and `analysed` belong to a group's running analyst, which works for its
+  group and on no issue. A person, another agent, or an analyst whose analysis has ended is
+  refused with the reason. `variant overturn` is a person's alone: an agent is refused, even
+  with its own secret.
 - `hold`, `resume`, `move`, `refine`, `stop`, `start`, `assign` and `unassign` are a
   person's alone, as `overturn` and `proposal` are. An agent is refused, even with its own secret: it
   finishes its step, a refiner sends its plan with `plan`, and a person stops agents from
@@ -193,7 +203,7 @@ checks:
 ```
 
 `TARGET` is `global`, an area or project id, a milestone as `project:Milestone name`, or an
-issue. `ROLE` is refiner, author, reviewer, arbiter or investigator; without it a value is
+issue. `ROLE` is refiner, author, reviewer, arbiter, investigator or analyst; without it a value is
 for every role. `settings` lists every setting in effect there, each with the level that
 set it (`task, set by refiner-3`, `built in`); `temet-work issue` shows the same for the
 role at work on the issue. `KEY` is a setting's name, or `model.<runtime>`
@@ -270,7 +280,8 @@ standard input and output, for an agent's MCP client. At `read`, the default, it
 `change`, `show`, `search` and `ci`, each answering with its command's text; `act` adds
 `note`, `plan`, `ready`, `review`, `rule`, `choose`, `overturn`, `proposal`, `hold`, `resume`,
 `move`, `refine`, `stop`, `start`, `assign`, `unassign`, `file`, `investigated`, `set` and
-`unset`. A tool above the server's level is not listed, and calling it is refused.
+`unset`. A tool above the server's level is not listed, and calling it is refused. The
+server offers none of `variant offer`, `analysed`, `variants`, `variant overturn` and `cases`.
 
 `temet-work parts` prints the version and the parts compiled in, without asking the
 daemon.
@@ -822,7 +833,7 @@ daemon did not start, of one whose session has ended, and of one a person alread
 
 Stopping an investigator, which works on no issue, ends its investigation as the end of its
 session does, and the group's next investigation waits `investigate_every`. There is nothing
-to start again.
+to start again. Stopping an analyst ends its analysis the same way.
 
 Both are events in the log, so a restart keeps them. `status` shows `stopped by a person` and
 when on the agent's line, whatever state it is in, and the issue's line says it is stopped by
@@ -930,7 +941,7 @@ Every other assign is refused with its reason, and nothing changes. The refusals
 - An author. It holds its issue's work folders and may be mid-edit in them, so moving one
   would leave two authors in one folder. The reply says that unassigning the issue's author
   starts a fresh one in its folders.
-- An investigator, which works for its group on no issue.
+- An investigator or an analyst, which works for its group on no issue.
 - An agent that has ended, an id this daemon did not start, and an agent a person
   unassigned that is still being stopped.
 - An agent already on ISSUE.
@@ -942,7 +953,7 @@ Every other assign is refused with its reason, and nothing changes. The refusals
   work starts on it.
 - An issue the daemon does not know.
 
-`unassign ISSUE AGENT` takes AGENT, a running agent of any role but the investigator, off
+`unassign ISSUE AGENT` takes AGENT, a running agent of any role but the investigator and the analyst, off
 the issue it works on, and stops its session at once, mid-turn too, as a person's stop
 does. From then on:
 
@@ -960,7 +971,7 @@ does. From then on:
 
 An unassign works on a paused issue too, since a stop starts no work. It is refused for an
 agent that is not on ISSUE (the reply names the issue it is on, if any), one already
-unassigned from it, one that has ended, an investigator, and an id this daemon did not
+unassigned from it, one that has ended, an investigator or analyst, and an id this daemon did not
 start.
 
 The reply to an accepted assign names the agent ISSUE had and the issue that gets a fresh
@@ -973,6 +984,88 @@ was lost, as after a reboot, is shown as `author-4 on watch#12, resumed from aut
 In `status --json` each agent carries `assigned` and
 `unassigned`, and each issue carries `assignable`: the agents a person may assign to it
 now, by the same rule `assign` checks.
+
+## Analysts and variants
+
+An analyst works for its group on no issue (`docs/configuration.md`, "Analyses"). It reads the
+group's scores, cases and corpus through `temet-work` and ends by offering one variant or by
+saying it has none.
+
+`temet-work variant offer FILE` takes JSON:
+
+```json
+{
+  "stage": "review",
+  "pattern": "reviews block on a missing test the plan never named",
+  "kind": {"pieces": {"changes": [{"add": {"path": ".temet-work/briefs/reviewer.md", "text": "..."}}]}},
+  "expects_fix": ["CASE"],
+  "expects_break": ["CASE"]
+}
+```
+
+`kind` is one of:
+
+- `{"pieces": {"changes": [...]}}`: each change is `{"add": {"path", "text"}}`,
+  `{"rewrite": {"path", "text"}}`, `{"merge": {"from": [...], "into", "text"}}` or
+  `{"remove": {"path"}}`.
+- `{"agent": {"agent": "ID"}}`: the id of an `[[agent]]` a group of the machine file declares.
+- `{"code": {"title", "text"}}`: an issue to file.
+- `{"lesson": {"text"}}`: a lesson to send to mike.
+
+The offer is refused, and nothing is logged, when:
+
+- the sender is not the group's running analyst, or the analysis already offered a variant;
+- `expects_fix` and `expects_break` are both empty, or a case they name is not in the working set;
+- `stage` differs from the score group's stage, or is `analyse`, or the stage already has a
+  variant that is replayed (pieces or agent) in flight: working, holdout or live;
+- a piece's path names a scorer's source file, a hidden test, a holdout case's file, a source
+  file (a code extension, or a path under `crates/`, `src/`, `tests/`, `scripts/` or `app/`),
+  or is absolute or holds `..`;
+- a `rewrite`, `merge` or `remove` path is not in the corpus record of the analyst's score
+  group, that is, a file no step of the group loaded;
+- an `add` path is not where an instruction file is read from: a `.md` file, or a path under
+  `.claude/`, `.temet-work/briefs/` or `.temet-work/rules/`;
+- the agent id is declared by no group of the machine file;
+- a code variant's title is empty, repeats an open issue's, or repeats one a person closed, or
+  its group takes issues from no project;
+- a lesson's text is empty.
+
+The reply names the variant's id. The analysis ends with the reason `offered` and the
+analyst's session is stopped. Removing or merging a piece goes through the same gates as
+adding one.
+
+`temet-work variants` prints every variant: its stage, score group, kind and state (`working`,
+`holdout`, `live`, `kept`, `reverted`, `lost at GATE`, `filed`, `sent` or `withdrawn`), its
+pattern, its expected cases and the working-set case scores. It prints the holdout outcome as
+a difference and its interval; no holdout case is ever named. Each gate step (`offer`, `checks`,
+`working`, `holdout`, `live`) shows whether the variant went on or stopped, and why. It also
+shows any person's overturn, the issue a code variant was filed as, and the lesson's id in
+mike.
+
+`temet-work variant overturn ID GATE REASON` is a person's, and `REASON` is required. By gate:
+
+- `offer` withdraws the variant. A replay in flight is let go, a live experiment is reverted,
+  a filed code issue is closed and a sent lesson is deleted in mike.
+- `working` or `holdout` turns that gate's verdict around. A win becomes a loss at the gate:
+  a holdout replay not yet started never starts, and a live experiment is reverted. A loss goes
+  on to the next gate, where the holdout still runs only once.
+- `live` reverts a live or kept variant.
+- `checks` has nothing to overturn.
+
+A step is overturned once. Both `variant offer` and `variant overturn` are global commands:
+they go on the global stream, not on an issue's.
+
+`temet-work cases [CASE] [--set working|holdout]` prints the cases of a set, `working` unless
+`--set` says otherwise, or one case with the issue it was made from. No reply carries a hidden
+test. An analyst is refused the holdout: `cases CASE` of a holdout case, and `cases --set
+holdout`. It is refused as well every command that names the issue of a holdout case:
+`issue`, `notes ISSUE`, `decisions`, `timeline`, `change`, `ci`, and `show` and `search` with
+`--at` that issue. Its `notes --search` leaves out the notes of holdout issues.
+
+This is a limit on the commands, not on the machine. The daemon cannot stop an agent, which
+runs as the person's user, from reading the database, a repository, a checkout or the scorers
+outside the command boundary (`docs/architecture.md`, "Who sent a command"). The analyst's
+brief forbids it.
 
 ## What a brief holds
 

@@ -545,11 +545,16 @@ fn variant(command: &Command) -> usize {
         Command::RenewLease { .. } => 53,
         Command::GiveLease { .. } => 54,
         Command::Leases { .. } => 55,
+        Command::Analysed { .. } => 56,
+        Command::OfferVariant { .. } => 57,
+        Command::Variants => 58,
+        Command::OverturnVariant { .. } => 59,
+        Command::Cases { .. } => 60,
     }
 }
 
 /// How many variants [`variant`] numbers.
-const VARIANTS: usize = 56;
+const VARIANTS: usize = 61;
 
 /// One command of each variant, in [`variant`]'s order. Each is one that a
 /// second sending answers as the first did: a read, or a change refiner-1 may
@@ -827,6 +832,30 @@ fn one_of_each() -> Vec<Command> {
         },
         Command::Leases {
             project: ProjectId::new("ankh"),
+        },
+        Command::Analysed {
+            group: watch.clone(),
+        },
+        Command::OfferVariant {
+            offer: temet_work_core::eval::Offer {
+                stage: temet_work_core::model::Step::Review,
+                pattern: "a settled point is raised again".into(),
+                kind: temet_work_core::eval::OfferKind::Lesson {
+                    text: "Do not raise it.".into(),
+                },
+                expects_fix: vec![temet_work_core::ids::CaseId::new("w1")],
+                expects_break: Vec::new(),
+            },
+        },
+        Command::Variants,
+        Command::OverturnVariant {
+            id: temet_work_core::ids::VariantId(1),
+            gate: temet_work_core::eval::VariantGate::Offer,
+            reason: "not worth it".into(),
+        },
+        Command::Cases {
+            case: None,
+            set: None,
         },
     ];
     assert_eq!(

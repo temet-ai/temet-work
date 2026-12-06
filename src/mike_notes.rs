@@ -67,20 +67,13 @@ fn body(note: &Note) -> String {
     .to_string()
 }
 
-impl SessionNotes for Inspect {
-    fn write(&self, session: &str, note: &Note) -> Result<(), String> {
-        if session.is_empty()
-            || !session
-                .chars()
-                .all(|c| c.is_ascii_alphanumeric() || c == '-')
-        {
-            return Err(format!("{session:?} is not a session id"));
-        }
-        let body = body(note);
+impl Inspect {
+    /// One request, with `body` for a POST: the answer's status line and body.
+    fn send(&self, method: &str, route: &str, body: &str) -> Result<(String, String), String> {
         let path = if self.base.is_empty() {
-            format!("/api/sessions/{session}/notes")
+            route.to_string()
         } else {
-            format!("/{}/api/sessions/{session}/notes", self.base)
+            format!("/{}{route}", self.base)
         };
         let addr = (self.host.as_str(), self.port)
             .to_socket_addrs()
@@ -95,22 +88,79 @@ impl SessionNotes for Inspect {
             .map_err(|e| format!("mike: {e}"))?;
         write!(
             stream,
-            "POST {path} HTTP/1.1\r\nHost: {}:{}\r\nContent-Type: application/json\r\n\
+            "{method} {path} HTTP/1.1\r\nHost: {}:{}\r\nContent-Type: application/json\r\n\
              Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
             self.host,
             self.port,
             body.len()
         )
         .map_err(|e| format!("mike: {e}"))?;
+        let mut reader = BufReader::new(stream);
         let mut status = String::new();
-        BufReader::new(stream)
+        reader
             .read_line(&mut status)
             .map_err(|e| format!("mike: {e}"))?;
-        let status = status.trim_end();
+        let mut rest = String::new();
+        // Headers end at the blank line; what follows is the answer's body.
+        let mut line = String::new();
+        while reader.read_line(&mut line).map_err(|e| format!("mike: {e}"))? > 0 {
+            if line == "\r\n" {
+                break;
+            }
+            line.clear();
+        }
+        std::io::Read::read_to_string(&mut reader, &mut rest).map_err(|e| format!("mike: {e}"))?;
+        Ok((status.trim_end().to_string(), rest))
+    }
+
+    fn succeeded(status: &str) -> Result<(), String> {
         match status.split_whitespace().nth(1) {
             Some(code) if code.starts_with('2') => Ok(()),
             _ => Err(format!("mike answered {status:?}")),
         }
+    }
+}
+
+impl SessionNotes for Inspect {
+    fn write(&self, session: &str, note: &Note) -> Result<(), String> {
+        if session.is_empty()
+            || !session
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || c == '-')
+        {
+            return Err(format!("{session:?} is not a session id"));
+        }
+        let (status, _) = self.send(
+            "POST",
+            &format!("/api/sessions/{session}/notes"),
+            &body(note),
+        )?;
+        Self::succeeded(&status)
+    }
+
+    fn lesson(&self, text: &str, project: &str) -> Result<String, String> {
+        let body = serde_json::json!({
+            "project_path": project,
+            "session_id": "temet-work",
+            "kind": "convention",
+            "text": text,
+        })
+        .to_string();
+        let (status, answer) = self.send("POST", "/api/lessons", &body)?;
+        Self::succeeded(&status)?;
+        let json: serde_json::Value =
+            serde_json::from_str(&answer).map_err(|e| format!("mike's answer: {e}"))?;
+        json.get("id")
+            .map(|id| id.to_string().trim_matches('"').to_string())
+            .ok_or_else(|| "mike's answer names no lesson id".to_string())
+    }
+
+    fn forget(&self, lesson: &str) -> Result<(), String> {
+        if lesson.is_empty() || !lesson.chars().all(|c| c.is_ascii_digit()) {
+            return Err(format!("{lesson:?} is not a lesson id"));
+        }
+        let (status, _) = self.send("DELETE", &format!("/api/lessons/{lesson}"), "")?;
+        Self::succeeded(&status)
     }
 }
 

@@ -104,11 +104,20 @@ impl Keep {
     /// store: `notes` of a done issue or a search, `timeline` and `decisions`.
     /// None without a store, or for another command. A repeat comes from the
     /// history cache ([`crate::history`]).
-    pub fn history(&self, command: temet_work_core::Command) -> Kept<Option<String>> {
+    pub fn history(
+        &self,
+        command: temet_work_core::Command,
+        hide: Vec<temet_work_core::ids::IssueId>,
+    ) -> Kept<Option<String>> {
         #[cfg(feature = "store")]
         if let Some(store) = self.store.clone() {
             let history = self.history.clone();
             return Box::pin(async move {
+                // What leaves out issues for its reader is neither read from nor
+                // kept in the cache every reader shares.
+                if !hide.is_empty() {
+                    return read_history(&*store, command, &hide).await;
+                }
                 let key = crate::history::key(&command);
                 let (kept, drops) = {
                     let mut c = cache(&history);
@@ -118,14 +127,14 @@ impl Keep {
                     return Ok(kept);
                 }
                 let about = crate::history::About::of(&command);
-                let read = read_history(&*store, command).await?;
+                let read = read_history(&*store, command, &[]).await?;
                 if let (Some(text), Some(about)) = (&read, about) {
                     cache(&history).put(key, about, text.clone(), drops);
                 }
                 Ok(read)
             });
         }
-        let _ = command;
+        let _ = (command, hide);
         Box::pin(async { Ok(None) })
     }
 
@@ -551,6 +560,7 @@ fn after_of(after: Option<&String>) -> Result<Option<u64>, String> {
 async fn read_history(
     store: &dyn store::Store,
     command: temet_work_core::Command,
+    hide: &[temet_work_core::ids::IssueId],
 ) -> Result<Option<String>, String> {
     use temet_work_core::Command;
     use temet_work_core::model::NoteKind;
@@ -591,7 +601,7 @@ async fn read_history(
             after,
             ..
         } => {
-            let page = store
+            let mut page = store
                 .search_notes(
                     words.clone(),
                     project.clone(),
@@ -600,6 +610,7 @@ async fn read_history(
                 )
                 .await
                 .map_err(err)?;
+            page.rows.retain(|n| !hide.contains(&n.issue));
             let mut again = format!("temet-work notes --search {words:?}");
             if let Some(p) = project {
                 again.push_str(&format!(" --project {p}"));
@@ -627,4 +638,78 @@ async fn read_history(
         }
         _ => return Ok(None),
     }))
+}
+
+#[cfg(all(test, feature = "store"))]
+mod tests {
+    use super::*;
+    use temet_work_core::Event;
+    use temet_work_core::ids::{IssueId, ProjectId};
+    use temet_work_core::model::{Note, NoteKind};
+
+    fn note(n: u32, key: &str, text: &str) -> Event {
+        Event::NoteWritten {
+            note: Note {
+                id: format!("0193a1b2-7c3d-4e4f-8a5b-{n:012x}"),
+                issue: IssueId::new("ankh", key),
+                kind: NoteKind::Finding,
+                by: None,
+                stage: None,
+                round: None,
+                session: None,
+                heads: Default::default(),
+                replaces: None,
+                at: 0,
+                at_ms: 0,
+                text: text.into(),
+            },
+        }
+    }
+
+    fn sync(key: &str) -> Event {
+        Event::IssueSynced {
+            issue: IssueId::new("ankh", key),
+            title: format!("issue {key}"),
+            milestone: None,
+            depends_on: vec![],
+            order: 1,
+            closed: false,
+        }
+    }
+
+    #[test]
+    fn a_notes_search_leaves_out_the_notes_of_the_issues_it_is_told_to_hide() {
+        let keep = Keep::store(std::sync::Arc::new(store::Fake::default()));
+        let (batches, _) = store::tests::made(vec![vec![
+            Event::ProjectAdded {
+                project: ProjectId::new("ankh"),
+                tracker: "fake".into(),
+                name: "city/ankh".into(),
+                code_host: None,
+                repo: None,
+            },
+            sync("1"),
+            sync("3"),
+            note(1, "1", "the clock needle sticks"),
+            note(2, "3", "the holdout needle sticks too"),
+        ]]);
+        store::block_on(keep.handle().expect("a store").commit(batches)).expect("committed");
+        let search = temet_work_core::Command::Notes {
+            issue: None,
+            kind: None,
+            stage: None,
+            search: Some("needle".into()),
+            project: None,
+            after: None,
+        };
+        let all = store::block_on(keep.history(search.clone(), vec![]))
+            .expect("read")
+            .expect("an answer");
+        assert!(all.contains("clock needle") && all.contains("holdout needle"), "{all}");
+        let hidden = store::block_on(keep.history(search, vec![IssueId::new("ankh", "3")]))
+            .expect("read")
+            .expect("an answer");
+        assert!(hidden.contains("clock needle"), "{hidden}");
+        assert!(!hidden.contains("holdout needle"), "{hidden}");
+    }
 }

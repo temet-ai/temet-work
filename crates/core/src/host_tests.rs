@@ -1585,3 +1585,223 @@ fn a_machine_below_its_disk_limit_is_listed_under_problems_until_it_has_room_aga
     h.advance(3).expect("tick");
     assert_eq!(h.problems().get("disk on local"), None);
 }
+
+/// What the parts in the analyst tests were offered, and what they answer: a
+/// close gives the issue back closed, as a tracker does, and each other effect
+/// of the analyst's work is done.
+#[derive(Clone, Default)]
+struct Seen(Arc<Mutex<Vec<String>>>);
+
+impl Seen {
+    fn all(&self) -> Vec<String> {
+        self.0.lock().expect("lock").clone()
+    }
+
+    fn of(&self, word: &str) -> usize {
+        self.all().iter().filter(|e| e.contains(word)).count()
+    }
+}
+
+struct Recorder(Seen);
+
+impl Part for Recorder {
+    fn id(&self) -> &'static str {
+        "recorder"
+    }
+    fn carry_out(&mut self, effect: &Effect, _world: &World, _now_ms: u64) -> Outcome {
+        self.0.0.lock().expect("lock").push(effect.describe());
+        match effect {
+            Effect::Close { issue } => Outcome::Done {
+                events: vec![Event::IssueSynced {
+                    issue: issue.clone(),
+                    title: "Reviewers repeat the lint".into(),
+                    milestone: None,
+                    depends_on: vec![],
+                    order: 9,
+                    closed: true,
+                }],
+                effects: vec![],
+            },
+            Effect::Replay { .. } | Effect::File { .. } | Effect::StopAgent { .. } => {
+                Outcome::done()
+            }
+            _ => Outcome::NotMine,
+        }
+    }
+}
+
+fn recording(world: World, claims: crate::Claims) -> (Host, Seen) {
+    let seen = Seen::default();
+    let mut host = Host::new(world, vec![Box::new(Recorder(seen.clone()))]);
+    host.set_claims(Some(claims));
+    (host, seen)
+}
+
+fn global() -> crate::Claims {
+    crate::Claims {
+        daemon: "vimes".into(),
+        global: true,
+        ..crate::Claims::default()
+    }
+}
+
+#[test]
+fn an_analyst_over_its_budget_is_stopped() {
+    use crate::variant::tests::{NOW, analysing, watch};
+    let (world, analyst) = analysing();
+    let (mut host, seen) = recording(world, global());
+    host.handle(
+        NOW,
+        Event::AnalysisCosted {
+            group: watch(),
+            cents: 99,
+        },
+    )
+    .expect("handled");
+    assert!(host.world().analysing(&watch()).is_some(), "still under 100 cents");
+    host.handle(
+        NOW,
+        Event::AnalysisCosted {
+            group: watch(),
+            cents: 100,
+        },
+    )
+    .expect("handled");
+    let ended = logged(&host);
+    assert!(
+        ended.iter().any(|e| matches!(
+            e,
+            Event::AnalysisEnded {
+                reason: crate::eval::EndReason::Budget,
+                ..
+            }
+        )),
+        "{ended:?}"
+    );
+    assert_eq!(seen.of(&format!("stop {analyst}")), 1, "{:?}", seen.all());
+}
+
+/// A world just after a variant won the working set, with the holdout replay not
+/// started.
+fn won_the_working_set() -> (World, crate::ids::VariantId) {
+    use crate::variant::tests::*;
+    let (mut w, analyst) = analysing();
+    let id = offered(&mut w, &analyst, &offer(vec![rewrite("AGENTS.md")], &["w1"], &[]));
+    step(&mut w);
+    report_working(&mut w, id, win());
+    w.apply(&Event::VariantJudged {
+        id,
+        gate: crate::eval::VariantGate::Working,
+        went_on: true,
+        why: "it won".into(),
+        at_ms: NOW,
+    });
+    (w, id)
+}
+
+#[test]
+fn a_daemon_that_follows_a_holdout_start_runs_no_replay() {
+    use crate::variant::tests::NOW;
+    let (world, id) = won_the_working_set();
+    let start = Event::VariantReplayStarted {
+        id,
+        set: crate::eval::CaseSet::Holdout,
+        run_ms: 7,
+    };
+    // The daemon that logs it, holding the global claim, runs the replay.
+    let (mut committer, seen) = recording(world.clone(), global());
+    committer.handle(NOW, start.clone()).expect("handled");
+    assert_eq!(seen.of("replay variant"), 1, "{:?}", seen.all());
+    // Another daemon holding the global claim by now follows it and runs none.
+    let (mut follower, seen) = recording(world, global());
+    follower.follow(NOW, &start).expect("followed");
+    assert_eq!(seen.of("replay variant"), 0, "{:?}", seen.all());
+    assert_eq!(
+        follower
+            .world()
+            .variants
+            .values()
+            .map(|v| v.tries(crate::eval::CaseSet::Holdout))
+            .sum::<u32>(),
+        1,
+        "the start is in its world all the same"
+    );
+}
+
+#[test]
+fn a_daemon_that_follows_a_code_variant_files_no_issue() {
+    use crate::eval::{Offer, OfferKind};
+    use crate::variant::tests::{NOW, analysing};
+    let (world, analyst) = analysing();
+    let code = Offer {
+        stage: crate::model::Step::Review,
+        pattern: "a check the reviewer repeats".into(),
+        kind: OfferKind::Code {
+            title: "Reviewers repeat the lint".into(),
+            text: "text".into(),
+        },
+        expects_fix: vec![crate::ids::CaseId::new("w1")],
+        expects_break: vec![],
+    };
+    let event = world.offer_variant(Some(&analyst), &code).expect("accepted");
+    let (mut committer, seen) = recording(world.clone(), global());
+    committer.handle(NOW, event.clone()).expect("handled");
+    assert_eq!(seen.of("file \"Reviewers repeat the lint\""), 1, "{:?}", seen.all());
+    let (mut follower, seen) = recording(world, global());
+    follower.follow(NOW, &event).expect("followed");
+    assert_eq!(seen.of("file "), 0, "{:?}", seen.all());
+}
+
+#[test]
+fn a_filed_issue_whose_variant_was_withdrawn_while_nobody_held_it_is_closed_by_its_next_holder() {
+    use crate::eval::{Offer, OfferKind, VariantGate};
+    use crate::variant::tests::{NOW, analysing, watch};
+    let (mut world, analyst) = analysing();
+    let code = Offer {
+        stage: crate::model::Step::Review,
+        pattern: "a check the reviewer repeats".into(),
+        kind: OfferKind::Code {
+            title: "Reviewers repeat the lint".into(),
+            text: "text".into(),
+        },
+        expects_fix: vec![crate::ids::CaseId::new("w1")],
+        expects_break: vec![],
+    };
+    let event = world.offer_variant(Some(&analyst), &code).expect("accepted");
+    world.apply_at(NOW, &event);
+    let nine = IssueId::new("ankh", "9");
+    world.apply(&Event::IssueFiled {
+        group: watch(),
+        agent: analyst,
+        issue: nine.clone(),
+        title: "Reviewers repeat the lint".into(),
+        milestone: None,
+    });
+    world.apply(&Event::IssueSynced {
+        issue: nine.clone(),
+        title: "Reviewers repeat the lint".into(),
+        milestone: None,
+        depends_on: vec![],
+        order: 9,
+        closed: false,
+    });
+    let id = crate::ids::VariantId(1);
+    let overturn = world
+        .overturn_variant(None, id, VariantGate::Offer, "not worth it")
+        .expect("a person may");
+    // The daemon holding the global claim follows the withdrawal; no daemon holds
+    // the issue, so nothing closes it.
+    let (mut host, seen) = recording(world, global());
+    host.follow(NOW, &overturn).expect("followed");
+    host.recover(NOW).expect("recovered");
+    assert_eq!(seen.of("close "), 0, "{:?}", seen.all());
+    // A daemon takes the issue's claim: its next round closes it, once.
+    host.set_claims(Some(crate::Claims {
+        issues: [nine.clone()].into(),
+        ..global()
+    }));
+    host.recover(NOW + 1).expect("recovered");
+    assert_eq!(seen.of("close "), 1, "{:?}", seen.all());
+    host.recover(NOW + 2).expect("recovered");
+    assert_eq!(seen.of("close "), 1, "it repeats safely: {:?}", seen.all());
+}

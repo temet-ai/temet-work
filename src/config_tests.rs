@@ -379,6 +379,7 @@ fn every_setting_is_accepted_in_one_file_and_refused_in_the_other_naming_its_fil
         let value = match spec.kind {
             settings::Kind::Flag => "true".to_string(),
             settings::Kind::Count(min) => (min + 1).to_string(),
+            settings::Kind::Ratio => "1.5".to_string(),
             settings::Kind::OneOf(words) => format!("\"{}\"", words[0]),
             // A notice's address is named by a variable or a file.
             settings::Kind::Text if spec.key == "notify" => "\"env:HOOK\"".to_string(),

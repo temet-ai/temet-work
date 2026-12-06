@@ -173,6 +173,24 @@ impl World {
             | E::InvestigationStarted { .. }
             | E::Investigated { .. }
             | E::InvestigationEnded { .. }
+            | E::ScoreRecorded { .. }
+            | E::CaseFiled { .. }
+            | E::CorpusRead { .. }
+            | E::AnalysisStarted { .. }
+            | E::Analysed { .. }
+            | E::AnalysisCosted { .. }
+            | E::AnalysisEnded { .. }
+            | E::ScoreRecovered { .. }
+            | E::VariantOffered { .. }
+            | E::VariantReplayStarted { .. }
+            | E::VariantReplayed { .. }
+            | E::VariantHoldoutReplayed { .. }
+            | E::VariantReplayLost { .. }
+            | E::VariantJudged { .. }
+            | E::VariantSettled { .. }
+            | E::VariantLessonSent { .. }
+            | E::VariantLessonFailed { .. }
+            | E::VariantOverturned { .. }
             | E::WriteAsked { .. }
             | E::WriteDone { .. }
             | E::WriteFailed { .. }

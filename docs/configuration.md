@@ -115,10 +115,10 @@ effort = "high"  # how hard it thinks, as the runtime names it; left out for a r
 id = "core"  # a short name
 projects = ["temet-work"]  # the projects it takes issues from
 milestones = ["Next"]  # the milestones it works through, first to last; every issue when left out
-does = ["refine", "author", "review", "arbitrate"]  # the stages it runs, from refine, author, review, arbitrate and investigate; it starts no other agent
+does = ["refine", "author", "review", "arbitrate"]  # the stages it runs, from refine, author, review, arbitrate, investigate and analyse; it starts no other agent
 refining_at_once = 5  # how many issues it refines at once
 agent = "sonnet"  # the [[agent]] each role it runs is started as
-agents = { refiner = "opus" }  # an [[agent]] for one role, which wins over agent: refiner, author, reviewer, arbiter, investigator
+agents = { refiner = "opus" }  # an [[agent]] for one role, which wins over agent: refiner, author, reviewer, arbiter, investigator, analyst
 ```
 
 ### A Python project with its own CI
@@ -160,7 +160,7 @@ effort = "high"  # how hard it thinks, as the runtime names it; left out for a r
 [[group]]
 id = "watch"  # a short name
 projects = ["rota"]  # the projects it takes issues from
-does = ["refine", "author", "review", "arbitrate"]  # the stages it runs, from refine, author, review, arbitrate and investigate; it starts no other agent
+does = ["refine", "author", "review", "arbitrate"]  # the stages it runs, from refine, author, review, arbitrate, investigate and analyse; it starts no other agent
 agent = "deep"  # the [[agent]] each role it runs is started as
 ```
 
@@ -186,7 +186,7 @@ effort = "high"  # how hard it thinks, as the runtime names it; left out for a r
 [[group]]
 id = "watch"  # a short name
 projects = ["rota"]  # the projects it takes issues from
-does = ["refine", "author", "review", "arbitrate"]  # the stages it runs, from refine, author, review, arbitrate and investigate; it starts no other agent
+does = ["refine", "author", "review", "arbitrate"]  # the stages it runs, from refine, author, review, arbitrate, investigate and analyse; it starts no other agent
 agent = "deep"  # the [[agent]] each role it runs is started as
 ```
 
@@ -237,21 +237,21 @@ effort = "medium"  # how hard it thinks, as the runtime names it; left out for a
 id = "planning"  # a short name
 projects = ["rota"]  # the projects it takes issues from
 milestones = ["Next"]  # the milestones it works through, first to last; every issue when left out
-does = ["refine"]  # the stages it runs, from refine, author, review, arbitrate and investigate; it starts no other agent
+does = ["refine"]  # the stages it runs, from refine, author, review, arbitrate, investigate and analyse; it starts no other agent
 refining_at_once = 3  # how many issues it refines at once
 agent = "deep"  # the [[agent]] each role it runs is started as
 
 [[group]]
 id = "build"  # a short name
 projects = ["rota"]  # the projects it takes issues from
-does = ["author", "review", "arbitrate"]  # the stages it runs, from refine, author, review, arbitrate and investigate; it starts no other agent
+does = ["author", "review", "arbitrate"]  # the stages it runs, from refine, author, review, arbitrate, investigate and analyse; it starts no other agent
 agent = "quick"  # the [[agent]] each role it runs is started as
-agents = { reviewer = "deep" }  # an [[agent]] for one role, which wins over agent: refiner, author, reviewer, arbiter, investigator
+agents = { reviewer = "deep" }  # an [[agent]] for one role, which wins over agent: refiner, author, reviewer, arbiter, investigator, analyst
 
 [[group]]
 id = "research"  # a short name
 projects = ["rota"]  # the projects it takes issues from
-does = ["investigate"]  # the stages it runs, from refine, author, review, arbitrate and investigate; it starts no other agent
+does = ["investigate"]  # the stages it runs, from refine, author, review, arbitrate, investigate and analyse; it starts no other agent
 queue_low = 4  # below how many open issues it starts an investigator; 0 for never
 agent = "deep"  # the [[agent]] each role it runs is started as
 ```
@@ -306,8 +306,8 @@ effort = "high"  # how hard it thinks, as the runtime names it; left out for a r
 [[group]]
 id = "watch"  # a short name
 projects = ["rota"]  # the projects it takes issues from
-does = ["refine", "author", "review", "arbitrate", "investigate"]  # the stages it runs, from refine, author, review, arbitrate and investigate; it starts no other agent
-agents = { refiner = "deep", author = "coder", reviewer = "gem", arbiter = "deep", investigator = "wide" }  # an [[agent]] for one role, which wins over agent: refiner, author, reviewer, arbiter, investigator
+does = ["refine", "author", "review", "arbitrate", "investigate"]  # the stages it runs, from refine, author, review, arbitrate, investigate and analyse; it starts no other agent
+agents = { refiner = "deep", author = "coder", reviewer = "gem", arbiter = "deep", investigator = "wide" }  # an [[agent]] for one role, which wins over agent: refiner, author, reviewer, arbiter, investigator, analyst
 ```
 
 The `gemini` agent has no effort, because Gemini CLI takes none. "Agents", below, says what
@@ -363,7 +363,7 @@ rounds = 1  # review rounds before an arbiter rules
 | `[merge] by` | Who merges an approved pull request whose checks pass: `daemon`, or `person`, who merges it on the code host ("CI and merging", below) | `daemon` |
 | `[review] rounds` | How many review rounds an issue gets before an arbiter rules | 3 |
 | `[investigate] focus` | Added to each investigator's brief under the project's name | Nothing added |
-| `[briefs] ROLE` | The file whose text is added to that role's brief, for `refiner`, `author`, `reviewer`, `arbiter` and `investigator` | Nothing added |
+| `[briefs] ROLE` | The file whose text is added to that role's brief, for `refiner`, `author`, `reviewer`, `arbiter` and `investigator`; temet-work keeps no brief file for the analyst | Nothing added |
 | `[[milestone]]` | `name`, and `[milestone.checks]`, `[milestone.merge]` and `[milestone.review]` for that milestone's issues | The project's values |
 
 A brief file is read from the default branch with the config, and its text is added to that
@@ -484,12 +484,12 @@ id = "night"  # a short name
 name = "Night watch"  # its name as shown; the id when left out
 areas = ["city"]  # the areas it takes issues from: each area's own and its projects'
 milestones = ["Hogswatch release", "Later"]  # the milestones it works through, first to last; every issue when left out
-does = ["refine", "author", "review", "arbitrate", "investigate"]  # the stages it runs, from refine, author, review, arbitrate and investigate; it starts no other agent
+does = ["refine", "author", "review", "arbitrate", "investigate"]  # the stages it runs, from refine, author, review, arbitrate, investigate and analyse; it starts no other agent
 refining_at_once = 2  # how many issues it refines at once
 queue_low = 4  # below how many open issues it starts an investigator; 0 for never
 investigate_every = 120  # minutes from one investigation's end before the next may start
 agent = "quick"  # the [[agent]] each role it runs is started as
-agents = { refiner = "deep", arbiter = "deep" }  # an [[agent]] for one role, which wins over agent: refiner, author, reviewer, arbiter, investigator
+agents = { refiner = "deep", arbiter = "deep" }  # an [[agent]] for one role, which wins over agent: refiner, author, reviewer, arbiter, investigator, analyst
 ```
 
 ### Projects
@@ -663,7 +663,7 @@ small", has the details.
 ## Where authors work
 
 Each issue's author works in a folder of its own: a worktree, or the project's main folder.
-A refiner, reviewer, arbiter or investigator never works in one: it runs in an empty folder
+A refiner, reviewer, arbiter, investigator or analyst never works in one: it runs in an empty folder
 of the daemon's, `readers/PROJECT` beside the event log, which the daemon makes before such
 an agent starts and never empties.
 
@@ -803,6 +803,7 @@ out. It does only the stages in `does`:
 | `review` | Starts the reviewer of each round |
 | `arbitrate` | Starts the arbiter when the review rounds run out |
 | `investigate` | Starts an investigator when its queue runs short, which reads the projects and files issues |
+| `analyse` | Starts an analyst each week, or when a score falls, which reads the group's scores and offers one variant ("Analyses", below) |
 
 A group without `does` is refused. Two groups that do the same stage for the same project and
 milestone are refused when the file is read, since only one group's agent can run a stage:
@@ -931,6 +932,57 @@ wants a listed issue built reopens it.
 The investigation ends when the investigator runs `temet-work investigated GROUP` or its
 session ends. An idle investigator is reminded and then stopped after `remind_after` and
 `reminders`, like any agent the loop waits on.
+
+### Analyses
+
+A group that does `analyse` starts an
+analyst in two cases:
+
+- Weekly, `analyse_every` days after its last analysis started, for the score group with the
+  worst main score over the last 30 days.
+- At once, when a score group's scores fall (`docs/settings.md`, "Analyses").
+
+Nothing starts while `analyst_budget` is 0, which it is until a person sets it. The daemon
+keeps to one analyst per analyst group at a time and starts none on a machine short of disk
+("Keeping a disk from filling", below). The clock comes into the core as it does for an
+investigation (`World::analysis_due_ms`).
+
+The analyst holds no folder and reads and changes no file. It runs in the daemon's empty folder
+for the group's first repository, on the machine its `machine` setting names, as an
+investigator does. It reads the group's scores, cases and corpus with `temet-work`
+(`docs/commands.md`, "Analysts and variants"), which rest on the world's score events
+(`ScoreRecorded`), case events (`CaseFiled`: a case, its issue and its set) and corpus events
+(`CorpusRead`). The evals work that records them is #385, #387 and #388.
+
+An analysis ends when the analyst offers one variant, runs `temet-work analysed GROUP`, its
+session ends, or the cost reported for it reaches `analyst_budget`.
+
+A variant then passes these gates, in order:
+
+1. The offer checks (`docs/commands.md`, "Analysts and variants"). A refusal logs
+   nothing.
+2. A pre-checks hook, which does nothing yet: the conflict and repetition check of #394 plugs
+   in here.
+3. A replay on the working set. The variant wins when the 95% interval of the main score's
+   difference, variant minus control, lies wholly on the better side of zero, the variant costs
+   at most `eval_cost_ratio` times what the control cost, and no canary passed in its arm. A
+   replay lost to a restart or to a claim that moved is run once more; a second loss loses
+   the variant.
+4. One replay on the holdout set. A holdout replay lost to a restart, a failure or a claim
+   that moved is a loss at that gate and never runs again. Only the daemon that logged its
+   start runs it; a daemon that follows the start runs none.
+5. A live experiment.
+
+Removing or merging a piece goes through the same gates as adding one. A person can overturn
+a gate (`temet-work variant overturn`).
+
+A code variant is filed as an ordinary issue in the group's first project. It is kept when
+that issue merges and lost when a person closes it. A lesson variant is sent to mike
+(`POST /api/lessons`) and deleted there (`DELETE /api/lessons/ID`) when it is withdrawn.
+
+The replay and the live experiment belong to the evals work that is not built yet (#389,
+#390). Until a part carries `Effect::Replay` out, the daemon logs the replay as lost (`no part
+in this build can replay ...`), and a variant is lost after two tries.
 
 ## CI and merging
 
@@ -1427,7 +1479,7 @@ and usage. A `temet-work` there without the command, or a machine that cannot be
 leaves the agent's last reading as it was, or its context and usage cells empty, and lists no
 problem: the reading is shown, and the loop decides nothing on it.
 
-A refiner, reviewer, arbiter or investigator on another machine runs in the daemon's folder for
+A refiner, reviewer, arbiter, investigator or analyst on another machine runs in the daemon's folder for
 its project at the same path as on the daemon's machine (`readers/PROJECT` beside the event
 log), so that machine's user must be able to make that path. Before such an agent starts,
 herdr-core runs `sh -c 'mkdir -p -- "$1" && shift && { [ $# -eq 0 ] || exec "$@"; }' sh PATH`
@@ -1537,14 +1589,14 @@ effort = "high"  # how hard it thinks, as the runtime names it; left out for a r
 [[group]]
 id = "watch"  # a short name
 projects = ["rota"]  # the projects it takes issues from
-does = ["refine", "author", "review", "arbitrate"]  # the stages it runs, from refine, author, review, arbitrate and investigate; it starts no other agent
+does = ["refine", "author", "review", "arbitrate"]  # the stages it runs, from refine, author, review, arbitrate, investigate and analyse; it starts no other agent
 agent = "deep"  # the [[agent]] each role it runs is started as
 ```
 
 When no folder on that machine is free, the issue stays ready, even while a folder on
 another machine is free, and its author starts when a folder on that machine is released.
 `temet-work status` lists it as `rota#44 waiting for a work folder on mac`. A `machine`
-without `.author` moves every role: a refiner, reviewer, arbiter or investigator runs on the
+without `.author` moves every role: a refiner, reviewer, arbiter, investigator or analyst runs on the
 machine it names, in the daemon's folder for its project, and never waits for a folder.
 
 ## Keeping a disk from filling
@@ -1574,7 +1626,7 @@ figure, and a machine not read yet is not held.
 
 While a machine's free space is below its limit:
 
-- no new agent starts there: no refiner, author, reviewer, arbiter or investigator, and no
+- no new agent starts there: no refiner, author, reviewer, arbiter, investigator or analyst, and no
   fresh agent in place of one that ended. No work folder there is prepared, since a
   worktree's fetch and the project's `setup` write to the disk;
 - the agents already running there go on, and an author there still hears its fixes and a
@@ -1613,8 +1665,8 @@ id = "local"  # a machine: local for this one, or the machine of a [[project.che
 slots = 2  # the most issues whose author or reviewer builds there at once; the others wait; no limit when left out
 ```
 
-Authors and reviewers count, since both run the project's checks. Refiners, arbiters and
-investigators only read, and take no slot. An issue holds one slot, on the machine where the
+Authors and reviewers count, since both run the project's checks. Refiners, arbiters,
+investigators and analysts only read, and take no slot. An issue holds one slot, on the machine where the
 agent that builds for it runs:
 
 | The issue is | It holds a slot on |
@@ -1886,7 +1938,7 @@ Daemons on several machines may share one database, each with its own machine fi
 `[store] database` names the same database. Each goes by its `daemon_host`, or else the
 machine's host name, which must differ between them. The first to start holds the global
 stream: it applies its machine file's settings, groups, projects and folders, and starts the
-investigations. A daemon that starts while another holds it says so and applies none of its
+investigations and analyses. A daemon that starts while another holds it says so and applies none of its
 machine file's, so keep those in one machine file, the global holder's. Each daemon takes its
 share of the open issues no daemon holds, and starts agents, reviews and merges only for its
 own; its agents' ids carry its name (`author-ankh-3`). Only the daemon holding a project reads
