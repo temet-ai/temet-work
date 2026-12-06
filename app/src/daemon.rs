@@ -267,6 +267,7 @@ pub async fn send_with(
         | Reply::Write { .. }
         | Reply::Workflow { .. }
         | Reply::Steps { .. }
+        | Reply::Notes { .. }
         | Reply::Records { .. }
         | Reply::Text { .. }
         | Reply::Leases { .. } => Err(Problem::Unreadable {
@@ -420,11 +421,12 @@ fn read_views(stream: &UnixStream, deadline: Duration, sent: &mpsc::UnboundedSen
         }
         let answer = match serde_json::from_str::<Reply>(&line) {
             Ok(Reply::View { view }) => Ok(view),
-            // An issue's workflow, steps, a record, a text or a project's lease
-            // as it was kept: the window shows none yet.
+            // An issue's workflow, steps, a note, a record, a text or a
+            // project's lease as it was kept: the window shows none yet.
             Ok(
                 Reply::Workflow { .. }
                 | Reply::Steps { .. }
+                | Reply::Notes { .. }
                 | Reply::Records { .. }
                 | Reply::Text { .. }
                 | Reply::Leases { .. },
@@ -438,13 +440,14 @@ fn read_views(stream: &UnixStream, deadline: Duration, sent: &mpsc::UnboundedSen
                 | Reply::Write { .. }
                 | Reply::Workflow { .. }
                 | Reply::Steps { .. }
+                | Reply::Notes { .. }
                 | Reply::Records { .. }
                 | Reply::Text { .. }
                 | Reply::Leases { .. },
             ) => Err(Problem::Unreadable {
-                why:
-                    "a repository's state, a write, a workflow, steps or leases in place of a view"
-                        .into(),
+                why: "a repository's state, a write, a workflow, steps, notes or leases in place \
+                      of a view"
+                    .into(),
             }),
             Err(e) => Err(Problem::Unreadable { why: e.to_string() }),
         };

@@ -1877,6 +1877,7 @@ pub fn request_line(request: &Request, reply: &Reply) -> Option<String> {
         | Reply::Repo { .. }
         | Reply::Workflow { .. }
         | Reply::Steps { .. }
+        | Reply::Notes { .. }
         | Reply::Records { .. }
         | Reply::Text { .. }
         | Reply::Leases { .. } => {
@@ -2652,6 +2653,7 @@ mod tests {
                 kind: "finding".into(),
                 text: "The clock is wound backwards".into(),
                 replaces: None,
+                step: None,
             },
         }
     }
@@ -3135,6 +3137,7 @@ mod tests {
                     steps: vec![ImportedStep {
                         step: 1,
                         stage: "plan".into(),
+                        seat: None,
                         kind: StepKind::Session,
                         started_ms: 1,
                         ended_ms: Some(2),

@@ -582,7 +582,8 @@ mod tests {
                 Object::Step(IssueStep {
                     issue: twelve.clone(),
                     step: 3,
-                    stage: "plan".into(),
+                    stage: "review".into(),
+                    seat: Some("reviewer-2".into()),
                     kind: ::store::core::model::StepKind::Session,
                     machine: MachineId::new("sto-lat"),
                     started_ms: 1_764_770_000_000,

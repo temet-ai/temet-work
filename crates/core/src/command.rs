@@ -249,6 +249,9 @@ pub enum Command {
         /// The note it replaces, by id.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         replaces: Option<String>,
+        /// The daemon's number of the step of the issue that wrote it.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        step: Option<u32>,
     },
     /// The notes on an issue, oldest first, or with `search` the notes across
     /// issues whose words match, newest first. A page at a time: `after` is
@@ -316,13 +319,17 @@ pub enum Command {
     },
     /// Starts a step ([`crate::model::IssueStep`]): one run of a stage of an
     /// issue's workflow, numbered on per issue by the daemon. Refused while a
-    /// step of the stage runs under its lease, and, unless `again`, within a
-    /// minute of the stage's last start.
+    /// step of the same stage, seat and kind runs under its lease, and, unless
+    /// `again`, within a minute of the last start of that stage, seat and kind.
     StartStep {
         /// The issue.
         issue: IssueId,
-        /// The workflow stage it runs.
+        /// The name of the workflow's stage it runs.
         stage: String,
+        /// The seat of the stage it runs in, such as `reviewer-2`; none for a
+        /// stage of one seat.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        seat: Option<String>,
         /// Whether it is a session or a command.
         kind: crate::model::StepKind,
         /// The machine that runs it.
@@ -333,8 +340,8 @@ pub enum Command {
         /// Whether a person asked to run the stage again.
         #[serde(default)]
         again: bool,
-        /// The number of the stage's last step the client read, 0 for none:
-        /// the start is refused unless it is still the stage's last.
+        /// The number of the last step of the stage, seat and kind the client
+        /// read, 0 for none: the start is refused unless it is still the last.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         expect: Option<u32>,
     },

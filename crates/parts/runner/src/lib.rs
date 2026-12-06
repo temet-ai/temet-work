@@ -4237,6 +4237,7 @@ mod tests {
                 by: None,
                 stage: None,
                 round: None,
+                step: None,
                 session: None,
                 heads: Default::default(),
                 replaces: None,

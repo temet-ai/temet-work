@@ -264,7 +264,9 @@ way; the command line has no `watch`. Between the views, a follower is sent a `w
 reply holding the one workflow each time a client sets an issue's workflow (see "An issue's
 workflow"), and a `steps` reply holding the one step each time a step is started, changed,
 ended or lost, and every step of the issue each time steps are imported (see "An issue's
-steps"), whichever daemon on the database kept it. A follower
+steps"), and a `notes` reply holding the one note, with its text and step, each time a note
+is written (see "Notes on an issue"), whichever daemon on the database kept it. A follower
+keys notes by their id. A follower
 so slow that it misses one
 has its connection closed, and follows again from a new view.
 
@@ -1054,7 +1056,7 @@ A note is what an agent, a person or an outside client learned on an issue, kept
 issue so whoever works on it next reads it on any machine.
 
 ```
-temet-work note ISSUE --kind KIND [--replaces ID] -     the text on standard input, or a FILE
+temet-work note ISSUE --kind KIND [--replaces ID] [--step N] -     the text on standard input, or a FILE
 temet-work notes ISSUE [--kind KIND] [--stage STAGE] [--after N]
 temet-work notes --search WORDS [--project PROJECT] [--kind KIND] [--after N]
 temet-work timeline ISSUE [--after N]
@@ -1070,6 +1072,14 @@ daemon records it once. If that answer is lost too, the error gives the id, and 
 the note again with it. `--replaces` names an earlier note on the same issue that this one
 replaces, and reads leave the replaced one out.
 
+`--step` (`step` on the socket and in `temet-work mcp`) names the step of the issue that wrote
+the note, by the daemon's number of it (see "An issue's steps"). A note whose step the issue
+does not have is refused: `there is no step 4 on ankh#6: a note's step names a step of its
+issue`. So is a note naming an imported step while no step of the issue was started on the
+daemon, since a later import can still number every step again; such a note leaves `step` out.
+A client moving notes it kept from before the daemon kept steps maps each note's old step
+number to the daemon's through the steps' `was`, or leaves `step` out.
+
 An agent may note only on the open issue it works on, and not the same text twice; a person
 or an outside client may note on any issue, a done one too, as the history of its work. A
 note on a done issue whose notes the daemon has not read from the database is refused until
@@ -1080,7 +1090,8 @@ short and names the command that prints it whole.
 The daemon refuses a note it cannot keep and says why.
 
 `notes` prints an issue's notes in the order they were written, done or open, with each one's
-writer, stage, round, session and the heads of the issue's pull requests when it was written.
+writer, stage, round, step, session and the heads of the issue's pull requests when it was
+written.
 `--search` finds notes on any issue whose text holds every word, newest first. `timeline`
 prints what happened to an issue, one event a line, and `decisions` the decisions made on it.
 Each prints at most 50 rows and 64 KiB, and ends with the `--after` for the next page when
@@ -1179,11 +1190,15 @@ relay`, or over TCP with the token. Times are in milliseconds since 1970.
 {"reply":"steps","steps":[{"issue":{"project":"ankh","key":"6"},"step":1,"stage":"plan","kind":"session","machine":"morpork","started_ms":1764770000000,"ended_ms":null,"until_ms":1764770180000,"result":null,"version":1,"again":false,"was":null,"body":{"tab":3}}]}
 ```
 
-`stage` is the client's own name for the stage, compared as it is. `kind` is `session` or
-`command`. `again` is `true` when a person asked to run the stage again. A start is refused,
-naming the step in the way (`step 1`), while a step of the same stage on the issue has no
-result and its `until_ms` has not passed; and, unless `again`, when the stage's last step
-started under 60 s ago. A new step's `until_ms` is its start plus three minutes. `version` is
+`stage` is the name of the workflow's stage, compared as it is. `seat`, which may be left
+out, names one of the stage's seats, such as `reviewer-2` for the second of its reviewers; one
+that is given takes 1 to 64 characters, on an import too. `kind` is `session` or `command`; a
+stage's check, such as a merge stage's, is a `command` step of that stage. `again` is `true`
+when a person asked to run the stage again. A start is refused, naming the step in the way
+(`step 1`), while a step of the same stage, seat and kind on the issue has no result and its
+`until_ms` has not passed; and, unless `again`, when the last step of that stage, seat and
+kind started under 60 s ago. So two seats of one stage run at once, and a stage's check runs
+while its session does. A new step's `until_ms` is its start plus three minutes. `version` is
 1 at the start and goes up by one at each change, at the end and at a loss; a renewal leaves it.
 A start, a change, an end or an import answered while the issue's events wait for its rows
 from the database (a done issue reopened, or noted on) is refused until they are read: send it
@@ -1198,7 +1213,8 @@ reply with the one step.
 
 A client that must not overwrite what it has not read adds `expect`. On `change_step` and
 `end_step` it is the `version` of the step the client read; on `start_step` it is the number
-of the stage's last step the client read, or `0` for none. When that is no longer so, nothing
+of the last step of the stage, seat and kind the client read, or `0` for none. When that is
+no longer so, nothing
 changes and the command is refused with what changed:
 
 ```
@@ -1250,7 +1266,7 @@ read before the import does not match it. An imported step with no result gets a
 three minutes from the import, kept by a later import of it, and ends as `{"lost":null}`
 unless its machine renews it; on a done issue, the daemon that holds its project keeps and
 ends it. A step is refused, and nothing is imported, when it
-names no stage, when it has a result and no `ended_ms` or the other way round, or when its
+names no stage, when its `seat` is empty or over 64 characters, when it has a result and no `ended_ms` or the other way round, or when its
 note result is not a uuid.
 
 An import, a change or an end, or a person's or outside client's note or workflow set, that

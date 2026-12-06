@@ -537,6 +537,7 @@ fn commands() -> Vec<Command> {
             kind: "finding".into(),
             text: "The gate's hinge is rusted".into(),
             replaces: None,
+            step: None,
         },
         Command::Notes {
             issue: Some(issue()),
@@ -570,6 +571,7 @@ fn commands() -> Vec<Command> {
         Command::StartStep {
             issue: issue(),
             stage: "plan".into(),
+            seat: None,
             kind: temet_work_core::model::StepKind::Session,
             machine: temet_work_core::ids::MachineId::new("morpork"),
             body: serde_json::Map::new(),

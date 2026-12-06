@@ -1431,6 +1431,10 @@ pub struct Note {
     /// first.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub round: Option<u8>,
+    /// The daemon's number of the step of its issue that wrote it
+    /// ([`IssueStep::step`]), as its writer named it; none when it named none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub step: Option<u32>,
     /// The id the writer's runtime knows its session by, when it has one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub session: Option<String>,
@@ -1519,9 +1523,14 @@ pub struct IssueStep {
     pub issue: IssueId,
     /// Its number on the issue, from 1.
     pub step: u32,
-    /// The workflow stage it runs, as the client names it.
+    /// The name of the workflow's stage it runs, as the client names it.
     pub stage: String,
-    /// Whether it is a session or a command.
+    /// The seat of the stage it runs in, such as `reviewer-2` for one of a
+    /// stage's reviewers; none for a stage of one seat.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub seat: Option<String>,
+    /// Whether it is a session or a command: a stage's check is a command
+    /// step of that stage.
     pub kind: StepKind,
     /// The machine that runs it.
     pub machine: MachineId,
@@ -1612,6 +1621,9 @@ pub struct ImportedStep {
     pub step: u32,
     /// The workflow stage it ran.
     pub stage: String,
+    /// The seat of the stage it ran in; none for a stage of one seat.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub seat: Option<String>,
     /// Whether it was a session or a command.
     pub kind: StepKind,
     /// When it started, in milliseconds since 1970.
@@ -1632,6 +1644,10 @@ pub struct ImportedStep {
 /// such as the context a stage was started with. The cap was 64 KiB until
 /// 3 Dec 2026, and TemeT's steps of 69 to 132 KB were refused under it.
 pub const STEP_BODY_BYTES: usize = NOTE_BYTES;
+
+/// The most characters a step's seat takes ([`IssueStep::seat`]); a seat that
+/// is given takes at least one.
+pub const STEP_SEAT_CHARS: usize = 64;
 
 /// How long a step's lease runs from its start or its last renewal.
 pub const STEP_LEASE_MS: u64 = 3 * 60 * 1000;

@@ -138,7 +138,8 @@ fn tools() -> Vec<Tool> {
                 "issue": issue_field(),
                 "kind": {"type": "string", "enum": ["result", "finding", "tried", "handoff"]},
                 "text": {"type": "string"},
-                "replaces": {"type": "string", "description": "The id of an earlier note on the issue that this one replaces."}
+                "replaces": {"type": "string", "description": "The id of an earlier note on the issue that this one replaces."},
+                "step": {"type": "integer", "minimum": 1, "description": "The daemon's number of the step of the issue that wrote it."}
             }, "required": ["issue", "kind", "text"]}),
         },
         Tool {
@@ -471,6 +472,12 @@ fn command(name: &str, args: &Value) -> Result<Command, String> {
             kind: text(args, "kind")?,
             text: text(args, "text")?,
             replaces: maybe(args, "replaces"),
+            step: match args.get("step").filter(|v| !v.is_null()) {
+                None => None,
+                Some(v) => Some(v.as_u64().and_then(|n| u32::try_from(n).ok()).ok_or_else(
+                    || format!("step is the number of a step of the issue, not {v}"),
+                )?),
+            },
         },
         "screen" => Command::Screen {
             agent: AgentId::new(text(args, "agent")?),
@@ -819,6 +826,7 @@ pub fn handle(
                         | Reply::Write { .. }
                         | Reply::Workflow { .. }
                         | Reply::Steps { .. }
+                        | Reply::Notes { .. }
                         | Reply::Records { .. }
                         | Reply::Text { .. }
                         | Reply::Leases { .. }),

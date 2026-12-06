@@ -709,6 +709,7 @@ fn one_of_each() -> Vec<Command> {
             kind: "finding".into(),
             text: "The lamp on Treacle Mine Road is dry".into(),
             replaces: None,
+            step: None,
         },
         Command::Notes {
             issue: Some(IssueId::new("ankh", "1")),
@@ -742,6 +743,7 @@ fn one_of_each() -> Vec<Command> {
         Command::StartStep {
             issue: IssueId::new("ankh", "1"),
             stage: "plan".into(),
+            seat: None,
             kind: temet_work_core::model::StepKind::Session,
             machine: temet_work_core::ids::MachineId::new("morpork"),
             body: serde_json::Map::new(),

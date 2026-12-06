@@ -116,13 +116,16 @@ problem line goes: standard error, `status`, the desktop app and, when a project
 `notify` webhook. `temet-work status` lists each machine with its free space and its limit.
 
 A note (`temet-work note`, `docs/commands.md`) is stored in the database with its issue, kind,
-the stage and review round it was written in, the writer's agent id and Claude Code session
-id, and the commit at the head of each of the issue's pull requests then. Its text holds what
+the stage and review round it was written in, the number of the step its writer named, the
+writer's agent id and Claude Code session id, and the commit at the head of each of the
+issue's pull requests then. Its text holds what
 the writer wrote, at most 1,000,000 bytes. A note is never changed or deleted; a later note may
 replace it, and reads leave the replaced one out. It goes to the agents that need it in their
 briefs and messages, and so to their model's provider, and to whoever runs `temet-work notes`
 or `temet-work issue` on the issue, or searches the notes, on the daemon's socket or through
 `temet-work relay`. The view carries each open issue's notes, each cut at 1,000 characters.
+Each note, with its whole text, also goes to every client that follows the view (`watch`)
+when it is written.
 When the daemon's environment sets `MIKE_INSPECT_URL`, each note written with a Claude Code
 session id is also sent once to that address, as a mike session note on that session: its
 kind, its issue, its text, its stage and round, and the pull request heads it names. mike
@@ -142,7 +145,8 @@ the view (`watch`) when it is set. No agent's brief or message carries it, and t
 not.
 
 An issue's steps (`start_step`, `docs/commands.md`) are stored in the database, one row per
-step in `temet_work.steps`: the stage's name, whether it is a session or a command, the name
+step in `temet_work.steps`: the stage's name, the seat of the stage it runs in when the client
+named one, whether it is a session or a command, the name
 of the machine that runs it, when it started and ended, until when its machine last renewed
 it, how it ended (the id of a note, or that it was lost, stopped or failed, with the reason the
 client gave), its version (a count of its changes, its end and its loss), and the body as the
