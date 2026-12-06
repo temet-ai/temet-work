@@ -672,6 +672,11 @@ fn start_in(
     expect: Option<u32>,
 ) -> Command {
     Command::StartStep {
+        brief: None,
+        runtime: None,
+        model: None,
+        effort: None,
+        session: None,
         issue: on.clone(),
         stage: stage.into(),
         seat: seat.map(str::to_string),
@@ -1725,6 +1730,7 @@ fn setup_start(on: &IssueId, stage: &str, brief: &str) -> Command {
         unreachable!()
     };
     Command::StartStep {
+        seat: None,
         issue,
         stage,
         kind,

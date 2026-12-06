@@ -593,6 +593,11 @@ fn with_steps() -> World {
     world.clock.now_ms = 1_764_770_000_000;
     for stage in ["plan", "implement", "review"] {
         let start = Command::StartStep {
+            brief: None,
+            runtime: None,
+            model: None,
+            effort: None,
+            session: None,
             issue: ankh("1"),
             stage: stage.into(),
             seat: None,
@@ -697,6 +702,11 @@ fn a_note_may_not_name_an_imported_step_an_import_can_renumber() {
         &mut world,
         None,
         &Command::StartStep {
+            brief: None,
+            runtime: None,
+            model: None,
+            effort: None,
+            session: None,
             issue: ankh("1"),
             stage: "review".into(),
             seat: None,
