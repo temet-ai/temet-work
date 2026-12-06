@@ -175,6 +175,10 @@ fn run_puts_the_variant_folder_in_the_account_variable() {
         runtime: Some("hex".into()),
         model: None,
         session_id: Some(SESSION.into()),
+        effort: None,
+        brief: None,
+        base: None,
+        issue_text: None,
     });
     world.apply(&Event::AgentAccount {
         agent: author.clone(),

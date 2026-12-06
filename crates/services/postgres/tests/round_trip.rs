@@ -269,6 +269,10 @@ fn variant_round_trips() {
             runtime: Some("hex".into()),
             model: None,
             session_id: None,
+            effort: None,
+            brief: None,
+            base: None,
+            issue_text: None,
         },
         Event::AgentVariant {
             agent: AgentId::new("author-1"),

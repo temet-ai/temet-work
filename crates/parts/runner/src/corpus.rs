@@ -19,8 +19,8 @@
 //!
 //! The bytes travel in base64, one line for a file, because a runner gives a
 //! program's standard output as text: a file that is not UTF-8 still arrives
-//! as it is, its hash is checked, and it is then listed as not kept. A path with
-//! a newline in it is not listed. The script keeps to POSIX `sh` and tools on
+//! as it is, its hash is checked, and it is then listed as not kept.
+//! The script keeps to POSIX `sh` and tools on
 //! Linux and macOS (`find`, `sort`, `wc`, `tr`, `cut`, `base64`, and
 //! `sha256sum` or else `shasum -a 256`). An unreadable path, including one
 //! whose newline prevents it being represented, fails the complete listing.
@@ -92,7 +92,7 @@ pub fn script_limited(dir: &Dir, rules: &[Rule], limit: usize) -> String {
          else echo 'failed neither sha256sum nor shasum is on PATH'; exit 0; fi\n\
          command -v base64 >/dev/null 2>&1 || { echo 'failed base64 is not on PATH'; exit 0; }\n",
     );
-    out.push_str("files=$(\n");
+    out.push_str("files=$(\n:\n");
     for rule in rules {
         let at = if rule.dir.is_empty() {
             ".".to_string()
