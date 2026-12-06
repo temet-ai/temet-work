@@ -868,6 +868,7 @@ mod tests {
             from: ::harness::AgentId::new("author-1"),
             session_id: SESSION.into(),
             message: "carry on".into(),
+            messages: Vec::new(),
         }
     }
 

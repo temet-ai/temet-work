@@ -237,6 +237,10 @@ pub struct Issue {
     /// logs.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub outcomes: Vec<OutcomeCount>,
+    /// The messages its agents sent each other (`temet-work tell`), oldest
+    /// first ([`crate::Event::MessageSent`]). A message moves no stage.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub messages: Vec<Message>,
 }
 
 impl Issue {
@@ -665,6 +669,22 @@ pub struct Agent {
     /// ended with no reading, and in older logs.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub used: Option<Used>,
+    /// Whether it was started to hear a message (`temet-work tell`) while its
+    /// issue's stage needed no agent of its role: it resumed the session of the
+    /// last one. Nothing waits on it, and it is stopped once its turn ends
+    /// with no message waiting for it ([`crate::World::call_over`]).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub called: bool,
+    /// Whether it has been seen working since the last message reached it
+    /// ([`crate::Event::MessageHeard`]), or since its start: its turn on that
+    /// message has begun, so the next idle is that turn's end.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub worked_since_heard: bool,
+    /// Whether the runner part stopped it after its last reminder
+    /// ([`crate::Event::StoppedAfterReminders`]): the next agent of its role
+    /// starts fresh rather than resuming its session.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub stopped_idle: bool,
 }
 
 /// What an ended agent used: its last reading, and what that adds to its
@@ -688,6 +708,39 @@ pub struct Used {
     /// both are known, and `cost_cents` otherwise.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub added_cents: Option<u64>,
+}
+
+/// A message one agent of an issue sent the agent of another role on the same
+/// issue (`temet-work tell`). It moves no stage. The runner part types it into
+/// the recipient's terminal once its turn ends; a role with no agent running
+/// has the session of its last agent resumed to hear it.
+#[derive(
+    Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize, schemars::JsonSchema,
+)]
+pub struct Message {
+    /// Its number on its issue, from 1.
+    pub n: u32,
+    /// The issue.
+    pub issue: IssueId,
+    /// The agent that sent it.
+    pub from: AgentId,
+    /// The sender's role.
+    pub from_role: Role,
+    /// The role it is for.
+    pub to: Role,
+    /// What it says.
+    pub text: String,
+    /// When it was sent: how many events the loop had applied by then, as
+    /// [`Agent::started`] counts.
+    #[serde(default)]
+    pub at: u64,
+    /// The agent it reached, once it has ([`crate::Event::MessageHeard`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub heard_by: Option<AgentId>,
+    /// Why it cannot reach its role: the resume it needed failed
+    /// ([`crate::Event::MessageNotHeard`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub not_heard: Option<String>,
 }
 
 /// The account an agent was started under: the account's name and its config

@@ -109,6 +109,18 @@ pub enum Effect {
         /// The issue it was moved to.
         issue: IssueId,
     },
+    /// Type message `message` of `issue` (`temet-work tell`) into `agent`'s
+    /// terminal once its turn ends, headed with its sender and the command that
+    /// answers it ([`crate::brief::told`]). Its arrival is reported as
+    /// [`crate::Event::MessageHeard`].
+    Tell {
+        /// The agent it is for.
+        agent: crate::ids::AgentId,
+        /// The issue.
+        issue: IssueId,
+        /// The message's number on the issue.
+        message: u32,
+    },
     /// Stop an agent's session: its issue was closed while it worked.
     StopAgent {
         /// The agent.
@@ -217,6 +229,11 @@ impl Effect {
             Self::Run { launch, .. } => format!("run {}", launch.agent),
             Self::StopAgent { agent } => format!("stop {agent}"),
             Self::Brief { agent, issue } => format!("send {agent} its brief for {issue}"),
+            Self::Tell {
+                agent,
+                issue,
+                message,
+            } => format!("send {agent} message {message} of {issue}"),
             Self::Prepare { issue, folder } => format!("prepare {folder} for {issue}"),
             Self::SwitchBack { path, .. } => {
                 format!("switch {path} back to its default branch")

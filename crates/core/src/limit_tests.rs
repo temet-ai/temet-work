@@ -572,6 +572,7 @@ fn a_start_on_the_builds_default_runtime_waits_on_that_runtimes_limit() {
             default: Some("hex".into()),
             takes: BTreeMap::new(),
             accounts: Vec::new(),
+            resumes: Vec::new(),
         },
     );
     // A group from an older log, which names no agents.

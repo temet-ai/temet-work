@@ -196,9 +196,17 @@ pub struct Resume {
     pub from: crate::ids::AgentId,
     /// The id its runtime knows its session by.
     pub session_id: String,
-    /// What the resumed session is told: that its program was lost and to
-    /// carry on ([`crate::brief::resume_message`]).
+    /// What the resumed session is told first: that its program was lost and
+    /// to carry on ([`crate::brief::resume_message`]), what its stage needs it
+    /// to hear (the fixes or the next round), or the messages it was resumed
+    /// to hear.
     pub message: String,
+    /// The numbers of the messages on its issue (`temet-work tell`) that
+    /// `message` carries, for a session resumed only to hear them. Such a
+    /// resume never falls back to a fresh start: an agent started fresh would
+    /// know nothing the message asks about. Empty for any other resume.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub messages: Vec<u32>,
 }
 
 /// How the part that runs terminals starts an agent whose launch names a

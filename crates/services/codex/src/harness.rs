@@ -664,6 +664,7 @@ mod tests {
             from: ::harness::AgentId::new("reviewer-1"),
             session_id: SESSION.into(),
             message: "carry on".into(),
+            messages: Vec::new(),
         };
         assert_eq!(
             Codex
