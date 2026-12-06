@@ -82,6 +82,10 @@ impl Part for Terms {
         };
         Outcome::Done {
             events: vec![Event::AgentStarted {
+                effort: None,
+                brief: None,
+                base: None,
+                issue_text: None,
                 agent: launch.agent.clone(),
                 group: launch.group.clone(),
                 role: launch.brief.role,
@@ -264,6 +268,10 @@ fn a_tick_starts_one_investigator_for_a_group_short_of_work_and_logs_its_start_a
                 at_ms: 1_000,
             },
             Event::AgentStarted {
+                effort: None,
+                brief: None,
+                base: None,
+                issue_text: None,
                 agent: me.clone(),
                 group: GroupId::new("watch"),
                 role: Role::Investigator,
@@ -725,6 +733,10 @@ impl Part for Slow {
                 let journal = self.journal.clone();
                 Outcome::Later {
                     events: vec![Event::AgentStarted {
+                        effort: None,
+                        brief: None,
+                        base: None,
+                        issue_text: None,
                         agent: launch.agent.clone(),
                         group: launch.group.clone(),
                         role: launch.brief.role,

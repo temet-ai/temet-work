@@ -72,6 +72,10 @@ fn setup() -> Vec<Event> {
 
 fn refiner(id: &str, key: &str) -> Event {
     Event::AgentStarted {
+        effort: None,
+        brief: None,
+        base: None,
+        issue_text: None,
         agent: AgentId::new(id),
         group: GroupId::new("watch"),
         role: Role::Refiner,
@@ -631,6 +635,10 @@ fn a_done_third(fake: &Fake, note: &temet_work_core::model::Note) {
     let loaded = block_on(fake.load()).expect("a load");
     let mut lone = Host::new(World::from_loaded(loaded, Default::default()), Vec::new());
     let started = |id: &str, role| Event::AgentStarted {
+        effort: None,
+        brief: None,
+        base: None,
+        issue_text: None,
         agent: AgentId::new(id),
         group: GroupId::new("watch"),
         role,
@@ -815,6 +823,14 @@ fn a_followed_workflow_set_and_step_that_wait_for_their_issues_rows_are_heard() 
         at_ms: 30,
     };
     let step = IssueStep {
+        brief: None,
+        runtime: None,
+        model: None,
+        effort: None,
+        session: None,
+        base: None,
+        issue_text: None,
+        corpus: None,
         issue: three.clone(),
         step: 1,
         stage: "plan".into(),

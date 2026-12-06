@@ -21,9 +21,11 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use temet_work_core::brief;
+use temet_work_core::corpus::{Dir, Rule, Subject};
 use temet_work_core::ids::{AgentId, FolderId, IssueId, MachineId, ProjectId};
 use temet_work_core::launch::{AGENT_VAR, InputCheck, Launch, PERSON_VAR, ResumeRun, SECRET_VAR};
 use temet_work_core::model::{Account, AgentState, DiskReading, FolderKind, Reading, Role};
+use temet_work_core::records::TEXT_BYTES;
 use temet_work_core::sender::Digest;
 use temet_work_core::settings::{Choice, Scope};
 use temet_work_core::world::LOCAL;
@@ -33,6 +35,7 @@ use temet_work_core::{Answer, Due, Effect, Event, Note, Outcome, Part, Work, Wor
 pub use temet_work_core::launch::Program;
 pub use temet_work_core::work::Wake;
 
+pub mod corpus;
 pub mod deliver;
 pub mod disk;
 pub mod fake;
@@ -655,6 +658,15 @@ enum Called {
     },
     /// A work folder's preparation for an issue.
     Prepared(Prepared),
+    /// What the program that lists a config folder's instruction files
+    /// printed, or why it could not run.
+    Config {
+        subject: Subject,
+        project: ProjectId,
+        machine: MachineId,
+        dir: Dir,
+        result: Result<String, RunnerError>,
+    },
     /// A main folder's switch back to its default branch: what its program
     /// printed, or why it could not run.
     SwitchedBack {
@@ -2418,7 +2430,12 @@ impl Runners {
             secret_digest: Some(secret_digest),
             runtime: Some(runtime.to_string()),
             model: brief.model.clone(),
+            effort: brief.effort.clone(),
             session_id: brief.session_id.clone(),
+            // The host fills these in from the world it applies the event to.
+            brief: None,
+            base: None,
+            issue_text: None,
         };
         // The account it starts under, logged with its start.
         let under = launch.account.clone().map(|account| Event::AgentAccount {
@@ -3086,20 +3103,28 @@ impl Runners {
                     Some(clone) => held
                         .exec_within(on, clone, prepare::WITHIN)
                         .map(|out| prepare::said(&out)),
-                    None => Ok(Some(prepare::Said::Done)),
+                    None => Ok(Some(prepare::Said::Done { commit: None })),
                 };
                 let git = match cloned {
-                    Ok(Some(prepare::Said::Done)) => held
+                    Ok(Some(prepare::Said::Done { .. })) => held
                         .exec_within(on, &git, prepare::WITHIN)
                         .map(|out| prepare::said(&out)),
                     other => other,
                 };
+                // The commit is the folder's once its git program is done; the
+                // setup after it says only whether it passed.
                 let result = match git {
-                    Ok(Some(prepare::Said::Done)) => match &setup {
+                    Ok(Some(prepare::Said::Done { commit })) => match &setup {
                         Some(setup) => held
                             .exec_within(on, setup, prepare::WITHIN)
-                            .map(|out| prepare::said(&out)),
-                        None => Ok(Some(prepare::Said::Done)),
+                            .map(|out| prepare::said(&out))
+                            .map(|said| match said {
+                                Some(prepare::Said::Done { .. }) => {
+                                    Some(prepare::Said::Done { commit })
+                                }
+                                other => other,
+                            }),
+                        None => Ok(Some(prepare::Said::Done { commit })),
                     },
                     other => other,
                 };
@@ -3113,6 +3138,56 @@ impl Runners {
             },
         );
         Outcome::later(work)
+    }
+
+    /// Reads the config half of a manifest ([`Effect::ReadConfig`]): the files
+    /// `rules` take in `dir` on `machine`, in work, with the runner that runs
+    /// the project's git programs. A read that cannot start, or fails, still
+    /// ends in the half, with the reason in it, so the manifest says it was not
+    /// read ([`corpus::read`]).
+    fn read_config(
+        &mut self,
+        world: &World,
+        subject: &Subject,
+        project: &ProjectId,
+        machine: &MachineId,
+        dir: &Dir,
+        rules: &[Rule],
+    ) -> Outcome {
+        let runner = match self.pick(world, &Scope::Project(project.clone()), Role::Author) {
+            Ok(i) => i,
+            Err(e) => {
+                let read = corpus::read(dir, &place(machine), Err(e), TEXT_BYTES);
+                return corpus::done(world, subject.clone(), project, read);
+            }
+        };
+        let program = corpus::program(dir, rules);
+        let (s, p, m, d) = (
+            subject.clone(),
+            project.clone(),
+            machine.clone(),
+            dir.clone(),
+        );
+        let (ls, lp, lm, ld) = (s.clone(), p.clone(), m.clone(), d.clone());
+        Outcome::later(self.git_work(
+            runner,
+            machine,
+            None,
+            move |held, on| Called::Config {
+                subject: s,
+                project: p,
+                machine: m,
+                dir: d,
+                result: held.exec_within(on, &program, prepare::WITHIN),
+            },
+            move |e| Called::Config {
+                subject: ls,
+                project: lp,
+                machine: lm,
+                dir: ld,
+                result: Err(e),
+            },
+        ))
     }
 
     /// Takes in a preparation that came back: the folder is reported prepared
@@ -3130,12 +3205,16 @@ impl Runners {
         self.preparing.remove(&folder);
         let place = place(&machine);
         let why = match result {
-            Ok(Some(prepare::Said::Done)) => {
+            Ok(Some(prepare::Said::Done { commit })) => {
                 eprintln!("prepared: {folder} ({path}{place}) for {issue}");
                 self.unprepared.remove(&(folder.clone(), issue.clone()));
                 self.not_switched.remove(&(machine, path));
                 return Outcome::Done {
-                    events: vec![Event::FolderPrepared { folder, issue }],
+                    events: vec![Event::FolderPrepared {
+                        folder,
+                        issue,
+                        commit,
+                    }],
                     effects: Vec::new(),
                 };
             }
@@ -3245,7 +3324,7 @@ impl Runners {
             effects: Vec::new(),
         };
         let why = match result.map(|out| prepare::said(&out)) {
-            Ok(Some(prepare::Said::Done)) => {
+            Ok(Some(prepare::Said::Done { .. })) => {
                 eprintln!("switched back: {path}{place}");
                 self.not_switched.remove(&key);
                 self.unswitched.remove(&key);
@@ -3351,7 +3430,7 @@ impl Runners {
         self.removing.remove(&folder);
         let place = place(machine);
         let why = match result.map(|out| prepare::said(&out)) {
-            Ok(Some(prepare::Said::Done)) => {
+            Ok(Some(prepare::Said::Done { .. })) => {
                 eprintln!("removed: the worktree {path}{place}");
                 self.unremoved.remove(&folder);
                 return Outcome::Done {
@@ -4194,6 +4273,23 @@ impl Part for Runners {
                 Outcome::done()
             }
             Called::Prepared(prepared) => self.after_prepare(prepared, now_ms),
+            Called::Config {
+                subject,
+                project,
+                machine,
+                dir,
+                result,
+            } => {
+                let place = place(&machine);
+                let result = result.map_err(|e| e.to_string());
+                let read = corpus::read(
+                    &dir,
+                    &place,
+                    result.as_deref().map_err(Clone::clone),
+                    TEXT_BYTES,
+                );
+                corpus::done(world, subject, &project, read)
+            }
             Called::SwitchedBack {
                 machine,
                 path,
@@ -4365,6 +4461,13 @@ impl Part for Runners {
                 self.deliver_to(world, &agent.0)
             }
             Effect::StopAgent { agent } => self.stop_asked(agent),
+            Effect::ReadConfig {
+                subject,
+                project,
+                machine,
+                dir,
+                rules,
+            } => self.read_config(world, subject, project, machine, dir, rules),
             _ => Outcome::NotMine,
         }
     }
@@ -4505,6 +4608,48 @@ mod tests {
             (agent.runtime.as_deref(), agent.model.as_deref()),
             (Some("hex"), Some("octavo"))
         );
+    }
+
+    #[test]
+    fn an_agent_starts_recorded_with_the_effort_its_brief_named_and_the_host_fills_the_rest() {
+        let w = world();
+        let mut part = runners();
+        let mut launch = w
+            .launch(
+                &GroupId::new("watch"),
+                Role::Author,
+                &IssueId::new("ankh", "1"),
+                Some(&FolderId::new("f1")),
+            )
+            .expect("launch");
+        launch.brief.effort = Some("xhigh".into());
+        let run = Effect::Run {
+            launch: Box::new(launch),
+            runtime: "hex".into(),
+            program: Program {
+                argv: vec!["cat".into()],
+                env: vec![],
+            },
+            before: None,
+            resume: None,
+        };
+        let Outcome::Done { events, .. } = carry(&mut part, &run, &w) else {
+            panic!("not started");
+        };
+        let [
+            Event::AgentStarted {
+                effort,
+                brief,
+                base,
+                issue_text,
+                ..
+            },
+        ] = events.as_slice()
+        else {
+            panic!("{events:?}");
+        };
+        assert_eq!(effort.as_deref(), Some("xhigh"));
+        assert_eq!((brief, base, issue_text), (&None, &None, &None));
     }
 
     #[test]
@@ -4951,6 +5096,10 @@ mod tests {
             runtime: None,
             model: None,
             session_id: None,
+            effort: None,
+            brief: None,
+            base: None,
+            issue_text: None,
         });
         assert_eq!(due_here(&mut part, &other, 0).events, vec![]);
         let stop = Effect::StopAgent {

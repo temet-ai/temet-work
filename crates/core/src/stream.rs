@@ -126,6 +126,10 @@ impl World {
             | E::StepEnded { step }
             | E::StepLost { step } => issue(&step.issue),
             E::StepsImported { issue: i, .. } => issue(i),
+            E::CorpusRead { subject, .. } => match subject {
+                crate::corpus::Subject::Step { issue: i, .. } => issue(i),
+                crate::corpus::Subject::Agent { agent: a } => agent(a),
+            },
             E::RecordSet { record } => crate::records::stream_of(&record.project),
             E::RecordRemoved { project: p, .. } | E::TextKept { project: p, .. } => {
                 crate::records::stream_of(p)
@@ -220,6 +224,10 @@ mod tests {
         let mut w = World::default();
         let twelve = IssueId::new("ankh", "12");
         let started = Event::AgentStarted {
+            effort: None,
+            brief: None,
+            base: None,
+            issue_text: None,
             agent: AgentId::new("author-1"),
             group: GroupId::new("watch"),
             role: Role::Author,

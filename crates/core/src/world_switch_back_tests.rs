@@ -71,6 +71,7 @@ fn ready_issue(key: &str, order: u64) -> [Event; 2] {
 
 fn prepared(key: &str) -> Event {
     Event::FolderPrepared {
+        commit: None,
         folder: main_folder(),
         issue: issue(key),
     }
@@ -78,6 +79,10 @@ fn prepared(key: &str) -> Event {
 
 fn author_started(agent: &str, key: &str) -> Event {
     Event::AgentStarted {
+        effort: None,
+        brief: None,
+        base: None,
+        issue_text: None,
         agent: AgentId::new(agent),
         group: GroupId::new("watch"),
         role: Role::Author,

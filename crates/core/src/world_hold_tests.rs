@@ -176,6 +176,10 @@ fn a_hold_and_the_time_it_began_outlast_a_replay_until_a_resume() {
 fn agents_of_an_issue_with_a_pull_request_merged_are_still_waited_on_while_held() {
     let start = |w: &mut World, agent: &str, role: Role| {
         w.apply(&Event::AgentStarted {
+            effort: None,
+            brief: None,
+            base: None,
+            issue_text: None,
             agent: AgentId::new(agent),
             group: GroupId::new("watch"),
             role,

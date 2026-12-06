@@ -382,6 +382,10 @@ fn a_changed_reading_sends_a_new_view_with_no_event() {
     world.apply_at(
         1_795_000_000_000,
         &Event::AgentStarted {
+            effort: None,
+            brief: None,
+            base: None,
+            issue_text: None,
             agent: AgentId::new("author-1"),
             group: GroupId::new("night-watch"),
             role: Role::Author,
@@ -536,6 +540,11 @@ fn a_follower_hears_a_step_another_client_started() {
     start_on(&at, World::replay([&synced]).0, vec![]);
     let mut follower = watch(&at);
     let start = |machine: &str| Command::StartStep {
+        brief: None,
+        runtime: None,
+        model: None,
+        effort: None,
+        session: None,
         issue: six.clone(),
         stage: "plan".into(),
         seat: None,
@@ -593,6 +602,11 @@ fn a_follower_hears_a_note_another_client_wrote() {
             body: serde_json::Map::new(),
             again: false,
             expect: None,
+            brief: None,
+            runtime: None,
+            model: None,
+            effort: None,
+            session: None,
         },
     );
     assert!(matches!(started, Reply::Steps { .. }), "{started:?}");

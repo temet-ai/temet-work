@@ -113,6 +113,10 @@ impl Run {
         self.authors += 1;
         let agent = AgentId::new(format!("author-{}", self.authors));
         self.apply(Event::AgentStarted {
+            effort: None,
+            brief: None,
+            base: None,
+            issue_text: None,
             agent: agent.clone(),
             group: group(),
             role: Role::Author,
@@ -237,6 +241,10 @@ fn refining(author: AgentSpec) -> Run {
             closed: false,
         },
         Event::AgentStarted {
+            effort: None,
+            brief: None,
+            base: None,
+            issue_text: None,
             agent: AgentId::new("refiner-1"),
             group: group(),
             role: Role::Refiner,
@@ -756,6 +764,10 @@ fn in_review(tokens: Option<u64>) -> (Run, AgentId) {
         replies: Vec::new(),
     });
     run.apply(Event::AgentStarted {
+        effort: None,
+        brief: None,
+        base: None,
+        issue_text: None,
         agent: AgentId::new("reviewer-1"),
         group: group(),
         role: Role::Reviewer,

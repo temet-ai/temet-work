@@ -56,6 +56,10 @@ pub enum Event {
         folder: FolderId,
         /// The issue it was prepared for.
         issue: IssueId,
+        /// The commit its HEAD was at once it was ready, when the part that
+        /// prepares it says; none in older logs.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        commit: Option<String>,
     },
     /// The code host's copy of a project's repository was read at the head of
     /// its default branch: its `.temet-work/config.toml` and the brief files it
@@ -305,6 +309,20 @@ pub enum Event {
         /// takes none, and in older logs.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         session_id: Option<String>,
+        /// The effort its brief named; none when it named none, and in older
+        /// logs.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        effort: Option<String>,
+        /// The key of its launch text, kept whole in `texts` ([`crate::records::text_key`]);
+        /// none for an agent on no issue, and in older logs.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        brief: Option<String>,
+        /// The commit its work started from ([`crate::World::base_of`]).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        base: Option<String>,
+        /// The key of its issue's text at the start, kept whole in `texts`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        issue_text: Option<String>,
     },
     /// An agent just started ([`Event::AgentStarted`], in the same batch) is
     /// under an account the machine file declares, with that account's
@@ -921,6 +939,17 @@ pub enum Event {
         /// The step, as started.
         step: crate::model::IssueStep,
     },
+    /// One half of the corpus manifest of a step or an agent was read
+    /// ([`crate::corpus`]): its files by path, hash and size, never their text.
+    /// Applying it marks the texts it names as kept.
+    CorpusRead {
+        /// What the manifest is of.
+        subject: crate::corpus::Subject,
+        /// Which half.
+        side: crate::corpus::Side,
+        /// What the read gave.
+        half: crate::corpus::Half,
+    },
     /// A person or an outside client changed a step's body (`change_step`).
     StepChanged {
         /// The step, as changed.
@@ -1098,6 +1127,7 @@ kinds!(
     WriteFailed,
     WorkflowSet,
     StepStarted,
+    CorpusRead,
     StepChanged,
     StepEnded,
     StepLost,

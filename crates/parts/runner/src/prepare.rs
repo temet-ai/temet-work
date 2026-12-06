@@ -10,7 +10,7 @@
 //!
 //! | Verdict | Meaning |
 //! |---|---|
-//! | `done` | the folder is ready, switched back or removed |
+//! | `done` or `done COMMIT` | the folder is ready, switched back or removed; a worktree's preparation and a main folder's check add the commit its HEAD is at |
 //! | `waits DEFAULT BRANCH COUNT` | a main folder is not clean on its default branch: it is on `BRANCH` (`-` with HEAD detached) and has `COUNT` uncommitted files |
 //! | `failed WHAT` | the step `WHAT` failed; the last lines it printed follow |
 //!
@@ -121,7 +121,7 @@ default_branch "$path"
 run "git checkout --detach origin/$default in $path" git -C "$path" checkout --quiet --detach --force "origin/$default"
 run "git reset --hard origin/$default in $path" git -C "$path" reset --quiet --hard "origin/$default"
 run "git clean -fd in $path" git -C "$path" clean -fdq
-echo done
+echo "done $(git -C "$path" rev-parse HEAD 2>/dev/null)"
 "#;
 
 /// Clones the repository at `$4` into the checkout `$1` when nothing is there,
@@ -170,7 +170,7 @@ if [ "$count" -gt 0 ] || [ "$branch" != "$default" ]; then
 	echo "waits $default $branch $count"
 	exit 0
 fi
-echo done
+echo "done $(git -C "$path" rev-parse HEAD 2>/dev/null)"
 "#;
 
 /// Runs the project's setup command `$2` with `sh -c` in the folder `$1`.
@@ -305,7 +305,12 @@ pub fn remove_worktree(checkout: &str, path: &str, worktrees: &str) -> Program {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Said {
     /// It did its job.
-    Done,
+    Done {
+        /// The commit the folder's HEAD is at, when the program printed one
+        /// (a worktree's preparation and a main folder's check do); none for
+        /// the others, and when `git rev-parse HEAD` printed nothing.
+        commit: Option<String>,
+    },
     /// A main folder is not clean on its default branch.
     Waits {
         /// The default branch.
@@ -331,7 +336,13 @@ pub fn said(stdout: &str) -> Option<Said> {
     let first = lines.next()?.trim();
     let (word, rest) = first.split_once(' ').unwrap_or((first, ""));
     match word {
-        "done" => Some(Said::Done),
+        "done" => Some(Said::Done {
+            commit: rest
+                .split_whitespace()
+                .next()
+                .filter(|c| matches!(c.len(), 40 | 64) && c.bytes().all(|b| b.is_ascii_hexdigit()))
+                .map(str::to_ascii_lowercase),
+        }),
         "waits" => {
             let mut fields = rest.split_whitespace();
             let default = fields.next()?.to_string();
@@ -402,7 +413,16 @@ mod tests {
 
     #[test]
     fn reads_each_verdict() {
-        assert_eq!(said("done\n"), Some(Said::Done));
+        assert_eq!(said("done\n"), Some(Said::Done { commit: None }));
+        let sha = "0123456789abcdef0123456789abcdef01234567";
+        assert_eq!(
+            said(&format!("done {sha}\n")),
+            Some(Said::Done {
+                commit: Some(sha.into())
+            })
+        );
+        // Not a commit: no commit, and still done.
+        assert_eq!(said("done abc\n"), Some(Said::Done { commit: None }));
         assert_eq!(
             said("waits main watch-12 3\n"),
             Some(Said::Waits {

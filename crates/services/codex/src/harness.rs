@@ -133,6 +133,13 @@ impl Harness for Codex {
         }
     }
 
+    /// The files Codex loads: its config folder (`CODEX_HOME` in the start's
+    /// environment, else `~/.codex`) and the work folder's `AGENTS.md` and
+    /// `.codex` folder ([`corpus`]).
+    fn corpus(&self, ask: &::harness::Ask) -> ::harness::Spec {
+        corpus(ask)
+    }
+
     /// What Codex's input box shows ([`input::input_box`]).
     fn input_check(&self) -> Option<::harness::InputCheck> {
         Some(::harness::InputCheck(input::input_box))
@@ -246,6 +253,33 @@ impl Harness for Codex {
 
 /// The variable that names the folder Codex keeps its sign-in in.
 pub const ACCOUNT_VAR: &str = "CODEX_HOME";
+
+/// What Codex loads, for the manifest of the corpus an agent or a step ran
+/// under. The config folder is the one `CODEX_HOME` names in the start's
+/// environment, else `~/.codex`.
+pub fn corpus(ask: &::harness::Ask) -> ::harness::Spec {
+    use ::harness::{Dir, Rule};
+    let dir = ask
+        .env
+        .iter()
+        .find(|(k, v)| k == ACCOUNT_VAR && !v.is_empty())
+        .map_or_else(|| Dir::Home(".codex".into()), |(_, v)| Dir::Path(v.clone()));
+    ::harness::Spec {
+        dir: Some(dir),
+        config: vec![
+            Rule::at("", "AGENTS.md"),
+            Rule::at("", "config.toml"),
+            Rule::below("prompts", "*.md"),
+            Rule::below("skills", "SKILL.md"),
+        ],
+        work: vec![
+            Rule::at("", "AGENTS.md"),
+            Rule::at(".codex", "config.toml"),
+            Rule::below(".codex/prompts", "*.md"),
+            Rule::below(".codex/skills", "SKILL.md"),
+        ],
+    }
+}
 
 /// A session of Codex that runs a corpus variant takes its config and work
 /// pieces ([`variant_edits`]).
@@ -750,6 +784,73 @@ mod tests {
         );
         let _ = std::fs::remove_dir_all(&home);
         let _ = std::fs::remove_dir_all(&other);
+    }
+}
+
+#[cfg(test)]
+mod corpus_tests {
+    use super::corpus;
+    use ::harness::{AgentId, Ask, Dir, MachineId, ProjectId, Rule, Subject};
+
+    fn ask(env: &[(&str, &str)]) -> Ask {
+        Ask {
+            subject: Subject::Agent {
+                agent: AgentId::new("agent-1"),
+            },
+            project: ProjectId::new("ankh-morpork/watch"),
+            runtime: "codex".into(),
+            machine: MachineId::new("pseudopolis"),
+            env: env
+                .iter()
+                .map(|(k, v)| (k.to_string(), v.to_string()))
+                .collect(),
+            folder: Some("/work/watch".into()),
+            base: Some("abc123".into()),
+        }
+    }
+
+    #[test]
+    fn without_codex_home_the_home_folder_is_read() {
+        let spec = corpus(&ask(&[]));
+        assert_eq!(spec.dir, Some(Dir::Home(".codex".into())));
+        assert_eq!(
+            spec.config,
+            vec![
+                Rule::at("", "AGENTS.md"),
+                Rule::at("", "config.toml"),
+                Rule::below("prompts", "*.md"),
+                Rule::below("skills", "SKILL.md"),
+            ]
+        );
+        assert_eq!(
+            spec.work,
+            vec![
+                Rule::at("", "AGENTS.md"),
+                Rule::at(".codex", "config.toml"),
+                Rule::below(".codex/prompts", "*.md"),
+                Rule::below(".codex/skills", "SKILL.md"),
+            ]
+        );
+    }
+
+    #[test]
+    fn the_codex_home_the_start_names_is_read_and_an_empty_one_is_not() {
+        let named = corpus(&ask(&[("CODEX_HOME", "/home/vimes/.codex-watch")]));
+        assert_eq!(
+            named.dir,
+            Some(Dir::Path("/home/vimes/.codex-watch".into()))
+        );
+        let empty = corpus(&ask(&[("CODEX_HOME", "")]));
+        assert_eq!(empty.dir, Some(Dir::Home(".codex".into())));
+    }
+
+    #[test]
+    fn the_agents_secret_is_not_needed_and_no_other_variable_changes_the_spec() {
+        let noisy = corpus(&ask(&[
+            ("GITHUB_TOKEN", "secret"),
+            ("HTTPS_PROXY", "http://p"),
+        ]));
+        assert_eq!(corpus(&ask(&[])), noisy);
     }
 }
 

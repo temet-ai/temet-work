@@ -162,6 +162,10 @@ fn without_a_readers_folder_a_reader_runs_in_no_folder() {
 fn an_agents_folder_is_its_work_folder_or_else_its_readers_folder() {
     let mut w = author_1_holds_the_only_folder();
     w.apply(&Event::AgentStarted {
+        effort: None,
+        brief: None,
+        base: None,
+        issue_text: None,
         agent: AgentId::new("author-2"),
         group: GroupId::new("watch"),
         role: Role::Author,
@@ -180,6 +184,10 @@ fn an_agents_folder_is_its_work_folder_or_else_its_readers_folder() {
         at_ms: 0,
     });
     w.apply(&Event::AgentStarted {
+        effort: None,
+        brief: None,
+        base: None,
+        issue_text: None,
         agent: AgentId::new("investigator-1"),
         group: GroupId::new("watch"),
         role: Role::Investigator,

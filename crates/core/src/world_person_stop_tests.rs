@@ -340,6 +340,10 @@ fn a_person_stop_of_an_investigator_ends_its_investigation_and_the_next_waits() 
     let agent = agent.clone();
     w.apply(&begin[0]);
     w.apply(&Event::AgentStarted {
+        effort: None,
+        brief: None,
+        base: None,
+        issue_text: None,
         agent: agent.clone(),
         group: GroupId::new("watch"),
         role: Role::Investigator,

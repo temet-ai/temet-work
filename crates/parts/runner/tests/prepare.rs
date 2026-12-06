@@ -284,7 +284,8 @@ fn part(runner: impl Runner + 'static) -> Runners {
     part
 }
 
-fn prepare(part: &mut Runners, w: &World, now_ms: u64) -> Outcome {
+/// The outcome of preparing `watch-1` for the issue, its commit as printed.
+fn prepare_raw(part: &mut Runners, w: &World, now_ms: u64) -> Outcome {
     let effect = Effect::Prepare {
         issue: issue(),
         folder: folder(),
@@ -292,11 +293,33 @@ fn prepare(part: &mut Runners, w: &World, now_ms: u64) -> Outcome {
     carry_out_here(part, &effect, w, now_ms)
 }
 
+/// `outcome` with the commit of a `FolderPrepared` left out: the tests that are
+/// not about the commit compare what is prepared, not where.
+fn without_commit(mut outcome: Outcome) -> Outcome {
+    if let Outcome::Done { events, .. } = &mut outcome {
+        for e in events {
+            if let Event::FolderPrepared { commit, .. } = e {
+                *commit = None;
+            }
+        }
+    }
+    outcome
+}
+
+fn prepare(part: &mut Runners, w: &World, now_ms: u64) -> Outcome {
+    without_commit(prepare_raw(part, w, now_ms))
+}
+
 fn prepared() -> Outcome {
+    prepared_at(None)
+}
+
+fn prepared_at(commit: Option<String>) -> Outcome {
     Outcome::Done {
         events: vec![Event::FolderPrepared {
             folder: folder(),
             issue: issue(),
+            commit,
         }],
         effects: Vec::new(),
     }
@@ -321,8 +344,12 @@ fn a_missing_worktree_is_made_detached_at_origins_main_head_and_reported_prepare
     let local = Local::new(&r.root);
     let mut part = part(local.clone());
     let w = worktree_world(&r, "mac", None);
-    assert_eq!(prepare(&mut part, &w, 0), prepared());
+    // It says where the folder's HEAD is: the commit `git rev-parse HEAD` gives there.
+    let head = |dir: &Path| Some(git(dir, &["rev-parse", "HEAD"]));
+    let outcome = prepare_raw(&mut part, &w, 0);
+    assert_eq!(outcome, prepared_at(head(&r.worktree(1))));
     let main = git(&r.origin, &["rev-parse", "main"]);
+    assert_eq!(head(&r.worktree(1)), Some(main.clone()));
     assert!(detached_at(&r.worktree(1), &main));
     let listed = git(&r.watch, &["worktree", "list", "--porcelain"]);
     assert!(
@@ -495,13 +522,18 @@ fn two_worktrees_of_one_checkout_prepared_at_once_are_both_prepared() {
         .map(|note| part.settled(note, &w, 1))
         .collect();
     let main = git(&r.origin, &["rev-parse", "main"]);
-    assert_eq!(outcomes[0], prepared());
+    let mut outcomes = outcomes.into_iter();
     assert_eq!(
-        outcomes[1],
+        without_commit(outcomes.next().expect("the first")),
+        prepared()
+    );
+    assert_eq!(
+        without_commit(outcomes.next().expect("the second")),
         Outcome::Done {
             events: vec![Event::FolderPrepared {
                 folder: FolderId::new("watch-2"),
                 issue: other,
+                commit: None,
             }],
             effects: Vec::new(),
         }
@@ -566,7 +598,8 @@ fn a_clean_main_folder_on_its_default_branch_is_set_up_and_prepared() {
         LOCAL,
         Some("pwd > ../setup-ran"),
     );
-    assert_eq!(prepare(&mut part, &w, 0), prepared());
+    let head = git(&r.watch, &["rev-parse", "HEAD"]);
+    assert_eq!(prepare_raw(&mut part, &w, 0), prepared_at(Some(head)));
     let ran = std::fs::read_to_string(r.root.join("setup-ran")).expect("ran");
     assert_eq!(ran.trim(), r.watch.display().to_string());
     assert_eq!(git(&r.watch, &["branch", "--show-current"]), "main");
@@ -1303,11 +1336,12 @@ fn a_missing_checkout_is_cloned_set_up_and_its_three_worktrees_prepared() {
         .collect();
     for (k, note) in (1..=3).zip(notes) {
         assert_eq!(
-            part.settled(note, &w, 1),
+            without_commit(part.settled(note, &w, 1)),
             Outcome::Done {
                 events: vec![Event::FolderPrepared {
                     folder: FolderId::new(format!("watch-{k}")),
                     issue: IssueId::new("watch", format!("1{k}")),
+                    commit: None,
                 }],
                 effects: Vec::new(),
             }

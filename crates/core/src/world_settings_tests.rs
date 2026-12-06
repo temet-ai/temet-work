@@ -451,6 +451,10 @@ fn a_plain_model_keeps_the_runtime_it_was_written_for() {
             closed: false,
         },
         Event::AgentStarted {
+            effort: None,
+            brief: None,
+            base: None,
+            issue_text: None,
             agent: AgentId::new("refiner-1"),
             group: GroupId::new("watch"),
             role: Role::Refiner,
@@ -639,6 +643,10 @@ fn starts_changes_how_many_agents_of_a_role_are_tried_on_one_issue() {
         Value::Number(1),
     );
     let author = |n: u32| Event::AgentStarted {
+        effort: None,
+        brief: None,
+        base: None,
+        issue_text: None,
         agent: crate::ids::AgentId::new(format!("author-{n}")),
         group: GroupId::new("watch"),
         role: Role::Author,
@@ -1454,6 +1462,10 @@ fn refining() -> World {
             closed: false,
         },
         Event::AgentStarted {
+            effort: None,
+            brief: None,
+            base: None,
+            issue_text: None,
             agent: AgentId::new("refiner-1"),
             group: GroupId::new("watch"),
             role: Role::Refiner,

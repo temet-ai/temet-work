@@ -2727,6 +2727,10 @@ mod unknown_adapter {
         });
         let refiner = AgentId::new("refiner-1");
         w.apply(&Event::AgentStarted {
+            effort: None,
+            brief: None,
+            base: None,
+            issue_text: None,
             agent: refiner.clone(),
             group: crate::ids::GroupId::new("watch"),
             role: Role::Refiner,

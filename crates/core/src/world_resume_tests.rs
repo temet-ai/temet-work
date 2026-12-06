@@ -67,6 +67,10 @@ fn planned() -> World {
 /// session `session`.
 fn author(id: &str, model: Option<&str>, session: Option<&str>) -> Event {
     Event::AgentStarted {
+        effort: None,
+        brief: None,
+        base: None,
+        issue_text: None,
         agent: agent(id),
         group: GroupId::new("watch"),
         role: Role::Author,

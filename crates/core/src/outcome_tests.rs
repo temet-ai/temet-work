@@ -136,6 +136,10 @@ impl Run {
             runtime: Some("alpha".into()),
             model: model.map(Into::into),
             session_id: None,
+            effort: None,
+            brief: None,
+            base: None,
+            issue_text: None,
         });
     }
 

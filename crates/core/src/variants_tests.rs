@@ -366,6 +366,10 @@ fn a_resume_starts_fresh_when_the_variant_changed() {
         runtime: Some("alpha".into()),
         model: None,
         session_id: Some(SESSION.into()),
+        effort: None,
+        brief: None,
+        base: None,
+        issue_text: None,
     };
     let lost = Event::AgentChanged {
         agent: AgentId::new("author-1"),
@@ -456,6 +460,10 @@ fn agent_variant_records_digests_and_no_text() {
             runtime: None,
             model: None,
             session_id: None,
+            effort: None,
+            brief: None,
+            base: None,
+            issue_text: None,
         },
     );
     w.apply_at(
