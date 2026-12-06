@@ -3240,12 +3240,6 @@ struct NotUp {
     sent: bool,
 }
 
-/// Starts `start`'s terminal for `agent` through `held`, after running
-/// `before` to its end on its machine when there is one: the terminal, or why
-/// it did not start. With `resume`, a check and the program that resumes a
-/// session, the check runs next, and when it succeeds that program starts in
-/// place of `start`'s; the second value says whether it did, or why the fresh
-/// program started. Run in work: each call may wait on the runner.
 /// That the messages `hears` of `issue` cannot reach the session resumed to
 /// hear them, for the reason `why`.
 fn not_heard(issue: &IssueId, hears: &[u32], why: &str) -> Vec<Event> {
@@ -3259,6 +3253,12 @@ fn not_heard(issue: &IssueId, hears: &[u32], why: &str) -> Vec<Event> {
         .collect()
 }
 
+/// Starts `start`'s terminal for `agent` through `held`, after running
+/// `before` to its end on its machine when there is one: the terminal, or why
+/// it did not start. With `resume`, a check and the program that resumes a
+/// session, the check runs next, and when it succeeds that program starts in
+/// place of `start`'s; the second value says whether it did, or why the fresh
+/// program started. Run in work: each call may wait on the runner.
 fn start_terminal(
     held: &Held,
     agent: &str,
@@ -3868,7 +3868,9 @@ impl Part for Runners {
                 resumed,
             } => {
                 let resuming = self.resuming.remove(&agent);
-                let up = result.is_ok();
+                // A lost start reply may already have been recovered through
+                // the terminal feed. That session received its first prompt too.
+                let up = result.is_ok() || self.terminals.contains_key(&agent);
                 let ended = world
                     .agents
                     .get(&AgentId::new(agent.clone()))
@@ -6082,6 +6084,48 @@ mod tests {
         assert_eq!(a.session_id.as_deref(), Some(LOST_SESSION));
     }
 
+    /// A message-only resume whose first prompt carries message 1.
+    fn message_run(w: &mut World) -> Effect {
+        let issue = IssueId::new("ankh", "1");
+        w.apply(&Event::MessageSent {
+            message: temet_work_core::model::Message {
+                n: 1,
+                issue: issue.clone(),
+                from: AgentId::new("reviewer-9"),
+                from_role: Role::Reviewer,
+                to: Role::Author,
+                text: "Why does the clock skip Hogswatch night?".into(),
+                at: 0,
+                heard_by: None,
+                not_heard: None,
+            },
+        });
+        let mut launch = w
+            .launch(
+                &GroupId::new("watch"),
+                Role::Author,
+                &issue,
+                Some(&FolderId::new("f1")),
+            )
+            .expect("launch");
+        launch.resume = Some(temet_work_core::launch::Resume {
+            from: AgentId::new("author-1"),
+            session_id: LOST_SESSION.into(),
+            message: "Why does the clock skip Hogswatch night?".into(),
+            messages: vec![1],
+        });
+        Effect::Run {
+            launch: Box::new(launch),
+            before: None,
+            resume: Some(Box::new(resume_lost())),
+            program: Program {
+                argv: vec!["fresh-agent".into()],
+                env: vec![],
+            },
+            runtime: "fake".into(),
+        }
+    }
+
     #[test]
     fn a_message_whose_resume_cannot_start_is_not_queued_again() {
         for check_fails in [true, false] {
@@ -6096,43 +6140,7 @@ mod tests {
             part.add(Box::new(fake));
             let mut w = world();
             let issue = IssueId::new("ankh", "1");
-            w.apply(&Event::MessageSent {
-                message: temet_work_core::model::Message {
-                    n: 1,
-                    issue: issue.clone(),
-                    from: AgentId::new("reviewer-9"),
-                    from_role: Role::Reviewer,
-                    to: Role::Author,
-                    text: "Why does the clock skip Hogswatch night?".into(),
-                    at: 0,
-                    heard_by: None,
-                    not_heard: None,
-                },
-            });
-            let mut launch = w
-                .launch(
-                    &GroupId::new("watch"),
-                    Role::Author,
-                    &issue,
-                    Some(&FolderId::new("f1")),
-                )
-                .expect("launch");
-            launch.resume = Some(temet_work_core::launch::Resume {
-                from: AgentId::new("author-1"),
-                session_id: LOST_SESSION.into(),
-                message: "Why does the clock skip Hogswatch night?".into(),
-                messages: vec![1],
-            });
-            let run = Effect::Run {
-                launch: Box::new(launch),
-                before: None,
-                resume: Some(Box::new(resume_lost())),
-                program: Program {
-                    argv: vec!["fresh-agent".into()],
-                    env: vec![],
-                },
-                runtime: "fake".into(),
-            };
+            let run = message_run(&mut w);
             let Outcome::Done { events, .. } = carry(&mut part, &run, &w) else {
                 panic!("the failed resume is reported");
             };
@@ -6147,6 +6155,43 @@ mod tests {
             assert!(w.unheard(&issue, Role::Author).is_empty());
             assert_eq!(w.message(&issue, 1).expect("message").heard_by, None);
         }
+    }
+
+    #[test]
+    fn a_message_only_resume_reported_by_the_feed_is_heard_once() {
+        let mut part = Runners::default();
+        part.add(Box::new(Unanswered::default()));
+        let mut w = world();
+        let run = message_run(&mut w);
+        let Outcome::Later { events, work } = part.carry_out(&run, &w, 0) else {
+            panic!("the start is work");
+        };
+        apply(&mut w, &events);
+        let note = work.wait();
+        // Its terminal reports before the failed start reply arrives.
+        step(&mut part, &mut w, 0);
+        let Outcome::Done { events, .. } = part.settled(note, &w, 0) else {
+            panic!("the feed recovered the start");
+        };
+        assert!(
+            matches!(
+                events.as_slice(),
+                [
+                    Event::SessionResumed { .. },
+                    Event::MessageHeard {
+                        message: 1,
+                        resumed: true,
+                        ..
+                    },
+                ]
+            ),
+            "{events:?}"
+        );
+        apply(&mut w, &events);
+        assert!(
+            w.unheard(&IssueId::new("ankh", "1"), Role::Author)
+                .is_empty()
+        );
     }
 
     #[test]
