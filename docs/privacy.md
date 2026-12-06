@@ -296,3 +296,5 @@ delivery status and a truncation marker. Message text and delivery reasons may c
 file paths and other details the sender included. The MCP tools use the same commands
 and authentication rules. Message-only resumes receive a new agent id and secret while
 keeping the prior session id; the secret is never included in the message or view.
+
+Failed extension and tmux feed polls keep an in-memory failure count and retry deadline. Their Problems lines include the count and wait; polling failures back off up to one minute. Failed merge calls keep an in-memory per-issue count and next attempt, exposed under Problems, with waits up to thirty minutes. Success resets these counters; daemon restart clears them.

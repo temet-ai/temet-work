@@ -12,7 +12,7 @@
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use runner::wire::{self, Reply, Request};
 use runner::{
@@ -66,6 +66,7 @@ struct Fed {
     /// holds it too, so its terminal is not dropped by a list asked for
     /// before it and kept after.
     polling_now: Mutex<()>,
+    retry: Mutex<(u32, Option<Instant>)>,
 }
 
 /// Starts the runner extension `id` as `command` and asks it what it is: an
@@ -197,6 +198,10 @@ impl Bridged {
     /// started again here: the feed reads as not following, and the runner
     /// part's next `follow`, with its backoff, starts it.
     pub fn poll(&self) {
+        self.poll_with_clock(Instant::now);
+    }
+
+    fn poll_with_clock(&self, clock: impl Fn() -> Instant) {
         let fed = &self.inner.fed;
         // A test or the contract's settle polls beside the feed's thread; the
         // updates that thread was answered are kept before this poll returns.
@@ -224,7 +229,30 @@ impl Bridged {
                 }
             }
         }
-        match self.ask_feed(&mut news) {
+        // Process exits are in memory and must reach the loop even during
+        // a feed retry delay. Only the external request waits.
+        if lock(&fed.retry).1.is_some_and(|at| clock() < at) {
+            if news {
+                lock(&fed.wake).wake();
+            }
+            return;
+        }
+        let result = self.ask_feed(&mut news);
+        let delay = {
+            let mut retry = lock(&fed.retry);
+            if result.is_ok() {
+                *retry = (0, None);
+                None
+            } else {
+                retry.0 = retry.0.saturating_add(1);
+                let delay = POLL
+                    .saturating_mul(1u32 << retry.0.saturating_sub(1).min(31))
+                    .min(Duration::from_secs(60));
+                retry.1 = Some(clock() + delay);
+                Some((retry.0, delay))
+            }
+        };
+        match result {
             Ok(()) => {}
             Err(Failed::Stopped(_)) => {
                 news |= fed.following.swap(false, Ordering::SeqCst);
@@ -242,6 +270,19 @@ impl Bridged {
                 *lock(&fed.problem) = Some(format!("runner {}: {e}", self.inner.rpc.id()));
                 fed.following.store(false, Ordering::SeqCst);
                 news = true;
+            }
+        }
+        if let Some((failures, delay)) = delay {
+            let mut problem = lock(&fed.problem);
+            if let Some(why) = problem.as_mut() {
+                // Keep one reason, rather than appending another suffix on each stopped poll.
+                if let Some(at) = why.find("; feed failed ") {
+                    why.truncate(at);
+                }
+                why.push_str(&format!(
+                    "; feed failed {failures} time(s), retry in {} ms",
+                    delay.as_millis()
+                ));
             }
         }
         if news {
@@ -287,6 +328,7 @@ impl Runner for Bridged {
                 // Known at once, with the program that holds it, so a program
                 // that exits before the next poll still reports it lost.
                 lock(&self.inner.fed.live).insert(t.clone(), (start.labels.clone(), generation));
+                *lock(&self.inner.fed.retry) = (0, None);
                 Ok(t)
             }
             (other, _) => Err(self.wrong("start", &other)),
@@ -374,6 +416,10 @@ impl Runner for Bridged {
             Ok(other) => Err(self.wrong("follow", &other)),
             Err(e) => Err(e),
         };
+        if followed.is_ok() {
+            // A successful explicit reconnect proves the old cooldown obsolete.
+            *lock(&self.inner.fed.retry) = (0, None);
+        }
         self.keep_polling();
         self.poll();
         followed
@@ -409,5 +455,48 @@ impl Feed for Bridged {
 
     fn wake_with(&self, wake: Wake) {
         *lock(&self.inner.fed.wake) = wake;
+    }
+}
+
+#[cfg(test)]
+mod retry_tests {
+    use super::*;
+
+    #[test]
+    fn a_stopped_feed_backs_off_and_early_polls_do_not_repeat_the_failure() {
+        let runner = Bridged {
+            inner: Arc::new(Inner {
+                rpc: Rpc::new(
+                    "colon",
+                    wire::FAMILY,
+                    wire::MAJOR,
+                    wire::MINOR,
+                    vec!["false".into()],
+                ),
+                fed: Arc::default(),
+            }),
+        };
+        let mut now = Instant::now();
+        for (n, ms) in [
+            250, 500, 1_000, 2_000, 4_000, 8_000, 16_000, 32_000, 60_000, 60_000,
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            runner.poll_with_clock(|| now);
+            assert_eq!(
+                *lock(&runner.inner.fed.retry),
+                ((n + 1) as u32, Some(now + Duration::from_millis(ms)))
+            );
+            assert!(
+                runner
+                    .problem()
+                    .expect("visible")
+                    .contains(&format!("feed failed {} time(s)", n + 1))
+            );
+            runner.poll_with_clock(|| now + Duration::from_millis(ms - 1));
+            assert_eq!(lock(&runner.inner.fed.retry).0, (n + 1) as u32);
+            now += Duration::from_millis(ms);
+        }
     }
 }
