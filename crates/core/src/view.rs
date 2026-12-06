@@ -294,6 +294,11 @@ pub struct Issue {
     /// has no notes.
     #[serde(default)]
     pub notes: Vec<NoteLine>,
+    /// What its ended agents used, by role, then runtime and model (the last
+    /// reading each logged, [`crate::Event::AgentUsed`]); empty while none has
+    /// ended with a reading, and in a view from a daemon that does not send it.
+    #[serde(default)]
+    pub used: Vec<crate::used::RoleUse>,
 }
 
 /// A note on an issue, as the view carries it.
@@ -996,6 +1001,7 @@ fn issue(world: &World, i: &model::Issue) -> Issue {
             .into_iter()
             .map(NoteLine::of)
             .collect(),
+        used: crate::used::by_role(world, &i.id),
     }
 }
 
@@ -2808,5 +2814,33 @@ mod tests {
             assert_eq!(p.tracker_name, None);
             assert_eq!(p.area.as_ref().map(|a| a.name.as_str()), Some("The Guild"));
         }
+    }
+    #[test]
+    fn an_issues_ended_agents_show_their_tokens_and_cost_by_role_with_runtime_and_model() {
+        let (w, _) = World::replay(&crate::used::tests::sums());
+        let view = View::new(&w, &BTreeMap::new());
+        let used = |role: &str, runtime: &str, model: &str, agents, tokens, cost_cents| {
+            crate::used::RoleUse {
+                role: role.into(),
+                runtime: Some(runtime.into()),
+                model: Some(model.into()),
+                agents,
+                tokens,
+                cost_cents,
+            }
+        };
+        assert_eq!(
+            view.issues[0].used,
+            [
+                used("author", "vimes", "sonnet", 2, 180_000, Some(300)),
+                used("reviewer", "carrot", "gpt-5", 1, 50_000, None),
+            ]
+        );
+        let json = serde_json::to_value(&view).expect("json");
+        assert_eq!(
+            json["issues"][0]["used"][0]["cost_cents"],
+            serde_json::json!(300)
+        );
+        assert!(json["issues"][0]["used"][1].get("cost_cents").is_none());
     }
 }

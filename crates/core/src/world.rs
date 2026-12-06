@@ -202,8 +202,10 @@ pub struct World {
     /// none.
     pub activity: Activity,
     /// Each live agent's latest reading of its session, put in by the host
-    /// after each batch from what the parts give. It is not built from events
-    /// and is not logged, so a restart reads them again.
+    /// after each batch from what the parts give. It is not built from events:
+    /// a live agent's reading is not logged, so a restart reads them again. The
+    /// last one of an agent that ends is, as [`Event::AgentUsed`], built by the
+    /// host from this map just before the end ([`crate::used::at_end`]).
     pub readings: BTreeMap<AgentId, Reading>,
     /// The program that reads each live agent's session on its machine, for an
     /// agent whose runtime has a reader, put in by the host after each batch
@@ -972,6 +974,7 @@ impl World {
                         not_started: false,
                         heard: 0,
                         account: None,
+                        used: None,
                     },
                 );
                 // The issue's first agent starts it, for the group it was
@@ -1123,6 +1126,11 @@ impl World {
             }
             // It started fresh, under the id its start named.
             Event::SessionNotResumed { .. } => {}
+            Event::AgentUsed {
+                agent,
+                tokens,
+                cost_cents,
+            } => crate::used::record(self, agent, *tokens, *cost_cents),
             Event::SessionFound { agent, session_id } => {
                 if let Some(a) = self.agents.get_mut(agent)
                     && a.session_id.is_none()

@@ -20,7 +20,7 @@ pub const FAMILY: &str = "harness";
 pub const MAJOR: u32 = 1;
 
 /// The contract's minor version.
-pub const MINOR: u32 = 1;
+pub const MINOR: u32 = 2;
 
 /// The trait methods no request names: the runtime's id; whether it is the
 /// build's default, which the build decides; and its input box check, a
