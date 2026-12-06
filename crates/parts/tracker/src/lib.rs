@@ -1729,7 +1729,6 @@ impl Part for Trackers {
             }
             self.pending.remove(&source);
             self.synced_at.insert(source.clone(), now_ms);
-            let next = (now_ms + every).max(now_ms + 1);
             let Some(tracker) = self.adapter(&tracker_id).map(|a| Arc::clone(&a.tracker)) else {
                 self.sync_failed(
                     world,
