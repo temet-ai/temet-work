@@ -95,6 +95,7 @@ pub(crate) fn place(key: &ObjectKey) -> Place {
             serde_json::to_string(a).unwrap_or_else(|_| String::new()),
         ),
         ObjectKey::Account(name) => fact("account", name),
+        ObjectKey::Variant(name) => fact("variant", name),
         ObjectKey::Group(g) => row("groups", g),
         ObjectKey::Investigation(g) => fact("investigation", g),
         ObjectKey::Agent(a) => row("agents", a),
@@ -204,6 +205,7 @@ pub(crate) fn put(key: &ObjectKey, object: &Object) -> Result<(Place, String), S
         Object::Limit(v) => to(v)?,
         Object::Usage(v) => to(v)?,
         Object::Account(v) => to(v)?,
+        Object::Variant(v) => to(v)?,
         Object::Group(v) => to(v)?,
         Object::Investigation(v) => to(v)?,
         Object::Agent(v) => to(v)?,
@@ -299,6 +301,10 @@ pub(crate) fn get(
         ("facts", "account") => (
             ObjectKey::Account(key.to_string()),
             Object::Account(from::<AccountFolder>(v)?),
+        ),
+        ("facts", "variant") => (
+            ObjectKey::Variant(key.to_string()),
+            Object::Variant(from::<::store::core::variants::Variant>(v)?),
         ),
         ("facts", "investigation") => (
             ObjectKey::Investigation(GroupId::new(key)),
@@ -412,7 +418,7 @@ pub(crate) fn get(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use ::store::core::model::Stage;
+    use ::store::core::model::{Outcome, Stage};
     use ::store::core::settings::Value as SettingValue;
 
     /// One object of every kind with values in it, as a world keeps them.
@@ -454,6 +460,12 @@ mod tests {
             renewed_at: None,
             started_by: None,
             measured: None,
+            outcomes: vec![::store::core::model::OutcomeCount {
+                role: Role::Reviewer,
+                ran_as: Some("vimes".into()),
+                outcome: Outcome::BorneOut,
+                count: 2,
+            }],
         };
         issue.plan = None;
         let _ = world;
@@ -508,6 +520,8 @@ mod tests {
                     points: vec!["name the tower".into()],
                     replies: vec![],
                     states: vec![],
+                    outcome: Some(Outcome::BorneOut),
+                    ran_as: Some("vimes".into()),
                 }),
             ),
             (
@@ -690,6 +704,8 @@ mod tests {
                     reason: "it holds".into(),
                     overturned_to: None,
                     overturn_reason: String::new(),
+                    outcome: Some(Outcome::Kept),
+                    ran_as: Some("vetinari".into()),
                     cost: Some(cost),
                     point: Some(point),
                 })

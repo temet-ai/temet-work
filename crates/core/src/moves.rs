@@ -218,6 +218,8 @@ impl World {
                     agent: a.id.clone(),
                 }),
         );
+        // Before the rounds go: what came of them is kept in the counts.
+        self.settle_taken_back(issue);
         let at = self.applied;
         let Some(i) = self.issues.get_mut(issue) else {
             return;

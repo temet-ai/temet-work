@@ -514,6 +514,8 @@ fn an_arbiters_ruling_approves_or_sends_the_change_back() {
                 reason: "Scope names every elicitation field".into(),
                 overturned_to: None,
                 overturn_reason: String::new(),
+                outcome: None,
+                ran_as: None,
                 cost: None,
                 point: None,
             },
@@ -577,6 +579,8 @@ fn ruling(approve: bool) -> Event {
             reason: "scope names every field".into(),
             overturned_to: None,
             overturn_reason: String::new(),
+            outcome: None,
+            ran_as: None,
             cost: None,
             point: None,
         },
@@ -704,7 +708,22 @@ fn overturning_after_the_merge_changes_no_stage() {
         });
         let before = w.issues[&issue("1")].clone();
         assert_eq!(w.apply(&overturned(usize::from(approve))), vec![]);
-        assert_eq!(w.issues[&issue("1")], before);
+        // Only what came of the ruling changes: kept, now overturned.
+        let arbiter = |i: &Issue| -> Vec<(crate::model::Outcome, u64)> {
+            i.outcomes
+                .iter()
+                .filter(|c| c.role == Role::Arbiter)
+                .map(|c| (c.outcome, c.count))
+                .collect()
+        };
+        assert_eq!(arbiter(&before), [(crate::model::Outcome::Kept, 1)]);
+        assert_eq!(
+            arbiter(&w.issues[&issue("1")]),
+            [(crate::model::Outcome::Overturned, 1)]
+        );
+        let mut after = w.issues[&issue("1")].clone();
+        after.outcomes.clone_from(&before.outcomes);
+        assert_eq!(after, before);
         assert_eq!(stage(&w, "1"), Stage::Done);
         assert!(w.decisions[&DecisionId(1)].overturned_to.is_some());
     }
@@ -736,6 +755,8 @@ fn overturning_a_choice_changes_no_stage_and_an_unknown_option_nothing_at_all() 
             reason: "easiest to undo".into(),
             overturned_to: None,
             overturn_reason: String::new(),
+            outcome: None,
+            ran_as: None,
             cost: None,
             point: None,
         },

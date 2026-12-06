@@ -59,6 +59,7 @@ which is the one in effect.
 | `effort` | no file: the `[[agent]]` the group names for the role | yes | task | the agent's effort | the harness part, for a runtime that takes one ("What each runtime takes", below) |
 | `runner` | the machine file, `[settings] runner` | yes | every level | `herdr` when the build has it | the runner part, which picks its service by it: `herdr`, or `tmux` for agents in tmux on this machine (`docs/configuration.md`, "Agents in tmux") |
 | `account` | the machine file, `[settings] account`, a list of `[[account]]` ids | yes | every level | none: every agent starts on the daemon's own sign-in | the loop, when an agent starts: the first listed account of the agent's runtime and machine that is not at its usage limit ("Accounts", below) |
+| `variant` | the machine file, `[settings] variant`, the id of a `[[variant]]` | yes | every level | none: the corpus is as it is | the loop, when an agent starts: the brief's passages the variant changes, and the config folder the harness part builds for its session ("Variants", below) |
 | `machine` | the machine file, `[settings] machine` | yes | every level | none: an author takes a folder on any machine, any other agent runs on the daemon's | the loop, per issue and role, when it picks an author's folder or where another agent runs (below) |
 | `permission` | the machine file, `[settings] permission` | yes | every level | `auto` (or `default`, `acceptEdits`, `plan`, `dontAsk`, `bypassPermissions`) | the agent's brief; each runtime maps it to its own flags ("What each runtime takes", below) |
 | `review_rounds` | the project file, `[review] rounds` | no | every level | 3 | the loop, per issue |
@@ -326,6 +327,17 @@ limit error on that account's agents records ("An account at its usage limit" in
 daemon's own sign-in. When all are limited, the issue waits until the first of them opens.
 With no account left, the agent starts on the daemon's own sign-in. `docs/configuration.md`
 ("Accounts") says how an account is declared and signed in.
+
+## Variants
+
+`variant` names the corpus variant an agent runs, by the id of the machine file's `[[variant]]`
+entry: pieces of the instructions its runtime loads and of its stage brief, added, replaced or
+withheld for that agent and no other ("Variants" in `docs/configuration.md`). It is read per
+role at every level, the nearest first and a role's own value before the one for every role,
+as `account` is. Only a person sets it. A value that names a variant the machine file does not
+declare is refused. A resumed session carries on only under the variant its lost agent ran;
+when the variant changed, in its id or in any piece's text, the next agent starts fresh. With no
+`variant`, nothing changes.
 
 ## Which machine an agent runs on
 

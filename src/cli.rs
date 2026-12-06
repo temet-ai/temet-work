@@ -110,7 +110,7 @@ temet-work mcp [--allow read|act]           the same views and commands as MCP t
                                             screen, settings, change, show, search and ci
 temet-work parts                            the parts in this build
 temet-work add FOLDER|REPOSITORY [--path P] [--id ID] [--authors N|main] [--group G]
-           [--does STAGES] [--agent A] [--runtime R] [--model M] [--effort E] [--print]
+           [--does STAGES] [--agent A] [--runtime R] [--model M] [--effort E] [--no-group] [--print]
            [--config FILE]
                                             a person's: adds a project from what its repository
                                             says, asking for the rest at a terminal; opens a pull

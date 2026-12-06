@@ -175,6 +175,15 @@ pub struct Launch {
     /// variable, in place of the daemon's value.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub account: Option<crate::model::AgentAccount>,
+    /// The corpus variant it runs ([`crate::variants`]); none runs the corpus
+    /// as it is. The brief already holds its passages.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub variant: Option<crate::variants::Variant>,
+    /// The folder the part that makes programs builds the variant's config
+    /// folder in, on the agent's machine: one per agent, set when the variant
+    /// has config or work pieces.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub variant_folder: Option<std::path::PathBuf>,
 }
 
 /// The session a new agent is to carry on: that of an agent of the same role

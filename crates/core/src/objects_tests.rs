@@ -104,7 +104,7 @@ fn each_batch_reports_exactly_the_objects_whose_value_changed() {
 }
 
 #[test]
-fn a_change_of_stage_reports_the_issue_and_neither_its_plan_nor_a_round() {
+fn a_merge_reports_the_issue_and_the_rounds_it_settled_but_not_its_plan() {
     let mut l = merging();
     let mut snapshot = Snapshot::of(&l.w);
     l.apply(Event::Merged {
@@ -115,9 +115,16 @@ fn a_change_of_stage_reports_the_issue_and_neither_its_plan_nor_a_round() {
     let keys = snapshot.diff(&l.w).keys();
     assert!(keys.contains(&ObjectKey::Issue(twelve())), "{keys:?}");
     assert!(
-        !keys
+        !keys.iter().any(|k| matches!(k, ObjectKey::Plan(_))),
+        "{keys:?}"
+    );
+    // A round whose verdict the merge settled carries its outcome.
+    assert!(
+        l.w.issues[&twelve()]
+            .reviews
             .iter()
-            .any(|k| matches!(k, ObjectKey::Plan(_) | ObjectKey::Round(..))),
+            .all(|r| r.outcome.is_some())
+            && keys.iter().any(|k| matches!(k, ObjectKey::Round(..))),
         "{keys:?}"
     );
     assert!(l.w.issues[&twelve()].plan.is_some() && !l.w.issues[&twelve()].reviews.is_empty());

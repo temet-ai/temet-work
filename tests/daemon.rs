@@ -2336,6 +2336,8 @@ fn an_overturn_and_a_keep_go_through_the_daemon_and_reach_the_next_brief() {
                 reason: "easiest to undo".into(),
                 overturned_to: None,
                 overturn_reason: String::new(),
+                outcome: None,
+                ran_as: None,
                 cost: None,
                 point: None,
             },
@@ -3266,6 +3268,8 @@ agent = "clerk"
                 reason: "quieter".into(),
                 overturned_to: None,
                 overturn_reason: String::new(),
+                outcome: None,
+                ran_as: None,
                 cost: None,
                 point: None,
             };
@@ -3987,7 +3991,7 @@ mod reads {
                 .expect("a request");
             match socket::answer_or_defer(host, 1, &pending.request, &pending.peer).expect("answer")
             {
-                Answered::Now(reply) => pending.answer(reply),
+                Answered::Now(reply) => pending.answer(*reply),
                 Answered::Later(work) => {
                     threads.push(std::thread::spawn(move || pending.answer(work())));
                 }

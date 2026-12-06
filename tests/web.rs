@@ -1152,6 +1152,8 @@ fn private_world() -> World {
                 reason: format!("{MARK}-reason in {PATH}"),
                 overturned_to: None,
                 overturn_reason: String::new(),
+                outcome: None,
+                ran_as: None,
                 cost: Some(Cost::Medium),
                 point: Some(Point::Merge),
             },

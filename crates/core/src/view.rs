@@ -86,6 +86,56 @@ pub struct View {
     /// reply: the lists cost a reply one pointer.
     #[serde(flatten)]
     pub accounts: Box<Accounts>,
+    /// What came of the reviews and rulings, as the field `outcomes` of the
+    /// view's JSON; boxed like `accounts`.
+    #[serde(flatten)]
+    pub judged: Box<Judged>,
+}
+
+/// What came of the review verdicts and arbiter rulings, the part of a [`View`]
+/// that follows the accounts'.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Judged {
+    /// How many verdicts and rulings came to each outcome, by role and by the
+    /// `[[agent]]` the agent ran as, summed over every issue the daemon holds,
+    /// done ones too. Absent while none is settled, and in a view from a daemon
+    /// that does not count them.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub outcomes: Vec<OutcomeCount>,
+}
+
+/// How many verdicts (role reviewer) or rulings (role arbiter) by agents run as
+/// one `[[agent]]` came to one outcome.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OutcomeCount {
+    /// `reviewer` for a verdict, `arbiter` for a ruling.
+    pub role: String,
+    /// The `[[agent]]` id the agent ran as; null for a person's verdict or
+    /// ruling, and for an agent a person's or plan's setting made run something
+    /// else.
+    pub agent: Option<String>,
+    /// What came of them.
+    pub outcome: model::Outcome,
+    /// How many.
+    pub count: u64,
+}
+
+/// Every issue's outcome counts, summed by role, agent and outcome.
+fn outcomes(world: &World) -> Vec<OutcomeCount> {
+    let mut sums: BTreeMap<(model::Role, Option<&str>, model::Outcome), u64> = BTreeMap::new();
+    for c in world.issues.values().flat_map(|i| &i.outcomes) {
+        *sums
+            .entry((c.role, c.ran_as.as_deref(), c.outcome))
+            .or_default() += c.count;
+    }
+    sums.into_iter()
+        .map(|((role, agent, outcome), count)| OutcomeCount {
+            role: role.name().to_string(),
+            agent: agent.map(str::to_string),
+            outcome,
+            count,
+        })
+        .collect()
 }
 
 /// The accounts' part of a [`View`].
@@ -791,6 +841,9 @@ impl View {
                     })
                     .collect(),
             }),
+            judged: Box::new(Judged {
+                outcomes: outcomes(world),
+            }),
         }
     }
 }
@@ -1244,6 +1297,8 @@ mod tests {
                 reason: "the bells were rung by the book".into(),
                 overturned_to: None,
                 overturn_reason: String::new(),
+                outcome: None,
+                ran_as: None,
                 cost: Some(cost),
                 point: Some(point),
             },
@@ -1272,6 +1327,8 @@ mod tests {
                 reason: "it is easier to undo".into(),
                 overturned_to: None,
                 overturn_reason: String::new(),
+                outcome: None,
+                ran_as: None,
                 cost: Some(Cost::Low),
                 point: Some(Point::Merge),
             },
@@ -1487,6 +1544,8 @@ mod tests {
                     "the rope stays: it was checked".into(),
                 ],
                 states: vec![PointState::Resolved, PointState::Open],
+                outcome: None,
+                ran_as: None,
             },
             model::Review {
                 round: 2,
@@ -1495,6 +1554,8 @@ mod tests {
                 points: vec!["the rope is frayed".into()],
                 replies: vec!["a new rope is on order".into()],
                 states: vec![PointState::Open],
+                outcome: None,
+                ran_as: None,
             },
         ];
         // The addresses the tracker and code host give, put in after each batch.
@@ -1585,6 +1646,68 @@ mod tests {
         assert_eq!(json, SNAPSHOT);
         assert_eq!(
             serde_json::from_str::<View>(&json).expect("a view"),
+            view,
+            "it reads back"
+        );
+    }
+
+    #[test]
+    fn the_view_counts_outcomes_per_role_and_agent() {
+        let count = |role, ran_as: Option<&str>, outcome, count| model::OutcomeCount {
+            role,
+            ran_as: ran_as.map(str::to_string),
+            outcome,
+            count,
+        };
+        let mut w = world();
+        let none = BTreeMap::new();
+        assert!(View::new(&w, &none).judged.outcomes.is_empty());
+        assert!(
+            !serde_json::to_string(&View::new(&w, &none))
+                .expect("json")
+                .contains("outcomes"),
+            "a view with no counts has no outcomes key"
+        );
+        let ids: Vec<IssueId> = w.issues.keys().take(2).cloned().collect();
+        assert_eq!(ids.len(), 2, "two issues");
+        // One is done: its counts still show.
+        w.issues.get_mut(&ids[0]).expect("issue").stage = Stage::Done;
+        w.issues.get_mut(&ids[0]).expect("issue").outcomes = vec![
+            count(Role::Reviewer, Some("vimes"), model::Outcome::Merged, 2),
+            count(Role::Reviewer, Some("vimes"), model::Outcome::BorneOut, 1),
+            count(Role::Arbiter, Some("vetinari"), model::Outcome::Kept, 1),
+        ];
+        w.issues.get_mut(&ids[1]).expect("issue").outcomes = vec![
+            count(Role::Reviewer, Some("carrot"), model::Outcome::Merged, 1),
+            count(Role::Reviewer, Some("vimes"), model::Outcome::Merged, 1),
+            count(Role::Arbiter, None, model::Outcome::Overturned, 1),
+        ];
+        let view = View::new(&w, &none);
+        let shown: Vec<(&str, Option<&str>, model::Outcome, u64)> = view
+            .judged
+            .outcomes
+            .iter()
+            .map(|c| (c.role.as_str(), c.agent.as_deref(), c.outcome, c.count))
+            .collect();
+        assert_eq!(
+            shown,
+            [
+                ("reviewer", Some("carrot"), model::Outcome::Merged, 1),
+                ("reviewer", Some("vimes"), model::Outcome::Merged, 3),
+                ("reviewer", Some("vimes"), model::Outcome::BorneOut, 1),
+                ("arbiter", None, model::Outcome::Overturned, 1),
+                ("arbiter", Some("vetinari"), model::Outcome::Kept, 1),
+            ]
+        );
+        let json = serde_json::to_value(&view).expect("json");
+        assert_eq!(
+            json["outcomes"][1],
+            serde_json::json!({
+                "role": "reviewer", "agent": "vimes", "outcome": "merged", "count": 3
+            })
+        );
+        assert_eq!(
+            serde_json::from_value::<View>(json).expect("a view"),
             view,
             "it reads back"
         );

@@ -221,6 +221,13 @@ pub const KEYS: &[Key] = &[
     setting(
         Machine,
         "settings",
+        "variant",
+        "variant",
+        "the [[variant]] an agent runs: pieces of its instructions added, replaced or withheld for that agent alone",
+    ),
+    setting(
+        Machine,
+        "settings",
         "remind_after",
         "remind_after",
         "minutes an agent its issue waits on may sit idle before it is reminded",
@@ -448,6 +455,37 @@ pub const KEYS: &[Key] = &[
         "account",
         "folder",
         "the runtime's config folder for this account, a whole path",
+    ),
+    key(
+        Machine,
+        "variant",
+        "id",
+        "a short name the variant setting uses",
+    ),
+    key(
+        Machine,
+        "variant.piece",
+        "in",
+        "where the piece applies: config (the config folder of the session), work (the work folder) or brief (a passage of the stage brief)",
+    ),
+    key(
+        Machine,
+        "variant.piece",
+        "path",
+        "a path relative to that folder, or, for the brief, a passage: choices, notes, review, heard, project:ID, rules or end",
+    ),
+    key(Machine, "variant.piece", "do", "add, replace or withhold"),
+    key(
+        Machine,
+        "variant.piece",
+        "text",
+        "the text an add or replace puts in, inline; give this or from",
+    ),
+    key(
+        Machine,
+        "variant.piece",
+        "from",
+        "a whole path to a file on this machine whose text an add or replace puts in, read each time this file is read; give this or text",
     ),
     key(Machine, "agent", "id", "a short name the groups' roles use"),
     key(
@@ -1269,6 +1307,11 @@ pub struct AddAnswers {
     /// `--effort`, for a new agent.
     #[serde(default)]
     pub effort: Option<String>,
+    /// `--no-group`: the project joins no group, so the daemon reads it and
+    /// keeps its notes but starts no agent on it. Takes none of `--group`,
+    /// `--does`, `--agent`, `--runtime`, `--model` and `--effort`.
+    #[serde(default)]
+    pub no_group: bool,
 }
 
 /// Who a value from a project's own file is recorded as set by.

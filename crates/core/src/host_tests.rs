@@ -1431,6 +1431,8 @@ fn a_choice_recorded_gives_one_notice_with_the_question_and_the_option_taken() {
         reason: "steel keeps its tension".into(),
         overturned_to: None,
         overturn_reason: String::new(),
+        outcome: None,
+        ran_as: None,
         cost: None,
         point: None,
     };

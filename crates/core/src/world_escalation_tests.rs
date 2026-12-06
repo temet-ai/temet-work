@@ -650,6 +650,8 @@ fn an_arbiters_send_back_escalates_even_on_the_first_round() {
             reason: "the clock is still a minute slow".into(),
             overturned_to: None,
             overturn_reason: String::new(),
+            outcome: None,
+            ran_as: None,
             cost: None,
             point: None,
         },

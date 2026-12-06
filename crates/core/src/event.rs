@@ -352,6 +352,28 @@ pub enum Event {
         /// Its name.
         account: String,
     },
+    /// An agent just started ([`Event::AgentStarted`], in the same batch) runs
+    /// a corpus variant ([`crate::variants`]): the variant's id and, for each
+    /// piece, where, what and the digest of its text, never the text.
+    AgentVariant {
+        /// The agent.
+        agent: AgentId,
+        /// The variant it runs.
+        variant: crate::variants::VariantUsed,
+    },
+    /// The machine file declares a corpus variant, or changed one.
+    VariantSet {
+        /// Its name.
+        id: String,
+        /// The variant.
+        variant: crate::variants::Variant,
+    },
+    /// The machine file no longer declares a variant. No new agent starts
+    /// under it; one already running keeps it ([`crate::model::Agent::variant`]).
+    VariantRemoved {
+        /// Its name.
+        id: String,
+    },
     /// An agent's state changed.
     AgentChanged {
         /// The agent.
@@ -1008,6 +1030,9 @@ kinds!(
     AgentAccount,
     AccountSet,
     AccountRemoved,
+    AgentVariant,
+    VariantSet,
+    VariantRemoved,
     AgentChanged,
     AgentUsed,
     AgentNotStarted,

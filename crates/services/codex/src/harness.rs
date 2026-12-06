@@ -281,6 +281,177 @@ pub fn corpus(ask: &::harness::Ask) -> ::harness::Spec {
     }
 }
 
+/// A session of Codex that runs a corpus variant takes its config and work
+/// pieces ([`variant_edits`]).
+impl ::harness::Corpus for Codex {
+    fn id(&self) -> &'static str {
+        "codex"
+    }
+
+    /// The variant's `CODEX_HOME`: `config.toml` is a copy, so the trust step
+    /// and Codex write into the copy; `auth.json` is a link to the login
+    /// folder's, which Codex resolves when it refreshes the token; `sessions`
+    /// is the login folder's. The login folder is `CODEX_HOME` for an account,
+    /// else `~/.codex`.
+    fn corpus_layout(
+        &self,
+        base: &::harness::corpus::Base,
+    ) -> Result<::harness::corpus::Layout, String> {
+        let folder = base.folder_or(".codex");
+        Ok(::harness::corpus::Layout {
+            copy: vec![("config.toml".into(), folder.join("config.toml"))],
+            credentials: vec!["auth.json".into()],
+            credentials_missing: format!(
+                "the login folder {} has no auth.json: Codex keeps this login in the system \
+                 keyring, and a variant session needs it in a file; sign in again with \
+                 cli_auth_credentials_store = \"file\" in that folder's config.toml",
+                folder.display()
+            ),
+            sessions: vec!["sessions".into()],
+            base: folder,
+            ..::harness::corpus::Layout::default()
+        })
+    }
+
+    fn variant_edits(
+        &self,
+        layout: &::harness::corpus::Layout,
+        work_folder: Option<&Path>,
+        pieces: &[::harness::Piece],
+    ) -> Result<Vec<::harness::corpus::Edit>, String> {
+        variant_edits(layout, work_folder, pieces)
+    }
+}
+
+/// The edits a variant's pieces come to for Codex.
+///
+/// Config pieces are plain edits of the folder. Codex loads one global file
+/// from `CODEX_HOME`, the first of `AGENTS.override.md` and `AGENTS.md` that
+/// is not empty, and the project's `AGENTS.md` files from the work folder.
+/// A work piece on `AGENTS.md` therefore never changes the work folder:
+/// withholding or replacing it sets `project_doc_max_bytes = 0` in the variant's
+/// `config.toml`, which turns off every project doc (nested files, project
+/// overrides and fallback names too), and replacing or adding writes the
+/// replacement into the variant's `AGENTS.override.md`, after the global text
+/// the login folder gives, so it is loaded whichever file the login folder
+/// uses. `cli_auth_credentials_store = "file"` is set always, so Codex reads
+/// the linked `auth.json`, never a keyring entry keyed by the variant's folder.
+///
+/// A variant that changes the global file itself (a config piece on `AGENTS.md`
+/// or `AGENTS.override.md`) together with a work piece on `AGENTS.md` is
+/// refused: Codex loads only one of them, and a variant that needs both is two
+/// variants. So is a config piece that adds to or replaces `AGENTS.md` where
+/// the login folder's `AGENTS.override.md` is not empty, since Codex would never
+/// load it. Every other work path is refused.
+pub fn variant_edits(
+    layout: &::harness::corpus::Layout,
+    work_folder: Option<&Path>,
+    pieces: &[::harness::Piece],
+) -> Result<Vec<::harness::corpus::Edit>, String> {
+    use ::harness::corpus::{Edit, config_edits, read_optional};
+    use ::harness::{Do, Place};
+    let mut edits = config_edits(layout, pieces)?;
+    let global = |name: &str| read_optional(&layout.base.join(name));
+    let work: Vec<&::harness::Piece> = pieces.iter().filter(|p| p.place == Place::Work).collect();
+    let config_global = pieces.iter().find(|p| {
+        p.place == Place::Config && matches!(p.path.as_str(), "AGENTS.md" | "AGENTS.override.md")
+    });
+    if let Some(bad) = work.iter().find(|p| p.path != "AGENTS.md") {
+        return Err(format!(
+            "work piece {} {}: Codex reads only AGENTS.md from the work folder, and a variant \
+             carries no other path",
+            bad.action.word(),
+            bad.path
+        ));
+    }
+    if let (Some(work), Some(config)) = (work.first(), config_global) {
+        return Err(format!(
+            "work piece {} AGENTS.md and config piece {} {} cannot be in one variant: Codex loads \
+             only the first of AGENTS.override.md and AGENTS.md that is not empty from its \
+             home, and a variant that needs both is two variants",
+            work.action.word(),
+            config.action.word(),
+            config.path
+        ));
+    }
+    if let Some(config) = pieces
+        .iter()
+        .find(|p| p.place == Place::Config && p.path == "AGENTS.md" && p.action != Do::Withhold)
+        && !global("AGENTS.override.md")?.trim().is_empty()
+    {
+        return Err(format!(
+            "config piece {} AGENTS.md would never be loaded: the login folder's \
+             AGENTS.override.md is not empty, and Codex loads it first",
+            config.action.word()
+        ));
+    }
+    let mut no_project_docs = false;
+    for piece in &work {
+        if work_folder.is_none() {
+            return Err(format!(
+                "work piece {} AGENTS.md needs a work folder, and this agent has none",
+                piece.action.word()
+            ));
+        }
+        if piece.action != Do::Add {
+            no_project_docs = true;
+        }
+        if piece.action != Do::Withhold {
+            let held = if global("AGENTS.override.md")?.trim().is_empty() {
+                global("AGENTS.md")?
+            } else {
+                global("AGENTS.override.md")?
+            };
+            let text = piece.text.clone().unwrap_or_default();
+            let text = if held.trim().is_empty() {
+                text
+            } else {
+                format!("{}\n\n{text}", held.trim_end())
+            };
+            edits.push(Edit::Write {
+                path: "AGENTS.override.md".into(),
+                text,
+            });
+        }
+    }
+    let held = edits.iter().rev().find_map(|e| match e {
+        Edit::Write { path, text } if path == "config.toml" => Some(text.clone()),
+        Edit::Withhold { path } if path == "config.toml" => Some(String::new()),
+        _ => None,
+    });
+    let config = match held {
+        Some(text) => text,
+        None => layout
+            .copy
+            .iter()
+            .find(|(name, _)| name == "config.toml")
+            .map(|(_, from)| read_optional(from))
+            .transpose()?
+            .unwrap_or_default(),
+    };
+    edits.retain(|e| e.path() != "config.toml");
+    edits.push(Edit::Write {
+        path: "config.toml".into(),
+        text: with_corpus_config(&config, no_project_docs)?,
+    });
+    Ok(edits)
+}
+
+/// `config` with the keys a variant folder needs: Codex reads its sign-in from
+/// the file, and no project docs when `no_project_docs`. The file's comments
+/// and other keys stay.
+fn with_corpus_config(config: &str, no_project_docs: bool) -> Result<String, String> {
+    use toml_edit::{DocumentMut, value};
+    let mut doc: DocumentMut = config
+        .parse()
+        .map_err(|e| format!("config.toml is not TOML: {e}"))?;
+    doc["cli_auth_credentials_store"] = value("file");
+    if no_project_docs {
+        doc["project_doc_max_bytes"] = value(0);
+    }
+    Ok(doc.to_string())
+}
+
 /// Marks `folder` trusted in Codex's `config.toml` at `file`:
 /// `[projects."PATH"] trust_level = "trusted"`, with the folder as the system
 /// resolves it. Only that entry is touched: the file's comments and other keys
@@ -750,3 +921,6 @@ mod trust_tests {
         );
     }
 }
+
+#[cfg(test)]
+mod variant_tests;

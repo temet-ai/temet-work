@@ -66,7 +66,7 @@ without the app gets the list of commands that `temet-work help` prints.
 | `temet-work set TARGET [--role ROLE] KEY VALUE` | a person; a refiner for the task level of the issue it refines, except `runtime`, `runner`, `permission`, `review_rounds`, `ci`, `investigate`, `setup`, `brief`, `webhook_channel` and `notify`, which only a person sets; a refiner's `model` and `effort` are recorded for the author, and refused for another role. `runtime`, `model` and `effort` are taken for one issue only, since otherwise they come from the groups' agents. `--role` is for the settings that take a role (`docs/settings.md`, Roles) | any for a person; refining for a refiner |
 | `temet-work unset TARGET [--role ROLE] KEY` | the same, `--role` included | any for a person; refining for a refiner |
 | `temet-work settings TARGET [--role ROLE]` | anyone | any |
-| `temet-work add FOLDER\|REPOSITORY [--path PATH] [--id ID] [--authors N\|main] [--group GROUP] [--does STAGES] [--agent AGENT] [--runtime RUNTIME] [--model MODEL] [--effort EFFORT] [--print] [--config FILE]` | a person: adds a project whose repository exists. It reads what the repository says, asks for the rest, opens a pull request adding `.temet-work/config.toml` when the default branch has none, and writes the project's entry into the machine file (see "Adding a project"). It needs no daemon | no issue |
+| `temet-work add FOLDER\|REPOSITORY [--path PATH] [--id ID] [--authors N\|main] [--group GROUP] [--does STAGES] [--agent AGENT] [--runtime RUNTIME] [--model MODEL] [--effort EFFORT] [--no-group] [--print] [--config FILE]` | a person: adds a project whose repository exists. It reads what the repository says, asks for the rest, opens a pull request adding `.temet-work/config.toml` when the default branch has none, and writes the project's entry into the machine file (see "Adding a project"). It needs no daemon | no issue |
 | `temet-work new REPOSITORY [the flags of add]` | a person: makes the repository on the code host, commits `.temet-work/config.toml` in a new checkout as the repository's first commit and pushes it, and writes the machine entry (see "Adding a project"). It needs no daemon | no issue |
 | `temet-work check [--config FILE]` | anyone: reads the machine file and each project's own file, starts nothing, prints what would run, and names each value that is not true of this machine; exits 1 when it names one, and 2 on a wrong command line or a file it cannot read (see "Adding a project"). It needs no daemon | no issue |
 
@@ -432,7 +432,7 @@ running daemon applies the machine file when it is saved. Each of the three take
 ```
 temet-work add FOLDER|REPOSITORY [--path PATH] [--id ID] [--authors N|main] [--group GROUP]
     [--does STAGES] [--agent AGENT] [--runtime RUNTIME] [--model MODEL] [--effort EFFORT]
-    [--print] [--config FILE]
+    [--no-group] [--print] [--config FILE]
 ```
 
 The project is given as its checkout on this machine (`temet-work add /home/vimes/src/rota`)
@@ -473,6 +473,11 @@ last column:
 | `--runtime` | Which runtime runs the new agent? | `[[agent]] runtime`; for a new agent only | `claude` |
 | `--model` | Which model does it run? | `[[agent]] model`; for a new agent only | none |
 | `--effort` | How hard does it think? | `[[agent]] effort`; for a new agent whose runtime takes one, asked after the model. A runtime that takes none (gemini) is asked nothing, and its agent has no effort; `none` is refused for one that takes an effort | `high`, or the runtime's first effort when it takes no `high` |
+
+`--no-group` (`no_group` in the daemon's `add_project`) adds a project no group takes, for a
+repository TemeT drives: the daemon reads it and keeps its notes, starts no agent on it, and
+asks none of the group, stage, agent, runtime, model and effort questions, which it refuses
+together with the flag.
 
 `--id` gives the project's id. Left out, it is the last part of the repository's name, in
 lower case, and `add` does not ask for it. A machine file that lists that id already is
