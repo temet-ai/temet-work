@@ -109,6 +109,108 @@ fn enters(fake: &FakeRunner) -> usize {
 }
 
 #[test]
+fn unreachable_delivery_backs_off_despite_fresh_reports_then_pauses() {
+    let mut w = world(false);
+    let (mut part, mut fake) = started(&mut w);
+    let terminal = TerminalId(T1.into());
+    fake.fail_sends(RunnerError::Unreached("the clacks is down".into()));
+    carry_out_here(&mut part, &fix(), &w, 0);
+    let failed = |part: &Runners, attempts| {
+        let problem = part.problem().expect("a visible delivery failure");
+        assert!(problem.contains("author-1 on ankh#1"), "{problem}");
+        assert!(
+            problem.contains(&format!("failed {attempts} time(s)")),
+            "{problem}"
+        );
+        assert!(problem.contains("the clacks is down"), "{problem}");
+    };
+    failed(&part, 1);
+    fake.unblock(&terminal);
+    due_here(&mut part, &w, 1);
+    failed(&part, 1);
+    due_here(&mut part, &w, SEND_AGAIN_MS);
+    failed(&part, 2);
+    fake.unblock(&terminal);
+    due_here(&mut part, &w, 2 * SEND_AGAIN_MS);
+    failed(&part, 2);
+    due_here(&mut part, &w, 3 * SEND_AGAIN_MS);
+    failed(&part, 3);
+    assert!(
+        part.problem()
+            .expect("paused")
+            .contains("automatic delivery paused")
+    );
+    fake.unblock(&terminal);
+    due_here(&mut part, &w, 3_600_000);
+    failed(&part, 3);
+    assert_eq!(sends(&fake), 0);
+}
+
+#[test]
+fn a_busy_agent_waits_without_failing_and_hears_the_message_after_its_turn() {
+    let mut w = world(false);
+    let (mut part, mut fake) = started(&mut w);
+    let terminal = TerminalId(T1.into());
+    fake.work(&terminal);
+    due_applied(&mut part, &mut w, 0);
+    carry_out_here(&mut part, &fix(), &w, 0);
+    fake.work(&terminal);
+    due_applied(&mut part, &mut w, 1);
+    assert_eq!(sends(&fake), 0);
+    assert!(part.send_failures.is_empty());
+    fake.unblock(&terminal);
+    due_applied(&mut part, &mut w, 2);
+    assert_eq!(sends(&fake), 1);
+    assert!(part.send_failures.is_empty());
+}
+
+#[test]
+fn an_ambiguous_delivery_error_is_recorded_on_the_message_and_not_typed_again() {
+    let mut w = world(false);
+    let (mut part, mut fake) = started(&mut w);
+    w.apply(&Event::MessageSent {
+        message: temet_work_core::model::Message {
+            n: 1,
+            issue: issue(),
+            from: AgentId::new("reviewer-9"),
+            from_role: Role::Reviewer,
+            to: Role::Author,
+            text: "Why does the clock skip Hogswatch?".into(),
+            at: 0,
+            heard_by: None,
+            not_heard: None,
+        },
+    });
+    fake.fail_sends(RunnerError::Other("the answer was lost after send".into()));
+    let outcome = carry_out_here(
+        &mut part,
+        &Effect::Tell {
+            agent: AgentId::new("author-1"),
+            issue: issue(),
+            message: 1,
+        },
+        &w,
+        0,
+    );
+    let Outcome::Done { events, .. } = outcome else {
+        panic!("not settled");
+    };
+    assert!(
+        matches!(events.as_slice(), [Event::MessageNotHeard { issue: i, message: 1, why }]
+        if *i == issue() && why.contains("the answer was lost after send"))
+    );
+    for event in events {
+        w.apply(&event);
+    }
+    fake.unblock(&TerminalId(T1.into()));
+    due_here(&mut part, &w, 3_600_000);
+    let problem = part.problem().expect("delivery remains paused");
+    assert!(problem.contains("failed 1 time(s)"), "{problem}");
+    assert!(problem.contains("automatic delivery paused"), "{problem}");
+    assert_eq!(sends(&fake), 0);
+}
+
+#[test]
 fn a_draft_holds_the_message_and_the_third_hold_in_a_row_is_a_problem() {
     let mut w = world(true);
     let (mut part, mut fake) = started(&mut w);
@@ -123,17 +225,22 @@ fn a_draft_holds_the_message_and_the_third_hold_in_a_row_is_a_problem() {
     );
     let second = due_here(&mut part, &w, SEND_AGAIN_MS);
     assert_eq!((second.events, second.problem), (vec![], None));
-    let third = due_here(&mut part, &w, 2 * SEND_AGAIN_MS);
+    let third = due_here(&mut part, &w, 3 * SEND_AGAIN_MS);
     assert_eq!(third.events, vec![]);
     assert_eq!(
         third.problem.as_deref(),
-        Some("author-1: input box holds unsent text")
+        Some(
+            "author-1 on ankh#1: input box holds unsent text; automatic input checks paused after 3 holds; send the draft or restart the agent"
+        )
     );
     assert_eq!(typed(&fake), vec![], "nothing was typed");
 
     // The person sends or clears their text: the message goes, and the line with it.
     fake.show_input(&t1, Some(""));
-    let sent = due_here(&mut part, &w, 3 * SEND_AGAIN_MS);
+    fake.work(&t1);
+    due_here(&mut part, &w, 4 * SEND_AGAIN_MS);
+    fake.unblock(&t1);
+    let sent = due_here(&mut part, &w, 4 * SEND_AGAIN_MS + 1);
     assert_eq!(
         sent.events,
         vec![Event::Told {
@@ -155,10 +262,12 @@ fn an_open_dialog_holds_the_message_and_is_listed_with_its_reason() {
     );
     carry_out_here(&mut part, &fix(), &w, 0);
     due_here(&mut part, &w, SEND_AGAIN_MS);
-    let third = due_here(&mut part, &w, 2 * SEND_AGAIN_MS);
+    let third = due_here(&mut part, &w, 3 * SEND_AGAIN_MS);
     assert_eq!(
         third.problem.as_deref(),
-        Some("author-1: an update dialog is open")
+        Some(
+            "author-1 on ankh#1: an update dialog is open; automatic input checks paused after 3 holds; send the draft or restart the agent"
+        )
     );
     assert_eq!(typed(&fake), vec![]);
 }
@@ -314,11 +423,13 @@ fn a_held_continue_is_no_problem_once_a_person_sends_the_box_and_the_agent_works
     let due = nov27(17, 41);
     let mut problem = None;
     for n in 0..u64::from(deliver::HOLD_POLLS) {
-        problem = due_applied(&mut part, &mut w, due + n * SEND_AGAIN_MS);
+        problem = due_applied(&mut part, &mut w, due + ((1 << n) - 1) * SEND_AGAIN_MS);
     }
     assert_eq!(
         problem.as_deref(),
-        Some("author-1: input box holds unsent text"),
+        Some(
+            "author-1 on ankh#1: input box holds unsent text; automatic input checks paused after 3 holds; send the draft or restart the agent"
+        ),
         "the continue was held each time"
     );
     assert_eq!(typed(&fake), vec![], "no continue was typed");

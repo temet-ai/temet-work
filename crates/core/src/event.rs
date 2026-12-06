@@ -536,8 +536,8 @@ pub enum Event {
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         resumed: bool,
     },
-    /// A message cannot reach its role: the session resumed to hear it could
-    /// not be resumed, for the reason given. No fresh agent starts in its place.
+    /// A message cannot reach its role: its resume or delivery failed, for the
+    /// reason given. No fresh agent starts in its place.
     MessageNotHeard {
         /// The issue.
         issue: IssueId,
