@@ -1398,6 +1398,29 @@ mod tests {
     }
 
     #[test]
+    fn tell_is_an_act_tool_and_preserves_the_sender_and_message() {
+        assert!(names(Level::Act).contains(&"tell".into()));
+        assert!(!names(Level::Read).contains(&"tell".into()));
+        let args =
+            json!({"issue": "watch#12", "role": "author", "text": "Does the rota cover the Yard?"});
+        let mut sent = Vec::new();
+        let answer = call(Level::Read, "tell", args.clone(), &mut sent);
+        assert_eq!(answer["result"]["isError"], true);
+        assert!(sent.is_empty());
+        call(Level::Act, "tell", args, &mut sent);
+        assert_eq!(sent.len(), 1);
+        assert_eq!(sent[0].by, Some(AgentId::new("reviewer-1")));
+        assert_eq!(
+            sent[0].command,
+            Command::Tell {
+                issue: IssueId::new("watch", "12"),
+                role: "author".into(),
+                text: "Does the rota cover the Yard?".into(),
+            }
+        );
+    }
+
+    #[test]
     fn set_and_unset_are_offered_only_at_the_act_level() {
         let read = names(Level::Read);
         assert!(read.contains(&"settings".to_string()));

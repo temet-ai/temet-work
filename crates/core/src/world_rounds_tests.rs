@@ -61,9 +61,14 @@ fn a_reviewer_lost_while_its_author_fixed_is_resumed_for_the_next_round() {
     let resume = launch_of(&w, Role::Reviewer, None)
         .resume
         .expect("reviewer-1's session is resumed");
-    assert_eq!((resume.from, resume.session_id.as_str()), (agent("reviewer-1"), SESSION));
+    assert_eq!(
+        (resume.from, resume.session_id.as_str()),
+        (agent("reviewer-1"), SESSION)
+    );
     assert!(
-        resume.message.starts_with("The author pushed fixes for watch#12; this is review round 2."),
+        resume
+            .message
+            .starts_with("The author pushed fixes for watch#12; this is review round 2."),
         "its first prompt is the next round's text: {}",
         resume.message
     );
@@ -80,7 +85,9 @@ fn an_author_whose_context_was_renewed_starts_fresh_and_one_that_ended_otherwise
         .resume
         .expect("an author that ended between rounds is resumed");
     assert!(
-        resume.message.starts_with("Review round 1 blocked watch#12. Fix each of its points:")
+        resume
+            .message
+            .starts_with("Review round 1 blocked watch#12. Fix each of its points:")
             && resume.message.contains("Sam Vimes is missing"),
         "its first prompt is the fixes: {}",
         resume.message
@@ -134,9 +141,12 @@ fn an_author_a_person_stopped_starts_fresh() {
     let (mut w, _) = in_review();
     block_round_1(&mut w);
     let stop = w
-        .events(None, &Command::Stop {
-            agent: agent("author-1"),
-        })
+        .events(
+            None,
+            &Command::Stop {
+                agent: agent("author-1"),
+            },
+        )
         .expect("a person's stop");
     for e in stop {
         w.apply(&e);
@@ -144,4 +154,17 @@ fn an_author_a_person_stopped_starts_fresh() {
     w.apply(&ended("author-1"));
     w.apply(&Event::IssueStartedByPerson { issue: watch_12() });
     assert_eq!(launch_of(&w, Role::Author, Some("w1")).resume, None);
+}
+
+#[test]
+fn unassigning_the_latest_reviewer_does_not_resume_an_older_one() {
+    let (mut w, _) = in_review();
+    w.apply(&ended("reviewer-1"));
+    w.apply(&crate::tell::tests::started("reviewer-2", Role::Reviewer));
+    w.apply(&Event::Unassigned {
+        issue: watch_12(),
+        agent: agent("reviewer-2"),
+    });
+    w.apply(&ended("reviewer-2"));
+    assert_eq!(launch_of(&w, Role::Reviewer, None).resume, None);
 }

@@ -1237,7 +1237,7 @@ impl Runners {
         for a in world
             .agents
             .values()
-            .filter(|a| world.waiting_on(a) && world.looks_after(&a.id))
+            .filter(|a| world.reminds(a) && world.looks_after(&a.id))
         {
             let before = counts.remove(&a.id.0);
             work.extend(self.remind_one(world, a, before, seen, now_ms, next));
@@ -2289,8 +2289,14 @@ impl Runners {
         let lost = (agent.clone(), machine.clone());
         let work = Work::blocking_or(
             move || {
-                let (result, resumed) =
-                    start_terminal(&held, &agent, &start, before.as_ref(), resume.as_ref(), fresh);
+                let (result, resumed) = start_terminal(
+                    &held,
+                    &agent,
+                    &start,
+                    before.as_ref(),
+                    resume.as_ref(),
+                    fresh,
+                );
                 Called::Started {
                     agent,
                     runner: chosen,
@@ -2759,7 +2765,7 @@ impl Runners {
         let stop = world
             .agents
             .get(&id)
-            .filter(|a| world.waiting_on(a))
+            .filter(|a| world.reminds(a))
             .and_then(|a| {
                 let before = self.counts.remove(&id.0);
                 self.remind_one(world, a, before, &seen, seen_ms, &mut Next::after(seen_ms))
@@ -3913,7 +3919,10 @@ impl Part for Runners {
                 if let (Some((_, _, hears)), Some(Err(why)), Some(issue)) =
                     (resuming, resumed, issue)
                     && !hears.is_empty()
-                    && let Outcome::Done { mut events, effects } = outcome
+                    && let Outcome::Done {
+                        mut events,
+                        effects,
+                    } = outcome
                 {
                     events.extend(not_heard(&issue, &hears, &why));
                     return Outcome::Done { events, effects };
@@ -5818,11 +5827,16 @@ mod tests {
         assert_eq!(due_here(&mut part, &w, 0).events, vec![]);
         assert_eq!(
             due_here(&mut part, &w, 60_000).events,
-            vec![Event::AgentChanged {
-                agent,
-                state: AgentState::Ended,
-                lost: false,
-            }]
+            vec![
+                Event::StoppedAfterReminders {
+                    agent: agent.clone(),
+                },
+                Event::AgentChanged {
+                    agent,
+                    state: AgentState::Ended,
+                    lost: false,
+                },
+            ]
         );
     }
 

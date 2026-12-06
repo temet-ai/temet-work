@@ -178,15 +178,16 @@ after that many the daemon stops starting that role and lists the issue as a pro
 of its own that says their programs were lost. Like the three, a lost end counts only while the
 issue waited on the agent.
 
-The agent that takes a lost one's place carries on its session when it can, so it keeps what the
-lost one had read, tried and decided (`World::resume_of`). The core decides it, and puts the
-lost agent and its session id on the launch (`Launch::resume`) with a short message saying the
-program was lost and to carry on: the lost agent ended while its issue waited on it, its session
-id is known, the new agent runs on the same machine, in the same work folder (or readers'
-folder) and with the same runtime and model, the stage needs nothing the session has not heard
-(the fixes, a new round, a moved agent's brief), and it is not a resumed agent lost again within
-five minutes of its own start (`RESUME_LOST_WITHIN_MS`). An agent whose terminal never ran is
-passed over, unless it was itself a resume. The harness part turns the launch into the fresh
+An agent replacing a lost session resumes it when possible (`World::resume_of`).
+An author or reviewer that ended between rounds also resumes for the next fix or review.
+The launch keeps the prior agent and session id (`Launch::resume`), on the same machine,
+in the same work folder or readers' folder, with the same runtime and model. Its first
+prompt is the fixes or next round a running agent would hear; otherwise it says to
+continue the interrupted work. A person's stop, move, unassignment or send to a refiner,
+a stop after the last reminder, and a renewed context all require a fresh session.
+An agent whose terminal never ran is passed over unless it was itself a failed resume.
+A resumed session that ends again within five minutes of starting is not resumed again
+(`RESUME_LOST_WITHIN_MS`). The harness part turns the launch into the fresh
 program, as always, and, when the runtime resumes sessions, the program that resumes it and the
 check that must pass first (`ResumeRun::Try`): `claude --resume ID --permission-mode P [--model
 M] [--effort E] MESSAGE`, or `codex resume <permission flags> [--model M] [-c
@@ -200,8 +201,20 @@ started (`AgentNotStarted`), so the next start is fresh and the end counts towar
 resumed agent is a new agent, with its own id and secret, under the lost one's session id; a
 loss of it counts toward the lost limit like any other. Claude Code is given its session id at
 the start; Codex is not, so the runner part logs the id its reader finds in the agent's rollout
-once (`SessionFound`), and a Codex agent lost before that starts fresh. The daemon
-also asks again for a merge that was lost; the code-host part does not repeat a merge
+once (`SessionFound`), and a Codex agent lost before that starts fresh.
+
+A `tell` records `MessageSent` on the issue. The runner queues it until the recipient's
+turn ends and records `MessageHeard`; a failed resume records `MessageNotHeard`.
+After each batch the core retries deliveries that have not been recorded, including
+after a daemon restart. A delivery to a role with no running agent resumes its last
+session with the pending messages. It never falls back to a fresh session that has
+none of that role's context. The refiner is still stopped after its plan; a question
+can bring its session back temporarily. Such an agent is marked `called`, consumes no
+start when it ends, and is stopped after answering with no message left to hear.
+A message changes no stage. Reminders pause while a teammate works on an unanswered
+message, without changing crash retry accounting.
+
+The daemon also asks again for a merge that was lost; the code-host part does not repeat a merge
 already done or running. An agent its
 issue waits on that sits idle is reminded after ten minutes and again after twenty, and its session
 is stopped after thirty so a fresh one takes over. An agent counts as idle for these reminders and

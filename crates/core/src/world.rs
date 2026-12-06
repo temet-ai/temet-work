@@ -958,7 +958,9 @@ impl World {
                 let called = issue
                     .as_ref()
                     .and_then(|id| self.issues.get(id))
-                    .is_some_and(|i| !self.needs(i, *role) && !self.unheard(&i.id, *role).is_empty());
+                    .is_some_and(|i| {
+                        !self.needs(i, *role) && !self.unheard(&i.id, *role).is_empty()
+                    });
                 let held = match issue.as_ref().and_then(|id| self.issues.get(id)) {
                     _ if *role != Role::Author => Vec::new(),
                     Some(i) if folder.is_none() || *folder == i.folder => {
@@ -2416,11 +2418,6 @@ impl World {
         if agent.unassigned {
             return false;
         }
-        // It asked another agent of its issue something, and that one is
-        // working on it: the wait is not its own.
-        if self.awaits_answer(agent) {
-            return false;
-        }
         // A held daemon pushes no agent of a paused issue, nor an investigator:
         // one at work finishes its turn, and none is reminded into another or
         // stopped for sitting idle, since a person may be talking to it in its
@@ -2950,14 +2947,20 @@ impl World {
         let mut of_role: Vec<&Agent> = self
             .agents
             .values()
-            .filter(|a| a.issue.as_ref() == Some(issue) && a.role == role && !a.unassigned)
+            .filter(|a| a.issue.as_ref() == Some(issue) && a.role == role)
             .collect();
         of_role.sort_by_key(|a| a.started);
         let last = of_role
             .into_iter()
             .rev()
             .find(|a| !a.not_started || a.resumed_from.is_some())?;
-        if last.not_started || self.before_move(last) {
+        if last.not_started
+            || last.unassigned
+            || self.before_move(last)
+            || self.person_stops.contains_key(&last.id)
+            || last.stopped_idle
+            || self.renewed_past(last)
+        {
             return None;
         }
         let i = self.issues.get(issue)?;

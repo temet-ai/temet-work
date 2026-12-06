@@ -388,6 +388,7 @@ fn index(c: &Command) -> usize {
         Command::GiveLease { .. } => 54,
         Command::Leases { .. } => 55,
         Command::Depend { .. } => 56,
+        Command::Tell { .. } => 57,
     }
 }
 
@@ -660,6 +661,11 @@ fn commands() -> Vec<Command> {
         Command::Depend {
             issue: issue(),
             on: vec![IssueId::new("watch", "1")],
+        },
+        Command::Tell {
+            issue: issue(),
+            role: "author".into(),
+            text: "Does the rota cover Pseudopolis Yard?".into(),
         },
     ]
 }

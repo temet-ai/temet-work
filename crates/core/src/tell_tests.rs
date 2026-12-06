@@ -160,14 +160,10 @@ fn tell(role: &str, text: &str) -> Command {
 
 /// What `by` telling `role` `text` logs, applied to `w` and added to `log`,
 /// with the effects it led to.
-fn told(
-    w: &mut World,
-    log: &mut Vec<Event>,
-    by: &str,
-    role: &str,
-    text: &str,
-) -> Vec<Effect> {
-    let events = w.events(Some(&agent(by)), &tell(role, text)).expect("a tell");
+fn told(w: &mut World, log: &mut Vec<Event>, by: &str, role: &str, text: &str) -> Vec<Effect> {
+    let events = w
+        .events(Some(&agent(by)), &tell(role, text))
+        .expect("a tell");
     let mut effects = Vec::new();
     for e in events {
         effects.extend(w.apply(&e));
@@ -295,11 +291,14 @@ fn a_tell_to_the_refiner_after_its_plan_resumes_its_session_and_stops_it_after_i
     heard(&mut w, &mut log, 1, "refiner-2", true);
     let refiner = &w.agents[&agent("refiner-2")];
     assert!(refiner.called);
-    assert!(!w.waiting_on(refiner), "nothing waits on it, so nothing reminds it");
     assert!(
-        !w.missing()
-            .start
-            .contains(&Effect::StopAgent { agent: agent("refiner-2") }),
+        !w.waiting_on(refiner),
+        "nothing waits on it, so nothing reminds it"
+    );
+    assert!(
+        !w.missing().start.contains(&Effect::StopAgent {
+            agent: agent("refiner-2")
+        }),
         "it is not stopped before its turn"
     );
     assert!(w.apply(&working("refiner-2")).is_empty());
@@ -329,11 +328,23 @@ fn a_tell_to_the_refiner_after_its_plan_resumes_its_session_and_stops_it_after_i
 #[test]
 fn a_called_agent_with_another_message_waiting_is_not_stopped() {
     let (mut w, mut log) = in_review();
-    told(&mut w, &mut log, "reviewer-1", "refiner", "Is Pseudopolis Yard in?");
+    told(
+        &mut w,
+        &mut log,
+        "reviewer-1",
+        "refiner",
+        "Is Pseudopolis Yard in?",
+    );
     w.apply(&started("refiner-2", Role::Refiner));
     heard(&mut w, &mut log, 1, "refiner-2", true);
     w.apply(&working("refiner-2"));
-    let effects = told(&mut w, &mut log, "author-1", "refiner", "And the Dolly Sisters?");
+    let effects = told(
+        &mut w,
+        &mut log,
+        "author-1",
+        "refiner",
+        "And the Dolly Sisters?",
+    );
     assert_eq!(
         effects,
         vec![Effect::Tell {
@@ -360,7 +371,10 @@ fn a_called_agent_with_another_message_waiting_is_not_stopped() {
 fn a_tell_to_a_role_whose_last_agent_resumes_nothing_is_refused_with_why() {
     let (w, _) = in_review_with("gamma");
     let why = w
-        .events(Some(&agent("reviewer-1")), &tell("refiner", "Is the Yard in?"))
+        .events(
+            Some(&agent("reviewer-1")),
+            &tell("refiner", "Is the Yard in?"),
+        )
         .expect_err("refused");
     assert!(
         why.contains("refiner-1 ran on gamma, which resumes no session")
@@ -388,7 +402,10 @@ fn a_tell_from_a_person_another_issues_agent_or_an_investigator_is_refused() {
     });
     w.apply(&started_on("refiner-7", Role::Refiner, &thirteen, "alpha"));
     let why = w
-        .events(Some(&agent("refiner-7")), &tell("author", "Lend me the folder"))
+        .events(
+            Some(&agent("refiner-7")),
+            &tell("author", "Lend me the folder"),
+        )
         .expect_err("another issue's agent is refused");
     assert!(
         why.contains("refiner-7 works on watch#13")
@@ -409,7 +426,10 @@ fn a_tell_from_a_person_another_issues_agent_or_an_investigator_is_refused() {
         session_id: None,
     });
     let why = w
-        .events(Some(&agent("investigator-1")), &tell("author", "What next?"))
+        .events(
+            Some(&agent("investigator-1")),
+            &tell("author", "What next?"),
+        )
         .expect_err("an investigator is refused");
     assert!(why.contains("investigator-1 works on no issue"), "{why}");
 
@@ -424,23 +444,110 @@ fn an_agent_waiting_on_an_answer_is_not_reminded_while_the_one_it_asked_works() 
     let (mut w, mut log) = in_review();
     w.apply(&working("reviewer-1"));
     w.apply(&state("reviewer-1", AgentState::Idle));
-    assert!(w.waiting_on(&w.agents[&agent("reviewer-1")]), "idle in its round");
-    told(&mut w, &mut log, "reviewer-1", "author", "Which test covers the night shift?");
+    assert!(
+        w.reminds(&w.agents[&agent("reviewer-1")]),
+        "idle in its round"
+    );
+    told(
+        &mut w,
+        &mut log,
+        "reviewer-1",
+        "author",
+        "Which test covers the night shift?",
+    );
     w.apply(&working("author-1"));
     assert!(
-        !w.waiting_on(&w.agents[&agent("reviewer-1")]),
+        !w.reminds(&w.agents[&agent("reviewer-1")]),
         "not reminded while the author works on its question"
+    );
+    // Waiting for an answer changes reminders, not crash recovery or limits.
+    let mut lost = w.clone();
+    lost.apply(&Event::AgentChanged {
+        agent: agent("reviewer-1"),
+        state: AgentState::Ended,
+        lost: true,
+    });
+    assert!(lost.agents[&agent("reviewer-1")].lost_waited_on);
+    assert!(
+        lost.launch(&GroupId::new("watch"), Role::Reviewer, &watch_12(), None)
+            .unwrap()
+            .resume
+            .is_some()
     );
     w.apply(&state("author-1", AgentState::Idle));
     assert!(
-        w.waiting_on(&w.agents[&agent("reviewer-1")]),
+        w.reminds(&w.agents[&agent("reviewer-1")]),
         "the author stopped without an answer: the reminders start again"
     );
     w.apply(&working("author-1"));
-    told(&mut w, &mut log, "author-1", "reviewer", "tests/rota.rs, night_shift_rotates");
+    told(
+        &mut w,
+        &mut log,
+        "author-1",
+        "reviewer",
+        "tests/rota.rs, night_shift_rotates",
+    );
     heard(&mut w, &mut log, 2, "reviewer-1", false);
     assert!(
-        w.waiting_on(&w.agents[&agent("reviewer-1")]),
+        w.reminds(&w.agents[&agent("reviewer-1")]),
         "the answer reached it, so its reminders start again though the author works on"
+    );
+}
+
+#[test]
+fn a_message_is_not_silently_queued_when_the_issue_cannot_deliver_it() {
+    let (mut w, _) = in_review();
+    w.issues.get_mut(&watch_12()).unwrap().stage = Stage::Done;
+    assert!(
+        w.events(
+            Some(&agent("reviewer-1")),
+            &tell("author", "Is the rota done?")
+        )
+        .unwrap_err()
+        .contains("is done")
+    );
+
+    let (mut w, _) = in_review();
+    for e in w
+        .events(
+            None,
+            &Command::Stop {
+                agent: agent("author-1"),
+            },
+        )
+        .unwrap()
+    {
+        w.apply(&e);
+    }
+    w.apply(&ended("author-1"));
+    assert!(
+        w.events(
+            Some(&agent("reviewer-1")),
+            &tell("author", "Is the rota done?")
+        )
+        .unwrap_err()
+        .contains("a person stopped")
+    );
+}
+
+#[test]
+fn pending_messages_fit_the_resume_prompt_and_the_rest_remain_queued() {
+    let (mut w, mut log) = in_review();
+    let full = "a".repeat(super::MESSAGE_BYTES);
+    for _ in 0..2 {
+        told(&mut w, &mut log, "reviewer-1", "refiner", &full);
+    }
+    let resume = w
+        .launch(&GroupId::new("watch"), Role::Refiner, &watch_12(), None)
+        .unwrap()
+        .resume
+        .unwrap();
+    assert!(resume.message.len() <= crate::fit::LIMIT);
+    assert_eq!(resume.messages, [1]);
+    assert_eq!(w.unheard(&watch_12(), Role::Refiner).len(), 2);
+    assert!(
+        w.events(Some(&agent("reviewer-1")), &tell("refiner", &(full + "a")))
+            .unwrap_err()
+            .contains("shorter message")
     );
 }

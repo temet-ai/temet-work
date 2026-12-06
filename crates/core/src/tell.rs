@@ -10,14 +10,21 @@
 use crate::command::Command;
 use crate::effect::Effect;
 use crate::ids::{AgentId, FolderId, IssueId, MachineId};
-use crate::model::{Agent, AgentState, Issue, Message, NOTE_BYTES, Role, Stage};
+use crate::model::{Agent, AgentState, Issue, Message, Role, Stage};
 use crate::text::clean;
 use crate::world::World;
+
+/// A message may become a resumed session's first prompt, one process
+/// argument. Leave room for its sender and reply instructions below the
+/// same 100 KiB budget as the other briefs. Longer findings belong in notes.
+const MESSAGE_BYTES: usize = 64 * 1024;
 
 impl World {
     /// The messages sent on `issue`, oldest first.
     pub fn messages_on(&self, issue: &IssueId) -> &[Message] {
-        self.issues.get(issue).map_or(&[], |i| i.messages.as_slice())
+        self.issues
+            .get(issue)
+            .map_or(&[], |i| i.messages.as_slice())
     }
 
     /// Message `n` of `issue`.
@@ -88,6 +95,11 @@ impl World {
         let Some(i) = self.issues.get(issue) else {
             return Err(format!("there is no issue {issue}"));
         };
+        if i.stage == Stage::Done {
+            return Err(format!(
+                "{issue} is done, so its agents receive no new messages"
+            ));
+        }
         if let Some(why) = self.moved_past(agent, "tell") {
             return Err(why);
         }
@@ -110,9 +122,9 @@ impl World {
                 "tell for {issue} has no text: give the message on standard input"
             ));
         }
-        if text.len() > NOTE_BYTES {
+        if text.len() > MESSAGE_BYTES {
             return Err(format!(
-                "the message is {} bytes, over the {NOTE_BYTES} a message may hold",
+                "the message is {} bytes, over the {MESSAGE_BYTES} a message may hold; write the full finding as a note and send a shorter message",
                 text.len()
             ));
         }
@@ -127,6 +139,12 @@ impl World {
             }
             // It hears it once its turn ends.
             Some(_) => {}
+            None if self.stopped_issues.contains_key(issue) => {
+                return Err(format!(
+                    "a person stopped {issue}, so no {} starts to hear a message; write a note instead: temet-work note {issue} --kind finding -",
+                    to.name()
+                ));
+            }
             // The loop starts one, which hears it once it runs.
             None if self.needs(i, to) => {}
             None => {
@@ -231,7 +249,11 @@ impl World {
     /// run: `last`'s work folder for an author, while it is still a folder of
     /// this daemon's, else the readers' folder of the issue's project.
     fn call_place(&self, issue: &Issue, last: &Agent) -> (MachineId, Option<FolderId>) {
-        match last.folder.as_ref().and_then(|f| self.folders.get(f).map(|x| (f, x))) {
+        match last
+            .folder
+            .as_ref()
+            .and_then(|f| self.folders.get(f).map(|x| (f, x)))
+        {
             Some((id, f)) => (f.machine.clone(), Some(id.clone())),
             None if last.role == Role::Author => (MachineId::new(crate::world::LOCAL), None),
             None => (self.reader_place(issue, last.role).0, None),
@@ -240,7 +262,8 @@ impl World {
 
     /// The session the next agent of `role` on `issue` resumes to hear the
     /// messages waiting for the role, when none of it runs and its stage needs
-    /// none; its first prompt holds every such message, oldest first. `None`
+    /// none; its first prompt holds the oldest message, and the rest queue
+    /// for later turns, keeping the first prompt within its byte budget. `None`
     /// when there is no such message, or the session cannot be resumed where
     /// the agent is to start (`machine`, `folder`).
     pub fn call_resume(
@@ -254,7 +277,8 @@ impl World {
         if self.needs(i, role) || self.running(issue, role).is_some() {
             return None;
         }
-        let unheard = self.unheard(issue, role);
+        let mut unheard = self.unheard(issue, role);
+        unheard.truncate(1);
         if unheard.is_empty() {
             return None;
         }
@@ -329,28 +353,32 @@ impl World {
     /// Whether `agent` waits on an answer from another agent of its issue: a
     /// message it sent has had no message back from that role that reached it,
     /// and the agent of that role is working. Nothing reminds it meanwhile
-    /// ([`Self::waiting_on`]); once the answer reaches it, or the one it asked
+    /// ([`Self::reminds`]); once the answer reaches it, or the one it asked
     /// stops working, its reminders start again.
     pub fn awaits_answer(&self, agent: &Agent) -> bool {
         let Some(issue) = &agent.issue else {
             return false;
         };
         let messages = self.messages_on(issue);
-        messages
-            .iter()
-            .filter(|q| q.from == agent.id)
-            .any(|q| {
-                let answered = messages.iter().any(|r| {
-                    r.n > q.n
-                        && r.from_role == q.to
-                        && r.to == agent.role
-                        && r.heard_by.as_ref() == Some(&agent.id)
-                });
-                !answered
-                    && self
-                        .running(issue, q.to)
-                        .is_some_and(|b| matches!(b.state, AgentState::Working { .. }))
-            })
+        messages.iter().filter(|q| q.from == agent.id).any(|q| {
+            let answered = messages.iter().any(|r| {
+                r.n > q.n
+                    && r.from_role == q.to
+                    && r.to == agent.role
+                    && r.heard_by.as_ref() == Some(&agent.id)
+            });
+            !answered
+                && self
+                    .running(issue, q.to)
+                    .is_some_and(|b| matches!(b.state, AgentState::Working { .. }))
+        })
+    }
+
+    /// Reminders pause while another agent works on the answer. The issue
+    /// still waits for this agent's step, so a crash retains its normal
+    /// retry accounting and can resume the session.
+    pub fn reminds(&self, agent: &Agent) -> bool {
+        self.waiting_on(agent) && !self.awaits_answer(agent)
     }
 
     /// Whether `agent`, started to hear a message ([`Agent::called`]), has done
@@ -362,7 +390,9 @@ impl World {
             && agent.state == AgentState::Idle
             && agent.worked_since_heard
             && agent.issue.as_ref().is_some_and(|id| {
-                self.issues.get(id).is_some_and(|i| !self.needs(i, agent.role))
+                self.issues
+                    .get(id)
+                    .is_some_and(|i| !self.needs(i, agent.role))
                     && self.unheard(id, agent.role).is_empty()
             })
     }

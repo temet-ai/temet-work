@@ -1207,12 +1207,21 @@ pub fn sent(world: &World, message: &crate::model::Message) -> String {
     let role = message.to.name();
     let to = match world.running(issue, message.to) {
         Some(a) => format!("{}, the {role}, once its turn ends", a.id),
-        None if world.issues.get(issue).is_some_and(|i| world.needs(i, message.to)) => {
+        None if world
+            .issues
+            .get(issue)
+            .is_some_and(|i| world.needs(i, message.to)) =>
+        {
             format!("the {role} the loop starts next, once it runs")
         }
         None => world.call_of(issue, message.to).map_or_else(
             |_| format!("the {role}"),
-            |last| format!("the {role}, in {}'s session, which is resumed to read it", last.id),
+            |last| {
+                format!(
+                    "the {role}, in {}'s session, which is resumed to read it",
+                    last.id
+                )
+            },
         ),
     };
     format!("message {} on {issue} is sent; it reaches {to}", message.n)

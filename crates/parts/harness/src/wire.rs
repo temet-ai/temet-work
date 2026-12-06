@@ -24,8 +24,9 @@ pub const MINOR: u32 = 2;
 
 /// The trait methods no request names: the runtime's id; whether it is the
 /// build's default, which the build decides; and its input box check, a
-/// function the part that runs terminals calls on a screen's text.
-pub const IN_PROCESS: &[&str] = &["id", "is_default", "input_check"];
+/// function the part that runs terminals calls on a screen's text; and the
+/// resume capability derived from `has_session_program`.
+pub const IN_PROCESS: &[&str] = &["id", "is_default", "input_check", "resumes"];
 
 /// A call to a runtime, by its method's name.
 #[derive(

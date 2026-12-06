@@ -162,11 +162,10 @@ pub struct Launch {
     pub folder: Option<crate::ids::FolderId>,
     /// What it is told.
     pub brief: Brief,
-    /// The session of an agent whose program was lost, which this agent is to
-    /// carry on in its place, when the loop chose to resume it
-    /// ([`crate::World::resume_of`]). The brief is whole all the same, so a
-    /// runtime or a check that cannot resume the session starts the agent fresh
-    /// with nothing lost.
+    /// The earlier session this agent carries on, for interrupted work, a
+    /// later round or a message ([`crate::World::resume_for`]). The full brief
+    /// allows a fresh start if a work resume fails. A message-only resume
+    /// requires that session and never starts fresh.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub resume: Option<Resume>,
     /// The account it starts under, with the folder its runtime keeps that
@@ -187,12 +186,12 @@ pub struct Launch {
 }
 
 /// The session a new agent is to carry on: that of an agent of the same role
-/// on the same issue whose program was lost.
+/// on the same issue, for interrupted work, a later round or a message.
 #[derive(
     Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize, schemars::JsonSchema,
 )]
 pub struct Resume {
-    /// The agent whose program was lost.
+    /// The earlier agent whose session is resumed.
     pub from: crate::ids::AgentId,
     /// The id its runtime knows its session by.
     pub session_id: String,

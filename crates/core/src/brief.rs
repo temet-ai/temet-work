@@ -504,9 +504,10 @@ fn working_together(issue: &IssueId, role: Role) -> Vec<Part> {
          each at most, and you work on it together with them as one team. Agents of other issues \
          and the project's other sessions are not part of it. To reach another agent of this \
          issue, run, with the message on standard input:\n\
-         temet-work tell {issue} {roles} - <<'TELL'\n\
+         temet-work tell {issue} ROLE - <<'TELL'\n\
          <the message>\n\
          TELL\n\
+         Replace ROLE with one of: {roles}.\n\
          It reaches that agent once its turn ends; an agent of the role that has ended is resumed, \
          in its own session, with the message. A message moves no stage.\n\
          Ask the one who knows instead of guessing: the refiner what the plan meant, the author \
@@ -525,7 +526,7 @@ fn working_together(issue: &IssueId, role: Role) -> Vec<Part> {
          in a note.\n",
         me = role.name(),
         others = others.join(", "),
-        roles = others.join("|"),
+        roles = others.join(", "),
     ))]
 }
 
@@ -3095,7 +3096,16 @@ pub(crate) mod tests {
     #[test]
     fn each_role_of_an_issue_is_told_how_to_reach_the_others_of_that_issue_only() {
         for role in [Role::Refiner, Role::Author, Role::Reviewer, Role::Arbiter] {
-            let task = write(role, &lamp_issue(), None, &[], Workplace::default(), &[], &[]).task;
+            let task = write(
+                role,
+                &lamp_issue(),
+                None,
+                &[],
+                Workplace::default(),
+                &[],
+                &[],
+            )
+            .task;
             for said in [
                 format!("You are the {} of watch#31.", role.name()),
                 "Agents of other issues and the project's other sessions are not part of it."
