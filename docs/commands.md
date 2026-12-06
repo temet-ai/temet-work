@@ -1135,7 +1135,9 @@ writer, stage, round, step, session and the heads of the issue's pull requests w
 written.
 `--search` finds notes on any issue whose text holds every word, newest first. `timeline`
 (also named `thread` in the CLI, MCP and socket protocol) prints what happened to an issue,
-one event a line, and `decisions` the decisions made on it. The two history names share the
+one event a line with session links, note/message previews and recorded failure reasons,
+and `decisions` the decisions made on it. Details are limited to 600 characters per event;
+`notes` prints full notes. The two history names share the
 same paginated reads and cache. Native agents are directed to the thread and full notes in
 their briefs. TemeT in Herdr joins its own workflow checkpoints with its steps and notes
 through `temet thread OWNER/REPO NUMBER` and the Activity card.

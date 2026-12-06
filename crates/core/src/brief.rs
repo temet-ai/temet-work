@@ -530,6 +530,19 @@ fn working_together(issue: &IssueId, role: Role) -> Vec<Part> {
     ))]
 }
 
+/// How an issue's agents find activity and handoffs beyond their brief.
+fn reading_thread(issue: &IssueId, role: Role) -> Vec<Part> {
+    if role == Role::Investigator {
+        return Vec::new();
+    }
+    vec![Part::Whole(format!(
+        "Read `temet-work thread {issue}` before continuing work. It shows this issue's recorded \
+             activity; follow its next-page command when needed. Read `temet-work notes {issue}` \
+             for full findings, results, attempted approaches and handoffs. Continue from that work \
+             and record new findings and unfinished work with the note commands below.\n"
+    ))]
+}
+
 /// `parts` of a brief for `role` on `issue` with, before the command they end
 /// with, how to record notes and the notes `heard` the role needs.
 fn with_notes(
@@ -544,14 +557,7 @@ fn with_notes(
         _ => parts.len(),
     };
     let mut added = working_together(issue, role);
-    if role != Role::Investigator {
-        added.push(Part::Whole(format!(
-            "Read `temet-work thread {issue}` before continuing work. It shows this issue's recorded \
-             activity; follow its next-page command when needed. Read `temet-work notes {issue}` \
-             for full findings, results, attempted approaches and handoffs. Continue from that work \
-             and record new findings and unfinished work with the note commands below.\n"
-        )));
-    }
+    added.extend(reading_thread(issue, role));
     let how = recording_notes(issue, role);
     // An investigator hears none of how to record notes, so a variant has
     // nothing to change there.
@@ -711,7 +717,8 @@ pub fn resume_message(role: Role, issue: &IssueId, from: &crate::ids::AgentId) -
          has been started again in this same session. You are still the {role} of {issue}, \
          now in place of {from}. Carry on from where you were: check what you had done (the \
          files, the branch, the pull request) before you go on. `temet-work issue {issue}` \
-         prints the issue and its state again.",
+         prints the issue and its state again. Read `temet-work thread {issue}` and \
+         `temet-work notes {issue}` for activity and handoffs recorded since your last turn.",
         role = role.name(),
     )
 }
@@ -724,7 +731,8 @@ pub fn resume_after_end(role: Role, issue: &IssueId, from: &crate::ids::AgentId)
         "Your session ended and has been started again. You are still the {role} of {issue}, now \
          in place of {from}. Carry on from where you were: check what you had done (the files, \
          the branch, the pull request) before you go on. `temet-work issue {issue}` prints the \
-         issue and its state again.",
+         issue and its state again. Read `temet-work thread {issue}` and \
+         `temet-work notes {issue}` for activity and handoffs recorded since your last turn.",
         role = role.name(),
     )
 }
@@ -2769,7 +2777,11 @@ pub(crate) mod tests {
     fn without_how_to_note(task: String, role: Role) -> String {
         let id = IssueId::new("watch", "31");
         let mut task = task;
-        for part in [working_together(&id, role), recording_notes(&id, role)] {
+        for part in [
+            working_together(&id, role),
+            reading_thread(&id, role),
+            recording_notes(&id, role),
+        ] {
             let Some(Part::Whole(how)) = part.into_iter().next() else {
                 panic!("{role:?} works with the others and records notes");
             };
@@ -3285,7 +3297,8 @@ pub(crate) mod tests {
                 let told = format!("Read the issue. {code}{each} Change no file here.\n");
                 assert!(task.contains(&told), "shared {shared}:\n{task}");
                 // Nothing else in the brief sends it to read code.
-                let mut rest = reading(&task);
+                let task_without_notes = without_how_to_note(task.clone(), Role::Refiner);
+                let mut rest = reading(&task_without_notes);
                 rest.retain(|s| !told.contains(s));
                 assert_eq!(
                     rest,

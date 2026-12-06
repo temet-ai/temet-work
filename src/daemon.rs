@@ -707,6 +707,7 @@ impl Daemon {
             }
             #[cfg(feature = "store")]
             Input::Followed(page) => {
+                self.keep.followed(&page);
                 if let Some(shared) = &mut self.shared {
                     let applied = shared.followed(&mut self.host, page);
                     tell(&self.news, &applied);

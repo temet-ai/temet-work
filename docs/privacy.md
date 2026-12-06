@@ -314,3 +314,10 @@ The runner keeps consecutive failure counts and retry deadlines in memory for te
 Periodic usage, account-limit and disk read errors also back off from one minute to thirty minutes; failed sign-in checks back off from ten to thirty minutes. Each exposes its last error, consecutive count and next attempt time under Problems. A successful read restores the normal cadence. These retry counters stay in memory.
 
 Tracker syncs and codehost pull-request, project-file and main-pipeline reads retain in-memory consecutive failure counts and retry deadlines. Repeated failures expose their count in Problems and delay further polling up to thirty minutes (or the configured healthy interval, when longer). Successful reads clear the error history. New deliveries, pushes and changed pull requests can prompt an earlier read.
+
+The native issue timeline (`thread`) shows bounded previews of recorded notes, agent
+messages and failure reasons, together with agent, machine and session references. Each
+event detail is at most 600 characters, with control characters replaced by spaces.
+Authentication digests and launch bodies are omitted. Reads use the existing history cache,
+bounded to 4 MiB; local and followed commits invalidate affected issues and note searches,
+including reads still in flight. Failed reads are returned as errors and are not cached.

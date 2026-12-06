@@ -1434,10 +1434,108 @@ pub fn timeline_page(
     }
     let mut out = String::new();
     for (at_ms, e) in events {
-        let _ = writeln!(out, "{at_ms} {}", e.kind());
+        let detail = event_detail(e);
+        let suffix = if detail.is_empty() {
+            String::new()
+        } else {
+            format!("  {detail}")
+        };
+        let _ = writeln!(out, "{at_ms} {}{suffix}", e.kind());
     }
     out.push_str(&next_page(&format!("temet-work timeline {issue}"), next));
     out
+}
+
+/// A bounded single line of useful event fields. Never serialize an event
+/// whole: starts also contain authentication digests and private launch data.
+fn event_detail(event: &crate::Event) -> String {
+    use crate::Event;
+    let session = |id: Option<&str>| id.map(|s| format!("; session {s}")).unwrap_or_default();
+    let detail = match event {
+        Event::AgentStarted {
+            agent,
+            role,
+            machine,
+            session_id,
+            ..
+        } => format!(
+            "{agent} ({}) on {machine}{}",
+            role.name(),
+            session(session_id.as_deref())
+        ),
+        Event::AgentChanged { agent, state, lost } => format!(
+            "{agent}: {}{}",
+            agent_state(state),
+            if *lost { "; program lost" } else { "" }
+        ),
+        Event::AgentNotStarted { agent, why } => format!("{agent}: {why}"),
+        Event::StoppedAfterReminders { agent } | Event::AgentStoppedByPerson { agent } => {
+            agent.to_string()
+        }
+        Event::SessionResumed {
+            agent,
+            from,
+            session_id,
+        } => format!("{agent} from {from}; session {session_id}"),
+        Event::SessionNotResumed { agent, from, why } => format!("{agent} from {from}: {why}"),
+        Event::SessionFound { agent, session_id } => format!("{agent}; session {session_id}"),
+        Event::Continued { agent, resets_ms } => format!("{agent}; limit reset {resets_ms}"),
+        Event::NoteWritten { note } => format!(
+            "{} {} by {}{}: {}",
+            note.kind.name(),
+            note.id,
+            note.by
+                .as_ref()
+                .map(ToString::to_string)
+                .unwrap_or_else(|| "person/client".into()),
+            session(note.session.as_deref()),
+            note.text
+        ),
+        Event::MessageSent { message } => format!(
+            "message {} from {} to {}: {}",
+            message.n,
+            message.from,
+            message.to.name(),
+            message.text
+        ),
+        Event::MessageHeard {
+            message,
+            agent,
+            resumed,
+            ..
+        } => format!(
+            "message {message} reached {agent}{}",
+            if *resumed { "; resumed" } else { "" }
+        ),
+        Event::MessageNotHeard { message, why, .. } => format!("message {message}: {why}"),
+        Event::MergeRefused { reason, .. } => reason.clone(),
+        Event::StepStarted { step }
+        | Event::StepChanged { step }
+        | Event::StepEnded { step }
+        | Event::StepLost { step } => format!(
+            "step {} {} on {}{}{}",
+            step.step,
+            step.stage,
+            step.machine,
+            session(step.session.as_deref()),
+            step.result
+                .as_ref()
+                .map(|r| format!("; {r:?}"))
+                .unwrap_or_default()
+        ),
+        _ => String::new(),
+    };
+    let mut chars = detail.chars();
+    let out: String = chars
+        .by_ref()
+        .take(600)
+        .map(|c| if c.is_control() { ' ' } else { c })
+        .collect();
+    if chars.next().is_some() {
+        format!("{out}…")
+    } else {
+        out
+    }
 }
 
 /// A page of an issue's decisions, for `temet-work decisions`: each with
@@ -3386,5 +3484,50 @@ mod used {
         let text = shown(&w);
         assert!(!text.contains("Used:"), "{text}");
         assert!(text.contains("Agents:"), "{text}");
+    }
+}
+
+#[cfg(test)]
+mod issue_threads {
+    use super::*;
+
+    #[test]
+    fn history_links_sessions_and_bounds_readable_failure_reasons() {
+        let issue = IssueId::new("watch", "12");
+        let events = [
+            crate::Event::SessionResumed {
+                agent: crate::ids::AgentId::new("author-2"),
+                from: crate::ids::AgentId::new("author-1"),
+                session_id: "vimes-session".into(),
+            },
+            crate::Event::AgentNotStarted {
+                agent: crate::ids::AgentId::new("reviewer-1"),
+                why: "offline\n".repeat(200),
+            },
+            crate::Event::MessageNotHeard {
+                issue: issue.clone(),
+                message: 3,
+                why: "no session on ankh".into(),
+            },
+        ];
+        let text = timeline_page(
+            &issue,
+            &events
+                .iter()
+                .enumerate()
+                .map(|(n, e)| (n as u64, e))
+                .collect::<Vec<_>>(),
+            Some(3),
+        );
+        assert!(text.contains("author-2 from author-1; session vimes-session"));
+        assert!(text.contains("message 3: no session on ankh"));
+        assert!(text.contains("--after 3"));
+        assert!(text.len() < 1_000);
+        assert_eq!(
+            text.lines()
+                .filter(|l| l.starts_with(|c: char| c.is_ascii_digit()))
+                .count(),
+            3
+        );
     }
 }
