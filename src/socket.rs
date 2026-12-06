@@ -1181,7 +1181,7 @@ pub type Then = Box<
 /// A reply, or the work that makes one away from the daemon's loop.
 pub enum Answered {
     /// The reply, made now.
-    Now(Reply),
+    Now(Box<Reply>),
     /// A read of code that may fetch from a code host and blocks: run it on a
     /// thread of the daemon's pool and send what it gives.
     Later(Box<dyn FnOnce() -> Reply + Send>),
@@ -1212,12 +1212,17 @@ impl std::fmt::Debug for Answered {
 }
 
 impl Answered {
+    /// An immediate reply kept off the stack, like deferred replies.
+    pub fn now(reply: Reply) -> Self {
+        Self::Now(Box::new(reply))
+    }
+
     /// The reply, making it now for [`Answered::Later`]. A host that defers its
     /// work can leave a command waiting, which this cannot finish: only a host
     /// that runs work in place, as a test's does, is answered here.
     pub fn wait(self) -> Reply {
         match self {
-            Self::Now(reply) => reply,
+            Self::Now(reply) => *reply,
             Self::Later(work) => work(),
             Self::Future(future) => temet_work_core::work::block_on(future),
             Self::Waiting { .. } => Reply::Refused {
@@ -1260,8 +1265,8 @@ fn read_issue_first(
         now_ms,
         performed,
         Box::new(move |host, now_ms, result| match result {
-            Err(why) if why != no_part => Ok(Answered::Now(Reply::Refused { why })),
-            _ => answer_here(host, now_ms, &request, &peer).map(Answered::Now),
+            Err(why) if why != no_part => Ok(Answered::now(Reply::Refused { why })),
+            _ => answer_here(host, now_ms, &request, &peer).map(Answered::now),
         }),
     )
 }
@@ -1302,7 +1307,7 @@ pub fn answer_or_defer(
     request: &Request,
     peer: &Peer,
 ) -> Result<Answered, String> {
-    let refused = |why| Ok(Answered::Now(Reply::Refused { why }));
+    let refused = |why| Ok(Answered::now(Reply::Refused { why }));
     // The window's Add project: run as `temet-work add` runs, away from the
     // loop, since it reads a repository and may clone, push and write the
     // machine file (`crate::onboard`).
@@ -1366,7 +1371,7 @@ pub fn answer_or_defer(
     // like code is.
     let screen = matches!(request.command, temet_work_core::Command::Screen { .. });
     if !request.command.read_by_a_part() && !screen {
-        return answer_here(host, now_ms, request, peer).map(Answered::Now);
+        return answer_here(host, now_ms, request, peer).map(Answered::now);
     }
     if let Err(why) = host
         .world()
@@ -1395,14 +1400,14 @@ pub fn answer_or_defer(
         Err(why) => Reply::Refused { why },
     };
     Ok(match answer {
-        Ok(temet_work_core::Answer::Now(text)) => Answered::Now(reply(Ok(text))),
+        Ok(temet_work_core::Answer::Now(text)) => Answered::now(reply(Ok(text))),
         Ok(temet_work_core::Answer::Later(work)) => {
             Answered::Later(Box::new(move || reply(work())))
         }
         Ok(temet_work_core::Answer::Future(future)) => {
             Answered::Future(Box::pin(async move { reply(future.await) }))
         }
-        Err(why) => Answered::Now(Reply::Refused { why }),
+        Err(why) => Answered::now(Reply::Refused { why }),
     })
 }
 
@@ -1674,13 +1679,13 @@ fn ready(host: &mut Host, now_ms: u64, request: &Request, peer: &Peer) -> Result
     use temet_work_core::{Effect, Event};
     let events = match host.world().events(request.by.as_ref(), &request.command) {
         Ok(events) => events,
-        Err(why) => return Ok(Answered::Now(Reply::Refused { why })),
+        Err(why) => return Ok(Answered::now(Reply::Refused { why })),
     };
     let Some(at) = events
         .iter()
         .position(|e| matches!(e, Event::PullRequestReady { .. }))
     else {
-        return answer_here(host, now_ms, request, peer).map(Answered::Now);
+        return answer_here(host, now_ms, request, peer).map(Answered::now);
     };
     let check = Effect::CheckReady {
         event: Box::new(events[at].clone()),
@@ -1703,12 +1708,12 @@ fn ready(host: &mut Host, now_ms: u64, request: &Request, peer: &Peer) -> Result
                     .filter_map(|(i, e)| (i != at).then_some(e))
                     .collect(),
                 Err(why) if why == no_part => events,
-                Err(why) => return Ok(Answered::Now(Reply::Refused { why })),
+                Err(why) => return Ok(Answered::now(Reply::Refused { why })),
             };
             for event in rest {
                 host.handle(now_ms, event)?;
             }
-            Ok(Answered::Now(Reply::Done {
+            Ok(Answered::now(Reply::Done {
                 text: stage_reply(host.world(), &command),
             }))
         }),
@@ -1899,7 +1904,7 @@ pub fn request_line(request: &Request, reply: &Reply) -> Option<String> {
 /// and for a send which agents were stopped and which pull requests stay open on
 /// the code host.
 fn refine(host: &mut Host, now_ms: u64, request: &Request) -> Result<Answered, String> {
-    let now = |reply| Ok(Answered::Now(reply));
+    let now = |reply| Ok(Answered::now(reply));
     let events = match host.world().events(request.by.as_ref(), &request.command) {
         Ok(events) => events,
         Err(why) => return now(Reply::Refused { why }),
@@ -1952,7 +1957,7 @@ fn retitle_then_refine(
         for event in events {
             host.handle(now_ms, event)?;
         }
-        return Ok(Answered::Now(Reply::Done {
+        return Ok(Answered::now(Reply::Done {
             text: temet_work_core::text::refined(&before, host.world(), &issue),
         }));
     };
@@ -1962,7 +1967,7 @@ fn retitle_then_refine(
         now_ms,
         performed,
         Box::new(move |host, now_ms, result| match result {
-            Err(why) => Ok(Answered::Now(Reply::Refused { why })),
+            Err(why) => Ok(Answered::now(Reply::Refused { why })),
             Ok(_) => retitle_then_refine(host, now_ms, events, issue, i + 1),
         }),
     )
@@ -1979,15 +1984,15 @@ fn depend(host: &mut Host, now_ms: u64, request: &Request) -> Result<Answered, S
         .depending(request.by.as_ref(), &request.command)
     {
         Ok(links) => links,
-        Err(why) => return Ok(Answered::Now(Reply::Refused { why })),
+        Err(why) => return Ok(Answered::now(Reply::Refused { why })),
     };
     let temet_work_core::Command::Depend { issue, .. } = &request.command else {
-        return Ok(Answered::Now(Reply::Refused {
+        return Ok(Answered::now(Reply::Refused {
             why: "depend names no issue".into(),
         }));
     };
     if links.is_empty() {
-        return Ok(Answered::Now(Reply::Done {
+        return Ok(Answered::now(Reply::Done {
             text: format!("nothing changed: {issue} waits for each of them already"),
         }));
     }
@@ -2005,7 +2010,7 @@ fn link_each(
     mut unlinked: Vec<String>,
 ) -> Result<Answered, String> {
     if links.is_empty() {
-        return Ok(Answered::Now(depended(&issue, &linked, &unlinked)));
+        return Ok(Answered::now(depended(&issue, &linked, &unlinked)));
     }
     let link = links.remove(0);
     let on = match &link {
@@ -2060,14 +2065,14 @@ fn depended(
 fn file(host: &mut Host, now_ms: u64, request: &Request) -> Result<Answered, String> {
     let effect = match host.world().filing(request.by.as_ref(), &request.command) {
         Ok(effect) => effect,
-        Err(why) => return Ok(Answered::Now(Reply::Refused { why })),
+        Err(why) => return Ok(Answered::now(Reply::Refused { why })),
     };
     let performed = host.perform(now_ms, &effect)?;
     after(
         host,
         now_ms,
         performed,
-        Box::new(|_, _, result| Ok(Answered::Now(filed(result)))),
+        Box::new(|_, _, result| Ok(Answered::now(filed(result)))),
     )
 }
 

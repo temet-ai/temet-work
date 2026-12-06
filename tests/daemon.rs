@@ -3987,7 +3987,7 @@ mod reads {
                 .expect("a request");
             match socket::answer_or_defer(host, 1, &pending.request, &pending.peer).expect("answer")
             {
-                Answered::Now(reply) => pending.answer(reply),
+                Answered::Now(reply) => pending.answer(*reply),
                 Answered::Later(work) => {
                     threads.push(std::thread::spawn(move || pending.answer(work())));
                 }
