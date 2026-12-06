@@ -3,8 +3,8 @@
 //! The cache holds at most [`CAP_BYTES`] of answers and lets the least recently
 //! read go first. An issue's answers are dropped once a commit holds an event
 //! on its stream, a search's once a commit holds a note, and every answer once
-//! a prune lets something go: the daemon's own commits and prunes are the only
-//! changes to its store, since no daemon follows another's yet.
+//! a prune lets something go. Followed commits invalidate the same issue and
+//! search answers as local commits, including a read still in flight.
 
 use std::collections::BTreeMap;
 
@@ -55,6 +55,20 @@ pub struct Changed {
 }
 
 impl Changed {
+    /// What a followed page changes, using its recorded streams even when an
+    /// event concerns an agent that this daemon has not loaded.
+    #[cfg(feature = "store")]
+    pub fn followed(page: &store::contract::Page) -> Self {
+        let mut changed = Self::default();
+        for row in &page.events {
+            if let Stream::Issue(issue) = &row.stream {
+                changed.issues.insert(issue.clone());
+            }
+            changed.noted |= matches!(row.event, Event::NoteWritten { .. });
+        }
+        changed
+    }
+
     /// What `batches` change.
     pub fn of(batches: &[Batch]) -> Self {
         let mut changed = Self::default();

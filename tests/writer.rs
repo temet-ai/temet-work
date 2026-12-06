@@ -359,7 +359,7 @@ fn a_repeated_history_read_comes_from_the_cache_until_a_commit_changes_its_issue
     let keep = Keep::store(Arc::new(fake.clone()));
     let (batches, _) = store::tests::made(vec![
         vec![noted("1", 1, "The lamp oil is watered")],
-        vec![noted("1", 2, "The wick is short")],
+        vec![noted("1", 2, "The lamp wick is short")],
         vec![noted("1", 3, "The glass is cracked")],
         vec![noted("2", 4, "The lamp post leans")],
     ]);
@@ -385,7 +385,12 @@ fn a_repeated_history_read_comes_from_the_cache_until_a_commit_changes_its_issue
             .expect("read")
             .expect("an answer")
     };
+    let timeline = Command::Timeline {
+        issue: temet_work_core::ids::IssueId::new("ankh", "1"),
+        after: None,
+    };
     store::block_on(keep.commit(vec![first])).expect("kept");
+    assert!(read(&timeline).contains("watered"));
     assert!(read(&notes).contains("watered"));
     assert!(read(&search).contains("watered"));
     // Written behind the daemon's back: the repeats send nothing to the store,
@@ -393,6 +398,22 @@ fn a_repeated_history_read_comes_from_the_cache_until_a_commit_changes_its_issue
     store::block_on(fake.commit(vec![behind])).expect("kept");
     assert!(!read(&notes).contains("wick"));
     assert!(!read(&search).contains("wick"));
+    // The follower hears the other daemon's issue stream. Its history and
+    // every note search must refresh without waiting for a local write.
+    keep.followed(&store::contract::Page {
+        events: vec![store::contract::Followed {
+            cursor: Default::default(),
+            at_ms: 2,
+            stream: temet_work_core::Stream::Issue(temet_work_core::ids::IssueId::new("ankh", "1")),
+            seq: 2,
+            daemon: "lancre".into(),
+            event: noted("1", 2, "The lamp wick is short"),
+        }],
+        ..Default::default()
+    });
+    assert!(read(&timeline).contains("wick"));
+    assert!(read(&notes).contains("wick"));
+    assert!(read(&search).contains("wick"));
     // A commit through the daemon on the issue drops its answers and every
     // search, so the next reads go to the store.
     store::block_on(keep.commit(vec![through])).expect("kept");

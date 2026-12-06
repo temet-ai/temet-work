@@ -340,6 +340,18 @@ impl Keep {
         Box::pin(async { Ok(None) })
     }
 
+    /// Invalidate history read before another daemon's commit was followed.
+    /// An unread newer event may affect any cached search, so drop all then.
+    #[cfg(feature = "store")]
+    pub fn followed(&self, page: &store::contract::Page) {
+        let mut history = cache(&self.history);
+        if page.unread.is_some() {
+            history.clear();
+        } else {
+            history.committed(&crate::history::Changed::followed(page));
+        }
+    }
+
     /// Keeps `batches`, in order, all or none.
     pub fn commit(&self, batches: Vec<Batch>) -> Kept<()> {
         #[cfg(feature = "store")]

@@ -1099,6 +1099,7 @@ issue so whoever works on it next reads it on any machine.
 temet-work note ISSUE --kind KIND [--replaces ID] [--step N] -     the text on standard input, or a FILE
 temet-work notes ISSUE [--kind KIND] [--stage STAGE] [--after N]
 temet-work notes --search WORDS [--project PROJECT] [--kind KIND] [--after N]
+temet-work thread ISSUE [--after N]
 temet-work timeline ISSUE [--after N]
 temet-work decisions ISSUE [--after N]
 ```
@@ -1133,7 +1134,13 @@ The daemon refuses a note it cannot keep and says why.
 writer, stage, round, step, session and the heads of the issue's pull requests when it was
 written.
 `--search` finds notes on any issue whose text holds every word, newest first. `timeline`
-prints what happened to an issue, one event a line, and `decisions` the decisions made on it.
+(also named `thread` in the CLI, MCP and socket protocol) prints what happened to an issue,
+one event a line with session links, note/message previews and recorded failure reasons,
+and `decisions` the decisions made on it. Details are limited to 600 characters per event;
+`notes` prints full notes. The two history names share the
+same paginated reads and cache. Native agents are directed to the thread and full notes in
+their briefs. TemeT in Herdr joins its own workflow checkpoints with its steps and notes
+through `temet thread OWNER/REPO NUMBER` and the Activity card.
 Each prints at most 50 rows and 64 KiB, and ends with the `--after` for the next page when
 there is more. `temet-work issue` lists an issue's notes, each cut to its first line.
 

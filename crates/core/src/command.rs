@@ -554,6 +554,7 @@ pub enum Command {
     },
     /// What happened to an issue, oldest first, one line per event, a page at a
     /// time.
+    #[serde(alias = "thread")]
     Timeline {
         /// The issue.
         issue: IssueId,

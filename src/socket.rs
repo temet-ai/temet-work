@@ -2522,15 +2522,10 @@ mod tests {
         );
     }
 
-    /// A socket path under this checkout's build folder, with nothing at it.
+    /// A short, process-specific socket path, also in deeply nested worktrees.
     fn socket_at(name: &str) -> PathBuf {
-        // macOS holds a socket's path to 104 bytes, which a worktree's build
-        // folder alone can use up; the name carries the pid, so /tmp is shared safely.
-        let dir = if cfg!(target_os = "macos") {
-            PathBuf::from("/tmp")
-        } else {
-            Path::new(env!("CARGO_MANIFEST_DIR")).join("target/tmp")
-        };
+        // Unix socket paths have a small fixed limit on Linux and macOS.
+        let dir = PathBuf::from("/tmp");
         std::fs::create_dir_all(&dir).expect("scratch");
         let path = dir.join(format!("{}-{name}.sock", std::process::id()));
         let _ = std::fs::remove_file(&path);
