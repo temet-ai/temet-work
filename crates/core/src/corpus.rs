@@ -277,7 +277,7 @@ pub struct Ask {
     /// The machine whose config folder is read.
     pub machine: crate::ids::MachineId,
     /// The environment of the start program, without the agent's secret: it
-    /// names the config folder (`CLAUDE_CONFIG_DIR`, `CODEX_HOME`).
+    /// names the runtime's config folder.
     pub env: Vec<(String, String)>,
     /// The work folder's path on the machine, for an agent that holds one.
     pub folder: Option<String>,

@@ -81,9 +81,8 @@ impl World {
             return;
         };
         corpus.set(side, half.clone());
-        let at_ms = self.clock.now_ms;
         for file in half.files.iter().filter(|f| f.kept) {
-            self.keep_text_mark(&issue.project, &file.key(), 1, at_ms);
+            self.keep_text_mark(&issue.project, &file.key(), 1, 0);
         }
     }
 
@@ -93,9 +92,8 @@ impl World {
         issue: &IssueId,
         keys: impl IntoIterator<Item = String>,
     ) {
-        let at_ms = self.clock.now_ms;
         for key in keys {
-            self.keep_text_mark(&issue.project, &key, 1, at_ms);
+            self.keep_text_mark(&issue.project, &key, 1, 0);
         }
     }
 }
@@ -118,15 +116,22 @@ impl crate::Host {
         }
     }
 
-    /// Holds `text` under `key` for the next batch, with no regard to marks.
-    pub(crate) fn put_text(&mut self, project: &ProjectId, key: String, text: String, now_ms: u64) {
+    /// Holds immutable content under its hash. Its mark has no timestamp:
+    /// the same bytes have the same identity on every replay and daemon.
+    pub(crate) fn put_text(
+        &mut self,
+        project: &ProjectId,
+        key: String,
+        text: String,
+        _now_ms: u64,
+    ) {
         self.record_put(
             ObjectKey::Text(project.clone(), key.clone()),
             Object::Text(Text {
                 project: project.clone(),
                 key,
                 version: 1,
-                at_ms: now_ms,
+                at_ms: 0,
                 text: Some(text),
             }),
         );

@@ -1006,7 +1006,7 @@ fn a_steps_setup_an_agents_and_a_folders_read_back_and_older_rows_read_back_as_n
             commit: Some("f01de70000000000000000000000000000000000".into()),
         },
     ]);
-    let (made, world) = made(events);
+    let (mut made, world) = made(events);
     let author = &world.agents[&AgentId::new("author-1")];
     assert_eq!(author.effort.as_deref(), Some("high"));
     assert!(author.corpus.is_some());
@@ -1017,6 +1017,25 @@ fn a_steps_setup_an_agents_and_a_folders_read_back_and_older_rows_read_back_as_n
             .as_deref(),
         Some("f01de70000000000000000000000000000000000")
     );
+    // Full texts accompany the events in the same batch, as the host's
+    // KeepTexts effect does; events alone contain only the immutable marks.
+    for text in [
+        "Walk the beat",
+        "Find who rang the bell",
+        "Sam Vimes writes the tests first",
+    ] {
+        let key = store::core::records::text_key(text);
+        made.last_mut().expect("a batch").changes.put.insert(
+            ObjectKey::Text(twelve.project.clone(), key.clone()),
+            store::core::Object::Text(store::core::records::Text {
+                project: twelve.project.clone(),
+                key,
+                version: 1,
+                at_ms: 0,
+                text: Some(text.into()),
+            }),
+        );
+    }
     block_on(store.commit(made)).expect("a commit");
     assert_eq!(loaded(&store).expect("a load"), world);
 

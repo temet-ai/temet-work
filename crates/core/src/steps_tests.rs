@@ -1615,7 +1615,7 @@ use std::sync::{Arc, Mutex};
 
 const DEFAULT_HEAD: &str = "c0ffee0000000000000000000000000000000000";
 const ISSUE_TEXT: &str = "The Watch needs a new clock";
-const CLAUDE_MD: &str = "Sam Vimes writes the tests first";
+const NIGHT_MD: &str = "Sam Vimes writes the tests first";
 const AGENTS_MD: &str = "Take names from Discworld";
 
 /// A part that answers issue text, and a manifest read with one config file and
@@ -1654,7 +1654,7 @@ impl Part for Probe {
             return Outcome::NotMine;
         };
         let halves = [
-            (Side::Config, "CLAUDE.md", CLAUDE_MD),
+            (Side::Config, "NIGHT.md", NIGHT_MD),
             (Side::Work, "AGENTS.md", AGENTS_MD),
         ];
         let mut events = Vec::new();
@@ -1739,8 +1739,8 @@ fn setup_start(on: &IssueId, stage: &str, brief: &str) -> Command {
         again,
         expect,
         brief: Some(brief.into()),
-        runtime: Some("claude".into()),
-        model: Some("opus".into()),
+        runtime: Some("night".into()),
+        model: Some("deep".into()),
         effort: Some("high".into()),
         session: Some("vimes-1".into()),
     }
@@ -1776,8 +1776,8 @@ fn a_step_start_keeps_its_setup() {
     let six = issue("ankh", "6");
     let step = started_on(&mut host, &setup_start(&six, "plan", "Walk the beat"));
     assert_eq!(step.brief, Some(text_key("Walk the beat")));
-    assert_eq!(step.runtime.as_deref(), Some("claude"));
-    assert_eq!(step.model.as_deref(), Some("opus"));
+    assert_eq!(step.runtime.as_deref(), Some("night"));
+    assert_eq!(step.model.as_deref(), Some("deep"));
     assert_eq!(step.effort.as_deref(), Some("high"));
     assert_eq!(step.session.as_deref(), Some("vimes-1"));
     assert_eq!(step.base.as_deref(), Some(DEFAULT_HEAD));
@@ -1787,7 +1787,7 @@ fn a_step_start_keeps_its_setup() {
     let corpus = kept.corpus.as_ref().expect("a manifest");
     assert_eq!(
         corpus.config.as_ref().map(|h| h.files.clone()),
-        Some(vec![file_of("CLAUDE.md", CLAUDE_MD)])
+        Some(vec![file_of("NIGHT.md", NIGHT_MD)])
     );
     assert_eq!(
         corpus.work.as_ref().map(|h| h.files.clone()),
@@ -1795,7 +1795,7 @@ fn a_step_start_keeps_its_setup() {
     );
     // The first batch holds every text, whole, with the start.
     let texts = texts_put(&mut host);
-    for text in ["Walk the beat", ISSUE_TEXT, CLAUDE_MD, AGENTS_MD] {
+    for text in ["Walk the beat", ISSUE_TEXT, NIGHT_MD, AGENTS_MD] {
         assert_eq!(texts.get(&text_key(text)).map(String::as_str), Some(text));
     }
     assert_eq!(texts.len(), 4, "{:?}", texts.keys());
@@ -1833,12 +1833,12 @@ fn two_steps_that_loaded_one_file_share_one_text() {
     let one = started_on(&mut host, &setup_start(&six, "plan", "Walk the beat"));
     let first = texts_put(&mut host);
     assert_eq!(
-        first.get(&text_key(CLAUDE_MD)).map(String::as_str),
-        Some(CLAUDE_MD)
+        first.get(&text_key(NIGHT_MD)).map(String::as_str),
+        Some(NIGHT_MD)
     );
     let two = started_on(&mut host, &setup_start(&six, "review", "Walk the beat"));
     let second = texts_put(&mut host);
-    assert!(!second.contains_key(&text_key(CLAUDE_MD)), "{second:?}");
+    assert!(!second.contains_key(&text_key(NIGHT_MD)), "{second:?}");
     assert!(!second.contains_key(&text_key(AGENTS_MD)), "{second:?}");
     // The second read, filtered by `unkept`, sent nothing, and both manifests
     // name the file.
@@ -1854,7 +1854,7 @@ fn two_steps_that_loaded_one_file_share_one_text() {
             .map(CorpusFile::key)
             .collect()
     };
-    assert!(names(one.step).contains(&text_key(CLAUDE_MD)));
+    assert!(names(one.step).contains(&text_key(NIGHT_MD)));
     assert_eq!(names(one.step), names(two.step));
 }
 

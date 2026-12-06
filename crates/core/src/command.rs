@@ -357,7 +357,7 @@ pub enum Command {
         /// The effort it runs at.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         effort: Option<String>,
-        /// The id of its Claude Code or Codex session.
+        /// The runtime's id for its session.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         session: Option<String>,
     },

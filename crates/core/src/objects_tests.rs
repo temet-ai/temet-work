@@ -306,8 +306,8 @@ fn a_loop_agents_start_records_its_effort() {
         machine: crate::ids::MachineId::new(crate::world::LOCAL),
         folder: None,
         secret_digest: None,
-        runtime: Some("claude".into()),
-        model: Some("opus".into()),
+        runtime: Some("night".into()),
+        model: Some("deep".into()),
         session_id: Some("vimes-1".into()),
         effort: Some("high".into()),
         brief: Some("sha256:abc".into()),
@@ -316,8 +316,8 @@ fn a_loop_agents_start_records_its_effort() {
     });
     let a = &w.agents[&agent("arbiter-3")];
     assert_eq!(a.effort.as_deref(), Some("high"));
-    assert_eq!(a.runtime.as_deref(), Some("claude"));
-    assert_eq!(a.model.as_deref(), Some("opus"));
+    assert_eq!(a.runtime.as_deref(), Some("night"));
+    assert_eq!(a.model.as_deref(), Some("deep"));
     assert_eq!(a.session_id.as_deref(), Some("vimes-1"));
     assert_eq!(a.base.as_deref(), Some("c0ffee"));
     // The record is an object the store keeps whole, and a world loaded from

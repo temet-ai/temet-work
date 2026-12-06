@@ -51,14 +51,11 @@ impl Part for Starter {
                     events: vec![],
                     effects: vec![Effect::Run {
                         launch: Box::new(launch),
-                        runtime: "claude".into(),
+                        runtime: "night".into(),
                         program: Program {
                             argv: vec!["agent".into()],
                             env: vec![
-                                (
-                                    "CLAUDE_CONFIG_DIR".into(),
-                                    "/home/vimes/.claude-watch".into(),
-                                ),
+                                ("NIGHT_CONFIG_DIR".into(), "/home/vimes/.night-watch".into()),
                                 (crate::launch::SECRET_VAR.into(), "hidden".into()),
                             ],
                         },
@@ -76,7 +73,7 @@ impl Part for Starter {
                     machine: launch.machine.clone(),
                     folder: launch.folder.clone(),
                     secret_digest: None,
-                    runtime: Some("claude".into()),
+                    runtime: Some("night".into()),
                     model: None,
                     session_id: None,
                     effort: Some("high".into()),
@@ -159,7 +156,7 @@ fn an_agent_start_keeps_its_brief_base_and_issue_text() {
     assert_eq!(agent.issue_text, Some(records::text_key(ISSUE_TEXT)));
     assert_eq!(agent.base.as_deref(), Some(DEFAULT_HEAD));
     assert_eq!(agent.effort.as_deref(), Some("high"));
-    assert_eq!(agent.runtime.as_deref(), Some("claude"));
+    assert_eq!(agent.runtime.as_deref(), Some("night"));
     // Both texts are in the first batch, whole.
     let put = h.take_batch().changes.put;
     for text in [task.as_str(), ISSUE_TEXT] {
@@ -185,8 +182,8 @@ fn an_agent_start_keeps_its_brief_base_and_issue_text() {
     assert_eq!(
         ask.env,
         vec![(
-            "CLAUDE_CONFIG_DIR".to_string(),
-            "/home/vimes/.claude-watch".to_string()
+            "NIGHT_CONFIG_DIR".to_string(),
+            "/home/vimes/.night-watch".to_string()
         )]
     );
 }
@@ -196,9 +193,9 @@ fn a_manifest_read_marks_its_texts_and_a_second_agent_sends_none() {
     let (mut h, _, _) = host();
     h.handle(1, synced("1")).expect("handle");
     let half = Half {
-        from: "/home/vimes/.claude-watch".into(),
+        from: "/home/vimes/.night-watch".into(),
         files: vec![corpus::CorpusFile {
-            path: "CLAUDE.md".into(),
+            path: "NIGHT.md".into(),
             sha256: corpus::hash_of(b"Sam"),
             size: 3,
             kept: true,

@@ -973,7 +973,8 @@
   "in_process": [
     "id",
     "is_default",
-    "input_check"
+    "input_check",
+    "corpus"
   ],
   "reply": {
     "$ref": "#/$defs/Reply"

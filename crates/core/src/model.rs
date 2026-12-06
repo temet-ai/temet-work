@@ -1705,8 +1705,7 @@ pub struct IssueStep {
     /// The effort it ran at.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub effort: Option<String>,
-    /// The id of its Claude Code or Codex session, which the blocks mike
-    /// injected into it are joined on.
+    /// The runtime's session id, which injected instruction blocks join on.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub session: Option<String>,
     /// The commit its work folder started from, as the daemon knew it

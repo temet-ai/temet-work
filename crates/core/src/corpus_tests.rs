@@ -25,13 +25,13 @@ fn a_hash_is_the_sha256_in_hex() {
 #[test]
 fn a_rule_takes_the_files_its_folder_and_name_name() {
     let rules = [
-        Rule::at("", "CLAUDE.md"),
+        Rule::at("", "NIGHT.md"),
         Rule::below("rules", "*.md"),
         Rule::below("skills", "SKILL.md"),
         Rule::at("projects/-mnt-data-projects-ankh/memory", "*.md"),
     ];
     for (path, taken) in [
-        ("CLAUDE.md", true),
+        ("NIGHT.md", true),
         ("rules/style.md", true),
         ("rules/deep/er/tests.md", true),
         ("rules/notes.txt", false),
@@ -42,7 +42,7 @@ fn a_rule_takes_the_files_its_folder_and_name_name() {
         ("projects/-mnt-data-projects-ankh/memory/MEMORY.md", true),
         ("projects/-mnt-data-projects-ankh/memory/sub/x.md", false),
         ("projects/-mnt-data-projects-quirm/memory/MEMORY.md", false),
-        ("sub/CLAUDE.md", false),
+        ("sub/NIGHT.md", false),
         ("history.jsonl", false),
     ] {
         assert_eq!(matches(&rules, path), taken, "{path}");
@@ -53,8 +53,8 @@ fn a_rule_takes_the_files_its_folder_and_name_name() {
 fn a_manifest_adds_its_files_in_tokens_rounded_up_per_file() {
     let corpus = Corpus {
         config: Some(Half {
-            from: "~/.claude".into(),
-            files: vec![file("CLAUDE.md", "12345"), file("rules/a.md", "1234")],
+            from: "~/.night".into(),
+            files: vec![file("NIGHT.md", "12345"), file("rules/a.md", "1234")],
             why: None,
         }),
         work: Some(Half {
@@ -71,7 +71,7 @@ fn a_manifest_adds_its_files_in_tokens_rounded_up_per_file() {
 fn unkept_leaves_out_what_the_world_marks_and_what_is_not_kept() {
     let mut w = World::default();
     let project = ProjectId::new("ankh");
-    let known = file("CLAUDE.md", "the Watch");
+    let known = file("NIGHT.md", "the Watch");
     let new = file("AGENTS.md", "the Patrician");
     let mut binary = file("blob", "bytes");
     binary.kept = false;
@@ -86,8 +86,8 @@ fn unkept_leaves_out_what_the_world_marks_and_what_is_not_kept() {
 fn a_manifest_event_and_a_keep_texts_effect_hold_no_text() {
     const MARKER: &str = "Sam Vimes keeps a private note on the Patrician";
     let half = Half {
-        from: "~/.claude".into(),
-        files: vec![file("CLAUDE.md", MARKER)],
+        from: "~/.night".into(),
+        files: vec![file("NIGHT.md", MARKER)],
         why: None,
     };
     let event = Event::CorpusRead {
