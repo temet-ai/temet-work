@@ -72,6 +72,8 @@ pub enum ObjectKey {
     SlotHolder(IssueId),
     /// An account's usage limit ([`World::limits`]).
     Limit(crate::model::Account),
+    /// An account's failed turns and recovery attempt.
+    Health(crate::model::Account),
     /// An account's usage windows ([`World::usage`]).
     Usage(crate::model::Account),
     /// An account the machine file declares, by name
@@ -169,6 +171,8 @@ pub enum Object {
     SlotHolder(MachineId),
     /// [`ObjectKey::Limit`].
     Limit(crate::model::Limit),
+    /// [`ObjectKey::Health`].
+    Health(crate::outage::Health),
     /// [`ObjectKey::Usage`]: each window by its length in minutes.
     Usage(crate::usage::Windows),
     /// [`ObjectKey::Account`].
@@ -493,6 +497,7 @@ impl World {
             slots: _,
             slot_holders: _,
             limits: _,
+            health: _,
             usage: _,
             account_folders: _,
             variants: _,
@@ -595,6 +600,9 @@ impl World {
         });
         each(&self.limits, &mut o, |k, v| {
             (ObjectKey::Limit(k.clone()), Object::Limit(*v))
+        });
+        each(&self.health, &mut o, |k, v| {
+            (ObjectKey::Health(k.clone()), Object::Health(v.clone()))
         });
         each(&self.usage, &mut o, |k, v| {
             (ObjectKey::Usage(k.clone()), Object::Usage(v.clone()))
@@ -740,6 +748,9 @@ impl World {
                 }
                 (ObjectKey::Limit(k), Object::Limit(v)) => {
                     w.limits.insert(k, v);
+                }
+                (ObjectKey::Health(k), Object::Health(v)) => {
+                    w.health.insert(k, v);
                 }
                 (ObjectKey::Usage(k), Object::Usage(v)) => {
                     w.usage.insert(k, v);
@@ -981,6 +992,13 @@ impl Snapshot {
             &now.limits,
             |k| ObjectKey::Limit(k.clone()),
             |v| Object::Limit(*v),
+        );
+        walk(
+            &mut c,
+            &mut old.health,
+            &now.health,
+            |k| ObjectKey::Health(k.clone()),
+            |v| Object::Health(v.clone()),
         );
         walk(
             &mut c,

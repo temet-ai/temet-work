@@ -2,6 +2,14 @@
 
 <!-- Reference, not reassurance: one plain sentence per fact, no stacked "never"/"only". -->
 
+Account outage detection keeps a health record in the database's `facts` table: the runtime,
+machine and declared account name, a consecutive failure count capped at three, up to two
+issue ids from that streak, the last failed turn's error line, the next recovery time and
+the admitted recovery attempt and its agent id. `AccountProbe` events record the account,
+recovery time and admitted issue and role or investigator group. The existing agent events
+supply the turn results. A successful turn removes the health record. Problems includes the
+failing account and its last error line in `status` and the view sent to clients.
+
 ## Where it sends data
 
 | To | What | When |

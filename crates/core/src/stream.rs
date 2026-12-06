@@ -190,6 +190,7 @@ impl World {
             | E::MachineSet { .. }
             // An account is shared by every issue whose agents run there.
             | E::LimitReset { .. }
+            | E::AccountProbe { .. }
             | E::UsageRead { .. }
             | E::AccountSet { .. }
             | E::AccountRemoved { .. }

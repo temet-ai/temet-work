@@ -227,6 +227,8 @@ pub struct World {
     /// [`Event::LimitReset`], so built from the log and kept in the store. No
     /// agent starts on a limited account ([`World::waits_for_limit`]).
     pub limits: BTreeMap<crate::model::Account, crate::model::Limit>,
+    /// Account turn failures and recovery attempts, rebuilt from events and stored.
+    pub health: BTreeMap<crate::model::Account, crate::outage::Health>,
     /// The usage windows each account's runtime last reported, by account and
     /// by the window's length in minutes ([`Event::UsageRead`]), so built from
     /// the log and kept in the store ([`crate::usage`]).
@@ -457,6 +459,7 @@ impl World {
     /// a time it changed: [`World::apply_at`] does.
     pub fn apply(&mut self, event: &Event) -> Vec<Effect> {
         self.record_limit(None, event);
+        self.record_outage(None, event);
         let out = self.change(event);
         self.updated.note(&self.issues, None);
         self.note_activity(event, None);
@@ -476,6 +479,7 @@ impl World {
             _ => None,
         };
         self.record_limit(Some(at_ms), event);
+        self.record_outage(Some(at_ms), event);
         let mut out = self.change(event);
         self.updated.note(&self.issues, Some(at_ms));
         self.note_activity(event, Some(at_ms));
@@ -1176,7 +1180,12 @@ impl World {
                 }
             }
             Event::AgentChanged { agent, state, lost } => {
-                let waited_on = self.agents.get(agent).is_some_and(|a| self.waiting_on(a));
+                let waited_on = self.agents.get(agent).is_some_and(|a| {
+                    self.waiting_on(a)
+                        && !self
+                            .account_of(a)
+                            .is_some_and(|account| self.account_failing(&account))
+                });
                 // An ended session stays ended: an update already on its way when it
                 // was stopped must not bring it back.
                 if let Some(a) = self.agents.get_mut(agent)
@@ -1269,6 +1278,18 @@ impl World {
                         doing: String::new(),
                     };
                     a.continued = Some(*resets_ms);
+                }
+            }
+            Event::AccountProbe {
+                account,
+                retry_ms,
+                probe,
+            } => {
+                if let Some(h) = self.health.get_mut(account)
+                    && h.retry_ms == Some(*retry_ms)
+                    && h.agent.is_none()
+                {
+                    h.probe.clone_from(probe);
                 }
             }
             Event::UsageRead { account, window } => self.keep_usage(account, window),
@@ -2082,6 +2103,7 @@ impl World {
             // Older logs hold these, from when temet-work deployed what merged.
             Event::Retried { .. } | Event::Deployed { .. } | Event::Verified { .. } => {}
         }
+        self.record_probe_start(event);
         // The event may have moved an issue to a stage that builds elsewhere,
         // or ended a step that held a slot: what it starts is judged on the
         // slots as they are after it.
@@ -2096,7 +2118,7 @@ impl World {
         let mut out = self.retarget(out);
         // The account of a start is that of the group the stage runs in, which
         // `retarget` has put in the start.
-        out.retain(|e| !self.waits_for_limit(e));
+        out.retain(|e| !self.waits_for_limit(e) && !self.waits_for_outage(e));
         self.follow_scope();
         out.extend(self.drop_left());
         // A switch back is asked for at once in the batch the folder's last
@@ -2115,11 +2137,9 @@ impl World {
         // before a new author does; a placed author holds its slot already.
         self.settle_slots();
         let placed = self.place();
-        out.extend(
-            placed
-                .into_iter()
-                .filter(|e| !self.waits_for_disk(e) && !self.waits_for_limit(e)),
-        );
+        out.extend(placed.into_iter().filter(|e| {
+            !self.waits_for_disk(e) && !self.waits_for_limit(e) && !self.waits_for_outage(e)
+        }));
         out
     }
 
@@ -2522,6 +2542,12 @@ impl World {
     /// an agent a person stopped is told nothing, and its stop is asked for
     /// again until it ends.
     pub fn missing(&self) -> Missing {
+        let mut out = self.missing_without_outages();
+        out.start.retain(|e| !self.waits_for_outage(e));
+        out
+    }
+
+    pub(crate) fn missing_without_outages(&self) -> Missing {
         let mut out = Missing {
             start: self.stops_again(),
             ..Missing::default()

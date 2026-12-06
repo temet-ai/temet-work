@@ -232,6 +232,7 @@ impl World {
             | ObjectKey::Setting(_)
             | ObjectKey::MachineSlots(_)
             | ObjectKey::Limit(_)
+            | ObjectKey::Health(_)
             | ObjectKey::Usage(_)
             | ObjectKey::Account(_)
             | ObjectKey::Variant(_)

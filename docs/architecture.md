@@ -281,6 +281,22 @@ No second arbiter starts as long as one whose stop failed still runs. The daemon
 round to stop one that has ruled, since nothing reminds it, and starts a fresh one once it has
 ended. An approval by ruling is not replaced while the checks run. The author and reviewer stop once the issue's last pull request merges.
 
+Three consecutive turns ending in errors without reset times, across at least two issues
+on one account, mark that account failing (`crates/core/src/outage.rs`). A successful turn
+on any agent on that account clears the streak and the mark. Duplicate error readings and
+working updates are not completed turns. While failing, the account starts no agent and
+ends on it consume neither ordinary nor lost-program starts. Problems names the account
+and the last failed turn's error line. Errors confined to one issue keep its existing limit.
+
+After the last failed turn's `remind_after`, read at that agent's scope and role, the global
+stream records one eligible issue and role (or investigator group) as the recovery attempt
+(`AccountProbe`). Naming the attempt keeps daemons sharing the account from each starting
+one. Its start, failures and successful turn determine what happens next through the existing
+agent events. A failed attempt waits another `remind_after`; one that ends before reporting
+success also waits again. An admitted issue that no longer needs the agent is replaced by
+another eligible issue. Account health, the cooldown and the admitted attempt are kept in
+the store and rebuilt by replay. Outages do not change which account an agent chooses.
+
 Failed terminal starts, folder preparation, switch-back and worktree removal also wait one minute, then double the wait after each consecutive failure, capped at thirty minutes. A successful operation clears its failure count. Problems names the operation, failure count and next attempt time; preparing a folder also names its issue. These counters are in memory and reset when the daemon restarts.
 
 Periodic usage, account-limit and disk read errors also back off from one minute to thirty minutes; failed sign-in checks back off from ten to thirty minutes. Each exposes its last error, consecutive count and next attempt time under Problems. A successful read restores the normal cadence. These retry counters stay in memory.

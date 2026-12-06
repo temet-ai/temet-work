@@ -1084,10 +1084,13 @@ impl Host {
         let mut due = self.world.investigation_events(now_ms, start);
         due.extend(self.world.trial_events());
         due.extend(self.world.limit_events(now_ms));
-        if due.is_empty() {
-            return Ok(());
+        if !due.is_empty() {
+            self.run(now_ms, due.into_iter().rev().map(Step::Event).collect())?;
         }
-        self.run(now_ms, due.into_iter().rev().map(Step::Event).collect())
+        // A usage limit may have opened in this batch. Choose the recovery
+        // attempt against the resulting world, so it does not wait for more input.
+        let probes = self.world.outage_events(now_ms);
+        self.run(now_ms, probes.into_iter().rev().map(Step::Event).collect())
     }
 
     /// Starts an investigation for each group short of work, then the agents
@@ -1120,6 +1123,8 @@ impl Host {
         // A machine whose disk is below its limit, until it is back above it.
         self.problems.retain(|k, _| !crate::disk::of_disk(k));
         self.problems.extend(self.world.disk_problems(now_ms));
+        self.problems.retain(|k, _| !crate::outage::of_outage(k));
+        self.problems.extend(self.world.outage_problems());
         self.run(
             now_ms,
             missing.start.into_iter().rev().map(Step::Effect).collect(),
@@ -1150,7 +1155,8 @@ impl Host {
                 // Another daemon holds its stream, and writes it from what its
                 // own parts report: this daemon hears it from that one.
                 Step::Event(e) if !self.world.writes(&self.world.stream(&e)) => {}
-                Step::Effect(effect) if !self.world.acts_on(&effect) => {}
+                Step::Effect(effect)
+                    if !self.world.acts_on(&effect) || self.world.waits_for_outage(&effect) => {}
                 Step::Followed(at_ms, e) => {
                     let effects = self.world.apply_at(at_ms, &e);
                     stack.extend(effects.into_iter().rev().map(Step::Effect));
@@ -1488,6 +1494,7 @@ impl Host {
             .copied()
             .chain(self.world.investigation_due_ms(now_ms))
             .chain(self.world.limit_due_ms(now_ms))
+            .chain(self.world.outage_due_ms(now_ms))
             .chain(self.world.step_due_ms(now_ms))
             .chain(self.world.lease_due_ms(now_ms))
             .min();
