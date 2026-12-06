@@ -737,7 +737,7 @@ pub struct Message {
     /// The agent it reached, once it has ([`crate::Event::MessageHeard`]).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub heard_by: Option<AgentId>,
-    /// Why it cannot reach its role: the resume it needed failed
+    /// Why it cannot reach its role: its resume or delivery failed
     /// ([`crate::Event::MessageNotHeard`]).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub not_heard: Option<String>,

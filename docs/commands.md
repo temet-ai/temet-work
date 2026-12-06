@@ -132,6 +132,15 @@ reminded and its end consumes no start; it stops after its turn with no pending 
 A session that cannot resume is refused with a reason and a suggestion to write a note.
 A person's stop, move or unassignment is respected.
 
+If the runner is unreachable, delivery waits 30 seconds, then 60 seconds, and
+stops after the third failed attempt. Terminal reports do not reset those delays.
+An error that may have delivered the text stops immediately to avoid sending it
+twice. The issue's message records the failure; Problems names the issue, agent
+and reason. Restart the agent after fixing the runner. A busy agent waits for its
+turn normally and does not use those attempts. An input box holding a draft is
+checked after 30 then 60 seconds; after three holds, checks pause until the person
+sends their input or the agent is restarted.
+
 `temet-work issue ISSUE` lists messages in full with the sender, destination role and
 whether an agent heard them or delivery failed. `status --json` includes each issue's
 `messages`, with text cut to 1,000 characters and `cut` marking that. A sender's idle

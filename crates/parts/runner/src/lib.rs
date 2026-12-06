@@ -70,10 +70,20 @@ pub const START_AGAIN_MS: u64 = 60_000;
 /// reason. Starts of terminals on the folder's machine are not held back.
 pub const PREPARE_AGAIN_MS: u64 = 60_000;
 
-/// How long after a send that failed, such as one to an agent in a turn or at
-/// a prompt, the message is tried again if the agent's terminal has not
-/// reported anything since. A report from the terminal tries it at once.
+/// The initial wait before sending again. Busy input waits until a new idle
+/// report or this delay; unreachable delivery doubles it and stops after
+/// three attempts. A possibly delivered message is never automatically retried.
 pub const SEND_AGAIN_MS: u64 = 30_000;
+
+/// A known-safe delivery failure gets at most three attempts.
+const SEND_ATTEMPTS: u32 = 3;
+
+struct SendFailure {
+    count: u32,
+    reason: String,
+    issue: Option<IssueId>,
+    again: Option<u64>,
+}
 
 /// How long after a try to open a runner's feed ([`Runner::follow`]) the next
 /// try waits, while the feed says its updates are not coming in. Each try that
@@ -706,6 +716,7 @@ struct Hold {
     reason: String,
     /// Whether the last one was a [`CONTINUE`], which waits in no outbox.
     continues: bool,
+    issue: Option<IssueId>,
 }
 
 /// The earliest time after `now` that something is due, for [`Due::next_ms`]:
@@ -814,6 +825,8 @@ pub struct Runners {
     /// When each agent whose last send failed may be sent to again, unless
     /// its terminal reports first.
     send_again: BTreeMap<String, u64>,
+    /// Actual delivery failures cannot be retried by a terminal update.
+    send_failures: BTreeMap<String, SendFailure>,
     /// The last start that failed on each runner and machine.
     start_failed: BTreeMap<(usize, Option<String>), Failure>,
     /// The last number given to a message or a read.
@@ -910,8 +923,8 @@ pub struct Runners {
     /// [`deliver::HOLD_POLLS`] times in a row is listed under Problems, until
     /// a send goes or its terminal reports a turn. In memory only.
     held: BTreeMap<String, Hold>,
-    /// When each agent whose last send was held is sent to again: a hold is
-    /// polled every [`SEND_AGAIN_MS`], whatever its terminal reports between.
+    /// Held input is checked after 30 then 60 seconds, then paused until a
+    /// new turn demonstrates that the person sent their input.
     hold_until: BTreeMap<String, u64>,
     /// The agents whose last message stayed in their input box after the
     /// extra Enter presses, with the problem line, until a send to the agent
@@ -1159,6 +1172,14 @@ impl Runners {
             || self.reading.contains_key(agent)
             || self.send_again.get(agent).is_some_and(|at| now_ms < *at)
             || self.hold_until.get(agent).is_some_and(|at| now_ms < *at)
+            || self
+                .held
+                .get(agent)
+                .is_some_and(|h| h.count >= deliver::HOLD_POLLS)
+            || self
+                .send_failures
+                .get(agent)
+                .is_some_and(|f| f.again.is_none_or(|at| now_ms < at))
     }
 
     /// Reminds an idle agent its issue waits on, `reminders` times (two by default),
@@ -1465,6 +1486,7 @@ impl Runners {
     /// agent ended.
     fn end_session(&mut self, agent: &str) {
         self.terminals.remove(agent);
+        self.send_failures.remove(agent);
         self.outbox.retain(|m| m.agent != agent);
         self.stopped.insert(agent.to_string());
     }
@@ -2590,9 +2612,8 @@ impl Runners {
         });
         match result {
             // Nothing was typed: the box holds text or a dialog is open. The
-            // message waits and is tried again SEND_AGAIN_MS later, whatever
-            // the terminal reports meanwhile; the third hold in a row is
-            // listed under Problems.
+            // checks back off; after three holds they pause and name the
+            // issue under Problems until the person's input starts a turn.
             Ok(deliver::How::Held(reason)) => {
                 if let Some(at) = queued {
                     self.outbox[at].sending = false;
@@ -2604,8 +2625,9 @@ impl Runners {
                     count: 0,
                     reason: String::new(),
                     continues: false,
+                    issue: world.agents.get(&id).and_then(|a| a.issue.clone()),
                 });
-                hold.count += 1;
+                hold.count = hold.count.saturating_add(1);
                 hold.reason.clone_from(&reason);
                 hold.continues = matches!(what, Sending::Continue { .. });
                 eprintln!(
@@ -2613,11 +2635,21 @@ impl Runners {
                     hold.count,
                     deliver::HOLD_POLLS
                 );
-                self.hold_until
-                    .insert(agent, now_ms.saturating_add(SEND_AGAIN_MS));
+                if hold.count < deliver::HOLD_POLLS {
+                    self.hold_until.insert(
+                        agent,
+                        now_ms.saturating_add(
+                            SEND_AGAIN_MS.saturating_mul(1 << (hold.count - 1).min(10)),
+                        ),
+                    );
+                } else {
+                    self.hold_until.remove(&agent);
+                }
                 Outcome::done()
             }
             Ok(how) => {
+                self.send_failures.remove(&agent);
+                self.send_again.remove(&agent);
                 self.held.remove(&agent);
                 self.hold_until.remove(&agent);
                 // The text stays in the box and is not typed again. It still
@@ -2713,18 +2745,78 @@ impl Runners {
                     effects: Vec::new(),
                 }
             }
-            // Busy, at a prompt, or the runner could not be reached: try again
-            // once the terminal reports, or a while later. One that reported
-            // while the send ran is tried again at once.
-            Err(_) => {
+            // A normal wait for idle is not a failure. Only a new deliverable
+            // status can end that wait early, including one seen during send.
+            Err(RunnerError::Busy | RunnerError::Blocked) => {
                 if let Some(at) = queued {
                     self.outbox[at].sending = false;
                 }
-                if self.heard.get(&agent).copied().unwrap_or_default() == heard {
+                let newly_ready = self.heard.get(&agent).copied().unwrap_or_default() != heard
+                    && self.terminals.get(&agent).is_some_and(|(i, t)| {
+                        matches!(
+                            self.adapters[*i].feed.latest(t),
+                            Some(Status::Between | Status::Error { .. })
+                        )
+                    });
+                if !newly_ready {
                     self.send_again
                         .insert(agent, now_ms.saturating_add(SEND_AGAIN_MS));
                 }
                 Outcome::done()
+            }
+            Err(error) => {
+                if let Some(at) = queued {
+                    self.outbox[at].sending = false;
+                }
+                if ended {
+                    return Outcome::done();
+                }
+                let failure = self
+                    .send_failures
+                    .entry(agent.clone())
+                    .or_insert(SendFailure {
+                        count: 0,
+                        reason: String::new(),
+                        issue: world.agents.get(&id).and_then(|a| a.issue.clone()),
+                        again: None,
+                    });
+                failure.count = failure.count.saturating_add(1);
+                failure.reason = error.to_string();
+                // Unreached guarantees nothing was typed. Other failures may
+                // have delivered text, so repeating them could send it twice.
+                failure.again = (matches!(error, RunnerError::Unreached(_))
+                    && failure.count < SEND_ATTEMPTS)
+                    .then(|| {
+                        now_ms.saturating_add(
+                            SEND_AGAIN_MS.saturating_mul(1 << (failure.count - 1).min(10)),
+                        )
+                    });
+                let events = if failure.again.is_none() {
+                    self.outbox
+                        .iter()
+                        .filter(|m| m.agent == agent)
+                        .filter_map(|m| {
+                            Some(Event::MessageNotHeard {
+                                issue: m.issue.clone()?,
+                                message: m.hears?,
+                                why: format!(
+                                    "delivery paused after {} attempts: {}",
+                                    failure.count, failure.reason
+                                ),
+                            })
+                        })
+                        .collect()
+                } else {
+                    Vec::new()
+                };
+                if failure.again.is_none() {
+                    self.outbox
+                        .retain(|m| m.agent != agent || m.hears.is_none());
+                }
+                Outcome::Done {
+                    events,
+                    effects: Vec::new(),
+                }
             }
         }
     }
@@ -3494,8 +3586,14 @@ impl Part for Runners {
                 self.held
                     .iter()
                     .filter(|(_, h)| h.count >= deliver::HOLD_POLLS)
-                    .map(|(agent, h)| format!("{agent}: {}", h.reason)),
+                    .map(|(agent, h)| format!("{agent}{}: {}; automatic input checks paused after {} holds; send the draft or restart the agent", h.issue.as_ref().map_or(String::new(), |i| format!(" on {i}")), h.reason, h.count)),
             )
+            .chain(self.send_failures.iter().map(|(agent, f)| {
+                let next = f.again.map_or_else(
+                    || "automatic delivery paused; restart the agent after fixing the runner".to_string(),
+                    |at| format!("next attempt at {at} ms"));
+                format!("{agent}{}: delivery failed {} time(s): {}; {next}", f.issue.as_ref().map_or(String::new(), |i| format!(" on {i}")), f.count, f.reason)
+            }))
             .chain(self.stuck.values().cloned())
             .chain(self.sign_in_problems())
             .collect();
@@ -3538,9 +3636,12 @@ impl Part for Runners {
                 if other_log || !world.agents.contains_key(&id) {
                     continue;
                 }
-                // It has reported: a send that failed goes again now.
+                // A wait for idle can end when the terminal is deliverable.
+                // Actual delivery failures keep their separate backoff.
                 *self.heard.entry(agent.clone()).or_default() += 1;
-                self.send_again.remove(&agent);
+                if matches!(u.status, Status::Between | Status::Error { .. }) {
+                    self.send_again.remove(&agent);
+                }
                 let ended = world
                     .agents
                     .get(&id)
@@ -3785,6 +3886,9 @@ impl Part for Runners {
         for at in self.send_again.values().chain(self.hold_until.values()) {
             next.at(*at);
         }
+        for at in self.send_failures.values().filter_map(|f| f.again) {
+            next.at(at);
+        }
         // A folder's next preparation for an issue whose last one failed: the
         // loop asks for it again in the batch this wakes. A reason is kept
         // while its issue holds the folder, so an ask while the next try runs
@@ -3831,6 +3935,7 @@ impl Part for Runners {
         self.resumed.retain(|agent| live(agent));
         self.heard.retain(|agent, _| live(agent));
         self.send_again.retain(|agent, _| live(agent));
+        self.send_failures.retain(|agent, _| live(agent));
         self.held.retain(|agent, _| live(agent));
         self.hold_until.retain(|agent, _| live(agent));
         self.stuck.retain(|agent, _| live(agent));
@@ -7492,7 +7597,7 @@ mod tests {
     }
 
     /// An idle author on ankh#1, waited on, reminded at 10 and 20 minutes, with
-    /// a fix waiting for it that the runner now fails to send.
+    /// a fix waiting for its busy input box, independently of stop failures.
     fn reminded_twice_with_a_fix_waiting() -> (World, Runners, Shared, AgentId) {
         let mut w = world();
         at_stage(&mut w, temet_work_core::model::Stage::Working);
@@ -7503,7 +7608,7 @@ mod tests {
             .fake
             .lock()
             .expect("lock")
-            .fail_sends(RunnerError::Other("cannot reach the core".into()));
+            .fail_sends(RunnerError::Busy);
         request_fix(&mut part, &mut w);
         assert_eq!(part.waiting(), 1);
         (w, part, handle, author)

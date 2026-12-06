@@ -276,6 +276,10 @@ so replay and database reload preserve them. These events follow the existing lo
 issue retention; delivery does not delete the text. `StoppedAfterReminders` records
 that an agent exhausted its idle reminders, so its session is not resumed next round.
 
+An exhausted unreachable delivery or a delivery with an ambiguous result also writes
+`MessageNotHeard`, including its attempt count and runner error. Delivery cooldowns
+and paused input checks are held in memory; the message's failure survives a restart.
+
 The runner sends a message to the recipient's terminal, or includes the oldest pending
 message in the first prompt when resuming its session and queues the rest. Messages
 are limited to 64 KiB. The recipient's model provider sees
