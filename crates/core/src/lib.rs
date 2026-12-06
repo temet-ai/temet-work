@@ -28,6 +28,7 @@ mod moves;
 pub mod notes;
 pub mod notice;
 pub mod objects;
+mod outcome;
 pub mod placement;
 pub mod public;
 pub mod records;

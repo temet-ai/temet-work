@@ -677,7 +677,7 @@ impl Daemon {
                     let sender = socket::sender_of(&pending.request, &pending.peer);
                     s.refusal(self.host.world(), &sender, &pending.request.command)
                 }) {
-                    self.answered(pending, Answered::Now(Reply::Refused { why }), replies);
+                    self.answered(pending, Answered::now(Reply::Refused { why }), replies);
                     return Ok(());
                 }
                 if let Some(answered) = self.client_records(&pending) {
@@ -745,7 +745,7 @@ impl Daemon {
         if !(read || (write && !self.keep.has_store())) {
             return None;
         }
-        let refused = |why: String| Some(Answered::Now(Reply::Refused { why }));
+        let refused = |why: String| Some(Answered::now(Reply::Refused { why }));
         let sender = socket::sender_of(&pending.request, &pending.peer);
         if let Err(why) = self.host.world().admit(&sender, command) {
             return refused(why);
@@ -776,11 +776,14 @@ impl Daemon {
     /// a refusal, is as it was.
     fn with_the_store(&self, command: &temet_work_core::Command, answered: Answered) -> Answered {
         use temet_work_core::Command;
-        let Answered::Now(Reply::Done { text }) = answered else {
+        let Answered::Now(reply) = answered else {
             return answered;
         };
+        let Reply::Done { text } = *reply else {
+            return Answered::Now(reply);
+        };
         if !self.keep.has_store() {
-            return Answered::Now(Reply::Done { text });
+            return Answered::now(Reply::Done { text });
         }
         let keep = self.keep.clone();
         match command {
@@ -842,7 +845,7 @@ impl Daemon {
                     }
                 }))
             }
-            _ => Answered::Now(Reply::Done { text }),
+            _ => Answered::now(Reply::Done { text }),
         }
     }
 
@@ -872,7 +875,7 @@ impl Daemon {
         replies: &mut Vec<(Pending, Reply)>,
     ) {
         match answered {
-            Answered::Now(reply) => replies.push((pending, reply)),
+            Answered::Now(reply) => replies.push((pending, *reply)),
             Answered::Later(work) => {
                 let permits = Arc::clone(&self.starter.blocking);
                 tokio::spawn(async move {

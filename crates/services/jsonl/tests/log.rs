@@ -142,6 +142,8 @@ fn replaying_the_log_gives_the_same_rules_section_after_a_restart() {
                 reason: "easiest to undo".into(),
                 overturned_to: None,
                 overturn_reason: String::new(),
+                outcome: Some(store::core::model::Outcome::Kept),
+                ran_as: Some("vetinari".into()),
                 cost: None,
                 point: None,
             },

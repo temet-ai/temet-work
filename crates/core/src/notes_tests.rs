@@ -514,6 +514,8 @@ fn a_world_loaded_without_a_done_issues_agents_and_decisions_numbers_on_past_the
             reason: "cheaper".into(),
             overturned_to: None,
             overturn_reason: String::new(),
+            outcome: None,
+            ran_as: None,
             cost: None,
             point: None,
         },
