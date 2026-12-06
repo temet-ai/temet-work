@@ -52,20 +52,30 @@ pub const CONTINUE_AFTER_MS: u64 = temet_work_core::limit::RESET_GRACE_MS;
 /// How long the runner part waits after a failed stop before it tries again:
 /// a stop the loop asked for ([`Effect::StopAgent`]), the stop after an agent's
 /// last reminder, or the stop of an ended agent's terminal. It tries once this
-/// long (a minute) has passed since the last try, so a terminal service that
-/// keeps refusing is asked once a minute. A stop of an agent that has not
+/// long (a minute) has passed after the first failure, doubling the delay
+/// after each consecutive failure up to thirty minutes. A stop of an agent that has not
 /// ended is listed under Problems while it keeps failing.
 pub const STOP_AGAIN_MS: u64 = 60_000;
 
+/// Failed lifecycle operations double their wait, up to thirty minutes.
+const RETRY_MAX_MS: u64 = 30 * 60_000;
+
+fn retry_delay(base: u64, failures: u32) -> u64 {
+    base.saturating_mul(1u64 << failures.saturating_sub(1).min(31))
+        .min(RETRY_MAX_MS)
+}
+
 /// How long the runner part waits after a terminal failed to start on a
-/// runner and machine before it starts another there: a minute. A start asked
+/// runner and machine before it starts another there: initially a minute,
+/// doubling after each failure up to thirty minutes. A start asked
 /// for before then is refused with the reason the last one failed, so a runner
 /// that cannot be reached is not asked again at every batch.
 pub const START_AGAIN_MS: u64 = 60_000;
 
 /// How long the runner part waits after a work folder's preparation for an
 /// issue failed, or found a main folder not clean on its default branch,
-/// before it prepares that folder for that issue again: a minute. The loop
+/// before it prepares that folder for that issue again: initially a minute,
+/// doubling after each failure up to thirty minutes. The loop
 /// asks after every batch; an ask before then is answered with the last
 /// reason. Starts of terminals on the folder's machine are not held back.
 pub const PREPARE_AGAIN_MS: u64 = 60_000;
@@ -487,6 +497,7 @@ struct Count {
     /// When the stop after the last reminder last failed. It is tried again
     /// [`STOP_AGAIN_MS`] later.
     last_try_ms: Option<u64>,
+    stop_failures: u32,
     /// Why that try failed.
     refusal: Option<RunnerError>,
     /// Whether a refused try of that stop may have reached the runner, which
@@ -499,6 +510,7 @@ struct Count {
 
 /// A stop the loop asked for ([`Effect::StopAgent`]) whose last try failed.
 struct Refused {
+    failures: u32,
     /// When that try came back.
     at_ms: u64,
     /// Why it failed.
@@ -513,10 +525,29 @@ struct Refused {
 /// A terminal that failed to start, which holds back the next start on its
 /// runner and machine ([`START_AGAIN_MS`]).
 struct Failure {
+    failures: u32,
     /// When the start came back.
     at_ms: u64,
     /// Why it failed.
     why: String,
+}
+
+impl Failure {
+    fn next(&self, base: u64) -> u64 {
+        self.at_ms.saturating_add(retry_delay(base, self.failures))
+    }
+}
+
+fn remember_failure<K: Ord>(map: &mut BTreeMap<K, Failure>, key: K, now_ms: u64, why: &str) {
+    let failures = map.get(&key).map_or(1, |f| f.failures.saturating_add(1));
+    map.insert(
+        key,
+        Failure {
+            at_ms: now_ms,
+            why: why.into(),
+            failures,
+        },
+    );
 }
 
 /// How a stop that ended an agent's session went.
@@ -749,7 +780,7 @@ impl Next {
 /// uses up no start, and only when the daemon did not cause the loss: a loss
 /// reported after the daemon asked for the agent's stop, and the runner may
 /// have carried it out, is an ordinary end ([`Runners::remind`]). A stop the
-/// loop asks for that fails is tried again a minute after the last try, until
+/// loop asks for that fails is tried again with increasing delays, until
 /// it works or the runner says the terminal is gone or unknown, and the agent
 /// is then reported ended.
 ///
@@ -786,7 +817,7 @@ pub struct Runners {
     /// each and when it was last tried. Each is tried again
     /// [`STOP_AGAIN_MS`] later, until it is stopped or its runner says it is
     /// gone or unknown.
-    unstopped: BTreeMap<String, (usize, TerminalId, u64)>,
+    unstopped: BTreeMap<String, (usize, TerminalId, u64, u32)>,
     /// The agents whose stop the loop asked for ([`Effect::StopAgent`]) and
     /// whose last try failed. Each is tried again
     /// once [`STOP_AGAIN_MS`] has passed since that try, by `due` or when the
@@ -1329,6 +1360,7 @@ impl Runners {
                 starting,
                 never_worked: false,
                 last_try_ms: None,
+                stop_failures: 0,
                 refusal: None,
                 may_have_stopped: false,
             });
@@ -1378,7 +1410,9 @@ impl Runners {
             self.counts.insert(agent.clone(), count);
             return None;
         }
-        let again = count.last_try_ms.map(|at| at.saturating_add(STOP_AGAIN_MS));
+        let again = count
+            .last_try_ms
+            .map(|at| at.saturating_add(retry_delay(STOP_AGAIN_MS, count.stop_failures)));
         let too_soon = again.is_some_and(|at| now_ms < at);
         if let Some(at) = again {
             next.at(at);
@@ -1414,6 +1448,35 @@ impl Runners {
             let (_, terminal) = self.terminals.get(agent)?;
             Some(format!("cannot stop {agent}'s terminal {terminal}: {why}"))
         })
+    }
+
+    fn retry_problems(&self) -> impl Iterator<Item = String> + '_ {
+        let describe = |operation: String, f: &Failure, base| {
+            format!(
+                "{operation}: {}; failed {} time(s), next attempt at {} ms",
+                f.why,
+                f.failures,
+                f.next(base)
+            )
+        };
+        self.start_failed.iter().map(move |((runner, machine), f)| {
+            describe(format!("start via {} on {}", self.adapters[*runner].id, machine.as_deref().unwrap_or("this machine")), f, START_AGAIN_MS)
+        })
+        .chain(self.unprepared.iter().map(move |((folder, issue), f)| {
+            describe(format!("prepare {folder} for {issue}"), f, PREPARE_AGAIN_MS)
+        }))
+        .chain(self.unswitched.iter().map(move |((machine, path), f)| {
+            describe(format!("switch back {path} on {machine}"), f, PREPARE_AGAIN_MS)
+        }))
+        .chain(self.unremoved.iter().map(move |(folder, f)| {
+            describe(format!("remove {folder}"), f, PREPARE_AGAIN_MS)
+        }))
+        .chain(self.refused.iter().map(|(agent, f)| {
+            format!("stop {agent}: {}; failed {} time(s), next attempt at {} ms", f.why, f.failures, f.at_ms.saturating_add(retry_delay(STOP_AGAIN_MS, f.failures)))
+        }))
+        .chain(self.unstopped.iter().map(|(agent, (_, terminal, at, failures))| {
+            format!("stop ended {agent}'s terminal {terminal}: failed {failures} time(s), next attempt at {} ms", at.saturating_add(retry_delay(STOP_AGAIN_MS, *failures)))
+        }))
     }
 
     /// A line for each agent held as starting for its limit or longer, in
@@ -1517,7 +1580,9 @@ impl Runners {
             else {
                 continue;
             };
-            let at = refused.at_ms.saturating_add(STOP_AGAIN_MS);
+            let at = refused
+                .at_ms
+                .saturating_add(retry_delay(STOP_AGAIN_MS, refused.failures));
             if self.stopping.contains(&agent) || now_ms < at {
                 next.at(at);
                 self.refused.insert(agent, refused);
@@ -1550,12 +1615,12 @@ impl Runners {
             .unstopped
             .iter()
             .filter(|(agent, _)| !self.stopping.contains(*agent))
-            .filter(|(_, (_, _, at))| {
-                let again = at.saturating_add(STOP_AGAIN_MS);
+            .filter(|(_, (_, _, at, failures))| {
+                let again = at.saturating_add(retry_delay(STOP_AGAIN_MS, *failures));
                 next.at(again);
                 now_ms >= again
             })
-            .map(|(agent, (i, terminal, _))| (agent.clone(), *i, terminal.clone()))
+            .map(|(agent, (i, terminal, _, _))| (agent.clone(), *i, terminal.clone()))
             .collect();
         due.into_iter()
             .map(|(agent, i, terminal)| self.stop_work(&agent, i, terminal, Stop::Ended))
@@ -2173,11 +2238,15 @@ impl Runners {
         let machine = (launch.machine.0 != LOCAL).then(|| launch.machine.0.clone());
         let place = machine.clone().unwrap_or_else(|| "this machine".into());
         if let Some(f) = self.start_failed.get(&(chosen, machine.clone()))
-            && self.due_ms < f.at_ms.saturating_add(START_AGAIN_MS)
+            && self.due_ms < f.next(START_AGAIN_MS)
         {
             return Outcome::Failed(format!(
-                "{}; the {} runner starts no terminal on {place} until a minute after that start",
-                f.why, self.adapters[chosen].id
+                "{}; the {} runner starts no terminal on {place} until {} ms after {} failures ({} minute wait)",
+                f.why,
+                self.adapters[chosen].id,
+                f.next(START_AGAIN_MS),
+                f.failures,
+                retry_delay(START_AGAIN_MS, f.failures) / 60_000
             ));
         }
         let remote = match (&machine, &world.daemon_host) {
@@ -2386,12 +2455,18 @@ impl Runners {
                 effects: Vec::new(),
             };
         }
-        let refusal = self.refused.get(&agent.0).map(|r| (r.at_ms, r.why.clone()));
+        let refusal = self.refused.get(&agent.0).map(|r| {
+            (
+                r.at_ms
+                    .saturating_add(retry_delay(STOP_AGAIN_MS, r.failures)),
+                r.why.clone(),
+            )
+        });
         if self.stopping.contains(&agent.0) {
             return refusal.map_or_else(Outcome::done, |(_, why)| Outcome::Failed(why));
         }
         if let Some((at, why)) = refusal
-            && self.due_ms < at.saturating_add(STOP_AGAIN_MS)
+            && self.due_ms < at
         {
             return Outcome::Failed(why);
         }
@@ -2427,16 +2502,19 @@ impl Runners {
             .is_some_and(|a| a.state == AgentState::Ended);
         match result {
             Ok(terminal) if ended => {
+                self.start_failed.remove(&(runner, machine.clone()));
                 self.started_here.remove(&agent);
                 Outcome::later(self.stop_work(&agent, runner, terminal, Stop::Ended))
             }
             Ok(terminal) => {
+                self.start_failed.remove(&(runner, machine.clone()));
                 self.terminals.insert(agent.clone(), (runner, terminal));
                 self.started_here.insert(agent);
                 Outcome::done()
             }
             // Its terminal has reported to the feed: it is up.
             Err(NotUp { sent: true, .. }) if !ended && self.terminals.contains_key(&agent) => {
+                self.start_failed.remove(&(runner, machine.clone()));
                 Outcome::done()
             }
             Err(NotUp { why, sent }) => {
@@ -2444,13 +2522,7 @@ impl Runners {
                     self.unknown.insert(agent.clone());
                 }
                 self.started_here.remove(&agent);
-                self.start_failed.insert(
-                    (runner, machine),
-                    Failure {
-                        at_ms: now_ms,
-                        why: why.clone(),
-                    },
-                );
+                remember_failure(&mut self.start_failed, (runner, machine), now_ms, &why);
                 if ended {
                     return Outcome::done();
                 }
@@ -2464,7 +2536,7 @@ impl Runners {
 
     /// Takes in a stop that came back. One that ended the terminal, or found
     /// it gone or unknown, ends its agent; one of an agent that has ended
-    /// already reports nothing, and is tried again a minute later if it
+    /// already reports nothing, and is tried again with increasing delays if it
     /// failed. A failed stop of a running agent is recorded for its next try.
     fn after_stop(&mut self, stopped: Stopped, world: &World, now_ms: u64) -> Outcome {
         let Stopped {
@@ -2494,10 +2566,16 @@ impl Runners {
                     self.end_session(&agent);
                 }
                 Err(e) => {
+                    let failures = self
+                        .unstopped
+                        .get(&agent)
+                        .map_or(1, |(_, _, _, n)| n.saturating_add(1));
                     eprintln!(
-                        "cannot stop {agent}'s terminal {terminal}: {e}; trying again in a minute"
+                        "cannot stop {agent}'s terminal {terminal}: {e}; failure {failures}, retry in {} s",
+                        retry_delay(STOP_AGAIN_MS, failures) / 1_000
                     );
-                    self.unstopped.insert(agent, (runner, terminal, now_ms));
+                    self.unstopped
+                        .insert(agent, (runner, terminal, now_ms, failures));
                 }
             }
             return Outcome::done();
@@ -2512,9 +2590,14 @@ impl Runners {
                 let why = e.to_string();
                 let reached = !matches!(e, RunnerError::Unreached(_))
                     || self.refused.get(&agent).is_some_and(|r| r.reached);
+                let failures = self
+                    .refused
+                    .get(&agent)
+                    .map_or(1, |r| r.failures.saturating_add(1));
                 self.refused.insert(
                     agent,
                     Refused {
+                        failures,
                         at_ms: now_ms,
                         why: why.clone(),
                         reached,
@@ -2525,9 +2608,14 @@ impl Runners {
             (Stop::Again { .. }, Err(e)) => {
                 let reached = !matches!(e, RunnerError::Unreached(_))
                     || self.refused.get(&agent).is_some_and(|r| r.reached);
+                let failures = self
+                    .refused
+                    .get(&agent)
+                    .map_or(1, |r| r.failures.saturating_add(1));
                 self.refused.insert(
                     agent,
                     Refused {
+                        failures,
                         at_ms: now_ms,
                         why: e.to_string(),
                         reached,
@@ -2539,6 +2627,7 @@ impl Runners {
                 if let Some(count) = self.counts.get_mut(&agent) {
                     count.may_have_stopped |= !matches!(e, RunnerError::Unreached(_));
                     count.last_try_ms = Some(now_ms);
+                    count.stop_failures = count.stop_failures.saturating_add(1);
                     count.refusal = Some(e);
                 }
                 return Outcome::done();
@@ -2922,7 +3011,7 @@ impl Runners {
             return last.map_or_else(Outcome::done, |f| Outcome::Failed(f.why.clone()));
         }
         if let Some(f) = last
-            && now_ms < f.at_ms.saturating_add(PREPARE_AGAIN_MS)
+            && now_ms < f.next(PREPARE_AGAIN_MS)
         {
             return Outcome::Failed(f.why.clone());
         }
@@ -3072,13 +3161,7 @@ impl Runners {
             Err(e) => format!("cannot prepare {path}{place}: {e}"),
         };
         eprintln!("not prepared: {folder} for {issue}: {why}");
-        self.unprepared.insert(
-            (folder, issue),
-            Failure {
-                at_ms: now_ms,
-                why: why.clone(),
-            },
-        );
+        remember_failure(&mut self.unprepared, (folder, issue), now_ms, &why);
         Outcome::Failed(why)
     }
 
@@ -3100,7 +3183,7 @@ impl Runners {
             return last.map_or_else(Outcome::done, |f| Outcome::Failed(f.why.clone()));
         }
         if let Some(f) = last
-            && now_ms < f.at_ms.saturating_add(PREPARE_AGAIN_MS)
+            && now_ms < f.next(PREPARE_AGAIN_MS)
         {
             return Outcome::Failed(f.why.clone());
         }
@@ -3194,13 +3277,7 @@ impl Runners {
             Err(e) => not(e.to_string()),
         };
         eprintln!("not switched back: {why}");
-        self.unswitched.insert(
-            key,
-            Failure {
-                at_ms: now_ms,
-                why: why.clone(),
-            },
-        );
+        remember_failure(&mut self.unswitched, key, now_ms, &why);
         Outcome::Failed(why)
     }
 
@@ -3225,7 +3302,7 @@ impl Runners {
             return last.map_or_else(Outcome::done, |f| Outcome::Failed(f.why.clone()));
         }
         if let Some(f) = last
-            && now_ms < f.at_ms.saturating_add(PREPARE_AGAIN_MS)
+            && now_ms < f.next(PREPARE_AGAIN_MS)
         {
             return Outcome::Failed(f.why.clone());
         }
@@ -3300,13 +3377,7 @@ impl Runners {
             };
         }
         eprintln!("not removed: {why}");
-        self.unremoved.insert(
-            folder,
-            Failure {
-                at_ms: now_ms,
-                why: why.clone(),
-            },
-        );
+        remember_failure(&mut self.unremoved, folder, now_ms, &why);
         Outcome::Failed(why)
     }
 
@@ -3579,6 +3650,7 @@ impl Part for Runners {
             .iter()
             .filter_map(|a| a.feed.problem())
             .chain(self.stop_problems())
+            .chain(self.retry_problems())
             .chain(self.starting_problems())
             .chain(self.unreadable.iter().cloned())
             .chain(self.not_switched.values().cloned())
@@ -3878,10 +3950,8 @@ impl Part for Runners {
         work.extend(self.read_limits(world, &seen, now_ms, &mut next));
         work.extend(self.read_disk(world, now_ms, &mut next));
         work.extend(self.check_sign_ins(world, now_ms, &mut next));
-        self.start_failed
-            .retain(|_, f| now_ms < f.at_ms.saturating_add(START_AGAIN_MS));
         for f in self.start_failed.values() {
-            next.at(f.at_ms.saturating_add(START_AGAIN_MS));
+            next.at(f.next(START_AGAIN_MS));
         }
         for at in self.send_again.values().chain(self.hold_until.values()) {
             next.at(*at);
@@ -3894,34 +3964,34 @@ impl Part for Runners {
         // while its issue holds the folder, so an ask while the next try runs
         // is answered with it.
         self.unprepared.retain(|(f, i), fail| {
-            now_ms < fail.at_ms.saturating_add(PREPARE_AGAIN_MS)
+            now_ms < fail.next(PREPARE_AGAIN_MS)
                 || world
                     .folders
                     .get(f)
                     .is_some_and(|f| f.holder.as_ref() == Some(i))
         });
         for fail in self.unprepared.values() {
-            next.at(fail.at_ms.saturating_add(PREPARE_AGAIN_MS));
+            next.at(fail.next(PREPARE_AGAIN_MS));
         }
         // A worktree's next removal after one that failed, the same way: its
         // reason is kept while the loop still asks for the removal.
         self.unremoved.retain(|f, fail| {
-            now_ms < fail.at_ms.saturating_add(PREPARE_AGAIN_MS)
+            now_ms < fail.next(PREPARE_AGAIN_MS)
                 || world.folders.get(f).is_some_and(|f| f.removing.is_some())
         });
         for fail in self.unremoved.values() {
-            next.at(fail.at_ms.saturating_add(PREPARE_AGAIN_MS));
+            next.at(fail.next(PREPARE_AGAIN_MS));
         }
         // A main folder's next switch back after one that failed, the same way.
         self.unswitched.retain(|(m, p), fail| {
-            now_ms < fail.at_ms.saturating_add(PREPARE_AGAIN_MS)
+            now_ms < fail.next(PREPARE_AGAIN_MS)
                 || world
                     .folders
                     .values()
                     .any(|f| f.switch_back.is_some() && f.machine == *m && f.path == *p)
         });
         for fail in self.unswitched.values() {
-            next.at(fail.at_ms.saturating_add(PREPARE_AGAIN_MS));
+            next.at(fail.next(PREPARE_AGAIN_MS));
         }
         let live = |agent: &String| {
             let id = AgentId::new(agent.clone());
@@ -7697,25 +7767,25 @@ mod tests {
     }
 
     #[test]
-    fn a_failed_stop_after_the_last_reminder_is_tried_a_minute_after_each_refusal() {
+    fn a_failed_stop_after_the_last_reminder_backs_off_after_each_refusal() {
         let (mut w, mut part, handle, author) = reminded_twice_with_a_fix_waiting();
         for why in [TIMED_OUT, STILL_LIVE, STILL_LIVE] {
             refuse_stop(&handle, why);
         }
-        let tries = [1_000, 61_000, 121_000, 181_000];
-        // A poll every 2 s for five minutes.
-        for after in (1..=301).step_by(2).map(|s| s * 1_000) {
+        let tries = [1_000, 61_000, 181_000, 421_000];
+        // A poll every 2 s for nine minutes.
+        for after in (1..=541).step_by(2).map(|s| s * 1_000) {
             let polled = poll_after_due(&mut part, &mut w, after);
             let tried = tries.iter().filter(|t| after >= **t).count();
             assert_eq!(stops(&handle), tried, "at {after} ms");
             assert_eq!(
                 ended(&polled.events, &author),
-                after == 181_000,
+                after == 421_000,
                 "at {after} ms: {polled:?}"
             );
             let why = match after {
                 ..61_000 => Some(TIMED_OUT),
-                61_000..181_000 => Some(STILL_LIVE),
+                61_000..421_000 => Some(STILL_LIVE),
                 _ => None,
             };
             assert_eq!(
@@ -7938,7 +8008,7 @@ mod tests {
     }
 
     #[test]
-    fn persons_stop_that_fails_is_tried_again_a_minute_after_the_last_try_until_it_works() {
+    fn persons_failed_stop_backs_off_until_it_works() {
         let (mut w, mut part, handle, author) = persons_stop_refused(&[timed_out(), timed_out()]);
         let stop = Effect::StopAgent {
             agent: author.clone(),
@@ -7961,7 +8031,9 @@ mod tests {
             carry(&mut part, &stop, &w),
             Outcome::Failed(TIMED_OUT.into())
         );
-        let events = step(&mut part, &mut w, 120_000);
+        assert!(!ended(&step(&mut part, &mut w, 179_999), &author));
+        assert_eq!(stops(&handle), 2);
+        let events = step(&mut part, &mut w, 180_000);
         assert_eq!(stops(&handle), 3);
         assert!(ended(&events, &author), "{events:?}");
         assert!(
@@ -8179,7 +8251,7 @@ mod tests {
     }
 
     #[test]
-    fn stop_agent_retry_that_fails_again_is_next_tried_a_minute_after_it() {
+    fn stop_agent_retry_that_fails_again_doubles_its_wait() {
         let still_live = RunnerError::Other(STILL_LIVE.into());
         let (mut w, mut part, handle, author, stop) =
             stop_refused(&[timed_out(), still_live.clone()]);
@@ -8196,10 +8268,10 @@ mod tests {
             carry(&mut part, &stop, &w),
             Outcome::Failed(STILL_LIVE.into())
         );
-        // The next try is a minute after that retry, not after the first.
-        assert!(!ended(&step(&mut part, &mut w, 119_999), &author));
+        // The next try is two minutes after that retry, not after the first.
+        assert!(!ended(&step(&mut part, &mut w, 179_999), &author));
         assert_eq!(stops(&handle), 2);
-        assert!(ended(&step(&mut part, &mut w, 120_000), &author));
+        assert!(ended(&step(&mut part, &mut w, 180_000), &author));
         assert_eq!(stops(&handle), 3);
     }
 
@@ -9190,7 +9262,7 @@ mod tests {
     }
 
     #[test]
-    fn the_shell_is_removed_after_refusals_each_tried_a_minute_after_the_last() {
+    fn the_shell_removal_backs_off_after_each_refusal() {
         let t1 = TerminalId("t1".into());
         let (mut w, mut part, handle, author) = working_author(0);
         let before = screen_of(&handle.fake);
@@ -9202,15 +9274,16 @@ mod tests {
                 fake.fail_next_stop(RunnerError::Other("t1 is still live after kill".into()));
             }
         }
-        // The first try at 1 s, each later one STOP_AGAIN_MS after the last.
-        let tries = [1_000, 61_000, 121_000, 181_000];
+        // The first try at 1 s, later tries with doubling delays.
+        let tries = [1_000, 61_000, 181_000, 421_000];
         assert!(
             tries
                 .windows(2)
-                .all(|pair| pair[1] - pair[0] == STOP_AGAIN_MS)
+                .enumerate()
+                .all(|(n, pair)| pair[1] - pair[0] == STOP_AGAIN_MS * (1 << n))
         );
-        // A poll every 10 s for five minutes, and one just before each retry.
-        let mut polls: Vec<u64> = (0..30).map(|k| 1_000 + k * 10_000).collect();
+        // A poll every 10 s for nine minutes, and one just before each retry.
+        let mut polls: Vec<u64> = (0..54).map(|k| 1_000 + k * 10_000).collect();
         polls.extend(tries[1..].iter().map(|t| t - 1));
         polls.sort_unstable();
         for at in polls {
@@ -10131,15 +10204,19 @@ mod tests {
                 .filter(|c| matches!(c, fake::Call::Start(_)))
                 .count()
         };
-        // More failed starts than the `starts` limit of three, a minute apart.
+        // More failed starts than the `starts` limit of three, with growing delays.
         for n in 0..5_u64 {
-            let at = n * START_AGAIN_MS;
+            let at = ((1 << n) - 1) * START_AGAIN_MS;
             h.flush(at).expect("flush");
             assert_eq!(starts(), (n + 1) as usize, "one start at {at}");
             let resting = h.flush(at + 30_000).expect("flush");
             assert_eq!(starts(), (n + 1) as usize, "none while the runner rests");
             if n < 4 {
-                assert_eq!(resting.next_ms, Some(at + START_AGAIN_MS), "at {at}");
+                // Other periodic reads may wake the host before the start is due.
+                let next_start = at + (1 << n) * START_AGAIN_MS;
+                assert!(resting.next_ms.is_some_and(|next| next <= next_start));
+                h.flush(next_start - 1).expect("before retry");
+                assert_eq!(starts(), (n + 1) as usize, "no early start at {next_start}");
             }
         }
         assert!(

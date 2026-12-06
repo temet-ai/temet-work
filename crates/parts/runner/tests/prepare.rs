@@ -1533,3 +1533,90 @@ fn a_failing_setup_in_a_new_clone_names_the_checkout_and_last_line_and_prepares_
     );
     assert!(r.worktree(1).exists());
 }
+
+#[test]
+fn folder_failures_back_off_to_thirty_minutes_and_reset_after_success() {
+    for operation in ["prepare", "switch", "remove"] {
+        let fake = FakeRunner::default()
+            .prints("-c", "done\n")
+            .exec_fails(RunnerError::Other("connection refused".into()));
+        let mut part = part(fake.clone());
+        let kind = if operation == "remove" {
+            FolderKind::Worktree {
+                checkout: CHECKOUT.into(),
+            }
+        } else {
+            FolderKind::Main
+        };
+        let path = if operation == "remove" {
+            WORKTREE
+        } else {
+            CHECKOUT
+        };
+        let w = on_mac(kind, path, None);
+        let effect = match operation {
+            "prepare" => Effect::Prepare {
+                issue: issue(),
+                folder: folder(),
+            },
+            "switch" => Effect::SwitchBack {
+                machine: MachineId::new("mac"),
+                path: CHECKOUT.into(),
+            },
+            _ => remove_on_mac(),
+        };
+        let mut at = 0;
+        for (n, delay) in [
+            60_000, 120_000, 240_000, 480_000, 960_000, 1_800_000, 1_800_000,
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let why = failed(carry_out_here(&mut part, &effect, &w, at));
+            assert!(why.contains("connection refused"), "{operation}: {why}");
+            assert_eq!(execs(&fake).len(), n + 1, "{operation}");
+            let problem = part.problem().expect("retry is visible");
+            assert!(
+                problem.contains(&format!("failed {} time(s)", n + 1)),
+                "{problem}"
+            );
+            assert!(
+                problem.contains(&format!("next attempt at {} ms", at + delay)),
+                "{problem}"
+            );
+            assert_eq!(
+                carry_out_here(&mut part, &effect, &w, at + delay - 1),
+                Outcome::Failed(why)
+            );
+            assert_eq!(execs(&fake).len(), n + 1, "{operation}: no early retry");
+            at += delay;
+        }
+        let fake = fake.exec_works();
+        assert!(matches!(
+            carry_out_here(&mut part, &effect, &w, at),
+            Outcome::Done { .. }
+        ));
+        assert!(
+            part.problem().is_none(),
+            "success clears the problem: {:?}",
+            part.problem()
+        );
+        let fake = fake.exec_fails(RunnerError::Other("connection refused again".into()));
+        failed(carry_out_here(&mut part, &effect, &w, at + 1));
+        let problem = part.problem().expect("new failure");
+        assert!(problem.contains("failed 1 time(s)"), "{problem}");
+        let calls = execs(&fake).len();
+        failed(carry_out_here(&mut part, &effect, &w, at + 60_000));
+        assert_eq!(execs(&fake).len(), calls);
+        let fake = fake.exec_works();
+        assert!(matches!(
+            carry_out_here(&mut part, &effect, &w, at + 60_001),
+            Outcome::Done { .. }
+        ));
+        assert_eq!(
+            execs(&fake).len(),
+            calls + 1,
+            "{operation}: back to a minute"
+        );
+    }
+}
