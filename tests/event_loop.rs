@@ -602,6 +602,11 @@ fn a_follower_hears_a_note_another_client_wrote() {
             body: serde_json::Map::new(),
             again: false,
             expect: None,
+            brief: None,
+            runtime: None,
+            model: None,
+            effort: None,
+            session: None,
         },
     );
     assert!(matches!(started, Reply::Steps { .. }), "{started:?}");

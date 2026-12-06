@@ -95,7 +95,9 @@ impl Part for Starter {
     }
 }
 
-fn host() -> (Host, Arc<Mutex<Vec<Effect>>>, Arc<Mutex<Vec<String>>>) {
+type Captured<T> = Arc<Mutex<Vec<T>>>;
+
+fn host() -> (Host, Captured<Effect>, Captured<String>) {
     let asked = Arc::new(Mutex::new(Vec::new()));
     let tasks = Arc::new(Mutex::new(Vec::new()));
     let part = Starter {

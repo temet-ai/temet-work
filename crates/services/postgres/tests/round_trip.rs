@@ -886,6 +886,7 @@ fn a_steps_setup_an_agents_and_a_folders_read_back_and_older_rows_read_back_as_n
         issue: twelve.clone(),
         step: 1,
         stage: "plan".into(),
+        seat: None,
         kind: StepKind::Session,
         machine: MachineId::new("morpork"),
         started_ms: 1_764_770_000_000,

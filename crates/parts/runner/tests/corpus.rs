@@ -222,6 +222,37 @@ fn shim_dir(t: &Tree, with_shasum: bool) -> (PathBuf, PathBuf) {
 }
 
 #[test]
+fn failed_listing_hashing_sizing_or_reading_never_reports_a_complete_corpus() {
+    use std::os::unix::fs::PermissionsExt as _;
+    for (tool, why) in [
+        ("find", "cannot list"),
+        ("wc", "cannot size"),
+        ("shasum", "cannot hash"),
+        ("base64", "cannot read"),
+    ] {
+        let t = Tree::new(&format!("failed-{tool}"));
+        t.put("CLAUDE.md", b"Sam Vimes walks the beat\n");
+        let (bin, _) = shim_dir(&t, true);
+        let shim = bin.join(tool);
+        std::fs::remove_file(&shim).expect("remove the shim, never its target");
+        std::fs::write(&shim, "#!/bin/sh\nprintf './CLAUDE.md\\n'\nexit 1\n")
+            .expect("failing tool");
+        std::fs::set_permissions(&shim, std::fs::Permissions::from_mode(0o755))
+            .expect("executable");
+        let dir = Dir::Path(t.config().display().to_string());
+        let out = sh(
+            &corpus::script(&dir, &rules()),
+            &bin.display().to_string(),
+            &t.root,
+        );
+        let read = corpus::read(&dir, "", Ok(&String::from_utf8_lossy(&out)), TEXT_BYTES);
+        assert!(read.half.files.is_empty(), "{tool}: partial files escaped");
+        assert!(read.texts.is_empty(), "{tool}: partial texts escaped");
+        assert!(read.half.why.expect("the failure is visible").contains(why));
+    }
+}
+
+#[test]
 fn the_script_falls_back_to_shasum_when_sha256sum_is_not_on_path() {
     let t = Tree::new("shasum");
     t.put("CLAUDE.md", b"The Librarian says ook\n");

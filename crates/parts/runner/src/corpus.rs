@@ -22,7 +22,8 @@
 //! as it is, its hash is checked, and it is then listed as not kept. A path with
 //! a newline in it is not listed. The script keeps to POSIX `sh` and tools on
 //! Linux and macOS (`find`, `sort`, `wc`, `tr`, `cut`, `base64`, and
-//! `sha256sum` or else `shasum -a 256`).
+//! `sha256sum` or else `shasum -a 256`). An unreadable path, including one
+//! whose newline prevents it being represented, fails the complete listing.
 //!
 //! [`read`] turns what the program printed into the [`Half`] and the texts to
 //! keep, and [`done`] into the part's outcome. A text of a file is never in an
@@ -91,7 +92,7 @@ pub fn script_limited(dir: &Dir, rules: &[Rule], limit: usize) -> String {
          else echo 'failed neither sha256sum nor shasum is on PATH'; exit 0; fi\n\
          command -v base64 >/dev/null 2>&1 || { echo 'failed base64 is not on PATH'; exit 0; }\n",
     );
-    out.push_str("{\n:\n");
+    out.push_str("files=$(\n");
     for rule in rules {
         let at = if rule.dir.is_empty() {
             ".".to_string()
@@ -100,22 +101,28 @@ pub fn script_limited(dir: &Dir, rules: &[Rule], limit: usize) -> String {
         };
         let depth = if rule.deep { "" } else { " -maxdepth 1" };
         out.push_str(&format!(
-            "find -L {}{depth} -type f -name {} 2>/dev/null\n",
+            "if [ -e {0} ]; then find -L {0}{depth} -type f -name {1} 2>/dev/null || exit 1; fi\n",
             quote(&at),
             quote(&rule.name)
         ));
     }
-    out.push_str("} | sort -u | while IFS= read -r p; do\n");
+    out.push_str(
+        ") || { echo 'failed cannot list instruction files'; exit 0; }\n\
+         files=$(printf '%s\\n' \"$files\" | sort -u) || { echo 'failed cannot sort instruction files'; exit 0; }\n\
+         printf '%s\\n' \"$files\" | while IFS= read -r p; do\n\
+         \t[ -n \"$p\" ] || continue\n",
+    );
     out.push_str(&format!(
         "\tp=${{p#./}}\n\
-         \t[ -f \"$p\" ] || continue\n\
-         \tsize=$(wc -c < \"$p\" | tr -d ' ')\n\
-         \thash=$($sum < \"$p\" | cut -d' ' -f1)\n\
-         \t[ -n \"$size\" ] && [ -n \"$hash\" ] || continue\n\
+         \t[ -f \"$p\" ] || {{ echo 'failed a listed instruction file is unavailable'; exit 0; }}\n\
+         \tsize=$(wc -c < \"$p\") || {{ echo 'failed cannot size an instruction file'; exit 0; }}\n\
+         \thash=$($sum < \"$p\") || {{ echo 'failed cannot hash an instruction file'; exit 0; }}\n\
+         \thash=${{hash%% *}}\n\
          \tprintf 'F %s %s %s\\n' \"$hash\" \"$size\" \"$p\"\n\
          \tif [ \"$size\" -le {limit} ]; then\n\
+         \t\tbody=$(base64 < \"$p\") || {{ echo 'failed cannot read an instruction file'; exit 0; }}\n\
          \t\tprintf 'T '\n\
-         \t\tbase64 < \"$p\" | tr -d '\\n'\n\
+         \t\tprintf '%s' \"$body\" | tr -d '\\n'\n\
          \t\tprintf '\\n'\n\
          \telse\n\
          \t\tprintf -- '-\\n'\n\
@@ -159,6 +166,16 @@ impl std::fmt::Debug for Found {
 /// cannot be used, never quoting a file.
 pub fn parse(stdout: &[u8]) -> Result<Vec<Found>, String> {
     let stdout = stdout.strip_suffix(b"\n").unwrap_or(stdout);
+    if let Some(why) = stdout
+        .split(|b| *b == b'\n')
+        .find_map(|line| line.strip_prefix(b"failed "))
+    {
+        return Err(String::from_utf8_lossy(why)
+            .chars()
+            .filter(|c| !c.is_control())
+            .take(WHY_CHARS)
+            .collect());
+    }
     let mut lines = stdout.split(|b| *b == b'\n');
     let first = lines
         .by_ref()
@@ -166,14 +183,6 @@ pub fn parse(stdout: &[u8]) -> Result<Vec<Found>, String> {
         .ok_or("it printed nothing")?;
     if first == b"gone" {
         return Err("gone".into());
-    }
-    if let Some(why) = first.strip_prefix(b"failed ") {
-        let why: String = String::from_utf8_lossy(why)
-            .chars()
-            .filter(|c| !c.is_control())
-            .take(WHY_CHARS)
-            .collect();
-        return Err(why);
     }
     let mut found = Vec::new();
     let mut header = Some(first);

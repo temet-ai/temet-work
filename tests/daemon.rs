@@ -5004,6 +5004,7 @@ mod setup {
         Command::StartStep {
             issue: IssueId::new("ankh", "1"),
             stage: "plan".into(),
+            seat: None,
             kind: StepKind::Session,
             machine: MachineId::new("morpork"),
             body: Default::default(),
