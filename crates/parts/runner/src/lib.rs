@@ -60,7 +60,7 @@ pub const CONTINUE_AFTER_MS: u64 = temet_work_core::limit::RESET_GRACE_MS;
 /// ended is listed under Problems while it keeps failing.
 pub const STOP_AGAIN_MS: u64 = 60_000;
 
-/// Failed lifecycle operations double their wait, up to thirty minutes.
+/// Consecutive operation failures double their wait, up to thirty minutes.
 const RETRY_MAX_MS: u64 = 30 * 60_000;
 
 fn retry_delay(base: u64, failures: u32) -> u64 {
@@ -498,7 +498,7 @@ struct Count {
     /// reported working.
     never_worked: bool,
     /// When the stop after the last reminder last failed. It is tried again
-    /// [`STOP_AGAIN_MS`] later.
+    /// after a growing delay beginning at [`STOP_AGAIN_MS`].
     last_try_ms: Option<u64>,
     stop_failures: u32,
     /// Why that try failed.
@@ -527,6 +527,7 @@ struct Refused {
 
 /// A terminal that failed to start, which holds back the next start on its
 /// runner and machine ([`START_AGAIN_MS`]).
+#[derive(Clone)]
 struct Failure {
     failures: u32,
     /// When the start came back.
@@ -692,6 +693,7 @@ struct SignInCheck {
     /// What the last check that came back found: `Err` with the line to list
     /// under Problems. `None` before the first comes back.
     found: Option<Result<(), String>>,
+    retry: Option<Failure>,
 }
 
 /// What an account's sign-in check found, from what its program printed: one
@@ -827,12 +829,12 @@ pub struct Runners {
     stopped: BTreeSet<String>,
     /// The terminals of ended agents whose stop failed: the runner that holds
     /// each and when it was last tried. Each is tried again
-    /// [`STOP_AGAIN_MS`] later, until it is stopped or its runner says it is
+    /// after a growing delay beginning at [`STOP_AGAIN_MS`], until it is stopped or its runner says it is
     /// gone or unknown.
     unstopped: BTreeMap<String, (usize, TerminalId, u64, u32)>,
     /// The agents whose stop the loop asked for ([`Effect::StopAgent`]) and
     /// whose last try failed. Each is tried again
-    /// once [`STOP_AGAIN_MS`] has passed since that try, by `due` or when the
+    /// after its growing delay, by `due` or when the
     /// loop asks again, until the stop works or its runner says the terminal is
     /// gone or unknown; an ask before then answers with that try's reason.
     /// One its issue waits on again is dropped; one a person stopped never is,
@@ -893,6 +895,7 @@ pub struct Runners {
     /// When the read of each agent's session was last asked for. The next is
     /// asked [`READ_USAGE_EVERY_MS`] later.
     read_at: BTreeMap<String, u64>,
+    usage_failed: BTreeMap<String, Failure>,
     /// The agents whose session a read's work is reading.
     usage_reads: BTreeSet<String>,
     /// The latest reading of the free space on each machine's work disk. A
@@ -902,11 +905,13 @@ pub struct Runners {
     /// had then: the next read is asked [`READ_DISK_EVERY_MS`] later, or at
     /// once when its limit changed.
     disk_asked: BTreeMap<MachineId, (u64, Option<u64>)>,
+    disk_failed: BTreeMap<MachineId, Failure>,
     /// The machines whose disk a read's work is reading.
     disk_reads: BTreeSet<MachineId>,
     /// When each account's usage windows were last asked to be read. The next
     /// read is asked [`READ_USAGE_EVERY_MS`] later.
     limits_at: BTreeMap<Account, u64>,
+    limits_failed: BTreeMap<Account, Failure>,
     /// The accounts whose usage windows a read's work is reading.
     limit_reads: BTreeSet<Account>,
     /// Each declared account's sign-in check ([`World::sign_in_programs`]):
@@ -925,7 +930,7 @@ pub struct Runners {
     preparing: BTreeSet<FolderId>,
     /// The last preparation of each folder for each issue that failed, or
     /// found a main folder not clean on its default branch. That folder is
-    /// prepared for that issue again once [`PREPARE_AGAIN_MS`] has passed;
+    /// prepared for that issue again after its growing retry delay;
     /// an ask before then, or while the next try runs, is answered with its
     /// reason.
     unprepared: BTreeMap<(FolderId, IssueId), Failure>,
@@ -948,7 +953,7 @@ pub struct Runners {
     /// batch until the switch back is reported finished.
     switching: BTreeSet<(MachineId, String)>,
     /// The last switch back of each main folder that failed, by machine and
-    /// path. It is tried again once [`PREPARE_AGAIN_MS`] has passed; an ask
+    /// path. It is tried again after its growing retry delay; an ask
     /// before then, or while the next try runs, is answered with its reason.
     unswitched: BTreeMap<(MachineId, String), Failure>,
     /// The work folders whose worktree's removal is running. A worktree is
@@ -956,7 +961,7 @@ pub struct Runners {
     /// its removal is reported done.
     removing: BTreeSet<FolderId>,
     /// The last removal of each folder's worktree that failed. It is tried
-    /// again once [`PREPARE_AGAIN_MS`] has passed; an ask before then, or
+    /// again after its growing retry delay; an ask before then, or
     /// while the next try runs, is answered with its reason.
     unremoved: BTreeMap<FolderId, Failure>,
     /// The pauses between the steps of a send ([`deliver::Pauses`]).
@@ -1261,7 +1266,7 @@ impl Runners {
     /// terminal is gone or unknown. After any other error it may still be
     /// running: it is not ended, so no fresh agent starts beside it, it keeps
     /// its terminal and its queued messages, and the stop is tried again, with
-    /// no further reminder, once [`STOP_AGAIN_MS`] (a minute) has passed since
+    /// no further reminder, after a growing delay starting at [`STOP_AGAIN_MS`] since
     /// the last try. It is listed under Problems while it keeps failing, until
     /// the stop works or the count is dropped. Between tries an agent in a turn,
     /// at a prompt or waiting on a limit, or one its issue no longer waits on, is
@@ -1483,6 +1488,9 @@ impl Runners {
         .chain(self.unremoved.iter().map(move |(folder, f)| {
             describe(format!("remove {folder}"), f, PREPARE_AGAIN_MS)
         }))
+        .chain(self.usage_failed.iter().map(move |(agent, f)| describe(format!("read usage of {agent}"), f, READ_USAGE_EVERY_MS)))
+        .chain(self.limits_failed.iter().map(move |(account, f)| describe(format!("read limits of {account}"), f, READ_USAGE_EVERY_MS)))
+        .chain(self.disk_failed.iter().map(move |(machine, f)| describe(format!("read disk on {machine}"), f, READ_DISK_EVERY_MS)))
         .chain(self.refused.iter().map(|(agent, f)| {
             format!("stop {agent}: {}; failed {} time(s), next attempt at {} ms", f.why, f.failures, f.at_ms.saturating_add(retry_delay(STOP_AGAIN_MS, f.failures)))
         }))
@@ -1879,6 +1887,7 @@ impl Runners {
         };
         self.readings.retain(|agent, _| read(agent));
         self.read_at.retain(|agent, _| read(agent));
+        self.usage_failed.retain(|agent, _| read(agent));
         let mut work = Vec::new();
         for (id, program) in &world.usage_programs {
             let agent = &id.0;
@@ -1889,9 +1898,14 @@ impl Runners {
                 continue;
             };
             if let Some(due) = self
-                .read_at
+                .usage_failed
                 .get(agent)
-                .map(|at| at.saturating_add(READ_USAGE_EVERY_MS))
+                .map(|f| f.next(READ_USAGE_EVERY_MS))
+                .or_else(|| {
+                    self.read_at
+                        .get(agent)
+                        .map(|at| at.saturating_add(READ_USAGE_EVERY_MS))
+                })
                 .filter(|due| now_ms < *due)
             {
                 next.at(due);
@@ -1947,6 +1961,8 @@ impl Runners {
     ) -> Vec<Work> {
         self.limits_at
             .retain(|account, _| world.account_programs.contains_key(account));
+        self.limits_failed
+            .retain(|account, _| world.account_programs.contains_key(account));
         self.confirmed
             .retain(|(account, _), _| world.usage.contains_key(account));
         let mut work = Vec::new();
@@ -1968,9 +1984,14 @@ impl Runners {
                 continue;
             };
             if let Some(due) = self
-                .limits_at
+                .limits_failed
                 .get(account)
-                .map(|at| at.saturating_add(READ_USAGE_EVERY_MS))
+                .map(|f| f.next(READ_USAGE_EVERY_MS))
+                .or_else(|| {
+                    self.limits_at
+                        .get(account)
+                        .map(|at| at.saturating_add(READ_USAGE_EVERY_MS))
+                })
                 .filter(|due| now_ms < *due)
             {
                 next.at(due);
@@ -2022,7 +2043,16 @@ impl Runners {
     ) -> Outcome {
         self.limit_reads.remove(&account);
         let mut events = Vec::new();
-        let out = result.unwrap_or_default();
+        let out = match result {
+            Ok(out) => {
+                self.limits_failed.remove(&account);
+                out
+            }
+            Err(e) => {
+                remember_failure(&mut self.limits_failed, account, now_ms, &e.to_string());
+                return Outcome::done();
+            }
+        };
         for line in out.lines().filter(|l| !l.trim().is_empty()) {
             let Ok(raw) = serde_json::from_str::<temet_work_core::usage::RawReading>(line) else {
                 continue;
@@ -2063,7 +2093,10 @@ impl Runners {
                 continue;
             }
             if let Some(check) = self.sign_ins.get(account) {
-                let due = check.asked_ms.saturating_add(CHECK_SIGN_IN_EVERY_MS);
+                let due = check.retry.as_ref().map_or_else(
+                    || check.asked_ms.saturating_add(CHECK_SIGN_IN_EVERY_MS),
+                    |f| f.next(CHECK_SIGN_IN_EVERY_MS),
+                );
                 if &check.program == program && now_ms < due {
                     next.at(due);
                     continue;
@@ -2072,6 +2105,11 @@ impl Runners {
             let Ok(runner) = self.disk_runner(world, &account.machine) else {
                 continue;
             };
+            let retry = self
+                .sign_ins
+                .get(account)
+                .filter(|c| &c.program == program)
+                .and_then(|c| c.retry.clone());
             let found = self
                 .sign_ins
                 .get(account)
@@ -2083,6 +2121,7 @@ impl Runners {
                     asked_ms: now_ms,
                     program: program.clone(),
                     found,
+                    retry,
                 },
             );
             next.at(now_ms.saturating_add(CHECK_SIGN_IN_EVERY_MS));
@@ -2121,7 +2160,14 @@ impl Runners {
         self.sign_ins
             .iter()
             .filter_map(|(account, check)| match &check.found {
-                Some(Err(why)) => Some(format!("account {account}: {why}")),
+                Some(Err(why)) => Some(format!(
+                    "account {account}: {why}{}",
+                    check.retry.as_ref().map_or(String::new(), |f| format!(
+                        "; failed {} time(s), next attempt at {} ms",
+                        f.failures,
+                        f.next(CHECK_SIGN_IN_EVERY_MS)
+                    ))
+                )),
                 _ => None,
             })
     }
@@ -2136,6 +2182,7 @@ impl Runners {
         let machines = world.disk_machines();
         self.disks.retain(|m, _| machines.contains(m));
         self.disk_asked.retain(|m, _| machines.contains(m));
+        self.disk_failed.retain(|m, _| machines.contains(m));
         let mut work = Vec::new();
         for machine in machines {
             if self.disk_reads.contains(&machine) {
@@ -2143,7 +2190,10 @@ impl Runners {
             }
             let limit = world.disk_limits.get(&machine).copied();
             if let Some(&(at, seen)) = self.disk_asked.get(&machine) {
-                let due = at.saturating_add(READ_DISK_EVERY_MS);
+                let due = self.disk_failed.get(&machine).map_or_else(
+                    || at.saturating_add(READ_DISK_EVERY_MS),
+                    |f| f.next(READ_DISK_EVERY_MS),
+                );
                 if seen == limit && now_ms < due {
                     next.at(due);
                     continue;
@@ -2156,6 +2206,13 @@ impl Runners {
             let Ok(runner) = self.disk_runner(world, &machine) else {
                 continue;
             };
+            if self
+                .disk_asked
+                .get(&machine)
+                .is_some_and(|(_, old)| *old != limit)
+            {
+                self.disk_failed.remove(&machine);
+            }
             self.disk_asked.insert(machine.clone(), (now_ms, limit));
             next.at(now_ms.saturating_add(READ_DISK_EVERY_MS));
             self.disk_reads.insert(machine.clone());
@@ -2459,7 +2516,7 @@ impl Runners {
 
     /// Stops `agent`'s terminal for the loop ([`Effect::StopAgent`]). One whose
     /// terminal is still starting ends now, and its terminal is stopped once it
-    /// is up. While its stop runs, or within a minute of a try that failed, it
+    /// is up. While its stop runs, or before a failed try is due again, it
     /// answers with that try's reason, and `due` makes the next try.
     fn stop_asked(&mut self, agent: &AgentId) -> Outcome {
         if self.starting.contains_key(&agent.0) {
@@ -3191,8 +3248,8 @@ impl Runners {
     }
 
     /// Takes in a preparation that came back: the folder is reported prepared
-    /// for the issue, or the reason it is not is kept for
-    /// [`PREPARE_AGAIN_MS`] and the effect fails with it, listed under
+    /// for the issue, or the reason it is not is kept through its growing
+    /// retry delay and the effect fails with it, listed under
     /// Problems.
     fn after_prepare(&mut self, prepared: Prepared, now_ms: u64) -> Outcome {
         let Prepared {
@@ -3301,7 +3358,7 @@ impl Runners {
     /// the folder or left it where it was because something there is
     /// uncommitted; one that left it is listed under Problems, with why, until
     /// the folder is next found clean on its default branch. One that failed
-    /// is not reported: its reason is kept for [`PREPARE_AGAIN_MS`] and the
+    /// is not reported: its reason is kept during its growing retry delay and the
     /// effect fails with it, listed under Problems.
     fn after_switch_back(
         &mut self,
@@ -4207,11 +4264,17 @@ impl Part for Runners {
                 match result {
                     // A read that failed, as on a machine that cannot be
                     // reached, keeps the last reading: it is shown, not acted on.
-                    Err(_) => {}
+                    Err(e) => {
+                        if live {
+                            remember_failure(&mut self.usage_failed, agent, now_ms, &e.to_string());
+                        }
+                    }
                     Ok(_) if !live => {
+                        self.usage_failed.remove(&agent);
                         self.readings.remove(&agent);
                     }
                     Ok(out) => {
+                        self.usage_failed.remove(&agent);
                         let line = out.lines().find(|l| !l.trim().is_empty());
                         match line.and_then(|l| serde_json::from_str::<Reading>(l).ok()) {
                             Some(reading) => {
@@ -4247,7 +4310,19 @@ impl Part for Runners {
             Called::SignIn { account, result } => {
                 self.sign_in_reads.remove(&account);
                 if let Some(check) = self.sign_ins.get_mut(&account) {
-                    check.found = Some(sign_in_found(result));
+                    let found = sign_in_found(result);
+                    check.retry = match &found {
+                        Ok(()) => None,
+                        Err(why) => Some(Failure {
+                            failures: check
+                                .retry
+                                .as_ref()
+                                .map_or(1, |f| f.failures.saturating_add(1)),
+                            at_ms: now_ms,
+                            why: why.clone(),
+                        }),
+                    };
+                    check.found = Some(found);
                 }
                 Outcome::done()
             }
@@ -4257,9 +4332,21 @@ impl Part for Runners {
                 result,
             } => {
                 self.disk_reads.remove(&machine);
-                // A read that failed or printed no figure, as on a machine that
-                // cannot be reached, keeps the last reading.
-                if let Some(free_bytes) = result.ok().and_then(|out| disk::free_bytes(&out).ok())
+                // A failed read keeps the last reading and exposes its retry.
+                if !world.disk_machines().contains(&machine) {
+                    return Outcome::done();
+                }
+                let out = match result {
+                    Ok(out) => {
+                        self.disk_failed.remove(&machine);
+                        out
+                    }
+                    Err(e) => {
+                        remember_failure(&mut self.disk_failed, machine, now_ms, &e.to_string());
+                        return Outcome::done();
+                    }
+                };
+                if let Some(free_bytes) = disk::free_bytes(&out).ok()
                     && world.disk_machines().contains(&machine)
                 {
                     self.disks.insert(
@@ -5138,6 +5225,9 @@ mod tests {
     impl Runner for Shared {
         fn id(&self) -> &'static str {
             "shared"
+        }
+        fn exec(&self, machine: Option<&str>, program: &Program) -> Result<String, RunnerError> {
+            self.fake.lock().expect("fake").exec(machine, program)
         }
         fn is_default(&self) -> bool {
             true
@@ -6794,6 +6884,98 @@ mod tests {
     }
 
     #[test]
+    fn failed_periodic_reads_back_off_show_the_reason_and_recover() {
+        for operation in ["usage", "limits", "disk", "sign-in"] {
+            let fake = FakeRunner::default()
+                .prints("-c", DF)
+                .prints("agent-usage", READING)
+                .prints("account-limits", &limits_line(42.0, AT_1640))
+                .prints("signed-in", "{\"signed_in\":true}\n");
+            let mut part = Runners::default();
+            part.add(Box::new(fake.clone()));
+            let mut w = world();
+            let agent = run(&mut part, &mut w, &["cat"]);
+            w.usage_programs = [(agent.clone(), usage_program(&agent.0))].into();
+            w.account_programs = [(fake_local(), limits_program())].into();
+            w.sign_in_programs = [(work_account(), sign_in_program("/home/vimes/.fake"))].into();
+            let poll = |part: &mut Runners, at| {
+                let mut next = Next::after(at);
+                match operation {
+                    "usage" => part.read_usage(&w, &BTreeMap::new(), at, &mut next),
+                    "limits" => part.read_limits(&w, &BTreeMap::new(), at, &mut next),
+                    "disk" => part.read_disk(&w, at, &mut next),
+                    _ => part.check_sign_ins(&w, at, &mut next),
+                }
+            };
+            let fake = fake.exec_fails(RunnerError::Unreached("connection refused".into()));
+            let delays = if operation == "sign-in" {
+                [
+                    600_000, 1_200_000, 1_800_000, 1_800_000, 1_800_000, 1_800_000, 1_800_000,
+                ]
+            } else {
+                [
+                    60_000, 120_000, 240_000, 480_000, 960_000, 1_800_000, 1_800_000,
+                ]
+            };
+            let mut at = AT_1640;
+            for (n, delay) in delays.into_iter().enumerate() {
+                let jobs = poll(&mut part, at);
+                assert_eq!(jobs.len(), 1, "{operation} at {at}");
+                for job in jobs {
+                    part.settled(job.wait(), &w, at);
+                }
+                let problem = part.problem().expect("read failure is visible");
+                assert!(
+                    problem.contains("connection refused"),
+                    "{operation}: {problem}"
+                );
+                assert!(
+                    problem.contains(&format!("failed {} time(s)", n + 1)),
+                    "{problem}"
+                );
+                assert!(
+                    problem.contains(&format!("next attempt at {} ms", at + delay)),
+                    "{problem}"
+                );
+                assert!(
+                    poll(&mut part, at + delay - 1).is_empty(),
+                    "{operation}: too soon"
+                );
+                at += delay;
+            }
+            let fake = fake.exec_works();
+            let jobs = poll(&mut part, at);
+            assert_eq!(jobs.len(), 1);
+            for job in jobs {
+                part.settled(job.wait(), &w, at);
+            }
+            assert!(
+                part.problem().is_none(),
+                "{operation}: recovered: {:?}",
+                part.problem()
+            );
+            // A healthy read restores the usual cadence and resets later errors.
+            let base = if operation == "sign-in" {
+                CHECK_SIGN_IN_EVERY_MS
+            } else {
+                READ_USAGE_EVERY_MS
+            };
+            assert!(poll(&mut part, at + base - 1).is_empty());
+            let _ = fake.exec_fails(RunnerError::Unreached("connection refused again".into()));
+            let jobs = poll(&mut part, at + base);
+            assert_eq!(jobs.len(), 1, "{operation}: normal interval restored");
+            for job in jobs {
+                part.settled(job.wait(), &w, at + base);
+            }
+            assert!(
+                part.problem()
+                    .expect("new failure")
+                    .contains("failed 1 time(s)")
+            );
+        }
+    }
+
+    #[test]
     fn the_read_period_is_a_minute() {
         assert_eq!(READ_USAGE_EVERY_MS, 60_000);
     }
@@ -6955,8 +7137,11 @@ mod tests {
         due_here(&mut part, &w, AT_1640);
         assert_eq!(sign_in_checks(&calls), 1);
         assert_eq!(
-            part.problem().as_deref(),
-            Some("account work (fake on local): not signed in: fake says loggedIn is not true")
+            part.problem(),
+            Some(format!(
+                "account work (fake on local): not signed in: fake says loggedIn is not true; failed 1 time(s), next attempt at {} ms",
+                AT_1640 + CHECK_SIGN_IN_EVERY_MS
+            ))
         );
         // Not again before ten minutes, then again, and a yes clears the line.
         let _ = handle.clone().prints("signed-in", "{\"signed_in\":true}\n");
@@ -8441,7 +8626,11 @@ mod tests {
         assert!(ended_lost(&polled, &author), "{polled:?}");
         let calls = handle.fake.lock().expect("fake").calls();
         assert_eq!(
-            calls.lock().expect("calls").last(),
+            calls
+                .lock()
+                .expect("calls")
+                .iter()
+                .find(|call| matches!(call, fake::Call::Stop(_))),
             Some(&fake::Call::Stop(t1)),
             "its terminal, the shell, is stopped"
         );

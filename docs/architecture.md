@@ -281,6 +281,10 @@ No second arbiter starts as long as one whose stop failed still runs. The daemon
 round to stop one that has ruled, since nothing reminds it, and starts a fresh one once it has
 ended. An approval by ruling is not replaced while the checks run. The author and reviewer stop once the issue's last pull request merges.
 
+Failed terminal starts, folder preparation, switch-back and worktree removal also wait one minute, then double the wait after each consecutive failure, capped at thirty minutes. A successful operation clears its failure count. Problems names the operation, failure count and next attempt time; preparing a folder also names its issue. These counters are in memory and reset when the daemon restarts.
+
+Periodic usage, account-limit and disk read errors also back off from one minute to thirty minutes; failed sign-in checks back off from ten to thirty minutes. Each exposes its last error, consecutive count and next attempt time under Problems. A successful read restores the normal cadence. These retry counters stay in memory.
+
 Any stop the loop asks for that fails, such as the author's and reviewer's after the merge, an
 agent's on an issue closed in its tracker or a refiner's once its plan is in, is tried again by the
 runner part after one minute, doubling after each failure up to thirty minutes. It is tried until it works or the runner answers that
@@ -791,5 +795,3 @@ In this order:
 5. GitLab as a code host and as a tracker. Done: `gitlab::codehost` and `gitlab::tracker`.
 6. Overturning a decision by command, and rules proposed from overturns. Done: the loop applies an
    overturn itself, and a kept rule ends every brief written afterwards (`docs/commands.md`).
-
-Failed terminal starts, folder preparation, switch-back and worktree removal also wait one minute, then double the wait after each consecutive failure, capped at thirty minutes. A successful operation clears its failure count. Problems names the operation, failure count and next attempt time; preparing a folder also names its issue. These counters are in memory and reset when the daemon restarts.
