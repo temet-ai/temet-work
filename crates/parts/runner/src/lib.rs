@@ -10195,6 +10195,9 @@ mod tests {
                 "herdr-core: no answer to terminal.run within 10 s (io)".into(),
             ))
         }
+        fn exec(&self, machine: Option<&str>, program: &Program) -> Result<String, RunnerError> {
+            self.0.exec(machine, program)
+        }
         fn send(
             &self,
             t: &TerminalId,
