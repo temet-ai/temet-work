@@ -38,6 +38,7 @@ impl World {
             kind,
             text,
             replaces,
+            step,
         } = command
         else {
             return Err(format!("{} is not note", command.name()));
@@ -51,16 +52,24 @@ impl World {
         let kind = NoteKind::parse(kind)?;
         let text = clean(text).trim().to_string();
         if let Some(known) = self.notes.get(id) {
-            if known.issue == *issue && known.kind == kind && known.text == text {
+            if known.issue == *issue
+                && known.kind == kind
+                && known.text == text
+                && known.step == *step
+            {
                 return Ok(None);
             }
             return Err(format!(
-                "note {id} was sent before with another issue, kind or text; an id names one note"
+                "note {id} was sent before with another issue, kind, step or text; an id names \
+                 one note"
             ));
         }
         let Some(i) = self.issues.get(issue) else {
             return Err(format!("there is no issue {issue}"));
         };
+        if let Some(n) = *step {
+            self.note_step_refusal(issue, n)?;
+        }
         if i.stage == Stage::Done && by.is_some() {
             return Err(format!(
                 "{issue} is done, so its agents note nothing more on it; temet-work notes \
@@ -136,13 +145,33 @@ impl World {
             by: by.cloned(),
             stage,
             round: (i.round > 0).then_some(i.round),
+            step: *step,
             session,
             heads: i.heads.clone(),
             replaces: replaces.clone(),
             at: 0,
-            at_ms: 0,
+            at_ms: self.clock.now_ms,
             text,
         }))
+    }
+
+    /// Why a note on `issue` may not name its step `step`: the issue has no
+    /// such step, or the step was imported and an import can still number it
+    /// again, since no step of the issue was started on the daemon
+    /// ([`World::import_steps`]).
+    fn note_step_refusal(&self, issue: &IssueId, step: u32) -> Result<(), String> {
+        let Some(named) = self.steps.get(&(issue.clone(), step)) else {
+            return Err(format!(
+                "there is no step {step} on {issue}: a note's step names a step of its issue"
+            ));
+        };
+        if named.was.is_some() && self.steps_on(issue).all(|s| s.was.is_some()) {
+            return Err(format!(
+                "step {step} of {issue} was imported and no step was started on the daemon yet, \
+                 so an import can number it again; leave step out"
+            ));
+        }
+        Ok(())
     }
 
     /// The notes on `issue` this world holds, oldest first, without those a

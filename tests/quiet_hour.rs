@@ -38,19 +38,23 @@ struct Seen {
 
 /// What the fake answers at `path`: ankh-morpork/watch with issue 12, in review
 /// with pull request 57, whose one check has passed, and issue 13, which
-/// depends on issue 3, closed and so not listed.
+/// GitHub links as blocked by issue 3, closed and so not listed.
 fn answer(path: &str) -> Option<String> {
     let issues = serde_json::json!([
         { "number": 12, "title": "The night watch keeps the rota", "body": "",
           "state": "open", "milestone": { "title": "Hogswatch" } },
-        { "number": 13, "title": "The day watch reads it", "body": "Depends on #3",
-          "state": "open", "milestone": null },
+        { "number": 13, "title": "The day watch reads it", "body": "",
+          "state": "open", "milestone": null,
+          "issue_dependencies_summary": { "blocked_by": 1, "total_blocked_by": 1 } },
         { "number": 57, "title": "Keep the rota", "state": "open", "pull_request": {} },
     ]);
     let body = match path.strip_prefix(REPO)? {
         "/issues?state=open&per_page=100" => issues,
         "/milestones?state=open&per_page=100" => serde_json::json!([
             { "title": "Hogswatch", "open_issues": 1, "due_on": "2026-12-31T08:00:00Z" },
+        ]),
+        "/issues/13/dependencies/blocked_by?per_page=100" => serde_json::json!([
+            { "number": 3, "repository_url": "https://api.github.com/repos/ankh-morpork/watch" },
         ]),
         "/issues/3" => serde_json::json!({ "number": 3, "state": "closed" }),
         "/pulls/57" => serde_json::json!({
@@ -198,6 +202,11 @@ fn an_hour_with_nothing_changed_makes_no_full_read_after_the_first() {
         first,
         [
             ("/issues?state=open&per_page=100", false, 200),
+            (
+                "/issues/13/dependencies/blocked_by?per_page=100",
+                false,
+                200
+            ),
             ("/milestones?state=open&per_page=100", false, 200),
             ("/issues/3", false, 200),
             ("/pulls/57", false, 200),
@@ -219,6 +228,11 @@ fn an_hour_with_nothing_changed_makes_no_full_read_after_the_first() {
     );
     assert_eq!(count("/milestones?state=open&per_page=100"), 61);
     assert_eq!(
+        count("/issues/13/dependencies/blocked_by?per_page=100"),
+        61,
+        "with each sync, for the one issue whose summary counts a link"
+    );
+    assert_eq!(
         count("/issues/3"),
         1,
         "a dependency is read until it is closed"
@@ -229,7 +243,7 @@ fn an_hour_with_nothing_changed_makes_no_full_read_after_the_first() {
         1,
         "CI is read only until it is reported"
     );
-    assert_eq!(seen.len(), 61 * 2 + 1 + 121 + 2);
+    assert_eq!(seen.len(), 61 * 3 + 1 + 121 + 2);
 }
 
 /// What the test tells the fake channel.
@@ -485,13 +499,18 @@ fn an_issues_delivery_makes_one_conditional_sync_of_its_repository() {
     let mut rig = Rig::new();
     let body = serde_json::json!({ "action": "edited", "issue": { "number": 12 }, "repository": repository() });
     rig.send(1_000, delivery("issues", &body, SECRET), |r| {
-        r.since(0).len() >= 2
+        r.since(0).len() >= 3
     });
     rig.due(2_000);
     assert_eq!(
         rig.since(0),
         [
             ("/issues?state=open&per_page=100".into(), true, 304),
+            (
+                "/issues/13/dependencies/blocked_by?per_page=100".into(),
+                true,
+                304
+            ),
             ("/milestones?state=open&per_page=100".into(), true, 304),
         ]
     );
@@ -545,6 +564,7 @@ fn a_drop_brings_the_timed_checks_back_and_a_reconnect_makes_one_sync() {
         [
             "/pulls/57",
             "/issues?state=open&per_page=100",
+            "/issues/13/dependencies/blocked_by?per_page=100",
             "/milestones?state=open&per_page=100",
             "/pulls/57",
         ],
@@ -554,7 +574,7 @@ fn a_drop_brings_the_timed_checks_back_and_a_reconnect_makes_one_sync() {
     // Each part takes the reconnect in from its own service, so one may see it
     // a batch before the other.
     rig.until(61_000, |r| {
-        r.connected() == Some(Channel::Connected) && r.since(60_000).len() >= 3
+        r.connected() == Some(Channel::Connected) && r.since(60_000).len() >= 4
     });
     rig.due(61_000);
     let mut again = paths(&rig, 60_000);
@@ -562,6 +582,7 @@ fn a_drop_brings_the_timed_checks_back_and_a_reconnect_makes_one_sync() {
     assert_eq!(
         again,
         [
+            "/issues/13/dependencies/blocked_by?per_page=100",
             "/issues?state=open&per_page=100",
             "/milestones?state=open&per_page=100",
             "/pulls/57",

@@ -545,11 +545,12 @@ fn variant(command: &Command) -> usize {
         Command::RenewLease { .. } => 53,
         Command::GiveLease { .. } => 54,
         Command::Leases { .. } => 55,
+        Command::Depend { .. } => 56,
     }
 }
 
 /// How many variants [`variant`] numbers.
-const VARIANTS: usize = 56;
+const VARIANTS: usize = 57;
 
 /// One command of each variant, in [`variant`]'s order. Each is one that a
 /// second sending answers as the first did: a read, or a change refiner-1 may
@@ -659,6 +660,7 @@ fn one_of_each() -> Vec<Command> {
             title: "Mend the bell".into(),
             body: String::new(),
             milestone: None,
+            depends_on: Vec::new(),
         },
         Command::Investigated {
             group: watch.clone(),
@@ -707,6 +709,7 @@ fn one_of_each() -> Vec<Command> {
             kind: "finding".into(),
             text: "The lamp on Treacle Mine Road is dry".into(),
             replaces: None,
+            step: None,
         },
         Command::Notes {
             issue: Some(IssueId::new("ankh", "1")),
@@ -740,6 +743,7 @@ fn one_of_each() -> Vec<Command> {
         Command::StartStep {
             issue: IssueId::new("ankh", "1"),
             stage: "plan".into(),
+            seat: None,
             kind: temet_work_core::model::StepKind::Session,
             machine: temet_work_core::ids::MachineId::new("morpork"),
             body: serde_json::Map::new(),
@@ -827,6 +831,11 @@ fn one_of_each() -> Vec<Command> {
         },
         Command::Leases {
             project: ProjectId::new("ankh"),
+        },
+        // An issue cannot wait for itself: refused both ways.
+        Command::Depend {
+            issue: IssueId::new("ankh", "1"),
+            on: vec![IssueId::new("ankh", "1")],
         },
     ];
     assert_eq!(

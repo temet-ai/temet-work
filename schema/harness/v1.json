@@ -151,7 +151,7 @@
       "type": "string"
     },
     "Reading": {
-      "description": "The latest reading of an agent's session, from its runtime's own file on the\nagent's machine: how full its context is and what it has used. The host puts\neach live agent's latest reading in the world ([`crate::World::readings`]);\nnone is logged, so a restart reads them again.",
+      "description": "The latest reading of an agent's session, from its runtime's own file on the\nagent's machine: how full its context is and what it has used. The host puts\neach live agent's latest reading in the world ([`crate::World::readings`]).\nA live agent's is not logged, so a restart reads them again; the last one of\nan agent that ends is, as [`crate::Event::AgentUsed`].",
       "properties": {
         "context_tokens": {
           "description": "The tokens in its context now: what its last model call took in and\ngave out.",
@@ -982,5 +982,5 @@
     "$ref": "#/$defs/Request"
   },
   "title": "temet-work harness contract",
-  "version": "1.1"
+  "version": "1.2"
 }

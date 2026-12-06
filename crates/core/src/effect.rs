@@ -40,6 +40,18 @@ pub enum Effect {
         body: String,
         /// Its milestone, if any.
         milestone: Option<crate::ids::MilestoneId>,
+        /// The issues it waits for, each linked in the tracker as blocking it
+        /// once it is filed.
+        depends_on: Vec<IssueId>,
+    },
+    /// Link `issue` in its tracker as blocked by `on`, for a `depend`. The part
+    /// that does it reports the issue synced with the link, and the daemon
+    /// answers the command when it is done or has failed.
+    BlockedBy {
+        /// The issue that waits.
+        issue: IssueId,
+        /// The issue it waits for.
+        on: IssueId,
     },
     /// Give an issue a new title in its tracker, for a person's refine. The
     /// daemon carries it out before the refine is logged, and refuses the refine
@@ -193,6 +205,9 @@ impl Effect {
             Self::Investigate { group } => format!("start an investigator for {group}"),
             Self::File { source, title, .. } => format!("file \"{title}\" in {source}"),
             Self::Retitle { issue, .. } => format!("retitle {issue} in its tracker"),
+            Self::BlockedBy { issue, on } => {
+                format!("link {issue} as blocked by {on} in its tracker")
+            }
             Self::RequestFix { issue, .. } => format!("send the fixes for {issue} to its author"),
             Self::StartReview { issue, round } => format!("start review round {round} of {issue}"),
             Self::Merge { issue } => format!("merge {issue}"),

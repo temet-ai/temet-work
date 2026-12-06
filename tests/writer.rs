@@ -341,6 +341,7 @@ fn noted(key: &str, n: u32, text: &str) -> Event {
             by: None,
             stage: None,
             round: None,
+            step: None,
             session: None,
             heads: Default::default(),
             replaces: None,

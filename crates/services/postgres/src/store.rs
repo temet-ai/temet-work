@@ -139,6 +139,7 @@ fn agent_of(e: &Event) -> Option<String> {
     match e {
         Event::AgentStarted { agent, .. }
         | Event::AgentChanged { agent, .. }
+        | Event::AgentUsed { agent, .. }
         | Event::AgentNotStarted { agent, .. }
         | Event::Continued { agent, .. }
         | Event::AgentStoppedByPerson { agent }

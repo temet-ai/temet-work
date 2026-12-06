@@ -17,13 +17,14 @@ pub const FAMILY: &str = "tracker";
 pub const MAJOR: u32 = 1;
 
 /// The contract's minor version.
-pub const MINOR: u32 = 1;
+pub const MINOR: u32 = 2;
 
 /// The trait methods no request names: the service's id, its channel, which
 /// hands back a live object, whether its calls block this process's threads,
-/// and the answers it keeps with their ETags and is seeded with, a cache that
-/// only makes reads cheaper.
-pub const IN_PROCESS: &[&str] = &["id", "channel", "blocks", "kept", "seed"];
+/// the answers it keeps with their ETags and is seeded with, a cache that
+/// only makes reads cheaper, and whether it links issues, which a bridged
+/// extension answers by the contract version it speaks (1.2 added `block`).
+pub const IN_PROCESS: &[&str] = &["id", "channel", "blocks", "kept", "seed", "links"];
 
 /// A call to a tracker, by its method's name.
 #[derive(
@@ -87,6 +88,16 @@ pub enum Request {
         /// The new title.
         title: String,
     },
+    /// Links an issue as blocked by another. Added in 1.2.
+    Block {
+        /// The tracker's name for the project.
+        project: String,
+        /// The key of the issue that waits.
+        key: String,
+        /// The issue it waits for: a key of the same project, or
+        /// `owner/repo#N` for another's.
+        on: String,
+    },
     /// Files a new open issue.
     Create {
         /// The tracker's name for the project.
@@ -133,6 +144,8 @@ pub enum Reply {
     Reopen,
     /// The issue has its new title.
     Retitle,
+    /// The issue is linked as blocked by the other.
+    Block,
     /// The issue filed, as the tracker will list it.
     Create(TrackedIssue),
     /// The web address of the project's issues, when the service can say.
@@ -170,6 +183,10 @@ pub async fn answer(adapter: &dyn Tracker, request: Request) -> Result<Reply, Tr
         } => {
             adapter.retitle(&project, &key, &title).await?;
             Reply::Retitle
+        }
+        Request::Block { project, key, on } => {
+            adapter.block(&project, &key, &on).await?;
+            Reply::Block
         }
         Request::Create {
             project,

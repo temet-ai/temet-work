@@ -589,6 +589,34 @@ pub struct Agent {
     /// as it is, and in older logs. A resume carries on only under the same one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub variant: Option<crate::variants::VariantUsed>,
+    /// What it used, from its last reading when it ended
+    /// ([`crate::Event::AgentUsed`]); none while it runs, for an agent that
+    /// ended with no reading, and in older logs.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub used: Option<Used>,
+}
+
+/// What an ended agent used: its last reading, and what that adds to its
+/// predecessor's when it carried on a lost agent's session
+/// ([`Agent::resumed_from`]).
+#[derive(
+    Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize, schemars::JsonSchema,
+)]
+pub struct Used {
+    /// The tokens its last reading gave, counted from the start of its session:
+    /// those of the session it carried on included.
+    pub tokens: u64,
+    /// The cost its last reading gave, in cents; none when its runtime reports
+    /// none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cost_cents: Option<u64>,
+    /// The tokens it added: `tokens` less its predecessor's, when it carried on
+    /// a session, and `tokens` otherwise.
+    pub added_tokens: u64,
+    /// The cost it added, in cents: `cost_cents` less its predecessor's when
+    /// both are known, and `cost_cents` otherwise.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub added_cents: Option<u64>,
 }
 
 /// The account an agent was started under: the account's name and its config
@@ -685,8 +713,9 @@ pub struct Limit {
 
 /// The latest reading of an agent's session, from its runtime's own file on the
 /// agent's machine: how full its context is and what it has used. The host puts
-/// each live agent's latest reading in the world ([`crate::World::readings`]);
-/// none is logged, so a restart reads them again.
+/// each live agent's latest reading in the world ([`crate::World::readings`]).
+/// A live agent's is not logged, so a restart reads them again; the last one of
+/// an agent that ends is, as [`crate::Event::AgentUsed`].
 #[derive(
     Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize, schemars::JsonSchema,
 )]
@@ -1436,6 +1465,10 @@ pub struct Note {
     /// first.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub round: Option<u8>,
+    /// The daemon's number of the step of its issue that wrote it
+    /// ([`IssueStep::step`]), as its writer named it; none when it named none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub step: Option<u32>,
     /// The id the writer's runtime knows its session by, when it has one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub session: Option<String>,
@@ -1524,9 +1557,14 @@ pub struct IssueStep {
     pub issue: IssueId,
     /// Its number on the issue, from 1.
     pub step: u32,
-    /// The workflow stage it runs, as the client names it.
+    /// The name of the workflow's stage it runs, as the client names it.
     pub stage: String,
-    /// Whether it is a session or a command.
+    /// The seat of the stage it runs in, such as `reviewer-2` for one of a
+    /// stage's reviewers; none for a stage of one seat.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub seat: Option<String>,
+    /// Whether it is a session or a command: a stage's check is a command
+    /// step of that stage.
     pub kind: StepKind,
     /// The machine that runs it.
     pub machine: MachineId,
@@ -1617,6 +1655,9 @@ pub struct ImportedStep {
     pub step: u32,
     /// The workflow stage it ran.
     pub stage: String,
+    /// The seat of the stage it ran in; none for a stage of one seat.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub seat: Option<String>,
     /// Whether it was a session or a command.
     pub kind: StepKind,
     /// When it started, in milliseconds since 1970.
@@ -1637,6 +1678,10 @@ pub struct ImportedStep {
 /// such as the context a stage was started with. The cap was 64 KiB until
 /// 3 Dec 2026, and TemeT's steps of 69 to 132 KB were refused under it.
 pub const STEP_BODY_BYTES: usize = NOTE_BYTES;
+
+/// The most characters a step's seat takes ([`IssueStep::seat`]); a seat that
+/// is given takes at least one.
+pub const STEP_SEAT_CHARS: usize = 64;
 
 /// How long a step's lease runs from its start or its last renewal.
 pub const STEP_LEASE_MS: u64 = 3 * 60 * 1000;

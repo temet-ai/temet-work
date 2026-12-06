@@ -202,8 +202,10 @@ pub struct World {
     /// none.
     pub activity: Activity,
     /// Each live agent's latest reading of its session, put in by the host
-    /// after each batch from what the parts give. It is not built from events
-    /// and is not logged, so a restart reads them again.
+    /// after each batch from what the parts give. It is not built from events:
+    /// a live agent's reading is not logged, so a restart reads them again. The
+    /// last one of an agent that ends is, as [`Event::AgentUsed`], built by the
+    /// host from this map just before the end ([`crate::used::at_end`]).
     pub readings: BTreeMap<AgentId, Reading>,
     /// The program that reads each live agent's session on its machine, for an
     /// agent whose runtime has a reader, put in by the host after each batch
@@ -318,6 +320,12 @@ pub struct World {
     /// events and not kept. `None` for a lone daemon, which writes and
     /// decides everything.
     pub claims: Option<crate::claims::Claims>,
+    /// When temet-work linked each issue as blocked by another, by (issue, the
+    /// issue it waits for), from [`Event::DependencyLinked`]: what the tracker
+    /// part keeps against a sync whose list lacks the link yet. Built from the
+    /// events this daemon applied and not kept, so a restart forgets them,
+    /// which only ends that wait early.
+    pub links_made: BTreeMap<(IssueId, IssueId), u64>,
 }
 
 /// When each issue last changed: the time of the last event after which its
@@ -978,6 +986,7 @@ impl World {
                         heard: 0,
                         account: None,
                         variant: None,
+                        used: None,
                     },
                 );
                 // The issue's first agent starts it, for the group it was
@@ -1129,6 +1138,11 @@ impl World {
             }
             // It started fresh, under the id its start named.
             Event::SessionNotResumed { .. } => {}
+            Event::AgentUsed {
+                agent,
+                tokens,
+                cost_cents,
+            } => crate::used::record(self, agent, *tokens, *cost_cents),
             Event::SessionFound { agent, session_id } => {
                 if let Some(a) = self.agents.get_mut(agent)
                     && a.session_id.is_none()
@@ -1810,6 +1824,14 @@ impl World {
                         group: group.clone(),
                     });
                 }
+            }
+            Event::DependencyLinked { issue, on, at_ms } => {
+                if let Some(i) = self.issues.get_mut(issue)
+                    && !i.depends_on.contains(on)
+                {
+                    i.depends_on.push(on.clone());
+                }
+                self.links_made.insert((issue.clone(), on.clone()), *at_ms);
             }
             Event::IssueFiled {
                 group,

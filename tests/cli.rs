@@ -339,7 +339,7 @@ fn ext_test_passes_the_example_tracker() {
     let said = String::from_utf8_lossy(&out.stdout);
     assert!(out.status.success(), "{out:?}");
     assert!(
-        said.starts_with("pass: ") && said.trim_end().ends_with("clacks, tracker/1.1"),
+        said.starts_with("pass: ") && said.trim_end().ends_with("clacks, tracker/1.2"),
         "{said}"
     );
     // With its token in a variable cargo sets for this test: clacks answers

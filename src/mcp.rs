@@ -138,7 +138,8 @@ fn tools() -> Vec<Tool> {
                 "issue": issue_field(),
                 "kind": {"type": "string", "enum": ["result", "finding", "tried", "handoff"]},
                 "text": {"type": "string"},
-                "replaces": {"type": "string", "description": "The id of an earlier note on the issue that this one replaces."}
+                "replaces": {"type": "string", "description": "The id of an earlier note on the issue that this one replaces."},
+                "step": {"type": "integer", "minimum": 1, "description": "The daemon's number of the step of the issue that wrote it."}
             }, "required": ["issue", "kind", "text"]}),
         },
         Tool {
@@ -328,14 +329,24 @@ fn tools() -> Vec<Tool> {
         },
         Tool {
             name: "file",
-            description: "An investigator's: file an issue in a project or area its group takes issues from. The milestone is the last of the group's when none is named. The reply names the new issue, so a later one can say it depends on it.",
+            description: "An investigator's: file an issue in a project or area its group takes issues from. The milestone is the last of the group's when none is named. Each issue in depends_on is linked in the tracker as blocking the new one, once it is filed, or, for a tracker that does not link issues, named on a Depends on line at the end of the body; a link the tracker does not make is said in the reply with the depend that retries it, and the issue stays filed. The reply names the new issue, so a later one can depend on it.",
             acts: true,
             schema: json!({"type": "object", "properties": {
                 "project": {"type": "string", "description": "The project or area id, as the investigator's brief lists it."},
                 "title": {"type": "string"},
-                "body": {"type": "string", "description": "What to change and what done means; a line Depends on <id> for each issue it waits for."},
-                "milestone": {"type": "string", "description": "A milestone the group takes; the last of its milestones when left out."}
+                "body": {"type": "string", "description": "What to change and what done means."},
+                "milestone": {"type": "string", "description": "A milestone the group takes; the last of its milestones when left out."},
+                "depends_on": {"type": "array", "items": issue_field(), "description": "The issues it waits for, each as project#key, such as the id an earlier file's reply named."}
             }, "required": ["project", "title", "body"]}),
+        },
+        Tool {
+            name: "depend",
+            description: "Link an issue in its tracker as blocked by each issue in on. A link holds the issue's author start until the issues it waits for are done, and changes nothing once its author has started. The issue's own data has the links at once. A person's, the refiner's or author's working on that issue, or the running investigator's that filed it; refused from any other agent, on a done issue, on the issue itself, and for an issue in no configured project or area. A tracker that cannot link issues says so.",
+            acts: true,
+            schema: json!({"type": "object", "properties": {
+                "issue": issue_field(),
+                "on": {"type": "array", "items": issue_field(), "description": "The issues it waits for, each as project#key."}
+            }, "required": ["issue", "on"]}),
         },
         Tool {
             name: "investigated",
@@ -408,6 +419,22 @@ fn issue(args: &Value) -> Result<IssueId, String> {
     IssueId::parse(&s).ok_or_else(|| format!("{s} is not an issue; write project#key"))
 }
 
+/// The issues listed under `key`, each as project#key; none when it is left out.
+fn issues(args: &Value, key: &str) -> Result<Vec<IssueId>, String> {
+    let Some(list) = args.get(key) else {
+        return Ok(Vec::new());
+    };
+    list.as_array()
+        .ok_or_else(|| format!("{key} is a list of issues"))?
+        .iter()
+        .map(|i| {
+            i.as_str()
+                .and_then(IssueId::parse)
+                .ok_or_else(|| format!("{i} in {key} is not an issue; write project#key"))
+        })
+        .collect()
+}
+
 /// The command a tool call asks for.
 fn command(name: &str, args: &Value) -> Result<Command, String> {
     Ok(match name {
@@ -445,6 +472,12 @@ fn command(name: &str, args: &Value) -> Result<Command, String> {
             kind: text(args, "kind")?,
             text: text(args, "text")?,
             replaces: maybe(args, "replaces"),
+            step: match args.get("step").filter(|v| !v.is_null()) {
+                None => None,
+                Some(v) => Some(v.as_u64().and_then(|n| u32::try_from(n).ok()).ok_or_else(
+                    || format!("step is the number of a step of the issue, not {v}"),
+                )?),
+            },
         },
         "screen" => Command::Screen {
             agent: AgentId::new(text(args, "agent")?),
@@ -649,6 +682,11 @@ fn command(name: &str, args: &Value) -> Result<Command, String> {
                 .get("milestone")
                 .and_then(Value::as_str)
                 .map(String::from),
+            depends_on: issues(args, "depends_on")?,
+        },
+        "depend" => Command::Depend {
+            issue: issue(args)?,
+            on: issues(args, "on")?,
         },
         "investigated" => Command::Investigated {
             group: temet_work_core::ids::GroupId::new(text(args, "group")?),
@@ -788,6 +826,7 @@ pub fn handle(
                         | Reply::Write { .. }
                         | Reply::Workflow { .. }
                         | Reply::Steps { .. }
+                        | Reply::Notes { .. }
                         | Reply::Records { .. }
                         | Reply::Text { .. }
                         | Reply::Leases { .. }),
@@ -856,7 +895,7 @@ mod tests {
                 "timeline"
             ]
         );
-        assert_eq!(names(Level::Act).len(), 32);
+        assert_eq!(names(Level::Act).len(), 33);
         assert!(names(Level::Act).contains(&"note".to_string()));
     }
 
@@ -1253,7 +1292,7 @@ mod tests {
         call(
             Level::Act,
             "file",
-            json!({"project": "ankh", "title": "Wind the clock", "body": "Depends on #12", "milestone": "First"}),
+            json!({"project": "ankh", "title": "Wind the clock", "body": "Wind it", "milestone": "First", "depends_on": ["ankh#12"]}),
             &mut sent,
         );
         call(
@@ -1269,14 +1308,43 @@ mod tests {
                 Command::File {
                     project: ProjectId::new("ankh"),
                     title: "Wind the clock".into(),
-                    body: "Depends on #12".into(),
+                    body: "Wind it".into(),
                     milestone: Some("First".into()),
+                    depends_on: vec![IssueId::new("ankh", "12")],
                 },
                 Command::Investigated {
                     group: temet_work_core::ids::GroupId::new("watch"),
                 },
             ]
         );
+    }
+
+    #[test]
+    fn depend_acts_and_becomes_the_same_request_the_command_line_sends() {
+        assert!(names(Level::Act).contains(&"depend".to_string()));
+        assert!(!names(Level::Read).contains(&"depend".to_string()));
+        let mut sent = Vec::new();
+        call(
+            Level::Act,
+            "depend",
+            json!({"issue": "ankh#2", "on": ["ankh#1", "klatch#4"]}),
+            &mut sent,
+        );
+        let line = crate::cli::request(
+            &["depend", "ankh#2", "ankh#1", "klatch#4"].map(String::from),
+            None,
+            |_| Err("no files".into()),
+        )
+        .expect("request");
+        assert_eq!(sent.len(), 1);
+        assert_eq!(sent[0].command, line.command);
+        let refused = call(
+            Level::Act,
+            "depend",
+            json!({"issue": "ankh#2", "on": ["one"]}),
+            &mut sent,
+        );
+        assert!(refused.to_string().contains("is not an issue"), "{refused}");
     }
 
     #[test]

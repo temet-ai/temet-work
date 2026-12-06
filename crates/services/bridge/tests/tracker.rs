@@ -109,6 +109,32 @@ fn a_bridged_tracker_reads_one_issue_and_asks_none_of_a_program_before_tracker_1
 }
 
 #[test]
+fn a_bridged_tracker_links_a_blocker_and_asks_none_of_a_program_before_tracker_1_2() {
+    let current = bridge::tracker::start("clacks", clacks(&[]), None).expect("clacks starts");
+    assert!(current.links());
+    now(current.block("night-watch", "1", "3")).expect("linked");
+    let one = now(current.issue("night-watch", "1"))
+        .expect("read")
+        .expect("an issue");
+    assert_eq!(one.depends_on, ["3"]);
+    assert_eq!(
+        now(current.block("night-watch", "999", "1")),
+        Err(TrackerError::NotFound("no issue 999".into()))
+    );
+    let older = bridge::tracker::start("clacks", clacks(&["--protocol", "tracker/1.1"]), None)
+        .expect("clacks starts");
+    assert!(!older.links());
+    assert_eq!(
+        now(older.block("night-watch", "1", "3")),
+        Err(TrackerError::Other(
+            "extension clacks speaks tracker/1.1, which cannot link an issue as blocked by \
+             another; tracker/1.2 added it"
+                .into()
+        ))
+    );
+}
+
+#[test]
 fn addresses_never_call_the_program() {
     let clacks = bridge::tracker::start("clacks", clacks(&[]), None).expect("clacks starts");
     clacks.rpc().record();

@@ -201,6 +201,7 @@ impl Command {
             Self::Proposal { .. } => "proposal",
             Self::Trial { .. } => "trial",
             Self::File { .. } => "file",
+            Self::Depend { .. } => "depend",
             Self::Investigated { .. } => "investigated",
             Self::Refine { .. } => "refine",
             Self::Hold => "hold",

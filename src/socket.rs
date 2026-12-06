@@ -1330,6 +1330,7 @@ pub fn answer_or_defer(
     let waits = matches!(
         request.command,
         temet_work_core::Command::File { .. }
+            | temet_work_core::Command::Depend { .. }
             | temet_work_core::Command::Refine { .. }
             | temet_work_core::Command::Ready { .. }
     );
@@ -1342,6 +1343,7 @@ pub fn answer_or_defer(
         }
         return match &request.command {
             temet_work_core::Command::File { .. } => file(host, now_ms, request),
+            temet_work_core::Command::Depend { .. } => depend(host, now_ms, request),
             temet_work_core::Command::Ready { .. } => ready(host, now_ms, request, peer),
             _ => refine(host, now_ms, request),
         };
@@ -1875,6 +1877,7 @@ pub fn request_line(request: &Request, reply: &Reply) -> Option<String> {
         | Reply::Repo { .. }
         | Reply::Workflow { .. }
         | Reply::Steps { .. }
+        | Reply::Notes { .. }
         | Reply::Records { .. }
         | Reply::Text { .. }
         | Reply::Leases { .. } => {
@@ -1965,8 +1968,95 @@ fn retitle_then_refine(
     )
 }
 
-/// Files an issue for an investigator through the tracker, and answers with the
-/// new issue's id and how a later issue names it in a "Depends on" line.
+/// Links an issue in its tracker as blocked by each issue a `depend` names that
+/// it does not wait for yet, one link once the one before is answered. Each
+/// link made reaches the world at once, as the issue synced. The reply says
+/// which were linked and, for each the tracker did not make, why; a depend
+/// whose links all failed is refused.
+fn depend(host: &mut Host, now_ms: u64, request: &Request) -> Result<Answered, String> {
+    let links = match host
+        .world()
+        .depending(request.by.as_ref(), &request.command)
+    {
+        Ok(links) => links,
+        Err(why) => return Ok(Answered::Now(Reply::Refused { why })),
+    };
+    let temet_work_core::Command::Depend { issue, .. } = &request.command else {
+        return Ok(Answered::Now(Reply::Refused {
+            why: "depend names no issue".into(),
+        }));
+    };
+    if links.is_empty() {
+        return Ok(Answered::Now(Reply::Done {
+            text: format!("nothing changed: {issue} waits for each of them already"),
+        }));
+    }
+    link_each(host, now_ms, issue.clone(), links, Vec::new(), Vec::new())
+}
+
+/// Carries out the first of `links`, then the rest, keeping what was `linked`
+/// and what was not, with why; answers once none is left.
+fn link_each(
+    host: &mut Host,
+    now_ms: u64,
+    issue: temet_work_core::ids::IssueId,
+    mut links: Vec<temet_work_core::Effect>,
+    mut linked: Vec<String>,
+    mut unlinked: Vec<String>,
+) -> Result<Answered, String> {
+    if links.is_empty() {
+        return Ok(Answered::Now(depended(&issue, &linked, &unlinked)));
+    }
+    let link = links.remove(0);
+    let on = match &link {
+        temet_work_core::Effect::BlockedBy { on, .. } => on.to_string(),
+        other => other.describe(),
+    };
+    let performed = host.perform(now_ms, &link)?;
+    after(
+        host,
+        now_ms,
+        performed,
+        Box::new(move |host, now_ms, result| {
+            match result {
+                Ok(_) => linked.push(on),
+                Err(why) => unlinked.push(format!("{on}: {why}")),
+            }
+            link_each(host, now_ms, issue, links, linked, unlinked)
+        }),
+    )
+}
+
+/// The reply to a `depend`, from the links made and those that failed with why.
+fn depended(
+    issue: &temet_work_core::ids::IssueId,
+    linked: &[String],
+    unlinked: &[String],
+) -> Reply {
+    let failed = if unlinked.is_empty() {
+        String::new()
+    } else {
+        format!(
+            "; its tracker did not link it as blocked by {}",
+            unlinked.join("; ")
+        )
+    };
+    if linked.is_empty() {
+        return Reply::Refused {
+            why: format!("{issue} was not linked{failed}"),
+        };
+    }
+    Reply::Done {
+        text: format!(
+            "{issue} is linked in its tracker as blocked by {}{failed}",
+            linked.join(", ")
+        ),
+    }
+}
+
+/// Files an issue for an investigator through the tracker, links it as blocked
+/// by each issue it depends on, and answers with the new issue's id, the links
+/// the tracker did not make, and how a later issue that waits for it is filed.
 fn file(host: &mut Host, now_ms: u64, request: &Request) -> Result<Answered, String> {
     let effect = match host.world().filing(request.by.as_ref(), &request.command) {
         Ok(effect) => effect,
@@ -1987,30 +2077,55 @@ fn filed(result: Result<Vec<temet_work_core::Event>, String>) -> Reply {
         Ok(events) => events,
         Err(why) => return Reply::Refused { why },
     };
-    let Some((issue, milestone)) = events.iter().find_map(|e| match e {
+    let Some((issue, milestone, unlinked)) = events.iter().find_map(|e| match e {
         temet_work_core::Event::IssueFiled {
-            issue, milestone, ..
-        } => Some((issue, milestone)),
+            issue,
+            milestone,
+            unlinked,
+            ..
+        } => Some((issue, milestone, unlinked)),
         _ => None,
     }) else {
         return Reply::Refused {
             why: "the tracker filed nothing".into(),
         };
     };
-    // A number is written `#12` in a "Depends on" line; a key such as GLD-12 as it is.
-    let named = if issue.key.chars().all(|c| c.is_ascii_digit()) {
-        format!("#{}", issue.key)
-    } else {
-        issue.key.clone()
-    };
+    let waits: Vec<String> = events
+        .iter()
+        .find_map(|e| match e {
+            temet_work_core::Event::IssueSynced {
+                issue: synced,
+                depends_on,
+                ..
+            } if synced == issue => Some(depends_on.iter().map(ToString::to_string).collect()),
+            _ => None,
+        })
+        .unwrap_or_default();
     let milestone = milestone.as_ref().map_or_else(
         || " with no milestone".to_string(),
         |m| format!(" in milestone {m}"),
     );
+    let waits = if waits.is_empty() {
+        String::new()
+    } else {
+        format!(", blocked by {}", waits.join(", "))
+    };
+    let unlinked = if unlinked.is_empty() {
+        String::new()
+    } else {
+        let each: Vec<String> = unlinked
+            .iter()
+            .map(|(on, why)| format!("{on} ({why}); retry: temet-work depend {issue} {on}"))
+            .collect();
+        format!(
+            "; it stays filed, and its tracker did not link it as blocked by {}",
+            each.join("; ")
+        )
+    };
     Reply::Done {
         text: format!(
-            "filed {issue}{milestone}; an issue of {} that waits for it says: Depends on {named}",
-            issue.project
+            "filed {issue}{milestone}{waits}{unlinked}; an issue that waits for it is filed with \
+             --depends-on {issue}"
         ),
     }
 }
@@ -2538,6 +2653,7 @@ mod tests {
                 kind: "finding".into(),
                 text: "The clock is wound backwards".into(),
                 replaces: None,
+                step: None,
             },
         }
     }
@@ -3021,6 +3137,7 @@ mod tests {
                     steps: vec![ImportedStep {
                         step: 1,
                         stage: "plan".into(),
+                        seat: None,
                         kind: StepKind::Session,
                         started_ms: 1,
                         ended_ms: Some(2),

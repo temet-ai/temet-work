@@ -534,6 +534,8 @@ impl World {
             usage_confirmed: _,
             clock: _,
             claims: _,
+            // When temet-work made each link, from this run's events only.
+            links_made: _,
             // What the store kept back at the load, which it still holds.
             held_out: _,
             counters: _,
