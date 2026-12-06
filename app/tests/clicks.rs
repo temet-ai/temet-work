@@ -1731,6 +1731,7 @@ fn add_project_asks_the_cores_questions_in_its_order_and_sends_what_add_runs() {
         runtime: Some("claude".into()),
         model: Some("opus".into()),
         effort: Some("high".into()),
+        no_group: false,
     };
     assert_eq!(
         sent.borrow().last(),

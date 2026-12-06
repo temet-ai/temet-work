@@ -365,6 +365,7 @@ fn missing(a: &AddAnswers, says: &RepoSays, machine: &Config) -> Vec<&'static st
         out.push("authors");
     }
     match &a.group {
+        _ if a.no_group => {}
         None => out.push("group"),
         Some(g) if !machine.groups.iter().any(|x| &x.id == g) => {
             if a.does.is_empty() {
@@ -401,6 +402,26 @@ fn complete(
     machine: &Config,
     mut ask: Option<&mut dyn Ask>,
 ) -> Result<AddAnswers, String> {
+    if a.no_group {
+        let given: Vec<&str> = [
+            ("--group", a.group.is_some()),
+            ("--does", !a.does.is_empty()),
+            ("--agent", a.agent.is_some()),
+            ("--runtime", a.runtime.is_some()),
+            ("--model", a.model.is_some()),
+            ("--effort", a.effort.is_some()),
+        ]
+        .into_iter()
+        .filter_map(|(flag, set)| set.then_some(flag))
+        .collect();
+        if !given.is_empty() {
+            return Err(format!(
+                "--no-group adds a project no group takes, so {} cannot go with it: leave {} out, or leave --no-group out",
+                given.join(", "),
+                if given.len() == 1 { "it" } else { "them" }
+            ));
+        }
+    }
     loop {
         let lacking = missing(&a, says, machine);
         let Some(first) = lacking.first() else {
@@ -502,6 +523,20 @@ fn machine_with(
     a: &AddAnswers,
     p: &MachineProject,
 ) -> Result<String, String> {
+    if a.no_group {
+        let mut text = machine.to_string();
+        if !text.ends_with('\n') && !text.is_empty() {
+            text.push('\n');
+        }
+        text.push('\n');
+        text.push_str(&files::write_machine_project(p));
+        let refused = |e: String| format!("the machine file would not read: {e}");
+        let read = Config::parse(&text).map_err(refused)?;
+        read.check_paths(&crate::config::default_worktrees())
+            .map_err(refused)?;
+        read.check_build(&build()).map_err(refused)?;
+        return Ok(text);
+    }
     let group = a.group.clone().unwrap_or_default();
     let mut text = if config.groups.iter().any(|g| g.id == group) {
         join_group(machine, &group, &p.id)?
@@ -896,6 +931,10 @@ pub fn answers(args: &[String]) -> Result<(AddAnswers, bool), String> {
             print = true;
             continue;
         }
+        if arg == "--no-group" {
+            a.no_group = true;
+            continue;
+        }
         let Some(flag) = arg.strip_prefix("--") else {
             if !a.source.is_empty() {
                 return Err(format!(
@@ -930,7 +969,7 @@ pub fn answers(args: &[String]) -> Result<(AddAnswers, bool), String> {
                 let flags: Vec<String> =
                     QUESTIONS.iter().map(|q| format!("--{}", q.flag)).collect();
                 return Err(format!(
-                    "no flag --{other}; the flags are {}, --id and --print",
+                    "no flag --{other}; the flags are {}, --id, --no-group and --print",
                     flags.join(", ")
                 ));
             }

@@ -1269,6 +1269,11 @@ pub struct AddAnswers {
     /// `--effort`, for a new agent.
     #[serde(default)]
     pub effort: Option<String>,
+    /// `--no-group`: the project joins no group, so the daemon reads it and
+    /// keeps its notes but starts no agent on it. Takes none of `--group`,
+    /// `--does`, `--agent`, `--runtime`, `--model` and `--effort`.
+    #[serde(default)]
+    pub no_group: bool,
 }
 
 /// Who a value from a project's own file is recorded as set by.
