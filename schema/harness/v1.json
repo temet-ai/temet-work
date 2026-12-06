@@ -982,7 +982,8 @@
   "in_process": [
     "id",
     "is_default",
-    "input_check"
+    "input_check",
+    "resumes"
   ],
   "reply": {
     "$ref": "#/$defs/Reply"
@@ -991,5 +992,5 @@
     "$ref": "#/$defs/Request"
   },
   "title": "temet-work harness contract",
-  "version": "1.2"
+  "version": "1.3"
 }

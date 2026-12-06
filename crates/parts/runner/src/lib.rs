@@ -3915,16 +3915,21 @@ impl Part for Runners {
                         effects: Vec::new(),
                     };
                 }
-                // A resume to hear messages whose check failed started nothing.
-                if let (Some((_, _, hears)), Some(Err(why)), Some(issue)) =
-                    (resuming, resumed, issue)
+                // A message-only resume that could not start cannot hear its
+                // first prompt, whether its check or its terminal start failed.
+                if let (Some((_, _, hears)), Some(issue)) = (resuming, issue)
                     && !hears.is_empty()
                     && let Outcome::Done {
                         mut events,
                         effects,
                     } = outcome
                 {
-                    events.extend(not_heard(&issue, &hears, &why));
+                    if let Some(why) = events.iter().find_map(|event| match event {
+                        Event::AgentNotStarted { why, .. } => Some(why.clone()),
+                        _ => None,
+                    }) {
+                        events.extend(not_heard(&issue, &hears, &why));
+                    }
                     return Outcome::Done { events, effects };
                 }
                 outcome
@@ -6075,6 +6080,73 @@ mod tests {
         let a = &w.agents[agent];
         assert_eq!(a.resumed_from, Some(AgentId::new("author-1")));
         assert_eq!(a.session_id.as_deref(), Some(LOST_SESSION));
+    }
+
+    #[test]
+    fn a_message_whose_resume_cannot_start_is_not_queued_again() {
+        for check_fails in [true, false] {
+            let why = "the octarine fuse blew";
+            let mut fake = FakeRunner::default();
+            if check_fails {
+                fake = fake.exec_fails(RunnerError::Other(why.into()));
+            } else {
+                fake.fail_next_start(RunnerError::Other(why.into()));
+            }
+            let mut part = Runners::default();
+            part.add(Box::new(fake));
+            let mut w = world();
+            let issue = IssueId::new("ankh", "1");
+            w.apply(&Event::MessageSent {
+                message: temet_work_core::model::Message {
+                    n: 1,
+                    issue: issue.clone(),
+                    from: AgentId::new("reviewer-9"),
+                    from_role: Role::Reviewer,
+                    to: Role::Author,
+                    text: "Why does the clock skip Hogswatch night?".into(),
+                    at: 0,
+                    heard_by: None,
+                    not_heard: None,
+                },
+            });
+            let mut launch = w
+                .launch(
+                    &GroupId::new("watch"),
+                    Role::Author,
+                    &issue,
+                    Some(&FolderId::new("f1")),
+                )
+                .expect("launch");
+            launch.resume = Some(temet_work_core::launch::Resume {
+                from: AgentId::new("author-1"),
+                session_id: LOST_SESSION.into(),
+                message: "Why does the clock skip Hogswatch night?".into(),
+                messages: vec![1],
+            });
+            let run = Effect::Run {
+                launch: Box::new(launch),
+                before: None,
+                resume: Some(Box::new(resume_lost())),
+                program: Program {
+                    argv: vec!["fresh-agent".into()],
+                    env: vec![],
+                },
+                runtime: "fake".into(),
+            };
+            let Outcome::Done { events, .. } = carry(&mut part, &run, &w) else {
+                panic!("the failed resume is reported");
+            };
+            assert!(
+                events.iter().any(|e| matches!(e,
+                    Event::MessageNotHeard { message: 1, why: reason, .. }
+                        if reason.contains(why)
+                )),
+                "{events:?}"
+            );
+            apply(&mut w, &events);
+            assert!(w.unheard(&issue, Role::Author).is_empty());
+            assert_eq!(w.message(&issue, 1).expect("message").heard_by, None);
+        }
     }
 
     #[test]
