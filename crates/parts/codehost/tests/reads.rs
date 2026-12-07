@@ -1940,3 +1940,158 @@ fn the_part_reports_a_revert_of_a_merged_pull_request_once_every_lookup_worked()
     assert!(landed_of(&fourth).is_empty());
     assert_eq!(asked.lock().expect("asked").len(), lookups);
 }
+
+/// The part with a fake code host on which ankh-morpork/watch clones from
+/// `origin`, says which pull request closed an issue, and reads pull request
+/// 57 as merged by `merge` at head `head`.
+fn cases_part(dir: &Path, origin: &Origin, head: &str, merge: &str) -> CodeHosts {
+    let mut host = FakeCodeHost::default();
+    host.clones.insert(
+        "ankh-morpork/watch".into(),
+        origin.bare.to_string_lossy().into_owned(),
+    );
+    host.closers
+        .lock()
+        .expect("closers")
+        .insert("ankh-morpork/watch".into(), Ok(Vec::new()));
+    host.merged_pulls.lock().expect("merged").insert(
+        ("ankh-morpork/watch".into(), "57".into()),
+        Ok(codehost::MergedPull {
+            head: head.into(),
+            merge: merge.into(),
+            merged_ms: 1_795_168_800_000,
+        }),
+    );
+    let mut part = CodeHosts::default().copies(dir.join("copies"));
+    part.add(Box::new(host));
+    part
+}
+
+/// A merged pull request's case: main with a rota, a bell test and an old test; pull
+/// request 57 changes the tests and the rota; main moves on by a README change; then the
+/// pull request is squashed onto it. Gives the commits in that order.
+fn squashed(origin: &Origin) -> Vec<String> {
+    let night = "pub fn rota() -> &'static str { \"night\" }\n";
+    origin.import(&[
+        (
+            None,
+            &[
+                ("README.md", "The Night Watch\n"),
+                ("src/rota.rs", "pub fn rota() -> &'static str { \"day\" }\n"),
+                ("src/bell_tests.rs", "#[test]\nfn rings() {}\n"),
+                ("tests/old.rs", "#[test]\nfn old() {}\n"),
+            ],
+            "The watch house",
+            "refs/heads/main",
+        ),
+        (
+            Some(":1"),
+            &[
+                ("src/rota.rs", night),
+                ("tests/rota.rs", "#[test]\nfn night_shift() {}\n"),
+                ("src/bell_tests.rs", "#[test]\nfn rings_twice() {}\n"),
+                ("tests/old.rs", REMOVED),
+            ],
+            "A night shift on the rota",
+            "refs/pull/57/head",
+        ),
+        (
+            Some(":1"),
+            &[("README.md", "The City Watch\n")],
+            "Rename the watch",
+            "refs/heads/main",
+        ),
+        (
+            Some(":3"),
+            &[
+                ("src/rota.rs", night),
+                ("tests/rota.rs", "#[test]\nfn night_shift() {}\n"),
+                ("src/bell_tests.rs", "#[test]\nfn rings_twice() {}\n"),
+                ("tests/old.rs", REMOVED),
+            ],
+            "A night shift on the rota (#57)",
+            "refs/heads/main",
+        ),
+    ])
+}
+
+fn find_57() -> Effect {
+    Effect::FindCase {
+        project: ProjectId::new("watch"),
+        key: "12".into(),
+        pull: Some("57".into()),
+    }
+}
+
+#[test]
+fn a_case_is_its_pull_requests_change_from_where_it_last_left_the_default_branch() {
+    use temet_work_core::cases::Found;
+    let dir = scratch("case-found");
+    let origin = Origin::new(&dir, "watch");
+    let ids = squashed(&origin);
+    let (first, head, merge) = (&ids[0], &ids[1], &ids[3]);
+    let w = world(&[("watch", "ankh-morpork/watch")]);
+    let mut part = cases_part(&dir, &origin, head, merge);
+    let Outcome::Done { events, effects } = carry_out_here(&mut part, &find_57(), &w, 0) else {
+        panic!("the case is read");
+    };
+    assert_eq!(
+        events,
+        [Event::CaseFound {
+            project: ProjectId::new("watch"),
+            key: "12".into(),
+            found: Found {
+                pull: "57".into(),
+                pull_ref: "refs/pull/57/head".into(),
+                head: head.clone(),
+                merge: merge.clone(),
+                base: first.clone(),
+                tests: vec!["src/bell_tests.rs".into(), "tests/rota.rs".into()],
+                merged_ms: 1_795_168_800_000,
+            },
+        }]
+    );
+    let [
+        Effect::KeepCaseBody {
+            project,
+            key,
+            diff: Some(diff),
+            text: None,
+        },
+    ] = &effects[..]
+    else {
+        panic!("the diff is kept: {effects:?}");
+    };
+    assert_eq!((project.0.as_str(), key.as_str()), ("watch", "12"));
+    assert!(diff.starts_with("diff --git "), "a plain diff: {diff}");
+    assert!(diff.contains("+pub fn rota() -> &'static str { \"night\" }"));
+    assert!(
+        diff.contains("deleted file mode"),
+        "the removed test: {diff}"
+    );
+    assert!(
+        !diff.contains("The City Watch"),
+        "the default branch's own change is not the case's: {diff}"
+    );
+}
+
+#[test]
+fn a_case_whose_merge_the_repository_lacks_is_unreadable_for_now() {
+    use temet_work_core::cases::Refusal;
+    let dir = scratch("case-unreadable");
+    let origin = Origin::new(&dir, "watch");
+    let ids = squashed(&origin);
+    let w = world(&[("watch", "ankh-morpork/watch")]);
+    let mut part = cases_part(&dir, &origin, &ids[1], &"c0ffee".repeat(6));
+    let Outcome::Done { events, .. } = carry_out_here(&mut part, &find_57(), &w, 0) else {
+        panic!("the case is refused");
+    };
+    assert!(
+        matches!(
+            &events[..],
+            [Event::CaseRefused { refusal: Refusal::Unreadable { why }, .. }]
+                if why.contains("has no commit")
+        ),
+        "{events:?}"
+    );
+}

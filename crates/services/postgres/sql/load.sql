@@ -1,7 +1,8 @@
 -- What a daemon starts from, as (table, kind, key, round, body), in one snapshot: every
 -- object but the plan, review rounds, notes, decisions and ended agents of a done
 -- issue, and every client record and text without its body or text, which records.sql and
--- text.sql read. An experiment's outcome decision is the global stream's (temet-work#390),
+-- text.sql read, and every eval case without its diff and text, which cases.sql and case.sql
+-- read. An experiment's outcome decision is the global stream's (temet-work#390),
 -- so it loads even when its issue is done. Each stream's last number ('streams') and the oldest transaction still running
 -- ('after') say where a reader of the events after the load starts. For each done issue that has a plan or rounds, a 'held_out' row says whether
 -- it has a plan (body 'true' or 'false') and how many rounds (round), so the daemon knows they are kept and can remove them when the
@@ -40,6 +41,9 @@ UNION ALL SELECT 'record_versions', '', project, NULL, version::text
 UNION ALL SELECT 'texts', '', project || ' ' || key, NULL, json_build_object('project', project,
     'key', key, 'version', version, 'at_ms', at_ms, 'text', NULL)::text FROM temet_work.texts
 UNION ALL SELECT 'leases', kind, project || '#' || key, NULL, body::text FROM temet_work.leases
+UNION ALL SELECT 'case_projects', '', project, NULL, body::text FROM temet_work.case_projects
+UNION ALL SELECT 'cases', '', project || '#' || key, NULL, body::text FROM temet_work.cases
+    WHERE body IS NOT NULL
 UNION ALL SELECT 'streams', '', s.stream, s.seq, '' FROM temet_work.streams s
 UNION ALL SELECT 'after', '', pg_snapshot_xmin(pg_current_snapshot())::text, NULL, ''
 UNION ALL SELECT 'notes', n.kind, n.id::text, n.round, n.body::text FROM temet_work.notes n

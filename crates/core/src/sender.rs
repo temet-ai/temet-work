@@ -73,6 +73,32 @@ impl World {
     /// needs the person token ([`Peer::Person`]) and is refused if it carries an agent's secret.
     pub fn admit(&self, sender: &Sender, command: &Command) -> Result<(), String> {
         let carried = sender.proof.as_ref().and_then(|p| self.holder(p));
+        if command.person_only() {
+            let name = command.name();
+            if let Some(by) = sender.by.as_ref().or(carried.map(|a| &a.id)) {
+                return Err(format!(
+                    "{name} is a person's alone: {by} is an agent, and no agent may read or \
+                     build eval cases"
+                ));
+            }
+            if sender.proof.is_some() {
+                return Err(format!(
+                    "{name} is a person's alone and the request carries an agent's secret"
+                ));
+            }
+            return match &sender.peer {
+                Peer::Person => Ok(()),
+                Peer::Unproven { why: None } => Err(format!(
+                    "{name} is a person's command and the request carries no person token: an \
+                     agent may not run it; a person runs it from a terminal, or with \
+                     {PERSON_VAR} set"
+                )),
+                Peer::Unproven { why: Some(why) } => Err(format!(
+                    "{name} is a person's alone and the person token it carries could not be \
+                     checked: {why}"
+                )),
+            };
+        }
         let Some(by) = &sender.by else {
             if !command.changes() {
                 return Ok(());
@@ -174,6 +200,8 @@ impl Command {
             Self::Timeline { .. } => "timeline",
             Self::Scores { .. } => "scores",
             Self::Decisions { .. } => "decisions",
+            Self::BuildCases { .. } => "cases build",
+            Self::Cases { .. } => "cases",
             Self::Overturn { .. } => "overturn",
             Self::Proposal { .. } => "proposal",
             Self::Trial { .. } => "trial",
@@ -221,7 +249,14 @@ impl Command {
                 | Self::Scores { .. }
                 | Self::Experiments
                 | Self::Decisions { .. }
+                | Self::Cases { .. }
         )
+    }
+
+    /// Whether only a person may send the command, read or not: `cases` and
+    /// `cases build`, which show the holdout an agent must never see.
+    pub fn person_only(&self) -> bool {
+        matches!(self, Self::Cases { .. } | Self::BuildCases { .. })
     }
 
     /// Whether a part answers the command with what it reads from where code

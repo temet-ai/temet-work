@@ -3,8 +3,9 @@
 use std::future::Future;
 use std::pin::Pin;
 
+use temet_work_core::cases::{Case, CaseBody, CaseRow, CaseWhole};
 use temet_work_core::ids::{IssueId, ProjectId};
-use temet_work_core::model::{Decision, Note, NoteKind};
+use temet_work_core::model::{Decision, DecisionKind, Note, NoteKind};
 use temet_work_core::records::{RECORDS_PAGE, Record, Text};
 use temet_work_core::{Batch, Event, Loaded, Object, ObjectKey, Stream};
 
@@ -469,6 +470,111 @@ pub trait Store: Send + Sync {
         })
     }
 
+    /// `project`'s eval cases, by key, each without its diff and text: whether the store
+    /// holds its diff and its text, and whether its issue ([`case_issue`]) recorded review
+    /// as a round with points or a note by one of the [`REVIEW_STAGES`].
+    fn cases(&self, project: ProjectId) -> Call<'_, Result<Vec<CaseRow>, StoreError>> {
+        Box::pin(async move {
+            let all = self.load().await?;
+            let mut rows = Vec::new();
+            for (k, o) in &all.objects {
+                let (ObjectKey::Case(p, key), Object::Case(case)) = (k, o) else {
+                    continue;
+                };
+                if *p != project {
+                    continue;
+                }
+                let body = match all
+                    .objects
+                    .get(&ObjectKey::CaseBody(p.clone(), key.clone()))
+                {
+                    Some(Object::CaseBody(b)) => b.clone(),
+                    _ => CaseBody::default(),
+                };
+                let has_text = match (&body.text, &case.text_key) {
+                    (Some(_), _) => true,
+                    (None, Some(t)) => self
+                        .text(p.clone(), t.clone())
+                        .await?
+                        .is_some_and(|t| t.text.is_some()),
+                    (None, None) => false,
+                };
+                let issue = self.issue(case_issue(case)).await?;
+                let review = issue.objects.values().any(|o| match o {
+                    Object::Round(r) => !r.points.is_empty(),
+                    Object::Note(n) => by_review(n),
+                    _ => false,
+                });
+                rows.push(CaseRow {
+                    case: case.clone(),
+                    has_diff: body.diff.is_some(),
+                    has_text,
+                    review,
+                });
+            }
+            Ok(rows)
+        })
+    }
+
+    /// The eval case of `project` under `key`, whole: its diff and text, and its issue's
+    /// ([`case_issue`]) plan, review rounds, rulings and the notes of its
+    /// [`REVIEW_STAGES`] in order. None when there is no such case.
+    fn case(
+        &self,
+        project: ProjectId,
+        key: String,
+    ) -> Call<'_, Result<Option<CaseWhole>, StoreError>> {
+        Box::pin(async move {
+            let mut all = self.load().await?;
+            let Some(Object::Case(case)) = all
+                .objects
+                .remove(&ObjectKey::Case(project.clone(), key.clone()))
+            else {
+                return Ok(None);
+            };
+            let body = match all
+                .objects
+                .remove(&ObjectKey::CaseBody(project.clone(), key))
+            {
+                Some(Object::CaseBody(b)) => b,
+                _ => CaseBody::default(),
+            };
+            let text = match (body.text, &case.text_key) {
+                (Some(t), _) => Some(t),
+                (None, Some(k)) => self.text(project, k.clone()).await?.and_then(|t| t.text),
+                (None, None) => None,
+            };
+            let issue = self.issue(case_issue(&case)).await?;
+            let mut whole = CaseWhole {
+                case,
+                diff: body.diff,
+                text,
+                plan: None,
+                rounds: Vec::new(),
+                rulings: Vec::new(),
+                notes: Vec::new(),
+            };
+            let mut rounds = std::collections::BTreeMap::new();
+            for (k, o) in issue.objects {
+                match (k, o) {
+                    (ObjectKey::Plan(_), Object::Plan(p)) => whole.plan = Some(p),
+                    (ObjectKey::Round(_, n), Object::Round(r)) => {
+                        rounds.insert(n, r);
+                    }
+                    (_, Object::Decision(d)) if matches!(d.kind, DecisionKind::Ruling { .. }) => {
+                        whole.rulings.push(d);
+                    }
+                    (_, Object::Note(n)) if by_review(&n) => whole.notes.push(n),
+                    _ => {}
+                }
+            }
+            whole.rounds = rounds.into_values().collect();
+            whole.rulings.sort_by_key(|d| d.id.0);
+            whole.notes.sort_by_key(|n| n.at);
+            Ok(Some(whole))
+        })
+    }
+
     /// Lines on how the store is doing, for `temet-work status`: how long a
     /// round trip takes, and what each statement cost lately. None for a
     /// store with nothing to say.
@@ -570,6 +676,26 @@ impl RecordsPage {
             records: rows,
             next,
         }
+    }
+}
+
+/// The stages whose notes on a case's issue are review: a case whose issue
+/// has one is a review case, and `temet-work case` shows them.
+pub const REVIEW_STAGES: [&str; 2] = ["review", "arbitrate"];
+
+/// Whether a review stage ([`REVIEW_STAGES`]) wrote `note`.
+pub fn by_review(note: &Note) -> bool {
+    note.stage
+        .as_deref()
+        .is_some_and(|s| REVIEW_STAGES.contains(&s))
+}
+
+/// The issue whose plan and review a case is read with: its own, or for a
+/// canary the kept case it copies.
+pub fn case_issue(case: &Case) -> IssueId {
+    IssueId {
+        project: case.project.clone(),
+        key: case.canary_of.clone().unwrap_or_else(|| case.key.clone()),
     }
 }
 

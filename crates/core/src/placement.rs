@@ -313,9 +313,9 @@ impl World {
         }
     }
 
-    /// How many issues hold a build slot on `machine`.
+    /// How many issues and eval cases hold a build slot on `machine`.
     pub fn slots_in_use(&self, machine: &MachineId) -> usize {
-        self.slot_holders.values().filter(|m| *m == machine).count()
+        self.slot_holders.values().filter(|m| *m == machine).count() + self.case_slots(machine)
     }
 
     /// Whether `machine` has a build slot free: always, when it has no limit.

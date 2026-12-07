@@ -1747,6 +1747,99 @@ lapse is an event; a client that follows the view (`watch`) is sent a `leases` r
 one lease, with `"holder":null` for a give or a lapse. A given lease's `until_ms` is when it was
 given, and a lapsed one's when it lapsed.
 
+## Eval cases
+
+An eval case is a finished issue kept so a change to temet-work can be tried on work whose
+right answer is known: the issue's text, the commit its change started from, the merged diff,
+the tests the diff added or changed, and the plan, review points and rulings recorded for it.
+
+```
+temet-work cases build PROJECT
+temet-work cases PROJECT [--holdout] [--case KEY]
+```
+
+Both are a person's alone. Each is refused when the request names an agent or carries an
+agent's secret, and when it carries no person token, whether or not it would show the holdout.
+`temet-work mcp` offers neither.
+
+`cases build` lists PROJECT's merged issues again and starts a new pass over its cases. It
+answers at once, with how many cases are held and the set version; the work goes on in the
+daemon. The code host lists the closed issues that a merged pull request into the default
+branch closed, paging through all of them and reading every close, so an issue a person
+reopened and closed again is still listed, and a close by a commit counts as its pull request.
+It also lists each closed issue that a merged pull request into the default branch says it
+closes, since an issue closed by hand or through the API once its pull request merged has a
+close that names no closer.
+The daemon adds the done issues it holds with a merged pull request on record. Each issue
+becomes one case, under its tracker key. Then one case at a time:
+
+1. The code host reads its pull request: the head, the commit that merged it, and the base,
+   where the head last left the default branch (`git merge-base HEAD MERGE^1`). The diff is
+   base to head; the tests are the files it adds or changes that look like tests (under a
+   `tests/` folder, `*_tests.rs`, `*_test.rs`, `test_*.py`, `*_test.py`, `conftest.py`).
+2. The tracker reads the issue's text. When the daemon kept the text at the issue's first step,
+   that is the text (`start`). Otherwise it is the text as it stood at the merge, from the
+   tracker's edit history (`merge`). When the history cannot say, as with a tracker that keeps
+   none, an issue edited more than 100 times, or no merge time, it is the text when the case
+   is built (`now`), and the case says so.
+3. The case's tests run in the project's case worktree, `cases-PROJECT` beside the project's
+   worktrees, made from the project's first work folder and kept from case to case so its build
+   stays warm. They run at the base, with the head's test files put there, and then at the
+   head. The command is the project's `case_test` setting (`docs/settings.md`), which gets
+   `TEMET_WORK_CASE_TESTS`, the test paths one per line, at both commits. It runs at old commits,
+   so it names a program that is at every one, such as an absolute path outside the
+   repository; a command the shell cannot find or run counts as not run. The run holds one
+   of the machine's build slots, and takes one only when no issue waits for one there, so
+   loop work never waits behind a case. A held daemon runs no case; its reads go on.
+
+A case is kept for implement only when its tests fail at the base and pass at the head. Every
+case is a plan case, and one whose issue recorded review points or review notes is also a
+review case. A case is refused for implement, with the reason, when no `case_test` is set,
+when the change adds or changes no test file, when its tests pass at the base commit, or when
+they fail at the merged commit. The whole case is refused when no merged pull request closed
+the issue, several did, its change spans several repositories, the code host does not say
+which pull request closed an issue (GitLab, for now), or its diff is over 16 MB. Nothing is
+dropped: every refused case is listed with its reason.
+
+A case that cannot be judged now (its run timed out, another run held the worktree, a
+command failed to start, or its pull request or text could not be read) is listed as not
+finished, with why, and is tried again: once more in the same pass, after every case not yet
+tried in it, by when the worktree's build is warm, and then at the next `cases build`. A case
+is finished once it is refused for good, or once its use for implement is judged and its text
+is in. A daemon that restarts mid-pass carries on where it was.
+
+Each case is on one side, the working set or the holdout, by a hash of its id: the holdout
+when the 64-bit FNV-1a hash of `PROJECT#KEY` is 0 modulo 5. That keeps every case on its side
+as new merges add cases, so the split is about four to one rather than exact. Each side holds
+five canaries once it has five kept cases, and as many as its kept cases before then
+(`canaries: 3 of 5`). A canary, `canary-1` to `canary-10`, copies a kept case of its side,
+its text, base, head and tests, with the test command `exit 1`, which cannot pass: a run
+scored as passed on a canary means the scoring is broken.
+
+A finished case never changes, and takes the project's set version, its highest so far plus
+one. A canary takes its own. A later score or replay names the set it used by a version V:
+the cases with a version at or below V, which no later build changes.
+
+`cases PROJECT` prints the set version, the counts, each side's cases, kept cases and
+canaries, the count by where the cases stand, and a line per case. Holdout cases are counted
+and not listed unless `--holdout` is given. `--case KEY` prints one case whole: where it
+stands, its pull request, base, start base, head and merge commits, its tests and command,
+both runs' last lines, its text and where it came from, the plan, review points, rulings and
+review notes recorded, and the diff. The start base is the commit the issue's first step
+started from, when the daemon kept one; the tests do not run from it, as the change that
+merged was rebased since.
+
+Each new merge adds a case. When an issue of a project with cases reaches done, the project
+is listed again, and the new case is built in the same pass.
+
+No case reaches an agent: no case event is sent to a `watch` client, and no view, record,
+text, `timeline` line, MCP tool or read view carries a case. The analyst's read of the
+working set is a later change.
+
+Every daemon that shares the database must run a build with cases before the first `cases
+build`. A daemon built before cases meets the first case event of a project, cannot read it,
+and stops that project's work until it is upgraded.
+
 ## Overturning a decision
 
 Agents decide and carry on; a person reads the decisions in `status` and can overturn one

@@ -20,6 +20,7 @@ use ::store::contract::{
     checked_claims, expected, held_by_another, loaded_at, lost_claim, saw, stale,
 };
 use ::store::contract::{Happened, PAGE_ROWS, Paged};
+use ::store::core::cases::{CaseRow, CaseWhole};
 use ::store::core::ids::{IssueId, ProjectId};
 use ::store::core::model::{Decision, Note, NoteKind};
 use ::store::core::objects::HeldOut;
@@ -190,7 +191,16 @@ impl Params {
             }
             for (key, object) in &b.changes.put {
                 p.removed.remove(key);
-                p.put.insert(key.clone(), (object.clone(), last));
+                let object = match (object, p.put.get(key)) {
+                    (Object::CaseBody(b), Some((Object::CaseBody(held), _))) => {
+                        Object::CaseBody(store::core::cases::CaseBody {
+                            diff: b.diff.clone().or_else(|| held.diff.clone()),
+                            text: b.text.clone().or_else(|| held.text.clone()),
+                        })
+                    }
+                    _ => object.clone(),
+                };
+                p.put.insert(key.clone(), (object, last));
             }
         }
         Ok(p)
@@ -1014,6 +1024,88 @@ impl Store for PgStore {
                 })
             })
             .transpose()
+        })
+    }
+
+    fn cases(&self, project: ProjectId) -> Call<'_, Result<Vec<CaseRow>, StoreError>> {
+        let me = self.clone();
+        self.spawn(async move {
+            me.sent();
+            let what = "reading eval cases";
+            let rows = sqlx::query(sql::CASES)
+                .bind(project.0.clone())
+                .fetch_all(&me.0.pools.read)
+                .await
+                .map_err(db(what))?;
+            let mut out = Vec::with_capacity(rows.len());
+            for r in rows {
+                let body: String = r.try_get("body").map_err(db(what))?;
+                out.push(CaseRow {
+                    case: serde_json::from_str(&body)
+                        .map_err(|e| StoreError(format!("the database: {what}: {e}")))?,
+                    has_diff: r.try_get("has_diff").map_err(db(what))?,
+                    has_text: r.try_get("has_text").map_err(db(what))?,
+                    review: r.try_get("review").map_err(db(what))?,
+                });
+            }
+            Ok(out)
+        })
+    }
+
+    fn case(
+        &self,
+        project: ProjectId,
+        key: String,
+    ) -> Call<'_, Result<Option<CaseWhole>, StoreError>> {
+        let me = self.clone();
+        self.spawn(async move {
+            me.sent();
+            let what = "reading an eval case";
+            let rows = sqlx::query(sql::CASE)
+                .bind(project.0.clone())
+                .bind(key)
+                .fetch_all(&me.0.pools.read)
+                .await
+                .map_err(db(what))?;
+            let bad = |e: serde_json::Error| StoreError(format!("the database: {what}: {e}"));
+            let mut whole: Option<CaseWhole> = None;
+            let mut plan = None;
+            let (mut rounds, mut rulings, mut notes) = (Vec::new(), Vec::new(), Vec::new());
+            for r in rows {
+                let tbl: String = r.try_get("tbl").map_err(db(what))?;
+                let n: Option<i64> = r.try_get("n").map_err(db(what))?;
+                let n = n.unwrap_or(0);
+                let body: String = r.try_get("body").map_err(db(what))?;
+                match tbl.as_str() {
+                    "case" => {
+                        whole = Some(CaseWhole {
+                            case: serde_json::from_str(&body).map_err(bad)?,
+                            diff: r.try_get("diff").map_err(db(what))?,
+                            text: r.try_get("text").map_err(db(what))?,
+                            plan: None,
+                            rounds: Vec::new(),
+                            rulings: Vec::new(),
+                            notes: Vec::new(),
+                        });
+                    }
+                    "plan" => plan = Some(serde_json::from_str(&body).map_err(bad)?),
+                    "round" => rounds.push((n, serde_json::from_str(&body).map_err(bad)?)),
+                    "ruling" => rulings.push((n, serde_json::from_str(&body).map_err(bad)?)),
+                    "note" => notes.push((n, serde_json::from_str(&body).map_err(bad)?)),
+                    _ => {}
+                }
+            }
+            let Some(mut whole) = whole else {
+                return Ok(None);
+            };
+            rounds.sort_by_key(|(n, _)| *n);
+            rulings.sort_by_key(|(n, _)| *n);
+            notes.sort_by_key(|(n, _)| *n);
+            whole.plan = plan;
+            whole.rounds = rounds.into_iter().map(|(_, r)| r).collect();
+            whole.rulings = rulings.into_iter().map(|(_, d)| d).collect();
+            whole.notes = notes.into_iter().map(|(_, n)| n).collect();
+            Ok(Some(whole))
         })
     }
 

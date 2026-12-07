@@ -125,6 +125,12 @@ fn each_method_sends_one_statement_and_a_commit_one_more_to_notify() {
     sent("a read of a text", &mut || {
         block_on(store.text(ProjectId::new("ankh"), "step/6/1/gathered".into())).expect("a read");
     });
+    sent("a read of a project's eval cases", &mut || {
+        block_on(store.cases(ProjectId::new("ankh"))).expect("a read");
+    });
+    sent("a read of one eval case", &mut || {
+        block_on(store.case(ProjectId::new("ankh"), "12".into())).expect("a read");
+    });
     sent_n("a prune with nothing to let go", 2, &mut || {
         block_on(store.prune(store::Retention::days(1_800_000_000_000, 30, 30))).expect("a prune");
     });
@@ -149,6 +155,8 @@ fn each_frequent_read_uses_its_index() {
         ("records", sql::RECORDS, "records_newest"),
         ("records from a prefix", sql::RECORDS, "records_pkey"),
         ("text", sql::TEXT, "texts_pkey"),
+        ("cases", sql::CASES, "cases_pkey"),
+        ("case", sql::CASE, "cases_pkey"),
         (
             "prune_agent_changes",
             sql::PRUNE_AGENT_CHANGES,

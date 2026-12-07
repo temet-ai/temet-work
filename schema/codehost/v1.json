@@ -776,7 +776,9 @@
     "id",
     "channel",
     "blocks",
-    "clone_address_now"
+    "clone_address_now",
+    "merged_closers",
+    "merged_pull"
   ],
   "reply": {
     "$ref": "#/$defs/Reply"
@@ -785,5 +787,5 @@
     "$ref": "#/$defs/Request"
   },
   "title": "temet-work codehost contract",
-  "version": "1.1"
+  "version": "1.2"
 }

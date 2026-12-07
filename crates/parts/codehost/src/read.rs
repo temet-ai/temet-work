@@ -495,6 +495,98 @@ pub fn test_diff(
     })
 }
 
+/// A merged pull request's change as a case keeps it ([`merged_change`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MergedChange {
+    /// The commit at its head.
+    pub head: String,
+    /// Where the head last left the default branch: the merge base of the
+    /// head and the default branch just before the merge.
+    pub base: String,
+    /// The diff from `base` to `head`, as [`change`] makes it.
+    pub diff: String,
+    /// The test files the diff adds or changes.
+    pub tests: Vec<String>,
+}
+
+/// The change of merged pull request `pull`, read from the copy: the diff from the merge
+/// base of `head` (else the fetched head) and `merge`'s first parent, to the head. Over
+/// `most` bytes is [`Refusal::TooLarge`]; a git that fails is [`Refusal::Unreadable`].
+pub fn merged_change(
+    copies: &Copies,
+    pull: &Pull,
+    head: &str,
+    merge: &str,
+    most: usize,
+) -> Result<MergedChange, temet_work_core::cases::Refusal> {
+    use temet_work_core::cases::Refusal;
+    let what = pull.repo.what();
+    let read = pull.repo.with(copies, |copy| {
+        copy.resolve(&Point::Default, &what)?;
+        let fetched = copy.resolve(
+            &Point::Pull {
+                number: pull.number.clone(),
+                head: pull.head.clone(),
+            },
+            &what,
+        )?;
+        let head = if head.is_empty() {
+            fetched
+        } else {
+            copy.resolve(&Point::Commit(head.to_string()), &what)?
+        };
+        let merge = copy.resolve(&Point::Commit(merge.to_string()), &what)?;
+        let before = format!("{merge}^1");
+        let base = text(copy.read(&["merge-base", &head, &before]).map_err(|e| {
+            format!(
+                "pull request {} of {what} shares no history with the default branch before \
+                 its merge {}: {e}",
+                pull.number,
+                short(&merge)
+            )
+        })?)
+        .trim()
+        .to_string();
+        let diff = copy.read(&[
+            "diff",
+            "--no-color",
+            "--no-ext-diff",
+            "--no-textconv",
+            &base,
+            &head,
+        ])?;
+        if diff.len() > most {
+            return Ok(None);
+        }
+        let names = text(copy.read(&[
+            "diff",
+            "--name-only",
+            "--no-renames",
+            "--diff-filter=AM",
+            "--no-ext-diff",
+            "-z",
+            &base,
+            &head,
+        ])?);
+        let tests = names
+            .split('\0')
+            .filter(|p| !p.is_empty() && temet_work_core::tests_changed::is_test_path(p))
+            .map(str::to_string)
+            .collect();
+        Ok(Some(MergedChange {
+            head,
+            base,
+            diff: text(diff),
+            tests,
+        }))
+    });
+    match read {
+        Ok(Some(change)) => Ok(change),
+        Ok(None) => Err(Refusal::TooLarge),
+        Err(why) => Err(Refusal::Unreadable { why }),
+    }
+}
+
 /// One instruction file of a commit, as a corpus read found it: its facts, and
 /// its text when that is to be kept. It prints no text.
 pub struct Instruction {

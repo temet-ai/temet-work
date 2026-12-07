@@ -342,7 +342,7 @@ const PERMISSIONS: &[&str] = &[
 ];
 
 /// Every setting, in the order they are listed.
-pub const SPECS: [Spec; 29] = [
+pub const SPECS: [Spec; 30] = [
     Spec {
         key: "runtime",
         kind: Kind::Text,
@@ -568,6 +568,16 @@ pub const SPECS: [Spec; 29] = [
         ),
         per_role: false,
         levels: EVERY_LEVEL,
+    },
+    Spec {
+        key: crate::cases::CASE_TEST,
+        kind: Kind::Text,
+        about: "the command that runs an eval case's tests in the project's case worktree, \
+                given TEMET_WORK_CASE_TESTS, the test paths one per line; with none, every \
+                case is refused for implement",
+        agents: Agents::MayNot("it is a command the daemon runs on the machine"),
+        per_role: false,
+        levels: ONLY_PROJECT,
     },
     Spec {
         key: "investigate",
@@ -1771,6 +1781,7 @@ mod level {
             [
                 "account",
                 "brief",
+                "case_test",
                 "ci",
                 "compact_at",
                 "effort_cap",
@@ -1835,6 +1846,7 @@ mod level {
             "fresh_at",
             "trial_issues",
             "investigate",
+            "case_test",
             "setup",
             "webhook_channel",
             "notify",

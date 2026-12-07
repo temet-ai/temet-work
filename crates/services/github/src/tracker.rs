@@ -7,7 +7,8 @@ use std::sync::Arc;
 use crate::rest::{GITHUB, Kind, web_host};
 use crate::{Api, Channels};
 use ::tracker::{
-    Call, Channel, Heard, TrackedIssue, TrackedMilestone, Tracker, TrackerError, Wake, is_date,
+    Call, Channel, Heard, TextFrom, TrackedIssue, TrackedMilestone, Tracker, TrackerError, Wake,
+    is_date,
 };
 use serde_json::{Value, json};
 
@@ -40,6 +41,10 @@ impl Calls {
 
     async fn patch(&self, route: &str, body: &Value) -> Result<Value, TrackerError> {
         self.0.patch(route, body).await.map_err(error)
+    }
+
+    async fn graphql(&self, query: &str, variables: &Value) -> Result<Value, TrackerError> {
+        self.0.graphql(query, variables).await.map_err(error)
     }
 }
 
@@ -192,6 +197,74 @@ fn blocker_key(project: &str, blocker: &Value) -> Option<String> {
     } else {
         format!("{repo}#{number}")
     })
+}
+
+/// An issue's text and its edit history, which GitHub's REST API does not
+/// give. Each edit's `diff` holds the whole text after that edit; the oldest,
+/// made as the issue was filed, holds its first text.
+const TEXT_AT: &str = "query($owner: String!, $name: String!, $number: Int!) { \
+     repository(owner: $owner, name: $name) { issue(number: $number) { \
+     body userContentEdits(first: 100) { totalCount nodes { editedAt diff } } } } }";
+
+/// An issue's text as it stood at `at_ms`, from the issue as [`TEXT_AT`] reads it,
+/// labelled [`TextFrom::Merge`]; or its text now, labelled [`TextFrom::Now`], when the
+/// history cannot say.
+fn text_at_time(issue: &Value, at_ms: u64) -> (String, TextFrom) {
+    let body = issue
+        .get("body")
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .to_string();
+    let Some(edits) = issue.get("userContentEdits").filter(|e| e.is_object()) else {
+        return (body, TextFrom::Now);
+    };
+    let nodes = edits
+        .get("nodes")
+        .and_then(Value::as_array)
+        .map(Vec::as_slice)
+        .unwrap_or_default();
+    let total = edits.get("totalCount").and_then(Value::as_u64).unwrap_or(0);
+    if at_ms == 0 || total > nodes.len() as u64 {
+        return (body, TextFrom::Now);
+    }
+    let mut timed = Vec::with_capacity(nodes.len());
+    for edit in nodes.iter().rev() {
+        let Some(at) = edit
+            .get("editedAt")
+            .and_then(Value::as_str)
+            .and_then(|t| t.parse::<jiff::Timestamp>().ok())
+            .and_then(|t| u64::try_from(t.as_millisecond()).ok())
+        else {
+            return (body, TextFrom::Now);
+        };
+        timed.push((at, edit.get("diff").and_then(Value::as_str)));
+    }
+    timed.sort_by_key(|(at, _)| *at);
+    if timed.iter().all(|(at, _)| *at <= at_ms) {
+        return (body, TextFrom::Merge);
+    }
+    match timed.iter().rev().find(|(at, _)| *at <= at_ms) {
+        Some((_, Some(text))) => ((*text).to_string(), TextFrom::Merge),
+        _ => (body, TextFrom::Now),
+    }
+}
+
+/// Why GitHub's GraphQL API gave no issue: `NotFound` for no such repository
+/// or issue (a pull request's number among them), as its first error says.
+fn graphql_error(answer: &Value, project: &str, key: &str) -> TrackerError {
+    let first = answer.pointer("/errors/0");
+    let message = first
+        .and_then(|e| e.get("message"))
+        .and_then(Value::as_str)
+        .map_or_else(
+            || format!("GitHub gave no issue {key} of {project}"),
+            String::from,
+        );
+    match first.and_then(|e| e.get("type")).and_then(Value::as_str) {
+        Some("NOT_FOUND") => TrackerError::NotFound(message),
+        Some("FORBIDDEN") => TrackerError::Denied(message),
+        _ => TrackerError::Other(message),
+    }
 }
 
 /// A milestone as GitHub's REST API lists it.
@@ -351,6 +424,35 @@ impl Tracker for GitHub {
             };
             read.depends_on = blocked_by(api, project, &issue).await?;
             Ok(Some(read))
+        })
+    }
+
+    /// Read from the issue's edit history through GitHub's GraphQL API, which
+    /// keeps the whole text after each edit ([`text_at_time`]).
+    fn issue_text_at<'a>(
+        &'a self,
+        project: &'a str,
+        key: &'a str,
+        at_ms: u64,
+    ) -> Call<'a, (String, TextFrom)> {
+        Box::pin(async move {
+            let (owner, name) = project.split_once('/').ok_or_else(|| {
+                TrackerError::NotFound(format!("{project} is not named as owner/repo"))
+            })?;
+            let number: u64 = key.parse().map_err(|_| {
+                TrackerError::NotFound(format!("{key} is not an issue number of {project}"))
+            })?;
+            let answer = self
+                .api()?
+                .graphql(
+                    TEXT_AT,
+                    &json!({ "owner": owner, "name": name, "number": number }),
+                )
+                .await?;
+            match answer.pointer("/data/repository/issue") {
+                Some(issue) if issue.is_object() => Ok(text_at_time(issue, at_ms)),
+                _ => Err(graphql_error(&answer, project, key)),
+            }
         })
     }
 
@@ -656,6 +758,108 @@ mod tests {
         for event in ["pull_request", "push", "check_run", "ping"] {
             assert!(!syncs_on(event), "{event}");
         }
+    }
+
+    /// The fake, holding issue 12's text and edit history as GitHub's GraphQL API gives
+    /// it, from `tests/fixtures/issue-edits-graphql.json`, changed by `edit`.
+    fn edited(edit: impl FnOnce(&mut Value)) -> Fake {
+        let recorded: Value =
+            serde_json::from_str(include_str!("../tests/fixtures/issue-edits-graphql.json"))
+                .expect("recorded");
+        let mut issue = recorded["data"]["repository"]["issue"].clone();
+        edit(&mut issue);
+        let fake = Fake::new();
+        fake.state.lock().expect("state").edits.insert(12, issue);
+        fake
+    }
+
+    /// A time as GitHub gives one, in milliseconds since 1970.
+    fn ms(at: &str) -> u64 {
+        let at: jiff::Timestamp = at.parse().expect("a time");
+        u64::try_from(at.as_millisecond()).expect("after 1970")
+    }
+
+    const FILED: &str = "Wind the clock.";
+    const TWELVE: &str = "Wind the clock in the Watch House.\nDone when it strikes twelve.";
+    const THIRTEEN: &str = "Wind the clock in the Watch House.\nDone when it strikes thirteen.";
+
+    #[test]
+    fn the_text_at_a_merge_is_the_last_edit_made_by_then() {
+        let fake = edited(|_| {});
+        let gh = fake.github();
+        let at =
+            |time: &str| wait(gh.issue_text_at("temet-ai/radar", "12", ms(time))).expect("read");
+        let merge = |text: &str| (text.to_string(), TextFrom::Merge);
+        assert_eq!(
+            at("2026-12-05T12:00:00Z"),
+            merge(TWELVE),
+            "between two edits"
+        );
+        assert_eq!(
+            at("2026-12-05T10:00:51Z"),
+            merge(TWELVE),
+            "as an edit was made"
+        );
+        assert_eq!(
+            at("2026-12-05T09:50:00Z"),
+            merge(FILED),
+            "before any edit after filing"
+        );
+        assert_eq!(
+            at("2026-12-06T08:00:00Z"),
+            merge(THIRTEEN),
+            "after every edit"
+        );
+        assert_eq!(
+            at("2026-12-05T09:00:00Z"),
+            (THIRTEEN.to_string(), TextFrom::Now),
+            "before the history starts, it cannot say"
+        );
+        let asked = &fake.seen()[0];
+        assert_eq!(
+            (asked.method.as_str(), asked.path.as_str()),
+            ("POST", "/graphql")
+        );
+        assert_eq!(
+            asked.body["variables"],
+            json!({ "owner": "temet-ai", "name": "radar", "number": 12 })
+        );
+    }
+
+    #[test]
+    fn an_issue_never_edited_had_its_text_now_at_the_merge() {
+        let fake = edited(|issue| {
+            issue["userContentEdits"] = json!({ "totalCount": 0, "nodes": [] });
+        });
+        assert_eq!(
+            wait(
+                fake.github()
+                    .issue_text_at("temet-ai/radar", "12", ms("2026-12-05T12:00:00Z"))
+            ),
+            Ok((THIRTEEN.to_string(), TextFrom::Merge))
+        );
+    }
+
+    #[test]
+    fn with_no_merge_time_or_more_edits_than_were_read_the_text_is_the_one_now() {
+        let now = Ok((THIRTEEN.to_string(), TextFrom::Now));
+        let fake = edited(|_| {});
+        assert_eq!(
+            wait(fake.github().issue_text_at("temet-ai/radar", "12", 0)),
+            now
+        );
+        let fake = edited(|issue| issue["userContentEdits"]["totalCount"] = 101.into());
+        assert_eq!(
+            wait(
+                fake.github()
+                    .issue_text_at("temet-ai/radar", "12", ms("2026-12-05T12:00:00Z"))
+            ),
+            now
+        );
+        assert!(matches!(
+            wait(fake.github().issue_text_at("temet-ai/radar", "404", 1)),
+            Err(TrackerError::NotFound(why)) if why.contains("number of 404")
+        ));
     }
 
     /// A blocking issue as GitHub's blocked-by list gives it.

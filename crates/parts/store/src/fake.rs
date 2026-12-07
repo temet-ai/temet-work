@@ -600,6 +600,11 @@ mod tests {
     }
 
     #[test]
+    fn the_fake_keeps_eval_cases() {
+        assert_eq!(crate::tests::cases(&mut Harness(Fake::default())), Ok(()));
+    }
+
+    #[test]
     fn a_held_commit_waits_for_its_release() {
         let fake = Fake::default();
         fake.hold();

@@ -1,0 +1,154 @@
+#!/usr/bin/env bash
+# case-test: temet-work's own case_test command, the one an eval case's run
+# gives to the project's setting `case_test`. It runs only the tests in the
+# case's test files, named one per line in TEMET_WORK_CASE_TESTS (relative to
+# the checkout it runs in): for each .rs file, the functions marked #[test] or
+# #[<path>::test] (#[tokio::test] and the like), with cargo nextest, one run per
+# package. Other files are skipped. It fails when the variable is empty, names
+# no .rs file, or any package's run fails.
+#
+# Portable bash 3.2 (macOS) and later; no GNU-only flags.
+
+set -u
+
+say() { printf 'case-test: %s\n' "$*" >&2; }
+
+if [ -z "${TEMET_WORK_CASE_TESTS:-}" ]; then
+	say "TEMET_WORK_CASE_TESTS is empty: no case test file to run"
+	exit 2
+fi
+
+# The name under [package] in the Cargo.toml at $1, or nothing.
+package_name() {
+	awk '
+		/^[[:space:]]*\[/ { in_package = ($0 ~ /^[[:space:]]*\[package\][[:space:]]*$/); next }
+		in_package && /^[[:space:]]*name[[:space:]]*=/ {
+			sub(/^[^=]*=[[:space:]]*"/, "")
+			sub(/".*$/, "")
+			print
+			exit
+		}
+	' "$1"
+}
+
+# The names of the test functions in the Rust file $1: each fn after a
+# #[test] or #[a::b::test(...)] attribute, other attributes and comments
+# allowed between.
+test_names() {
+	awk '
+		/^[[:space:]]*#\[([A-Za-z_][A-Za-z0-9_]*::)*test(\(.*\))?\][[:space:]]*$/ { want = 1; next }
+		want && $0 ~ "^[[:space:]]*(#[[]|//)" { next }
+		want {
+			if (match($0, /(^|[^A-Za-z0-9_])fn[[:space:]]+[A-Za-z_][A-Za-z0-9_]*/)) {
+				name = substr($0, RSTART, RLENGTH)
+				sub(/^.*fn[[:space:]]+/, "", name)
+				print name
+			}
+			want = 0
+		}
+	' "$1"
+}
+
+# Lines of "MANIFEST PACKAGE TEST", MANIFEST being - for the root workspace.
+found=
+rust_files=0
+while IFS= read -r path; do
+	path=${path#./}
+	case $path in
+	*.rs) ;;
+	*) continue ;;
+	esac
+	rust_files=$((rust_files + 1))
+	if [ ! -f "$path" ]; then
+		say "$path is not here"
+		exit 2
+	fi
+	manifest=-
+	case $path in
+	app/*) manifest=app/Cargo.toml ;;
+	esac
+	dir=$(dirname "$path")
+	package=
+	while :; do
+		if [ -f "$dir/Cargo.toml" ]; then
+			package=$(package_name "$dir/Cargo.toml")
+			[ -n "$package" ] && break
+		fi
+		[ "$dir" = . ] || [ "$dir" = / ] && break
+		dir=$(dirname "$dir")
+	done
+	if [ -z "$package" ]; then
+		say "no Cargo.toml with a [package] name above $path"
+		exit 2
+	fi
+	names=$(test_names "$path")
+	if [ -z "$names" ]; then
+		say "$path has no #[test] function"
+		continue
+	fi
+	for name in $names; do
+		found="$found$manifest $package $name
+"
+	done
+done <<EOF
+$TEMET_WORK_CASE_TESTS
+EOF
+
+if [ "$rust_files" -eq 0 ]; then
+	say "TEMET_WORK_CASE_TESTS names no .rs file"
+	exit 2
+fi
+if [ -z "$found" ]; then
+	say "the case's .rs files hold no #[test] function"
+	exit 2
+fi
+
+gate="$HOME/.local/share/temet-work/build-gate.sh"
+if [ -f "$gate" ]; then
+	# shellcheck source=/dev/null
+	. "$gate"
+fi
+
+status=0
+# The packages whose run failed, and the last lines of each one's run, said
+# again last, so the last lines of the output, which is all a case keeps, say
+# which tests failed and why.
+failed=
+out=$(mktemp "${TMPDIR:-/tmp}/case-test.XXXXXX") || exit 2
+last=$(mktemp "${TMPDIR:-/tmp}/case-test.XXXXXX") || exit 2
+trap 'rm -f "$out" "$last"' EXIT
+packages=$(printf '%s' "$found" | awk '{ print $1 " " $2 }' | sort -u)
+while read -r manifest package; do
+	[ -n "$package" ] || continue
+	filter=$(printf '%s' "$found" | awk -v m="$manifest" -v p="$package" '
+		$1 == m && $2 == p && !seen[$3]++ {
+			printf "%stest(/(^|::)%s$/)", (n++ ? " | " : ""), $3
+		}
+	')
+	set -- cargo nextest run --no-tests=fail
+	[ "$manifest" = - ] || set -- "$@" --manifest-path "$manifest"
+	set -- "$@" -p "$package" -E "$filter"
+	say "running: $*"
+	if command -v heavy_build_run >/dev/null 2>&1; then
+		heavy_build_run work "$@" >"$out" 2>&1
+	else
+		"$@" >"$out" 2>&1
+	fi
+	code=$?
+	cat "$out"
+	if [ "$code" -ne 0 ]; then
+		status=1
+		failed="$failed $package"
+		{
+			printf '%s, exit %s:\n' "$package" "$code"
+			grep -v '^[[:space:]]*$' "$out" | tail -n 12
+		} >>"$last"
+	fi
+done <<EOF
+$packages
+EOF
+if [ -n "$failed" ]; then
+	cat "$last" >&2
+	say "failed in:$failed"
+fi
+exit "$status"

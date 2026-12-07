@@ -436,6 +436,7 @@ path = "/home/vimes/src/rota"  # the person's own checkout of the repository on 
 authors = 3  # how many authors work at once, each in a git worktree temet-work makes of path; "main" for one author in path itself
 webhook_channel = "https://smee.io/AbCdEf123"  # the address the repository's webhook deliveries stream from; its issues and pull requests are read on a timer when left out
 notify = "env:ROTA_HOOK"  # where the project's notices go: env:NAME or file:PATH, the variable or file that holds the webhook's address; none are sent when left out
+case_test = "/home/vimes/bin/case-test"  # the command that runs an eval case's tests, a program there at every commit such as an absolute path; every case is refused for implement when left out
 
 [project.settings]
 ci_every = 60  # seconds between reads of a pull request's CI

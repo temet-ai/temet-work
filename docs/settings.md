@@ -85,6 +85,7 @@ which is the one in effect.
 | `fresh_at` | the machine file, `[settings] fresh_at` | no | every level | 200,000 tokens | the loop, when a review round blocks: an author whose latest reading holds at least that much context is stopped, and a fresh author takes the round ("Keeping an author's context small", below) |
 | `trial_issues` | the machine file, `[settings] trial_issues` | no | every level | 5 | the loop, read for a rule's issue when a person puts the rule on trial: how many issues the trial takes, and how many merged issues before it they are measured against (`docs/commands.md`, "Rules on trial") |
 | `investigate` | the project file, `[investigate] focus` | no | project, area, global | none | the investigator's brief, under each project's name: lines a person adds, such as the parts of the code another team owns |
+| `case_test` | the machine file, `[[project]] case_test` | no | project | none: every eval case is refused for implement with "no case_test setting names the test command" | the runner part, which runs it in the project's case worktree at each case's base and head with `TEMET_WORK_CASE_TESTS` set to the case's test paths, one per line (`docs/commands.md`, "Eval cases"). It runs at old commits, so it names a program that is there at every one, such as an absolute path outside the repository: temet-work's own is `scripts/case-test`, given as the path of a copy, as `case_test = "/home/vimes/bin/case-test"`. A command the shell cannot find or run (exit 127 or 126) counts as not run, and the case is tried again |
 | `setup` | the project file, `[checkout] setup` | no | project | none | the part that readies a folder, which runs it in each worktree, or the main folder, before an author starts there (`docs/configuration.md`, "Where authors work") |
 | `brief` | the project file, `[briefs] ROLE`: the text of the file it names | yes | project | none | each role's brief, under the project's name |
 | `webhook_channel` | the machine file, `[[project]] webhook_channel` | no | project | none: the project is read every `sync_every` and `ci_every` | the tracker and code-host parts, which read the project when a delivery on the channel says something changed, and not on `sync_every` or `ci_every` while it is connected (`docs/configuration.md`, "A webhook channel") |
@@ -542,6 +543,7 @@ not recorded:
 | `fresh_at` | it decides whether every later review round on the issue goes to the author that holds all the earlier ones, and so what each fix costs |
 | `trial_issues` | it decides how long a rule an agent did not choose is tried on later agents, and what its outcome is measured against |
 | `investigate` | it is text written into every later investigator's brief |
+| `case_test` | it is a command the daemon runs on the machine |
 | `setup` | it is a command run in every checkout before its author starts |
 | `brief` | it is text written into every later brief of that role |
 | `webhook_channel` | it decides who carries the repository's events, and whether the project is read on a timer |

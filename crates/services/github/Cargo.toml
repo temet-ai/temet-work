@@ -11,7 +11,7 @@ publish.workspace = true
 # All are on here; the root package turns each on with its own feature.
 [features]
 default = ["tracker", "codehost", "mirror"]
-tracker = ["dep:tracker"]
+tracker = ["dep:tracker", "dep:jiff"]
 codehost = ["dep:codehost", "dep:jiff"]
 mirror = ["dep:mirror"]
 # The fakes of GitHub's REST API the service's tests and the conformance crate

@@ -80,7 +80,9 @@ fn serve(answer: impl Fn(TcpStream) + Send + Sync + 'static) -> String {
 pub use issues::{Issues, State};
 
 #[cfg(feature = "codehost")]
-pub use pulls::{NO_COMMIT, Pulls, Reply};
+pub use pulls::{
+    NO_COMMIT, Pulls, Reply, WATCH, WATCH_CLOSERS, WATCH_UNMERGED, closers_key, references_key,
+};
 
 #[cfg(feature = "tracker")]
 mod issues {
@@ -104,6 +106,10 @@ mod issues {
         pub denied: BTreeSet<u64>,
         /// Every request, in order.
         pub seen: Vec<Seen>,
+        /// Each issue's text and edit history as GitHub's GraphQL API gives
+        /// it, by number, for the tracker's read of a text at a time; one not
+        /// here is answered as GitHub answers for no such issue.
+        pub edits: std::collections::BTreeMap<u64, Value>,
     }
 
     /// A fake of GitHub's REST API for temet-ai/radar's issues and milestones.
@@ -138,6 +144,7 @@ mod issues {
                 blocked_by: Default::default(),
                 denied: BTreeSet::new(),
                 seen: Vec::new(),
+                edits: Default::default(),
             }));
             let served = Arc::clone(&state);
             let base = serve(move |stream| answer(stream, &served));
@@ -194,8 +201,34 @@ mod issues {
         );
     }
 
+    /// The answer to a GraphQL query for an issue's text and edit history: the
+    /// issue as [`State::edits`] holds it, or none with GitHub's `NOT_FOUND`
+    /// error, as GitHub answers for no such issue.
+    fn edits(state: &State, body: &Value) -> (u16, Value) {
+        let asked = &body["variables"];
+        let number = asked["number"].as_u64().unwrap_or(0);
+        let ours = asked["owner"] == "temet-ai" && asked["name"] == "radar";
+        match state.edits.get(&number).filter(|_| ours) {
+            Some(issue) => (200, json!({ "data": { "repository": { "issue": issue } } })),
+            None => (
+                200,
+                json!({
+                    "data": { "repository": { "issue": null } },
+                    "errors": [{
+                        "type": "NOT_FOUND",
+                        "path": ["repository", "issue"],
+                        "message": format!("Could not resolve to an Issue with the number of {number}."),
+                    }],
+                }),
+            ),
+        }
+    }
+
     /// The answer to one request, with its status.
     fn route(state: &mut State, method: &str, path: &str, body: &Value) -> (u16, Value) {
+        if (method, path) == ("POST", "/graphql") {
+            return edits(state, body);
+        }
         let missing = (404, json!({ "message": "Not Found" }));
         let Some(rest) = path.strip_prefix("/repos/temet-ai/radar/") else {
             return missing;
@@ -338,6 +371,136 @@ mod pulls {
     /// The failing job whose log is recorded.
     const LOGGED: u64 = 137_710_259_021;
 
+    /// The repository whose closed issues the fake lists for eval cases.
+    pub const WATCH: &str = "ankh-morpork/watch";
+
+    /// The issues of [`WATCH`] a merged pull request into its default branch closed, as
+    /// (issue, pull request): one reopened and closed again by a person, one closed by a
+    /// commit, and one closed with no closer once its pull request merged.
+    pub const WATCH_CLOSERS: [(&str, &str); 4] =
+        [("12", "57"), ("13", "58"), ("21", "61"), ("24", "62")];
+
+    /// The path [`Pulls::reply`] keys an answer to
+    /// [`REFERENCES_QUERY`](crate::codehost::REFERENCES_QUERY) by.
+    pub fn references_key(repo: &str, cursor: Option<&str>) -> String {
+        format!("/graphql references {repo} {}", cursor.unwrap_or_default())
+    }
+
+    /// [`WATCH`]'s merged pull requests and the issues each says it closes: one whose
+    /// close named no closer, one listed already, one merged into another branch,
+    /// and one naming an issue that is open.
+    fn watch_references() -> Value {
+        let refs = |issues: &[(u64, &str)]| {
+            json!({ "nodes": issues.iter().map(|(n, state)| json!({
+                "number": n, "state": state,
+                "repository": { "nameWithOwner": WATCH } })).collect::<Vec<_>>() })
+        };
+        json!({ "data": { "repository": {
+            "nameWithOwner": WATCH,
+            "defaultBranchRef": { "name": "main" },
+            "pullRequests": {
+                "pageInfo": { "hasNextPage": false, "endCursor": null },
+                "nodes": [
+                    { "number": 62, "mergedAt": "2026-11-26T08:00:00Z",
+                      "updatedAt": "2026-11-26T08:00:05Z", "baseRefName": "main",
+                      "closingIssuesReferences": refs(&[(24, "CLOSED")]) },
+                    { "number": 57, "mergedAt": "2026-11-20T10:00:00Z",
+                      "updatedAt": "2026-11-20T10:00:05Z", "baseRefName": "main",
+                      "closingIssuesReferences": refs(&[(12, "CLOSED")]) },
+                    { "number": 63, "mergedAt": "2026-11-19T10:00:00Z",
+                      "updatedAt": "2026-11-19T10:00:05Z", "baseRefName": "release",
+                      "closingIssuesReferences": refs(&[(25, "CLOSED")]) },
+                    { "number": 64, "mergedAt": "2026-11-18T10:00:00Z",
+                      "updatedAt": "2026-11-18T10:00:05Z", "baseRefName": "main",
+                      "closingIssuesReferences": refs(&[(26, "OPEN")]) },
+                ],
+            },
+        } } })
+    }
+
+    /// A pull request of [`WATCH`] that closed an issue and never merged.
+    pub const WATCH_UNMERGED: &str = "60";
+
+    /// The cursor of the second page of [`WATCH`]'s closed issues.
+    const WATCH_PAGE_2: &str = "Y3Vyc29yOnYyOpHOAAAAFQ==";
+
+    /// The path [`Pulls::reply`] keys a GraphQL answer by: the repository asked
+    /// for, as `owner/name`, and the page's cursor, none for the first.
+    pub fn closers_key(repo: &str, cursor: Option<&str>) -> String {
+        format!("/graphql {repo} {}", cursor.unwrap_or_default())
+    }
+
+    /// A pull request as [`CLOSERS_QUERY`](crate::codehost::CLOSERS_QUERY)
+    /// gives it.
+    fn closing(number: u64, merged: bool, base: &str, at: &str) -> Value {
+        json!({ "number": number, "merged": merged,
+                "mergedAt": if merged { json!(at) } else { Value::Null },
+                "baseRefName": base })
+    }
+
+    /// One close of an issue: by a pull request, by a commit and the pull
+    /// requests it came in by, or by a person (no closer).
+    fn closed(closer: Value) -> Value {
+        json!({ "closer": closer })
+    }
+
+    /// The two pages of [`WATCH`]'s closed issues, as GitHub's GraphQL API
+    /// answers [`CLOSERS_QUERY`](crate::codehost::CLOSERS_QUERY).
+    fn watch_pages() -> [(Option<&'static str>, Value); 2] {
+        let pull = |n, merged, base, at| {
+            let mut p = closing(n, merged, base, at);
+            p["__typename"] = json!("PullRequest");
+            p
+        };
+        let first = json!({ "data": { "repository": {
+            "defaultBranchRef": { "name": "main" },
+            "issues": {
+                "pageInfo": { "hasNextPage": true, "endCursor": WATCH_PAGE_2 },
+                "nodes": [
+                    { "number": 12, "timelineItems": { "nodes": [
+                        closed(pull(57, true, "main", "2026-11-20T10:00:00Z")),
+                    ] } },
+                    { "number": 13, "timelineItems": { "nodes": [
+                        closed(pull(58, true, "main", "2026-11-21T09:30:00Z")),
+                        closed(Value::Null),
+                    ] } },
+                    { "number": 14, "timelineItems": { "nodes": [closed(Value::Null)] } },
+                    { "number": 15, "timelineItems": { "nodes": [
+                        closed(pull(60, false, "main", "")),
+                        closed(pull(59, true, "release", "2026-11-22T12:00:00Z")),
+                    ] } },
+                ],
+            },
+        } } });
+        let second = json!({ "data": { "repository": {
+            "defaultBranchRef": { "name": "main" },
+            "issues": {
+                "pageInfo": { "hasNextPage": false, "endCursor": "Y3Vyc29yOnYyOpHOAAAAFg==" },
+                "nodes": [
+                    { "number": 21, "timelineItems": { "nodes": [
+                        closed(json!({ "__typename": "Commit", "associatedPullRequests": { "nodes": [
+                            closing(61, true, "main", "2026-11-25T16:45:00Z"),
+                            closing(62, false, "main", ""),
+                        ] } })),
+                    ] } },
+                ],
+            },
+        } } });
+        [(None, first), (Some(WATCH_PAGE_2), second)]
+    }
+
+    /// [`WATCH`]'s pull request `number` as GitHub's REST API gives it.
+    fn watch_pull(number: u64, merged: bool, at: &str) -> Value {
+        json!({
+            "number": number,
+            "state": "closed",
+            "merged": merged,
+            "merged_at": if merged { json!(at) } else { Value::Null },
+            "merge_commit_sha": format!("{number:a>40}"),
+            "head": { "ref": format!("watch-{number}"), "sha": format!("{number:b>40}") },
+        })
+    }
+
     /// An answer: JSON, text, or a redirect to another path on the fake.
     #[derive(Clone)]
     pub enum Reply {
@@ -434,6 +597,25 @@ mod pulls {
                     }),
                 ),
             );
+            for (cursor, page) in watch_pages() {
+                replies.insert(closers_key(WATCH, cursor), Reply::Json(200, page));
+            }
+            replies.insert(
+                references_key(WATCH, None),
+                Reply::Json(200, watch_references()),
+            );
+            for (number, merged, at) in [
+                (57, true, "2026-11-20T10:00:00Z"),
+                (58, true, "2026-11-21T09:30:00Z"),
+                (60, false, ""),
+                (61, true, "2026-11-25T16:45:00Z"),
+                (62, true, "2026-11-26T08:00:00Z"),
+            ] {
+                replies.insert(
+                    format!("/repos/{WATCH}/pulls/{number}"),
+                    Reply::Json(200, watch_pull(number, merged, at)),
+                );
+            }
             replies.insert(
                 "/repos/temet-ai/radar/pulls/46/merge".into(),
                 Reply::Json(
@@ -474,7 +656,26 @@ mod pulls {
             let Some((method, path, etag, body)) = read_request(&stream) else {
                 return;
             };
-            let reply = self.replies.lock().expect("replies").get(&path).cloned();
+            let key = if (method.as_str(), path.as_str()) == ("POST", "/graphql") {
+                let asked = &body["variables"];
+                let repo = format!(
+                    "{}/{}",
+                    asked["owner"].as_str().unwrap_or_default(),
+                    asked["name"].as_str().unwrap_or_default()
+                );
+                let cursor = asked["cursor"].as_str();
+                if body["query"]
+                    .as_str()
+                    .is_some_and(|q| q.contains("closingIssuesReferences"))
+                {
+                    references_key(&repo, cursor)
+                } else {
+                    closers_key(&repo, cursor)
+                }
+            } else {
+                path.clone()
+            };
+            let reply = self.replies.lock().expect("replies").get(&key).cloned();
             let (mut status, kind, text, location) = match reply {
                 Some(Reply::Json(status, v)) => (status, "application/json", v.to_string(), None),
                 Some(Reply::Text(text)) => (200, "text/plain", text, None),

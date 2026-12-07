@@ -386,6 +386,8 @@ fn index(c: &Command) -> usize {
         Command::Scores { .. } => 58,
         Command::ExperimentStart { .. } => 59,
         Command::Experiments => 60,
+        Command::BuildCases { .. } => 61,
+        Command::Cases { .. } => 62,
     }
 }
 
@@ -690,6 +692,12 @@ fn commands() -> Vec<Command> {
             }),
         },
         Command::Experiments,
+        Command::BuildCases { project: watch() },
+        Command::Cases {
+            project: watch(),
+            holdout: false,
+            case: None,
+        },
     ]
 }
 

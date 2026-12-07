@@ -5,6 +5,7 @@
 use std::collections::BTreeMap;
 
 use ::store::core::activity::Track;
+use ::store::core::cases::{Case, CaseBody, CaseProject};
 use ::store::core::experiment::Experiment;
 use ::store::core::files::ProjectFileState;
 use ::store::core::ids::{
@@ -137,6 +138,9 @@ pub(crate) fn place(key: &ObjectKey) -> Place {
             key: format!("{p}#{key}"),
             round: None,
         },
+        ObjectKey::CaseProject(p) => row("case_projects", p),
+        ObjectKey::Case(p, key) => row("cases", format!("{p}#{key}")),
+        ObjectKey::CaseBody(p, key) => row("case_bodies", format!("{p}#{key}")),
     }
 }
 
@@ -231,6 +235,14 @@ pub(crate) fn put(key: &ObjectKey, object: &Object) -> Result<(Place, String), S
         Object::RecordTop(v) => to(v)?,
         Object::Text(v) => to(v)?,
         Object::Lease(v) => to(v)?,
+        Object::CaseProject(v) => to(v)?,
+        Object::Case(v) => to(v)?,
+        Object::CaseBody(v) => {
+            let ObjectKey::CaseBody(project, case) = key else {
+                return Err(format!("a case's diff and text put under {key:?}"));
+            };
+            json!({"project": project, "key": case, "diff": v.diff, "text": v.text})
+        }
     };
     Ok((at, body.to_string()))
 }
@@ -409,6 +421,28 @@ pub(crate) fn get(
             (
                 ObjectKey::Lease(lease.project.clone(), lease.kind.clone(), lease.key.clone()),
                 Object::Lease(lease),
+            )
+        }
+        ("case_projects", _) => (
+            ObjectKey::CaseProject(ProjectId::new(key)),
+            Object::CaseProject(from::<CaseProject>(v)?),
+        ),
+        ("cases", _) => {
+            let c = from::<Case>(v)?;
+            (
+                ObjectKey::Case(c.project.clone(), c.key.clone()),
+                Object::Case(c),
+            )
+        }
+        ("case_bodies", _) => {
+            let (project, case) = key.split_once('#').ok_or_else(bad)?;
+            let text = |field: &str| v.get(field).and_then(Value::as_str).map(str::to_string);
+            (
+                ObjectKey::CaseBody(ProjectId::new(project), case.to_string()),
+                Object::CaseBody(CaseBody {
+                    diff: text("diff"),
+                    text: text("text"),
+                }),
             )
         }
         ("rules", _) => (
@@ -740,6 +774,35 @@ mod tests {
                 Object::Setting(Entry {
                     value: SettingValue::Number(2),
                     by: "person".into(),
+                }),
+            ),
+            (
+                ObjectKey::CaseProject(ProjectId::new("ankh")),
+                Object::CaseProject(CaseProject {
+                    pass: 2,
+                    listed_ms: Some(1_764_770_000_000),
+                    since_ms: None,
+                }),
+            ),
+            (
+                ObjectKey::Case(ProjectId::new("ankh"), "nowhere#12".into()),
+                Object::Case(Case {
+                    slot: Some(MachineId::new("sto-lat")),
+                    text_key: Some("case/nowhere#12/text".into()),
+                    tests: vec!["tests/bell.rs".into()],
+                    ..Case::listed(
+                        &ProjectId::new("ankh"),
+                        "nowhere#12",
+                        Some("57".into()),
+                        1_764_770_000_000,
+                    )
+                }),
+            ),
+            (
+                ObjectKey::CaseBody(ProjectId::new("ankh"), "nowhere#12".into()),
+                Object::CaseBody(CaseBody {
+                    diff: Some("+ the bell rings at dusk".into()),
+                    text: None,
                 }),
             ),
             (ObjectKey::Decision(DecisionId(4)), {
