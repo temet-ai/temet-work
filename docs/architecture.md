@@ -277,8 +277,14 @@ error. A shorter turn counts toward the stop: the next reminder or the stop is s
 the last reminder. The count also starts again when such a turn ends between turns, when the
 agent stops at a prompt or on a limit with a reset time, when it ends, and when its issue stops
 waiting on it. A reviewer starts only once CI has passed on its round's change, so red CI goes
-back to the author before any reviewer sees the round. A reviewer whose approval is in is not
-waited on: it is not reminded, no other is started in its place, and it stays until the merge, so
+back to the author before any reviewer sees the round. A commit pushed to a pull request while
+its issue is in review, by the author answering a reviewer's point, by anyone else or by the
+daemon's own rebase, keeps the round (`Event::PullHead`): CI is awaited on the new head as at the
+round's start, the reviewer is not waited on meanwhile, and once CI passes the running reviewer
+is told what changed since the head it last heard of (`Issue::revised_from`); a verdict before
+that is refused. CI failing on such a commit goes to the author as a fix, and the issue stays in
+review with the author waited on (`Issue::fixing_in_review`) until it pushes again. A reviewer
+whose approval is in is not waited on: it is not reminded, no other is started in its place, and it stays until the merge, so
 a reviewer still running when a later round comes hears that round once CI has passed on it. A refiner
 stops once its plan is in and an arbiter once its ruling is in. The arbiter also stops when its
 issue goes back to the author by a failed check, a conflict, a refused merge, a person's
@@ -606,8 +612,9 @@ request while the limit holds. The GitLab and Jira
 services still start `glab` and `curl` for each call.
 
 A pull request in review is read every `ci_every` with its CI only until CI has finished for the
-round (`ChecksFinished`); after that only a conflict, a close or a new branch can change what the
-loop does, so the pull request is read alone, as it is before a merge. A read with CI gives each
+round (`ChecksFinished`); after that only a conflict, a close, a new branch or a new head can
+change what the loop does, so the pull request is read alone, as it is before a merge. A new head
+pushed during the review clears the round's CI result, so the next read has CI again. A read with CI gives each
 check of the head commit, which the part keeps, and an agent's `ci` is answered from them while
 they hold: until a delivery names the pull request, a read finds another head, or the issue
 leaves review while no channel says when the pull request changes. Otherwise `ci` asks the code

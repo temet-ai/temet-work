@@ -919,6 +919,8 @@ impl World {
                     outcomes: Vec::new(),
                     messages: Vec::new(),
                     tests: None,
+                    revised_from: BTreeMap::new(),
+                    tells_from: 0,
                 });
                 entry.was_open |= !*closed;
                 entry.title = title.clone();
@@ -1091,28 +1093,33 @@ impl World {
                         }
                     }
                 }
-                // A new agent hears what its stage needs in its brief.
-                if let Some(i) = issue.as_ref().and_then(|id| self.issues.get_mut(id)) {
-                    let needed = matches!(
-                        (i.stage, role),
-                        (Stage::Fixing { .. }, Role::Author)
-                            | (Stage::InReview { .. }, Role::Reviewer)
-                    );
-                    if needed {
-                        i.told = true;
+                // A new agent hears what its stage needs in its brief; a new
+                // reviewer judges the change as it is now.
+                if let Some(i) = issue.as_ref().and_then(|id| self.issues.get_mut(id))
+                    && i.to_tell() == Some(*role)
+                {
+                    i.told = true;
+                    if *role == Role::Reviewer {
+                        i.revised_from.clear();
                     }
                 }
             }
             Event::Told { issue, upto } => {
-                if let Some(i) = self.issues.get_mut(issue) {
+                // A message written before a head changed in review, or before
+                // CI failed on one, was about an older head: its arrival tells
+                // nothing the stage needs now, and the message about the
+                // latest head follows it.
+                if let Some(i) = self.issues.get_mut(issue)
+                    && (*upto == 0 || *upto >= i.tells_from)
+                {
                     i.told = true;
                     // The agent the stage needs heard the notes written up to
-                    // when its message was written.
-                    let role = match i.stage {
-                        Stage::Fixing { .. } => Some(Role::Author),
-                        Stage::InReview { .. } => Some(Role::Reviewer),
-                        _ => None,
-                    };
+                    // when its message was written. A reviewer has heard of the
+                    // head it judges.
+                    let role = i.to_tell();
+                    if role == Some(Role::Reviewer) {
+                        i.revised_from.clear();
+                    }
                     let applied = if *upto == 0 { self.applied } else { *upto };
                     if let Some(a) = role.and_then(|r| {
                         self.agents
@@ -1483,6 +1490,7 @@ impl World {
                         i.fix.clear();
                         i.told = false;
                         i.fix_keeps_round = false;
+                        i.revised_from.clear();
                         if !i.review_waived {
                             // What the change does to its tests, as the ready
                             // check read it, for the reviewer and the round's
@@ -1640,6 +1648,7 @@ impl World {
                 let arbiters = self.stop(issue, &[Role::Arbiter]);
                 let round = self.issues.get(issue).map_or(0, |i| i.round);
                 let failed_again = self.failed_again(issue, round, "CI failed", false);
+                let at = self.applied;
                 if let Some(i) = self.issues.get_mut(issue) {
                     match i.stage {
                         Stage::InReview { round } | Stage::Arbitration { round } => {
@@ -1648,9 +1657,11 @@ impl World {
                                 Self::try_merge(i, person, &mut out);
                                 // Code is reviewed only once CI has passed on it:
                                 // the round's reviewer starts now, or the one still
-                                // running from the round before hears this round.
-                                // One that has heard it already, as one an older
-                                // daemon started at the ready, is left to review.
+                                // running from the round before hears this round,
+                                // or the one judging this round hears what changed
+                                // since a commit was pushed during it. One that has
+                                // heard it already, as one an older daemon started
+                                // at the ready, is left to review.
                                 if let Stage::InReview { round } = i.stage
                                     && !i.review_ok
                                     && !i.told
@@ -1661,8 +1672,6 @@ impl World {
                                     });
                                 }
                             } else {
-                                i.review_ok = false;
-                                i.settle_approvals(Outcome::SentBack);
                                 let points = if failing.is_empty() {
                                     vec!["CI failed".into()]
                                 } else {
@@ -1671,8 +1680,26 @@ impl World {
                                         .map(|c| format!("CI check {c} failed"))
                                         .collect()
                                 };
-                                Self::send_back(i, round, points, true, arbiters, &mut out);
-                                Self::step_up(i, failed_again, &mut out);
+                                // CI failed on a commit pushed during the review:
+                                // its author is told, as a fix is, and fixes it
+                                // in this review; the reviewer waits for a head
+                                // whose checks pass ([`Issue::fixing_in_review`]).
+                                if matches!(i.stage, Stage::InReview { .. })
+                                    && !i.revised_from.is_empty()
+                                {
+                                    i.fix.clone_from(&points);
+                                    i.told = false;
+                                    i.tells_from = at;
+                                    out.push(Effect::RequestFix {
+                                        issue: issue.clone(),
+                                        points,
+                                    });
+                                } else {
+                                    i.review_ok = false;
+                                    i.settle_approvals(Outcome::SentBack);
+                                    Self::send_back(i, round, points, true, arbiters, &mut out);
+                                    Self::step_up(i, failed_again, &mut out);
+                                }
                             }
                         }
                         _ => {}
@@ -2020,12 +2047,27 @@ impl World {
                     .issues
                     .get(issue)
                     .and_then(|i| self.repos_of(i).into_iter().next());
+                let at = self.applied;
                 // Only the pull request on record: a late read of one since
                 // closed or replaced is history.
                 if let Some(i) = self.issues.get_mut(issue)
                     && i.pulls.get(repo) == Some(number)
                 {
                     let before = i.heads.insert(repo.clone(), head.clone());
+                    // A commit pushed during the review, as the author's answer
+                    // to a reviewer's point, is judged in the same round: a
+                    // revision inside a review is not a new round. CI passes on
+                    // the new head before anyone judges it, as at the round's
+                    // start ([`Event::ChecksFinished`]), and only then is the
+                    // reviewer told what changed, so a verdict before that is
+                    // refused. A commit someone else pushed, or a head the
+                    // daemon's own rebase moved, is the same: the head changed,
+                    // so it is judged again.
+                    if let (Stage::InReview { .. }, Some(before)) = (i.stage, before.as_ref())
+                        && before != head
+                    {
+                        Self::revised(i, repo, before, at);
+                    }
                     // A commit pushed while a person is to merge does not carry
                     // the approval: the issue goes back to review as a new round.
                     // The head held when it was approved is the one reviewed.
@@ -2039,6 +2081,7 @@ impl World {
                         i.review_waived = false;
                         i.checks_ok = None;
                         i.told = false;
+                        i.revised_from.clear();
                         i.set_checks(CheckState::Running);
                         // No ready check reads the change for this round, so
                         // its removed and skipped tests are not listed; the
@@ -2714,6 +2757,11 @@ impl World {
         match (i.stage, agent.role) {
             (Stage::Refining, Role::Refiner) | (Stage::Working, Role::Author) => true,
             (Stage::Fixing { .. }, Role::Author) => i.told || !self.paused(i),
+            // CI failed on a commit pushed during the review: its author fixes
+            // that in the review.
+            (Stage::InReview { .. }, Role::Author) if i.fixing_in_review() => {
+                i.told || !self.paused(i)
+            }
             (Stage::Arbitration { .. }, Role::Arbiter) => {
                 !i.review_ok
                     && !self.decisions.values().any(|d| {
@@ -2722,7 +2770,13 @@ impl World {
                             && matches!(d.kind, DecisionKind::Ruling { .. })
                     })
             }
-            (Stage::InReview { .. }, Role::Reviewer) => i.told && !i.review_ok,
+            // While CI runs on a commit pushed during the review, the reviewer
+            // has not been told of it yet, and while its author fixes what CI
+            // found there the stage needs the author: in neither is the reviewer
+            // waited on, reminded or stopped.
+            (Stage::InReview { .. }, Role::Reviewer) => {
+                i.to_tell() == Some(Role::Reviewer) && i.told && !i.review_ok
+            }
             _ => false,
         }
     }
@@ -2820,7 +2874,11 @@ impl World {
                         folder: None,
                     },
                 ),
-                Stage::Working | Stage::Fixing { .. } => {
+                // Worked on, fixed, or fixing in review what CI found on a commit
+                // pushed during the review.
+                _ if matches!(i.stage, Stage::Working | Stage::Fixing { .. })
+                    || i.fixing_in_review() =>
+                {
                     // A folder not yet prepared for the issue is prepared first;
                     // its author starts once it is ([`Event::FolderPrepared`]).
                     let mut start = self.author_start(&group, &i.id);
@@ -2891,15 +2949,17 @@ impl World {
                 // One that runs what a step up the ladder replaced is being
                 // stopped: a fresh one starts once it has ended.
                 if !i.told && !working.awaits_brief() && !self.replaced(working) {
-                    match i.stage {
-                        Stage::Fixing { .. } => out.start.push(Effect::RequestFix {
+                    match (i.to_tell(), i.stage) {
+                        (Some(Role::Author), _) => out.start.push(Effect::RequestFix {
                             issue: i.id.clone(),
                             points: i.fix.clone(),
                         }),
-                        Stage::InReview { round } => out.start.push(Effect::StartReview {
-                            issue: i.id.clone(),
-                            round,
-                        }),
+                        (Some(Role::Reviewer), Stage::InReview { round }) => {
+                            out.start.push(Effect::StartReview {
+                                issue: i.id.clone(),
+                                round,
+                            });
+                        }
                         _ => {}
                     }
                 }
@@ -3254,9 +3314,13 @@ impl World {
             return None;
         }
         let i = self.issues.get(issue)?;
-        let round = match (i.stage, role) {
-            (Stage::Fixing { .. }, Role::Author) => Some(None),
-            (Stage::InReview { round }, Role::Reviewer) => Some(Some(round)),
+        // The agent the stage needs told: an author what to fix, while fixed
+        // or fixing in review; a reviewer the round, or what changed in it.
+        let round = match (i.to_tell(), i.stage) {
+            (Some(Role::Author), _) if role == Role::Author => Some(None),
+            (Some(Role::Reviewer), Stage::InReview { round }) if role == Role::Reviewer => {
+                Some(Some(round))
+            }
             _ => None,
         };
         let ended_between = round.is_some()
@@ -3302,7 +3366,7 @@ impl World {
         let message = match round {
             // The fixes, or the round, as a running agent would hear them.
             Some(None) if !i.told => brief::fixes_hearing(i, &self.repos_of(i), &i.fix, &heard()),
-            Some(Some(n)) if !i.told => brief::next_round_hearing(
+            Some(Some(n)) if !i.told => brief::review_hearing(
                 i,
                 n,
                 &self.pulled(i),
@@ -3361,6 +3425,7 @@ impl World {
         i.stage = Stage::Fixing { round };
         i.fix.clone_from(&points);
         i.told = false;
+        i.revised_from.clear();
         i.fix_keeps_round = keeps_round;
         out.push(Effect::RequestFix {
             issue: i.id.clone(),
@@ -3512,6 +3577,28 @@ impl World {
                     issue: issue.id.clone(),
                 });
             }
+        }
+    }
+
+    /// A commit pushed to `repo`'s pull request while `i` is in review moved
+    /// its head on from `before`, at `at` events applied. The round stays and
+    /// waits for CI on the new head; the fixes CI asked for on an older head are
+    /// moot. A reviewer that had heard of the round, or of an earlier such
+    /// commit whose checks are still to pass, judges what changed since the
+    /// head it heard of ([`Issue::revised_from`]); one that had not hears of the
+    /// round itself. A person's overturn that waived the review stands.
+    fn revised(i: &mut Issue, repo: &ProjectId, before: &str, at: u64) {
+        if i.told || !i.revised_from.is_empty() {
+            i.revised_from
+                .entry(repo.clone())
+                .or_insert_with(|| before.to_string());
+        }
+        i.checks_ok = None;
+        i.told = false;
+        i.tells_from = at;
+        i.fix.clear();
+        if !i.review_waived {
+            i.review_ok = false;
         }
     }
 
@@ -4061,6 +4148,10 @@ mod resume;
 #[cfg(test)]
 #[path = "world_rounds_tests.rs"]
 mod rounds;
+
+#[cfg(test)]
+#[path = "world_revision_tests.rs"]
+mod revision;
 
 #[cfg(test)]
 #[path = "world_slots_tests.rs"]

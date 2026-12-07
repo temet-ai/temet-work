@@ -137,8 +137,9 @@ other runtimes, Jira, areas, and checkouts on other machines.
 ### The loop
 
 An issue goes through refining, ready, working, in review, fixing, merging and done. The steps that need judgement are agents': the refiner writes the plan,
-the author writes the code and opens the pull request, the reviewer approves or blocks with
-the points to fix, and an arbiter rules when the review rounds (three unless a setting says
+the author writes the code and opens the pull request, the reviewer works its points through
+with the author, who pushes fixes during the review, then approves or blocks with the points
+still open, and an arbiter rules when the review rounds (three unless a setting says
 otherwise) end with the reviewer still blocking. The daemon does the rest in code. It starts an author when a work folder is free
 and the issues it is blocked by (GitHub's own blocked-by links) are done, waits for CI, merges each
 repository's pull request in turn, and closes the issue. An idle agent that an issue
