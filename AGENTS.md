@@ -12,6 +12,7 @@ before you change code.
 | Name the folders a branch works in, before its first commit | `scripts/scope crates/<crate> ...` |
 | Test the crate you changed, as you work | `cargo nextest run -p <crate>` |
 | Lint and test what the branch changed, as CI does | `scripts/check-changed` (`--plan` says what it would run) |
+| Check the comments the branch adds to `.rs` files (`--staged` for the staged change) | `scripts/check-comments` |
 | Check every mix of parts | `scripts/check-mixes` |
 | Licences and advisories | `cargo deny check` |
 | Check the desktop app, a workspace of its own in `app/` | `(cd app && cargo clippy --all-targets -- -D warnings && cargo nextest run)` |
@@ -42,7 +43,8 @@ push. CI does not run for it.
   does now, in at most three lines. It gives no reasons, history, dates, people, issue or
   pull request numbers, or measurements: names, types and tests carry the meaning, and
   the commit message and pull request carry the why. A licence notice that ported code
-  must keep, and a directive a tool reads, are the only exceptions.
+  must keep, and a directive a tool reads, are the only exceptions. `scripts/check-comments`
+  enforces this on the lines a change adds, in CI and in the pre-commit hook.
 - A test that fails in a crate you did not touch means your change coupled the two. Fix
   the coupling; never re-record the other crate's snapshots.
 - A test takes milliseconds. Over 2 s is flagged, over 20 s is killed, and a crate's suite

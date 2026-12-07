@@ -44,6 +44,12 @@ jobs:
           scripts/check-changed --github-output "$GITHUB_OUTPUT"
           --base "${{ github.event.pull_request.base.sha || github.event.before }}"
           ${{ github.event_name == 'push' && '--integration' || '' }}
+      # The comments the change adds to .rs files keep the comment rule in AGENTS.md. A pull
+      # request's checkout is a merge commit, so its first parent is the base it is merged on.
+      - name: Comments
+        run: >-
+          scripts/check-comments
+          --base "${{ github.event_name == 'pull_request' && 'HEAD^1' || github.event.before }}"
 
   rust:
     needs: changes

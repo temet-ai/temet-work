@@ -36,5 +36,8 @@ if [ -n "$hits" ]; then
     exit 1
 fi
 
+# The comments the commit adds to .rs files keep the comment rule in AGENTS.md.
+"$(dirname "$0")/../check-comments" --staged
+
 # A session's commit stays inside the folders its branch named (scripts/scope).
 "$(dirname "$0")/../scope" --check
