@@ -30,8 +30,10 @@ pub use sqlx::postgres::PgConnectOptions;
 use sqlx::postgres::{PgPool, PgPoolOptions, PgRow};
 use sqlx::{Connection, Row};
 
-/// How long a claim lasts unless renewed, in seconds.
-pub const LEASE_SECS: f64 = 30.0;
+/// How long a claim lasts unless renewed, in seconds: twice the time between
+/// the claimer's renewals, so each renewal rewrites a claim's row once per
+/// half term.
+pub const LEASE_SECS: f64 = 60.0;
 
 /// How the kinds of the parts' kept answers start in `facts`, apart from the
 /// world's own facts.

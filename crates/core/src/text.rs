@@ -1572,15 +1572,57 @@ fn next_page(command: &str, next: Option<u64>) -> String {
     })
 }
 
-/// A page of notes, for `temet-work notes`: each with every field and its
-/// whole text, then how to read the next page. `command` is the command that
-/// read them, which the next page repeats.
+/// The `temet-work notes` command that reads `issue`'s notes, of `kind` and
+/// by `stage` when given: what a page of them repeats to read on.
+pub fn notes_command(
+    issue: &crate::ids::IssueId,
+    kind: Option<&String>,
+    stage: Option<&String>,
+) -> String {
+    let mut again = format!("temet-work notes {issue}");
+    if let Some(k) = kind {
+        let _ = write!(again, " --kind {k}");
+    }
+    if let Some(s) = stage {
+        let _ = write!(again, " --stage {s}");
+    }
+    again
+}
+
+/// A page of notes, for `temet-work notes --search`: each with every field
+/// and its whole text, then how to read the next page. `command` is the
+/// command that read them, which the next page repeats.
 pub fn notes_page(notes: &[crate::model::Note], command: &str, next: Option<u64>) -> String {
     if notes.is_empty() {
         return "no notes\n".into();
     }
     let mut out: String = notes.iter().map(note_whole).collect();
     out.push_str(&next_page(command, next));
+    out
+}
+
+/// A page of one issue's notes, oldest first, for `temet-work notes ISSUE`:
+/// as [`notes_page`], but the last page ends with the position its last note
+/// was written at, so a reader asks next time only for the notes written
+/// since instead of reading them all again. Notes are only ever added, so
+/// nothing before that position changes. `after` is where the read began,
+/// which a page with no notes repeats.
+pub fn issue_notes_page(
+    notes: &[crate::model::Note],
+    command: &str,
+    next: Option<u64>,
+    after: Option<u64>,
+) -> String {
+    let Some(last) = notes.last() else {
+        return match after {
+            Some(n) => format!("no notes after {n}. Newer notes only: {command} --after {n}\n"),
+            None => format!("no notes. Newer notes only: {command} --after 0\n"),
+        };
+    };
+    let mut out = notes_page(notes, command, next);
+    if next.is_none() {
+        let _ = writeln!(out, "Newer notes only: {command} --after {}", last.at);
+    }
     out
 }
 

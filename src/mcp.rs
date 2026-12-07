@@ -99,7 +99,7 @@ fn tools() -> Vec<Tool> {
         },
         Tool {
             name: "notes",
-            description: "The notes on an issue, done or open, in the order they were written, each whole with its writer, stage and round; or with search, the notes on any issue whose text holds every word, newest first. A page at a time: after is the number the last page ended with.",
+            description: "The notes on an issue, done or open, in the order they were written, each whole with its writer, stage and round; or with search, the notes on any issue whose text holds every word, newest first. A page at a time: after is the number the last page ended with. An issue's last page ends with the after that reads only the notes written since, so read later with it instead of reading every note again.",
             acts: false,
             schema: json!({"type": "object", "properties": {
                 "issue": issue_field(),

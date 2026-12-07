@@ -10,6 +10,11 @@
 -- nothing either and is named in `stale`: a daemon that took a claim over before it applied
 -- the last holder's last events loads again and decides anew.
 --
+-- An object put with the body its row already holds leaves the row as it is: each upsert
+-- updates only when what it would write differs, so a batch that puts an unchanged fact or
+-- issue again, as a daemon that gains a claim does with every row under it, writes no new
+-- row version and leaves the row's position and seq at the write that last changed it.
+--
 -- $1 daemon; $2-$4 the claims to check (kind, key, epoch); $5-$11 the events in order
 -- (stream, time in ms, kind, project, issue, agent, body); $12-$17 the objects put (table,
 -- kind, key, round, body, the number of the event after which it was put, 0 for none);
@@ -91,66 +96,79 @@ WITH wanted AS (
     SELECT kind, key, body, now(), position, seq FROM puts WHERE tbl = 'facts'
     ON CONFLICT (kind, key) DO UPDATE SET body = excluded.body, updated_at = excluded.updated_at,
         position = excluded.position, seq = excluded.seq
+    WHERE temet_work.facts.body IS DISTINCT FROM excluded.body
 ), put_issues AS (
     INSERT INTO temet_work.issues (key, body, updated_at, position, seq)
     SELECT key, body, now(), position, seq FROM puts WHERE tbl = 'issues'
     ON CONFLICT (key) DO UPDATE SET body = excluded.body, updated_at = excluded.updated_at,
         position = excluded.position, seq = excluded.seq
+    WHERE temet_work.issues.body IS DISTINCT FROM excluded.body
 ), put_plans AS (
     INSERT INTO temet_work.plans (key, body, updated_at, position, seq)
     SELECT key, body, now(), position, seq FROM puts WHERE tbl = 'plans'
     ON CONFLICT (key) DO UPDATE SET body = excluded.body, updated_at = excluded.updated_at,
         position = excluded.position, seq = excluded.seq
+    WHERE temet_work.plans.body IS DISTINCT FROM excluded.body
 ), put_rounds AS (
     INSERT INTO temet_work.rounds (issue, round, body, updated_at, position, seq)
     SELECT key, n, body, now(), position, seq FROM puts WHERE tbl = 'rounds'
     ON CONFLICT (issue, round) DO UPDATE SET body = excluded.body,
         updated_at = excluded.updated_at, position = excluded.position, seq = excluded.seq
+    WHERE temet_work.rounds.body IS DISTINCT FROM excluded.body
 ), put_agents AS (
     INSERT INTO temet_work.agents (key, kind, body, updated_at, position, seq)
     SELECT key, kind, body, now(), position, seq FROM puts WHERE tbl = 'agents'
     ON CONFLICT (key) DO UPDATE SET kind = excluded.kind, body = excluded.body,
         updated_at = excluded.updated_at, position = excluded.position, seq = excluded.seq
+    WHERE (temet_work.agents.kind, temet_work.agents.body) IS DISTINCT FROM (excluded.kind, excluded.body)
 ), put_decisions AS (
     INSERT INTO temet_work.decisions (key, kind, body, updated_at, position, seq)
     SELECT key, kind, body, now(), position, seq FROM puts WHERE tbl = 'decisions'
     ON CONFLICT (key) DO UPDATE SET kind = excluded.kind, body = excluded.body,
         updated_at = excluded.updated_at, position = excluded.position, seq = excluded.seq
+    WHERE (temet_work.decisions.kind, temet_work.decisions.body) IS DISTINCT FROM (excluded.kind, excluded.body)
 ), put_rules AS (
     INSERT INTO temet_work.rules (key, body, updated_at, position, seq)
     SELECT key, body, now(), position, seq FROM puts WHERE tbl = 'rules'
     ON CONFLICT (key) DO UPDATE SET body = excluded.body, updated_at = excluded.updated_at,
         position = excluded.position, seq = excluded.seq
+    WHERE temet_work.rules.body IS DISTINCT FROM excluded.body
 ), put_experiments AS (
     INSERT INTO temet_work.experiments (key, body, updated_at, position, seq)
     SELECT key, body, now(), position, seq FROM puts WHERE tbl = 'experiments'
     ON CONFLICT (key) DO UPDATE SET body = excluded.body, updated_at = excluded.updated_at,
         position = excluded.position, seq = excluded.seq
+    WHERE temet_work.experiments.body IS DISTINCT FROM excluded.body
 ), put_writes AS (
     INSERT INTO temet_work.writes (key, kind, body, updated_at, position, seq)
     SELECT key, kind, body, now(), position, seq FROM puts WHERE tbl = 'writes'
     ON CONFLICT (key) DO UPDATE SET kind = excluded.kind, body = excluded.body,
         updated_at = excluded.updated_at, position = excluded.position, seq = excluded.seq
+    WHERE (temet_work.writes.kind, temet_work.writes.body) IS DISTINCT FROM (excluded.kind, excluded.body)
 ), put_projects AS (
     INSERT INTO temet_work.projects (key, body, updated_at, position, seq)
     SELECT key, body, now(), position, seq FROM puts WHERE tbl = 'projects'
     ON CONFLICT (key) DO UPDATE SET body = excluded.body, updated_at = excluded.updated_at,
         position = excluded.position, seq = excluded.seq
+    WHERE temet_work.projects.body IS DISTINCT FROM excluded.body
 ), put_groups AS (
     INSERT INTO temet_work.groups (key, body, updated_at, position, seq)
     SELECT key, body, now(), position, seq FROM puts WHERE tbl = 'groups'
     ON CONFLICT (key) DO UPDATE SET body = excluded.body, updated_at = excluded.updated_at,
         position = excluded.position, seq = excluded.seq
+    WHERE temet_work.groups.body IS DISTINCT FROM excluded.body
 ), put_folders AS (
     INSERT INTO temet_work.folders (key, kind, body, updated_at, position, seq)
     SELECT key, kind, body, now(), position, seq FROM puts WHERE tbl = 'folders'
     ON CONFLICT (key) DO UPDATE SET kind = excluded.kind, body = excluded.body,
         updated_at = excluded.updated_at, position = excluded.position, seq = excluded.seq
+    WHERE (temet_work.folders.kind, temet_work.folders.body) IS DISTINCT FROM (excluded.kind, excluded.body)
 ), put_workflows AS (
     INSERT INTO temet_work.workflows (key, body, updated_at, position, seq)
     SELECT key, body, now(), position, seq FROM puts WHERE tbl = 'workflows'
     ON CONFLICT (key) DO UPDATE SET body = excluded.body, updated_at = excluded.updated_at,
         position = excluded.position, seq = excluded.seq
+    WHERE temet_work.workflows.body IS DISTINCT FROM excluded.body
 ), put_steps AS (
     INSERT INTO temet_work.steps (issue, step, stage, machine, started_ms, ended_ms, until_ms,
         body, updated_at, position, seq)
@@ -161,6 +179,7 @@ WITH wanted AS (
         started_ms = excluded.started_ms, ended_ms = excluded.ended_ms,
         until_ms = excluded.until_ms, body = excluded.body, updated_at = excluded.updated_at,
         position = excluded.position, seq = excluded.seq
+    WHERE temet_work.steps.body IS DISTINCT FROM excluded.body
 ), put_records AS (
     -- A record put again without its body, as a daemon that gains a project's claim puts
     -- them, keeps the body it has.
@@ -172,12 +191,16 @@ WITH wanted AS (
     ON CONFLICT (project, kind, key) DO UPDATE SET version = excluded.version,
         at_ms = excluded.at_ms, body = coalesce(excluded.body, temet_work.records.body),
         updated_at = excluded.updated_at, position = excluded.position, seq = excluded.seq
+    WHERE (temet_work.records.version, temet_work.records.at_ms)
+            IS DISTINCT FROM (excluded.version, excluded.at_ms)
+        OR (excluded.body IS NOT NULL AND excluded.body IS DISTINCT FROM temet_work.records.body)
 ), put_record_versions AS (
     INSERT INTO temet_work.record_versions (project, version, updated_at, position, seq)
     SELECT key, (body #>> '{}')::bigint, now(), position, seq FROM puts
     WHERE tbl = 'record_versions'
     ON CONFLICT (project) DO UPDATE SET version = excluded.version,
         updated_at = excluded.updated_at, position = excluded.position, seq = excluded.seq
+    WHERE temet_work.record_versions.version IS DISTINCT FROM excluded.version
 ), put_texts AS (
     -- The same for a text put again without its text.
     INSERT INTO temet_work.texts (project, key, version, at_ms, text, updated_at, position, seq)
@@ -187,6 +210,9 @@ WITH wanted AS (
     ON CONFLICT (project, key) DO UPDATE SET version = excluded.version,
         at_ms = excluded.at_ms, text = coalesce(excluded.text, temet_work.texts.text),
         updated_at = excluded.updated_at, position = excluded.position, seq = excluded.seq
+    WHERE (temet_work.texts.version, temet_work.texts.at_ms)
+            IS DISTINCT FROM (excluded.version, excluded.at_ms)
+        OR (excluded.text IS NOT NULL AND excluded.text IS DISTINCT FROM temet_work.texts.text)
 ), put_leases AS (
     INSERT INTO temet_work.leases (project, kind, key, machine, pid, epoch, until_ms, body,
         updated_at, position, seq)
@@ -198,6 +224,7 @@ WITH wanted AS (
         pid = excluded.pid, epoch = excluded.epoch, until_ms = excluded.until_ms,
         body = excluded.body, updated_at = excluded.updated_at, position = excluded.position,
         seq = excluded.seq
+    WHERE temet_work.leases.body IS DISTINCT FROM excluded.body
 ), put_notes AS (
     -- A note is written once and never changed: the same id again keeps the first.
     INSERT INTO temet_work.notes (id, issue, kind, stage, round, session, at, body, position, seq)

@@ -38,8 +38,13 @@ fn cache(
     history.lock().unwrap_or_else(|e| e.into_inner())
 }
 
-/// How often the writer renews the daemon's claims, between commits.
+/// How often the writer turns its claimer, between commits: it takes new
+/// claims each turn and renews the ones it holds every third.
 pub const RENEW_EVERY: std::time::Duration = std::time::Duration::from_secs(10);
+
+/// How many turns pass between two renewals of a daemon's claims when it has
+/// no claimer to time them.
+const RENEW_TURNS: u64 = 3;
 
 /// How many renewals pass between two samples of what the store's statements
 /// cost, for `temet-work status`: five minutes.
@@ -332,7 +337,12 @@ impl Keep {
     ) {
         #[cfg(feature = "store")]
         if let Some(store) = self.store.clone() {
-            if renew && retry.renewal.due(crate::daemon::now_ms()) {
+            // Every third turn, 30 s apart, as the claimer renews
+            // ([`crate::claimer::RENEW_AFTER_MS`]).
+            if renew
+                && turn.is_multiple_of(RENEW_TURNS)
+                && retry.renewal.due(crate::daemon::now_ms())
+            {
                 let result = store.renew().await.map(|_| ()).map_err(|e| e.to_string());
                 report_retry(
                     &mut retry.renewal,
@@ -619,7 +629,7 @@ impl Writer {
                 return true;
             }
             let now = wants.borrow().clone();
-            let result = match claimer.turn(&now).await {
+            let result = match claimer.turn_when_due(&now).await {
                 Ok(claims) => {
                     let _ = self.starter.inbox.send(Input::Claims(claims)).await;
                     Ok(())
@@ -705,23 +715,13 @@ async fn read_history(
             after,
             ..
         } => {
+            let after = after_of(after.as_ref())?;
             let page = store
-                .notes(
-                    issue.clone(),
-                    kind_of(kind.as_ref())?,
-                    stage.clone(),
-                    after_of(after.as_ref())?,
-                )
+                .notes(issue.clone(), kind_of(kind.as_ref())?, stage.clone(), after)
                 .await
                 .map_err(err)?;
-            let mut again = format!("temet-work notes {issue}");
-            if let Some(k) = kind {
-                again.push_str(&format!(" --kind {k}"));
-            }
-            if let Some(s) = stage {
-                again.push_str(&format!(" --stage {s}"));
-            }
-            text::notes_page(&page.rows, &again, page.next)
+            let again = text::notes_command(issue, kind.as_ref(), stage.as_ref());
+            text::issue_notes_page(&page.rows, &again, page.next, after)
         }
         Command::Notes {
             issue: None,

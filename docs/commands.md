@@ -1184,7 +1184,14 @@ same paginated reads and cache. Native agents are directed to the thread and ful
 their briefs. TemeT in Herdr joins its own workflow checkpoints with its steps and notes
 through `temet thread OWNER/REPO NUMBER` and the Activity card.
 Each prints at most 50 rows and 64 KiB, and ends with the `--after` for the next page when
-there is more. `temet-work issue` lists an issue's notes, each cut to its first line.
+there is more. Notes are only ever added, so the last page of an issue's notes ends with
+`Newer notes only: temet-work notes ISSUE --after N`, where `N` is the position of its last
+note: that command prints only the notes written since, and `no notes after N` with the same
+line when there are none. A reader that reads an issue's notes again, as an agent does each
+turn, reads them that way instead of reading every note again. On a store several daemons
+share, a note's position is the count of events the daemon that applied it had applied, so a
+reader keeps reading from the same daemon. `temet-work issue` lists an issue's notes, each cut
+to its first line.
 
 ## Scores
 
@@ -1657,7 +1664,11 @@ version above the one removed: a client never reads a version it read before for
 else. A text's version goes up by one at each keep.
 
 `set_record` keeps the body, which may be any JSON but `null`, and answers a `records` reply
-with the one record. `remove_record` removes it and answers `done`; one that is not kept is
+with the one record. A set of the body the daemon last set for that key, at the version it
+kept, changes nothing: the reply is the record as kept, at its version, and no event is
+logged, so the version and the project's record counter stay where they are. The daemon
+knows a body by a digest it holds in memory, so the first such set after it starts again, or
+after another daemon set the key, is written as before. `remove_record` removes it and answers `done`; one that is not kept is
 refused. `records` reads one kind of a project's records, of keys that start with `prefix`
 when it is given, newest write first, at most 1,000 in one reply; when there are more, `next`
 is the version to send as `after` for the next 1,000, and otherwise it is `null`. `keep_text`

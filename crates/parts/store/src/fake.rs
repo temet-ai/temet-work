@@ -19,7 +19,7 @@ use crate::contract::{
 use crate::{Call, Store, StoreError};
 
 /// How long a claim lasts unless renewed, in milliseconds.
-pub const LEASE_MS: u64 = 30_000;
+pub const LEASE_MS: u64 = 60_000;
 
 /// A store in memory. Clones share it and its claims, so a test keeps one
 /// and gives the daemon another; [`Fake::daemon`] gives another daemon's

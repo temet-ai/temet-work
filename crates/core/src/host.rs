@@ -373,6 +373,16 @@ pub struct Host {
     /// whose rows the next batch writes whole: the daemon that held them
     /// before may have stopped before it wrote its last changes.
     gained: BTreeSet<crate::Stream>,
+    /// How many events applied so far can change the view
+    /// ([`crate::view::shows`]): the daemon builds the view again only when
+    /// this moves ([`Host::shown`]).
+    shown: u64,
+    /// The body of each record this host set, as its version and a digest of
+    /// its JSON, so a set of the same body again makes no event
+    /// ([`Host::record_command`]). Kept in memory only: after a restart, or
+    /// once another daemon sets the record at another version, the next set
+    /// writes as before.
+    pub(crate) record_bodies: BTreeMap<(crate::ids::ProjectId, String, String), (u64, u64)>,
 }
 
 /// What the parts offer for the settings that name a service, by
@@ -461,6 +471,8 @@ impl Host {
             raise: BTreeSet::new(),
             raise_projects: BTreeSet::new(),
             gained: BTreeSet::new(),
+            shown: 0,
+            record_bodies: BTreeMap::new(),
         };
         host.notices = host.parts.iter().any(|p| p.delivers_notices());
         host.put_addresses();
@@ -679,6 +691,13 @@ impl Host {
     /// or an effect that no part carried out.
     pub fn problems(&self) -> &BTreeMap<String, String> {
         &self.problems
+    }
+
+    /// How many events applied since the host was made can change the view
+    /// ([`crate::view::shows`]), whether this daemon logged them or followed
+    /// them from another. A client's lease, record or text write leaves it.
+    pub fn shown(&self) -> u64 {
+        self.shown
     }
 
     /// Sets this machine's name as other machines reach it over SSH
@@ -1070,6 +1089,7 @@ impl Host {
                 Step::Effect(effect)
                     if !self.world.acts_on(&effect) || self.world.waits_for_outage(&effect) => {}
                 Step::Followed(at_ms, e) => {
+                    self.shown += u64::from(crate::view::shows(&e));
                     let effects = self.world.apply_at(at_ms, &e);
                     stack.extend(effects.into_iter().rev().map(Step::Effect));
                 }
@@ -1081,6 +1101,7 @@ impl Host {
                     }
                     self.logged.push((now_ms, e.clone()));
                     let before = self.stages();
+                    self.shown += u64::from(crate::view::shows(&e));
                     let effects = self.world.apply_at(now_ms, &e);
                     self.streams.push(self.world.stream(&e));
                     let notices = self.notices_of(&e, before);

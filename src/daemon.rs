@@ -126,8 +126,11 @@ pub(crate) fn tell<'a>(
     }
 }
 
-/// What a view was built from: the events applied, the problems, the web addresses
-/// and each live agent's latest reading of its session.
+/// The least time, in milliseconds, between two builds of the view.
+pub const VIEW_EVERY_MS: u64 = 1_000;
+
+/// What a view was built from: the events applied that the view shows, the problems,
+/// the web addresses and each live agent's latest reading of its session.
 type Viewed = (
     u64,
     BTreeMap<String, String>,
@@ -151,6 +154,18 @@ pub struct Daemon {
     viewed: Option<Viewed>,
     /// The status page's view: what anyone with the page's token sees.
     public: watch::Sender<Option<Arc<PublicView>>>,
+    /// What the last public view was built from.
+    public_viewed: Option<Viewed>,
+    /// When a view or a public view was last built, on the loop's clock.
+    view_built_ms: Option<u64>,
+    /// When a change held back by [`VIEW_EVERY_MS`] is to be built: the loop
+    /// wakes then even when nothing comes in.
+    view_owed: Option<u64>,
+    /// How many times the view has been built.
+    view_builds: u64,
+    /// The clock [`VIEW_EVERY_MS`] is measured on: one that only goes
+    /// forward, apart from the loop's own, which a test may hold still.
+    view_clock: fn() -> u64,
     /// The problems last printed.
     shown: BTreeMap<String, String>,
     /// Starts work under the limit on blocking work: the writer's, and the
@@ -203,6 +218,13 @@ pub fn now_ms() -> u64 {
         .unwrap_or(0)
 }
 
+/// Milliseconds since the first call, on a clock that only goes forward.
+fn steady_ms() -> u64 {
+    static START: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
+    let start = START.get_or_init(std::time::Instant::now);
+    u64::try_from(start.elapsed().as_millis()).unwrap_or(u64::MAX)
+}
+
 impl Daemon {
     /// The loop over `host`, which it makes defer its work, committing each
     /// batch to `keep` and reading the time from `clock`.
@@ -235,6 +257,11 @@ impl Daemon {
             news: broadcast::Sender::new(NEWS),
             viewed: None,
             public: watch::Sender::new(None),
+            public_viewed: None,
+            view_built_ms: None,
+            view_owed: None,
+            view_builds: 0,
+            view_clock: steady_ms,
             shown: BTreeMap::new(),
             starter,
             keep,
@@ -593,6 +620,15 @@ impl Daemon {
                 ),
                 None => next_ms,
             };
+            // A change the view has not been built for yet is built once its
+            // wait is over, even when nothing comes in.
+            let owed = self
+                .view_owed
+                .map(|at| (self.clock)().saturating_add(at.saturating_sub((self.view_clock)())));
+            let next_ms = match (next_ms, owed) {
+                (Some(at), Some(owed)) => Some(at.min(owed)),
+                (at, owed) => at.or(owed),
+            };
             let first = match next_ms {
                 Some(at) => {
                     let wait = Duration::from_millis(at.saturating_sub((self.clock)()).max(1));
@@ -682,6 +718,7 @@ impl Daemon {
         }
         self.generation = generation + 1;
         self.viewed = None;
+        self.public_viewed = None;
         for job in jobs {
             let (work, back) = job.split();
             let part = back.part();
@@ -970,10 +1007,47 @@ impl Daemon {
         }
     }
 
-    /// Builds the view, as the reply line every follower is sent once its batch is
-    /// kept, when something follows it and what it was built from changed.
+    /// Whether `last` is what the view would be built from now, compared in place.
+    fn current(&self, last: Option<&Viewed>) -> bool {
+        let world = self.host.world();
+        last.is_some_and(|(shown, problems, addresses, readings)| {
+            *shown == self.host.shown()
+                && problems == self.host.problems()
+                && addresses == &world.addresses
+                && readings == &world.readings
+        })
+    }
+
+    /// What the view would be built from now.
+    fn view_key(&self) -> Viewed {
+        let world = self.host.world();
+        (
+            self.host.shown(),
+            self.host.problems().clone(),
+            world.addresses.clone(),
+            world.readings.clone(),
+        )
+    }
+
+    /// Builds the view and the public view, at most once each [`VIEW_EVERY_MS`], when
+    /// something follows it and what it was built from changed.
     fn view_line(&mut self) -> Option<Arc<str>> {
-        if self.public.receiver_count() > 0 {
+        let public = self.public.receiver_count() > 0 && !self.current(self.public_viewed.as_ref());
+        let follow = self.views.receiver_count() > 0 && !self.current(self.viewed.as_ref());
+        if !public && !follow {
+            self.view_owed = None;
+            return None;
+        }
+        let now = (self.view_clock)();
+        if let Some(at) = self.view_built_ms
+            && now < at.saturating_add(VIEW_EVERY_MS)
+        {
+            self.view_owed = Some(at.saturating_add(VIEW_EVERY_MS));
+            return None;
+        }
+        self.view_owed = None;
+        self.view_built_ms = Some(now);
+        if public {
             let view = PublicView::new(self.host.world(), self.host.problems().keys());
             self.public.send_if_modified(|last| {
                 if last.as_deref() == Some(&view) {
@@ -982,24 +1056,16 @@ impl Daemon {
                 *last = Some(Arc::new(view));
                 true
             });
+            self.public_viewed = Some(self.view_key());
         }
-        if self.views.receiver_count() == 0 {
+        if !follow {
             return None;
         }
-        let world = self.host.world();
-        let key = (
-            world.applied,
-            self.host.problems().clone(),
-            world.addresses.clone(),
-            world.readings.clone(),
-        );
-        if self.viewed.as_ref() == Some(&key) {
-            return None;
-        }
+        self.view_builds += 1;
         let reply = Reply::View {
             view: View::new(self.host.world(), self.host.problems()),
         };
-        self.viewed = Some(key);
+        self.viewed = Some(self.view_key());
         serde_json::to_string(&reply).ok().map(Arc::from)
     }
 
@@ -1050,9 +1116,9 @@ fn true_here(file: &std::path::Path, text: String, check_here: bool) -> Result<S
 #[cfg(test)]
 mod tests {
     use super::*;
-    use temet_work_core::World;
     use temet_work_core::ids::{FolderId, GroupId};
     use temet_work_core::model::FolderKind;
+    use temet_work_core::{Event, World};
 
     /// One project worked in one worktree, and a group that refines it. The
     /// group comes last.
@@ -1100,6 +1166,96 @@ agent = "clerk"
         let mut daemon = Daemon::new(host, Keep::nothing(), || 0);
         daemon.config_applied(path, text.into());
         daemon
+    }
+
+    thread_local! {
+        /// The time the view's wait is measured on, in a test.
+        static VIEW_NOW: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+    }
+
+    fn view_now() -> u64 {
+        VIEW_NOW.with(std::cell::Cell::get)
+    }
+
+    /// [`daemon`] over [`WATCH`] whose view's wait is on [`view_now`], with a
+    /// follower of its view, which the caller keeps.
+    fn followed() -> (Daemon, watch::Receiver<Option<Arc<str>>>) {
+        VIEW_NOW.with(|now| now.set(10_000));
+        let mut d = daemon(WATCH);
+        d.view_clock = view_now;
+        let follower = d.views().follow();
+        (d, follower)
+    }
+
+    /// The loop's own end of a batch: the flush, then the view line.
+    fn batch_ends(d: &mut Daemon) -> Option<Arc<str>> {
+        d.host.flush(0).expect("flushed");
+        d.view_line()
+    }
+
+    fn lease(epoch: u64, held: bool) -> temet_work_core::model::ClientLease {
+        temet_work_core::model::ClientLease {
+            project: temet_work_core::ids::ProjectId::new("ankh"),
+            kind: "drive".into(),
+            key: "vimes".into(),
+            holder: held.then(|| temet_work_core::model::LeaseHolder {
+                machine: temet_work_core::ids::MachineId::new("pseudopolis"),
+                pid: 12,
+            }),
+            epoch,
+            until_ms: 1_000,
+        }
+    }
+
+    #[test]
+    fn a_burst_of_lease_writes_builds_the_view_once() {
+        let (mut d, _follower) = followed();
+        assert!(batch_ends(&mut d).is_some(), "the first view");
+        for epoch in 1..=200 {
+            // Each a second and more after the last, so no wait holds a
+            // build back: only what the view shows decides.
+            VIEW_NOW.with(|now| now.set(now.get() + 2 * VIEW_EVERY_MS));
+            d.host
+                .handle(
+                    0,
+                    Event::LeaseTaken {
+                        lease: lease(epoch, true),
+                    },
+                )
+                .expect("taken");
+            d.host
+                .handle(
+                    0,
+                    Event::LeaseGiven {
+                        lease: lease(epoch, false),
+                    },
+                )
+                .expect("given");
+            assert_eq!(batch_ends(&mut d), None, "a lease write built the view");
+        }
+        assert_eq!(d.view_builds, 1);
+        assert_eq!(d.view_owed, None);
+    }
+
+    #[test]
+    fn changes_within_a_second_of_a_build_are_built_once_when_it_has_passed() {
+        let (mut d, _follower) = followed();
+        assert!(batch_ends(&mut d).is_some(), "the first view");
+        let built = VIEW_NOW.with(std::cell::Cell::get);
+        for step in 1..=20 {
+            VIEW_NOW.with(|now| now.set(built + step * 10));
+            d.host.handle(0, Event::Held).expect("held");
+            assert_eq!(batch_ends(&mut d), None, "built within the second");
+        }
+        assert_eq!(d.view_owed, Some(built + VIEW_EVERY_MS));
+        VIEW_NOW.with(|now| now.set(built + VIEW_EVERY_MS));
+        let line = batch_ends(&mut d).expect("built once the second passed");
+        assert!(line.contains("\"held\":true"), "{line}");
+        assert_eq!(d.view_builds, 2);
+        assert_eq!(d.view_owed, None);
+        // Nothing more changed, so nothing more is built.
+        VIEW_NOW.with(|now| now.set(built + 5 * VIEW_EVERY_MS));
+        assert_eq!(batch_ends(&mut d), None);
     }
 
     /// The loop takes one read of the saved file.
