@@ -530,14 +530,14 @@ impl ::harness::AccountReader for Claude {
 /// own `autoCompactWindow`, and the model of its subagents. `FORCE` makes that
 /// model hold for every subagent, including those whose definition names a
 /// model of its own, such as the built-in Explore agent.
-/// The roles that judge a change by reading it: their briefs say to make no
-/// checkout, build nothing and run no tests, since CI runs the checks on every
-/// pull request. An investigator, whose brief lets it read in a checkout of its
-/// own, is not one.
-const READERS: [::harness::Role; 3] = [
+/// The roles that read and change no code: their briefs say to read through
+/// temet-work, make no checkout, build nothing and run no tests, since CI runs
+/// the checks on every pull request. Only an author works in a checkout.
+const READERS: [::harness::Role; 4] = [
     ::harness::Role::Refiner,
     ::harness::Role::Reviewer,
     ::harness::Role::Arbiter,
+    ::harness::Role::Investigator,
 ];
 
 /// What a reader ([`READERS`]) may not run: each command that puts a copy of a

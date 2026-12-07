@@ -134,13 +134,13 @@ The program each runtime starts, with the task as the first prompt:
 | `gemini` | `gemini --approval-mode MODE --skip-trust [--model M] [--session-id ID] --prompt-interactive TASK` |
 | `opencode` | `opencode mini --standalone [--agent plan] [--model M[#E]] --prompt TASK` |
 
-The `claude` program's `--settings` sets temet-work's status line. For a refiner, reviewer
-or arbiter it also denies each command that puts a copy of a repository's code on disk:
-`git clone`, `git worktree`, `git checkout`, `git switch`, `gh repo clone` and `gh pr
-checkout`. Such an agent judges a change by reading it, and CI runs the checks, so it has
-nothing to build. Claude Code refuses a denied command in every permission mode, including
-`bypassPermissions`, and in any part of a compound command. An investigator is not denied
-them.
+The `claude` program's `--settings` sets temet-work's status line. For a refiner, reviewer,
+arbiter or investigator it also denies each command that puts a copy of a repository's code
+on disk: `git clone`, `git worktree`, `git checkout`, `git switch`, `gh repo clone` and `gh
+pr checkout`. Such an agent reads through temet-work and changes no code, and CI runs the
+checks, so it has nothing to build. Claude Code refuses a denied command in every permission
+mode, including `bypassPermissions`, and in any part of a compound command. Only an author
+works in a checkout.
 
 The gemini and opencode programs are written from each CLI's `--help` and its own code
 (Gemini CLI 0.67.0, opencode 2.4.3), and each passes the harness contract. A second daemon
