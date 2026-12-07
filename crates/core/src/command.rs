@@ -546,6 +546,19 @@ pub enum Command {
         /// The project.
         project: ProjectId,
     },
+    /// The daemon's health readings against their budgets, and its problems.
+    Health,
+    /// Sets or clears a problem an outside client found, which the daemon lists
+    /// and tells as its own until it is cleared or not reported for 30 minutes.
+    ReportProblem {
+        /// The project it is about.
+        project: ProjectId,
+        /// The client's key for it, as a lease's key is named.
+        key: String,
+        /// Its line, at most 300 characters; none clears it.
+        #[serde(default)]
+        problem: Option<String>,
+    },
     /// What happened to an issue, oldest first, one line per event, a page at a
     /// time.
     #[serde(alias = "thread")]
@@ -840,6 +853,8 @@ impl Command {
             Self::Status
             | Self::View
             | Self::Watch
+            | Self::Health
+            | Self::ReportProblem { .. }
             | Self::Repo { .. }
             | Self::Write { .. }
             | Self::ReadRepo { .. }
@@ -1706,7 +1721,12 @@ impl World {
                 }
                 return Ok(None);
             }
-            Command::Status | Command::View | Command::Watch | Command::Screen { .. } => {
+            Command::Status
+            | Command::View
+            | Command::Watch
+            | Command::Health
+            | Command::ReportProblem { .. }
+            | Command::Screen { .. } => {
                 return Ok(None);
             }
             Command::Repo { repo } => {

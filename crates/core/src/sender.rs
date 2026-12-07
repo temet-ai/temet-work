@@ -160,6 +160,8 @@ impl Command {
             Self::Status => "status",
             Self::View => "view",
             Self::Watch => "watch",
+            Self::Health => "health",
+            Self::ReportProblem { .. } => "report_problem",
             Self::Repo { .. } => "repo",
             Self::Write { .. } => "write",
             Self::Issue { .. } => "issue",
@@ -229,6 +231,7 @@ impl Command {
             Self::Status
                 | Self::View
                 | Self::Watch
+                | Self::Health
                 | Self::Repo { .. }
                 | Self::ReadRepo { .. }
                 | Self::Issue { .. }

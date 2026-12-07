@@ -138,7 +138,8 @@ fn main() -> ExitCode {
             | Reply::Notes { .. }
             | Reply::Records { .. }
             | Reply::Text { .. }
-            | Reply::Leases { .. }),
+            | Reply::Leases { .. }
+            | Reply::Health { .. }),
         ) => match serde_json::to_string(&reply) {
             Ok(json) => output(&json),
             Err(e) => {
@@ -173,23 +174,50 @@ fn health(args: &[String]) -> ExitCode {
         }
     };
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(wait_s);
-    let request = temet_work_core::Request::new(None, temet_work_core::Command::Status);
-    let answered = loop {
-        match socket::send_request(transport.as_ref(), &request) {
-            Ok(Reply::Refused { why }) => break Err(format!("it refused: {why}")),
-            Ok(_) => break Ok(()),
-            Err(_) if std::time::Instant::now() < deadline => {
-                std::thread::sleep(std::time::Duration::from_secs(2));
+    let ask = |command| {
+        let request = temet_work_core::Request::new(None, command);
+        loop {
+            match socket::send_request(transport.as_ref(), &request) {
+                Err(_) if std::time::Instant::now() < deadline => {
+                    std::thread::sleep(std::time::Duration::from_secs(2));
+                }
+                answered => return answered,
             }
-            Err(e) => break Err(e),
         }
+    };
+    let answered = match ask(temet_work_core::Command::Health) {
+        Ok(Reply::Health { readings, problems }) => Ok(Some((readings, problems))),
+        Ok(Reply::Refused { .. }) | Ok(_) => match ask(temet_work_core::Command::Status) {
+            Ok(Reply::Refused { why }) => Err(format!("it refused: {why}")),
+            Ok(_) => Ok(None),
+            Err(e) => Err(e),
+        },
+        Err(e) => Err(e),
     };
     let records = temet_work::starts::default_path();
     let restarts = temet_work::starts::read(&records, temet_work::daemon::now_ms());
     let mut lines = Vec::new();
     let mut over = false;
     match &answered {
-        Ok(()) => lines.push("ok    temet-workd answers".to_string()),
+        Ok(None) => {
+            lines.push("ok    temet-workd answers; its build has no health readings".to_string())
+        }
+        Ok(Some((readings, problems))) => {
+            lines.push("ok    temet-workd answers".to_string());
+            over |= readings.iter().any(|r| r.over);
+            lines.push(
+                temet_work_core::health::text(readings)
+                    .trim_end()
+                    .to_string(),
+            );
+            for (key, line) in problems.iter().filter(|(k, _)| {
+                k.starts_with(temet_work_core::health::CLIENT_KEY)
+                    || k.starts_with(temet_work_core::health::KEY)
+            }) {
+                over = true;
+                lines.push(format!("FAIL  problem {key}: {line}"));
+            }
+        }
         Err(why) => {
             over = true;
             lines.push(format!("FAIL  temet-workd does not answer: {why}"));
