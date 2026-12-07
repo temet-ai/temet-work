@@ -189,8 +189,6 @@ impl Render for Shell {
             "issues",
             self.row_sizes.clone(),
             |this, range, _, cx| {
-                // Evidence that only the visible rows are built. The list also
-                // calls this for one row to measure it; skip that call.
                 if range.len() > 1 && this.logged_range != range {
                     eprintln!("built rows {range:?} of {}", this.rows.len());
                     this.logged_range = range.clone();
