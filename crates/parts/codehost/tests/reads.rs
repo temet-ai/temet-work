@@ -21,8 +21,7 @@ use temet_work_core::settings::{Scope, Value};
 use temet_work_core::{Answer, At, Claims, Command, Effect, Event, Outcome, Part, Stream, World};
 
 /// A test's own folder, removed when the test ends. Its git repositories live
-/// on tmpfs (`/dev/shm`) where the machine has it: on a disk other tests are
-/// writing to, as on CI, each git command can wait seconds.
+/// on tmpfs (`/dev/shm`) where the machine has it.
 struct Scratch(PathBuf);
 
 impl std::ops::Deref for Scratch {

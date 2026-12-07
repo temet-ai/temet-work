@@ -1,6 +1,6 @@
 //! The config folder a session that runs a corpus variant starts with: the
-//! login folder with the variant applied, built for that session alone. [`build`]
-//! makes it from a runtime's [`Layout`] and the variant's [`Edit`]s.
+//! login folder with the variant applied, built for that session alone, leaving
+//! the person's own files and every other session's as they are ([`build`]).
 
 use std::fs;
 use std::io;
@@ -85,7 +85,7 @@ impl Edit {
 
 /// The edits the config pieces of a variant come to, before a runtime's own:
 /// a replace writes the piece's text, an add appends it to what the login
-/// folder holds there, and a withhold leaves the entry out.
+/// folder holds there (or writes just the text), and a withhold leaves it out.
 pub fn config_edits(layout: &Layout, pieces: &[Piece]) -> Result<Vec<Edit>, String> {
     pieces
         .iter()
@@ -129,9 +129,9 @@ pub fn read_optional(path: &Path) -> Result<String, String> {
     }
 }
 
-/// Builds the folder `dest` from `layout` with `edits` applied, replacing a
-/// `dest` already there, and removes the folders beside it unchanged for
-/// [`KEPT_DAYS`] days. It makes a session folder the login folder lacks.
+/// Builds `dest` from `layout` with `edits`, replacing a `dest` already there,
+/// and removes the folders beside it unchanged for [`KEPT_DAYS`] days, never
+/// following a link. It changes the login folder only to make a missing, empty session folder.
 pub fn build(layout: &Layout, dest: &Path, edits: &[Edit]) -> Result<(), String> {
     let at = |what: &str, e: io::Error| format!("{what}: {e}");
     if !layout.base.is_dir() {
@@ -313,8 +313,8 @@ fn link(from: &Path, to: &Path) -> Result<(), String> {
 }
 
 /// Removes the folders in `parent`, other than `keep`, whose newest
-/// modification time, of the folder or its entries, is over [`KEPT_DAYS`]
-/// days old. A folder that fails to be removed is left.
+/// modification time, of the folder or its entries with links counted as
+/// themselves, is over [`KEPT_DAYS`] days old. A failed removal is left.
 fn sweep(parent: &Path, keep: &Path) {
     sweep_before(parent, keep, SystemTime::now());
 }

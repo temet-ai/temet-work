@@ -254,9 +254,9 @@ pub trait Follower: Send {
     fn next(&mut self) -> Call<'_, Result<Page, StoreError>>;
 }
 
-/// Where temet-work keeps its events and objects. The daemon holds one, and
-/// its writer task is the only caller of [`Store::commit`]. The claim methods'
-/// defaults suit a store one daemon keeps alone: every claim is granted.
+/// Where temet-work keeps its events and objects; the daemon's writer task is
+/// the only caller of [`Store::commit`]. By default, for a store one daemon keeps
+/// alone, every claim is granted, none is taken over and nothing follows events.
 pub trait Store: Send + Sync {
     /// The name this handle's daemon goes by in the store, which its claims
     /// and the events it commits carry ([`Followed::daemon`]); empty for a
@@ -288,9 +288,9 @@ pub trait Store: Send + Sync {
         })
     }
 
-    /// Deletes, a thousand rows at a time, what `keep` no longer keeps: the
-    /// state changes of agents whose issue was done longer ago than its
-    /// window, and the writes that finished longer ago than theirs.
+    /// Deletes, a thousand rows at a time, the agent state changes of issues done
+    /// longer ago than `keep`'s window, and the writes that finished longer ago.
+    /// A store that keeps everything deletes nothing.
     fn prune(&self, keep: Retention) -> Call<'_, Result<Pruned, StoreError>> {
         let _ = keep;
         Box::pin(async { Ok(Pruned::default()) })
@@ -483,9 +483,9 @@ pub trait Store: Send + Sync {
         Box::pin(async { Ok(()) })
     }
 
-    /// Keeps `batches` in their order, all or none, and returns once they are
-    /// durable. Nothing is kept when another daemon holds or took over a written
-    /// stream's claim, or a shared store finds a stream's last number not [`expected`].
+    /// Keeps `batches` in order, all or none, once durable. It keeps nothing and
+    /// names the claim when another daemon holds or took over a written stream's,
+    /// or names each stream whose last number in a shared store is not [`expected`].
     fn commit(&self, batches: Vec<Batch>) -> Call<'_, Result<(), StoreError>>;
 
     /// Up to `limit` kept events after `after`, of `kinds` ([`Event::kind`]),
@@ -507,8 +507,8 @@ pub trait Store: Send + Sync {
     }
 
     /// Takes the claim on `on` for this handle's daemon when it is free or
-    /// already this daemon's; none when another daemon holds it, even lapsed,
-    /// since a lapsed claim moves only by [`Store::take_over`].
+    /// already this daemon's; none when another daemon holds it, even lapsed:
+    /// a lapsed claim moves only by [`Store::take_over`]. It never waits.
     fn claim(&self, on: Stream) -> Call<'_, Result<Option<Claim>, StoreError>> {
         Box::pin(async move {
             Ok(Some(Claim {
@@ -528,8 +528,8 @@ pub trait Store: Send + Sync {
     }
 
     /// Takes over `seen`, a claim another daemon holds, when it is still as
-    /// seen and has lapsed by the store's clock; none otherwise. The epoch
-    /// moves on, so the old holder's later commits keep nothing.
+    /// seen and has lapsed by the store's clock; none otherwise, and always none
+    /// for a lone daemon's store. The old holder's later commits keep nothing.
     fn take_over(&self, seen: Claim) -> Call<'_, Result<Option<Claim>, StoreError>> {
         let _ = seen;
         Box::pin(async { Ok(None) })

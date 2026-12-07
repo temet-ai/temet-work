@@ -77,16 +77,16 @@ pub trait Harness: Send {
     /// names, where this runtime takes them ([`Harness::takes`]).
     fn program(&self, brief: &Brief) -> Program;
 
-    /// What an agent of this runtime may name: its models, as patterns where
-    /// `*` stands for any run of characters, its efforts and its `permission`
-    /// values. The default takes any model and any permission, and no effort.
+    /// What an agent of this runtime may name: model patterns where `*` is any run
+    /// of characters, efforts (with none, a brief's effort is not passed on) and
+    /// `permission` values. The default takes any model and permission, no effort.
     fn takes(&self) -> Takes {
         Takes::default()
     }
 
-    /// Marks `folder` as one the person lets agents work in, in the harness's
-    /// own user files under `home`, before an agent starts there. It changes
-    /// nothing else. The default does nothing.
+    /// Marks `folder` trusted for agents in the harness's user files under `home`
+    /// (the person's home, or the settings folder they name), changing nothing
+    /// already set and nothing else. The default does nothing.
     fn trust(&self, _folder: &Path, _home: &Path) -> Result<(), String> {
         Ok(())
     }
@@ -105,9 +105,9 @@ pub trait Harness: Send {
         None
     }
 
-    /// Whether this runtime takes the id its session is to have, as Claude
-    /// Code's `--session-id` does; the part then gives each agent a fresh one
-    /// in its brief ([`Brief::session_id`]). The default takes none.
+    /// Whether this runtime takes the id its session is to have, as Claude Code's
+    /// `--session-id` does; each agent then gets a fresh one in its brief
+    /// ([`Brief::session_id`]), which the program must pass on. The default: no.
     fn takes_session_id(&self) -> bool {
         false
     }
@@ -133,16 +133,16 @@ pub trait Harness: Send {
         None
     }
 
-    /// The program that carries on the session `resume` names, with `brief`'s
-    /// permission, model and effort, and `resume`'s message as its prompt.
-    /// `None`, the default, for a runtime that resumes no session by its id.
+    /// The program that carries on the session `resume` names, in place of an
+    /// agent whose program was lost, with `brief`'s permission, model and effort
+    /// and `resume`'s message as its prompt. `None`, the default, resumes none.
     fn resume_program(&self, _brief: &Brief, _resume: &Resume) -> Option<Program> {
         None
     }
 
     /// Whether the session `id` can be resumed in `folder` on this machine: the
-    /// id has this runtime's form and its file is where a resume in `folder`
-    /// looks. The default resumes none.
+    /// id has this runtime's form and its file is where a resume in `folder` looks,
+    /// so a resume never takes another folder's session. The default resumes none.
     fn has_session(&self, _folder: &Path, _id: &str) -> Result<(), String> {
         Err(format!("{} resumes no session", self.id()))
     }
@@ -160,9 +160,9 @@ pub trait Harness: Send {
         self.has_session_program(Path::new("."), "").is_some()
     }
 
-    /// The environment variable that names the folder this runtime keeps its
-    /// sign-in and user files in, such as `CLAUDE_CONFIG_DIR`, set to an
-    /// account's folder. `None`, the default, for a runtime that takes no account.
+    /// The variable naming the folder of this runtime's sign-in and user files,
+    /// such as `CLAUDE_CONFIG_DIR`, which the part sets to the account's folder in
+    /// every program for an agent under an account. `None`, the default: no accounts.
     fn account_var(&self) -> Option<String> {
         None
     }
@@ -174,9 +174,9 @@ pub trait Harness: Send {
         user_home()
     }
 
-    /// Whether this runtime trusts a folder only for an agent under an
-    /// account, never writing the person's own user files. False, the default,
-    /// trusts every agent's folder.
+    /// Whether this runtime trusts a folder only for an agent under an account,
+    /// never writing the person's own user files for an agent on the daemon's
+    /// sign-in. False, the default, trusts every agent's folder.
     fn trusts_only_accounts(&self) -> bool {
         false
     }
@@ -188,17 +188,17 @@ pub trait Harness: Send {
         Ok(SignIn::yes())
     }
 
-    /// This runtime's check of what an agent's input box shows, from the text
-    /// of its terminal's screen: empty, a draft, a dialog, or not recognised.
-    /// `None`, the default, for a runtime with no check.
+    /// This runtime's check of what an agent's input box shows from its screen's
+    /// text, called before and after typing: empty, a draft, a dialog, or not
+    /// recognised. `None`, the default: its agents are typed into unchecked.
     fn input_check(&self) -> Option<InputCheck> {
         None
     }
 }
 
-/// What builds a corpus variant's config folder for a runtime, beside its
-/// [`Harness`] and registered with [`Harnesses::add_corpus`]. It runs only on
-/// the session's machine. A runtime with none takes no config or work piece.
+/// What builds a corpus variant's config folder for a runtime on the session's
+/// machine, registered with [`Harnesses::add_corpus`]. A runtime with none takes
+/// no config or work piece: a start whose variant has one fails, naming the piece.
 pub trait Corpus: Send {
     /// The runtime it builds for, as its [`Harness::id`].
     fn id(&self) -> &'static str;
@@ -207,9 +207,9 @@ pub trait Corpus: Send {
     /// from where the login folder is.
     fn corpus_layout(&self, base: &corpus::Base) -> Result<corpus::Layout, String>;
 
-    /// The edits `pieces` come to in a variant folder laid out as `layout`, for
-    /// a session whose work folder is `work_folder`, which is left unchanged. A
-    /// piece this runtime cannot carry is refused, with why.
+    /// The edits `pieces` come to in a folder laid out as `layout`: the config
+    /// pieces, and for each work piece what makes this runtime read it, leaving
+    /// `work_folder` unchanged. A piece it cannot carry is refused, with why.
     fn variant_edits(
         &self,
         layout: &corpus::Layout,
@@ -281,7 +281,7 @@ pub fn short_digest(text: &str) -> String {
 
 /// A harness whose answers come from another process, such as a runtime a
 /// bridge speaks to. The part asks it for programs away from the daemon's loop
-/// ([`Harnesses::add_blocking`]).
+/// ([`Harnesses::add_blocking`]); only `id`, `takes` and `takes_session_id` are read on the loop.
 pub trait Blocking: Harness + Sync {
     /// The program that starts an agent with this brief, as
     /// [`Harness::program`] gives it, or why there is none in one line: the
@@ -630,13 +630,14 @@ pub struct Harnesses {
     /// ([`Blocking`]), also among `adapters`.
     blocking: Vec<std::sync::Arc<dyn Blocking>>,
     /// The starts whose program is being made away from the loop, by
-    /// [`starting_key`]. A start offered again while its program is made
-    /// starts nothing more.
+    /// [`starting_key`]. A start offered again while its program is made starts
+    /// nothing more; the entry goes when the work comes back, whatever it brought.
     starting: std::collections::BTreeSet<String>,
 }
 
 /// Fresh session ids, as random version 4 UUIDs, each made from the SHA-256 of
-/// a count and random bits read once when the part is made.
+/// a count and 256 random bits read once when the part is made, so making an id
+/// reads no file.
 struct SessionIds {
     seed: Option<[u8; 32]>,
     made: u64,
@@ -853,8 +854,8 @@ impl Harnesses {
     }
 
     /// Puts the folder of `account`, the account an agent of the runtime `id`
-    /// started under, in that runtime's variable in `program`
-    /// ([`Harness::account_var`]).
+    /// started under, in that runtime's variable in `program` ([`Harness::account_var`]).
+    /// The daemon's own sign-in, or a runtime with no accounts, leaves it as it is.
     fn under_account(&self, id: &str, account: Option<&AgentAccount>, program: &mut Program) {
         if let Ok(runtime) = self.runtime(id) {
             put_account(runtime, account, program);
@@ -862,8 +863,8 @@ impl Harnesses {
     }
 
     /// Answers a corpus read: the runtime's own rules ([`Harness::corpus`])
-    /// turned into the read of each half, or into a half that says why it was
-    /// not read.
+    /// turned into the read of each half, or into a half that says why it was not
+    /// read; nothing for a runtime this build lacks or one that loads nothing known.
     fn read_corpus(&self, ask: &temet_work_core::corpus::Ask) -> Outcome {
         use temet_work_core::Event;
         use temet_work_core::corpus::{Half, Side};
@@ -1023,8 +1024,8 @@ impl Part for Harnesses {
     }
 
     /// The program that reads each account's usage windows on its machine: for
-    /// each runtime and machine with a live agent, when the runtime has a
-    /// reader.
+    /// each runtime and machine with a live agent, when the runtime has a reader.
+    /// An agent with no runtime recorded, or one this build lacks, gives none.
     fn account_programs(&self, world: &World) -> BTreeMap<Account, Program> {
         world
             .agents
@@ -1061,9 +1062,9 @@ impl Part for Harnesses {
             .collect()
     }
 
-    /// The program that reads each live agent's session on its machine, from
-    /// the runtime it was started with, when that runtime has a reader, in the
-    /// folder of the account it started under.
+    /// The program that reads each live agent's session on its machine, from its
+    /// runtime's reader, in the folder of the account it started under. An agent
+    /// with no runtime recorded, or whose runtime is missing or has no reader, gets none.
     fn usage_programs(&self, world: &World) -> BTreeMap<AgentId, Program> {
         world
             .agents
@@ -1375,7 +1376,7 @@ fn put_account(runtime: &dyn Harness, account: Option<&AgentAccount>, program: &
 
 /// How `runtime` resumes the session `resume` names for an agent with `brief`:
 /// the check that its file is there and the program that resumes it, or why it
-/// cannot.
+/// cannot, as for an agent with no folder.
 fn resume_run(runtime: &dyn Harness, brief: &Brief, resume: &Resume) -> ResumeRun {
     let skipped = |why: String| ResumeRun::Skipped {
         from: resume.from.clone(),
@@ -2807,7 +2808,7 @@ mod tests {
 mod account_tests {
     //! An agent under an account the machine file declares: the part puts the
     //! account's folder in the runtime's variable in every program it gives
-    //! for that agent.
+    //! for that agent, and leaves one on the daemon's own sign-in as it was.
 
     use super::*;
     use temet_work_core::Event;

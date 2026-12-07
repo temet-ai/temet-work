@@ -1,5 +1,5 @@
-//! A code host's channel, such as a repository's webhook deliveries, which says
-//! which pull requests or default-branch runs to read again. While it is
+//! A code host's channel, such as a repository's webhook deliveries, which says which pull requests
+//! or default-branch runs to read again; nothing a delivery carries reaches the loop. While it is
 //! connected, those reads follow deliveries instead of the `ci_every` timer.
 
 use std::collections::{BTreeMap, BTreeSet};

@@ -165,9 +165,9 @@ pub trait Tracker: Send + Sync {
     /// among them, when the tracker has no such issue or refuses the title.
     fn retitle<'a>(&'a self, project: &'a str, key: &'a str, title: &'a str) -> Call<'a, ()>;
 
-    /// Links issue `key` of the project as blocked by issue `on`: a key of the
-    /// same project, or `owner/repo#N` for another's. A link it has already
-    /// counts as made; a tracker that keeps no such links says so as an error.
+    /// Links issue `key` as blocked by `on` (a key of the project, or `owner/repo#N`),
+    /// after which `key`'s `depends_on` lists `on`. A link it has already counts as
+    /// made; a tracker that keeps no such links says so as an error.
     fn block<'a>(&'a self, project: &'a str, key: &'a str, on: &'a str) -> Call<'a, ()> {
         let _ = (project, key, on);
         Box::pin(async move { Err(no_links(self.id())) })
@@ -869,8 +869,8 @@ impl BlockingTracker for FakeTracker {
 }
 
 /// The tracker part: the trackers compiled into this build, in the order they were added.
-/// It syncs each project from its tracker every `sync_every`, reports what changed,
-/// and closes an issue in its tracker once its last pull request has merged.
+/// It syncs each project every `sync_every` (a minute by default), reports changed issues
+/// and open milestones, closes merged issues, and gives each project's issues address.
 #[derive(Default)]
 pub struct Trackers {
     adapters: Vec<Adapter>,
@@ -1090,7 +1090,7 @@ struct Kept {
 
 /// Whether a close of `i` in its tracker is not passed to the loop: a close
 /// while the issue is finishing ([`Issue::finishing`]), which the loop closes
-/// itself once its last pull request has merged.
+/// itself. Any other close is a person's, and finishes the issue.
 pub fn held(i: &Issue) -> bool {
     i.stage != Stage::Done && i.finishing()
 }
@@ -1285,7 +1285,8 @@ fn to_sync(world: &World) -> Vec<(ProjectId, String, String)> {
 }
 
 /// The claim whose holder reads a source's tracker: a project's own, and the
-/// global one for an area, whose tracker serves several projects.
+/// global one for an area, whose tracker serves several projects. Only that
+/// holder asks the tracker.
 fn claimed_by(world: &World, source: &ProjectId) -> Stream {
     if world.areas.contains_key(source) {
         Stream::Global
@@ -1440,9 +1441,9 @@ impl Trackers {
         self.adapters.push(adapter);
     }
 
-    /// Follows the channel each project's `webhook_channel` setting names and
-    /// marks a project to sync on a delivery or a connect, at most once each
-    /// `sync_every`. Returns the channel states the world does not hold yet.
+    /// Follows the channel each project's `webhook_channel` setting names, marks a
+    /// project to sync on a delivery or a connect, at most once each `sync_every`,
+    /// and returns new states of the channels this part reports.
     fn hear(&mut self, world: &World, now_ms: u64) -> Vec<Event> {
         let channel_url = |id: &ProjectId| {
             world

@@ -1,6 +1,6 @@
 //! What a pull request's change does to its tests, read from its unified diff
-//! (`git diff -M`): the Rust and Python tests and assertions it removes and the
-//! skips it adds, for the reviewer ([`temet_work_core::tests_changed`]).
+//! (`git diff -M`): the Rust and Python tests and test attributes it removes, the assertions it
+//! removes in a test file or a removed test, and the skips it adds; a move counts as none.
 
 use std::collections::BTreeSet;
 
@@ -201,7 +201,8 @@ fn is_assertion(line: &str, language: Language) -> bool {
     }
 }
 
-/// Whether `line`, trimmed and added, skips a test.
+/// Whether `line`, trimmed and added, skips a test: it starts `#[ignore`, `@pytest.mark.skip` or
+/// `@unittest.skip`, or holds `pytest.skip(`.
 fn is_skip(line: &str) -> bool {
     line.starts_with("#[ignore")
         || line.starts_with("@pytest.mark.skip")

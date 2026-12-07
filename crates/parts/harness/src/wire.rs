@@ -1,6 +1,6 @@
-//! The harness contract as it crosses a process boundary: one [`Request`] for
-//! each [`Harness`] method a runtime outside this process
-//! answers, and the [`Reply`] to it. [`schema`] writes them as one JSON Schema.
+//! The harness contract across a process boundary: one [`Request`] for each
+//! [`Harness`] method a runtime outside this process answers, the [`Reply`] to
+//! it, and a line of text when it fails. [`IN_PROCESS`] methods stay here.
 
 use std::path::PathBuf;
 

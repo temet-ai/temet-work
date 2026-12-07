@@ -1,6 +1,6 @@
-//! A store in memory, for the daemon's tests and the contract's own. A test
-//! can hold its commits or make the next one fail, and handles made with
-//! [`Fake::daemon`] share it as daemons share a database, each with its claims.
+//! A store in memory for tests, whose commits a test can hold or fail. Handles
+//! made with [`Fake::daemon`] share it as daemons share a database, each with
+//! its own claims, whose leases lapse on the fake's own clock.
 
 use std::collections::BTreeMap;
 use std::future::Future;

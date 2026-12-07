@@ -1,6 +1,6 @@
-//! Small pieces each runtime's check of a screen builds on
-//! ([`crate::Harness::input_check`]): a screen's lines, rules drawn with
-//! box-drawing characters, a prompt mark at the start of a line, and dialog words.
+//! Pieces each runtime's screen check ([`crate::Harness::input_check`]) builds
+//! on: a screen's lines, box-drawing rules, a prompt mark at a line's start and
+//! dialog words. None of them reads anything but the text it is given.
 
 pub use temet_work_core::launch::{InputBox, InputCheck};
 

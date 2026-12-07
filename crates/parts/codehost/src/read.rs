@@ -276,9 +276,9 @@ pub fn project_file(
     })
 }
 
-/// The commits on the default branch since `since`: the first `cap` commits of
-/// the first-parent line after it, with each merged commit that reverts one;
-/// an empty range at `head` for [`Since::Start`] or a commit the copy lacks.
+/// The commits on the default branch since `since`: none for [`Since::Off`] or when `since` is `head`;
+/// an empty range at `head` for [`Since::Start`] or a commit the copy lacks; else the first `cap`
+/// commits of the first-parent line after it, with each merged commit that reverts one.
 fn landed_since(
     copy: &Copy<'_>,
     head: &str,
@@ -356,7 +356,8 @@ fn list_landed(copy: &Copy<'_>, from: &str, head: &str, cap: usize) -> Result<Ra
 }
 
 /// The commits a message says it reverts: each 40-hex id on a line that
-/// starts `This reverts commit `, as git's revert writes it, each once.
+/// starts `This reverts commit `, as git's revert writes it, with or without a `.` or `,` after
+/// the id, each once.
 fn reverts_in(message: &str) -> Vec<String> {
     let mut found: Vec<String> = Vec::new();
     for line in message.lines() {

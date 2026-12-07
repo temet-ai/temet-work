@@ -1,6 +1,6 @@
 //! The notify part: posts each [`Effect::Notify`] as one text, through its
-//! [`Poster`], to the address the project's `notify` setting refers to
-//! (`env:NAME` or `file:PATH`), and tries a failed post again on its own timer.
+//! [`Poster`], to the address the project's `notify` setting refers to as
+//! `env:NAME` or `file:PATH`; a problem line names the reference, never the address.
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::future::Future;

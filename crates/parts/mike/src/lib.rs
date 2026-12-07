@@ -20,7 +20,8 @@ pub use temet_work_core::model::{
     SessionFeedback, SessionVerdict, StepOutcome, feedback_text,
 };
 
-/// How long after a session step ends its session is first read.
+/// How long after a session step ends its session is first read, in
+/// milliseconds.
 pub const READ_AFTER_MS: u64 = 40 * 60 * 1000;
 
 /// How long after a try that failed, or found the session not judged, the
@@ -39,9 +40,9 @@ pub trait Sessions: Send + Sync {
     /// Writes `note` on the session `session`. It ends in a bounded time.
     fn write<'a>(&'a self, session: &'a str, note: &'a Written) -> Call<'a, Result<(), String>>;
 
-    /// Reads what the service holds of `session`: its corrections, verdicts
-    /// and lessons ([`Read::Found`]), or that it does not hold the session
-    /// ([`Read::Missing`]). An error is a read that failed.
+    /// Reads `session`'s corrections, verdicts and lessons ([`Read::Found`]), or
+    /// that the service does not hold it ([`Read::Missing`]), in a bounded time.
+    /// An error is a read that failed, which is tried again.
     fn feedback<'a>(&'a self, session: &'a str) -> Call<'a, Result<SessionFeedback, String>>;
 
     /// Posts `outcome` on the session `session`. It ends in a bounded time.
