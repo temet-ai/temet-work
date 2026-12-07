@@ -1,16 +1,6 @@
-//! AppShell: temet-work's frame, a left column, the main column and an optional right pane, with
-//! an optional status row across the bottom. It fills the window and each column scrolls on its
-//! own. The left column takes the theme's width for the window's width until the person sizes it
-//! (`nav_width`), or the rail's when it is folded (`nav_collapsed`).
-//!
-//! With `on_nav_width_change` the left column's right edge is a strip that drags, or moves with
-//! the arrow keys once it has the focus, between `--tm-col-left-min` and `--tm-col-left-max`.
-//! Dragged under the point between the rail and the narrowest width it folds to the rail, and the
-//! rail dragged out past it unfolds (`place`); the page holds both and passes them back.
-//!
-//! With `side_over` the pane lies over the right of the main column instead of taking a column
-//! of its own, for a main column that needs its full width, such as a StageBoard; only a child
-//! added with `wide_child` runs under the pane, and the others keep the width left of it.
+//! AppShell: temet-work's frame, a left column, the main column, an optional right pane and an
+//! optional status row, each column scrolling on its own. `on_nav_width_change` lets the left
+//! column be dragged or folded to the rail, and `side_over` lays the pane over the main column.
 
 use std::rc::Rc;
 
@@ -238,8 +228,6 @@ impl RenderOnce for AppShell {
         };
         let right = size::col_right(cx, width);
         let over = self.side_over && self.side.is_some();
-        // The content box of the main column, and what a narrow child may take of it beside a
-        // pane lying over it.
         let content = width - left - main.padding.left - main.padding.right;
         let beside: Option<Pixels> =
             (over && width >= gpui::px(ROOM_BESIDE_PANE)).then(|| content - right);
@@ -260,8 +248,6 @@ impl RenderOnce for AppShell {
                     .h_full()
                     .overflow_y_scroll()
                     .child(div().flex().flex_col().gap(space::s5(cx)).child(el)),
-                // The edge under it is the column's own: `border-bottom: --tm-edge`, the colour
-                // of its left edge.
                 Side::Fit(el) => {
                     let mut column = column
                         .p(Pixels::ZERO)
@@ -278,7 +264,6 @@ impl RenderOnce for AppShell {
                 }
             }
         });
-        // Over the main column, the pane is placed at its top right; else it is a column.
         let (over_main, beside_main) = if over {
             (side.map(|column| column.absolute().top_0().right_0()), None)
         } else {
@@ -383,7 +368,6 @@ impl RenderOnce for AppShell {
                     .child(div().flex().flex_col().gap(space::s6(cx)).child(self.nav)),
             )
             .child(if over {
-                // The pane lies over the right of the main column.
                 div()
                     .relative()
                     .flex_1()

@@ -57,7 +57,6 @@ fn draw_lines(
     multiline: bool,
     cx: &App,
 ) -> Div {
-    // The look's height is one line of the tag's word inside its padding.
     let line = look.height - look.padding.top - look.padding.bottom;
     box_of(type_of(div(), look), look)
         .flex()

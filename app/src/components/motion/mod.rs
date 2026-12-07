@@ -1,23 +1,6 @@
-//! Motion: how the window's parts move. Every duration, delay, curve, from and to value and
-//! reduced-motion rule played here is read from `MOVEMENTS` in `app/src/theme/tokens.rs`, through
-//! the theme module.
-//! This module holds only the code that plays them in GPUI.
-//!
-//! - [`Places`] and [`Travel`]: items that change place in a layout move from where they were
-//!   drawn to where they are now; the item the person moved goes over the others, and an item new
-//!   to the layout arrives once the others have made room (travel).
-//! - [`Clip`]: an item closes upward to its top edge before it leaves (leave), or draws in from
-//!   its left edge and leaves back to it (join), without changing the layout around it.
-//! - [`Tick`]: a number or a short phrase changes in place: the old value rises out of its box
-//!   and the new one rises in (tick).
-//! - [`Change`]: a region's content changes in place: the old closes, then the new opens (change).
-//! - [`Tween`]: a size that eases from the value it is drawn at to a new one, such as a board
-//!   column's width (travel's columns).
-//!
-//! A movement goes on from where things are drawn when another starts during it, and nothing
-//! waits on one: what a click changes is in force at once. Under reduced motion each movement does
-//! what its `reduced` rule says: fades what appears or leaves, or takes its end state at once.
-//! Times come from the app's clock, which tests advance by hand.
+//! Motion: how the window's parts move, played in GPUI from `MOVEMENTS` in the theme's tokens:
+//! [`Travel`] (travel), [`Clip`] (leave and join), [`Tick`], [`Change`] and [`Tween`]. Under
+//! reduced motion each does what its `reduced` rule says.
 
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -216,10 +199,9 @@ pub fn leave_time(cx: &App) -> Duration {
     }
 }
 
-/// Where each keyed item of one layout was laid out and drawn in the last frame, relative to the
-/// layout's own origin, so an item whose place changes travels from where it was drawn. A layout
-/// holds one across frames, such as in its keyed state, and wraps its content in
-/// [`Places::area`] and each item in [`Travel`].
+/// Where each keyed item of one layout was drawn in the last frame, relative to the layout's
+/// origin, so an item whose place changes travels from there. A layout keeps one across frames
+/// and wraps its content in [`Places::area`] and each item in [`Travel`].
 #[derive(Clone, Default)]
 pub struct Places(Rc<RefCell<Inner>>);
 
@@ -346,7 +328,6 @@ impl Element for Area {
             let mut inner = self.places.0.borrow_mut();
             inner.frame += 1;
             let frame = inner.frame;
-            // An item not drawn in the last frame has left the layout.
             inner.items.retain(|_, p| p.frame + 1 >= frame);
             inner.origin = bounds.origin;
         }
@@ -371,10 +352,9 @@ impl Element for Area {
     }
 }
 
-/// One item of a layout that travels when its place changes (travel). An item the person moved
-/// (`lead`) goes over the others, on travel's step for it; the others on the step for each other
-/// item. An item new to the layout opens downward from its top edge once the others have made
-/// room. Under reduced motion it takes its new place at once and fades in as travel's rule says.
+/// One item of a layout that travels when its place changes. An item the person moved (`lead`)
+/// goes over the others, and an item new to the layout opens downward once the others have made
+/// room.
 pub struct Travel {
     key: SharedString,
     places: Places,
@@ -396,12 +376,10 @@ impl Travel {
         cx: &mut App,
     ) -> Self {
         let key = key.into();
-        // An item new to a layout drawn before arrives; under reduced motion it fades in.
         let fade = {
             let mut inner = places.0.borrow_mut();
             let place = inner.items.get(&key);
             if place.is_none() && inner.changed {
-                // Noted now, so this frame already holds it closed.
                 let frame = inner.frame;
                 inner.items.insert(
                     key.clone(),
@@ -493,16 +471,13 @@ impl Element for Travel {
                 arrived: None,
             });
             if !place.placed {
-                // Its first place: nothing to travel from.
                 place.placed = true;
                 place.laid = rel;
                 place.drawn = rel;
             }
             if let (true, Some(from)) = (self.lead, self.from.take()) {
-                // The item the person moved starts from where it was let go.
                 place.moving = Some((from - origin - rel, now(cx), true));
             } else if place.laid != rel && changed {
-                // From where it was drawn, which takes in a travel under way.
                 place.moving = Some((place.drawn - rel, now(cx), self.lead));
             }
             place.laid = rel;
@@ -514,7 +489,6 @@ impl Element for Travel {
                 } else {
                     steps::TRAVEL_OTHER
                 });
-                // Under reduced motion a change of place is at once.
                 let p = if still {
                     1.
                 } else {
@@ -523,7 +497,6 @@ impl Element for Travel {
                 if p >= 1. {
                     place.moving = None;
                 } else {
-                    // From where it was drawn (`current`) to its place.
                     offset = point(
                         Pixels::from(along(travel, "translateX", p, f32::from(from.x))),
                         Pixels::from(along(travel, "translateY", p, f32::from(from.y))),
@@ -531,10 +504,7 @@ impl Element for Travel {
                 }
             }
             place.drawn = rel + offset;
-            // The item the person moved goes over the others for the whole of its travel, not
-            // only the frame it set off in.
             let leading = place.moving.is_some_and(|(_, _, lead)| lead);
-            // An arriving item opens downward from its top edge once the others have made room.
             let mask = place.arrived.and_then(|at| {
                 if still {
                     return None;
@@ -557,8 +527,6 @@ impl Element for Travel {
             let child = self.child.take().expect("prepainted once");
             window.with_element_offset(offset, |window| {
                 let at = window.element_offset();
-                // Cut to the area it travels in, so it passes under the pane and the heads that
-                // stay at the top.
                 let clip = window.content_mask();
                 window.defer_draw(child, at, 1, Some(clip));
             });
@@ -612,10 +580,8 @@ impl Clip {
         }
     }
 
-    /// An item playing one of the clip steps of [`steps`] since `since`: closing to an edge, as an
-    /// item that leaves does, or opening from one, as an item that arrives does. Under reduced
-    /// motion it does what the step's movement says: fades, or takes its end state at once.
-    /// `None` once a closing item has gone.
+    /// An item playing one of the clip steps of [`steps`] since `since`: closing to an edge or
+    /// opening from one. `None` once a closing item has gone.
     pub fn playing(
         id: (&str, bool, usize),
         since: Instant,
@@ -794,9 +760,8 @@ struct Ticked {
 }
 
 /// A number or a short phrase that changes in place (tick): the old value rises out of its box
-/// while the new one rises in, as tick's steps say. While both show, the box is as wide as the
-/// longer, so nothing beside it moves. Under reduced motion it does what tick's rule says. Its
-/// text takes the look of the element around it.
+/// while the new one rises in, and the box is as wide as the longer of the two. Its text takes
+/// the look of the element around it.
 #[derive(IntoElement)]
 pub struct Tick {
     id: ElementId,
@@ -833,7 +798,6 @@ impl RenderOnce for Tick {
         let (out_step, in_step) = (step(steps::TICK_OLD), step(steps::TICK_NEW));
         let still = reduced(cx);
         let done = if still {
-            // Under reduced motion the value changes as tick's rule says: at once, or by a fade.
             fade(movement_of(steps::TICK_NEW), since, window, cx).is_none_or(|p| p >= 1.)
         } else {
             played(out_step, since, cx) && played(in_step, since, cx)
@@ -842,7 +806,6 @@ impl RenderOnce for Tick {
             state.update(cx, |s, _| s.old = None);
             return div().child(self.value).into_any_element();
         }
-        // Where each value stands, as shares of its own height, and how much of it shows.
         let (old_y, old_shown, new_y, new_shown) = if still {
             let p = fade(movement_of(steps::TICK_NEW), since, window, cx).unwrap_or(1.);
             (0., 1. - p, 0., p)
@@ -856,7 +819,6 @@ impl RenderOnce for Tick {
                 along(in_step, "opacity", rise, 1.),
             )
         };
-        // The longer value holds the box's width; it takes no height.
         let long = if old.len() > self.value.len() {
             old.clone()
         } else {
@@ -929,9 +891,7 @@ struct Changed {
 }
 
 /// A region whose content changes in place (change), such as the issue pane when another issue
-/// is picked: the frame stays, the old content closes upward to its top edge, then the new
-/// content opens downward from it, as change's steps say. Under reduced motion each fades as
-/// change's rule says.
+/// is picked: the old content closes upward to its top edge, then the new opens downward from it.
 #[derive(IntoElement)]
 pub struct Change {
     id: ElementId,
@@ -988,15 +948,11 @@ impl RenderOnce for Change {
             old: None,
         });
         let at = now(cx);
-        // First the old content closes, then the new one opens, as change's steps say; under
-        // reduced motion each fades as its rule says, one after the other.
         let still = reduced(cx);
         let (closing, total) = Self::times(cx);
         state.update(cx, |s, _| {
             if s.key.as_ref() != Some(&key) {
                 let shown = s.key.replace(key.clone());
-                // A key picked while the one before it is still closing: that one goes on
-                // closing, and the key that never showed does not close at all.
                 let closing_now = s
                     .old
                     .as_ref()
@@ -1020,7 +976,6 @@ impl RenderOnce for Change {
         {
             return el;
         }
-        // The new content's step waits for the old to close; a fade starts once it has.
         let start = if still { since + closing } else { since };
         Clip::playing(steps::CHANGE_NEW, start, self.content, window, cx)
             .unwrap_or_else(|| div().into_any_element())
@@ -1073,21 +1028,17 @@ mod tests {
 
     #[test]
     fn a_step_is_read_from_its_values() {
-        // tick's old value rises out by its own height and fades; the new one rises in.
         let out = step(steps::TICK_OLD);
         assert_eq!(along(out, "translateY", 1., 0.), -1.);
         assert_eq!(along(out, "opacity", 1., 1.), 0.);
         let rise = step(steps::TICK_NEW);
         assert_eq!(along(rise, "translateY", 0., 0.), 1.);
-        // travel moves from where the item is drawn (`current`) to its place.
         assert_eq!(
             along(step(steps::TRAVEL_OTHER), "translateX", 0.25, 40.),
             30.
         );
-        // leave closes to the top edge; join draws in from the left edge.
         assert_eq!(clipped(step(steps::LEAVE), 0.25), (Edge::Top, 0.75));
         assert_eq!(clipped(step(steps::JOIN_IN), 0.25), (Edge::Left, 0.25));
-        // The new content of a change waits for the old to close.
         let (old, new) = (step(steps::CHANGE_OLD), step(steps::CHANGE_NEW));
         assert!(new.delay.unwrap_or_default() >= old.duration);
     }

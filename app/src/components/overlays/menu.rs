@@ -1,7 +1,6 @@
-//! Menu: a list of actions on the raised surface in the text colour, its items and the dividers
-//! between their groups. A submenu opens on a click on its item, to the item's left, since
-//! IssueActions sits in the pane at the window's right edge; it stays open until its item is
-//! clicked again or the menu closes.
+//! Menu: a list of actions on the raised surface, its items and the dividers between their
+//! groups. A submenu opens on a click on its item, to the item's left, and stays open until its
+//! item is clicked again or the menu closes.
 
 use gpui::{AnyElement, App, IntoElement, ParentElement, RenderOnce, Styled, Window, div};
 
@@ -40,7 +39,7 @@ impl Menu {
 }
 
 /// The menu's box: the raised surface, padded, with the theme's overlay edge, as Blueprint draws
-/// a menu in a popover; the edge is the one measured on the Dialog, as the Toast's is.
+/// a menu in a popover; the edge is the Dialog's, as the Toast's is.
 pub(crate) fn menu_box(cx: &App) -> gpui::Div {
     let edge = look::get(cx, "Dialog", "dialog: default", State::Rest).shadow;
     div()

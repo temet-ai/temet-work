@@ -73,8 +73,6 @@ impl RenderOnce for Heading {
             HeadingSize::Pane => look::get(cx, "Heading", "tm-heading tm-heading-pane", rest),
             HeadingSize::Section => look::get(cx, "Heading", "tm-heading tm-heading-section", rest),
         };
-        // The look's height is one line of the heading; NeedsYou's heading line is taller, to
-        // hold its icon beside the title.
         let needs = self.icon_title;
         let line = if needs {
             look::get(
@@ -93,7 +91,6 @@ impl RenderOnce for Heading {
             .gap(space::s4(cx))
             .line_height(line.height);
         if needs {
-            // The line keeps its height when the title in it is a shorter box of its own.
             heading = heading.min_h(line.height);
         }
         if self.size != HeadingSize::Page {
@@ -118,9 +115,6 @@ impl RenderOnce for Heading {
                     rest,
                 );
                 let drop = if needs {
-                    // NeedsYou's heading line takes its baseline from the title's first item,
-                    // the bell, which has no text: the bell's foot, centred in the title's line.
-                    // The note sits on that, below the words' baseline.
                     let title = look::get(
                         cx,
                         "NeedsYou",
@@ -130,7 +124,6 @@ impl RenderOnce for Heading {
                     (title.height + size::icon(cx)) / 2.
                         - baseline(cx, look.font_size, look.height).round()
                 } else {
-                    // The note sits on the title's baseline.
                     to_baseline(cx, &line, &look)
                 };
                 type_of(div(), &look)

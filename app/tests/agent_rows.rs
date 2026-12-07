@@ -1,8 +1,6 @@
-//! AgentRow in its dense form, drawn under GPUI's test support with the window's faces and no
-//! window: which columns a row draws with every field set, with no reading and with no known
-//! window, which columns it keeps as it narrows, its shared-folder mark, and the Project page's
-//! Agents view drawn from the core's view fixture. Run with
-//! `cargo test --features shots --test agent_rows`.
+//! AgentRow in its dense form, drawn under GPUI's test support with no window: the columns a row
+//! draws and keeps as it narrows, its shared-folder mark, and the Project page's Agents view.
+//! Run with `cargo test --features shots --test agent_rows`.
 
 use std::path::Path;
 use std::sync::Arc;
@@ -26,7 +24,6 @@ const NOW: u64 = 1_795_002_100_000;
 
 fn test_cx() -> &'static mut TestAppContext {
     let text = Arc::new(gpui_wgpu::CosmicTextSystem::new("Archivo"));
-    // The app context outlives the test's window, as the window's own context does.
     let cx: &'static mut TestAppContext = Box::leak(Box::new(
         TestAppContext::build_with_text_system(TestDispatcher::new(0), None, text),
     ));
@@ -117,7 +114,6 @@ fn open(width: f32, rows: Vec<(&'static str, Fields, usize)>) -> &'static mut Vi
         let view = cx.new(|_| Rows { width, rows });
         Root::new(view, window, cx)
     });
-    // The row measures its width in the first frame and draws to it in the next.
     draw(vcx);
     draw(vcx);
     vcx
@@ -177,7 +173,6 @@ fn an_agent_with_no_reading_draws_empty_context_and_usage_cells() {
         Vec::<String>::new(),
         "no 0 and no guess"
     );
-    // The cells keep their width, so the next columns line up with a row that has a reading.
     let full = vcx.debug_bounds("agent-row-author-2").expect("a row");
     let empty = vcx.debug_bounds("agent-row-reviewer-3").expect("a row");
     assert_eq!(full.size.width, empty.size.width);
@@ -212,7 +207,6 @@ fn the_shared_mark_shows_from_two_live_agents_in_a_folder() {
 #[test]
 fn picking_agents_draws_one_row_per_live_agent_of_the_project() {
     let mut view: View = serde_json::from_str(FIXTURE).expect("the view parses");
-    // The window shows the first project, so the fixture's second is the only one.
     view.projects.retain(|p| p.id.0 == "watch");
     let cx = test_cx();
     let (page, vcx) = cx.add_window_view(move |window, cx| {

@@ -1,8 +1,6 @@
-//! AreaCard: an area of the navigation column as a rounded card with a quiet edge and a faint
-//! fill. Its head has a folder tile, the area's name and its fold; folded, it says how many
-//! projects it holds and how many things in them wait on the person. The card holding the
-//! project on screen has the moving hue edge (`here`), as CutPanel's here does, still under
-//! reduced motion.
+//! AreaCard: an area of the navigation column as a rounded card with its folder tile, name and
+//! fold; folded, it counts its projects and what waits on the person. The card holding the
+//! project on screen has the moving hue edge (`here`).
 
 use std::cell::Cell;
 use std::f32::consts::FRAC_PI_2;
@@ -120,7 +118,6 @@ pub(crate) fn rounded(b: Bounds<Pixels>, inset: Pixels, radius: Pixels) -> Vec<P
     let (l, t) = (b.left() + inset, b.top() + inset);
     let (r, bt) = (b.right() - inset, b.bottom() - inset);
     let radius = radius.max(Pixels::ZERO);
-    // Each corner's centre, and the angle its arc starts at, clockwise in screen space.
     let corners = [
         (point(l + radius, t + radius), 2. * FRAC_PI_2),
         (point(r - radius, t + radius), 3. * FRAC_PI_2),
@@ -254,7 +251,6 @@ impl RenderOnce for AreaCard {
                 .child(inner)
                 .into_any_element();
         }
-        // The hue strip behind an opaque inner card, showing as a `--tm-here-width` edge.
         let edge = shape::here_width(cx);
         let hues = colour::here(cx);
         let drift = drift(cx);

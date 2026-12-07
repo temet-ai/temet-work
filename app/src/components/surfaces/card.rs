@@ -1,8 +1,6 @@
-//! A card on the board: its key and actions button at the top, its title up to three lines, a line
-//! of tags when it has any, and a foot of tags and notes with how long ago it changed at the right. The panel ground in a 1 px
-//! edge, the hover ground under the pointer and the focus ring from the keyboard; `selected` is
-//! the selected wash with a line above and below, `target` a line all round while something
-//! dragged is over it. The user adds what a press, a key or a drag does.
+//! A card on the board: its key and actions button, its title up to three lines, its tags, and a
+//! foot with how long ago it changed. `selected` is the selected wash, `target` a line all round
+//! while something dragged is over it; the user adds what a press, a key or a drag does.
 
 use gpui::{
     AnyElement, App, Div, ElementId, InteractiveElement, Interactivity, IntoElement, ParentElement,
@@ -127,7 +125,6 @@ fn card_box(el: Stateful<Div>, selected: bool, target: bool, cx: &App) -> Statef
     let rest = look::get(cx, "IssueCard", variant, State::Rest);
     let hover = look::get(cx, "IssueCard", variant, State::Hover);
     let edge = if target {
-        // The edge in the selected line's colour.
         let mut edge = look::get(cx, "IssueCard", "tm-card", State::Rest).shadow;
         for s in &mut edge {
             s.color = colour::selected_line(cx);
@@ -136,8 +133,6 @@ fn card_box(el: Stateful<Div>, selected: bool, target: bool, cx: &App) -> Statef
     } else {
         rest.shadow.clone()
     };
-    // The focus outline as two rings outside the box: the page's ground in the offset, then the
-    // focus colour.
     let (width, offset) = shape::focus_ring(cx);
     let mut ring = edge.clone();
     if let Some(first) = edge.first() {

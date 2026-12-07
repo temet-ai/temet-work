@@ -1,8 +1,6 @@
-//! Opens temet-work's window on the Project page, drawn from the daemon's view, which the window
-//! follows on one connection (`watch`). With no answer the page says why and shows nothing else. `--sample`
-//! or `TEMET_WORK_SAMPLE=1` opens it on made-up sample data instead, with no daemon. The theme
-//! is dark unless `--theme light` or `TEMET_WORK_THEME=light` says otherwise. The design
-//! system's faces are embedded and registered before the theme is put in force.
+//! Opens temet-work's window on the Project page, drawn from the daemon's view. `--sample` or
+//! `TEMET_WORK_SAMPLE=1` opens it on made-up sample data with no daemon, and `--theme light` or
+//! `TEMET_WORK_THEME=light` picks the light theme.
 
 use gpui::{AppContext, TitlebarOptions, WindowOptions};
 use gpui_component::Root;
@@ -50,7 +48,6 @@ fn main() {
         println!();
         return;
     }
-    // Run again with the text gamma and contrast set, unless the person set them (`launch`).
     if let Some(code) = launch::with_text_rendering() {
         std::process::exit(code);
     }
@@ -60,7 +57,6 @@ fn main() {
         .with_assets(Assets)
         .run(move |cx| {
             gpui_component::init(cx);
-            // The window's faces, so it never depends on what is installed.
             if let Err(why) = cx.text_system().add_fonts(assets::faces()) {
                 eprintln!("could not load the window's faces: {why}");
             }
@@ -86,12 +82,9 @@ fn main() {
                 let page = if sample {
                     cx.new(|_| Project::new(sample::project_view(), sample::selected()))
                 } else {
-                    // The page follows the daemon entity: each new view or problem is mapped
-                    // onto it, and what the person chose stays.
                     let page = cx.new(|_| Project::blank(None));
                     let daemon = cx.new(Daemon::new);
                     page.update(cx, |page, cx| view_map::sync(page, daemon.read(cx)));
-                    // A person's commands go to the socket the view is read from.
                     let socket = daemon.read(cx).path().to_path_buf();
                     page.update(cx, |page, _| {
                         page.set_sender(move |command, cx| {
@@ -105,9 +98,6 @@ fn main() {
                         })
                     });
                     let shown = page.clone();
-                    // The observer holds the reader for as long as the window lives. An entity
-                    // nobody holds is dropped, and its loop of asks with it, so the page would
-                    // wait for the daemon for good.
                     let reader = daemon.clone();
                     cx.observe(&daemon, move |daemon, cx| {
                         let _ = &reader;
@@ -117,9 +107,6 @@ fn main() {
                         });
                     })
                     .detach();
-                    // The view's times are read against the clock: at each new minute the view is
-                    // mapped again, so each agent's time in state and its last 30 minutes move on
-                    // between views. The daemon is not asked.
                     let ticking = page.downgrade();
                     let clock = daemon.clone();
                     cx.spawn(async move |cx| {
@@ -141,9 +128,6 @@ fn main() {
                         }
                     })
                     .detach();
-                    // A newer build installed where this one was started from: the page says a
-                    // restart picks it up. The build is read when the file changes, not on a
-                    // timer.
                     if let Some(exe) = install::started_from() {
                         match install::watch_installed(&exe) {
                             Ok(mut watch) => {
@@ -161,7 +145,6 @@ fn main() {
                                             return;
                                         }
                                         cx.background_executor().timer(SETTLE).await;
-                                        // The changes of the same install are one.
                                         while watch.changes.try_recv().is_ok() {}
                                         let path = exe.clone();
                                         let installed = cx

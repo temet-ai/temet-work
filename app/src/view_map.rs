@@ -1,14 +1,6 @@
-//! Plumbing: the daemon's [`View`] mapped into the Project page's [`ProjectView`], and the page
-//! told what the daemon's last answer was. It draws nothing.
-//!
-//! The mapping is plain functions of the view and the clock. A field the view has no data for is
-//! left empty, and so is a part's row for it, rather than filled with a stand-in: the view holds
-//! no machine slots or limits, a pull request's branch, lines or files, a plan's folder or merge
-//! rule, or the time a decision was made. Where the view has a word the page has no word for,
-//! the choice is made once, in [`stage`] and [`agent_status`].
-//!
-//! An issue is named by its whole id, `project#key`, everywhere the page shows it, as the design
-//! system's data and temet-work's commands name it.
+//! Plumbing: the daemon's [`View`] mapped into the Project page's [`ProjectView`] by plain
+//! functions of the view and the clock, and the page told what the daemon's last answer was. A
+//! field the view has no data for is left empty. It draws nothing.
 
 use std::collections::HashMap;
 use std::path::Path;
@@ -157,9 +149,8 @@ fn minute_of(ms: u64) -> u64 {
 }
 
 /// An agent's series of the last 30 minutes moved on to the clock: with `now_ms` k whole minutes
-/// past the minute of the view's `as_of_ms`, the first k entries drop and k entries of the
-/// agent's state now join the end, so it keeps its length. A clock at or behind the view's time,
-/// a view with no time, or an empty series changes nothing.
+/// past the minute of `as_of_ms`, the first k entries drop and k of the agent's state now join the
+/// end. A clock at or behind the view's time, no time or an empty series changes nothing.
 pub fn move_series(
     recent: &[Option<StateWord>],
     state: StateWord,
@@ -363,9 +354,7 @@ fn rank(cost: Option<UndoCost>) -> u8 {
 
 /// The decisions that wait on a person, oldest first: those an agent marked high to undo, not
 /// overturned, on an issue still open and not yet past the point where the loop acts on an
-/// overturn. A decision of low or medium cost, or a ruling with none, has gone ahead and needs
-/// no one. SideNav counts them beside each project but the one on screen, whose issues each say
-/// how many of their decisions are open.
+/// overturn.
 pub fn waiting(view: &View) -> Vec<&Decision> {
     let mut waiting: Vec<&Decision> = view
         .decisions
@@ -395,10 +384,8 @@ pub fn open_decisions(view: &View) -> HashMap<&str, usize> {
     open
 }
 
-/// The left column's projects: those in an area under it, those in no area at the top level, each
-/// with its groups and their agents, and the count of its decisions that wait on a person, but for
-/// the project on screen, whose issues each say how many of their decisions are open. A tile shows
-/// the project's letters, so no project has an icon.
+/// The left column's projects, in their areas or at the top level, each with its groups and their
+/// agents, and the count of its decisions that wait on a person, but for the project on screen.
 fn projects(
     view: &View,
     shown: &ProjectId,
@@ -577,10 +564,8 @@ fn summary(view: &View, issue: &Issue, now_ms: u64) -> IssueSummary {
     }
 }
 
-/// The facts the pane shows for an issue, the radar page's rows: Group, Waits for, Pull request
-/// with its checks, and Tracker. Its milestone, agents and last change are on the screen already
-/// (the list or board, the left column and the issue's row or card), so the pane leaves them
-/// out. A row the view has nothing for is left out.
+/// The facts the pane shows for an issue: Group, Waits for, Pull request with its checks, and
+/// Tracker, each left out when the view has nothing for it.
 pub fn facts(view: &View, issue: &Issue) -> Vec<IssueFact> {
     let fact = |label: &str, value: FactValue| IssueFact {
         label: s(label),
@@ -654,10 +639,9 @@ pub fn assignable(view: &View, issue: &Issue) -> Vec<IssueActionsAgent> {
         .collect()
 }
 
-/// The agents on `issue` now, which a person may unassign or stop: those whose issue it is, that
-/// have not ended, and that no person has taken off it or stopped already. An investigator answers
-/// questions for the others and is on no issue's work, so it is not listed. Each is on this issue,
-/// so the list says where it runs and on which model, "machine · model", to tell them apart.
+/// The agents on `issue` now, which a person may unassign or stop: not ended, not taken off it or
+/// stopped by a person, and not an investigator. Each says where it runs and on which model, as
+/// "machine · model".
 pub fn assigned(view: &View, issue: &Issue) -> Vec<IssueActionsAgent> {
     view.agents
         .iter()
@@ -698,8 +682,6 @@ fn detail(view: &View, issue: &Issue) -> IssueDetail {
             })
             .collect(),
     });
-    // The first pull request: the page's pane draws one. CI is the issue's, so it is shown
-    // beside a pull request only.
     let many = issue.pulls.len() > 1;
     let pull = issue.pulls.first().and_then(|p| {
         Some(IssuePullRequest {
@@ -763,7 +745,6 @@ fn detail(view: &View, issue: &Issue) -> IssueDetail {
         .collect();
     IssueDetail {
         id: temet_work_core::ids::IssueId::parse(&issue.id),
-        // A word this build does not know names no stage the window can offer.
         moves: issue
             .moves
             .iter()
@@ -1035,10 +1016,9 @@ fn daemon(view: &View, now_ms: u64) -> DaemonView {
     }
 }
 
-/// What to tell the person about the daemon's last answer, or `None` when the view is current.
-/// With no view the notice says why: the problem's own text and the socket's path; before the
-/// first answer it says the daemon has not answered yet. With a view and a problem the view is
-/// stale, and the notice says so with the problem's text.
+/// What to tell the person about the daemon's last answer, or `None` when the view is current:
+/// with no view, the problem's text and the socket's path, or that the daemon has not answered
+/// yet; with a view and a problem, that the view is stale, with the problem's text.
 pub fn notice(view: Option<&View>, problem: Option<&DaemonProblem>, path: &Path) -> Option<Notice> {
     let socket = s(format!("Socket: {}", path.display()));
     match (view, problem) {
@@ -1067,11 +1047,8 @@ pub fn notice(view: Option<&View>, problem: Option<&DaemonProblem>, path: &Path)
 }
 
 /// Puts the daemon's last answer on the page: the mapped view of the project the person chose,
-/// kept through a failed ask as a stale one, and the notice. A stale view says the daemon is not
-/// answering. Without a view the page is blank and draws its notice alone. The page keeps the
-/// view to map another project from when the person picks one in SideNav. The person's choices
-/// stay (`Project::set_view`): the project, the issue open in the pane, or the pane closed, View
-/// and Group by. The first view opens its first issue.
+/// kept through a failed ask as a stale one, and the notice. The person's choices stay
+/// (`Project::set_view`), and the first view opens its first issue.
 pub fn show(
     page: &mut Project,
     view: Option<&View>,

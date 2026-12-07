@@ -1,23 +1,6 @@
-//! StageBoard: temet-work's issues as a board: a column per stage, a lane
-//! per milestone, a card per issue. A card is dragged to another stage of its own lane, an agent
-//! from the left column is dropped on a card, and every card has the same actions by its menu.
-//! A lane opens and closes with plus and minus and shows its count per stage while closed; a cell
-//! past `limit` cards shows "Show N more". Stages with no issue anywhere shrink to their icon, so
-//! the columns in use keep their width. Each column head names its stage and how many issues it
-//! holds across the lanes. The column heads stay at the top while the page scrolls, and the lanes'
-//! names stay at the board's left edge while it scrolls sideways.
-//!
-//! How it moves (travel, leave, arrive): a card moved to
-//! another stage travels there over the others, from where it was let go when it was dropped,
-//! while the cards it leaves and joins make room, and a column that gains its first card or loses
-//! its last eases to its width. A closing lane's cards, and the cards "Show fewer" hides, close
-//! upward before what is below moves up; an opening lane's cards and the cards "Show N more" adds
-//! arrive once what is below has moved down.
-//!
-//! GPUI has no `position: sticky`. The board notes, each frame, where its head row is and where
-//! the scrolling area that holds it clips; once the head row has scrolled above that edge, it
-//! draws a copy of the row there, over the cards, with `deferred(anchored())`. The board scrolls
-//! sideways in its own area, and moves each lane's name by as much as it has scrolled.
+//! StageBoard: temet-work's issues as a board, a column per stage, a lane per milestone and a
+//! card per issue, which a person drags between stages and drops agents on. Cards travel, leave
+//! and arrive as they move, and the column heads and lane names stay in view as it scrolls.
 
 use std::cell::Cell;
 use std::collections::hash_map::DefaultHasher;
@@ -112,12 +95,8 @@ pub fn column_widths(
 }
 
 /// The scroll position, from the board's left, that brings the selected card's column out from
-/// under a pane lying over the board's right, or `None` when the card shows beside it. `starts`
-/// are the columns' left edges and `widths` their widths, from the board's left; `scroll` is how
-/// far the board has scrolled; `view` its width in view; `edge` where the pane's left edge comes
-/// to rest, from the board's left edge in view. The board stops only where a column starts, so no
-/// column is left cut in half at the left edge: at the start of the first column that brings the
-/// card clear of the pane, and at most at the card's own column.
+/// under a pane lying over the board's right, stopping only where a column starts, or `None`
+/// when the card shows beside it.
 pub fn scroll_beside_pane(
     starts: &[Pixels],
     widths: &[Pixels],
@@ -298,9 +277,8 @@ impl StageBoard {
     }
 
     /// The issue pane lies over the board's right, as AppShell lays it with `side_over`. The
-    /// board keeps its width, so opening the pane moves no card, and gains room after its
-    /// columns as wide as the pane, so the columns under the pane scroll into view; a selected
-    /// card the pane would cover scrolls beside it (AppShell's `Wide` child).
+    /// board keeps its width and gains room after its columns as wide as the pane, and a selected
+    /// card the pane would cover scrolls beside it.
     pub fn pane_over(mut self, over: bool) -> Self {
         self.pane_over = over;
         self
@@ -330,7 +308,6 @@ fn head_row(
             selector.clone()
         };
         let head = if used[i] {
-            // How many issues the stage holds across the lanes; it ticks when a card moves.
             ColumnHead::new(*stage).count(Tick::new(
                 SharedString::from(format!("{id}-count")),
                 held[i].to_string(),
@@ -361,7 +338,6 @@ pub fn lane_note(lane: &BoardLane, open: bool) -> String {
     } else {
         format!("{n} issues")
     };
-    // A closed lane's cards are hidden, so its head says what their feet would.
     let with: Vec<&BoardIssue> = lane.issues.iter().filter(|i| i.decisions > 0).collect();
     let count: usize = with.iter().map(|i| i.decisions).sum();
     if !open && count > 0 {
@@ -402,8 +378,6 @@ impl RenderOnce for StageBoard {
             .collect();
         let used: Vec<bool> = held.iter().map(|n| *n > 0).collect();
 
-        // Which cards changed cell since the last frame: they lead the movement, and stay in
-        // view past `limit` in their new cell.
         let cells: HashMap<SharedString, (SharedString, Stage)> = self
             .lanes
             .iter()
@@ -423,13 +397,11 @@ impl RenderOnce for StageBoard {
                 None => HashSet::new(),
             };
             s.kept.extend(moved.iter().cloned());
-            // A card that has left the board, such as one done, is not kept for it.
             s.kept.retain(|k| cells.contains_key(k));
             s.cells = Some(cells.clone());
             moved
         });
 
-        // What each cell shows now.
         let limit = self.limit;
         let mut slots: Vec<(SharedString, SharedString, Stage, Slot)> = Vec::new();
         {
@@ -476,12 +448,10 @@ impl RenderOnce for StageBoard {
                 }
             }
         }
-        // What has gone from the cells closes before it goes; what comes back stays.
         let leaving_for = motion::leave_time(cx);
         let leaving: Vec<(SharedString, Leaving)> = state.update(cx, |s, _| {
             let keys: HashSet<&SharedString> = slots.iter().map(|(k, ..)| k).collect();
             for (key, lane, stage, slot) in s.shown.drain(..) {
-                // A card that moved to another cell travels there; it does not leave.
                 let moved_on = matches!(slot, Slot::Card(_))
                     && cells.contains_key(&key)
                     && cells.get(&key) != Some(&(lane.clone(), stage))
@@ -504,14 +474,10 @@ impl RenderOnce for StageBoard {
                 .map(|(k, l)| (k.clone(), l.clone()))
                 .collect()
         });
-        // Frames while anything leaves, so it goes when its closing ends, a closed lane's counts
-        // then show, under reduced motion too, where the fade asks for no frame after its last.
         if !leaving.is_empty() {
             window.request_animation_frame();
         }
 
-        // A drag that ended without a drop leaves nothing marked, so a later drag of something
-        // else, such as an agent, does not bring it back.
         if !cx.has_active_drag() && state.read(cx).dragging.is_some() {
             state.update(cx, |s, _| {
                 s.dragging = None;
@@ -531,8 +497,6 @@ impl RenderOnce for StageBoard {
         let measured_width = now.width;
         let chosen = now.chosen.clone();
 
-        // The layout as it is now: the items, where they go and the columns in use. A change to
-        // it is what moves the cards.
         let mut hasher = DefaultHasher::new();
         for (key, lane, stage, slot) in &slots {
             (key, lane, slug(*stage)).hash(&mut hasher);
@@ -574,7 +538,6 @@ impl RenderOnce for StageBoard {
             size::board_col_empty(cx),
             gap,
         );
-        // Columns ease to a new width; the first width the board measures is taken at once.
         let mut columns = state.update(cx, |s, _| std::mem::take(&mut s.columns));
         let widths: Vec<Pixels> = stages
             .iter()
@@ -600,11 +563,8 @@ impl RenderOnce for StageBoard {
             .collect();
         let total: Pixels =
             widths.iter().copied().sum::<Pixels>() + gap * widths.len().saturating_sub(1) as f32;
-        // How far the board has scrolled sideways: the lanes' names move with it, so they stay at
-        // its left edge.
         let scrolled = -scroll.offset().x;
 
-        // The head row, measured where it is drawn.
         let measured = state.clone();
         let head = head_row(&stages, &held, &widths, false, cx)
             .relative()
@@ -612,8 +572,6 @@ impl RenderOnce for StageBoard {
                 canvas(
                     move |b, _, cx| {
                         measured.update(cx, |s, cx| {
-                            // The copy of the head row that stays at the top is placed from
-                            // these, so a change draws again.
                             if s.head != Some(b) {
                                 s.head = Some(b);
                                 cx.notify();
@@ -644,7 +602,6 @@ impl RenderOnce for StageBoard {
             .w(total)
             .on_toggle(move |_, _, cx| {
                 toggle.update(cx, |s, cx| {
-                    // A lane that closes lets go of the cards kept in view past the limit.
                     if open {
                         for k in &forget {
                             s.kept.remove(k);
@@ -677,7 +634,6 @@ impl RenderOnce for StageBoard {
                     .iter()
                     .filter(|(_, l)| l.lane == lane.id && l.stage == stage)
                     .collect();
-                // A closed lane's count shows once its cards have left the cell.
                 let n = lane.issues.iter().filter(|i| i.stage == stage).count();
                 if !open && n > 0 && gone_here.is_empty() {
                     cell = cell.child(Travel::new(
@@ -749,7 +705,6 @@ impl RenderOnce for StageBoard {
                         }
                     }
                 }
-                // What leaves this cell closes upward where it is, after the cards that stay.
                 for (key, l) in gone_here {
                     let el = match &l.slot {
                         Slot::Card(issue) => self
@@ -810,8 +765,6 @@ impl RenderOnce for StageBoard {
                             });
                         })
                         .on_drop::<IssueDrag>(move |drag, window, cx| {
-                            // Only another stage of the card's own lane, one it may move to,
-                            // takes it.
                             let takes = drag.takes(&lane_id, stage);
                             let at = window.mouse_position() - grab.get();
                             dropped.update(cx, |s, cx| {
@@ -838,7 +791,6 @@ impl RenderOnce for StageBoard {
                     .into_any_element(),
             );
         }
-        // The point a dropped card travels from is used once, and not past DROP_WAIT.
         let used_or_old = state.read(cx).dropped.is_some()
             && (dropped.is_none()
                 || moved
@@ -848,8 +800,6 @@ impl RenderOnce for StageBoard {
             state.update(cx, |s, _| s.dropped = None);
         }
 
-        // The board's width and the clip of the area it scrolls in, measured outside its own
-        // sideways scrolling.
         let noted = state.clone();
         let measure = canvas(
             move |b, window, cx| {
@@ -870,8 +820,6 @@ impl RenderOnce for StageBoard {
         .left_0()
         .size_full();
 
-        // A selected card the pane would cover scrolls beside it, once per selection: to where a
-        // column starts, measured against where the pane comes to rest.
         if self.pane_over {
             let now = state.read(cx);
             let column = self.selected.as_ref().and_then(|key| {
@@ -882,7 +830,6 @@ impl RenderOnce for StageBoard {
                 (self.selected.clone(), column, now.board)
                 && now.beside.as_ref() != Some(&key)
             {
-                // The pane's left edge at rest, from the board's left edge in view.
                 let edge = clip.right() - room - board.left();
                 let to = scroll_beside_pane(&starts, &widths, column, scrolled, edge);
                 let handle = now.scroll.clone();
@@ -899,8 +846,6 @@ impl RenderOnce for StageBoard {
             state.update(cx, |s, _| s.beside = None);
         }
 
-        // Once the head row has scrolled above the clip's top edge, and the board still shows
-        // below it, a copy of the row sits on that edge, cut to the board's width.
         let now = state.read(cx);
         let stuck = match (now.head, now.board) {
             (Some(head), Some((board, clip)))

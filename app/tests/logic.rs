@@ -213,17 +213,14 @@ fn opening_an_issue_picks_decisions_when_it_has_open_ones_and_plan_otherwise() {
 #[test]
 fn a_table_has_room_for_updated_then_agent_then_neither() {
     let c = columns();
-    // 96 + 124 + 120 = 340 fixed, with the Stage column.
     assert_eq!(room(px(340. + 88. + 272.), &c, true, false), Room::Both);
     assert_eq!(room(px(340. + 88. + 271.), &c, true, false), Room::Agent);
     assert_eq!(room(px(340. + 180.), &c, true, false), Room::Agent);
     assert_eq!(room(px(340. + 179.), &c, true, false), Room::Neither);
-    // The Milestone column takes its room too.
     assert_eq!(room(px(340. + 88. + 272.), &c, true, true), Room::Agent);
     assert_eq!(optional_columns(None, Room::Both), (true, true));
     assert_eq!(optional_columns(None, Room::Agent), (true, false));
     assert_eq!(optional_columns(None, Room::Neither), (false, false));
-    // Without the Agent column by request, Updated has its room.
     assert_eq!(optional_columns(Some(false), Room::Neither), (false, true));
     let all = Columns {
         stage: true,
@@ -242,7 +239,6 @@ fn a_table_has_room_for_updated_then_agent_then_neither() {
             Some(px(88.))
         ]
     );
-    // Grouped by stage, the table has no Stage column.
     assert_eq!(
         colgroup(
             &c,
@@ -275,7 +271,6 @@ fn a_milestone_says_what_is_done_when_it_is_due_and_its_note() {
         Some("3 issues")
     );
     assert_eq!(subtitle(None, None, None, None, None), None);
-    // A milestone with no issues says only when it is due, whatever summary it is given.
     assert_eq!(
         subtitle(Some(0), Some(0), Some("20 Feb"), Some("3 issues"), None).as_deref(),
         Some("due 20 Feb")
@@ -533,7 +528,6 @@ fn changed_checks_are_sent_whole_and_empty_rows_are_left_out() {
             send: false,
         })
     );
-    // Deleting every check sends an empty list, which removes the person's checks.
     let command = refine_command(
         IssueId::new("watch", "WATCH-44"),
         (title, &plan()),
@@ -590,10 +584,8 @@ mod board {
     #[test]
     fn columns_in_use_share_the_width_and_empty_ones_keep_theirs() {
         let used = [true, false, true];
-        // 400 wide: 32 for the empty column, two gaps of 4, the rest shared.
         let widths = column_widths(&used, px(400.), px(146.), px(32.), px(4.));
         assert_eq!(widths, [px(180.), px(32.), px(180.)]);
-        // Too narrow: the columns in use keep their minimum and the board scrolls.
         let widths = column_widths(&used, px(200.), px(146.), px(32.), px(4.));
         assert_eq!(widths, [px(146.), px(32.), px(146.)]);
     }
@@ -614,14 +606,11 @@ mod board {
     fn a_card_beside_the_pane_stays_and_one_under_it_scrolls_to_a_column_start() {
         let widths = [px(200.); 6];
         let starts = starts(&widths, px(4.));
-        // The pane comes to rest 700 px from the board's left edge in view.
         assert_eq!(
             scroll_beside_pane(&starts, &widths, 2, Pixels::ZERO, px(700.)),
             None,
             "the third column ends at 608, left of the pane"
         );
-        // The fourth column ends at 812: the board stops at the second column's start, the
-        // first that brings it clear, and never past the card's own column.
         assert_eq!(
             scroll_beside_pane(&starts, &widths, 3, Pixels::ZERO, px(700.)),
             Some(px(204.))
@@ -631,7 +620,6 @@ mod board {
             Some(px(1020.)),
             "a pane wider than the room left: the card's own column at the left edge"
         );
-        // Scrolled past the card's column: back to its start.
         assert_eq!(
             scroll_beside_pane(&starts, &widths, 1, px(408.), px(700.)),
             Some(px(204.))
@@ -698,7 +686,6 @@ mod board {
                 .find(|i| i.key.as_ref() == key)
                 .map(|i| i.decisions)
         };
-        // As the radar page's cards say them.
         assert_eq!(on("clacks#219"), Some(4));
         assert_eq!(on("clacks#207"), Some(7));
         assert_eq!(on("clacks#215"), Some(1));
@@ -763,7 +750,6 @@ fn an_agent_row_has_room_for_its_series_then_its_gauge_then_its_usage() {
         bar: px(12.),
     };
     let gap = px(12.);
-    // 232 + 88 + 128 + 160 and three gaps: 644 stay whatever the width.
     let room = |w: f32| agent_row::room(px(w), &c, gap);
     let all = AgentRoom {
         usage: true,

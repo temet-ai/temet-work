@@ -1,8 +1,6 @@
-//! CheckList: the checks of an issue's plan: for each, what done means, what
-//! proves it and its status. A long done-when or proven-by shows its first lines; a click on its
-//! row opens it whole and another closes it, and its plus or minus, for the keyboard, shows on the
-//! row under the pointer and while the row is open. A check that has not run has no status tag.
-//! With no checks it says "No checks yet".
+//! CheckList: the checks of an issue's plan, each with what done means, what proves it and its
+//! status. A long check shows its first lines, and a click on its row or its plus or minus opens
+//! it whole. With no checks it says "No checks yet".
 
 use gpui::{
     App, ElementId, Entity, InteractiveElement, IntoElement, ParentElement, Pixels, RenderOnce,
@@ -83,7 +81,6 @@ impl RenderOnce for CheckList {
                     .child(c.done_when)
                     .into_any_element()
             };
-            // The title's width is the text's: measured after layout, for the next frame.
             let measured = state.clone();
             let measure = canvas(
                 move |bounds, _, cx| {
@@ -113,21 +110,18 @@ impl RenderOnce for CheckList {
                         IconName::Plus
                     })
                     .on_click(move |_, _, cx| {
-                        // The row's own click would toggle it back.
                         cx.stop_propagation();
                         toggled.update(cx, |s, cx| {
                             s.open = !s.open;
                             cx.notify();
                         });
                     });
-                // Shown on the row under the pointer, and while it is open.
                 if open {
                     div().child(button)
                 } else {
                     reveal(button)
                 }
             } else {
-                // Holds the button's place, so status tags line up whether a row opens or not.
                 div().child(toggle.icon(IconName::Plus).holds_place(true))
             };
             let status = c.status.map(|status| match c.status_text {
@@ -143,7 +137,6 @@ impl RenderOnce for CheckList {
             let row = div()
                 .id(key.clone())
                 .child(ListRow::new(title).meta(meta).end(end));
-            // A cut check opens with a click anywhere on its row.
             let row = if openable {
                 let toggled = state.clone();
                 row.cursor_pointer().on_click(move |_, _, cx| {

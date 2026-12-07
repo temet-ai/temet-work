@@ -1,24 +1,6 @@
-//! Project: one project. The left column is SideNav: the projects in
-//! their areas, and under each project its groups and their agents; a click on a project shows
-//! it, and a click on an agent opens its issue. The column keeps the width the person dragged it
-//! to and folds to the rail, for the life of the window. The middle has the page head with View
-//! and Group by, the daemon's problems, and the issues as a board of stages or a list of
-//! milestones, each issue saying how many of its decisions are open, or the project's agents as
-//! one dense row each under their groups (Agents); the right has the issue open
-//! in the pane. On the board the pane lies over the board's right, so its columns keep their
-//! width. The status row says whether the daemon answers and is held, with Hold or Resume, and how
-//! many agents run.
-//!
-//! The pane's actions menu sends the daemon a person's request: Move to sends `temet-work move`,
-//! Assign and Unassign send `temet-work assign` and `unassign`, Start again sends `temet-work
-//! start`, and each answer shows in a toast, a refusal in a danger toast. Stop sends `temet-work
-//! stop`, and the agent's row in SideNav says what became of it. Refine opens RefineDialog, whose
-//! Save sends `temet-work refine` and shows a refusal in the dialog. An overturn waits for #238's
-//! command, so the page passes DecisionRow no handler.
-//!
-//! The Projects bar's Add project opens AddProjectDialog: Read sends `read_repo`, the questions'
-//! Next sends `add_project` with `print`, and Add sends `add_project`, each answer or refusal
-//! shown in the dialog.
+//! Project: one project's page, with SideNav at the left, the page head, the daemon's problems
+//! and the issues as a board or a list in the middle, the issue open in the pane at the right,
+//! and the status row. The pane's actions menu and Add project send the daemon a person's requests.
 
 use std::collections::HashMap;
 use std::rc::Rc;
@@ -328,12 +310,9 @@ fn sent_checks(checks: &[RefineCheck]) -> Vec<(String, String)> {
         .collect()
 }
 
-/// The `refine` command a Save sends for `issue`, from what the dialog opened with and what the
-/// person has typed. The title goes when it differs from the one the dialog opened with, both
-/// trimmed; the checks go when they differ as a list of done-when and proven-by. So a title edit
-/// alone does not copy the plan's checks, which the dialog opens with, into the person's. With
-/// nothing changed a Save sends nothing (`None`), while "Save and send to refiner" (`send`) still
-/// sends `refine` with `send` and neither.
+/// The `refine` command a Save sends for `issue`: the title when it differs from the one the
+/// dialog opened with, and the checks when they differ, or `None` with nothing changed. With
+/// `send` a command always goes.
 pub fn refine_command(
     issue: IssueId,
     opened: (&str, &[RefineCheck]),
@@ -1148,11 +1127,9 @@ impl Project {
         }
     }
 
-    /// Save, or "Save and send to refiner" with `send`, of `title` and `checks` as the person
-    /// left them: sends what changed as a person's `refine` with the page's sender, and keeps the
-    /// buttons busy until the answer. Done closes the dialog and puts the focus back on the
-    /// actions button; a refusal or a failure shows its reason in the dialog, which keeps the
-    /// edit. With nothing to send, the dialog closes.
+    /// Save, or "Save and send to refiner" with `send`: sends what changed as a person's `refine`
+    /// and keeps the buttons busy until the answer. Done closes the dialog; a refusal or a failure
+    /// shows its reason in the dialog, which keeps the edit.
     pub fn save_refine(
         &mut self,
         title: &str,
@@ -1234,11 +1211,9 @@ impl Project {
         self.adding = draft;
     }
 
-    /// Acts on a press or an edit in AddProjectDialog. Read sends `read_repo` for the source as
-    /// typed; Next moves from the source to the questions once the source is read, and from the
-    /// questions sends `add_project` with `print` once every needed answer reads; Add sends
-    /// `add_project`. Back keeps the answers. Nothing is sent, and the dialog does not close,
-    /// while an answer is awaited.
+    /// Acts on a press or an edit in AddProjectDialog: Read sends `read_repo`, Next sends
+    /// `add_project` with `print` once every needed answer reads, and Add sends `add_project`.
+    /// Nothing is sent while an answer is awaited.
     pub fn add_event(&mut self, event: &AddEvent, cx: &mut Context<Self>) {
         let Some(d) = &mut self.adding else {
             return;
@@ -1349,7 +1324,6 @@ impl Project {
         let text = match answer {
             Ok(text) => text,
             Err(why) => {
-                // A refusal of Add that names a question goes back to it, marked.
                 if sending == AddSending::Add && !add_project_dialog::named(&why).is_empty() {
                     d.screen = AddScreen::Questions;
                     d.files = None;
@@ -1361,7 +1335,6 @@ impl Project {
         match sending {
             AddSending::Read => {
                 match serde_json::from_str::<temet_work_core::files::RepoSays>(&text) {
-                    // Its id is the repository's, as `temet-work add` takes it.
                     Ok(says) => d.read = Some((d.source.trim().to_string().into(), says)),
                     Err(e) => d.not_done = Some(format!("can't read the reply: {e}").into()),
                 }
@@ -1389,11 +1362,9 @@ impl Project {
     }
 }
 
-/// The actions menu for the issue `key` at `stage`, the same behind the pane's actions button and
-/// a card's: Refine, then Move to, Assign and Unassign, each sending its command for that issue.
-/// They need the issue's id from the daemon, so there is no menu without it; Move to, Assign and
-/// Unassign offer what the daemon takes, and are left out with nothing to offer. A card's menu
-/// closes with `dismiss` once an item has done its work.
+/// The actions menu for the issue `key` at `stage`, behind the pane's actions button and a card's,
+/// each item sending its command for that issue. There is no menu without the issue's id, and a
+/// card's menu closes with `dismiss` once an item has done its work.
 fn actions_for(
     page: &WeakEntity<Project>,
     key: &SharedString,
@@ -1688,7 +1659,6 @@ impl Render for Project {
                 .product("temet-work")
                 .projects(projects)
                 .selected(view.project.clone())
-                // The pane's facts panel has the hue edge while it is open: one panel has it.
                 .here(self.shown().is_none())
                 .draggable_agents(true)
                 .collapsed(self.nav_collapsed)
@@ -1797,12 +1767,8 @@ impl Render for Project {
             .side_over(board)
             .children(notice)
             .child(header)
-            // With no problem the list draws nothing, and takes no room between the head and the
-            // issues either.
             .children((!view.problems.is_empty()).then(|| ProblemList::new(view.problems.clone())));
         if board {
-            // A card's drag, an agent dropped on it and its menu send the same commands as the
-            // pane's menu, for the card's issue.
             let moving = page.clone();
             let assigning = page.clone();
             let menus = page.clone();
@@ -1835,7 +1801,6 @@ impl Render for Project {
                     }),
             );
         } else if self.mode == ViewMode::Agents {
-            // One row per live agent, as wide as the main column; a click opens its issue.
             let agent = page.clone();
             shell = shell.child(GroupList::new(view.groups.clone()).on_select_agent(
                 move |id: &SharedString, _: &mut Window, cx: &mut App| {
@@ -1849,11 +1814,7 @@ impl Render for Project {
                 },
             ));
         } else {
-            // Every table takes the width of the longest key on the page, so their Key columns
-            // line up.
             let key_width = key_column(view.milestones.iter().flat_map(|m| &m.issues), cx);
-            // The Agent column shows in every table while an agent is on any issue of the page,
-            // so the panels keep one set of columns, and in none when no agent is.
             let any_agent = view
                 .milestones
                 .iter()
@@ -1888,7 +1849,6 @@ impl Render for Project {
                         .collect();
                     let mut panel = MilestonePanel::new("All issues")
                         .summary(all_issues_summary(&view.milestones));
-                    // With no issues at all the panel says so, as an empty milestone does.
                     if all.is_empty() {
                         panel = panel.total(0);
                     }
@@ -1904,10 +1864,7 @@ impl Render for Project {
             }
         }
 
-        // The pane for an issue, open on `tab`.
         let actions_open = self.actions_open;
-        // `live` is false for the pane closing as another opens: it shows what it held, and its
-        // buttons do nothing.
         let pane_for = |issue: &IssueSummary, tab: Option<IssueTab>, live: bool| {
             let detail = view.details.get(&issue.key).cloned().unwrap_or_default();
             let actions = live
@@ -1964,7 +1921,6 @@ impl Render for Project {
                 .round(Some(detail.round))
                 .here(true)
                 .facts(facts)
-                // The pull request is a fact here, as the radar page has it, not a tab.
                 .plan(detail.plan)
                 .rounds(detail.rounds)
                 .decisions(detail.decisions);
@@ -1994,7 +1950,6 @@ impl Render for Project {
         };
         if let Some(issue) = self.shown() {
             let pane = pane_for(issue, self.tab, true);
-            // Another issue picked changes what the open pane holds; the pane stays where it is.
             let mut change = Change::new("pane-change", issue.key.clone(), pane);
             if let Some(before) = self.previous.as_ref().and_then(|key| self.summary(key)) {
                 let tab = self
@@ -2007,8 +1962,6 @@ impl Render for Project {
 
         let mut toaster = OverlayToaster::new();
         if let Some(toast) = &self.toast {
-            // The page's own toast has the Notifications icon and no intent; a command the daemon
-            // did not do is a danger toast with a warning.
             let icon = match toast.intent {
                 Intent::Danger => IconName::WarningSign,
                 _ => IconName::Notifications,

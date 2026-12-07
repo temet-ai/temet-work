@@ -1,7 +1,6 @@
-//! FormGroup: a field with its label above it, such as RefineDialog's Title. `help` is a muted
-//! line saying what the field gives, and `error` why what was typed does not read, in the danger
-//! colour. `inline` puts the label and its help in a column beside the field, as the Add project
-//! questions are laid out, so a long form stays short.
+//! FormGroup: a field with its label above it, such as RefineDialog's Title, a muted `help`
+//! line and an `error` in the danger colour. `inline` puts the label and its help in a column
+//! beside the field.
 
 use gpui::{
     AnyElement, App, IntoElement, ParentElement, Pixels, RenderOnce, SharedString, Styled, Window,
@@ -80,9 +79,6 @@ impl RenderOnce for FormGroup {
             .error
             .map(|why| Text::new(TextRole::Danger).mt(gap).child(why));
         if self.inline {
-            // `.bp6-form-group.bp6-inline label.bp6-label { line-height: 30px }`, a field's
-            // height: a label of one line sits level with the field's text, and a longer one
-            // starts at the field's top.
             let field = look::get(cx, "InputGroup", "default", State::Rest);
             let label = self.label.map(|label| {
                 div()
@@ -91,11 +87,7 @@ impl RenderOnce for FormGroup {
                     .min_h(field.height)
                     .child(div().flex_1().min_w_0().child(label))
             });
-            // The label's column takes 3 shares of the row and the field's 2, as RefineDialog's
-            // columns: a question is longer than its answer.
             let column = |share: f32| div().flex_grow(share).flex_basis(Pixels::ZERO).min_w_0();
-            // Rows of a form laid out inline sit closer than stacked groups, so Add project's
-            // nine questions fit a 900 px window.
             return div()
                 .flex()
                 .items_start()

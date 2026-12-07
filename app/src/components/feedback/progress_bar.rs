@@ -42,8 +42,6 @@ impl RenderOnce for ProgressBar {
         let rest = State::Rest;
         let track = look::get(cx, "ProgressBar", "progress-bar: default", rest);
         let meter = look::get(cx, "ProgressBar", "progress-meter: default", rest);
-        // The meter was measured with no intent; an intent's meter is that
-        // intent's fill.
         let fill = match self.intent {
             Intent::None => meter.background,
             intent => colour::intent_fill(cx, intent),

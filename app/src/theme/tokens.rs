@@ -1,16 +1,6 @@
-//! The window's tokens: one [`Tokens`] value per theme, `DARK` and `LIGHT`, and the status and
-//! stage maps, the tokens a user may change, the font files and the movements. Edit them here;
-//! nothing writes this file. Both themes set every token.
-//!
-//! A theme has a field per token, named after it: `--tm-edge-quiet` is `tm_edge_quiet`.
-//! Blueprint's ramp names hold other hues in the temet theme: blue holds the accent
-//! (`--tm-accent-1` to `-6`), green holds blue (success) and orange holds yellow (warning). Each
-//! value is the theme's default; the user's settings win over it, for the tokens in
-//! [`SETTINGS`].
-//!
-//! A theme's `looks` are its parts' values per component, variant and state. A variant's key is
-//! the sorted class list it was first measured under (`intent-primary minimal tm-row-end
-//! tm-status`), with the sub-element first where a part has several (`th: default`).
+//! The window's tokens: one [`Tokens`] value per theme, `DARK` and `LIGHT`, with a field per token
+//! (`--tm-edge-quiet` is `tm_edge_quiet`), and the status and stage maps, [`SETTINGS`], the font
+//! files and the movements. Edit them here; nothing writes this file.
 
 use std::time::Duration;
 
@@ -588,115 +578,115 @@ pub struct Tokens {
 
 /// The dark theme.
 pub const DARK: Tokens = Tokens {
-    bp_emphasis_ease_bounce: Curve(0.54, 1.12, 0.38, 1.11), // cubic-bezier(0.54, 1.12, 0.38, 1.11)
-    bp_emphasis_ease_default: Curve(0.4, 1.0, 0.75, 0.9),   // cubic-bezier(0.4, 1, 0.75, 0.9)
-    bp_emphasis_focus_color: Rgba(0xa66bffff),              // #a66bff
-    bp_emphasis_focus_offset: Px(2.0),                      // 2px
-    bp_emphasis_focus_width: Px(2.0),                       // 2px
-    bp_emphasis_motion_reduced: 0.0,                        // 0
-    bp_emphasis_transition_duration: Duration::from_millis(100), // 100ms
-    bp_intent_danger_active: Rgba(0x8e292cff),              // #8e292c
-    bp_intent_danger_disabled: Rgba(0xe76a6eff),            // #e76a6e
-    bp_intent_danger_foreground: Rgba(0xffffffff),          // #ffffff
-    bp_intent_danger_hover: Rgba(0xac2f33ff),               // #ac2f33
-    bp_intent_danger_rest: Rgba(0xcd4246ff),                // #cd4246
-    bp_intent_default_active: Rgba(0x3a3146ff),             // #3a3146
-    bp_intent_default_disabled: Rgba(0x8d849bff),           // #8d849b
-    bp_intent_default_foreground: Rgba(0xffffffff),         // #ffffff
-    bp_intent_default_hover: Rgba(0x473d55ff),              // #473d55
-    bp_intent_default_rest: Rgba(0x685e78ff),               // #685e78
-    bp_intent_primary_active: Rgba(0x3b1578ff),             // #3b1578
-    bp_intent_primary_disabled: Rgba(0x7c3aedff),           // #7c3aed
-    bp_intent_primary_foreground: Rgba(0xffffffff),         // #ffffff
-    bp_intent_primary_hover: Rgba(0x4c1d95ff),              // #4c1d95
-    bp_intent_primary_rest: Rgba(0x5b21b6ff),               // #5b21b6
-    bp_intent_success_active: Rgba(0x184a90ff),             // #184a90
-    bp_intent_success_disabled: Rgba(0x4c90f0ff),           // #4c90f0
-    bp_intent_success_foreground: Rgba(0xffffffff),         // #ffffff
-    bp_intent_success_hover: Rgba(0x215db0ff),              // #215db0
-    bp_intent_success_rest: Rgba(0x2d72d2ff),               // #2d72d2
-    bp_intent_warning_active: Rgba(0xc4a51fff),             // #c4a51f
-    bp_intent_warning_disabled: Rgba(0xe6c935ff),           // #e6c935
-    bp_intent_warning_foreground: Rgba(0x14101aff),         // #14101a
-    bp_intent_warning_hover: Rgba(0xe6c935ff),              // #e6c935
-    bp_intent_warning_rest: Rgba(0xdcbb2aff),               // #dcbb2a
-    bp_palette_black: Rgba(0x14101aff),                     // #14101a
-    bp_palette_blue_1: Rgba(0x3b1578ff),                    // #3b1578
-    bp_palette_blue_2: Rgba(0x4c1d95ff),                    // #4c1d95
-    bp_palette_blue_3: Rgba(0x5b21b6ff),                    // #5b21b6
-    bp_palette_blue_4: Rgba(0x7c3aedff),                    // #7c3aed
-    bp_palette_blue_5: Rgba(0xa66bffff),                    // #a66bff
-    bp_palette_blue_6: Rgba(0xc29bffff),                    // #c29bff
-    bp_palette_dark_gray_1: Rgba(0x1b1622ff),               // #1b1622
-    bp_palette_dark_gray_2: Rgba(0x241d2dff),               // #241d2d
-    bp_palette_dark_gray_3: Rgba(0x2e2638ff),               // #2e2638
-    bp_palette_dark_gray_4: Rgba(0x3a3146ff),               // #3a3146
-    bp_palette_dark_gray_5: Rgba(0x473d55ff),               // #473d55
-    bp_palette_gray_1: Rgba(0x685e78ff),                    // #685e78
-    bp_palette_gray_2: Rgba(0x7a7089ff),                    // #7a7089
-    bp_palette_gray_3: Rgba(0x8d849bff),                    // #8d849b
-    bp_palette_gray_4: Rgba(0xa8a0b4ff),                    // #a8a0b4
-    bp_palette_gray_5: Rgba(0xbdb6c7ff),                    // #bdb6c7
-    bp_palette_green_1: Rgba(0x184a90ff),                   // #184a90
-    bp_palette_green_2: Rgba(0x215db0ff),                   // #215db0
-    bp_palette_green_3: Rgba(0x2d72d2ff),                   // #2d72d2
-    bp_palette_green_4: Rgba(0x4c90f0ff),                   // #4c90f0
-    bp_palette_green_5: Rgba(0x8abbffff),                   // #8abbff
-    bp_palette_green_6: Rgba(0x99c4ffff),                   // #99c4ff
-    bp_palette_light_gray_1: Rgba(0xd6d1dcff),              // #d6d1dc
-    bp_palette_light_gray_2: Rgba(0xdfdbe4ff),              // #dfdbe4
-    bp_palette_light_gray_3: Rgba(0xe8e5ecff),              // #e8e5ec
-    bp_palette_light_gray_4: Rgba(0xefedf2ff),              // #efedf2
-    bp_palette_light_gray_5: Rgba(0xf7f6f9ff),              // #f7f6f9
-    bp_palette_orange_1: Rgba(0xa88d1aff),                  // #a88d1a
-    bp_palette_orange_2: Rgba(0xc4a51fff),                  // #c4a51f
-    bp_palette_orange_3: Rgba(0xdcbb2aff),                  // #dcbb2a
-    bp_palette_orange_4: Rgba(0xe6c935ff),                  // #e6c935
-    bp_palette_orange_5: Rgba(0xf0d455ff),                  // #f0d455
-    bp_palette_orange_6: Rgba(0xf6e28cff),                  // #f6e28c
-    bp_palette_red_1: Rgba(0x8e292cff),                     // #8e292c
-    bp_palette_red_2: Rgba(0xac2f33ff),                     // #ac2f33
-    bp_palette_red_3: Rgba(0xcd4246ff),                     // #cd4246
-    bp_palette_red_4: Rgba(0xe76a6eff),                     // #e76a6e
-    bp_palette_red_5: Rgba(0xfa999cff),                     // #fa999c
-    bp_palette_red_6: Rgba(0xffa1a4ff),                     // #ffa1a4
-    bp_palette_white: Rgba(0xffffffff),                     // #ffffff
-    bp_surface_background_color_danger_active: Rgba(0x8e292cff), // #8e292c
-    bp_surface_background_color_danger_disabled: Rgba(0xe76a6eff), // #e76a6e
-    bp_surface_background_color_danger_hover: Rgba(0xac2f33ff), // #ac2f33
-    bp_surface_background_color_danger_rest: Rgba(0xcd4246ff), // #cd4246
-    bp_surface_background_color_default_active: Rgba(0x2e2638ff), // #2e2638
-    bp_surface_background_color_default_disabled: Rgba(0x1b1622ff), // #1b1622
-    bp_surface_background_color_default_hover: Rgba(0x241d2dff), // #241d2d
-    bp_surface_background_color_default_rest: Rgba(0x1b1622ff), // #1b1622
-    bp_surface_background_color_primary_active: Rgba(0x3b1578ff), // #3b1578
-    bp_surface_background_color_primary_disabled: Rgba(0x7c3aedff), // #7c3aed
-    bp_surface_background_color_primary_hover: Rgba(0x4c1d95ff), // #4c1d95
-    bp_surface_background_color_primary_rest: Rgba(0x5b21b6ff), // #5b21b6
-    bp_surface_background_color_success_active: Rgba(0x184a90ff), // #184a90
-    bp_surface_background_color_success_disabled: Rgba(0x4c90f0ff), // #4c90f0
-    bp_surface_background_color_success_hover: Rgba(0x215db0ff), // #215db0
-    bp_surface_background_color_success_rest: Rgba(0x2d72d2ff), // #2d72d2
-    bp_surface_background_color_warning_active: Rgba(0xc4a51fff), // #c4a51f
-    bp_surface_background_color_warning_disabled: Rgba(0xe6c935ff), // #e6c935
-    bp_surface_background_color_warning_hover: Rgba(0xe6c935ff), // #e6c935
-    bp_surface_background_color_warning_rest: Rgba(0xdcbb2aff), // #dcbb2a
-    bp_surface_border_color_default: Rgba(0xffffff24),      // #ffffff at 14%
-    bp_surface_border_color_strong: Rgba(0xffffff3d),       // #ffffff at 24%
-    bp_surface_border_radius: Px(2.0),                      // 2px
-    bp_surface_border_width: Px(1.0),                       // 1px
-    bp_surface_color_code: Rgba(0x14101a4d),                // #14101a at 30%
-    bp_surface_layer_color_danger: Rgba(0xcd42460d),        // #cd4246 at 5%
-    bp_surface_layer_color_default: Rgba(0x685e780d),       // #685e78 at 5%
-    bp_surface_layer_color_primary: Rgba(0x5b21b60d),       // #5b21b6 at 5%
-    bp_surface_layer_color_success: Rgba(0x2d72d20d),       // #2d72d2 at 5%
-    bp_surface_layer_color_warning: Rgba(0xdcbb2a0d),       // #dcbb2a at 5%
-    bp_surface_layer_danger: Rgba(0xcd42460d),              // #cd4246 at 5%
-    bp_surface_layer_default: Rgba(0x685e780d),             // #685e78 at 5%
-    bp_surface_layer_opacity: 0.05,                         // 0.05
-    bp_surface_layer_primary: Rgba(0x5b21b60d),             // #5b21b6 at 5%
-    bp_surface_layer_success: Rgba(0x2d72d20d),             // #2d72d2 at 5%
-    bp_surface_layer_warning: Rgba(0xdcbb2a0d),             // #dcbb2a at 5%
+    bp_emphasis_ease_bounce: Curve(0.54, 1.12, 0.38, 1.11),
+    bp_emphasis_ease_default: Curve(0.4, 1.0, 0.75, 0.9),
+    bp_emphasis_focus_color: Rgba(0xa66bffff),
+    bp_emphasis_focus_offset: Px(2.0),
+    bp_emphasis_focus_width: Px(2.0),
+    bp_emphasis_motion_reduced: 0.0,
+    bp_emphasis_transition_duration: Duration::from_millis(100),
+    bp_intent_danger_active: Rgba(0x8e292cff),
+    bp_intent_danger_disabled: Rgba(0xe76a6eff),
+    bp_intent_danger_foreground: Rgba(0xffffffff),
+    bp_intent_danger_hover: Rgba(0xac2f33ff),
+    bp_intent_danger_rest: Rgba(0xcd4246ff),
+    bp_intent_default_active: Rgba(0x3a3146ff),
+    bp_intent_default_disabled: Rgba(0x8d849bff),
+    bp_intent_default_foreground: Rgba(0xffffffff),
+    bp_intent_default_hover: Rgba(0x473d55ff),
+    bp_intent_default_rest: Rgba(0x685e78ff),
+    bp_intent_primary_active: Rgba(0x3b1578ff),
+    bp_intent_primary_disabled: Rgba(0x7c3aedff),
+    bp_intent_primary_foreground: Rgba(0xffffffff),
+    bp_intent_primary_hover: Rgba(0x4c1d95ff),
+    bp_intent_primary_rest: Rgba(0x5b21b6ff),
+    bp_intent_success_active: Rgba(0x184a90ff),
+    bp_intent_success_disabled: Rgba(0x4c90f0ff),
+    bp_intent_success_foreground: Rgba(0xffffffff),
+    bp_intent_success_hover: Rgba(0x215db0ff),
+    bp_intent_success_rest: Rgba(0x2d72d2ff),
+    bp_intent_warning_active: Rgba(0xc4a51fff),
+    bp_intent_warning_disabled: Rgba(0xe6c935ff),
+    bp_intent_warning_foreground: Rgba(0x14101aff),
+    bp_intent_warning_hover: Rgba(0xe6c935ff),
+    bp_intent_warning_rest: Rgba(0xdcbb2aff),
+    bp_palette_black: Rgba(0x14101aff),
+    bp_palette_blue_1: Rgba(0x3b1578ff),
+    bp_palette_blue_2: Rgba(0x4c1d95ff),
+    bp_palette_blue_3: Rgba(0x5b21b6ff),
+    bp_palette_blue_4: Rgba(0x7c3aedff),
+    bp_palette_blue_5: Rgba(0xa66bffff),
+    bp_palette_blue_6: Rgba(0xc29bffff),
+    bp_palette_dark_gray_1: Rgba(0x1b1622ff),
+    bp_palette_dark_gray_2: Rgba(0x241d2dff),
+    bp_palette_dark_gray_3: Rgba(0x2e2638ff),
+    bp_palette_dark_gray_4: Rgba(0x3a3146ff),
+    bp_palette_dark_gray_5: Rgba(0x473d55ff),
+    bp_palette_gray_1: Rgba(0x685e78ff),
+    bp_palette_gray_2: Rgba(0x7a7089ff),
+    bp_palette_gray_3: Rgba(0x8d849bff),
+    bp_palette_gray_4: Rgba(0xa8a0b4ff),
+    bp_palette_gray_5: Rgba(0xbdb6c7ff),
+    bp_palette_green_1: Rgba(0x184a90ff),
+    bp_palette_green_2: Rgba(0x215db0ff),
+    bp_palette_green_3: Rgba(0x2d72d2ff),
+    bp_palette_green_4: Rgba(0x4c90f0ff),
+    bp_palette_green_5: Rgba(0x8abbffff),
+    bp_palette_green_6: Rgba(0x99c4ffff),
+    bp_palette_light_gray_1: Rgba(0xd6d1dcff),
+    bp_palette_light_gray_2: Rgba(0xdfdbe4ff),
+    bp_palette_light_gray_3: Rgba(0xe8e5ecff),
+    bp_palette_light_gray_4: Rgba(0xefedf2ff),
+    bp_palette_light_gray_5: Rgba(0xf7f6f9ff),
+    bp_palette_orange_1: Rgba(0xa88d1aff),
+    bp_palette_orange_2: Rgba(0xc4a51fff),
+    bp_palette_orange_3: Rgba(0xdcbb2aff),
+    bp_palette_orange_4: Rgba(0xe6c935ff),
+    bp_palette_orange_5: Rgba(0xf0d455ff),
+    bp_palette_orange_6: Rgba(0xf6e28cff),
+    bp_palette_red_1: Rgba(0x8e292cff),
+    bp_palette_red_2: Rgba(0xac2f33ff),
+    bp_palette_red_3: Rgba(0xcd4246ff),
+    bp_palette_red_4: Rgba(0xe76a6eff),
+    bp_palette_red_5: Rgba(0xfa999cff),
+    bp_palette_red_6: Rgba(0xffa1a4ff),
+    bp_palette_white: Rgba(0xffffffff),
+    bp_surface_background_color_danger_active: Rgba(0x8e292cff),
+    bp_surface_background_color_danger_disabled: Rgba(0xe76a6eff),
+    bp_surface_background_color_danger_hover: Rgba(0xac2f33ff),
+    bp_surface_background_color_danger_rest: Rgba(0xcd4246ff),
+    bp_surface_background_color_default_active: Rgba(0x2e2638ff),
+    bp_surface_background_color_default_disabled: Rgba(0x1b1622ff),
+    bp_surface_background_color_default_hover: Rgba(0x241d2dff),
+    bp_surface_background_color_default_rest: Rgba(0x1b1622ff),
+    bp_surface_background_color_primary_active: Rgba(0x3b1578ff),
+    bp_surface_background_color_primary_disabled: Rgba(0x7c3aedff),
+    bp_surface_background_color_primary_hover: Rgba(0x4c1d95ff),
+    bp_surface_background_color_primary_rest: Rgba(0x5b21b6ff),
+    bp_surface_background_color_success_active: Rgba(0x184a90ff),
+    bp_surface_background_color_success_disabled: Rgba(0x4c90f0ff),
+    bp_surface_background_color_success_hover: Rgba(0x215db0ff),
+    bp_surface_background_color_success_rest: Rgba(0x2d72d2ff),
+    bp_surface_background_color_warning_active: Rgba(0xc4a51fff),
+    bp_surface_background_color_warning_disabled: Rgba(0xe6c935ff),
+    bp_surface_background_color_warning_hover: Rgba(0xe6c935ff),
+    bp_surface_background_color_warning_rest: Rgba(0xdcbb2aff),
+    bp_surface_border_color_default: Rgba(0xffffff24),
+    bp_surface_border_color_strong: Rgba(0xffffff3d),
+    bp_surface_border_radius: Px(2.0),
+    bp_surface_border_width: Px(1.0),
+    bp_surface_color_code: Rgba(0x14101a4d),
+    bp_surface_layer_color_danger: Rgba(0xcd42460d),
+    bp_surface_layer_color_default: Rgba(0x685e780d),
+    bp_surface_layer_color_primary: Rgba(0x5b21b60d),
+    bp_surface_layer_color_success: Rgba(0x2d72d20d),
+    bp_surface_layer_color_warning: Rgba(0xdcbb2a0d),
+    bp_surface_layer_danger: Rgba(0xcd42460d),
+    bp_surface_layer_default: Rgba(0x685e780d),
+    bp_surface_layer_opacity: 0.05,
+    bp_surface_layer_primary: Rgba(0x5b21b60d),
+    bp_surface_layer_success: Rgba(0x2d72d20d),
+    bp_surface_layer_warning: Rgba(0xdcbb2a0d),
     bp_surface_shadow_0: &[
         Shadow {
             inset: true,
@@ -714,7 +704,7 @@ pub const DARK: Tokens = Tokens {
             spread: Px(0.0),
             colour: Rgba(0x00000033),
         },
-    ], // 2 layers
+    ],
     bp_surface_shadow_1: &[
         Shadow {
             inset: true,
@@ -740,7 +730,7 @@ pub const DARK: Tokens = Tokens {
             spread: Px(-1.0),
             colour: Rgba(0x00000033),
         },
-    ], // 3 layers
+    ],
     bp_surface_shadow_2: &[
         Shadow {
             inset: true,
@@ -766,7 +756,7 @@ pub const DARK: Tokens = Tokens {
             spread: Px(-5.0),
             colour: Rgba(0x00000080),
         },
-    ], // 3 layers
+    ],
     bp_surface_shadow_3: &[
         Shadow {
             inset: true,
@@ -792,7 +782,7 @@ pub const DARK: Tokens = Tokens {
             spread: Px(-5.0),
             colour: Rgba(0x0000004d),
         },
-    ], // 3 layers
+    ],
     bp_surface_shadow_4: &[
         Shadow {
             inset: true,
@@ -810,150 +800,150 @@ pub const DARK: Tokens = Tokens {
             spread: Px(-12.0),
             colour: Rgba(0x000000d9),
         },
-    ], // 2 layers
-    bp_surface_spacing: Px(4.0),                            // 4px
-    bp_surface_z_index_0: 0.0,                              // 0
-    bp_surface_z_index_1: 10.0,                             // 10
-    bp_surface_z_index_2: 20.0,                             // 20
-    bp_surface_z_index_3: 30.0,                             // 30
-    bp_surface_z_index_4: 40.0,                             // 40
-    bp_typography_color_danger_active: Rgba(0xffa1a4ff),    // #ffa1a4
-    bp_typography_color_danger_disabled: Rgba(0xe76a6eff),  // #e76a6e
-    bp_typography_color_danger_hover: Rgba(0xfa999cff),     // #fa999c
-    bp_typography_color_danger_rest: Rgba(0xfa999cff),      // #fa999c
-    bp_typography_color_default_active: Rgba(0xefedf2ff),   // #efedf2
-    bp_typography_color_default_disabled: Rgba(0xa8a0b499), // #a8a0b4 at 60%
-    bp_typography_color_default_hover: Rgba(0xffffffff),    // #ffffff
-    bp_typography_color_default_rest: Rgba(0xf7f6f9ff),     // #f7f6f9
-    bp_typography_color_muted: Rgba(0xa8a0b4ff),            // #a8a0b4
-    bp_typography_color_primary_active: Rgba(0xc29bffff),   // #c29bff
-    bp_typography_color_primary_disabled: Rgba(0x7c3aedff), // #7c3aed
-    bp_typography_color_primary_hover: Rgba(0xa66bffff),    // #a66bff
-    bp_typography_color_primary_rest: Rgba(0xa66bffff),     // #a66bff
-    bp_typography_color_success_active: Rgba(0x99c4ffff),   // #99c4ff
-    bp_typography_color_success_disabled: Rgba(0x4c90f0ff), // #4c90f0
-    bp_typography_color_success_hover: Rgba(0x8abbffff),    // #8abbff
-    bp_typography_color_success_rest: Rgba(0x8abbffff),     // #8abbff
-    bp_typography_color_warning_active: Rgba(0xf6e28cff),   // #f6e28c
-    bp_typography_color_warning_disabled: Rgba(0xe6c935ff), // #e6c935
-    bp_typography_color_warning_hover: Rgba(0xf0d455ff),    // #f0d455
-    bp_typography_color_warning_rest: Rgba(0xf0d455ff),     // #f0d455
-    bp_typography_family_default: &["Archivo Variable", "Archivo", "system-ui", "sans-serif"], // Archivo Variable, Archivo, system-ui, sans-serif
-    bp_typography_family_mono: &["IBM Plex Mono", "ui-monospace", "monospace"], // IBM Plex Mono, ui-monospace, monospace
-    bp_typography_line_height_default: 1.28581,                                 // 1.28581
-    bp_typography_line_height_large: 1.5,                                       // 1.5
-    bp_typography_size_body_large: Px(16.0),                                    // 16px
-    bp_typography_size_body_medium: Px(13.0),                                   // 13px
-    bp_typography_size_body_small: Px(12.0),                                    // 12px
-    bp_typography_size_body_x_small: Px(10.0),                                  // 10px
-    bp_typography_size_code_large: Px(14.0),                                    // 14px
-    bp_typography_size_code_medium: Px(13.0),                                   // 13px
-    bp_typography_size_code_small: Px(12.0),                                    // 12px
-    bp_typography_size_heading_display: Px(46.0),                               // 46px
-    bp_typography_size_heading_large: Px(24.0),                                 // 24px
-    bp_typography_size_heading_medium: Px(20.0),                                // 20px
-    bp_typography_size_heading_small: Px(16.0),                                 // 16px
-    bp_typography_size_heading_x_large: Px(28.0),                               // 28px
-    bp_typography_weight_bold: 600.0,                                           // 600
-    bp_typography_weight_default: 400.0,                                        // 400
-    tm_accent_1: Rgba(0x3b1578ff),                                              // #3b1578
-    tm_accent_2: Rgba(0x4c1d95ff),                                              // #4c1d95
-    tm_accent_3: Rgba(0x5b21b6ff),                                              // #5b21b6
-    tm_accent_4: Rgba(0x7c3aedff),                                              // #7c3aed
-    tm_accent_5: Rgba(0xa66bffff),                                              // #a66bff
-    tm_accent_6: Rgba(0xc29bffff),                                              // #c29bff
-    tm_agent_bar: Px(12.0),                                                     // 12px
-    tm_agent_cell: Px(6.0),                                                     // 6px
-    tm_agent_cell_gap: Px(2.0),                                                 // 2px
-    tm_agent_col_activity: Px(160.0),                                           // 160px
-    tm_agent_col_context: Px(112.0),                                            // 112px
-    tm_agent_col_model: Px(88.0),                                               // 88px
-    tm_agent_col_name: Px(232.0),                                               // 232px
-    tm_agent_col_series: Px(152.0),                                             // 152px
-    tm_agent_col_state: Px(128.0),                                              // 128px
-    tm_agent_col_usage: Px(56.0),                                               // 56px
-    tm_agent_minute: Px(4.0),                                                   // 4px
-    tm_agent_minute_gap: Px(1.0),                                               // 1px
-    tm_attention: Rgba(0xff9e4aff),                                             // #ff9e4a
-    tm_backdrop: Rgba(0x14101ab3),                                              // #14101a at 70%
-    tm_board_col_empty: Px(32.0),                                               // 32px
-    tm_board_col_min: Px(146.0),                                                // 146px
-    tm_col_left_max: Px(480.0),                                                 // 480px
-    tm_col_left_medium: Px(260.0),                                              // 260px
-    tm_col_left_min: Px(200.0),                                                 // 200px
-    tm_col_left_narrow: Px(256.0),                                              // 256px
-    tm_col_left_wide: Px(300.0),                                                // 300px
-    tm_col_rail: Px(48.0),                                                      // 48px
-    tm_col_right_medium: Px(440.0),                                             // 440px
-    tm_col_right_narrow: Px(360.0),                                             // 360px
-    tm_col_right_wide: Px(520.0),                                               // 520px
-    tm_cut: Px(8.0),                                                            // 8px
-    tm_d_drift: Duration::from_millis(16000),                                   // 16000ms
-    tm_d_loop: Duration::from_millis(1200),                                     // 1200ms
-    tm_d_panel: Duration::from_millis(250),                                     // 250ms
-    tm_d_small: Duration::from_millis(200),                                     // 200ms
-    tm_d_stage: Duration::from_millis(350),                                     // 350ms
-    tm_d_stagger: Duration::from_millis(60),                                    // 60ms
-    tm_d_state: Duration::from_millis(100),                                     // 100ms
-    tm_d_toast: Duration::from_millis(5000),                                    // 5000ms
-    tm_dialog_wide: Px(720.0),                                                  // 720px
-    tm_dialog_widest: Px(1100.0),                                               // 1100px
-    tm_ease_in: Curve(0.3, 0.0, 1.0, 1.0), // cubic-bezier(0.3, 0, 1, 1)
-    tm_ease_linear: Curve(0.0, 0.0, 1.0, 1.0), // cubic-bezier(0, 0, 1, 1)
-    tm_ease_out: Curve(0.0, 0.0, 0.0, 1.0), // cubic-bezier(0, 0, 0, 1)
-    tm_ease_spatial: Curve(0.27, 1.06, 0.18, 1.0), // cubic-bezier(0.27, 1.06, 0.18, 1)
-    tm_ease_state: Curve(0.2, 0.0, 0.0, 1.0), // cubic-bezier(0.2, 0, 0, 1)
-    tm_edge: Rgba(0xffffff2e),             // #ffffff at 18%
-    tm_edge_grip: Px(6.0),                 // 6px
-    tm_edge_quiet: Rgba(0xffffff14),       // #ffffff at 8%
-    tm_font_code: &["IBM Plex Mono", "ui-monospace", "monospace"], // IBM Plex Mono, ui-monospace, monospace
-    tm_font_figure: &["Big Shoulders Display", "Archivo Variable", "sans-serif"], // Big Shoulders Display, Archivo Variable, sans-serif
-    tm_font_text: &["Archivo Variable", "Archivo", "system-ui", "sans-serif"], // Archivo Variable, Archivo, system-ui, sans-serif
-    tm_here_1: Rgba(0xec5151ff),                                               // #ec5151
-    tm_here_2: Rgba(0xeec551ff),                                               // #eec551
-    tm_here_3: Rgba(0x4feb74ff),                                               // #4feb74
-    tm_here_4: Rgba(0x4f74ebff),                                               // #4f74eb
-    tm_here_5: Rgba(0xa04beeff),                                               // #a04bee
-    tm_here_6: Rgba(0xee51c5ff),                                               // #ee51c5
-    tm_here_width: Px(1.5),                                                    // 1.5px
-    tm_issue_col_agent: Px(124.0),                                             // 124px
-    tm_issue_col_key: Px(96.0),                                                // 96px
-    tm_issue_col_milestone: Px(88.0),                                          // 88px
-    tm_issue_col_stage: Px(120.0),                                             // 120px
-    tm_issue_col_title_min: Px(272.0),                                         // 272px
-    tm_issue_col_title_narrow: Px(180.0),                                      // 180px
-    tm_issue_col_updated: Px(88.0),                                            // 88px
-    tm_label_width: Px(88.0),                                                  // 88px
-    tm_label_width_narrow: Px(60.0),                                           // 60px
-    tm_leading_page: 1.2,                                                      // 1.2
-    tm_leading_pane: 1.3,                                                      // 1.3
-    tm_meter_inline_width: Px(140.0),                                          // 140px
-    tm_nav_card_radius: Px(10.0),                                              // 10px
-    tm_nav_indent: Px(20.0),                                                   // 20px
-    tm_nav_line: Px(18.0),                                                     // 18px
-    tm_nav_link: Px(2.0),                                                      // 2px
-    tm_nav_mark: Px(7.0),                                                      // 7px
-    tm_nav_row_pad: Px(3.0),                                                   // 3px
-    tm_nav_row_radius: Px(6.0),                                                // 6px
-    tm_nav_tile_radius: Px(4.0),                                               // 4px
-    tm_needs_col_cost: Px(168.0),                                              // 168px
-    tm_needs_col_count: Px(96.0),                                              // 96px
-    tm_needs_col_deadline: Px(128.0),                                          // 128px
-    tm_project_1: Rgba(0x6191f0ff),                                            // #6191f0
-    tm_project_2: Rgba(0xdc6223ff),                                            // #dc6223
-    tm_project_3: Rgba(0x5e4af3ff),                                            // #5e4af3
-    tm_project_4: Rgba(0x399d60ff),                                            // #399d60
-    tm_project_5: Rgba(0xd9639aff),                                            // #d9639a
-    tm_project_ink: Rgba(0xffffffff),                                          // #ffffff
-    tm_project_rule: Px(1.5),                                                  // 1.5px
-    tm_project_tile: Px(18.0),                                                 // 18px
-    tm_rail_cell: Px(40.0),                                                    // 40px
-    tm_rise: Px(4.0),                                                          // 4px
-    tm_row_side: Px(26.0),                                                     // 26px
-    tm_screen_medium: Px(1300.0),                                              // 1300px
-    tm_screen_wide: Px(1600.0),                                                // 1600px
-    tm_selected_fill: Rgba(0x5b21b633),                                        // #5b21b6 at 20%
-    tm_selected_line: Rgba(0x5b21b6ff),                                        // #5b21b6
+    ],
+    bp_surface_spacing: Px(4.0),
+    bp_surface_z_index_0: 0.0,
+    bp_surface_z_index_1: 10.0,
+    bp_surface_z_index_2: 20.0,
+    bp_surface_z_index_3: 30.0,
+    bp_surface_z_index_4: 40.0,
+    bp_typography_color_danger_active: Rgba(0xffa1a4ff),
+    bp_typography_color_danger_disabled: Rgba(0xe76a6eff),
+    bp_typography_color_danger_hover: Rgba(0xfa999cff),
+    bp_typography_color_danger_rest: Rgba(0xfa999cff),
+    bp_typography_color_default_active: Rgba(0xefedf2ff),
+    bp_typography_color_default_disabled: Rgba(0xa8a0b499),
+    bp_typography_color_default_hover: Rgba(0xffffffff),
+    bp_typography_color_default_rest: Rgba(0xf7f6f9ff),
+    bp_typography_color_muted: Rgba(0xa8a0b4ff),
+    bp_typography_color_primary_active: Rgba(0xc29bffff),
+    bp_typography_color_primary_disabled: Rgba(0x7c3aedff),
+    bp_typography_color_primary_hover: Rgba(0xa66bffff),
+    bp_typography_color_primary_rest: Rgba(0xa66bffff),
+    bp_typography_color_success_active: Rgba(0x99c4ffff),
+    bp_typography_color_success_disabled: Rgba(0x4c90f0ff),
+    bp_typography_color_success_hover: Rgba(0x8abbffff),
+    bp_typography_color_success_rest: Rgba(0x8abbffff),
+    bp_typography_color_warning_active: Rgba(0xf6e28cff),
+    bp_typography_color_warning_disabled: Rgba(0xe6c935ff),
+    bp_typography_color_warning_hover: Rgba(0xf0d455ff),
+    bp_typography_color_warning_rest: Rgba(0xf0d455ff),
+    bp_typography_family_default: &["Archivo Variable", "Archivo", "system-ui", "sans-serif"],
+    bp_typography_family_mono: &["IBM Plex Mono", "ui-monospace", "monospace"],
+    bp_typography_line_height_default: 1.28581,
+    bp_typography_line_height_large: 1.5,
+    bp_typography_size_body_large: Px(16.0),
+    bp_typography_size_body_medium: Px(13.0),
+    bp_typography_size_body_small: Px(12.0),
+    bp_typography_size_body_x_small: Px(10.0),
+    bp_typography_size_code_large: Px(14.0),
+    bp_typography_size_code_medium: Px(13.0),
+    bp_typography_size_code_small: Px(12.0),
+    bp_typography_size_heading_display: Px(46.0),
+    bp_typography_size_heading_large: Px(24.0),
+    bp_typography_size_heading_medium: Px(20.0),
+    bp_typography_size_heading_small: Px(16.0),
+    bp_typography_size_heading_x_large: Px(28.0),
+    bp_typography_weight_bold: 600.0,
+    bp_typography_weight_default: 400.0,
+    tm_accent_1: Rgba(0x3b1578ff),
+    tm_accent_2: Rgba(0x4c1d95ff),
+    tm_accent_3: Rgba(0x5b21b6ff),
+    tm_accent_4: Rgba(0x7c3aedff),
+    tm_accent_5: Rgba(0xa66bffff),
+    tm_accent_6: Rgba(0xc29bffff),
+    tm_agent_bar: Px(12.0),
+    tm_agent_cell: Px(6.0),
+    tm_agent_cell_gap: Px(2.0),
+    tm_agent_col_activity: Px(160.0),
+    tm_agent_col_context: Px(112.0),
+    tm_agent_col_model: Px(88.0),
+    tm_agent_col_name: Px(232.0),
+    tm_agent_col_series: Px(152.0),
+    tm_agent_col_state: Px(128.0),
+    tm_agent_col_usage: Px(56.0),
+    tm_agent_minute: Px(4.0),
+    tm_agent_minute_gap: Px(1.0),
+    tm_attention: Rgba(0xff9e4aff),
+    tm_backdrop: Rgba(0x14101ab3),
+    tm_board_col_empty: Px(32.0),
+    tm_board_col_min: Px(146.0),
+    tm_col_left_max: Px(480.0),
+    tm_col_left_medium: Px(260.0),
+    tm_col_left_min: Px(200.0),
+    tm_col_left_narrow: Px(256.0),
+    tm_col_left_wide: Px(300.0),
+    tm_col_rail: Px(48.0),
+    tm_col_right_medium: Px(440.0),
+    tm_col_right_narrow: Px(360.0),
+    tm_col_right_wide: Px(520.0),
+    tm_cut: Px(8.0),
+    tm_d_drift: Duration::from_millis(16000),
+    tm_d_loop: Duration::from_millis(1200),
+    tm_d_panel: Duration::from_millis(250),
+    tm_d_small: Duration::from_millis(200),
+    tm_d_stage: Duration::from_millis(350),
+    tm_d_stagger: Duration::from_millis(60),
+    tm_d_state: Duration::from_millis(100),
+    tm_d_toast: Duration::from_millis(5000),
+    tm_dialog_wide: Px(720.0),
+    tm_dialog_widest: Px(1100.0),
+    tm_ease_in: Curve(0.3, 0.0, 1.0, 1.0),
+    tm_ease_linear: Curve(0.0, 0.0, 1.0, 1.0),
+    tm_ease_out: Curve(0.0, 0.0, 0.0, 1.0),
+    tm_ease_spatial: Curve(0.27, 1.06, 0.18, 1.0),
+    tm_ease_state: Curve(0.2, 0.0, 0.0, 1.0),
+    tm_edge: Rgba(0xffffff2e),
+    tm_edge_grip: Px(6.0),
+    tm_edge_quiet: Rgba(0xffffff14),
+    tm_font_code: &["IBM Plex Mono", "ui-monospace", "monospace"],
+    tm_font_figure: &["Big Shoulders Display", "Archivo Variable", "sans-serif"],
+    tm_font_text: &["Archivo Variable", "Archivo", "system-ui", "sans-serif"],
+    tm_here_1: Rgba(0xec5151ff),
+    tm_here_2: Rgba(0xeec551ff),
+    tm_here_3: Rgba(0x4feb74ff),
+    tm_here_4: Rgba(0x4f74ebff),
+    tm_here_5: Rgba(0xa04beeff),
+    tm_here_6: Rgba(0xee51c5ff),
+    tm_here_width: Px(1.5),
+    tm_issue_col_agent: Px(124.0),
+    tm_issue_col_key: Px(96.0),
+    tm_issue_col_milestone: Px(88.0),
+    tm_issue_col_stage: Px(120.0),
+    tm_issue_col_title_min: Px(272.0),
+    tm_issue_col_title_narrow: Px(180.0),
+    tm_issue_col_updated: Px(88.0),
+    tm_label_width: Px(88.0),
+    tm_label_width_narrow: Px(60.0),
+    tm_leading_page: 1.2,
+    tm_leading_pane: 1.3,
+    tm_meter_inline_width: Px(140.0),
+    tm_nav_card_radius: Px(10.0),
+    tm_nav_indent: Px(20.0),
+    tm_nav_line: Px(18.0),
+    tm_nav_link: Px(2.0),
+    tm_nav_mark: Px(7.0),
+    tm_nav_row_pad: Px(3.0),
+    tm_nav_row_radius: Px(6.0),
+    tm_nav_tile_radius: Px(4.0),
+    tm_needs_col_cost: Px(168.0),
+    tm_needs_col_count: Px(96.0),
+    tm_needs_col_deadline: Px(128.0),
+    tm_project_1: Rgba(0x6191f0ff),
+    tm_project_2: Rgba(0xdc6223ff),
+    tm_project_3: Rgba(0x5e4af3ff),
+    tm_project_4: Rgba(0x399d60ff),
+    tm_project_5: Rgba(0xd9639aff),
+    tm_project_ink: Rgba(0xffffffff),
+    tm_project_rule: Px(1.5),
+    tm_project_tile: Px(18.0),
+    tm_rail_cell: Px(40.0),
+    tm_rise: Px(4.0),
+    tm_row_side: Px(26.0),
+    tm_screen_medium: Px(1300.0),
+    tm_screen_wide: Px(1600.0),
+    tm_selected_fill: Rgba(0x5b21b633),
+    tm_selected_line: Rgba(0x5b21b6ff),
     tm_shadow_overlay: &[Shadow {
         inset: false,
         x: Px(0.0),
@@ -961,143 +951,143 @@ pub const DARK: Tokens = Tokens {
         blur: Px(0.0),
         spread: Px(1.0),
         colour: Rgba(0xffffff2e),
-    }], // 1 layer
-    tm_slide: Px(24.0),                                                        // 24px
-    tm_space_1: Px(2.0),                                                       // 2px
-    tm_space_2: Px(4.0),                                                       // 4px
-    tm_space_3: Px(6.0),                                                       // 6px
-    tm_space_4: Px(8.0),                                                       // 8px
-    tm_space_5: Px(12.0),                                                      // 12px
-    tm_space_6: Px(16.0),                                                      // 16px
-    tm_surface_hover: Rgba(0x241d2dff),                                        // #241d2d
-    tm_surface_page: Rgba(0x14101aff),                                         // #14101a
-    tm_surface_panel: Rgba(0x1b1622ff),                                        // #1b1622
-    tm_surface_raised: Rgba(0x2e2638ff),                                       // #2e2638
-    tm_surface_toast: Rgba(0x3a3146ff),                                        // #3a3146
-    tm_surface_toast_hover: Rgba(0x473d55ff),                                  // #473d55
-    tm_surface_tooltip: Rgba(0x473d55ff),                                      // #473d55
-    tm_text_body: Px(13.0),                                                    // 13px
-    tm_text_code: Px(12.0),                                                    // 12px
-    tm_text_page: Px(20.0),                                                    // 20px
-    tm_text_pane: Px(16.0),                                                    // 16px
-    tm_text_section: Px(14.0),                                                 // 14px
-    tm_text_small: Px(12.0),                                                   // 12px
-    tm_text_tiny: Px(11.0),                                                    // 11px
-    tm_weight_heading: 600.0,                                                  // 600
+    }],
+    tm_slide: Px(24.0),
+    tm_space_1: Px(2.0),
+    tm_space_2: Px(4.0),
+    tm_space_3: Px(6.0),
+    tm_space_4: Px(8.0),
+    tm_space_5: Px(12.0),
+    tm_space_6: Px(16.0),
+    tm_surface_hover: Rgba(0x241d2dff),
+    tm_surface_page: Rgba(0x14101aff),
+    tm_surface_panel: Rgba(0x1b1622ff),
+    tm_surface_raised: Rgba(0x2e2638ff),
+    tm_surface_toast: Rgba(0x3a3146ff),
+    tm_surface_toast_hover: Rgba(0x473d55ff),
+    tm_surface_tooltip: Rgba(0x473d55ff),
+    tm_text_body: Px(13.0),
+    tm_text_code: Px(12.0),
+    tm_text_page: Px(20.0),
+    tm_text_pane: Px(16.0),
+    tm_text_section: Px(14.0),
+    tm_text_small: Px(12.0),
+    tm_text_tiny: Px(11.0),
+    tm_weight_heading: 600.0,
     looks: &DARK_LOOKS,
 };
 
 /// The light theme.
 pub const LIGHT: Tokens = Tokens {
-    bp_emphasis_ease_bounce: Curve(0.54, 1.12, 0.38, 1.11), // cubic-bezier(0.54, 1.12, 0.38, 1.11)
-    bp_emphasis_ease_default: Curve(0.4, 1.0, 0.75, 0.9),   // cubic-bezier(0.4, 1, 0.75, 0.9)
-    bp_emphasis_focus_color: Rgba(0x5b21b6ff),              // #5b21b6
-    bp_emphasis_focus_offset: Px(2.0),                      // 2px
-    bp_emphasis_focus_width: Px(2.0),                       // 2px
-    bp_emphasis_motion_reduced: 0.0,                        // 0
-    bp_emphasis_transition_duration: Duration::from_millis(100), // 100ms
-    bp_intent_danger_active: Rgba(0x8e292cff),              // #8e292c
-    bp_intent_danger_disabled: Rgba(0xe76a6eff),            // #e76a6e
-    bp_intent_danger_foreground: Rgba(0xffffffff),          // #ffffff
-    bp_intent_danger_hover: Rgba(0xac2f33ff),               // #ac2f33
-    bp_intent_danger_rest: Rgba(0xcd4246ff),                // #cd4246
-    bp_intent_default_active: Rgba(0x3a3146ff),             // #3a3146
-    bp_intent_default_disabled: Rgba(0x8d849bff),           // #8d849b
-    bp_intent_default_foreground: Rgba(0xffffffff),         // #ffffff
-    bp_intent_default_hover: Rgba(0x473d55ff),              // #473d55
-    bp_intent_default_rest: Rgba(0x685e78ff),               // #685e78
-    bp_intent_primary_active: Rgba(0x3b1578ff),             // #3b1578
-    bp_intent_primary_disabled: Rgba(0x7c3aedff),           // #7c3aed
-    bp_intent_primary_foreground: Rgba(0xffffffff),         // #ffffff
-    bp_intent_primary_hover: Rgba(0x4c1d95ff),              // #4c1d95
-    bp_intent_primary_rest: Rgba(0x5b21b6ff),               // #5b21b6
-    bp_intent_success_active: Rgba(0x184a90ff),             // #184a90
-    bp_intent_success_disabled: Rgba(0x4c90f0ff),           // #4c90f0
-    bp_intent_success_foreground: Rgba(0xffffffff),         // #ffffff
-    bp_intent_success_hover: Rgba(0x215db0ff),              // #215db0
-    bp_intent_success_rest: Rgba(0x2d72d2ff),               // #2d72d2
-    bp_intent_warning_active: Rgba(0x7a5e00ff),             // #7a5e00
-    bp_intent_warning_disabled: Rgba(0xe6c935ff),           // #e6c935
-    bp_intent_warning_foreground: Rgba(0x14101aff),         // #14101a
-    bp_intent_warning_hover: Rgba(0xe6c935ff),              // #e6c935
-    bp_intent_warning_rest: Rgba(0xdcbb2aff),               // #dcbb2a
-    bp_palette_black: Rgba(0x14101aff),                     // #14101a
-    bp_palette_blue_1: Rgba(0x3b1578ff),                    // #3b1578
-    bp_palette_blue_2: Rgba(0x4c1d95ff),                    // #4c1d95
-    bp_palette_blue_3: Rgba(0x5b21b6ff),                    // #5b21b6
-    bp_palette_blue_4: Rgba(0x7c3aedff),                    // #7c3aed
-    bp_palette_blue_5: Rgba(0xa66bffff),                    // #a66bff
-    bp_palette_blue_6: Rgba(0xc29bffff),                    // #c29bff
-    bp_palette_dark_gray_1: Rgba(0x1b1622ff),               // #1b1622
-    bp_palette_dark_gray_2: Rgba(0x241d2dff),               // #241d2d
-    bp_palette_dark_gray_3: Rgba(0x2e2638ff),               // #2e2638
-    bp_palette_dark_gray_4: Rgba(0x3a3146ff),               // #3a3146
-    bp_palette_dark_gray_5: Rgba(0x473d55ff),               // #473d55
-    bp_palette_gray_1: Rgba(0x685e78ff),                    // #685e78
-    bp_palette_gray_2: Rgba(0x7a7089ff),                    // #7a7089
-    bp_palette_gray_3: Rgba(0x8d849bff),                    // #8d849b
-    bp_palette_gray_4: Rgba(0xa8a0b4ff),                    // #a8a0b4
-    bp_palette_gray_5: Rgba(0xbdb6c7ff),                    // #bdb6c7
-    bp_palette_green_1: Rgba(0x184a90ff),                   // #184a90
-    bp_palette_green_2: Rgba(0x215db0ff),                   // #215db0
-    bp_palette_green_3: Rgba(0x2d72d2ff),                   // #2d72d2
-    bp_palette_green_4: Rgba(0x4c90f0ff),                   // #4c90f0
-    bp_palette_green_5: Rgba(0x8abbffff),                   // #8abbff
-    bp_palette_green_6: Rgba(0x99c4ffff),                   // #99c4ff
-    bp_palette_light_gray_1: Rgba(0xd6d1dcff),              // #d6d1dc
-    bp_palette_light_gray_2: Rgba(0xdfdbe4ff),              // #dfdbe4
-    bp_palette_light_gray_3: Rgba(0xe8e5ecff),              // #e8e5ec
-    bp_palette_light_gray_4: Rgba(0xefedf2ff),              // #efedf2
-    bp_palette_light_gray_5: Rgba(0xf7f6f9ff),              // #f7f6f9
-    bp_palette_orange_1: Rgba(0x6b5200ff),                  // #6b5200
-    bp_palette_orange_2: Rgba(0x7a5e00ff),                  // #7a5e00
-    bp_palette_orange_3: Rgba(0xdcbb2aff),                  // #dcbb2a
-    bp_palette_orange_4: Rgba(0xe6c935ff),                  // #e6c935
-    bp_palette_orange_5: Rgba(0xf0d455ff),                  // #f0d455
-    bp_palette_orange_6: Rgba(0xf6e28cff),                  // #f6e28c
-    bp_palette_red_1: Rgba(0x8e292cff),                     // #8e292c
-    bp_palette_red_2: Rgba(0xac2f33ff),                     // #ac2f33
-    bp_palette_red_3: Rgba(0xcd4246ff),                     // #cd4246
-    bp_palette_red_4: Rgba(0xe76a6eff),                     // #e76a6e
-    bp_palette_red_5: Rgba(0xfa999cff),                     // #fa999c
-    bp_palette_red_6: Rgba(0xffa1a4ff),                     // #ffa1a4
-    bp_palette_white: Rgba(0xffffffff),                     // #ffffff
-    bp_surface_background_color_danger_active: Rgba(0x8e292cff), // #8e292c
-    bp_surface_background_color_danger_disabled: Rgba(0xe76a6eff), // #e76a6e
-    bp_surface_background_color_danger_hover: Rgba(0xac2f33ff), // #ac2f33
-    bp_surface_background_color_danger_rest: Rgba(0xcd4246ff), // #cd4246
-    bp_surface_background_color_default_active: Rgba(0xe8e5ecff), // #e8e5ec
-    bp_surface_background_color_default_disabled: Rgba(0xf7f6f9ff), // #f7f6f9
-    bp_surface_background_color_default_hover: Rgba(0xf7f6f9ff), // #f7f6f9
-    bp_surface_background_color_default_rest: Rgba(0xffffffff), // #ffffff
-    bp_surface_background_color_primary_active: Rgba(0x3b1578ff), // #3b1578
-    bp_surface_background_color_primary_disabled: Rgba(0x7c3aedff), // #7c3aed
-    bp_surface_background_color_primary_hover: Rgba(0x4c1d95ff), // #4c1d95
-    bp_surface_background_color_primary_rest: Rgba(0x5b21b6ff), // #5b21b6
-    bp_surface_background_color_success_active: Rgba(0x184a90ff), // #184a90
-    bp_surface_background_color_success_disabled: Rgba(0x4c90f0ff), // #4c90f0
-    bp_surface_background_color_success_hover: Rgba(0x215db0ff), // #215db0
-    bp_surface_background_color_success_rest: Rgba(0x2d72d2ff), // #2d72d2
-    bp_surface_background_color_warning_active: Rgba(0x7a5e00ff), // #7a5e00
-    bp_surface_background_color_warning_disabled: Rgba(0xe6c935ff), // #e6c935
-    bp_surface_background_color_warning_hover: Rgba(0xe6c935ff), // #e6c935
-    bp_surface_background_color_warning_rest: Rgba(0xdcbb2aff), // #dcbb2a
-    bp_surface_border_color_default: Rgba(0x14101a24),      // #14101a at 14%
-    bp_surface_border_color_strong: Rgba(0x14101a3d),       // #14101a at 24%
-    bp_surface_border_radius: Px(2.0),                      // 2px
-    bp_surface_border_width: Px(1.0),                       // 1px
-    bp_surface_color_code: Rgba(0xffffffb3),                // #ffffff at 70%
-    bp_surface_layer_color_danger: Rgba(0xcd42460d),        // #cd4246 at 5%
-    bp_surface_layer_color_default: Rgba(0x685e780d),       // #685e78 at 5%
-    bp_surface_layer_color_primary: Rgba(0x5b21b60d),       // #5b21b6 at 5%
-    bp_surface_layer_color_success: Rgba(0x2d72d20d),       // #2d72d2 at 5%
-    bp_surface_layer_color_warning: Rgba(0xdcbb2a0d),       // #dcbb2a at 5%
-    bp_surface_layer_danger: Rgba(0xcd42460d),              // #cd4246 at 5%
-    bp_surface_layer_default: Rgba(0x685e780d),             // #685e78 at 5%
-    bp_surface_layer_opacity: 0.05,                         // 0.05
-    bp_surface_layer_primary: Rgba(0x5b21b60d),             // #5b21b6 at 5%
-    bp_surface_layer_success: Rgba(0x2d72d20d),             // #2d72d2 at 5%
-    bp_surface_layer_warning: Rgba(0xdcbb2a0d),             // #dcbb2a at 5%
+    bp_emphasis_ease_bounce: Curve(0.54, 1.12, 0.38, 1.11),
+    bp_emphasis_ease_default: Curve(0.4, 1.0, 0.75, 0.9),
+    bp_emphasis_focus_color: Rgba(0x5b21b6ff),
+    bp_emphasis_focus_offset: Px(2.0),
+    bp_emphasis_focus_width: Px(2.0),
+    bp_emphasis_motion_reduced: 0.0,
+    bp_emphasis_transition_duration: Duration::from_millis(100),
+    bp_intent_danger_active: Rgba(0x8e292cff),
+    bp_intent_danger_disabled: Rgba(0xe76a6eff),
+    bp_intent_danger_foreground: Rgba(0xffffffff),
+    bp_intent_danger_hover: Rgba(0xac2f33ff),
+    bp_intent_danger_rest: Rgba(0xcd4246ff),
+    bp_intent_default_active: Rgba(0x3a3146ff),
+    bp_intent_default_disabled: Rgba(0x8d849bff),
+    bp_intent_default_foreground: Rgba(0xffffffff),
+    bp_intent_default_hover: Rgba(0x473d55ff),
+    bp_intent_default_rest: Rgba(0x685e78ff),
+    bp_intent_primary_active: Rgba(0x3b1578ff),
+    bp_intent_primary_disabled: Rgba(0x7c3aedff),
+    bp_intent_primary_foreground: Rgba(0xffffffff),
+    bp_intent_primary_hover: Rgba(0x4c1d95ff),
+    bp_intent_primary_rest: Rgba(0x5b21b6ff),
+    bp_intent_success_active: Rgba(0x184a90ff),
+    bp_intent_success_disabled: Rgba(0x4c90f0ff),
+    bp_intent_success_foreground: Rgba(0xffffffff),
+    bp_intent_success_hover: Rgba(0x215db0ff),
+    bp_intent_success_rest: Rgba(0x2d72d2ff),
+    bp_intent_warning_active: Rgba(0x7a5e00ff),
+    bp_intent_warning_disabled: Rgba(0xe6c935ff),
+    bp_intent_warning_foreground: Rgba(0x14101aff),
+    bp_intent_warning_hover: Rgba(0xe6c935ff),
+    bp_intent_warning_rest: Rgba(0xdcbb2aff),
+    bp_palette_black: Rgba(0x14101aff),
+    bp_palette_blue_1: Rgba(0x3b1578ff),
+    bp_palette_blue_2: Rgba(0x4c1d95ff),
+    bp_palette_blue_3: Rgba(0x5b21b6ff),
+    bp_palette_blue_4: Rgba(0x7c3aedff),
+    bp_palette_blue_5: Rgba(0xa66bffff),
+    bp_palette_blue_6: Rgba(0xc29bffff),
+    bp_palette_dark_gray_1: Rgba(0x1b1622ff),
+    bp_palette_dark_gray_2: Rgba(0x241d2dff),
+    bp_palette_dark_gray_3: Rgba(0x2e2638ff),
+    bp_palette_dark_gray_4: Rgba(0x3a3146ff),
+    bp_palette_dark_gray_5: Rgba(0x473d55ff),
+    bp_palette_gray_1: Rgba(0x685e78ff),
+    bp_palette_gray_2: Rgba(0x7a7089ff),
+    bp_palette_gray_3: Rgba(0x8d849bff),
+    bp_palette_gray_4: Rgba(0xa8a0b4ff),
+    bp_palette_gray_5: Rgba(0xbdb6c7ff),
+    bp_palette_green_1: Rgba(0x184a90ff),
+    bp_palette_green_2: Rgba(0x215db0ff),
+    bp_palette_green_3: Rgba(0x2d72d2ff),
+    bp_palette_green_4: Rgba(0x4c90f0ff),
+    bp_palette_green_5: Rgba(0x8abbffff),
+    bp_palette_green_6: Rgba(0x99c4ffff),
+    bp_palette_light_gray_1: Rgba(0xd6d1dcff),
+    bp_palette_light_gray_2: Rgba(0xdfdbe4ff),
+    bp_palette_light_gray_3: Rgba(0xe8e5ecff),
+    bp_palette_light_gray_4: Rgba(0xefedf2ff),
+    bp_palette_light_gray_5: Rgba(0xf7f6f9ff),
+    bp_palette_orange_1: Rgba(0x6b5200ff),
+    bp_palette_orange_2: Rgba(0x7a5e00ff),
+    bp_palette_orange_3: Rgba(0xdcbb2aff),
+    bp_palette_orange_4: Rgba(0xe6c935ff),
+    bp_palette_orange_5: Rgba(0xf0d455ff),
+    bp_palette_orange_6: Rgba(0xf6e28cff),
+    bp_palette_red_1: Rgba(0x8e292cff),
+    bp_palette_red_2: Rgba(0xac2f33ff),
+    bp_palette_red_3: Rgba(0xcd4246ff),
+    bp_palette_red_4: Rgba(0xe76a6eff),
+    bp_palette_red_5: Rgba(0xfa999cff),
+    bp_palette_red_6: Rgba(0xffa1a4ff),
+    bp_palette_white: Rgba(0xffffffff),
+    bp_surface_background_color_danger_active: Rgba(0x8e292cff),
+    bp_surface_background_color_danger_disabled: Rgba(0xe76a6eff),
+    bp_surface_background_color_danger_hover: Rgba(0xac2f33ff),
+    bp_surface_background_color_danger_rest: Rgba(0xcd4246ff),
+    bp_surface_background_color_default_active: Rgba(0xe8e5ecff),
+    bp_surface_background_color_default_disabled: Rgba(0xf7f6f9ff),
+    bp_surface_background_color_default_hover: Rgba(0xf7f6f9ff),
+    bp_surface_background_color_default_rest: Rgba(0xffffffff),
+    bp_surface_background_color_primary_active: Rgba(0x3b1578ff),
+    bp_surface_background_color_primary_disabled: Rgba(0x7c3aedff),
+    bp_surface_background_color_primary_hover: Rgba(0x4c1d95ff),
+    bp_surface_background_color_primary_rest: Rgba(0x5b21b6ff),
+    bp_surface_background_color_success_active: Rgba(0x184a90ff),
+    bp_surface_background_color_success_disabled: Rgba(0x4c90f0ff),
+    bp_surface_background_color_success_hover: Rgba(0x215db0ff),
+    bp_surface_background_color_success_rest: Rgba(0x2d72d2ff),
+    bp_surface_background_color_warning_active: Rgba(0x7a5e00ff),
+    bp_surface_background_color_warning_disabled: Rgba(0xe6c935ff),
+    bp_surface_background_color_warning_hover: Rgba(0xe6c935ff),
+    bp_surface_background_color_warning_rest: Rgba(0xdcbb2aff),
+    bp_surface_border_color_default: Rgba(0x14101a24),
+    bp_surface_border_color_strong: Rgba(0x14101a3d),
+    bp_surface_border_radius: Px(2.0),
+    bp_surface_border_width: Px(1.0),
+    bp_surface_color_code: Rgba(0xffffffb3),
+    bp_surface_layer_color_danger: Rgba(0xcd42460d),
+    bp_surface_layer_color_default: Rgba(0x685e780d),
+    bp_surface_layer_color_primary: Rgba(0x5b21b60d),
+    bp_surface_layer_color_success: Rgba(0x2d72d20d),
+    bp_surface_layer_color_warning: Rgba(0xdcbb2a0d),
+    bp_surface_layer_danger: Rgba(0xcd42460d),
+    bp_surface_layer_default: Rgba(0x685e780d),
+    bp_surface_layer_opacity: 0.05,
+    bp_surface_layer_primary: Rgba(0x5b21b60d),
+    bp_surface_layer_success: Rgba(0x2d72d20d),
+    bp_surface_layer_warning: Rgba(0xdcbb2a0d),
     bp_surface_shadow_0: &[
         Shadow {
             inset: false,
@@ -1115,7 +1105,7 @@ pub const LIGHT: Tokens = Tokens {
             spread: Px(0.0),
             colour: Rgba(0x00000005),
         },
-    ], // 2 layers
+    ],
     bp_surface_shadow_1: &[
         Shadow {
             inset: false,
@@ -1141,7 +1131,7 @@ pub const LIGHT: Tokens = Tokens {
             spread: Px(-1.0),
             colour: Rgba(0x0000001a),
         },
-    ], // 3 layers
+    ],
     bp_surface_shadow_2: &[
         Shadow {
             inset: false,
@@ -1167,7 +1157,7 @@ pub const LIGHT: Tokens = Tokens {
             spread: Px(-3.0),
             colour: Rgba(0x0000001a),
         },
-    ], // 3 layers
+    ],
     bp_surface_shadow_3: &[
         Shadow {
             inset: false,
@@ -1193,7 +1183,7 @@ pub const LIGHT: Tokens = Tokens {
             spread: Px(-3.0),
             colour: Rgba(0x0000001a),
         },
-    ], // 3 layers
+    ],
     bp_surface_shadow_4: &[
         Shadow {
             inset: false,
@@ -1211,150 +1201,150 @@ pub const LIGHT: Tokens = Tokens {
             spread: Px(-12.0),
             colour: Rgba(0x0000004d),
         },
-    ], // 2 layers
-    bp_surface_spacing: Px(4.0),                            // 4px
-    bp_surface_z_index_0: 0.0,                              // 0
-    bp_surface_z_index_1: 10.0,                             // 10
-    bp_surface_z_index_2: 20.0,                             // 20
-    bp_surface_z_index_3: 30.0,                             // 30
-    bp_surface_z_index_4: 40.0,                             // 40
-    bp_typography_color_danger_active: Rgba(0x8e292cff),    // #8e292c
-    bp_typography_color_danger_disabled: Rgba(0xe76a6eff),  // #e76a6e
-    bp_typography_color_danger_hover: Rgba(0xac2f33ff),     // #ac2f33
-    bp_typography_color_danger_rest: Rgba(0xac2f33ff),      // #ac2f33
-    bp_typography_color_default_active: Rgba(0x241d2dff),   // #241d2d
-    bp_typography_color_default_disabled: Rgba(0x685e7899), // #685e78 at 60%
-    bp_typography_color_default_hover: Rgba(0x14101aff),    // #14101a
-    bp_typography_color_default_rest: Rgba(0x1b1622ff),     // #1b1622
-    bp_typography_color_muted: Rgba(0x685e78ff),            // #685e78
-    bp_typography_color_primary_active: Rgba(0x3b1578ff),   // #3b1578
-    bp_typography_color_primary_disabled: Rgba(0x7c3aedff), // #7c3aed
-    bp_typography_color_primary_hover: Rgba(0x4c1d95ff),    // #4c1d95
-    bp_typography_color_primary_rest: Rgba(0x4c1d95ff),     // #4c1d95
-    bp_typography_color_success_active: Rgba(0x184a90ff),   // #184a90
-    bp_typography_color_success_disabled: Rgba(0x4c90f0ff), // #4c90f0
-    bp_typography_color_success_hover: Rgba(0x215db0ff),    // #215db0
-    bp_typography_color_success_rest: Rgba(0x215db0ff),     // #215db0
-    bp_typography_color_warning_active: Rgba(0x6b5200ff),   // #6b5200
-    bp_typography_color_warning_disabled: Rgba(0xe6c935ff), // #e6c935
-    bp_typography_color_warning_hover: Rgba(0x7a5e00ff),    // #7a5e00
-    bp_typography_color_warning_rest: Rgba(0x7a5e00ff),     // #7a5e00
-    bp_typography_family_default: &["Archivo Variable", "Archivo", "system-ui", "sans-serif"], // Archivo Variable, Archivo, system-ui, sans-serif
-    bp_typography_family_mono: &["IBM Plex Mono", "ui-monospace", "monospace"], // IBM Plex Mono, ui-monospace, monospace
-    bp_typography_line_height_default: 1.28581,                                 // 1.28581
-    bp_typography_line_height_large: 1.5,                                       // 1.5
-    bp_typography_size_body_large: Px(16.0),                                    // 16px
-    bp_typography_size_body_medium: Px(13.0),                                   // 13px
-    bp_typography_size_body_small: Px(12.0),                                    // 12px
-    bp_typography_size_body_x_small: Px(10.0),                                  // 10px
-    bp_typography_size_code_large: Px(14.0),                                    // 14px
-    bp_typography_size_code_medium: Px(13.0),                                   // 13px
-    bp_typography_size_code_small: Px(12.0),                                    // 12px
-    bp_typography_size_heading_display: Px(46.0),                               // 46px
-    bp_typography_size_heading_large: Px(24.0),                                 // 24px
-    bp_typography_size_heading_medium: Px(20.0),                                // 20px
-    bp_typography_size_heading_small: Px(16.0),                                 // 16px
-    bp_typography_size_heading_x_large: Px(28.0),                               // 28px
-    bp_typography_weight_bold: 600.0,                                           // 600
-    bp_typography_weight_default: 400.0,                                        // 400
-    tm_accent_1: Rgba(0x3b1578ff),                                              // #3b1578
-    tm_accent_2: Rgba(0x4c1d95ff),                                              // #4c1d95
-    tm_accent_3: Rgba(0x5b21b6ff),                                              // #5b21b6
-    tm_accent_4: Rgba(0x7c3aedff),                                              // #7c3aed
-    tm_accent_5: Rgba(0xa66bffff),                                              // #a66bff
-    tm_accent_6: Rgba(0xc29bffff),                                              // #c29bff
-    tm_agent_bar: Px(12.0),                                                     // 12px
-    tm_agent_cell: Px(6.0),                                                     // 6px
-    tm_agent_cell_gap: Px(2.0),                                                 // 2px
-    tm_agent_col_activity: Px(160.0),                                           // 160px
-    tm_agent_col_context: Px(112.0),                                            // 112px
-    tm_agent_col_model: Px(88.0),                                               // 88px
-    tm_agent_col_name: Px(232.0),                                               // 232px
-    tm_agent_col_series: Px(152.0),                                             // 152px
-    tm_agent_col_state: Px(128.0),                                              // 128px
-    tm_agent_col_usage: Px(56.0),                                               // 56px
-    tm_agent_minute: Px(4.0),                                                   // 4px
-    tm_agent_minute_gap: Px(1.0),                                               // 1px
-    tm_attention: Rgba(0xbf330cff),                                             // #bf330c
-    tm_backdrop: Rgba(0x1b16223d),                                              // #1b1622 at 24%
-    tm_board_col_empty: Px(32.0),                                               // 32px
-    tm_board_col_min: Px(146.0),                                                // 146px
-    tm_col_left_max: Px(480.0),                                                 // 480px
-    tm_col_left_medium: Px(260.0),                                              // 260px
-    tm_col_left_min: Px(200.0),                                                 // 200px
-    tm_col_left_narrow: Px(256.0),                                              // 256px
-    tm_col_left_wide: Px(300.0),                                                // 300px
-    tm_col_rail: Px(48.0),                                                      // 48px
-    tm_col_right_medium: Px(440.0),                                             // 440px
-    tm_col_right_narrow: Px(360.0),                                             // 360px
-    tm_col_right_wide: Px(520.0),                                               // 520px
-    tm_cut: Px(8.0),                                                            // 8px
-    tm_d_drift: Duration::from_millis(16000),                                   // 16000ms
-    tm_d_loop: Duration::from_millis(1200),                                     // 1200ms
-    tm_d_panel: Duration::from_millis(250),                                     // 250ms
-    tm_d_small: Duration::from_millis(200),                                     // 200ms
-    tm_d_stage: Duration::from_millis(350),                                     // 350ms
-    tm_d_stagger: Duration::from_millis(60),                                    // 60ms
-    tm_d_state: Duration::from_millis(100),                                     // 100ms
-    tm_d_toast: Duration::from_millis(5000),                                    // 5000ms
-    tm_dialog_wide: Px(720.0),                                                  // 720px
-    tm_dialog_widest: Px(1100.0),                                               // 1100px
-    tm_ease_in: Curve(0.3, 0.0, 1.0, 1.0), // cubic-bezier(0.3, 0, 1, 1)
-    tm_ease_linear: Curve(0.0, 0.0, 1.0, 1.0), // cubic-bezier(0, 0, 1, 1)
-    tm_ease_out: Curve(0.0, 0.0, 0.0, 1.0), // cubic-bezier(0, 0, 0, 1)
-    tm_ease_spatial: Curve(0.27, 1.06, 0.18, 1.0), // cubic-bezier(0.27, 1.06, 0.18, 1)
-    tm_ease_state: Curve(0.2, 0.0, 0.0, 1.0), // cubic-bezier(0.2, 0, 0, 1)
-    tm_edge: Rgba(0x14101a2e),             // #14101a at 18%
-    tm_edge_grip: Px(6.0),                 // 6px
-    tm_edge_quiet: Rgba(0x14101a14),       // #14101a at 8%
-    tm_font_code: &["IBM Plex Mono", "ui-monospace", "monospace"], // IBM Plex Mono, ui-monospace, monospace
-    tm_font_figure: &["Big Shoulders Display", "Archivo Variable", "sans-serif"], // Big Shoulders Display, Archivo Variable, sans-serif
-    tm_font_text: &["Archivo Variable", "Archivo", "system-ui", "sans-serif"], // Archivo Variable, Archivo, system-ui, sans-serif
-    tm_here_1: Rgba(0xd93636ff),                                               // #d93636
-    tm_here_2: Rgba(0xe8590cff),                                               // #e8590c
-    tm_here_3: Rgba(0x1f9348ff),                                               // #1f9348
-    tm_here_4: Rgba(0x2f5fe0ff),                                               // #2f5fe0
-    tm_here_5: Rgba(0x7b3fe0ff),                                               // #7b3fe0
-    tm_here_6: Rgba(0xc42d9aff),                                               // #c42d9a
-    tm_here_width: Px(1.5),                                                    // 1.5px
-    tm_issue_col_agent: Px(124.0),                                             // 124px
-    tm_issue_col_key: Px(96.0),                                                // 96px
-    tm_issue_col_milestone: Px(88.0),                                          // 88px
-    tm_issue_col_stage: Px(120.0),                                             // 120px
-    tm_issue_col_title_min: Px(272.0),                                         // 272px
-    tm_issue_col_title_narrow: Px(180.0),                                      // 180px
-    tm_issue_col_updated: Px(88.0),                                            // 88px
-    tm_label_width: Px(88.0),                                                  // 88px
-    tm_label_width_narrow: Px(60.0),                                           // 60px
-    tm_leading_page: 1.2,                                                      // 1.2
-    tm_leading_pane: 1.3,                                                      // 1.3
-    tm_meter_inline_width: Px(140.0),                                          // 140px
-    tm_nav_card_radius: Px(10.0),                                              // 10px
-    tm_nav_indent: Px(20.0),                                                   // 20px
-    tm_nav_line: Px(18.0),                                                     // 18px
-    tm_nav_link: Px(2.0),                                                      // 2px
-    tm_nav_mark: Px(7.0),                                                      // 7px
-    tm_nav_row_pad: Px(3.0),                                                   // 3px
-    tm_nav_row_radius: Px(6.0),                                                // 6px
-    tm_nav_tile_radius: Px(4.0),                                               // 4px
-    tm_needs_col_cost: Px(168.0),                                              // 168px
-    tm_needs_col_count: Px(96.0),                                              // 96px
-    tm_needs_col_deadline: Px(128.0),                                          // 128px
-    tm_project_1: Rgba(0x6191f0ff),                                            // #6191f0
-    tm_project_2: Rgba(0xdc6223ff),                                            // #dc6223
-    tm_project_3: Rgba(0x5e4af3ff),                                            // #5e4af3
-    tm_project_4: Rgba(0x399d60ff),                                            // #399d60
-    tm_project_5: Rgba(0xd9639aff),                                            // #d9639a
-    tm_project_ink: Rgba(0xffffffff),                                          // #ffffff
-    tm_project_rule: Px(1.5),                                                  // 1.5px
-    tm_project_tile: Px(18.0),                                                 // 18px
-    tm_rail_cell: Px(40.0),                                                    // 40px
-    tm_rise: Px(4.0),                                                          // 4px
-    tm_row_side: Px(26.0),                                                     // 26px
-    tm_screen_medium: Px(1300.0),                                              // 1300px
-    tm_screen_wide: Px(1600.0),                                                // 1600px
-    tm_selected_fill: Rgba(0x5b21b61f),                                        // #5b21b6 at 12%
-    tm_selected_line: Rgba(0x5b21b6ff),                                        // #5b21b6
+    ],
+    bp_surface_spacing: Px(4.0),
+    bp_surface_z_index_0: 0.0,
+    bp_surface_z_index_1: 10.0,
+    bp_surface_z_index_2: 20.0,
+    bp_surface_z_index_3: 30.0,
+    bp_surface_z_index_4: 40.0,
+    bp_typography_color_danger_active: Rgba(0x8e292cff),
+    bp_typography_color_danger_disabled: Rgba(0xe76a6eff),
+    bp_typography_color_danger_hover: Rgba(0xac2f33ff),
+    bp_typography_color_danger_rest: Rgba(0xac2f33ff),
+    bp_typography_color_default_active: Rgba(0x241d2dff),
+    bp_typography_color_default_disabled: Rgba(0x685e7899),
+    bp_typography_color_default_hover: Rgba(0x14101aff),
+    bp_typography_color_default_rest: Rgba(0x1b1622ff),
+    bp_typography_color_muted: Rgba(0x685e78ff),
+    bp_typography_color_primary_active: Rgba(0x3b1578ff),
+    bp_typography_color_primary_disabled: Rgba(0x7c3aedff),
+    bp_typography_color_primary_hover: Rgba(0x4c1d95ff),
+    bp_typography_color_primary_rest: Rgba(0x4c1d95ff),
+    bp_typography_color_success_active: Rgba(0x184a90ff),
+    bp_typography_color_success_disabled: Rgba(0x4c90f0ff),
+    bp_typography_color_success_hover: Rgba(0x215db0ff),
+    bp_typography_color_success_rest: Rgba(0x215db0ff),
+    bp_typography_color_warning_active: Rgba(0x6b5200ff),
+    bp_typography_color_warning_disabled: Rgba(0xe6c935ff),
+    bp_typography_color_warning_hover: Rgba(0x7a5e00ff),
+    bp_typography_color_warning_rest: Rgba(0x7a5e00ff),
+    bp_typography_family_default: &["Archivo Variable", "Archivo", "system-ui", "sans-serif"],
+    bp_typography_family_mono: &["IBM Plex Mono", "ui-monospace", "monospace"],
+    bp_typography_line_height_default: 1.28581,
+    bp_typography_line_height_large: 1.5,
+    bp_typography_size_body_large: Px(16.0),
+    bp_typography_size_body_medium: Px(13.0),
+    bp_typography_size_body_small: Px(12.0),
+    bp_typography_size_body_x_small: Px(10.0),
+    bp_typography_size_code_large: Px(14.0),
+    bp_typography_size_code_medium: Px(13.0),
+    bp_typography_size_code_small: Px(12.0),
+    bp_typography_size_heading_display: Px(46.0),
+    bp_typography_size_heading_large: Px(24.0),
+    bp_typography_size_heading_medium: Px(20.0),
+    bp_typography_size_heading_small: Px(16.0),
+    bp_typography_size_heading_x_large: Px(28.0),
+    bp_typography_weight_bold: 600.0,
+    bp_typography_weight_default: 400.0,
+    tm_accent_1: Rgba(0x3b1578ff),
+    tm_accent_2: Rgba(0x4c1d95ff),
+    tm_accent_3: Rgba(0x5b21b6ff),
+    tm_accent_4: Rgba(0x7c3aedff),
+    tm_accent_5: Rgba(0xa66bffff),
+    tm_accent_6: Rgba(0xc29bffff),
+    tm_agent_bar: Px(12.0),
+    tm_agent_cell: Px(6.0),
+    tm_agent_cell_gap: Px(2.0),
+    tm_agent_col_activity: Px(160.0),
+    tm_agent_col_context: Px(112.0),
+    tm_agent_col_model: Px(88.0),
+    tm_agent_col_name: Px(232.0),
+    tm_agent_col_series: Px(152.0),
+    tm_agent_col_state: Px(128.0),
+    tm_agent_col_usage: Px(56.0),
+    tm_agent_minute: Px(4.0),
+    tm_agent_minute_gap: Px(1.0),
+    tm_attention: Rgba(0xbf330cff),
+    tm_backdrop: Rgba(0x1b16223d),
+    tm_board_col_empty: Px(32.0),
+    tm_board_col_min: Px(146.0),
+    tm_col_left_max: Px(480.0),
+    tm_col_left_medium: Px(260.0),
+    tm_col_left_min: Px(200.0),
+    tm_col_left_narrow: Px(256.0),
+    tm_col_left_wide: Px(300.0),
+    tm_col_rail: Px(48.0),
+    tm_col_right_medium: Px(440.0),
+    tm_col_right_narrow: Px(360.0),
+    tm_col_right_wide: Px(520.0),
+    tm_cut: Px(8.0),
+    tm_d_drift: Duration::from_millis(16000),
+    tm_d_loop: Duration::from_millis(1200),
+    tm_d_panel: Duration::from_millis(250),
+    tm_d_small: Duration::from_millis(200),
+    tm_d_stage: Duration::from_millis(350),
+    tm_d_stagger: Duration::from_millis(60),
+    tm_d_state: Duration::from_millis(100),
+    tm_d_toast: Duration::from_millis(5000),
+    tm_dialog_wide: Px(720.0),
+    tm_dialog_widest: Px(1100.0),
+    tm_ease_in: Curve(0.3, 0.0, 1.0, 1.0),
+    tm_ease_linear: Curve(0.0, 0.0, 1.0, 1.0),
+    tm_ease_out: Curve(0.0, 0.0, 0.0, 1.0),
+    tm_ease_spatial: Curve(0.27, 1.06, 0.18, 1.0),
+    tm_ease_state: Curve(0.2, 0.0, 0.0, 1.0),
+    tm_edge: Rgba(0x14101a2e),
+    tm_edge_grip: Px(6.0),
+    tm_edge_quiet: Rgba(0x14101a14),
+    tm_font_code: &["IBM Plex Mono", "ui-monospace", "monospace"],
+    tm_font_figure: &["Big Shoulders Display", "Archivo Variable", "sans-serif"],
+    tm_font_text: &["Archivo Variable", "Archivo", "system-ui", "sans-serif"],
+    tm_here_1: Rgba(0xd93636ff),
+    tm_here_2: Rgba(0xe8590cff),
+    tm_here_3: Rgba(0x1f9348ff),
+    tm_here_4: Rgba(0x2f5fe0ff),
+    tm_here_5: Rgba(0x7b3fe0ff),
+    tm_here_6: Rgba(0xc42d9aff),
+    tm_here_width: Px(1.5),
+    tm_issue_col_agent: Px(124.0),
+    tm_issue_col_key: Px(96.0),
+    tm_issue_col_milestone: Px(88.0),
+    tm_issue_col_stage: Px(120.0),
+    tm_issue_col_title_min: Px(272.0),
+    tm_issue_col_title_narrow: Px(180.0),
+    tm_issue_col_updated: Px(88.0),
+    tm_label_width: Px(88.0),
+    tm_label_width_narrow: Px(60.0),
+    tm_leading_page: 1.2,
+    tm_leading_pane: 1.3,
+    tm_meter_inline_width: Px(140.0),
+    tm_nav_card_radius: Px(10.0),
+    tm_nav_indent: Px(20.0),
+    tm_nav_line: Px(18.0),
+    tm_nav_link: Px(2.0),
+    tm_nav_mark: Px(7.0),
+    tm_nav_row_pad: Px(3.0),
+    tm_nav_row_radius: Px(6.0),
+    tm_nav_tile_radius: Px(4.0),
+    tm_needs_col_cost: Px(168.0),
+    tm_needs_col_count: Px(96.0),
+    tm_needs_col_deadline: Px(128.0),
+    tm_project_1: Rgba(0x6191f0ff),
+    tm_project_2: Rgba(0xdc6223ff),
+    tm_project_3: Rgba(0x5e4af3ff),
+    tm_project_4: Rgba(0x399d60ff),
+    tm_project_5: Rgba(0xd9639aff),
+    tm_project_ink: Rgba(0xffffffff),
+    tm_project_rule: Px(1.5),
+    tm_project_tile: Px(18.0),
+    tm_rail_cell: Px(40.0),
+    tm_rise: Px(4.0),
+    tm_row_side: Px(26.0),
+    tm_screen_medium: Px(1300.0),
+    tm_screen_wide: Px(1600.0),
+    tm_selected_fill: Rgba(0x5b21b61f),
+    tm_selected_line: Rgba(0x5b21b6ff),
     tm_shadow_overlay: &[Shadow {
         inset: false,
         x: Px(0.0),
@@ -1362,29 +1352,29 @@ pub const LIGHT: Tokens = Tokens {
         blur: Px(0.0),
         spread: Px(1.0),
         colour: Rgba(0x14101a2e),
-    }], // 1 layer
-    tm_slide: Px(24.0),                                                        // 24px
-    tm_space_1: Px(2.0),                                                       // 2px
-    tm_space_2: Px(4.0),                                                       // 4px
-    tm_space_3: Px(6.0),                                                       // 6px
-    tm_space_4: Px(8.0),                                                       // 8px
-    tm_space_5: Px(12.0),                                                      // 12px
-    tm_space_6: Px(16.0),                                                      // 16px
-    tm_surface_hover: Rgba(0xf7f6f9ff),                                        // #f7f6f9
-    tm_surface_page: Rgba(0xefedf2ff),                                         // #efedf2
-    tm_surface_panel: Rgba(0xffffffff),                                        // #ffffff
-    tm_surface_raised: Rgba(0xffffffff),                                       // #ffffff
-    tm_surface_toast: Rgba(0xffffffff),                                        // #ffffff
-    tm_surface_toast_hover: Rgba(0xefedf2ff),                                  // #efedf2
-    tm_surface_tooltip: Rgba(0x473d55ff),                                      // #473d55
-    tm_text_body: Px(13.0),                                                    // 13px
-    tm_text_code: Px(12.0),                                                    // 12px
-    tm_text_page: Px(20.0),                                                    // 20px
-    tm_text_pane: Px(16.0),                                                    // 16px
-    tm_text_section: Px(14.0),                                                 // 14px
-    tm_text_small: Px(12.0),                                                   // 12px
-    tm_text_tiny: Px(11.0),                                                    // 11px
-    tm_weight_heading: 600.0,                                                  // 600
+    }],
+    tm_slide: Px(24.0),
+    tm_space_1: Px(2.0),
+    tm_space_2: Px(4.0),
+    tm_space_3: Px(6.0),
+    tm_space_4: Px(8.0),
+    tm_space_5: Px(12.0),
+    tm_space_6: Px(16.0),
+    tm_surface_hover: Rgba(0xf7f6f9ff),
+    tm_surface_page: Rgba(0xefedf2ff),
+    tm_surface_panel: Rgba(0xffffffff),
+    tm_surface_raised: Rgba(0xffffffff),
+    tm_surface_toast: Rgba(0xffffffff),
+    tm_surface_toast_hover: Rgba(0xefedf2ff),
+    tm_surface_tooltip: Rgba(0x473d55ff),
+    tm_text_body: Px(13.0),
+    tm_text_code: Px(12.0),
+    tm_text_page: Px(20.0),
+    tm_text_pane: Px(16.0),
+    tm_text_section: Px(14.0),
+    tm_text_small: Px(12.0),
+    tm_text_tiny: Px(11.0),
+    tm_weight_heading: 600.0,
     looks: &LIGHT_LOOKS,
 };
 
@@ -3561,10 +3551,9 @@ pub const FONTS: [FontFile; 9] = [
     },
 ];
 
-/// The design system's movements (`MOVEMENTS` in its `ui/src/motion/movements.ts`), from the
-/// export's `motion`, every duration, delay, stagger and curve resolved from its tokens. Each
-/// step's values are as `movements.ts` describes them: `current` is where an element is drawn
-/// now, `100%` a share of its own size, a clip's word the edge it is hidden from.
+/// The design system's movements (`MOVEMENTS` in its `ui/src/motion/movements.ts`), with every
+/// duration, delay, stagger and curve resolved from its tokens: `current` is where an element is
+/// drawn now, `100%` a share of its own size, a clip's word the edge it is hidden from.
 #[rustfmt::skip]
 pub const MOVEMENTS: [Movement; 26] = [
     Movement {

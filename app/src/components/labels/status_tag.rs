@@ -61,8 +61,7 @@ impl Status {
     }
 }
 
-/// A minimal tag with the status's icon, word and intent, at the medium size: the size the
-/// sample measured.
+/// A minimal tag with the status's icon, word and intent, at the medium size.
 #[derive(IntoElement)]
 pub struct StatusTag {
     status: Status,

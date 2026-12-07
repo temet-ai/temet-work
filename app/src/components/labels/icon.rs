@@ -8,7 +8,6 @@ use crate::theme;
 /// The Blueprint icons the app's parts use, by Blueprint's names for them.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum IconName {
-    // StatusTag's statuses.
     TickCircle,
     Refresh,
     Time,
@@ -16,7 +15,6 @@ pub enum IconName {
     Issue,
     BanCircle,
     CrossCircle,
-    // StageTag's stages.
     Inbox,
     Edit,
     Clipboard,
@@ -28,51 +26,35 @@ pub enum IconName {
     Rocket,
     LabTest,
     Tick,
-    // PlusMinusTree's groups.
     Plus,
     Minus,
-    // PageHeader's facts.
     Link,
     GitBranch,
-    // NeedsYou's title, a decision's cost to undo and the Overturn toast.
     Notifications,
     WarningSign,
     InfoSign,
-    // A toast's close button, from Blueprint's newer icon set.
     X,
-    // IssueActions: the pane's actions button, Move to, and a submenu's caret, the caret from
-    // Blueprint's newer icon set as MenuItem draws it.
     More,
     ArrowRight,
     CaretRight,
-    // Projects in SideNav.
     Console,
     Database,
     Layout,
     Desktop,
     Box,
     Search,
-    // RefineDialog's Delete and Add check.
     Trash,
     Add,
-    // IssueActions' Assign and Unassign; Cross also closes a pane.
     Person,
     Cross,
-    // A project in SideNav.
     GitRepo,
-    // SideNav's Collapse and Expand.
     MenuClosed,
     MenuOpen,
-    // IssueActions' Stop, and an agent a person stopped in SideNav.
     Stop,
-    // A stop, hold or resume that failed.
     Error,
-    // HoldControl's Resume, and IssueActions' Start again.
     Play,
-    // An area's tile in SideNav, open and folded.
     FolderOpen,
     FolderClose,
-    // AgentRow's mark on an agent whose work folder other live agents share.
     FolderShared,
 }
 

@@ -1,11 +1,5 @@
-//! Clicks and keys on the Project page, drawn under GPUI's test support with the window's
-//! faces and no window: a tab, View and Group by, a row, q and the close button, the pane's
-//! scroll, a Waits for key, the pane over the board, and a long check's plus and minus; and on
-//! parts drawn on their own: a DecisionRow's overturn confirm and RefineDialog; the pane's
-//! actions menu moving an issue and assigning or unassigning an agent, and Refine with what its
-//! Save and "Save and send to refiner" send; Add project's screens, the order its questions are
-//! drawn in and what Read, Next and Add send. Run with
-//! `cargo test --features shots --test clicks`.
+//! Clicks and keys on the Project page and its parts, drawn under GPUI's test support with no
+//! window, and the commands they send. Run with `cargo test --features shots --test clicks`.
 
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -47,7 +41,6 @@ use temet_work_core::view::StageWord;
 /// The page in a test window, drawn.
 fn page() -> (Entity<Project>, &'static mut VisualTestContext) {
     let text = Arc::new(gpui_wgpu::CosmicTextSystem::new("Archivo"));
-    // The app context outlives the test's window, as the window's own context does.
     let cx: &'static mut TestAppContext = Box::leak(Box::new(
         TestAppContext::build_with_text_system(TestDispatcher::new(0), None, text),
     ));
@@ -60,9 +53,6 @@ fn page() -> (Entity<Project>, &'static mut VisualTestContext) {
     });
     let page = cx.new(|_| Project::new(sample::project_view(), sample::selected()));
     let root = page.clone();
-    // Opening the window draws its first frame. The issue tables settle their columns in the
-    // next, but every target of a click is drawn in the first, and a click finds its target in
-    // the frame drawn last.
     let (_, vcx) = cx.add_window_view(move |window, cx| Root::new(root, window, cx));
     (page, vcx)
 }
@@ -185,11 +175,8 @@ fn a_click_or_enter_on_a_row_opens_its_issue_on_the_right_tab() {
         Some(IssueTab::Decisions),
         "clacks#208 has open decisions"
     );
-    // The click left the focus on its row; the next tab stop is the row after it, and Enter
-    // opens it.
     vcx.update(|window, cx| window.focus_next(cx));
     draw(vcx);
-    // A real key press ends with its key up, which is when GPUI clicks the focused element.
     vcx.simulate_keystrokes("enter");
     vcx.simulate_event(KeyUpEvent {
         keystroke: Keystroke::parse("enter").expect("a key"),
@@ -216,7 +203,6 @@ fn q_closes_the_pane_and_a_click_on_a_row_opens_it_again() {
         Some("clacks#215")
     );
     assert!(vcx.debug_bounds("side").is_some());
-    // Its close button closes it too.
     last_click(vcx, "pane-close-clacks#215");
     assert_eq!(vcx.read_entity(&page, |p, _| p.selected().cloned()), None);
 }
@@ -251,7 +237,6 @@ fn a_waits_for_key_opens_that_issue() {
     let (page, vcx) = page();
     reveal(vcx, "issue-clacks#219");
     click(vcx, "issue-clacks#219");
-    // The pane's old content closes, then clacks#219's opens.
     settle(vcx);
     last_click(vcx, "waits-for-clacks#215");
     assert_eq!(
@@ -352,7 +337,6 @@ fn plus_opens_a_long_check_and_minus_closes_it() {
         let checks = cx.new(|_| LongChecks);
         Root::new(checks, window, cx)
     });
-    // The list measures its width in the first frame and clamps the long check in the next.
     draw(vcx);
     draw(vcx);
     let height = |vcx: &mut VisualTestContext| {
@@ -367,7 +351,6 @@ fn plus_opens_a_long_check_and_minus_closes_it() {
     assert!(open > closed, "open {open:?}, closed {closed:?}");
     click(vcx, "list-check-0-toggle");
     assert_eq!(height(vcx), closed);
-    // The short check's button only holds its place: a click on it opens nothing.
     click(vcx, "list-check-1-toggle");
     assert_eq!(height(vcx), closed);
 }
@@ -453,7 +436,6 @@ fn overturn_asks_for_an_option_and_a_reason_then_hands_them_back() {
     );
     assert!(vcx.debug_bounds("overturn-d1-reason").is_some());
 
-    // Disabled until an option and a reason are given.
     click(vcx, "overturn-d1-confirm");
     click(vcx, "overturn-d1-option-3");
     click(vcx, "overturn-d1-confirm");
@@ -481,7 +463,6 @@ fn overturn_asks_for_an_option_and_a_reason_then_hands_them_back() {
         )]
     );
 
-    // Cancel closes the confirm; Escape in it does too.
     click(vcx, "overturn-d1-cancel");
     assert!(vcx.debug_bounds("overturn-d1-reason").is_none());
     assert!(vcx.debug_bounds("overturn-d1").is_some());
@@ -492,7 +473,6 @@ fn overturn_asks_for_an_option_and_a_reason_then_hands_them_back() {
     assert!(vcx.debug_bounds("overturn-d1-reason").is_none());
     assert!(vcx.debug_bounds("overturn-d1").is_some());
 
-    // With one other option it starts chosen: a reason is all it asks for.
     click(vcx, "overturn-d2");
     assert!(
         vcx.debug_bounds("overturn-d2-option-1").is_none(),
@@ -576,7 +556,6 @@ fn refine_edits_the_title_and_checks_and_hands_them_back() {
     let (_, vcx) = cx.add_window_view(move |window, cx| Root::new(root, window, cx));
     draw(vcx);
 
-    // Both saves wait for a title.
     click(vcx, "refine-save");
     click(vcx, "refine-send");
     type_into(vcx, "refine-title", "   ");
@@ -584,7 +563,6 @@ fn refine_edits_the_title_and_checks_and_hands_them_back() {
     assert!(refined.borrow().saves.is_empty());
 
     type_into(vcx, "refine-title", "Night lamps follow the light  ");
-    // Add a check and fill it in, add one left blank, then delete the first.
     click(vcx, "refine-add");
     type_into(
         vcx,
@@ -620,7 +598,6 @@ fn refine_edits_the_title_and_checks_and_hands_them_back() {
         "the title trimmed, the blank check left out"
     );
 
-    // Escape closes it unsaved.
     click(vcx, "refine-title");
     vcx.simulate_keystrokes("escape");
     draw(vcx);
@@ -628,7 +605,6 @@ fn refine_edits_the_title_and_checks_and_hands_them_back() {
     assert_eq!(refined.borrow().saves.len(), 2);
     assert!(vcx.debug_bounds("refine-title").is_none());
 
-    // Opened again, it starts from the issue's own title and checks.
     vcx.update(|_, cx| {
         view.update(cx, |v, cx| {
             v.open = true;
@@ -694,7 +670,6 @@ fn q_typed_into_a_text_field_leaves_the_pane_open() {
     vcx.simulate_keystrokes("q");
     draw(vcx);
     assert!(!*closed.borrow(), "q went into the field");
-    // Out of the field, q closes the pane.
     vcx.update(|window, cx| window.blur(cx));
     draw(vcx);
     vcx.simulate_keystrokes("q");
@@ -722,8 +697,6 @@ fn acting() -> (Entity<Project>, &'static mut VisualTestContext) {
             detail.moves = vec![Stage::New, Stage::Ready];
             detail.assignable = vec![agent("refiner-82", "clacks#224")];
             detail.assigned = vec![agent("author-71", "clacks#212")];
-            // Two checks of the person's, which RefineDialog opens with, so the whole dialog is
-            // in the window.
             detail.person_checks = vec![
                 RefineCheck::new(
                     "The Quirm tower answers within a minute",
@@ -769,7 +742,6 @@ fn move_to_ready_sends_the_move_and_shows_a_refusal_in_a_danger_toast() {
     click(vcx, "issue-actions");
     assert!(vcx.read_entity(&page, |p, _| p.actions_open()));
     click(vcx, "move-to");
-    // The submenu lists the moves the daemon takes for clacks#212, and no other stage.
     assert!(vcx.debug_bounds("move-to-new").is_some());
     assert!(vcx.debug_bounds("move-to-working").is_none());
     last_click(vcx, "move-to-ready");
@@ -853,7 +825,6 @@ fn assign_sends_the_agent_picked_from_the_actions_menu() {
     let sent = sending(&page, vcx, Ok(said));
     click(vcx, "issue-actions");
     click(vcx, "issue-actions-assign");
-    // The submenu lists the agents the view says a person may assign, and no other.
     assert!(vcx.debug_bounds("assign-refiner-82").is_some());
     assert!(vcx.debug_bounds("assign-author-71").is_none());
     last_click(vcx, "assign-refiner-82");
@@ -985,14 +956,12 @@ fn save_sends_refine_with_the_edited_title_and_checks() {
     assert!(!opened.is_empty(), "it opens with the plan's checks");
 
     type_in(vcx, "refine-title", "Mend the Quirm tower's shutters");
-    // A new check comes after the plan's.
     click(vcx, "refine-add");
     let n = opened.len();
     let field: &'static str = format!("refine-check-{n}-done-when").leak();
     type_in(vcx, field, "The shutters close in a gale");
     click(vcx, "refine-save");
 
-    // While the daemon has not answered, the buttons are busy.
     assert_eq!(refine_sending(vcx, &page), Some(Sending::Save));
     let sent = answer(vcx, &held, Ok("refined clacks#212"));
     let mut checks: Vec<Check> = opened
@@ -1009,7 +978,6 @@ fn save_sends_refine_with_the_edited_title_and_checks() {
             send: false,
         }
     );
-    // Done: the dialog is closed and the focus is back on the actions button.
     assert!(vcx.read_entity(&page, |p, _| p.refining().is_none()));
     let back = vcx.update(|window, cx| {
         let focus = page.update(cx, |p, cx| p.actions_focus(cx));
@@ -1038,7 +1006,6 @@ fn save_and_send_adds_send_and_a_title_alone_keeps_the_checks() {
     );
     assert!(vcx.read_entity(&page, |p, _| p.refining().is_none()));
 
-    // With nothing changed, it still sends the issue to a refiner.
     open_refine(vcx);
     click(vcx, "refine-send");
     assert_eq!(
@@ -1073,7 +1040,6 @@ fn a_refusal_shows_its_reason_and_keeps_the_draft() {
         vcx.debug_bounds("refine-not-done").is_some(),
         "the reason is drawn in the dialog"
     );
-    // The edit is kept: a second send carries the same title.
     click(vcx, "refine-send");
     let again = answer(vcx, &held, Ok("sent"));
     assert!(
@@ -1087,10 +1053,8 @@ fn save_with_nothing_changed_or_no_title_sends_nothing() {
     let (page, vcx) = acting();
     let held = holding(&page, vcx);
     open_refine(vcx);
-    // The title as it opened: Save closes the dialog and sends nothing.
     click(vcx, "refine-save");
     assert!(vcx.read_entity(&page, |p, _| p.refining().is_none()));
-    // No title: Save is disabled.
     open_refine(vcx);
     type_in(vcx, "refine-title", " ");
     click(vcx, "refine-save");
@@ -1099,8 +1063,6 @@ fn save_with_nothing_changed_or_no_title_sends_nothing() {
     }));
     assert!(held.borrow().is_empty(), "nothing was sent");
 }
-
-// ===== StageBoard and IssueCard: clicks, drags and how they move =====
 
 /// `view` in a test window, drawn twice: the board measures its width in the first frame and
 /// lays its columns out to it in the next.
@@ -1220,7 +1182,6 @@ impl gpui::Render for Board {
                     assigns.borrow_mut().push(format!("assign {agent} {key}"));
                 });
         }
-        // 1440 wide: the left column, then the board.
         div()
             .w(px(1440.))
             .flex()
@@ -1279,7 +1240,6 @@ fn a_click_or_enter_on_a_card_opens_it() {
     let (calls, vcx) = board(true);
     click(vcx, "card-clacks#212");
     assert_eq!(*calls.borrow(), ["open clacks#212"]);
-    // The click put the focus on the card; Enter opens it again, and Space.
     vcx.simulate_keystrokes("enter");
     vcx.simulate_keystrokes("space");
     assert_eq!(
@@ -1378,8 +1338,6 @@ fn a_card_dropped_on_another_stage_of_its_lane_moves_there_and_travels_in() {
     let (calls, vcx) = board(true);
     assert!(drag(vcx, "card-clacks#215", "cell-0.4-ready"));
     assert_eq!(*calls.borrow(), ["move clacks#215 ready"]);
-    // It settles from where it was let go into its new cell, while the working column, now
-    // empty, narrows and the ready column widens.
     let landing = vcx.debug_bounds("card-clacks#215").expect("the moved card");
     settle(vcx);
     let landed = vcx.debug_bounds("card-clacks#215").expect("the moved card");
@@ -1409,7 +1367,6 @@ fn without_handlers_nothing_can_be_dragged() {
     let (calls, vcx) = board(false);
     assert!(!drag(vcx, "agent-row-author-71", "card-clacks#215"));
     assert!(!drag(vcx, "card-clacks#215", "cell-0.4-ready"));
-    // A press and release on the card is still a click.
     assert!(
         calls.borrow().iter().all(|c| c.starts_with("open")),
         "{:?}",
@@ -1438,7 +1395,6 @@ fn the_column_heads_stay_at_the_top_while_the_board_scrolls() {
         "the heads are in their place"
     );
     let at = vcx.debug_bounds("board").expect("the board").center();
-    // Scroll the main column by 700 px: the board's head row passes above its top.
     vcx.simulate_event(ScrollEvent {
         position: point(at.x, px(100.)),
         delta: ScrollDelta::Pixels(point(px(0.), px(-700.))),
@@ -1491,7 +1447,6 @@ fn the_lane_names_stay_at_the_left_edge_while_the_board_scrolls_sideways() {
 fn on_the_board_a_card_the_pane_would_cover_scrolls_beside_it() {
     let (page, vcx) = page();
     click(vcx, "option-board");
-    // clacks#201 is in review, under the pane at 1440.
     vcx.update(|_, cx| {
         page.update(cx, |p, cx| {
             p.select(&"clacks#201".into());
@@ -1525,7 +1480,6 @@ fn acting_board() -> (Entity<Project>, &'static mut VisualTestContext) {
             detail.moves = vec![Stage::New, Stage::Ready];
             p.set_view(Some(view));
             p.set_mode(ViewMode::Board);
-            // No pane over the columns the card is dragged across.
             p.close();
             cx.notify();
         })
@@ -1676,19 +1630,14 @@ fn add_project_asks_the_cores_questions_in_its_order_and_sends_what_add_runs() {
         vcx.read_entity(&page, |p, _| p.adding().map(|d| d.screen)),
         Some(AddScreen::Questions)
     );
-    // The machine file's groups, as `read_repo` gives them, are offered under the group's field.
     assert!(drawn(vcx, "option-grand-trunk"));
     assert!(drawn(vcx, "option-pseudopolis-yard"));
-    // A group the machine file does not list is a new one, asked its stages and agent; an agent
-    // it lists is asked no runtime, model or effort, as `add` asks them.
     add(vcx, &page, AddEvent::Answer("group", "night-watch".into()));
     add(vcx, &page, AddEvent::Answer("agent", "steady".into()));
     assert!(drawn(vcx, "add-field-agent"));
     for flag in ["add-field-runtime", "add-field-model", "add-field-effort"] {
         assert!(!drawn(vcx, flag), "{flag} is not asked for steady");
     }
-    // A new agent is: every question is asked, each under the one before it, in the core's
-    // order.
     add(vcx, &page, AddEvent::Answer("agent", "deep".into()));
     let tops: Vec<_> = QUESTIONS
         .iter()
@@ -1712,7 +1661,6 @@ fn add_project_asks_the_cores_questions_in_its_order_and_sends_what_add_runs() {
     ] {
         add(vcx, &page, AddEvent::Answer(flag, text.into()));
     }
-    // Next waits for the effort, as add refuses a claude agent without one.
     click(vcx, "add-next");
     assert!(
         !matches!(sent.borrow().last(), Some(Command::AddProject { .. })),

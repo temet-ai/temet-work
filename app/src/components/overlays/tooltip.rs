@@ -1,11 +1,6 @@
-//! Tooltip: a short label shown on hover, for the name of an icon-only control or the full text of
-//! a cut-short value, on the side of its trigger that `placement` names, with an arrow pointing
-//! at the trigger. `compact` is the smaller tooltip the window uses everywhere.
-//!
-//! GPUI's own `.tooltip()` places its view at the pointer, and gpui-component's tooltips, which
-//! place theirs by side, are not open to the app; so the tooltip notes its trigger's bounds and
-//! its hover itself, and draws above everything with `deferred(anchored())`, as gpui-base's
-//! popups do.
+//! Tooltip: a short label shown on hover on the side of its trigger that `placement` names, with
+//! an arrow pointing at it. It notes its trigger's bounds and hover itself and draws above
+//! everything with `deferred(anchored())`. `compact` is the smaller one the window uses.
 
 use gpui::{
     AnyElement, App, Bounds, Div, ElementId, Entity, InteractiveElement, IntoElement,
@@ -96,8 +91,6 @@ pub(crate) fn overlay_edge<E: Styled>(el: E, cx: &App) -> E {
 pub(crate) fn arrow(side: Placement, depth: usize, fill: gpui::Hsla, cx: &App) -> Div {
     let unit = shape::border(cx);
     let edge = colour::edge(cx);
-    // Row 0 is the tip: two units of edge; each row after it is two units wider, its ends edge
-    // and its middle fill.
     let rows = (0..depth).map(|i| {
         let line = |len: Pixels, colour| {
             let el = div().bg(colour);
@@ -117,7 +110,6 @@ pub(crate) fn arrow(side: Placement, depth: usize, fill: gpui::Hsla, cx: &App) -
             .child(line(unit, edge))
     });
     let el = div().flex().flex_none().items_center();
-    // The arrow on an overlay's top points up: its tip comes first.
     match side {
         Placement::Bottom => el.flex_col().children(rows),
         Placement::Top => el.flex_col_reverse().children(rows),
@@ -141,12 +133,9 @@ fn bubble(
     cx: &App,
 ) -> Div {
     let look = look::get(cx, "Tooltip", "default", State::Rest);
-    // The bubble draws in `--tm-surface-tooltip`; the measured look holds it.
     let fill = look.background;
     let mut text = overlay_edge(box_of(type_of(div(), &look), &look), cx).whitespace_nowrap();
     text = if compact {
-        // `.bp6-tooltip.bp6-compact .bp6-popover-content { line-height: 1rem; padding:
-        // var(--bp-surface-spacing) calc(var(--bp-surface-spacing) * 2) }`.
         text.py(space::s2(cx))
             .px(space::s4(cx))
             .line_height(window.rem_size())
@@ -154,7 +143,6 @@ fn bubble(
         text.line_height(look.height - look.padding.top - look.padding.bottom)
     };
     let text = text.child(content);
-    // The arrow faces the trigger: on the bubble's side opposite to `placement`.
     let (side, mut el) = match placement {
         Placement::Top => (Placement::Bottom, div().flex().flex_col_reverse()),
         Placement::Bottom => (Placement::Top, div().flex().flex_col()),
@@ -162,7 +150,6 @@ fn bubble(
         Placement::Right => (Placement::Left, div().flex().flex_row()),
     };
     let point = arrow(side, tip_depth(cx), fill, cx);
-    // Its base row lies over the bubble's edge.
     let unit = shape::border(cx);
     let point = match placement {
         Placement::Top => point.mt(-unit),
@@ -212,7 +199,6 @@ impl RenderOnce for Tooltip {
                     cx.notify();
                 });
             })
-            // A press on the trigger closes the tooltip, as Blueprint's does.
             .on_mouse_down(gpui::MouseButton::Left, move |_, _, cx| {
                 press.update(cx, |s, cx| {
                     s.hovered = false;
@@ -222,7 +208,6 @@ impl RenderOnce for Tooltip {
 
         let shown = match (open, bounds) {
             (true, Some(bounds)) => {
-                // `.bp6-popover` sits a spacing step off its target, past the arrow.
                 let gap = space::s2(cx);
                 let (anchor, corner, offset) = match self.placement {
                     Placement::Top => (

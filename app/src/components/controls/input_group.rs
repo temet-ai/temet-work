@@ -140,8 +140,6 @@ impl RenderOnce for InputGroup {
         } else {
             State::Rest
         };
-        // The small field was measured with its left icon, the danger one at medium; the
-        // disabled look is the default field's.
         let look = match (self.size, self.intent, state) {
             (_, _, State::Disabled) => look::get(cx, "InputGroup", "default", State::Disabled),
             (Size::Small, _, state) => look::get(cx, "InputGroup", "small", state),
@@ -151,7 +149,6 @@ impl RenderOnce for InputGroup {
             (Size::Medium, _, state) => look::get(cx, "InputGroup", "default", state),
         };
         let mut look = look;
-        // The text's inset from the left: past the icon with one, as the sides without.
         look.padding.left = match (self.left_icon.is_some(), self.size) {
             (false, _) => look.padding.right,
             (true, Size::Small) => look.padding.left,
@@ -167,8 +164,6 @@ impl RenderOnce for InputGroup {
             .text_color(look.text)
             .text_size(look.font_size)
             .font_family(text::family(cx));
-        // The icon sits in the middle of the inset it makes: `.bp6-input-group > .bp6-icon
-        // { margin: 7px }`, 4 px on a small field.
         let icon = self.left_icon.map(|icon| {
             let inset = (look.padding.left - size::icon(cx)) / 2.;
             div()

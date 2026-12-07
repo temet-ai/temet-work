@@ -14,25 +14,19 @@ pub(crate) fn baseline(cx: &App, size: Pixels, line: Pixels) -> Pixels {
     let system = cx.text_system();
     let id = system.resolve_font(&font(text::family(cx)));
     let ascent = system.ascent(id, size);
-    // GPUI gives the descent as a negative offset from the baseline, as fonts store it.
     let descent = system.descent(id, size).abs();
     (line - ascent - descent) / 2. + ascent
 }
 
 /// The height of a line box, no taller than `line`, that GPUI centres in a box of `line` and
-/// draws `size` text in on the pixel row a browser draws it in a line of `line`. A browser
-/// rounds the font's ascent and descent to whole pixels and gives the ascent side the floor of
-/// the half leading; GPUI centres the unrounded ascent and descent and rounds the result, which
-/// can put the text a pixel lower. The sample's text is placed as a browser places it.
+/// draws `size` text in on the pixel row a browser draws it in a line of `line`.
 pub(crate) fn browser_line(cx: &App, size: Pixels, line: Pixels) -> Pixels {
     let system = cx.text_system();
     let id = system.resolve_font(&font(text::family(cx)));
     let ascent = system.ascent(id, size);
     let descent = system.descent(id, size).abs();
     let browser = ascent.round() + ((line - ascent.round() - descent.round()) / 2.).floor();
-    // GPUI snaps a centred box's top edge to whole pixels, halves toward zero.
     let top = |height: Pixels| px((f32::from((line - height) / 2.) - 0.5).ceil());
-    // GPUI rounds line heights to whole pixels: try each, tallest first.
     let tallest = f32::from(line.round()) as i32;
     let shortest = f32::from((ascent + descent).ceil()) as i32;
     (shortest..=tallest)

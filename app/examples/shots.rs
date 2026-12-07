@@ -1,18 +1,6 @@
-//! Draws the window offscreen and writes each shot as a PNG, with no window, Wayland or
-//! compositor: GPUI's headless app context renders the frame through its wgpu renderer into
-//! memory. Run it with `cargo run --example shots --features shots -- DIR [NAME...]`.
-//!
-//! The shot names come from the stories of the design system the window was first drawn from,
-//! such as `page-pages-temet-work-radar--board-dark`; they stay as they were.
-//!
-//! The `page-` shots draw the Project page: the sample (`sample.rs`, as a daemon view) through
-//! `view_map`, with each shot's View, Group by, selected issue and tab, at 1440 by 900 in each theme. The `live-` shots draw
-//! the checked-in view fixture through `view_map`, as the window draws what the daemon sends,
-//! and the problem and stale states of a daemon that does not answer; the `real-` shots draw the
-//! view in the file `SHOTS_VIEW` names, such as `temet-work status --json` printed.
-//!
-//! The `part-` shots draw one part, such as `part-temet-stagetag--all-stages-dark`: the part on
-//! the page ground, inset, 1440 px wide.
+//! Draws the window offscreen with GPUI's headless renderer and writes each shot as a PNG. Run
+//! it with `cargo run --example shots --features shots -- DIR [NAME...]`. `page-` shots draw the
+//! sample, `live-` shots the view fixture, `real-` shots the view `SHOTS_VIEW` names, `part-` one part.
 
 use std::io::Write;
 use std::sync::Arc;
@@ -71,7 +59,7 @@ use temet_work_core::model::Step;
 
 /// The view fixture the live shots draw: Discworld data from the core's tests.
 const FIXTURE: &str = include_str!("../../crates/core/tests/fixtures/view.json");
-/// The fixture's latest change, 1795000900000 ms, and five minutes on: the clock the shots use.
+/// The fixture's latest change and five minutes on: the clock the shots use.
 const NOW_MS: u64 = 1_795_001_200_000;
 /// A minute after the fixture's view was taken (`as_of_ms`, 1795002040000): the Agents shot's
 /// clock, so its series has moved on one minute and its times in state are those of the view.
@@ -297,9 +285,8 @@ fn add_questions_refused() -> AddDraft {
 }
 
 /// Both files as `temet-work add --print` prints them for the folder joining a new group: the
-/// machine file as the sample's daemon would hold it (clacks, its group grand-trunk and that
-/// group's agent), then rota, its agent and its group, as `add` appends them. Every entry is
-/// written by the core's own writers.
+/// machine file as the sample's daemon would hold it, then rota, its agent and its group, as
+/// `add` appends them.
 fn printed() -> String {
     let clacks = files::write_machine_project(&files::MachineProject {
         id: "clacks".into(),
@@ -456,7 +443,6 @@ const SHOTS: &[Shot] = &[
 ];
 
 fn main() -> gpui::Result<()> {
-    // Draw with the app's text gamma and contrast, unless set (`temet_work_app::launch`).
     if let Some(code) = launch::with_text_rendering() {
         std::process::exit(code);
     }
@@ -465,8 +451,6 @@ fn main() -> gpui::Result<()> {
         anyhow_exit("usage: shots DIR [NAME...]");
     };
     let only = &args[1..];
-    // A name asks for that shot, or for every shot it begins, up to a `--`: `part-temet-agentrow`
-    // asks for `part-temet-agentrow--full-dark` and the rest of AgentRow's.
     let wanted = |name: &str| {
         only.is_empty()
             || only
@@ -474,7 +458,6 @@ fn main() -> gpui::Result<()> {
                 .any(|o| o == name || name.starts_with(&format!("{o}--")))
     };
     for page_story in PAGES {
-        // The board's shots are also drawn at the narrowest and widest desktop widths.
         let widths: &[f32] = if page_story.mode == ViewMode::Board {
             &[1440., 1214., 1755.]
         } else {
@@ -533,10 +516,8 @@ fn main() -> gpui::Result<()> {
         let (mut cx, faces) = headless(s.theme)?;
         let mut fixture: View = serde_json::from_str(&text).expect("the view parses");
         if s.source != Source::File {
-            // The window shows the first project, so the fixture's second is the only one.
             fixture.projects.retain(|p| p.id.0 == "watch");
         }
-        // A file's selected issue: the first with review rounds, else the first.
         let chosen = fixture
             .issues
             .iter()
@@ -582,8 +563,6 @@ fn main() -> gpui::Result<()> {
                 continue;
             }
             let (mut cx, faces) = headless(theme_name)?;
-            // The part shots are taken with reduced motion, which holds the hue edge still at
-            // its start.
             cx.update(|cx| cx.set_reduce_motion(true));
             let window = cx.open_window(size(px(1440.), px(*height)), |window, cx| {
                 let gallery = cx.new(|_| Gallery { story: *story });
@@ -608,7 +587,6 @@ fn headless(theme_name: &str) -> gpui::Result<(HeadlessAppContext, String)> {
         gpui_component::init(cx);
         cx.text_system().add_fonts(assets::faces())?;
         theme::apply(cx, theme_name).map_err(std::io::Error::other)?;
-        // Each weight of Archivo resolves to a face of its own: 400, 600 and 700.
         let at = |weight: f32| {
             cx.text_system().resolve_font(&Font {
                 weight: FontWeight(weight),
@@ -635,7 +613,6 @@ fn capture(
     name: &str,
     faces: &str,
 ) -> gpui::Result<()> {
-    // At a scale of 1, so a shot's pixels match the earlier shots.
     cx.simulate_window_scale_factor_change(window, 1.);
     for _ in 0..3 {
         cx.run_until_parked();
@@ -1136,9 +1113,8 @@ fn pane(story: Story) -> IssuePane {
     }
 }
 
-/// IssuePane's In The Shell shot: the work composites in AppShell. Its Needs you is the
-/// redesigned one by issue, which this window does not draw yet (temet-work#258): the window's
-/// Needs you lists the same issues' decisions.
+/// IssuePane's In The Shell shot: the work composites in AppShell, with the window's Needs you
+/// listing the issues' decisions.
 fn in_the_shell(cx: &App) -> AnyElement {
     let _ = cx;
     let agent = |id: &str, model: &str, status| GroupListAgent {
@@ -1480,7 +1456,6 @@ fn side_nav(story: Story) -> SideNav {
             .collapsed(true),
     };
     let nav = nav.on_select(|_, _, _| {});
-    // The Colours shot has no collapse button.
     if story == Story::SideNavColours {
         nav.product("temet-work")
     } else if story == Story::SideNavRail {
@@ -1678,8 +1653,6 @@ impl Render for Gallery {
                 .child(pane(self.story))
                 .into_any_element(),
             Story::IssuePaneInTheShell => return in_the_shell(cx),
-            // The column is drawn as AppShell draws it: the left column's width (the rail's
-            // when collapsed), padded, on the panel surface.
             Story::SideNavProjects
             | Story::SideNavFoldedProject
             | Story::SideNavFoldedArea
@@ -1705,8 +1678,6 @@ impl Render for Gallery {
                 .note(Some(st("no group takes it")))
                 .child(radar_issues("not-taken"))
                 .into_any_element(),
-            // An issue that is ready: Refine, the one move the daemon takes from ready, back to
-            // new, an agent to assign and one to unassign.
             Story::IssueActionsInPane => div()
                 .flex()
                 .child(
@@ -1785,7 +1756,6 @@ impl Render for Gallery {
                 ]))
                 .into_any_element(),
         };
-        // The IssueCard shots are framed `--tm-board-col-min` wide.
         let part = match self.story {
             Story::IssueCardDefault
             | Story::IssueCardQuiet
@@ -1796,14 +1766,12 @@ impl Render for Gallery {
                 .into_any_element(),
             _ => part,
         };
-        // The CutPanel shots are framed 520 px wide.
         let framed = match self.story {
             Story::CutPanelPadded
             | Story::CutPanelAttention
             | Story::CutPanelHere
             | Story::CutPanelHereWithAttention
             | Story::CutPanelMachinesWithOneHere => div().max_w(px(520.)).child(part),
-            // Narrow enough that the series and the gauge drop and usage stays.
             Story::AgentRowNarrow => div().w(px(760.)).child(part),
             _ => div().child(part),
         };
@@ -2149,7 +2117,6 @@ fn form_part(form: Form, window: &mut Window, cx: &mut App) -> AnyElement {
         })
     };
     let row = |d: Decision| DecisionRow::new("story", d).on_overturn(|_, _, _| {});
-    // The short shots are framed twice the pane's width, the question shots at its width.
     let short = |row: DecisionRow| div().max_w(col * 2.).child(row).into_any_element();
     let asked = |row: DecisionRow| div().max_w(col).child(row).into_any_element();
     let radios = |names: &[&str]| names.iter().map(|n| Radio::new(*n, *n)).collect::<Vec<_>>();

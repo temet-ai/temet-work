@@ -1,20 +1,6 @@
-//! SideNav: temet-work's left column, and only that, in the look of Herdr's sidebar: the projects in their areas, and under each project the groups working on it with
-//! their agents. It takes no children: the daemon's hold has its place in the StatusBar, and what
-//! a person does to an agent is in its issue's menu.
-//!
-//! "Projects" heads the list. Each area is an [`AreaCard`]; the card holding the project on
-//! screen has the moving hue edge unless `here` is off. Each project is a [`ProjectHeading`]: a
-//! tile in its colour with white letters no other project's tile has ([`tile_text`]), its name in
-//! capitals and a rule in its colour, full on the project on screen and faint on the rest. Under
-//! a project, each group's [`GroupHead`] and its [`AgentRow`]s, joined by the bracket; each row
-//! ends with its time in state, when known, and its mark. Projects in no area follow the cards.
-//!
-//! With `on_move_project` a heading drags onto another heading (above or below it, by the half
-//! it lands in), onto a card (last in that area) or onto the projects in no area; with
-//! `on_move_area` a card drags by its head onto another card. With `collapsed` the column is the
-//! rail: the project tiles in a column, the one on screen selected, the Notifications mark on one
-//! that waits. It goes in AppShell's `nav`, which sizes it. SideNav arranges its components and
-//! reads only spacing and sizes.
+//! SideNav: temet-work's left column: the projects in their areas ([`AreaCard`]), each project
+//! ([`ProjectHeading`]) with its groups and their agents ([`AgentRow`]). Headings and cards drag
+//! with `on_move_project` and `on_move_area`, and `collapsed` draws the rail of project tiles.
 
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
@@ -159,8 +145,7 @@ fn forms(name: &str) -> [String; 3] {
 
 /// The text on each project's tile, by id: the shortest of the name's first letter, the first
 /// letters of its first two words, and its first two letters that no other project in the list
-/// shares, in capitals. So guild-ui, guild-api and guild-base read GU, GA and GB, and the tiles
-/// differ without their colour. Each project is `(id, name)`.
+/// shares, in capitals. Each project is `(id, name)`.
 pub fn tile_text(projects: &[(SharedString, SharedString)]) -> HashMap<SharedString, String> {
     let all: Vec<(&SharedString, [String; 3])> = projects
         .iter()
@@ -805,12 +790,10 @@ mod tests {
     fn a_drop_goes_before_the_heading_on_its_upper_half_and_after_it_on_its_lower() {
         let list = ids(&["radar", "mike", "ask-kit", "tether"]);
         let at = |id: &str| SharedString::from(id.to_string());
-        // Dropped on mike's upper half: before mike.
         assert_eq!(
             before_of(&list, &at("mike"), &at("tether"), Half::Upper),
             Some(at("mike"))
         );
-        // On its lower half: before the one after it, skipping the dragged one.
         assert_eq!(
             before_of(&list, &at("mike"), &at("radar"), Half::Lower),
             Some(at("ask-kit"))
@@ -819,7 +802,6 @@ mod tests {
             before_of(&list, &at("mike"), &at("ask-kit"), Half::Lower),
             Some(at("tether"))
         );
-        // After the last: none, which is last.
         assert_eq!(
             before_of(&list, &at("tether"), &at("radar"), Half::Lower),
             None
@@ -871,7 +853,6 @@ mod tests {
             order(&areas, &loose),
             [vec![], vec!["mike", "guild-ui"], vec!["dotfiles", "radar"]]
         );
-        // An area that is not there moves nothing.
         move_project(
             &mut areas,
             &mut loose,
@@ -921,14 +902,12 @@ mod tests {
 
     #[test]
     fn a_name_whose_every_form_is_shared_falls_back_to_its_first_two_letters() {
-        // Two projects named alike in different places: no form tells them apart.
         let texts = tile_text(&[
             (SharedString::from("watch-1"), SharedString::from("watch")),
             (SharedString::from("watch-2"), SharedString::from("watch")),
         ]);
         assert_eq!(texts.len(), 2);
         assert!(texts.values().all(|t| t == "WA"));
-        // Separators are not letters; a project with one word takes its first two.
         assert_eq!(forms("semaphore-hub"), ["S", "SH", "SE"].map(String::from));
         assert_eq!(forms("clacks"), ["C", "C", "CL"].map(String::from));
     }

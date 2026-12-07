@@ -82,15 +82,10 @@ impl RenderOnce for Callout {
             Intent::Warning => look::get(cx, "Callout", "intent-warning", rest),
             Intent::Danger => look::get(cx, "Callout", "intent-danger", rest),
         };
-        // The look's top padding is also the icon's inset from the top and left edges.
         let mut inset = (look.padding.top, look.padding.top);
         let icon = self.icon.or_else(|| default_icon(self.intent));
         let mut look = look;
         if self.compact {
-            // `.bp6-callout.bp6-compact { padding: calc(var(--bp-surface-spacing) * 2) }`, and
-            // with an icon `padding-left: calc(var(--bp-surface-spacing) * 2 + 16px +
-            // var(--bp-surface-spacing) * 2)`, the icon at `left: calc(var(--bp-surface-spacing)
-            // * 2); top: calc(var(--bp-surface-spacing) * 2 + var(--bp-surface-spacing) * 0.5)`.
             let (pad, drop) = size::callout_compact(cx);
             look.padding.top = pad;
             look.padding.right = pad;

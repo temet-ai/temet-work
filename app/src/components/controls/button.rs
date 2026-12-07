@@ -172,10 +172,9 @@ fn button_look(cx: &App, variant: Variant, intent: Intent, size: Size, state: St
     }
 }
 
-/// A disabled button's look, from its look at rest. The export measured only the primary
-/// solid button disabled; the others follow Blueprint's `.bp6-button:disabled` rules: no
-/// shadow and the disabled text colour; a faint fill on a solid button, no fill on a minimal
-/// or outlined one, and an outlined one's border in the default border colour.
+/// A disabled button's look, from its look at rest: no shadow and the disabled text colour, a
+/// faint fill on a solid button, no fill on a minimal or outlined one, and an outlined one's
+/// border in the default border colour.
 pub(crate) fn disabled_look(cx: &App, variant: Variant, intent: Intent, size: Size) -> Look {
     if (variant, intent) == (Variant::Solid, Intent::Primary) {
         let look = button_look(cx, variant, intent, size, State::Disabled);
@@ -291,7 +290,6 @@ impl RenderOnce for Button {
     fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
         let tip_id = SharedString::from(format!("{}-tip", self.id));
         let off = self.disabled || self.loading;
-        // An enabled outlined button that needs attention takes AttentionButton's looks.
         let attention = self.attention && !off;
         let look_in = |state| {
             if attention {
@@ -309,8 +307,6 @@ impl RenderOnce for Button {
         let active = look_in(State::Active);
         let selector = format!("{}", self.id);
         let icon_only = self.text.is_none();
-        // `.bp6-button .bp6-icon` is muted; an intent's button draws its icon in its text colour,
-        // and a disabled one in its text's (`color: inherit`).
         let intent = self.intent;
         let icon = self.icon.map(|icon| match (intent, off) {
             _ if attention => Icon::new(icon).color(rest.text),
@@ -328,8 +324,6 @@ impl RenderOnce for Button {
             .h(rest.height)
             .min_w(rest.height);
         if self.loading {
-            // `.bp6-button.bp6-loading > :not(.bp6-button-spinner) { visibility: hidden }`: the
-            // text keeps the button's width under the spinner.
             button = button
                 .child(
                     div()
@@ -358,7 +352,6 @@ impl RenderOnce for Button {
                 .active(move |style| style.bg(active.background));
         }
         if icon_only {
-            // An icon alone sits in a square button, `.bp6-button:empty`.
             button = button.px(gpui::Pixels::ZERO);
         }
         if self.disclosure {

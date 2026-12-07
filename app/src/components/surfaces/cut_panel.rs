@@ -83,7 +83,6 @@ pub(crate) fn path(points: &[Point<Pixels>]) -> Option<gpui::Path> {
 
 /// The part of the convex outline `points` between `from` and `to` across.
 fn band(points: &[Point<Pixels>], from: Pixels, to: Pixels) -> Vec<Point<Pixels>> {
-    // Clip to one side of a vertical line at a time (Sutherland and Hodgman).
     let clip = |points: Vec<Point<Pixels>>, x: Pixels, keep_right: bool| {
         let inside = |p: &Point<Pixels>| if keep_right { p.x >= x } else { p.x <= x };
         let mut out = Vec::new();
@@ -153,7 +152,6 @@ pub(crate) fn paint_here(
     let width = b.size.width;
     let mut stops: Vec<Hsla> = hues.to_vec();
     stops.push(hues[0]);
-    // Each step of the strip is a third of the panel wide: six steps over twice its width.
     let step = width * 2. / (stops.len() - 1) as f32;
     let shift = width * drift;
     for (i, pair) in stops.windows(2).enumerate() {
@@ -177,9 +175,7 @@ pub(crate) fn paint_here(
 impl RenderOnce for CutPanel {
     fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
         let rest = State::Rest;
-        // `attention` wins: a panel with both has the attention border and no hue edge.
         let here = self.here && !self.attention;
-        // The outer layer is the border's colour showing through its padding around the body.
         let plain = look::get(cx, "CutPanel", "tm-cut", rest);
         let outer = if self.attention {
             look::get(cx, "CutPanel", "tm-attention tm-cut", rest)
@@ -194,12 +190,8 @@ impl RenderOnce for CutPanel {
             (false, _) => look::get(cx, "CutPanel", "tm-cut tm-cut-body", rest),
         };
         let border = outer.padding.top;
-        // The here edge is wider and grows outward, so the content and the panels around it stay
-        // where they are (`margin: calc(1px - var(--tm-here-width))`).
         let grow = border - plain.padding.top;
         let cut = shape::cut(cx);
-        // The body's cut is smaller by (2 - sqrt 2) x the border's width, so the border keeps
-        // its width along the cut (temet.css, CutPanel).
         let inner = cut - border * (2. - std::f32::consts::SQRT_2);
         let line: Hsla = outer.background;
         let fill = body.background;
@@ -214,7 +206,6 @@ impl RenderOnce for CutPanel {
                 }
                 if let Some((hues, drift)) = &hues {
                     paint_here(window, b, &outer, hues, *drift);
-                    // The edge keeps moving: draw the next frame.
                     window.request_animation_frame();
                 }
                 if let Some(p) = path(&corners(b, border, inner)) {

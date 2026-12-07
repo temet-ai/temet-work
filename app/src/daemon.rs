@@ -1,29 +1,6 @@
-//! Plumbing: the daemon's view, read over its socket and kept fresh in an entity the window
-//! observes. It draws nothing.
-//!
-//! The entity follows the view: one connection, one `Request { by: None, command: Watch }`
-//! line, and a `Reply` line back, then another each time the daemon's state changes, on the same
-//! connection. Nothing asks again while nothing changes. The first view is awaited for
-//! [`FIRST_VIEW_DEADLINE`] on the executor's clock, as long as the command line waits: under a
-//! service manager's socket unit the connection is taken and the reply comes once the daemon has
-//! started. A connection that fails, or that the daemon closes, as on a restart, keeps the last
-//! view and marks it stale. The entity then connects again after a wait of [`RECONNECT_FROM`],
-//! twice as long after each try that brings no view, up to [`RECONNECT_UP_TO`] ([`Backoff`]); a
-//! view starts the waits over and clears the mark. A daemon from before `watch` refuses it as a
-//! request it does not know: the entity shows [`Problem::DaemonTooOld`] and stops. It never asks
-//! for the whole view on a timer.
-//!
-//! A command the person gives in the window, such as moving an issue, goes the same way: one
-//! `Request { by: None, person, command }` line, as a person's request, and one `Reply` line back
-//! within [`COMMAND_DEADLINE`] ([`send`]): the daemon's text when it did it, or why it was not
-//! done. The request carries the person token from the daemon's person-token file
-//! ([`person_token`]), read again for each command; without it the daemon refuses a command that
-//! changes something, and says why. A
-//! command waits longer than a view, since a refine that changes a title waits for the tracker.
-//!
-//! The `Reply` match has no wildcard arm: a reply the core adds stops this file compiling until
-//! the app says what it does with it. A reply line of a kind this build's core lacks, as a newer
-//! daemon sends, is [`Problem::Unreadable`] with the parser's message.
+//! Plumbing: the daemon's view, followed over its socket with `watch` on one connection and kept
+//! in an entity the window observes, marked stale and reconnected with [`Backoff`] when the
+//! connection fails. Commands go as a person's request with [`send`]. It draws nothing.
 
 use std::fmt;
 use std::io::{self, BufRead, BufReader, Write};
@@ -155,7 +132,6 @@ impl Daemon {
                         why: "the socket closed without a reply".into(),
                     }),
                     Ok(Some(Err(Problem::Refused { why }))) if unknown_watch(&why) => {
-                        // Nothing more to ask this daemon.
                         drop(following);
                         let _ = this.update(cx, |d, cx| d.take(Err(Problem::DaemonTooOld), cx));
                         return;
@@ -175,8 +151,6 @@ impl Daemon {
                             return;
                         }
                     }
-                    // The daemon closed the connection, as on a restart: the view is stale
-                    // until a new connection brings one.
                     let gone = Err(Problem::Unreadable {
                         why: "the daemon closed the connection".into(),
                     });
@@ -384,8 +358,6 @@ fn read_views(stream: &UnixStream, deadline: Duration, sent: &mpsc::UnboundedSen
             .map_err(|e| Problem::Unreadable { why: e.to_string() })?;
         writeln!(&*stream, "{line}").map_err(failed)
     };
-    // A connection that will carry no views is closed once its answer is handed over, so
-    // whoever waits for it to end finds the answer there.
     let end = |answer: Sent| {
         let _ = sent.unbounded_send(answer);
         let _ = stream.shutdown(Shutdown::Both);
@@ -399,7 +371,6 @@ fn read_views(stream: &UnixStream, deadline: Duration, sent: &mpsc::UnboundedSen
     loop {
         let mut line = String::new();
         match reader.read_line(&mut line) {
-            // Ended with no view, the connection is closed here too.
             Ok(0) if first => {
                 let _ = stream.shutdown(Shutdown::Both);
                 return;
@@ -407,7 +378,6 @@ fn read_views(stream: &UnixStream, deadline: Duration, sent: &mpsc::UnboundedSen
             Ok(0) => return,
             Ok(_) => {}
             Err(e) => {
-                // A follower that was shut down, or a later read that failed, just ends.
                 if first {
                     end(Err(failed(e)));
                 }
@@ -416,13 +386,10 @@ fn read_views(stream: &UnixStream, deadline: Duration, sent: &mpsc::UnboundedSen
         }
         let was_first = std::mem::replace(&mut first, false);
         if was_first {
-            // Later views come when the state changes, which may be hours apart.
             let _ = stream.set_read_timeout(None);
         }
         let answer = match serde_json::from_str::<Reply>(&line) {
             Ok(Reply::View { view }) => Ok(view),
-            // An issue's workflow, steps, a note, a record, a text or a
-            // project's lease as it was kept: the window shows none yet.
             Ok(
                 Reply::Workflow { .. }
                 | Reply::Steps { .. }
@@ -451,7 +418,6 @@ fn read_views(stream: &UnixStream, deadline: Duration, sent: &mpsc::UnboundedSen
             }),
             Err(e) => Err(Problem::Unreadable { why: e.to_string() }),
         };
-        // The first answer is not a view: the daemon follows nothing on this connection.
         if was_first && answer.is_err() {
             end(answer);
             return;

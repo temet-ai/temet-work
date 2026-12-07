@@ -1,12 +1,6 @@
-//! IssueCard: an issue as a card on a StageBoard: its key, its title and how
-//! long ago it changed. A click, or Enter or Space on the focused card, opens it in the pane; the
-//! button at the top right opens its actions menu. A movable card is dragged to another stage, and
-//! an agent from the left column is dropped on it to assign it. With `decisions`, its foot says
-//! how many decisions the agents took on it are still open ("11 decisions"), in the same quiet
-//! text as its age; the phrase ticks when the count changes. `agents`, the live agents on the
-//! issue, each a tag with its state on a line above the foot, so the board shows which issues are
-//! being worked on: an agent added draws its tag in from its left edge, and one taken off leaves
-//! back to its left edge before the line closes up (join).
+//! IssueCard: an issue as a card on a StageBoard, with its key, title and how long ago it changed.
+//! A click or Enter opens it in the pane, it drags to another stage, and an agent dropped on it is
+//! assigned. `decisions` and `agents` show its open decisions and the live agents on it.
 
 use std::cell::Cell;
 use std::rc::Rc;
@@ -273,11 +267,9 @@ impl RenderOnce for IssueCard {
                 tags: None,
             });
         let focus = state.read(cx).focus.clone();
-        // An agent is over the card only while a drag is on.
         let over = self.on_agent_drop.is_some() && state.read(cx).over && cx.has_active_drag();
         let menu_open = self.menu.is_some() && state.read(cx).menu_open;
 
-        // The tags as drawn: one added joins, one taken off leaves, then goes.
         let at = motion::now(cx);
         let agents = self.agents.clone();
         let mut left_one = false;
@@ -342,7 +334,6 @@ impl RenderOnce for IssueCard {
                     tags.retain(|t| kept.contains(&t.agent.id));
                 }
             });
-            // The foot closes up: the cards below travel up into the room.
             if let Some(places) = &self.places {
                 places.changed();
             }
@@ -375,7 +366,6 @@ impl RenderOnce for IssueCard {
             if menu_open {
                 popover = popover.content(menu(dismiss, window, cx));
             }
-            // A click on the button or in the menu is not a click on the card.
             div()
                 .id(SharedString::from(format!("{id}-menu-area")))
                 .on_click(|_, _, cx| cx.stop_propagation())

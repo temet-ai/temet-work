@@ -133,8 +133,6 @@ impl RenderOnce for MilestonePanel {
         if let Some(line) = line {
             section = section.subtitle(line);
         }
-        // With `total` 0 the panel shows only its name, its due date and "No issues": no done
-        // figure, no bar, no table head; the children are left out.
         let empty = self.total == Some(0);
         if let Some((done, total)) = self.done.zip(self.total).filter(|_| !empty) {
             section = section.right_element(

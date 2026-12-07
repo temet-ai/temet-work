@@ -1,10 +1,6 @@
 //! Sample data for the window's `--sample` mode, the tests and the screenshot tool: made-up
-//! Discworld names, as a daemon view that the window maps through `view_map` as it maps the
-//! daemon's.
-//!
-//! `assets/sample-view.json` is the stopped daemon's view, edited by hand: no agent running and
-//! 324 ended. [`running`] starts the data's seven agents on it, with the two issues their
-//! refiners took and the daemon's two problems.
+//! Discworld names, as a daemon view the window maps through `view_map`. [`running`] starts the
+//! data's agents on `assets/sample-view.json`, the stopped daemon's view.
 
 use gpui::SharedString;
 use temet_work_core::View;

@@ -152,11 +152,8 @@ impl RenderOnce for PropertyList {
             LabelWidth::Normal => size::label(cx),
             LabelWidth::Narrow => size::label_narrow(cx),
         };
-        // The list's labels have no measured look: they are muted.
         let muted = colour::muted(cx);
         let tag = look::get(cx, "StatusTag", "minimal", State::Rest);
-        // The sample keeps that line's fraction, and the next row lands on the next whole
-        // pixel; GPUI would round it away, so it is rounded up.
         let tag_line = (tag.padding.top + size::icon(cx) + below_baseline(window)).ceil();
         let rows = self.items.into_iter().map(|item| {
             let mut value = div().flex_1().min_w_0();
@@ -165,8 +162,6 @@ impl RenderOnce for PropertyList {
             }
             let value = match item.value {
                 PropertyValue::Text(text) => value.child(text),
-                // A tag in a value sits in a line box as an inline block: its icon's foot on
-                // the text's baseline, the line reaching on below it.
                 PropertyValue::Element(el) => value.flex().items_start().min_h(tag_line).child(el),
                 PropertyValue::Set(els) => {
                     value.flex().flex_wrap().gap(space::s2(cx)).children(els)

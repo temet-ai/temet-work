@@ -113,8 +113,8 @@ pub(crate) struct Layout {
 }
 
 impl Layout {
-    /// A cell's box in column `i`, with the cell padding the sample measured: an
-    /// `Issues` table's cells, or a compact or a default table's cells.
+    /// A cell's box in column `i`, with an `Issues` table's, a compact table's or a default
+    /// table's cell padding.
     pub(crate) fn cell(&self, i: usize, span: bool, cx: &App) -> Div {
         let rest = State::Rest;
         let look = if self.issues {
@@ -231,13 +231,8 @@ impl TableRow {
 impl RenderOnce for TableRow {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let layout = self.layout;
-        // A raised tag's line box: the tag above its baseline, which is its icon's foot, less
-        // the raise; then the text's reach below the baseline.
         let tag = look::get(cx, "IssueTable", "minimal tm-issues tm-status", State::Rest);
         let tag_line = tag.padding.top + size::icon(cx) - space::s1(cx) + below_baseline(window);
-        // The tag is raised so its word sits on the baseline of the text in the cells beside
-        // it; the line of the tag's word is its height less its
-        // padding.
         let text = look::get(cx, "IssueTable", "tm-issue-title tm-issues", State::Rest);
         let word = tag.height - tag.padding.top - tag.padding.bottom;
         let raise = tag.padding.top + baseline(cx, tag.font_size, word)
@@ -258,8 +253,6 @@ impl RenderOnce for TableRow {
             }
         });
 
-        // The row's ground and its lines (inset shadows): the selected row's accent wash with a
-        // line above and below, or Blueprint's line under the column heads on the first row.
         let rest = layout.row(self.selected, State::Rest, cx);
         let grouping = self.head.is_some();
         let head = self.head.map(|th| {
@@ -285,22 +278,18 @@ impl RenderOnce for TableRow {
         if !rest.shadow.is_empty() {
             row = row.shadow(rest.shadow);
         }
-        // A group row's head is a `th`, which Blueprint's interactive hover leaves alone.
         let interactive = layout.interactive && !grouping;
         if interactive {
             let hover = layout.row(self.selected, State::Hover, cx).background;
             row = row.cursor_pointer().hover(move |style| style.bg(hover));
         }
         if let Some(handler) = self.on_click {
-            // A row that opens something takes the focus by Tab, and Enter or Space on it
-            // clicks it.
             let focus = window.use_keyed_state(
                 ElementId::Name(format!("{selector}-focus").into()),
                 cx,
                 |_, cx| cx.focus_handle().tab_stop(true),
             );
             let focus = focus.read(cx).clone();
-            // A click puts the focus on the row, as a browser does, so Tab goes on from it.
             let on_press = focus.clone();
             row = row
                 .track_focus(&focus)

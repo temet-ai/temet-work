@@ -73,8 +73,6 @@ fn a_project_in_no_area_is_listed_at_the_top_level_with_its_open_decisions() {
         [("unseen".to_string(), None, 0)],
         "unseen is in no area: at the top level, not under a No area row"
     );
-    // Seen from unseen, watch counts the decisions that wait on a person: 3, as 1 is low to
-    // undo, 2 is overturned and 4 is past its merge.
     let unseen = project_view(&parse(CURRENT), None, NOW).expect("a project");
     assert_eq!(unseen.areas[0].projects[0].waiting, 1);
     assert_eq!(unseen.projects[0].waiting, 0, "unseen is on screen");
@@ -104,7 +102,6 @@ fn the_title_and_facts_come_from_the_project() {
     let unseen = project_view(&view, None, NOW).expect("a project");
     let labels: Vec<&str> = unseen.facts.iter().map(|f| f.label.as_ref()).collect();
     assert_eq!(labels, ["Done"], "no address, so no Issues or Code fact");
-    // A GitHub project's issues read as the radar page writes them.
     let mut github = view.clone();
     github.projects[1].issues_url = Some("https://github.com/ankh-morpork/watch/issues".into());
     assert_eq!(
@@ -175,8 +172,6 @@ fn a_projects_groups_list_their_running_agents_by_id_and_issue() {
         ],
         "the ended author-5 is not listed"
     );
-    // With every agent ended, the group keeps only an agent a person stopped, which stays until
-    // its issue is started again.
     let mut view = parse(CURRENT);
     for agent in &mut view.agents {
         agent.state = temet_work_core::view::StateWord::Ended;
@@ -302,7 +297,6 @@ fn a_milestone_no_group_takes_says_so_and_how_many_a_group_holds_out_of_scope() 
             ("No milestone".to_string(), None),
         ]
     );
-    // With no issue held, the note says only that no group takes it.
     let mut view = with_snuff();
     for issue in &mut view.issues {
         if issue.id == "watch#4" {
@@ -436,7 +430,6 @@ fn only_open_decisions_high_to_undo_wait_on_a_person() {
         ["3"],
         "1 is low to undo, 2 is overturned and 4 is on an issue that is past its merge"
     );
-    // The project on screen says it on its issues; another project's row counts it.
     assert_eq!(nav_row(&watch(&view)).waiting, 0);
     let unseen = project_view(&view, None, NOW).expect("a project");
     let row = unseen
@@ -592,7 +585,6 @@ fn an_issues_checks_keep_their_states() {
         "walking the yard at dawn"
     );
     assert_eq!(plan.merge, None, "the view holds no merge rule");
-    // An issue with no plan has no plan tab.
     assert!(page.details["watch#2"].plan.is_none());
 }
 
@@ -774,7 +766,6 @@ fn each_issue_of_the_fixtures_shows_its_own_stage() {
 #[test]
 fn each_stage_word_of_the_view_has_its_own_stage() {
     use temet_work_core::view::StageWord;
-    // The daemon's words, as the view writes them, and the stage of the same name.
     let words = [
         ("new", "new"),
         ("refining", "refining"),
@@ -821,7 +812,6 @@ fn every_state_word_of_the_view_has_a_status() {
 fn with_no_daemon_the_page_is_blank_and_says_why_with_the_socket() {
     let path = Path::new("/run/user/1000/temet-work.sock");
     let mut page = Project::blank(None);
-    // Before the first answer.
     show(&mut page, None, None, path, NOW);
     let waiting = page.notice().expect("a notice");
     assert_eq!(waiting.title.as_ref(), "Waiting for the daemon");
@@ -879,7 +869,6 @@ fn a_stale_view_stays_on_the_page_with_a_notice_and_the_choices_stay() {
     assert_eq!(page.selected().map(|k| k.as_ref()), Some("unseen#1"));
     assert_eq!(page.grouping(), Grouping::Stage);
 
-    // A new view replaces the old and clears the notice; the choices still stay.
     let mut newer = view.clone();
     newer.issues.pop();
     show(&mut page, Some(&newer), None, path, NOW);
@@ -927,10 +916,9 @@ fn the_first_view_opens_its_first_issue_and_the_persons_choices_stay_through_ref
     assert_eq!(page.mode(), ViewMode::Board);
 }
 
-/// The current fixture with what a daemon that assigns sends: watch#4 in review with two
-/// reviewers a person may assign to it, one on watch#5 and one free; on watch#4 its own reviewer,
-/// which a person assigned, an investigator, a reviewer a person has unassigned that is still
-/// being stopped, and an author that has ended.
+/// The current fixture with what a daemon that assigns sends: watch#4 in review with reviewers a
+/// person may assign, its own assigned reviewer, an investigator, an unassigned reviewer still
+/// being stopped, and an ended author.
 fn with_assignments() -> View {
     let mut view: serde_json::Value = serde_json::from_str(CURRENT).expect("json");
     let agents = view["agents"].as_array_mut().expect("agents");
@@ -1009,7 +997,6 @@ fn unassign_lists_the_agents_on_the_issue_but_not_one_taken_off_ended_or_an_inve
             "pseudopolis \u{b7} anthill".to_string()
         )]
     );
-    // watch#1 is new: nobody is on it.
     assert!(page.details["watch#1"].assigned.is_empty());
 }
 
@@ -1028,8 +1015,6 @@ fn a_view_without_assignments_lists_no_agent_to_assign() {
         )]
     );
 }
-
-// ===== The agents' rows: time in state, the series, readings and shared folders =====
 
 /// The agent `id` of the view.
 fn agent_mut<'a>(view: &'a mut View, id: &str) -> &'a mut temet_work_core::view::Agent {
@@ -1057,7 +1042,6 @@ fn row<'a>(rows: &'a [GroupListAgent], id: &str) -> &'a GroupListAgent {
 fn an_agents_time_in_state_is_how_long_since_its_state_last_changed() {
     let mut view = parse(CURRENT);
     agent_mut(&mut view, "author-2").state_since_ms = None;
-    // reviewer-3 became blocked at 1795001260000; the clock is 14 minutes on.
     let now = 1_795_001_260_000 + 14 * 60_000;
     let groups = view_map::nav_groups(&view, &ProjectId::new("watch"), now);
     let since = |id: &str| {
@@ -1092,7 +1076,6 @@ fn between_views_each_series_moves_on_by_the_clock_and_ends_in_the_state_now() {
     use temet_work_core::view::StateWord;
     let mut view = parse(CURRENT);
     let as_of = view.as_of_ms.expect("the fixture has a time");
-    // author-2 was working at the view's time; say it is blocked now.
     let author = agent_mut(&mut view, "author-2");
     author.state = StateWord::Blocked;
     let then = author.recent.clone();
@@ -1107,8 +1090,6 @@ fn between_views_each_series_moves_on_by_the_clock_and_ends_in_the_state_now() {
     assert_eq!(drawn.len(), 30);
     assert_eq!(drawn[27..], [Some(Minute::Blocked); 3]);
     assert_eq!(drawn[26], Some(Minute::Working));
-    // The clock in the view's own minute or behind it, a view with no time, or an empty series:
-    // nothing moves. Past 30 minutes every minute is the state now.
     let minute_start = as_of - as_of % 60_000;
     for now in [as_of - 60_000, as_of, minute_start + 59_999] {
         assert_eq!(
@@ -1158,7 +1139,6 @@ fn the_agents_view_has_a_row_per_live_agent_of_the_project_with_what_it_read() {
             cost_cents: None
         })
     );
-    // The clock is before the view's time, so the series is as the view sent it.
     assert_eq!(author.series.len(), 30);
     assert_eq!(author.series[12], None, "before it started");
     assert_eq!(author.series[13], Some(Minute::Idle));
@@ -1202,11 +1182,9 @@ fn two_live_agents_in_one_folder_share_it_and_an_ended_one_changes_neither() {
     assert_eq!(shared(&all, "author-4"), yard);
     assert_eq!(shared(&all, "reviewer-3"), None, "no folder");
     assert_eq!(shared(&all, "refiner-1"), None, "no folder");
-    // author-5 has ended in yard-1: without it the rows are the same.
     let mut without = view.clone();
     without.agents.retain(|a| a.id.0 != "author-5");
     assert_eq!(rows(&without, NOW), all);
-    // With author-4 ended too, author-2 is alone in its folder.
     let mut alone = view.clone();
     agent_mut(&mut alone, "author-4").state = temet_work_core::view::StateWord::Ended;
     assert_eq!(shared(&rows(&alone, NOW), "author-2"), None);
