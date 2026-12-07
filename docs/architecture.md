@@ -588,7 +588,11 @@ The client is built as radar's GitHub client is: every read
 goes with the ETag of the last whole answer to it, so an unchanged one comes back 304, costs no
 rate limit and is answered from what the client kept; a write is sent once and never tried
 again by the client; each request has a connect timeout and a timeout, and a body has a cap; a
-list that changes while it is read page by page is read again, then refused. The GitLab and Jira
+list that changes while it is read page by page is read again, then refused; after GitHub refuses
+a request for a rate limit, nothing more is sent on the token until the time that answer gives
+(`Retry-After`, else `x-ratelimit-reset`, else a minute, at most an hour), and a call made
+meanwhile fails at once with `Kind::RateLimit` and that time, so the parts' own timers cost no
+request while the limit holds. The GitLab and Jira
 services still start `glab` and `curl` for each call.
 
 A pull request in review is read every `ci_every` with its CI only until CI has finished for the

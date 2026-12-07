@@ -597,3 +597,176 @@ fn the_api_can_be_dropped_inside_a_runtime() {
         .expect("runtime");
     runtime.block_on(async move { drop(api) });
 }
+
+/// A fixed time, in ms since 1970, the rate-limit tests start at.
+const T: u64 = 1_795_932_415_000;
+
+/// The fake's Api on a clock the test moves, starting at [`T`].
+fn on_clock(fake: &Fake) -> (Api, Arc<std::sync::atomic::AtomicU64>) {
+    let clock = Arc::new(std::sync::atomic::AtomicU64::new(T));
+    let mut api = fake.api();
+    let read = Arc::clone(&clock);
+    api.now = Arc::new(move || read.load(std::sync::atomic::Ordering::SeqCst));
+    (api, clock)
+}
+
+fn set(clock: &std::sync::atomic::AtomicU64, ms: u64) {
+    clock.store(ms, std::sync::atomic::Ordering::SeqCst);
+}
+
+#[test]
+fn a_rate_limit_holds_every_request_until_its_reset() {
+    let fake = Fake::new();
+    let reset = (T / 1000 + 120).to_string();
+    fake.reply(
+        "/repos/ankh-morpork/watch/issues",
+        Reply::Json(
+            403,
+            json!({"message": "API rate limit exceeded"}),
+            vec![
+                ("x-ratelimit-remaining".into(), "0".into()),
+                ("x-ratelimit-reset".into(), reset),
+            ],
+        ),
+    );
+    let (api, clock) = on_clock(&fake);
+    let first = wait(api.get("/repos/ankh-morpork/watch/issues")).expect_err("limited");
+    assert_eq!(first.kind, Kind::RateLimit);
+
+    set(&clock, T + 60_000);
+    let held = wait(api.get("/repos/ankh-morpork/watch/pulls")).expect_err("held");
+    assert_eq!(held.kind, Kind::RateLimit);
+    assert_eq!(held.status, None);
+    assert!(held.message.contains(&iso(T + 120_000)), "{held}");
+    assert!(held.message.contains("in 60 s"), "{held}");
+    assert_eq!(fake.seen().len(), 1);
+
+    set(&clock, T + 121_000);
+    fake.json("/repos/ankh-morpork/watch/pulls", json!([]));
+    assert_eq!(
+        wait(api.get("/repos/ankh-morpork/watch/pulls")),
+        Ok(json!([]))
+    );
+    assert_eq!(fake.seen().len(), 2);
+}
+
+#[test]
+fn a_429_holds_requests_for_its_retry_after() {
+    let fake = Fake::new();
+    fake.reply(
+        "/repos/ankh-morpork/watch/issues",
+        Reply::Json(
+            429,
+            json!({"message": "Too many requests"}),
+            vec![("retry-after".into(), "30".into())],
+        ),
+    );
+    let (api, clock) = on_clock(&fake);
+    let first = wait(api.get("/repos/ankh-morpork/watch/issues")).expect_err("limited");
+    assert_eq!(first.kind, Kind::RateLimit);
+
+    set(&clock, T + 20_000);
+    let held = wait(api.post(
+        "/repos/ankh-morpork/watch/issues",
+        &json!({"title": "Vimes"}),
+    ))
+    .expect_err("held");
+    assert_eq!(held.kind, Kind::RateLimit);
+    assert!(held.message.contains(&iso(T + 30_000)), "{held}");
+    assert_eq!(fake.seen().len(), 1);
+
+    set(&clock, T + 31_000);
+    fake.json("/repos/ankh-morpork/watch/pulls", json!([]));
+    assert_eq!(
+        wait(api.get("/repos/ankh-morpork/watch/pulls")),
+        Ok(json!([]))
+    );
+    assert_eq!(fake.seen().len(), 2);
+}
+
+#[test]
+fn a_later_answer_never_shortens_a_hold() {
+    let fake = Fake::new();
+    let reset = (T / 1000 + 40 * 60).to_string();
+    fake.reply(
+        "/repos/ankh-morpork/watch/issues",
+        Reply::Json(
+            403,
+            json!({"message": "API rate limit exceeded"}),
+            vec![
+                ("x-ratelimit-remaining".into(), "0".into()),
+                ("x-ratelimit-reset".into(), reset),
+            ],
+        ),
+    );
+    let (api, clock) = on_clock(&fake);
+    wait(api.get("/repos/ankh-morpork/watch/issues")).expect_err("limited");
+
+    // A request already in flight comes back with a secondary limit, which
+    // alone would hold the token for a minute.
+    set(&clock, T + 1_000);
+    api.hold_after(&Answer {
+        status: StatusCode::FORBIDDEN,
+        headers: HeaderMap::new(),
+        body: br#"{"message":"You have exceeded a secondary rate limit"}"#.to_vec(),
+    });
+
+    set(&clock, T + 61_000);
+    let held = wait(api.get("/repos/ankh-morpork/watch/pulls")).expect_err("held");
+    assert_eq!(held.kind, Kind::RateLimit);
+    assert!(held.message.contains(&iso(T + 40 * 60_000)), "{held}");
+    assert_eq!(fake.seen().len(), 1);
+}
+
+#[test]
+fn a_rate_limit_that_gives_no_time_holds_for_a_minute() {
+    let fake = Fake::new();
+    fake.reply(
+        "/repos/ankh-morpork/watch/issues",
+        Reply::Json(
+            403,
+            json!({"message": "You have exceeded a secondary rate limit"}),
+            Vec::new(),
+        ),
+    );
+    let (api, clock) = on_clock(&fake);
+    let first = wait(api.get("/repos/ankh-morpork/watch/issues")).expect_err("limited");
+    assert_eq!(first.kind, Kind::RateLimit);
+
+    set(&clock, T + 50_000);
+    let held = wait(api.get("/repos/ankh-morpork/watch/pulls")).expect_err("held");
+    assert_eq!(held.kind, Kind::RateLimit);
+    assert_eq!(fake.seen().len(), 1);
+
+    set(&clock, T + 61_000);
+    fake.json("/repos/ankh-morpork/watch/pulls", json!([]));
+    assert_eq!(
+        wait(api.get("/repos/ankh-morpork/watch/pulls")),
+        Ok(json!([]))
+    );
+    assert_eq!(fake.seen().len(), 2);
+}
+
+#[test]
+fn a_hold_is_at_most_an_hour_and_a_past_reset_holds_a_minute() {
+    let answer = |headers: &[(&'static str, &str)]| {
+        let mut map = HeaderMap::new();
+        for (name, value) in headers {
+            map.insert(*name, HeaderValue::from_str(value).expect("header"));
+        }
+        Answer {
+            status: StatusCode::FORBIDDEN,
+            headers: map,
+            body: Vec::new(),
+        }
+    };
+    assert_eq!(
+        hold_until(&answer(&[("retry-after", "86400")]), T),
+        T + 3_600_000
+    );
+    let past = (T / 1000 - 10).to_string();
+    assert_eq!(
+        hold_until(&answer(&[("x-ratelimit-reset", past.as_str())]), T),
+        T + 60_000
+    );
+}

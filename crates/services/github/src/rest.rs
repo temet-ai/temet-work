@@ -21,6 +21,11 @@
 //!   than one page, its first page is asked again at the end: if it changed
 //!   meanwhile, so that a page may have shifted, the list is read once more,
 //!   and then refused, so a list cut short is never taken as whole.
+//! - After GitHub refuses a request for a rate limit, nothing more is sent on
+//!   the token until the time that answer gives: `Retry-After` seconds, else
+//!   `x-ratelimit-reset`, else a minute, and at most an hour. A later such
+//!   answer only lengthens that time. A call made meanwhile fails at once with
+//!   [`Kind::RateLimit`] and the time. The time is kept in memory only.
 //!
 //! A call is a future. It runs on the runtime the [`Api`] was made in, the
 //! daemon's, where waiting on GitHub holds no thread; polled anywhere else, as
@@ -65,6 +70,10 @@ const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
 const TIMEOUT: Duration = Duration::from_secs(20);
 const LOG_TIMEOUT: Duration = Duration::from_secs(60);
 const IDLE: Duration = Duration::from_secs(30);
+/// How long the token is held after a rate limit whose answer gives no time.
+const HOLD_MS: u64 = 60_000;
+/// The longest the token is held: GitHub's primary limit is per hour.
+const MOST_HOLD_MS: u64 = 3_600_000;
 
 /// What kind of failure a call met.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -243,6 +252,11 @@ pub struct Api {
     token: Option<String>,
     kept: Mutex<Kept>,
     rt: Arc<Rt>,
+    /// The time, in ms since 1970, before which nothing is sent on the token,
+    /// set by an answer that refused a request for a rate limit.
+    held: Mutex<Option<u64>>,
+    /// The clock, in ms since 1970.
+    now: Arc<dyn Fn() -> u64 + Send + Sync>,
 }
 
 /// One read's answer: its JSON, its ETag and the address of its next page,
@@ -284,7 +298,40 @@ impl Api {
             token: token.filter(|t| !t.is_empty()).map(String::from),
             kept: Mutex::default(),
             rt: Arc::new(Rt::here()),
+            held: Mutex::default(),
+            now: Arc::new(now_ms),
         })
+    }
+
+    /// The refusal a request to the API meets while a rate limit holds the
+    /// token, or none once the time has passed, which it then forgets.
+    fn holding(&self) -> Option<Error> {
+        let now = (self.now)();
+        let mut held = self.held.lock().unwrap_or_else(PoisonError::into_inner);
+        match *held {
+            Some(until) if until > now => Some(Error::new(
+                Kind::RateLimit,
+                format!(
+                    "GitHub's rate limit on this token lifts at {} (in {} s); the request was \
+                     not sent",
+                    iso(until),
+                    (until - now).div_ceil(1000)
+                ),
+            )),
+            Some(_) => {
+                *held = None;
+                None
+            }
+            None => None,
+        }
+    }
+
+    /// Holds the token until the time a rate-limited `answer` gives, or longer
+    /// when another answer already held it longer.
+    fn hold_after(&self, answer: &Answer) {
+        let until = hold_until(answer, (self.now)());
+        let mut held = self.held.lock().unwrap_or_else(PoisonError::into_inner);
+        *held = Some(held.unwrap_or(0).max(until));
     }
 
     /// The HTTP client, which the webhook channel shares.
@@ -638,8 +685,13 @@ impl Api {
             "x-github-api-version",
             HeaderValue::from_static(API_VERSION),
         );
-        // The token goes to this API's own host only.
-        if url.starts_with(&origin(&self.base))
+        // The token goes to this API's own host only, and not while a rate
+        // limit holds it.
+        let ours = url.starts_with(&origin(&self.base));
+        if ours && let Some(refused) = self.holding() {
+            return Err(refused);
+        }
+        if ours
             && let Some(token) = &self.token
             && let Ok(value) = HeaderValue::from_str(&format!("Bearer {token}"))
         {
@@ -711,12 +763,107 @@ impl Api {
                 }
             }
         }
-        Ok(Answer {
+        let answer = Answer {
             status,
             headers,
             body,
-        })
+        };
+        if ours && !answer.status.is_success() && rate_limited(&answer) {
+            self.hold_after(&answer);
+        }
+        Ok(answer)
     }
+}
+
+/// Milliseconds since 1970, by this machine's clock.
+pub(crate) fn now_ms() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
+}
+
+/// The day `secs` after 1970 falls on, as `(year, month, day)`, in UTC.
+pub(crate) fn civil(secs: u64) -> (i64, u64, u64) {
+    // Howard Hinnant's days-to-civil, for days since 1970-01-01.
+    let z = i64::try_from(secs / 86_400).unwrap_or(0) + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z.rem_euclid(146_097);
+    let yoe = (doe - doe / 1_460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = u64::try_from(doy - (153 * mp + 2) / 5 + 1).unwrap_or(1);
+    let m = u64::try_from(if mp < 10 { mp + 3 } else { mp - 9 }).unwrap_or(1);
+    let y = yoe + era * 400 + i64::from(m <= 2);
+    (y, m, d)
+}
+
+/// `ms` after 1970 as GitHub writes a time: `2026-12-02T08:41:31Z`.
+pub(crate) fn iso(ms: u64) -> String {
+    let secs = ms / 1000;
+    let (y, m, d) = civil(secs);
+    let t = secs % 86_400;
+    format!(
+        "{y:04}-{m:02}-{d:02}T{:02}:{:02}:{:02}Z",
+        t / 3600,
+        t / 60 % 60,
+        t % 60
+    )
+}
+
+/// A whole number in `answer`'s header `name`.
+fn header_number(answer: &Answer, name: &str) -> Option<u64> {
+    answer
+        .headers
+        .get(name)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.trim().parse::<u64>().ok())
+}
+
+/// GitHub's message in a failed answer, or the status's reason.
+fn answer_message(answer: &Answer) -> String {
+    serde_json::from_slice::<Value>(&answer.body)
+        .ok()
+        .and_then(|v| v.get("message").and_then(Value::as_str).map(String::from))
+        .unwrap_or_else(|| {
+            answer
+                .status
+                .canonical_reason()
+                .unwrap_or("no reason given")
+                .to_string()
+        })
+}
+
+/// Whether a failed answer refuses the request for a rate limit, primary or
+/// secondary: 429, or 403 with no requests left, a `Retry-After`, or a
+/// message that says so.
+fn rate_limited(answer: &Answer) -> bool {
+    match answer.status.as_u16() {
+        429 => true,
+        403 => {
+            header_number(answer, "x-ratelimit-remaining") == Some(0)
+                || header_number(answer, "retry-after").is_some()
+                || answer_message(answer)
+                    .to_ascii_lowercase()
+                    .contains("rate limit")
+        }
+        _ => false,
+    }
+}
+
+/// The time, in ms since 1970, before which nothing goes out on the token
+/// after the rate-limited `answer`, at `now`: `Retry-After` seconds from now,
+/// else `x-ratelimit-reset` when it is still ahead, else a minute from now;
+/// at most an hour from now.
+fn hold_until(answer: &Answer, now: u64) -> u64 {
+    let until = header_number(answer, "retry-after")
+        .map(|secs| now.saturating_add(secs.saturating_mul(1000)))
+        .or_else(|| {
+            header_number(answer, "x-ratelimit-reset")
+                .map(|secs| secs.saturating_mul(1000))
+                .filter(|&reset| reset > now)
+        })
+        .unwrap_or(now + HOLD_MS);
+    until.min(now + MOST_HOLD_MS)
 }
 
 /// `e` and every error under it, as one line: reqwest's own message names no
@@ -758,36 +905,16 @@ fn next_page(headers: &HeaderMap) -> Option<String> {
 
 /// The error a failed answer is: its kind from the status, GitHub's message.
 fn failed(answer: &Answer) -> Error {
-    let number = |name: &str| {
-        answer
-            .headers
-            .get(name)
-            .and_then(|v| v.to_str().ok())
-            .and_then(|v| v.parse::<u64>().ok())
-    };
-    let message = serde_json::from_slice::<Value>(&answer.body)
-        .ok()
-        .and_then(|v| v.get("message").and_then(Value::as_str).map(String::from))
-        .unwrap_or_else(|| {
-            answer
-                .status
-                .canonical_reason()
-                .unwrap_or("no reason given")
-                .to_string()
-        });
-    let limited = number("x-ratelimit-remaining") == Some(0)
-        || number("retry-after").is_some()
-        || message.to_ascii_lowercase().contains("rate limit");
+    let message = answer_message(answer);
     let kind = match answer.status.as_u16() {
         404 | 410 => Kind::NotFound,
-        429 => Kind::RateLimit,
-        403 if limited => Kind::RateLimit,
+        429 | 403 if rate_limited(answer) => Kind::RateLimit,
         401 | 403 => Kind::Denied,
         300..=399 => Kind::Invalid,
         500..=599 => Kind::Unavailable,
         _ => Kind::Refused,
     };
-    let message = match (kind, number("x-ratelimit-reset")) {
+    let message = match (kind, header_number(answer, "x-ratelimit-reset")) {
         (Kind::RateLimit, Some(reset)) => {
             format!("{message}; the limit resets at {reset} (Unix time)")
         }
