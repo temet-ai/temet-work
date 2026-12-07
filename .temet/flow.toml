@@ -41,6 +41,9 @@ reviewers = ["plan-architect", "plan-specialist"]
 rounds = 1
 model = "opus"
 effort = "high"
+# The specialist checks each done-when's step and check, which needs no opus. The
+# architect, the planner and the arbiter stay on opus.
+reviewer_models = { "plan-specialist" = "sonnet" }
 on_revise = "plan"
 brief = """
 Judge the plan against the issue, for your part as your role file sets it: the architect the \
@@ -78,6 +81,9 @@ reviewers = ["code-reviewer"]
 rounds = 2
 model = "opus"
 effort = "high"
+# Round 2 judges only what the author changed for round 1's points, on sonnet. On
+# 1-7 Dec every stage ran opus at high effort.
+later_model = "sonnet"
 on_revise = "implement"
 brief = """
 Judge the pull request against the issue's done-when and the plan. Read it on GitHub. A finding \
