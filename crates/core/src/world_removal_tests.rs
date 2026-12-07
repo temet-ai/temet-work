@@ -200,7 +200,6 @@ fn a_held_folder_stays_until_its_issue_and_author_let_it_go_and_no_author_starts
     let effects = w.apply(&merged("3"));
     assert_eq!(w.issues[&issue("3")].stage, Stage::Done);
     assert!(!starts_author(&effects), "{effects:?}");
-    // Its author has not ended, so its session may still change the folder.
     assert!(w.folders[&ankh_1].holder.is_none());
     assert!(
         status(&w).contains("  folder ankh-1 (ankh): leaving, in use by author-1\n"),
@@ -266,8 +265,6 @@ fn a_removed_group_takes_nothing_new_and_goes_once_its_issue_in_review_merges() 
     w.apply(&merged("3"));
     assert_eq!(w.issues[&issue("3")].stage, Stage::Done);
     assert!(w.groups.contains_key(&watch()));
-    // The ready issue was in the loop: it gets the folder once the author that
-    // held it ends, and finishes too.
     assert_eq!(w.issues[&issue("4")].stage, Stage::Ready);
     w.apply(&ended("author-1"));
     assert_eq!(w.issues[&issue("4")].stage, Stage::Working);
@@ -283,8 +280,6 @@ fn a_removed_group_takes_nothing_new_and_goes_once_its_issue_in_review_merges() 
 
 #[test]
 fn a_group_still_listed_would_have_investigated() {
-    // The other half of the test above: the same world without the removal
-    // starts an investigation, so the one above shows what the removal did.
     let mut w = author_in_ankh_1();
     w.apply(&ready("3"));
     assert!(
@@ -300,7 +295,6 @@ fn a_removed_project_is_not_taken_from_and_goes_with_its_new_issues_once_its_wor
     apply_all(
         &mut w,
         &[
-            // Out of the group's milestones, so it stays new.
             sync("6", "Bells", 4),
             Event::MilestoneSynced {
                 project: ankh(),
@@ -311,11 +305,9 @@ fn a_removed_project_is_not_taken_from_and_goes_with_its_new_issues_once_its_wor
         ],
     );
     w.apply(&Event::ProjectRemoved { project: ankh() });
-    // The file that drops the project drops it from the group too.
     w.apply(&group(&[]));
     assert!(w.projects[&ankh()].leaving);
     assert!(status(&w).contains("  ankh: city/ankh in fake; leaving\n"));
-    // Its issue in the loop finishes, though no group lists its project.
     assert!(!w.paused(&w.issues[&issue("3")]));
     w.apply(&ready("3"));
     let effects = apply_all(&mut w, &approved("3"));
@@ -328,7 +320,6 @@ fn a_removed_project_is_not_taken_from_and_goes_with_its_new_issues_once_its_wor
         !w.projects.contains_key(&ankh()),
         "gone once its work finished"
     );
-    // Kept where the tracker finds it, to close the issue in the same event.
     let gone = &w.gone[&ankh()];
     assert_eq!(
         (gone.tracker.as_str(), gone.name.as_str()),
@@ -354,7 +345,6 @@ fn a_removed_project_is_not_taken_from_and_goes_with_its_new_issues_once_its_wor
 fn a_removed_projects_new_issue_is_in_no_groups_scope() {
     let mut w = author_in_ankh_1();
     w.apply(&Event::ProjectRemoved { project: ankh() });
-    // A sync that was on its way when the project was removed.
     let effects = w.apply(&sync("5", "Clocks", 3));
     assert!(effects.is_empty(), "{effects:?}");
     assert_eq!(w.issues[&issue("5")].stage, Stage::New);
@@ -531,7 +521,6 @@ fn a_removed_projects_settings_from_the_file_last_until_it_goes() {
     w.apply(&Event::ProjectRemoved { project: ankh() });
     w.apply(&ready("3"));
     apply_all(&mut w, &approved("3"));
-    // Its merge still runs as the file had it.
     assert!(!w.repo_flag(&issue("3"), &ankh(), "ci"));
     w.apply(&merged("3"));
     assert!(!w.projects.contains_key(&ankh()));
@@ -608,13 +597,10 @@ fn lowering_authors_removes_a_free_worktree_at_once_and_keeps_it_until_the_remov
         status(&w)
     );
 
-    // The next event does not ask again; each batch does, until it is reported,
-    // as one that failed or was lost to a restart needs.
     log.push(sync("3", "Clocks", 1));
     assert!(worktree_removals(&w.apply(&sync("3", "Clocks", 1))).is_empty());
     assert_eq!(worktree_removals(&w.missing().start), [&remove_worktree(2)]);
     assert_eq!(worktree_removals(&w.missing().start), [&remove_worktree(2)]);
-    // A replay keeps it pending, and so asks for it again.
     let (replayed, _) = World::replay(&log);
     assert_eq!(replayed, w);
     assert_eq!(
@@ -622,12 +608,10 @@ fn lowering_authors_removes_a_free_worktree_at_once_and_keeps_it_until_the_remov
         [&remove_worktree(2)]
     );
 
-    // Reported: it goes, and nothing asks for it any more.
     assert_eq!(w.apply(&removed(2)), []);
     assert!(!w.folders.contains_key(&FolderId::new("ankh/2")));
     assert!(worktree_removals(&w.missing().start).is_empty());
     assert!(!status(&w).contains("Leaving"), "{}", status(&w));
-    // A late report, or one for a folder that is not being removed, changes nothing.
     let before = w.clone();
     assert_eq!(apply_all(&mut w, &[removed(2), removed(1)]), []);
     assert_eq!(
@@ -663,7 +647,6 @@ fn a_held_worktree_is_removed_only_once_its_issue_is_done_and_its_author_has_end
     apply_all(&mut w, &approved("3"));
     let effects = w.apply(&merged("3"));
     assert_eq!(w.issues[&issue("3")].stage, Stage::Done);
-    // Its author has not ended, so its session may still change the worktree.
     assert!(worktree_removals(&effects).is_empty(), "{effects:?}");
     assert!(worktree_removals(&w.missing().start).is_empty());
     assert!(
@@ -684,12 +667,9 @@ fn lowering_then_raising_authors_before_the_removal_is_in_places_no_author_there
     let ankh_1 = FolderId::new("ankh/1");
     let (mut w, _) = World::replay(&[project(), group(&["ankh"]), worktree(1)]);
     assert_eq!(w.apply(&lowered(1)), [remove_worktree(1)]);
-    // Raised again before the removal is reported: listed, but not free, so no
-    // preparation races the removal on the checkout's lock.
     assert_eq!(w.apply(&worktree(1)), []);
     let f = &w.folders[&ankh_1];
     assert!(!f.leaving && f.removing.is_some(), "{f:?}");
-    // Its path under another name is not free either.
     w.apply(&Event::FolderAdded {
         folder: FolderId::new("ankh/9"),
         project: ankh(),
@@ -713,7 +693,6 @@ fn lowering_then_raising_authors_before_the_removal_is_in_places_no_author_there
         status(&w)
     );
 
-    // Once the removal is in, it is free, and is made anew for its author.
     assert_eq!(
         w.apply(&removed(1)),
         [Effect::Prepare {
@@ -735,8 +714,6 @@ fn a_removal_is_not_asked_for_again_once_its_project_leaves_the_configuration() 
     let (mut w, _) = World::replay(&log);
     log.push(lowered(2));
     assert_eq!(w.apply(&lowered(2)), [remove_worktree(2)]);
-    // The project leaves the file: its folders first, then itself. Each
-    // worktree is asked for once, as it becomes free.
     log.push(lowered(1));
     assert_eq!(w.apply(&lowered(1)), [remove_worktree(1)]);
     assert_eq!(
@@ -746,13 +723,11 @@ fn a_removal_is_not_asked_for_again_once_its_project_leaves_the_configuration() 
     let gone = Event::ProjectRemoved { project: ankh() };
     log.push(gone.clone());
     assert_eq!(w.apply(&gone), []);
-    // Then never again: the folders go, and nothing is listed as leaving.
     assert!(w.folders.is_empty(), "{:?}", w.folders);
     assert!(worktree_removals(&w.missing().start).is_empty());
     assert!(!status(&w).contains("Leaving"), "{}", status(&w));
     let (replayed, _) = World::replay(&log);
     assert_eq!(replayed, w);
-    // A late report changes nothing.
     assert_eq!(w.apply(&removed(1)), []);
 }
 
@@ -794,10 +769,6 @@ fn a_removal_on_a_machine_the_configuration_drops_goes_once_the_runner_gives_it_
     };
     assert_eq!(w.apply(&lowered_on_mac(2)), [remove_on_mac(2)]);
     assert!(w.machine_listed(&mac));
-    // The checkout on mac leaves the file, as when mac is retired: the
-    // configuration names mac nowhere else. While the file is being applied a
-    // machine may look unlisted only for a moment, so the world does not give
-    // the removal up itself; the runner part does when it fails.
     assert_eq!(w.apply(&lowered_on_mac(1)), [remove_on_mac(1)]);
     assert!(!w.machine_listed(&mac));
     assert!(w.machine_listed(&MachineId::new("morpork")));
@@ -806,7 +777,6 @@ fn a_removal_on_a_machine_the_configuration_drops_goes_once_the_runner_gives_it_
         worktree_removals(&w.missing().start),
         [&remove_on_mac(1), &remove_on_mac(2)]
     );
-    // Given up: it goes, and is not asked for again.
     let left = |n: u32| Event::WorktreeLeft {
         folder: FolderId::new(format!("ankh@mac/{n}")),
     };

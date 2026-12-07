@@ -1,21 +1,6 @@
 //! An account's usage windows: how much of each of its runtime's usage limits
-//! it has used, and when each resets, read while its agents work and before
-//! any of them meets the limit. An account is one runtime on one machine
-//! ([`crate::model::Account`]), as for the limits an agent's error records
-//! ([`crate::limit`]).
-//!
-//! A runtime's reader on the agent's machine prints what its runtime last
-//! reported ([`RawReading`]). The runner part checks each one ([`check`]) and
-//! logs it as [`crate::Event::UsageRead`] only when its figures changed
-//! ([`World::usage_news`]), so the log holds each change and a replay keeps the
-//! same windows. A newer reading replaces an older one of the same window and
-//! never the other way round, and a reading of another login drops the
-//! windows of the login before it. A window at 100% records a limit on the
-//! account until its reset, as an agent's limit error does, so no agent starts
-//! there until then.
-//!
-//! A window is named by its length in minutes: 300 for five hours, 10080 for
-//! a week.
+//! it has used, and when each resets ([`crate::model::Account`]). A window at
+//! its limit holds new agents back on the account until it resets.
 //!
 //! [`check`] and the rounding of a reset to the minute are ported from swarmy
 //! (`koorchik/swarmy`, `src/core/limits.rs`, `Reading::parse` and
@@ -95,12 +80,9 @@ pub struct Window {
     pub identity: Option<String>,
 }
 
-/// `raw` as a [`Window`], or why it cannot be one: a percent that is not
-/// finite or is below 0; a time it was seen or confirmed more than a minute
-/// after `now_ms`, the daemon's clock; or a reset later than one window and an
-/// hour from `now_ms`, which catches seconds read as milliseconds. The reset is
-/// rounded to the nearest minute, so two sources of one window name the same
-/// window.
+/// `raw` as a [`Window`], with its reset rounded to the nearest minute, or why
+/// it cannot be one: a percent not finite or below 0, a time after `now_ms`, or
+/// a reset further from `now_ms` than one window and an hour.
 pub fn check(raw: &RawReading, now_ms: u64) -> Result<Window, String> {
     let p = raw.used_percent;
     if !p.is_finite() || p < 0.0 {
@@ -123,7 +105,6 @@ pub fn check(raw: &RawReading, now_ms: u64) -> Result<Window, String> {
             raw.window_mins
         ));
     }
-    // A percent this large is no window's; the cast saturates.
     #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
     let used = p.floor().min(f64::from(u16::MAX)) as u16;
     Ok(Window {
@@ -159,10 +140,9 @@ pub struct Clock {
 }
 
 impl World {
-    /// Whether `window` says something the log does not hold for `account`:
-    /// there is no kept reading of its window, or there is an older one whose
-    /// percent, reset or login differs. The runner part asks before it makes an
-    /// [`crate::Event::UsageRead`], so the log records only changes.
+    /// Whether `window` says something the log does not hold for `account`: no
+    /// reading of its window is kept, or an older one has a different percent,
+    /// reset or login.
     pub fn usage_news(&self, account: &Account, window: &Window) -> bool {
         let Some(kept) = self
             .usage
@@ -191,11 +171,9 @@ impl World {
         kept.insert(window.window_mins, window.clone());
     }
 
-    /// Records a limit on `account` for `window` when it is at 100% or more,
-    /// is newer than what is kept of it, and resets after `at_ms`, the time it
-    /// was logged: no agent starts there until a minute after the reset, as
-    /// after an agent's limit error ([`World::record_limit`]). A limit already
-    /// recorded that opens later stays.
+    /// Records a limit on `account` until a minute after `window`'s reset when
+    /// the window is full, newer than what is kept and resets after `at_ms`
+    /// ([`World::record_limit`]). A limit already recorded that opens later stays.
     pub(crate) fn record_full(&mut self, at_ms: Option<u64>, account: &Account, window: &Window) {
         if window.used < 100
             || at_ms.is_some_and(|at| window.resets_ms <= at)
@@ -227,9 +205,8 @@ impl World {
     }
 
     /// The accounts `status` lists: each with a kept window or a limit, and
-    /// each whose runtime has a reader and has a live agent
-    /// ([`World::account_programs`]), which shows `no readings` until its
-    /// first.
+    /// each whose runtime has a reader and a live agent
+    /// ([`World::account_programs`]).
     pub fn accounts(&self) -> BTreeSet<Account> {
         self.usage
             .iter()

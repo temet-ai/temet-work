@@ -135,7 +135,6 @@ fn plan() -> Command {
         plan: Plan {
             checks: vec![
                 Check::new("the bell rings at midnight", "listening at the tower"),
-                // A state the refiner sends is the loop's to set.
                 Check {
                     state: Some(Passed),
                     ..Check::new("the rope holds", "hanging a troll from it")
@@ -236,7 +235,6 @@ fn the_authors_ready_sets_every_check_running_unless_the_review_is_waived() {
     let mut w = planned(1);
     run(&mut w, "author-2", &ready(&[]));
     assert_eq!(checks(&w), [Some(Running), Some(Running)]);
-    // Round 1 is the last: the block goes to an arbiter, who sends it back.
     run(
         &mut w,
         "reviewer-3",
@@ -251,8 +249,6 @@ fn the_authors_ready_sets_every_check_running_unless_the_review_is_waived() {
             reason: "the rope must hold a troll".into(),
         },
     );
-    // A person overturns the ruling: the review is waived and the fix merges
-    // once CI passes, so no reviewer judges the checks again.
     run_as_person(
         &mut w,
         &Command::Overturn {
@@ -293,8 +289,6 @@ fn an_overturn_that_waives_the_review_mid_round_puts_the_running_checks_back_to_
     run(&mut w, "author-2", &ready(&["a new rope"]));
     assert_eq!(w.issues[&watch4()].stage, Stage::InReview { round: 2 });
     assert_eq!(checks(&w), [Some(Running), Some(Running)]);
-    // A person overturns the ruling while round 2 is in review: the reviewer is
-    // stopped and no one judges the checks.
     run_as_person(
         &mut w,
         &Command::Overturn {
@@ -305,7 +299,6 @@ fn an_overturn_that_waives_the_review_mid_round_puts_the_running_checks_back_to_
     );
     assert!(w.issues[&watch4()].review_waived);
     assert_eq!(checks(&w), [Some(Waiting), Some(Waiting)]);
-    // CI passes: still no one judged them, and the change merges.
     w.apply(&Event::ChecksFinished {
         issue: watch4(),
         passed: true,
@@ -324,7 +317,6 @@ fn an_overturn_that_waives_the_review_mid_round_puts_the_running_checks_back_to_
 fn the_reviewers_verdict_marks_each_check_passed_or_failed() {
     let mut w = planned(3);
     run(&mut w, "author-2", &ready(&[]));
-    // Check 2 does not hold; check 1, left unnamed, passed. The log holds which.
     let verdict = events(
         &mut w,
         "reviewer-3",
@@ -344,7 +336,6 @@ fn the_reviewers_verdict_marks_each_check_passed_or_failed() {
     assert_eq!(checks(&w), [Some(Passed), Some(Failed)]);
     run(&mut w, "author-2", &ready(&["a new rope"]));
     assert_eq!(checks(&w), [Some(Running), Some(Running)]);
-    // The daemon refuses --failed on an approve, and a check the plan lacks.
     let why = refused(&mut w, "reviewer-3", &review(None, &[1], &[]));
     assert!(why.contains("an approve passes every check"), "{why}");
     for n in [0, 3] {
@@ -362,7 +353,6 @@ fn the_reviewers_verdict_marks_each_check_passed_or_failed() {
 fn a_change_sent_back_before_it_was_judged_puts_its_running_checks_back_to_waiting() {
     let mut w = planned(1);
     run(&mut w, "author-2", &ready(&[]));
-    // CI names its own jobs, not the plan's checks: it marks none of them.
     w.apply(&Event::ChecksFinished {
         issue: watch4(),
         passed: false,
@@ -377,8 +367,6 @@ fn a_change_sent_back_before_it_was_judged_puts_its_running_checks_back_to_waiti
     });
     assert_eq!(checks(&w), [Some(Waiting), Some(Waiting)]);
     run(&mut w, "author-2", &ready(&[]));
-    // The last round's block goes to an arbiter; CI fails before the ruling.
-    // The reviewer judged both checks, so each keeps its state.
     run(
         &mut w,
         "reviewer-3",
@@ -394,7 +382,6 @@ fn a_change_sent_back_before_it_was_judged_puts_its_running_checks_back_to_waiti
         failing: Vec::new(),
     });
     assert_eq!(checks(&w), [Some(Passed), Some(Failed)]);
-    // A passing CI run marks no check either.
     run(&mut w, "author-2", &ready(&["a new rope"]));
     run(&mut w, "reviewer-3", &approve());
     w.apply(&Event::ChecksFinished {
@@ -408,7 +395,6 @@ fn a_change_sent_back_before_it_was_judged_puts_its_running_checks_back_to_waiti
 #[test]
 fn the_first_ready_after_a_block_carries_one_reply_for_each_point() {
     let mut w = planned(3);
-    // The first ready answers no block.
     let why = refused(&mut w, "author-2", &ready(&["early"]));
     assert!(why.contains("no review point to reply to"), "{why}");
     run(&mut w, "author-2", &ready(&[]));
@@ -417,7 +403,6 @@ fn the_first_ready_after_a_block_carries_one_reply_for_each_point() {
         "reviewer-3",
         &block(&["the bell is cracked", "the rope is frayed"], &[], &[]),
     );
-    // One reply, or none, is refused, naming each point and the form to use.
     for replies in [&["recast the bell"][..], &[]] {
         let why = refused(&mut w, "author-2", &ready(replies));
         for line in [
@@ -446,7 +431,6 @@ fn the_first_ready_after_a_block_carries_one_reply_for_each_point() {
             ),
         ]]
     );
-    // A later ready answers no block: here, a fix for CI.
     w.apply(&Event::ChecksFinished {
         issue: watch4(),
         passed: false,
@@ -492,7 +476,6 @@ fn after_a_fix_ruling_the_replies_answer_the_reviewers_last_block() {
 fn the_next_round_resolves_each_point_or_keeps_it_open() {
     let mut w = planned(3);
     run(&mut w, "author-2", &ready(&[]));
-    // Round 1 has no round before it.
     let why = refused(&mut w, "reviewer-3", &block(&["x"], &[], &[1]));
     assert!(
         why.contains("review round 1 of watch#4 has no round before it"),
@@ -508,7 +491,6 @@ fn the_next_round_resolves_each_point_or_keeps_it_open() {
         "author-2",
         &ready(&["recast the bell", "the rope stays: it was checked"]),
     );
-    // Out of range, and with an approve.
     for n in [0, 3] {
         let why = refused(&mut w, "reviewer-3", &block(&["x"], &[], &[n]));
         assert!(
@@ -520,7 +502,6 @@ fn the_next_round_resolves_each_point_or_keeps_it_open() {
     }
     let why = refused(&mut w, "reviewer-3", &review(None, &[], &[2]));
     assert!(why.contains("an approve resolves every point"), "{why}");
-    // Round 2 keeps the rope open and adds a point of its own.
     run(
         &mut w,
         "reviewer-3",
@@ -540,7 +521,6 @@ fn the_next_round_resolves_each_point_or_keeps_it_open() {
             ],
         ]
     );
-    // The author is told to fix the kept point again.
     assert_eq!(
         w.issues[&watch4()].fix,
         ["the clapper is loose", "the rope is frayed"]
@@ -550,7 +530,6 @@ fn the_next_round_resolves_each_point_or_keeps_it_open() {
         "author-2",
         &ready(&["tightened it", "a new rope is on order"]),
     );
-    // A block may hold only points kept open.
     let kept = events(&mut w, "reviewer-3", &block(&[], &[], &[2])).expect("a block");
     assert!(
         matches!(
@@ -560,7 +539,6 @@ fn the_next_round_resolves_each_point_or_keeps_it_open() {
         ),
         "{kept:?}"
     );
-    // An approve resolves every point of the round before.
     run(&mut w, "reviewer-3", &approve());
     let rounds = points(&w);
     assert_eq!(
@@ -704,7 +682,6 @@ fn a_second_arbiter_is_given_every_review_round_with_the_replies_to_the_ruled_on
         "author-2",
         &ready(&["propped the tower", "pinned the clapper"]),
     );
-    // Round 4 keeps the clapper open.
     let effects = run(
         &mut w,
         "reviewer-3",

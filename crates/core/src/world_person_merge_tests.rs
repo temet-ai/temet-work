@@ -1,7 +1,6 @@
 //! `merged_by = person`: an approved issue whose checks pass waits in merging
-//! for a person to merge its pull requests on the code host. The daemon merges
-//! nothing, goes on reading the pull requests, and finishes the issue when they
-//! are merged.
+//! for a person to merge its pull requests on the code host, and finishes once
+//! they are merged.
 
 use super::*;
 use crate::model::Addresses;
@@ -55,7 +54,6 @@ fn an_approved_issue_whose_checks_pass_waits_in_merging_and_the_daemon_twin_merg
     let effects = approve_12(&mut w, 1);
     assert!(!effects.iter().any(is_merge), "{effects:?}");
     waits_for_a_person(&w, &watch_12());
-    // The same issue merged by the daemon, as it is when the setting is left out.
     let mut twin = reviewing_57_by_a_person();
     twin.apply(&merged_by(Scope::Global, "daemon"));
     assert!(approve_12(&mut twin, 1).contains(&Effect::Merge { issue: watch_12() }));
@@ -148,7 +146,6 @@ fn the_pull_request_a_person_merged_finishes_the_issue_and_closes_it() {
 fn a_close_in_the_tracker_before_the_merged_read_does_not_finish_it() {
     let mut w = reviewing_57_by_a_person();
     approve_12(&mut w, 1);
-    // The code host closes the issue as the pull request merges.
     w.apply(&Event::IssueSynced {
         issue: watch_12(),
         title: "A night shift rota".into(),
@@ -287,8 +284,6 @@ fn a_new_commit_while_it_waits_sends_it_back_to_review_as_a_new_round() {
     assert!(!i.review_ok && i.checks_ok.is_none() && !i.review_waived && !i.told);
     assert_eq!(i.heads[&pid("watch")], "deadbeef");
     assert_eq!(w.missing().start, vec![], "no reviewer while CI runs");
-    // CI passing on the new commit starts the new round's review; the
-    // approval does not come back with the checks alone.
     let effects = w.apply(&passed_12());
     assert_eq!(
         effects,
@@ -298,7 +293,6 @@ fn a_new_commit_while_it_waits_sends_it_back_to_review_as_a_new_round() {
         }]
     );
     assert_eq!(w.issues[&watch_12()].stage, Stage::InReview { round: 2 });
-    // The new round's approval is the one that merges, by a person.
     let effects = w.apply(&Event::ReviewFinished {
         issue: watch_12(),
         round: 2,
@@ -315,8 +309,6 @@ fn a_new_commit_while_the_daemon_merges_takes_the_approval_back_in_the_same_roun
     let mut w = watch_12_merging_57();
     w.apply(&head_57("c0ffee"));
     assert_eq!(w.issues[&watch_12()].stage, Stage::Merging);
-    // The merge's read finds a commit the approval was not of: no merge is
-    // asked for, and the round judges the new head once CI has passed on it.
     assert_eq!(w.apply(&head_57("deadbeef")), vec![]);
     let i = &w.issues[&watch_12()];
     assert_eq!(i.stage, Stage::InReview { round: 1 });

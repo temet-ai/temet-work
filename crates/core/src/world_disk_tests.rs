@@ -1,8 +1,6 @@
 //! A machine whose work disk is below its `disk_free_min` starts no new agent
-//! and is listed under Problems; the agents running there go on. Once it is
-//! back above its limit, what waited starts. A machine with no limit, or not
-//! read yet, is never held. Issues are taken and placed as ever, so a replay,
-//! which knows no disk, builds the same state.
+//! and is listed under Problems until it is back above its limit. A machine
+//! with no limit, or not read yet, is never held.
 
 use std::collections::BTreeMap;
 
@@ -47,7 +45,6 @@ fn a_machine_below_its_limit_starts_no_refiner_and_lists_the_problem() {
         vec![],
         "no refiner starts"
     );
-    // Taken as ever, so a replay takes it alike; only its refiner waits.
     assert_eq!(stage(&w, "1"), Stage::Refining);
     assert_eq!(w.missing(), Missing::default());
     assert_eq!(
@@ -83,7 +80,6 @@ fn an_author_waits_while_its_folders_machine_is_short_and_starts_once_it_has_roo
     assert_eq!(w.apply(&sync("1", "m1", 1, &[])), vec![refiner("1")]);
     w.apply(&started("refiner-1", Role::Refiner, "1"));
     free(&mut w, "morpork", 19 * GB);
-    // The refiner's step is over; no author starts.
     assert_eq!(
         w.apply(&planned("1")),
         vec![Effect::StopAgent {
@@ -94,7 +90,6 @@ fn an_author_waits_while_its_folders_machine_is_short_and_starts_once_it_has_roo
     assert_eq!(holder(&w, "f1"), Some(issue("1")), "placed as ever");
     w.apply(&ended("refiner-1"));
     assert_eq!(w.missing().start, vec![]);
-    // A folder's preparation writes to the disk too.
     assert!(w.waits_for_disk(&Effect::Prepare {
         issue: issue("1"),
         folder: FolderId::new("f1"),
@@ -125,7 +120,6 @@ fn a_short_machine_starts_no_reviewer_or_arbiter_but_tells_the_reviewer_that_run
         issue: issue("1"),
         folder: None,
     }));
-    // A reviewer that runs is told its round: that starts nothing, and goes.
     w.apply(&started("reviewer-1", Role::Reviewer, "1"));
     assert!(!w.waits_for_disk(&review(1)));
 }
@@ -209,12 +203,10 @@ fn an_old_reading_says_how_old_it_is() {
         w.disk_line(&MachineId::new(LOCAL)),
         "12.3 GB free, limit 20 GB; no agent starts there"
     );
-    // `temet-work status` shows it beside the limit.
     assert!(
         crate::text::text(&w, &BTreeMap::new())
             .contains("Machines\n  local  12.3 GB free, limit 20 GB; no agent starts there\n")
     );
-    // Within five minutes it says nothing of its age.
     assert!(!w.disk_problems(5 * 60_000)["disk on local"].contains("ago"));
 }
 

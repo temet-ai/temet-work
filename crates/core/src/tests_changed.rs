@@ -1,10 +1,6 @@
-//! What a change does to its tests, as the reviewer is told before it judges
-//! them: the tests a pull request removes or skips and the assertions it
-//! removes, which the code-host part reads at the ready check, and the run of
-//! the plan's bug test at the merge base and at the head, which the runner part
-//! makes before the review round starts. The core decides when the run is due
-//! and holds the round until it is in ([`World::waits_for_bug_test`]); the
-//! reviewer still decides what the results mean.
+//! What a change does to its tests, as the reviewer is told: the tests and
+//! assertions a pull request removes or skips, and the plan's bug test run at the
+//! merge base and the head (`World::waits_for_bug_test`).
 
 use crate::effect::Effect;
 use crate::ids::ProjectId;
@@ -201,10 +197,8 @@ pub fn cut_text(text: &str) -> String {
 
 impl World {
     /// The review round of `issue` that waits on the plan's bug test: the issue
-    /// is in review, not approved and not waived, its plan names a bug test,
-    /// and the report for this round, which a ready or a pushed head gives it,
-    /// has no run yet. Any other entry to review has no report for the round,
-    /// so nothing waits, and the brief says the test was not run.
+    /// is in review, not approved or waived, its plan names a bug test, and the
+    /// round's report has no run yet.
     pub fn bug_test_due(&self, issue: &Issue) -> Option<u8> {
         let Stage::InReview { round } = issue.stage else {
             return None;

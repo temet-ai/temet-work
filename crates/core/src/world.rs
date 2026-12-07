@@ -1,13 +1,6 @@
 //! The work loop: state built from events, and the effects each event asks for.
-//!
 //! [`World::apply`] takes one event, changes the state and returns what the daemon
-//! must do. After every event the loop places work: it takes the next issue for
-//! refining and starts an author on a ready issue when a work folder of its
-//! project is free, on the machine its `machine` setting names, and the issues it
-//! depends on are done. An issue that leaves its group's scope gets no new agent,
-//! fix, review or merge until it comes back ([`World::paused`]). Nothing here
-//! reads a clock, a file or the network, so the same events always give the same
-//! state.
+//! must do. Nothing here reads a clock, a file or the network.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -44,15 +37,12 @@ pub const LOCAL: &str = "local";
 
 /// How many agents of one role whose programs were lost one issue may wait on,
 /// for each start the `starts` setting allows, before [`World::missing`] gives
-/// up on it. Such ends do not use up `starts`, so a reboot costs no start, but
-/// a program lost at the same point every run, as to an out-of-memory kill, is
-/// started at most three times `starts` (nine by default).
+/// up on it.
 pub const LOST_PER_START: u64 = 3;
 
 /// How soon after its start, in milliseconds, an agent that resumed a lost
 /// agent's session may itself be lost for its session to be started fresh
-/// rather than resumed again: a session whose program is lost again within five
-/// minutes of its resume is likely what loses it.
+/// rather than resumed again.
 pub const RESUME_LOST_WITHIN_MS: u64 = 5 * 60 * 1000;
 
 /// What a world counts so the ids it hands out are never handed out twice.
@@ -135,52 +125,38 @@ pub struct World {
     /// from what the parts give. It is not built from events.
     pub addresses: BTreeMap<ProjectId, Addresses>,
     /// The address git clones each project's repository from, put in by the
-    /// host after each batch from what the parts give
-    /// ([`crate::Part::clone_addresses`]): a work folder whose checkout is
-    /// missing is cloned from it ([`crate::model::Folder::clones`]). It is not
-    /// built from events.
+    /// host after each batch from [`crate::Part::clone_addresses`]. A work folder
+    /// whose checkout is missing is cloned from it. It is not built from events.
     pub clone_addresses: BTreeMap<ProjectId, String>,
     /// The daemon's folder, beside its event log, holding one folder per project
     /// that the project's readers run in ([`World::readers_folder`]). Set by the
     /// daemon at start, not by events; none runs readers in no folder.
     pub readers: Option<std::path::PathBuf>,
-    /// The daemon's folder of worktrees, beside its event log: a project's
-    /// `authors = N` worktrees are `<this>/<project>/<n>` on each machine with
-    /// a checkout of it (decision 126). Put in by the daemon at start; none
-    /// for the default under `$XDG_STATE_HOME/temet-work`.
+    /// The daemon's folder of worktrees: a project's `authors = N` worktrees are
+    /// `<this>/<project>/<n>` on each machine with a checkout of it. Put in by the
+    /// daemon at start; none for the default under `$XDG_STATE_HOME/temet-work`.
     pub worktrees: Option<std::path::PathBuf>,
     /// This machine as another machine reaches it over SSH (`daemon_host` in the
-    /// configuration): an agent started on another machine reports back to it.
-    /// Put in by the daemon at start and each time it reads the configuration
-    /// again ([`crate::Host::set_daemon_host`]); it is not built from events.
-    /// None starts no agent on another machine.
+    /// configuration), put in by [`crate::Host::set_daemon_host`]. None starts no
+    /// agent on another machine.
     pub daemon_host: Option<String>,
     /// When each issue last changed, from the times events were applied at.
     pub updated: Updated,
     /// Whether a person has held the daemon (`temet-work hold`, or
-    /// `temet-workd --hold`) and not resumed it. While held, no issue is taken
-    /// for refining, no author is placed, no investigation starts, every issue is
-    /// paused ([`World::paused`]) and nothing waits on an investigator or an
-    /// agent of a paused issue ([`World::waiting_on`]). Agents at work finish
-    /// their turn, and an issue with a pull request merged still merges the
-    /// rest.
+    /// `temet-workd --hold`) and not resumed it. While held, no new work starts
+    /// and every issue is paused ([`World::paused`]).
     pub held: bool,
     /// When the hold began, in milliseconds since 1970: the time its event was
     /// applied at ([`World::apply_at`]). None while the daemon is not held, and
     /// in a world replayed without times.
     pub held_since: Option<u64>,
-    /// The agents a person stopped (`temet-work stop AGENT`), each with when,
-    /// in milliseconds since 1970: the time its event was applied at
-    /// ([`World::apply_at`]); none in a world replayed without times. Nothing
-    /// waits on such an agent ([`World::waiting_on`]), nothing is told to it,
-    /// and its stop is asked for until it ends ([`World::missing`]). It stays
-    /// stopped after its issue is started again.
+    /// The agents a person stopped (`temet-work stop AGENT`), each with the time
+    /// its event was applied at ([`World::apply_at`]), none in a world replayed
+    /// without times. Nothing waits on such an agent and its stop is asked for until it ends.
     pub person_stops: BTreeMap<AgentId, Option<u64>>,
     /// The issues a person stopped an agent of and has not started again
     /// (`temet-work start ISSUE`), each with the first agent stopped on it since
-    /// it last started. No agent starts on such an issue
-    /// ([`World::stopped_by`]); its other agents carry on, and its merge is still
-    /// asked for.
+    /// it last started. No agent starts on such an issue ([`World::stopped_by`]).
     pub stopped_issues: BTreeMap<IssueId, AgentId>,
     /// The state of each project's channel that is followed
     /// ([`Event::ChannelChanged`]): connected or lost. A project whose channel is
@@ -191,10 +167,8 @@ pub struct World {
     /// makes nothing.
     pub writes: BTreeMap<String, crate::write::WriteRecord>,
     /// Each project that left the configuration and has gone
-    /// ([`World::drop_left`]), as it was when it went, until the file lists it
-    /// again. Its last issues' close is asked for in the event that takes it
-    /// out, so the tracker still finds where to close them. Status, scope and
-    /// sync never read it. Built from the log as it replays.
+    /// (`World::drop_left`), as it was when it went, until the file lists it
+    /// again.
     pub gone: BTreeMap<ProjectId, Project>,
     /// How many events have been applied.
     pub applied: u64,
@@ -202,31 +176,25 @@ pub struct World {
     /// applied at ([`World::apply_at`]); a world replayed without times has
     /// none.
     pub activity: Activity,
-    /// Each live agent's latest reading of its session, put in by the host
-    /// after each batch from what the parts give. It is not built from events:
-    /// a live agent's reading is not logged, so a restart reads them again. The
-    /// last one of an agent that ends is, as [`Event::AgentUsed`], built by the
-    /// host from this map just before the end ([`crate::used::at_end`]).
+    /// Each live agent's latest reading of its session, put in by the host after
+    /// each batch from what the parts give; it is not logged. The last one of an
+    /// agent that ends becomes an [`Event::AgentUsed`].
     pub readings: BTreeMap<AgentId, Reading>,
     /// The program that reads each live agent's session on its machine, for an
     /// agent whose runtime has a reader, put in by the host after each batch
     /// from what the parts give. It is not built from events.
     pub usage_programs: BTreeMap<AgentId, Program>,
     /// The gigabytes that must stay free on the disk that holds each machine's
-    /// work folders (`disk_free_min` in the machine file's `[[machine]]`). Put
-    /// in by the daemon at start and each time it reads the configuration
-    /// again ([`crate::Host::set_disk_limits`]); it is not built from events. A
-    /// machine not listed has no limit.
+    /// work folders (`disk_free_min`), put in by [`crate::Host::set_disk_limits`].
+    /// A machine not listed has no limit.
     pub disk_limits: BTreeMap<MachineId, u64>,
-    /// The latest reading of the free space on the disk that holds each
-    /// machine's work folders, put in by the host after each batch from what
-    /// the parts give. It is not built from events and is not logged. Below its
-    /// limit a machine starts no new agent ([`World::waits_for_disk`]).
+    /// The latest reading of the free space on the disk that holds each machine's
+    /// work folders, put in by the host after each batch and not logged. Below its
+    /// limit a machine starts no new agent (`World::waits_for_disk`).
     pub disk_free: BTreeMap<MachineId, crate::model::DiskReading>,
-    /// The usage limits accounts have hit, by account: recorded from an
-    /// agent's limit error ([`Event::AgentChanged`]) and ended by
-    /// [`Event::LimitReset`], so built from the log and kept in the store. No
-    /// agent starts on a limited account ([`World::waits_for_limit`]).
+    /// The usage limits accounts have hit, by account: recorded from an agent's
+    /// limit error ([`Event::AgentChanged`]) and ended by [`Event::LimitReset`].
+    /// No agent starts on a limited account (`World::waits_for_limit`).
     pub limits: BTreeMap<crate::model::Account, crate::model::Limit>,
     /// Account turn failures and recovery attempts, rebuilt from events and stored.
     pub health: BTreeMap<crate::model::Account, crate::outage::Health>,
@@ -235,35 +203,28 @@ pub struct World {
     /// the log and kept in the store ([`crate::usage`]).
     pub usage: BTreeMap<crate::model::Account, crate::usage::Windows>,
     /// The accounts the machine file declares, by name ([`Event::AccountSet`],
-    /// [`Event::AccountRemoved`]), so built from the log and kept in the
-    /// store. The `account` setting names those an agent may start under
-    /// ([`crate::accounts`]).
+    /// [`Event::AccountRemoved`]). The `account` setting names those an agent may
+    /// start under ([`crate::accounts`]).
     pub account_folders: BTreeMap<String, crate::model::AccountFolder>,
     /// The corpus variants the machine file declares, by name
-    /// ([`Event::VariantSet`], [`Event::VariantRemoved`]), so built from the log
-    /// and kept in the store. The `variant` setting names the one a role's
-    /// agents run ([`crate::variants`]).
+    /// ([`Event::VariantSet`], [`Event::VariantRemoved`]). The `variant` setting
+    /// names the one a role's agents run ([`crate::variants`]).
     pub variants: BTreeMap<String, crate::variants::Variant>,
-    /// The daemon's folder of variant config folders, beside its event log: an
-    /// agent that runs a variant with config or work pieces gets
-    /// `<this>/<its id>`, built on its machine. Put in by the daemon at start;
-    /// it is not built from events. None builds no folder, so such a variant
-    /// cannot start.
+    /// The daemon's folder of variant config folders: an agent that runs a variant
+    /// with config or work pieces gets `<this>/<its id>`, built on its machine.
+    /// Put in by the daemon at start; with none, such a variant cannot start.
     pub variant_folders: Option<std::path::PathBuf>,
-    /// The program that checks each declared account's sign-in on its
-    /// machine, for an account whose runtime has a check, put in by the host
-    /// after each batch from what the parts give
-    /// ([`crate::Part::sign_in_programs`]). It is not built from events.
+    /// The program that checks each declared account's sign-in on its machine,
+    /// for an account whose runtime has a check, put in by the host after each
+    /// batch from [`crate::Part::sign_in_programs`].
     pub sign_in_programs: BTreeMap<crate::model::Account, Program>,
     /// The program that reads each account's usage windows on its machine, for
-    /// each account with a live agent whose runtime has a reader, put in by
-    /// the host after each batch from what the parts give
-    /// ([`crate::Part::account_programs`]). It is not built from events.
+    /// each account with a live agent whose runtime has a reader, put in by the
+    /// host after each batch from [`crate::Part::account_programs`].
     pub account_programs: BTreeMap<crate::model::Account, Program>,
-    /// When the runtime last gave each account's window, as the runner part's
-    /// reads found it ([`crate::Part::usage_confirmed`]), by account and the
-    /// window's length in minutes. Put in by the host after each batch and not
-    /// logged: the log records a window only when its figures change.
+    /// When the runtime last gave each account's window
+    /// ([`crate::Part::usage_confirmed`]), by account and the window's length in
+    /// minutes. Put in by the host after each batch and not logged.
     pub usage_confirmed: BTreeMap<(crate::model::Account, u32), u64>,
     /// The daemon's clock at the latest batch, with its time zone's offset,
     /// for what `status` shows ([`crate::usage::Clock`]). It is not built from
@@ -274,14 +235,11 @@ pub struct World {
     /// there at once. A machine not listed has no limit.
     pub slots: BTreeMap<MachineId, usize>,
     /// The machine each issue holds a build slot on, while its author or its
-    /// reviewer builds ([`World::settle_slots`]). Built from events alone, so a
-    /// replay gives out the same slots.
+    /// reviewer builds (`World::settle_slots`).
     pub slot_holders: BTreeMap<IssueId, MachineId>,
     /// The done issues whose plan and review rounds the store keeps but this
-    /// world was not loaded with ([`crate::objects::HeldOut`]): nothing the
-    /// loop decides reads them, and `temet-work issue` reads them from the
-    /// store. A reopen drops an issue from it, and the store drops what it
-    /// held. Empty for a world replayed from events.
+    /// world was not loaded with ([`crate::objects::HeldOut`]). A reopen drops an
+    /// issue from it. Empty for a world replayed from events.
     pub held_out: BTreeMap<IssueId, crate::objects::HeldOut>,
     /// How many agents of each role it has started, and the highest decision
     /// number made, so new ones are numbered on when a store loads only
@@ -313,21 +271,17 @@ pub struct World {
     /// project, kind and key, held or not: a lease given or lapsed keeps its
     /// epoch here.
     pub client_leases: BTreeMap<crate::leases::LeaseKey, crate::model::ClientLease>,
-    /// When each held client lease on a project this daemon keeps the leases
-    /// of lapses, as its holder last took or renewed it
-    /// ([`crate::leases::Terms`]): kept in memory only, so a renewal writes
-    /// nothing.
+    /// When each held client lease on a project this daemon keeps the leases of
+    /// lapses, as its holder last took or renewed it ([`crate::leases::Terms`]).
+    /// Kept in memory only.
     pub lease_terms: crate::leases::Terms,
     /// The claims this daemon holds in a store it shares with other daemons
-    /// ([`crate::claims::Claims`]), put in by the daemon; not built from
-    /// events and not kept. `None` for a lone daemon, which writes and
-    /// decides everything.
+    /// ([`crate::claims::Claims`]), put in by the daemon and not kept. `None` for a
+    /// lone daemon, which writes and decides everything.
     pub claims: Option<crate::claims::Claims>,
     /// When temet-work linked each issue as blocked by another, by (issue, the
-    /// issue it waits for), from [`Event::DependencyLinked`]: what the tracker
-    /// part keeps against a sync whose list lacks the link yet. Built from the
-    /// events this daemon applied and not kept, so a restart forgets them,
-    /// which only ends that wait early.
+    /// issue it waits for), from [`Event::DependencyLinked`]. Built from the events
+    /// this daemon applied and not kept.
     pub links_made: BTreeMap<(IssueId, IssueId), u64>,
 }
 
@@ -390,10 +344,8 @@ impl Updated {
 }
 
 /// A mark of an issue's record: two records with different marks differ. Text
-/// that changes only together with the issue's stage or with a count, its plan,
-/// what it is to fix, its review points and the author's replies, is marked by
-/// its count, so marking every issue after every event stays cheap. The checks'
-/// and points' states are short, so they are marked whole.
+/// that changes only together with the issue's stage or a count is marked by
+/// that count; the checks' and points' states are marked whole.
 fn mark(i: &Issue) -> u64 {
     use std::hash::{Hash, Hasher};
     let mut h = std::hash::DefaultHasher::new();
@@ -427,9 +379,8 @@ impl World {
     }
 
     /// Builds the state from events in order onto this world, with every effect
-    /// they asked for. A world that already holds the build's catalog binds an
-    /// older log's plain model to the build's default runtime where the log had
-    /// set no global one.
+    /// they asked for. A plain model in the log is bound to the catalog's default
+    /// runtime where the log set no global one.
     pub fn replay_onto<'a>(
         mut self,
         events: impl IntoIterator<Item = &'a Event>,
@@ -443,8 +394,7 @@ impl World {
 
     /// Builds the state from events in order onto this world, each applied at
     /// the time it was logged with ([`World::apply_at`]), with every effect they
-    /// asked for. A log replayed this way gives each issue the time it last
-    /// changed, the same as when its events were first applied.
+    /// asked for.
     pub fn replay_at<'a>(
         mut self,
         events: impl IntoIterator<Item = (u64, &'a Event)>,
@@ -467,11 +417,9 @@ impl World {
         out
     }
 
-    /// Applies one event that happened at `at_ms`, in milliseconds since 1970,
+    /// Applies one event that happened at `at_ms`, a Unix time in milliseconds,
     /// and returns what the daemon must do. Each issue whose record it changed
-    /// last changed at `at_ms`; an event that changes no issue leaves the times
-    /// alone. A hold applied at `at_ms` began then ([`World::held_since`]), and
-    /// so did a person's stop of an agent ([`World::person_stops`]).
+    /// last changed at `at_ms`.
     pub fn apply_at(&mut self, at_ms: u64, event: &Event) -> Vec<Effect> {
         let new_note = match event {
             Event::NoteWritten { note } if !self.notes.contains_key(&note.id) => {
@@ -507,8 +455,6 @@ impl World {
                     n.at_ms = at_ms;
                 }
             }
-            // An issue's first start and an experiment's start and end are
-            // kept on the one clock every daemon applies them at.
             Event::AgentStarted {
                 agent,
                 issue: Some(id),
@@ -537,8 +483,6 @@ impl World {
             }
             _ => (),
         }
-        // A new note written in a session is offered to a part that keeps
-        // session notes.
         if let Some(n) = new_note.and_then(|id| self.notes.get(&id))
             && n.session.is_some()
         {
@@ -556,8 +500,7 @@ impl World {
 
     /// Notes in [`World::activity`] that `event` was applied, at `at_ms` when
     /// it had a time, with the word of the agent whose state it may have
-    /// changed. Only an agent's start, a change of its state, its terminal not
-    /// starting and a `continue` change an agent's state.
+    /// changed.
     fn note_activity(&mut self, event: &Event, at_ms: Option<u64>) {
         let named = match event {
             Event::AgentStarted { agent, .. }
@@ -621,10 +564,6 @@ impl World {
                         switch_back: None,
                         clones: false,
                     });
-                // A folder that moved keeps the issue that holds it; one that
-                // moved or changed kind is prepared again for that issue. Nor
-                // is it switched back: what is at its new place was never
-                // prepared for the issue that owed the switch back.
                 if f.path != *path || f.machine != *machine || f.kind != *kind {
                     f.prepared = None;
                     f.prepared_commit = None;
@@ -634,8 +573,6 @@ impl World {
                 f.machine = machine.clone();
                 f.path = path.clone();
                 f.kind = kind.clone();
-                // Listed again. A worktree being removed stays out of use until
-                // its removal is in, so no preparation races the removal.
                 f.leaving = false;
             }
             Event::FolderClones { folder, clones } => {
@@ -647,9 +584,6 @@ impl World {
                 if let Some(f) = self.folders.get_mut(folder)
                     && f.removing.take().is_some()
                 {
-                    // Gone from disk, or given up: it goes too, unless the
-                    // configuration lists it again, and then it is free and
-                    // made anew.
                     f.prepared = None;
                     f.prepared_commit = None;
                     if f.leaving {
@@ -670,15 +604,12 @@ impl World {
                 issue,
                 commit,
             } => {
-                // Only for the issue that holds it now: a late report for one
-                // that has let it go is history.
                 if let Some(f) = self.folders.get_mut(folder)
                     && f.holder.as_ref() == Some(issue)
                 {
                     f.prepared = Some(issue.clone());
                     f.prepared_commit = commit.clone();
                 }
-                // Its author starts once every folder it holds is ready.
                 if let Some(i) = self.issues.get(issue)
                     && matches!(i.stage, Stage::Working | Stage::Fixing { .. })
                     && self.running(issue, Role::Author).is_none()
@@ -770,8 +701,6 @@ impl World {
                 );
             }
             Event::ProjectCommandsSet { project, ci, .. } => {
-                // Older logs: `ci` as a project-level setting. The deploy, verify
-                // and run_in it also held are no longer read.
                 if self.projects.contains_key(project) {
                     let scope = Scope::Project(project.clone());
                     match ci.filter(|c| !c).map(Value::Flag) {
@@ -789,11 +718,8 @@ impl World {
                 value,
                 by,
             } => {
-                // Older logs hold plain models: each is the global runtime's here,
-                // and replaces the plain model set before at that place.
                 let bound = self.bound_key(key);
                 if settings::retired(key) {
-                    // An older log's deploy, verify or run_in: no longer read.
                 } else if let Some(role) = settings::kept_role(scope, *role, &bound, by) {
                     if key == "model" {
                         self.drop_plain_model(scope, role, by);
@@ -810,11 +736,8 @@ impl World {
                 key,
                 by,
             } => {
-                // An older log's plain unset takes away the model its plain set
-                // there was bound to; with none, the global runtime's here.
                 let bound = self.bound_key(key);
                 if settings::retired(key) {
-                    // An older log's deploy, verify or run_in: no longer read.
                 } else if let Some(role) = settings::kept_role(scope, *role, &bound, by) {
                     let plain = (key == "model")
                         .then(|| self.drop_plain_model(scope, role, by))
@@ -837,8 +760,6 @@ impl World {
                 does,
                 agents,
             } => {
-                // Older logs: a group's model, as a plain model on what it works
-                // on, for the runtime that is global here.
                 if let Some(m) = model {
                     let key = self.bound_key("model");
                     let scopes = projects
@@ -926,8 +847,6 @@ impl World {
                 entry.depends_on = depends_on.clone();
                 entry.order = *order;
                 if !*closed && entry.stage == Stage::Done && !entry.closed_by_loop {
-                    // Closed in the tracker, now reopened there: work it again.
-                    // The plan and rounds it had are gone, here and in the store.
                     self.held_out.remove(issue);
                     entry.stage = Stage::New;
                     entry.group = None;
@@ -944,18 +863,11 @@ impl World {
                     entry.reviews.clear();
                     entry.send_backs = 0;
                     entry.escalations.clear();
-                    // Measured again when it merges again; it started once.
                     entry.measured = None;
                 }
-                // A pull request that closes its issue on merge, when only the
-                // first of several merged, must not finish it: the loop closes it
-                // itself when the last one merges.
                 if *closed && entry.stage != Stage::Done && !entry.finishing() {
                     entry.stage = Stage::Done;
                     let folders = entry.take_folders();
-                    // Closed in the tracker while agents worked on it: stop them.
-                    // No other author is given the folders until this issue's
-                    // author has ended (`World::in_use`).
                     out.extend(
                         self.agents
                             .values()
@@ -966,8 +878,6 @@ impl World {
                                 agent: a.id.clone(),
                             }),
                     );
-                    // As after the loop's own merge: a person may have merged
-                    // the pull request on the code host, which closed the issue.
                     self.owe_switch_backs(issue, &folders);
                     self.release(folders, &mut out);
                 }
@@ -1007,10 +917,6 @@ impl World {
                 if !self.agents.contains_key(agent) {
                     *self.counters.agents.entry(*role).or_default() += 1;
                 }
-                // An author holds its issue's folders, one per repository; an
-                // older log's author may name none of them.
-                // Started while its stage needs no agent of its role and a
-                // message waits for the role: it resumed a session to hear it.
                 let called = issue
                     .as_ref()
                     .and_then(|id| self.issues.get(id))
@@ -1066,8 +972,6 @@ impl World {
                 if let Some(id) = issue {
                     self.keep_start_texts(id, brief.iter().chain(issue_text).cloned());
                 }
-                // The issue's first agent starts it, for the group it was
-                // started for; then it joins that group's open trial, if any.
                 if let Some(id) = issue
                     && self.issues.get(id).is_some_and(|i| i.started_by.is_none())
                 {
@@ -1091,11 +995,6 @@ impl World {
                         }
                     }
                 }
-                // A new agent hears what its stage needs in its brief; a new
-                // reviewer judges the change as it is now. One that starts
-                // while CI runs, as on a commit pushed after the loop asked for
-                // it, has not heard of a head CI passed on: it hears the round
-                // once CI has ([`Event::ChecksFinished`]).
                 if let Some(i) = issue.as_ref().and_then(|id| self.issues.get_mut(id))
                     && i.to_tell() == Some(*role)
                 {
@@ -1108,17 +1007,10 @@ impl World {
                 }
             }
             Event::Told { issue, upto } => {
-                // A message written before a head changed in review, or before
-                // CI failed on one, was about an older head: its arrival tells
-                // nothing the stage needs now, and the message about the
-                // latest head follows it.
                 if let Some(i) = self.issues.get_mut(issue)
                     && (*upto == 0 || *upto >= i.tells_from)
                 {
                     i.told = true;
-                    // The agent the stage needs heard the notes written up to
-                    // when its message was written. A reviewer has heard of the
-                    // head it judges.
                     let role = i.to_tell();
                     if role == Some(Role::Reviewer) {
                         i.revised_from.clear();
@@ -1134,8 +1026,6 @@ impl World {
                 }
             }
             Event::WorkflowSet { workflow } => {
-                // An older set never replaces a newer one, from whichever
-                // daemon it came.
                 if self
                     .workflows
                     .get(&workflow.issue)
@@ -1217,8 +1107,6 @@ impl World {
                 if let Some(m) = heard {
                     m.heard_by = Some(agent.clone());
                     m.not_heard = None;
-                    // Its turn on the message is still to come; a resumed
-                    // session's first prompt began the turn it is in.
                     if !resumed && let Some(a) = self.agents.get_mut(agent) {
                         a.worked_since_heard = false;
                     }
@@ -1245,8 +1133,6 @@ impl World {
                             .account_of(a)
                             .is_some_and(|account| self.account_failing(&account))
                 });
-                // An ended session stays ended: an update already on its way when it
-                // was stopped must not bring it back.
                 if let Some(a) = self.agents.get_mut(agent)
                     && a.state != AgentState::Ended
                 {
@@ -1258,7 +1144,6 @@ impl World {
                         a.worked_since_heard = true;
                     }
                 }
-                // One started to hear a message has had its turn on it.
                 if self.agents.get(agent).is_some_and(|a| self.call_over(a)) {
                     out.push(Effect::StopAgent {
                         agent: agent.clone(),
@@ -1270,10 +1155,6 @@ impl World {
                     a.stopped_idle = true;
                 }
             }
-            // Its terminal never ran, so it is no try at the step: its end is
-            // counted toward no limit, and a fresh agent takes its place. An
-            // investigator's investigation goes on with a fresh id, which
-            // `missing` asks to start, as it does for one never started.
             Event::AgentNotStarted { agent, why } => {
                 if let Some(a) = self.agents.get_mut(agent)
                     && a.state != AgentState::Ended
@@ -1283,8 +1164,6 @@ impl World {
                     a.lost_waited_on = false;
                     a.not_started = true;
                 }
-                // A session resumed to hear a message that ended at once did
-                // not hear it, and cannot: its resume is not tried again.
                 for m in self.issues.values_mut().flat_map(|i| &mut i.messages) {
                     if m.heard_by.as_ref() == Some(agent) {
                         m.heard_by = None;
@@ -1315,7 +1194,6 @@ impl World {
                     a.session_id = Some(session_id.clone());
                 }
             }
-            // It started fresh, under the id its start named.
             Event::SessionNotResumed { .. } => {}
             Event::AgentUsed {
                 agent,
@@ -1402,8 +1280,6 @@ impl World {
                 self.variants.remove(id);
             }
             Event::LimitReset { account, opens_ms } => {
-                // A limit recorded after this one was made, that opens later,
-                // stays.
                 if self
                     .limits
                     .get(account)
@@ -1413,7 +1289,6 @@ impl World {
                 }
             }
             Event::PlanWritten { issue, plan } => {
-                // The refiner's work is done once its plan is in.
                 let done = self.stop(issue, &[Role::Refiner]);
                 if let Some(i) = self.issues.get_mut(issue)
                     && i.stage == Stage::Refining
@@ -1453,29 +1328,22 @@ impl World {
                     .get(issue)
                     .and_then(|i| self.repos_of(i).into_iter().next());
                 if let Some(i) = self.issues.get_mut(issue) {
-                    // The author's replies go on the block this ready answers.
                     if i.block_to_answer().is_some()
                         && let Some(r) = i.reviews.last_mut()
                     {
                         r.replies.extend(replies.iter().cloned());
                     }
-                    // Older logs name one pull request: the first repository's.
                     let old = pull.clone().zip(first).map(|(n, repo)| (repo, n));
                     for (repo, number) in old
                         .into_iter()
                         .chain(pulls.iter().map(|(r, n)| (r.clone(), n.clone())))
                     {
-                        // A new pull request where one merged is a fix that has yet
-                        // to merge, on a branch the code host has yet to report.
                         if i.pulls.insert(repo.clone(), number.clone()) != Some(number) {
                             i.merged.remove(&repo);
                             i.branches.remove(&repo);
                             i.heads.remove(&repo);
-                            // A person's overturn approved the change on
-                            // record, not one in another pull request.
                             i.review_waived = false;
                         }
-                        // A reopened or new one takes the place of one a person closed.
                         i.closed.remove(&repo);
                     }
                     let round = match i.stage {
@@ -1487,7 +1355,6 @@ impl World {
                     if let Some(round) = round {
                         i.stage = Stage::InReview { round };
                         i.round = round;
-                        // A person's overturn approved this change: no review, only the checks.
                         i.review_ok = i.review_waived;
                         i.checks_ok = None;
                         i.fix.clear();
@@ -1495,14 +1362,9 @@ impl World {
                         i.fix_keeps_round = false;
                         i.revised_from.clear();
                         if !i.review_waived {
-                            // What the change does to its tests, as the ready
-                            // check read it, for the reviewer and the round's
-                            // record.
                             i.tests = Some(TestReport {
                                 round,
                                 changes: tests.as_ref().map(|t| t.changes.clone()),
-                                // Empty when the first repository's pull
-                                // request was not read.
                                 base: tests
                                     .as_ref()
                                     .map(|t| t.base.clone())
@@ -1513,15 +1375,7 @@ impl World {
                                     .filter(|c| !c.is_empty()),
                                 bug: None,
                             });
-                            // The author reports that every check holds, all at
-                            // once; CI checks that now, and the reviewer once CI
-                            // has passed ([`Event::ChecksFinished`]). With the
-                            // review waived no one will judge them, so they keep
-                            // their state.
                             i.set_checks(CheckState::Running);
-                            // A round that waits on the plan's bug test starts
-                            // once it has run ([`World::waits_for_bug_test`])
-                            // and CI has passed, whichever comes last.
                             if i.plan.as_ref().is_some_and(|p| p.bug_test.is_some()) {
                                 out.push(Effect::RunBugTest {
                                     issue: issue.clone(),
@@ -1533,18 +1387,12 @@ impl World {
                 }
             }
             Event::BugTestRan { issue, round, run } => {
-                // Only the round that waits on it: a late or repeated run of an
-                // earlier round changes nothing.
                 let due = self.issues.get(issue).and_then(|i| self.bug_test_due(i));
                 if due == Some(*round)
                     && let Some(i) = self.issues.get_mut(issue)
                     && let Some(tests) = i.tests.as_mut()
                 {
                     tests.bug = Some(run.clone());
-                    // What it shows is the reviewer's to judge: the round starts
-                    // whatever the runs found, once CI has passed too; when CI
-                    // passes later, its pass starts the round
-                    // ([`Event::ChecksFinished`]).
                     if i.checks_ok == Some(true) {
                         out.push(Effect::StartReview {
                             issue: issue.clone(),
@@ -1573,7 +1421,6 @@ impl World {
                 let ran_as = reviewer.as_ref().and_then(|r| self.ran_as(r));
                 let arbiters = self.stop(issue, &[Role::Arbiter]);
                 let failed_again = self.failed_again(issue, *round, "review block", false);
-                // The author the event before replaced with a fresh one.
                 let renewed = self
                     .running(issue, Role::Author)
                     .filter(|a| self.renewed_past(a))
@@ -1582,8 +1429,6 @@ impl World {
                     && i.stage == (Stage::InReview { round: *round })
                 {
                     Self::judge(i, *round, failed.as_deref(), open.as_deref());
-                    // An approval settles the blocks before it, and a block takes
-                    // back the approvals before it.
                     match verdict {
                         Verdict::Approve => i.settle_blocks(Outcome::BorneOut),
                         Verdict::Block { .. } => i.settle_approvals(Outcome::SentBack),
@@ -1592,13 +1437,11 @@ impl World {
                         Verdict::Approve => Vec::new(),
                         Verdict::Block { points } => points.clone(),
                     };
-                    // The round's record keeps what its change did to its tests.
                     let tests = i.tests.clone().filter(|t| t.round == *round);
                     i.reviews.push(Review {
                         round: *round,
                         reviewer,
                         approve: matches!(verdict, Verdict::Approve),
-                        // A point is open until the next round judges it.
                         states: match open {
                             Some(_) => vec![PointState::Open; points.len()],
                             None => Vec::new(),
@@ -1609,7 +1452,6 @@ impl World {
                         ran_as,
                         tests,
                     });
-                    // The latest verdict counts: a block takes an approval back.
                     i.review_ok = matches!(verdict, Verdict::Approve);
                     match verdict {
                         Verdict::Approve => Self::try_merge(i, person, &mut out),
@@ -1621,14 +1463,8 @@ impl World {
                             }
                         }
                         Verdict::Block { .. } => {
-                            // An issue in review was taken by a group, so it has one.
                             if let Some(group) = i.group.clone() {
                                 i.stage = Stage::Arbitration { round: *round };
-                                // One arbiter at a time. One still running, because
-                                // a stop failed or an older log left it, is reminded
-                                // and stopped like any idle agent, or, once it has
-                                // ruled, asked again to stop by `World::missing`. A
-                                // fresh one starts once it has ended.
                                 if !arbiter_running {
                                     out.push(Effect::StartAgent {
                                         group,
@@ -1658,13 +1494,6 @@ impl World {
                             i.checks_ok = Some(*passed);
                             if *passed {
                                 Self::try_merge(i, person, &mut out);
-                                // Code is reviewed only once CI has passed on it:
-                                // the round's reviewer starts now, or the one still
-                                // running from the round before hears this round,
-                                // or the one judging this round hears what changed
-                                // since a commit was pushed during it. One that has
-                                // heard it already, as one an older daemon started
-                                // at the ready, is left to review.
                                 if let Stage::InReview { round } = i.stage
                                     && !i.review_ok
                                     && !i.told
@@ -1683,10 +1512,6 @@ impl World {
                                         .map(|c| format!("CI check {c} failed"))
                                         .collect()
                                 };
-                                // CI failed on a commit pushed during the review:
-                                // its author is told, as a fix is, and fixes it
-                                // in this review; the reviewer waits for a head
-                                // whose checks pass ([`Issue::fixing_in_review`]).
                                 if matches!(i.stage, Stage::InReview { .. })
                                     && !i.revised_from.is_empty()
                                 {
@@ -1697,8 +1522,6 @@ impl World {
                                         issue: issue.clone(),
                                         points,
                                     });
-                                    // It counts as a send-back the change earned,
-                                    // and steps its author up the ladder as one.
                                     Self::step_up(i, failed_again, &mut out);
                                 } else {
                                     i.review_ok = false;
@@ -1726,11 +1549,7 @@ impl World {
                 {
                     e.decision = Some(decision.id);
                 }
-                // A choice is only recorded: the agent that made it carries on,
-                // and no stage or agent changes.
                 if let DecisionKind::Ruling { approve } = decision.kind {
-                    // The arbiter's work is done once its ruling is in; a later
-                    // arbitration starts a fresh one, which hears that dispute.
                     let done = self.stop(&decision.issue, &[Role::Arbiter]);
                     let person = self.person_merges(&decision.issue);
                     let round = self.issues.get(&decision.issue).map_or(0, |i| i.round);
@@ -1766,8 +1585,6 @@ impl World {
                 {
                     d.overturned_to = Some(*to);
                     d.overturn_reason.clone_from(reason);
-                    // An experiment's outcome overturned: option 0 keeps the
-                    // variant, option 1 reverts to the control.
                     if let DecisionKind::Experiment { experiment } = d.kind {
                         let keep = *to == 0;
                         match experiment {
@@ -1821,7 +1638,6 @@ impl World {
                 }
             }
             Event::RuleProposed { rule } => {
-                // One rule per decision, however often it is overturned.
                 if !self.rules.values().any(|r| r.decision == rule.decision) {
                     self.rules.insert(rule.id, rule.clone());
                 }
@@ -1940,24 +1756,14 @@ impl World {
                         }
                         None => i.merged.extend(repos.iter().cloned()),
                     }
-                    // An issue from an older log may name repositories it has no
-                    // pull request in; only those it has one in merge.
                     if repos
                         .iter()
                         .all(|r| i.merged.contains(r) || !i.pulls.contains_key(r))
                     {
-                        // Merged everywhere: the issue is done and closed in its
-                        // tracker, and the author, reviewer and arbiter are done.
-                        // The folders go to no other author until the author has
-                        // ended (`World::in_use`).
                         i.stage = Stage::Done;
                         i.closed_by_loop = true;
-                        // The approvals stood and the blocks were merged past.
                         i.settle_approvals(Outcome::Merged);
                         i.settle_blocks(Outcome::Overruled);
-                        // Its numbers as they stand now: a later overturn is
-                        // not counted, on any issue, so every issue a trial
-                        // compares is measured from its start to its merge.
                         i.measured = Some(crate::model::Measured {
                             overturned,
                             rounds: i.rounds(),
@@ -1974,8 +1780,6 @@ impl World {
                         self.release(folders, &mut out);
                         self.settle_rulings_kept(issue);
                     } else {
-                        // The next repository's pull request merges after this one's,
-                        // and a person merges it when they judge it fit.
                         if !person {
                             out.push(Effect::Merge {
                                 issue: issue.clone(),
@@ -1994,15 +1798,11 @@ impl World {
                         .as_ref()
                         .filter(|_| i.pulls.len() > 1)
                         .map_or_else(String::new, |r| format!(" in {r}"));
-                    // An older log names no repository: its one pull request's.
                     let branch = repo
                         .as_ref()
                         .or_else(|| i.pulls.keys().next().filter(|_| i.pulls.len() == 1))
                         .and_then(|r| i.branches.get(r))
                         .map_or_else(|| "your own branch".to_string(), Clone::clone);
-                    // How to bring the branch up to date is the project's to say,
-                    // in its author's brief; without one, a merge and a push,
-                    // which no project's rules forbid.
                     let ruled = repo
                         .as_ref()
                         .or_else(|| i.pulls.keys().next())
@@ -2034,8 +1834,6 @@ impl World {
                 number,
                 branch,
             } => {
-                // Only the branch of the pull request on record: a late read of
-                // one since closed or replaced is history.
                 if let Some(i) = self.issues.get_mut(issue)
                     && i.pulls.get(repo) == Some(number)
                 {
@@ -2054,29 +1852,14 @@ impl World {
                     .get(issue)
                     .and_then(|i| self.repos_of(i).into_iter().next());
                 let at = self.applied;
-                // Only the pull request on record: a late read of one since
-                // closed or replaced is history.
                 if let Some(i) = self.issues.get_mut(issue)
                     && i.pulls.get(repo) == Some(number)
                 {
                     let before = i.heads.insert(repo.clone(), head.clone());
-                    // A commit pushed during the review, as the author's answer
-                    // to a reviewer's point, is judged in the same round: a
-                    // revision inside a review is not a new round. CI passes on
-                    // the new head before anyone judges it, as at the round's
-                    // start ([`Event::ChecksFinished`]), and only then is the
-                    // reviewer told what changed, so a verdict before that is
-                    // refused. A commit someone else pushed is the same: the
-                    // head changed, so it is judged again.
                     let moved = before.as_ref().filter(|b| *b != head);
                     if let (Stage::InReview { .. }, Some(before)) = (i.stage, moved) {
                         Self::revised(i, repo, before, at);
                     }
-                    // A commit pushed after the approval, while the daemon
-                    // merges: the approval was of the head before it, so it is
-                    // taken back in the same round, and the new head is judged
-                    // as one pushed during the review. The merge reads the head
-                    // first and merges nothing when it is not this one.
                     if let (Stage::Merging, Some(before)) = (i.stage, moved)
                         && !person
                         && !i.merged.contains(repo)
@@ -2086,11 +1869,6 @@ impl World {
                         i.round = round;
                         Self::revised(i, repo, before, at);
                     }
-                    // A commit pushed while a person is to merge does not carry
-                    // the approval: the issue goes back to review as a new round.
-                    // The head held when it was approved is the one reviewed.
-                    // Like any round, its reviewer starts once CI has passed on
-                    // the new head ([`Event::ChecksFinished`]).
                     if person && i.stage == Stage::Merging && before.is_some_and(|b| b != *head) {
                         let round = i.round.max(1).saturating_add(1);
                         i.stage = Stage::InReview { round };
@@ -2101,10 +1879,6 @@ impl World {
                         i.told = false;
                         i.revised_from.clear();
                         i.set_checks(CheckState::Running);
-                        // No ready check reads the change for this round, so
-                        // its removed and skipped tests are not listed; the
-                        // bug test runs at the first repository's head, from
-                        // the merge base the runner finds.
                         i.tests = Some(TestReport {
                             round,
                             changes: None,
@@ -2131,10 +1905,6 @@ impl World {
                     .get(issue)
                     .map(|i| self.repos_of(i))
                     .unwrap_or_default();
-                // A running reviewer or arbiter was judging the closed one: a
-                // fresh one starts once ready names its replacement. One stopped
-                // now ends while the issue is fixed, so it does not count against
-                // `starts`.
                 let reviewers = self.stop(issue, &[Role::Reviewer]);
                 let arbiters = self.stop(issue, &[Role::Arbiter]);
                 if let Some(i) = self.issues.get_mut(issue)
@@ -2147,8 +1917,6 @@ impl World {
                         _ => None,
                     }
                 {
-                    // Dropped, so that ready asks for the number of the one the
-                    // author reopens or opens in its place.
                     i.pulls.remove(repo);
                     i.merged.remove(repo);
                     let branch = i.branches.remove(repo);
@@ -2175,21 +1943,14 @@ impl World {
                         1 => format!("{} is merged; ", merged[0]),
                         _ => format!("{} are merged; ", merged.join(", ")),
                     };
-                    // It cannot be reopened once its branch is deleted, as when the
-                    // code host closed it for that reason.
                     let point = format!(
                         "{before}pull request {number}{which} was closed without merging: reopen \
                          it if its branch still exists, or open a new one{there}"
                     );
                     i.review_ok = false;
-                    // Even a reopen is reviewed: the closed branch can take new
-                    // commits, and the record does not say which ones a person
-                    // approved.
                     i.review_waived = false;
                     out.extend(reviewers);
                     if matches!(i.stage, Stage::Fixing { .. }) {
-                        // Already back with its author, as after a failed check: one
-                        // more point, in the same stage and round.
                         out.extend(arbiters);
                         i.fix.push(point);
                         i.told = false;
@@ -2343,7 +2104,6 @@ impl World {
                 self.held = false;
                 self.held_since = None;
             }
-            // A report for a project no longer configured comes too late to matter.
             Event::ChannelChanged { project, channel } => {
                 if self.projects.contains_key(project) {
                     match channel {
@@ -2356,9 +2116,6 @@ impl World {
                 if let Some(a) = self.agents.get(agent)
                     && !self.person_stops.contains_key(agent)
                 {
-                    // Its issue starts no agent until a person starts it again;
-                    // an investigator works on no issue, and its investigation
-                    // ends with its session.
                     if let Some(issue) = &a.issue {
                         self.stopped_issues
                             .entry(issue.clone())
@@ -2371,8 +2128,6 @@ impl World {
             Event::IssueStartedByPerson { issue } => {
                 self.stopped_issues.remove(issue);
             }
-            // Lowering a machine's slots stops nothing: no slot is given out
-            // there until enough are given back.
             Event::MachineSet { machine, slots } => match slots {
                 Some(n) => {
                     self.slots.insert(machine.clone(), *n);
@@ -2381,13 +2136,9 @@ impl World {
                     self.slots.remove(machine);
                 }
             },
-            // Older logs hold these, from when temet-work deployed what merged.
             Event::Retried { .. } | Event::Deployed { .. } | Event::Verified { .. } => {}
         }
         self.record_probe_start(event);
-        // The event may have moved an issue to a stage that builds elsewhere,
-        // or ended a step that held a slot: what it starts is judged on the
-        // slots as they are after it.
         self.settle_slots();
         out.retain(|e| {
             !self.waits_for_scope(e)
@@ -2398,25 +2149,15 @@ impl World {
                 && !self.waits_for_bug_test(e)
         });
         let mut out = self.retarget(out);
-        // The account of a start is that of the group the stage runs in, which
-        // `retarget` has put in the start.
         out.retain(|e| !self.waits_for_limit(e) && !self.waits_for_outage(e));
         self.follow_scope();
         out.extend(self.drop_left());
-        // A switch back is asked for at once in the batch the folder's last
-        // agent ends in, or in the one that owes it when none runs.
         let due = self.switch_backs_due();
         out.extend(
             due.difference(&due_before)
                 .filter_map(|f| self.folders.get(f))
                 .map(Self::switch_back),
         );
-        // An issue is taken or placed whatever the disks and usage limits
-        // hold: the disks are not in the log, and a replay must place it
-        // alike; only the start on a machine short of disk, or on an account
-        // whose limit has not reset, waits, and `missing` asks for it again.
-        // The fixes and review rounds waiting for a build slot take a free one
-        // before a new author does; a placed author holds its slot already.
         self.settle_slots();
         let placed = self.place();
         out.extend(placed.into_iter().filter(|e| {
@@ -2425,18 +2166,9 @@ impl World {
         out
     }
 
-    /// Takes out what the configuration no longer lists once nothing holds it:
-    /// a leaving folder once no issue holds it and no agent that held it runs
-    /// ([`World::in_use`]), except a worktree, whose removal it asks for then
-    /// and which stays, leaving, until that is reported done
-    /// ([`Event::WorktreeRemoved`]) or given up ([`Event::WorktreeLeft`]), or its
-    /// project has left the configuration; a leaving group once none of its issues is in the
-    /// loop, none of its agents runs and its investigation has ended; a leaving
-    /// project once none of its issues is refining or past ready, with its new
-    /// and ready issues, which nothing would take, its milestones and the
-    /// settings the file gave it and its milestones; it is kept in
-    /// [`World::gone`]. It depends on the events alone, so a replay takes out
-    /// the same.
+    /// Takes out each folder, group and project the configuration no longer lists
+    /// once nothing holds it, and asks for a leaving worktree's removal. A project
+    /// that goes is kept in [`World::gone`].
     fn drop_left(&mut self) -> Vec<Effect> {
         let leaving = self.folders.values().any(|f| f.leaving)
             || self.groups.values().any(|g| g.leaving)
@@ -2445,10 +2177,6 @@ impl World {
             return Vec::new();
         }
         let in_use: BTreeSet<FolderId> = self.in_use().into_iter().cloned().collect();
-        // A worktree that goes is removed from its checkout, and stays until
-        // that is done, so a removal that fails or is lost to a restart is asked
-        // for again ([`World::missing`]); a hand-made clone and a main folder
-        // are the person's, stay on disk, and go at once.
         let readers_kept: BTreeSet<FolderId> = self
             .folders
             .values()
@@ -2506,13 +2234,6 @@ impl World {
                 });
             }
         }
-        // A removal is not asked for again once the configuration no longer
-        // lists the worktree's project: it was asked for once, as it became
-        // free, and whatever that left on disk is the person's. The folder
-        // goes; listed again, it is made anew. (One whose machine has left
-        // the configuration goes when the runner part gives it up,
-        // [`Event::WorktreeLeft`]: the configuration names machines only
-        // through their folders, which it removes before it adds the new ones.)
         let listed = |p: &ProjectId| self.projects.get(p).is_some_and(|p| !p.leaving);
         let given_up: Vec<FolderId> = self
             .folders
@@ -2565,8 +2286,6 @@ impl World {
             if let Some(left) = self.projects.remove(&p) {
                 self.gone.insert(p.clone(), left);
             }
-            // The file's settings for it were kept while its work finished
-            // (`Config::events`); a person's stay for when it is listed again.
             self.settings.retain(|(scope, _, _), e| {
                 e.by != FILE
                     || !matches!(scope, Scope::Project(id) | Scope::Milestone { of: id, .. } if *id == p)
@@ -2595,9 +2314,7 @@ impl World {
     }
 
     /// The removal of each worktree whose removal is not yet reported done, in
-    /// folder order: the one asked for may have failed, as on a machine that
-    /// cannot be reached, or been lost to a restart, since a replay drops
-    /// effects. It is asked for while the daemon is held too: it starts no work.
+    /// folder order. It is asked for while the daemon is held too.
     fn removals_again(&self) -> Vec<Effect> {
         self.folders
             .values()
@@ -2628,9 +2345,8 @@ impl World {
     }
 
     /// The switch back of each main folder that owes one and may run now
-    /// ([`Self::switch_backs_due`]), in folder order: the one asked for may have
-    /// failed or been lost to a restart. It is asked for while the daemon is
-    /// held too: it starts no work.
+    /// ([`Self::switch_backs_due`]), in folder order. It is asked for while the
+    /// daemon is held too.
     fn switch_backs_again(&self) -> Vec<Effect> {
         self.switch_backs_due()
             .iter()
@@ -2683,7 +2399,6 @@ impl World {
     pub(crate) fn pulls_of<'a>(&self, issue: &'a Issue) -> Vec<(&'a ProjectId, &'a String)> {
         let repos = self.repos_of(issue);
         let mut pulls: Vec<_> = issue.pulls.iter().collect();
-        // The sort keeps the order of those that come after.
         pulls.sort_by_key(|(r, _)| repos.iter().position(|x| x == *r).unwrap_or(repos.len()));
         pulls
     }
@@ -2760,20 +2475,9 @@ impl World {
             })
     }
 
-    /// Whether `agent`'s issue is waiting on it to finish its step: a refiner while
-    /// its issue is refining, an author while it is worked on, a reviewer that has
-    /// heard its round, an arbiter while the issue is with the arbiter. Once a
-    /// reviewer's or arbiter's approval is in, the issue waits on the checks, not
-    /// on that agent. An arbiter that has ruled on the issue has finished its step,
-    /// and so has an author on a paused issue that has not heard its fixes. A
-    /// group's investigation waits on its investigator until it says it is done.
-    /// Nothing waits on an agent whose step is over for good
-    /// ([`Self::over_for_good`]), such as an old author whose issue works again
-    /// in another folder: it is not reminded, and its stop is asked for again.
-    /// While the daemon is held ([`World::held`]), nothing waits on an
-    /// investigator or on an agent of a paused issue. Nothing waits on an agent a
-    /// person stopped ([`World::person_stops`]): it did not give up its step.
-    /// Nor on an agent a person took off its issue.
+    /// Whether `agent`'s issue, or its group's investigation, is waiting on it to
+    /// finish its step. Nothing waits on an agent whose step is over for good
+    /// ([`Self::over_for_good`]) or that a person stopped or took off its issue.
     pub fn waiting_on(&self, agent: &Agent) -> bool {
         if self.person_stops.contains_key(&agent.id) {
             return false;
@@ -2781,11 +2485,6 @@ impl World {
         if agent.unassigned {
             return false;
         }
-        // A held daemon pushes no agent of a paused issue, nor an investigator:
-        // one at work finishes its turn, and none is reminded into another or
-        // stopped for sitting idle, since a person may be talking to it in its
-        // terminal. An issue with a pull request merged is not paused, and its
-        // agents are waited on as ever, so its arbiter is not stopped mid-ruling.
         if self.held
             && agent
                 .issue
@@ -2804,15 +2503,12 @@ impl World {
         if self.over_for_good(agent) {
             return false;
         }
-        // Its issue waits for a build slot: the wait is not the agent's.
         if self.slot_short(i).is_some() {
             return false;
         }
         match (i.stage, agent.role) {
             (Stage::Refining, Role::Refiner) | (Stage::Working, Role::Author) => true,
             (Stage::Fixing { .. }, Role::Author) => i.told || !self.paused(i),
-            // CI failed on a commit pushed during the review: its author fixes
-            // that in the review.
             (Stage::InReview { .. }, Role::Author) if i.fixing_in_review() => {
                 i.told || !self.paused(i)
             }
@@ -2824,10 +2520,6 @@ impl World {
                             && matches!(d.kind, DecisionKind::Ruling { .. })
                     })
             }
-            // While CI runs on a commit pushed during the review, the reviewer
-            // has not been told of it yet, and while its author fixes what CI
-            // found there the stage needs the author: in neither is the reviewer
-            // waited on, reminded or stopped.
             (Stage::InReview { .. }, Role::Reviewer) => {
                 i.to_tell() == Some(Role::Reviewer) && i.told && !i.review_ok
             }
@@ -2836,11 +2528,8 @@ impl World {
     }
 
     /// The agent of `role` working on `issue` whose session has not ended; the
-    /// one started last when there are several. One started before a person
-    /// moved the issue ([`Self::before_move`]) is not working on it, though it
-    /// may still run while its stop fails: a fresh one takes its place and
-    /// hears what the issue's stage needs. One a person took off the issue
-    /// no longer works on it ([`World::stopping`]).
+    /// one started last when there are several. One started before a person moved
+    /// the issue, or that a person took off it, is not working on it.
     pub fn running(&self, issue: &IssueId, role: Role) -> Option<&Agent> {
         self.agents
             .values()
@@ -2848,31 +2537,9 @@ impl World {
             .max_by_key(|a| a.started)
     }
 
-    /// The agents each issue needs now and does not have: a refiner while it is
-    /// refining, an author while it is worked on, a reviewer in review once CI
-    /// has passed on the round's change, an arbiter with the arbiter. An issue in
-    /// review whose CI has not passed needs no reviewer yet, and a reviewer still
-    /// running from the round before is not told of the round until it has. An
-    /// issue in review or with the arbiter whose approval is in needs neither
-    /// while its checks run. This brings back an agent whose session
-    /// ended, or one the daemon decided on and did not start before it stopped. A
-    /// running author or reviewer that has not heard its fixes or its round is
-    /// told again, and an arbiter that ruled in an earlier arbitration and still
-    /// runs is asked again to stop. So is every agent that runs although its step
-    /// is over for good ([`Self::over_for_good`]), first, since its stop may have
-    /// failed or been lost to a restart; then each worktree removal not yet
-    /// reported done ([`Self::removals_again`]) and each switch back owed that
-    /// may run ([`Self::switch_backs_again`]). After the `starts` setting's number of agents of one role have
-    /// ended while one issue waited on them it gives up, and says so. Agents whose programs were
-    /// lost do not count toward `starts`; after [`LOST_PER_START`] times `starts` of them it gives
-    /// up too, with a line of its own. A paused
-    /// issue gets nothing until it is back in its group's scope and the daemon is
-    /// not held, and then what its stage needs. A running investigation whose
-    /// investigator never started gets one, once the daemon is not held. An
-    /// issue a person stopped an agent of ([`World::stopped_by`]) gets no agent
-    /// until a person starts it again, and its merge as ever;
-    /// an agent a person stopped is told nothing, and its stop is asked for
-    /// again until it ends.
+    /// The agents each issue needs now and does not have, the messages running
+    /// agents have not heard, and the stops, removals and switch backs owed. It
+    /// gives up on an issue after the `starts` setting's number of agents of one role ended.
     pub fn missing(&self) -> Missing {
         let mut out = self.missing_without_outages();
         out.start.retain(|e| !self.waits_for_outage(e));
@@ -2890,8 +2557,6 @@ impl World {
         out.start.extend(self.deliveries_again());
         out.start.extend(self.missing_investigators());
         for i in self.issues.values().filter(|i| !self.paused(i)) {
-            // A bug test lost to a restart or a failure is asked for again
-            // while its round waits on it; the runner part runs one at a time.
             if let Some(round) = self.bug_test_due(i)
                 && !self.stopped_issues.contains_key(&i.id)
             {
@@ -2900,12 +2565,9 @@ impl World {
                     round,
                 });
             }
-            // A merge lost to a restart or a failure is asked for again; the
-            // code-host part does not repeat a merge already done or running.
             let id = i.id.clone();
             let finishing = match i.stage {
                 Stage::Merging if self.person_merges(&id) => {
-                    // A person merges it: nothing to ask for.
                     continue;
                 }
                 Stage::Merging => Some(Effect::Merge { issue: id }),
@@ -2928,13 +2590,9 @@ impl World {
                         folder: None,
                     },
                 ),
-                // Worked on, fixed, or fixing in review what CI found on a commit
-                // pushed during the review.
                 _ if matches!(i.stage, Stage::Working | Stage::Fixing { .. })
                     || i.fixing_in_review() =>
                 {
-                    // A folder not yet prepared for the issue is prepared first;
-                    // its author starts once it is ([`Event::FolderPrepared`]).
                     let mut start = self.author_start(&group, &i.id);
                     if !matches!(start.as_slice(), [Effect::StartAgent { .. }]) {
                         if self.running(&i.id, Role::Author).is_none()
@@ -2947,12 +2605,7 @@ impl World {
                     }
                     (Role::Author, start.remove(0))
                 }
-                // Approved, by a verdict, a ruling or a person's overturn: only the
-                // checks are left.
                 Stage::InReview { .. } | Stage::Arbitration { .. } if i.review_ok => continue,
-                // Code is reviewed only once CI has passed on it: until then no
-                // reviewer starts, and one still running from the round before
-                // is not told of this one.
                 Stage::InReview { .. } if i.checks_ok != Some(true) => continue,
                 Stage::InReview { round } => (
                     Role::Reviewer,
@@ -2973,11 +2626,6 @@ impl World {
                 _ => continue,
             };
             if let Some(working) = self.running(&i.id, role) {
-                // An arbiter whose ruling is in has finished its step, so nothing
-                // reminds or stops it. One still running when the issue waits on an
-                // arbiter again is one whose stop failed, or that an older log left
-                // running: ask for its stop again, and a fresh one starts once it
-                // has ended.
                 if role == Role::Arbiter {
                     out.start.extend(
                         self.agents
@@ -2985,10 +2633,7 @@ impl World {
                             .filter(|a| {
                                 a.role == Role::Arbiter
                                     && a.works_on(&i.id)
-                                    // One started to hear a message has not
-                                    // heard this dispute.
                                     && (a.called || !self.waiting_on(a))
-                                    // Asked for with every agent a person stopped.
                                     && !self.person_stops.contains_key(&a.id)
                             })
                             .map(|a| Effect::StopAgent {
@@ -2996,12 +2641,6 @@ impl World {
                             }),
                     );
                 }
-                // Running, but not yet told what its stage needs: say it again.
-                // The part that delivers it drops a message already waiting. One
-                // a person moved hears it in the brief it is sent
-                // ([`Self::briefs_again`]).
-                // One that runs what a step up the ladder replaced is being
-                // stopped: a fresh one starts once it has ended.
                 if !i.told && !working.awaits_brief() && !self.replaced(working) {
                     match (i.to_tell(), i.stage) {
                         (Some(Role::Author), _) => out.start.push(Effect::RequestFix {
@@ -3019,21 +2658,12 @@ impl World {
                 }
                 continue;
             }
-            // A person stopped an agent of it: none starts until the person says so.
             if self.stopped_issues.contains_key(&i.id) {
                 continue;
             }
-            // One a person took off the issue still runs: a fresh one starts once
-            // it has ended, so two sessions never do one step.
             if self.stopping(&i.id, role) {
                 continue;
             }
-            // Only agents that ended while the issue waited on them count: not one
-            // the loop stopped because the issue went back to its author. One
-            // whose program was lost, as to a reboot, counts toward a limit of
-            // its own, so a program lost at the same point every run is not
-            // started forever. Those started before a person moved the issue or
-            // sent it to a refiner worked on what that replaced, and count no more.
             let of_role: Vec<&Agent> = self
                 .agents
                 .values()
@@ -3068,17 +2698,13 @@ impl World {
                 && !self.waits_for_bug_test(e)
         });
         out.start = self.retarget(std::mem::take(&mut out.start));
-        // After `retarget`, so a start's account is that of the group the stage
-        // runs in.
         out.start.retain(|e| !self.waits_for_limit(e));
         out
     }
 
     /// A stop for each agent that runs although its step is over for good
-    /// ([`Self::over_for_good`]), or that a person stopped, in agent order. The
-    /// loop asked for it when the step ended or the person asked, but that stop
-    /// may have failed, or been lost to a restart, since a replay drops effects.
-    /// It is asked for on a paused issue too: a stop starts no work.
+    /// ([`Self::over_for_good`]), or that a person stopped, in agent order. It is
+    /// asked for on a paused issue too.
     fn stops_again(&self) -> Vec<Effect> {
         self.agents
             .values()
@@ -3105,10 +2731,8 @@ impl World {
     }
 
     /// Whether `effect` would start an agent on an issue a person stopped an
-    /// agent of, or tell something to an agent a person stopped. The loop drops
-    /// it. A review round starts a reviewer when none runs, else tells the one
-    /// that runs; a fix goes to the running author. [`World::missing`] asks again
-    /// once the issue is started and the stopped agent has ended.
+    /// agent of, or tell something to an agent a person stopped; the loop drops
+    /// such an effect.
     fn waits_for_person(&self, effect: &Effect) -> bool {
         let stopped = |issue: &IssueId, role: Role| match self.running(issue, role) {
             Some(a) => self.person_stops.contains_key(&a.id),
@@ -3125,19 +2749,10 @@ impl World {
         }
     }
 
-    /// Whether nothing will need `agent` again: an agent on an issue that is
-    /// done, or back to new or ready, as after a reopen in the tracker or a
-    /// person's move; one started before a
-    /// person last moved its issue, at any stage the issue has reached since;
-    /// any but the refiner on an issue being refined; a refiner whose issue's
-    /// plan is in; an author whose issue holds other folders than the ones it
-    /// held; an investigator whose investigation has ended. An author or
-    /// reviewer on an issue in review, being fixed or merging, a refiner while
-    /// its issue is refining and the investigator of a running investigation
-    /// are still needed. An arbiter that has ruled is asked to stop by
-    /// [`Self::missing`] once its issue waits on an arbiter again.
+    /// Whether nothing will need `agent` again, as for an agent whose issue is
+    /// done or back to new or ready, one started before a person last moved its
+    /// issue, or an investigator whose investigation has ended.
     pub fn over_for_good(&self, agent: &Agent) -> bool {
-        // A person took it off its issue: its stop is asked for until it ends.
         if agent.unassigned {
             return true;
         }
@@ -3152,22 +2767,14 @@ impl World {
         if self.before_move(agent) {
             return true;
         }
-        // Started to hear a message: done once its turn on it has ended and
-        // nothing waits for it, unless its stage has come to need it.
         if agent.called && i.stage != Stage::Done && !self.needs(i, agent.role) {
             return self.call_over(agent);
         }
         match i.stage {
-            // Back to new or ready, every agent on it is from before: a reopen
-            // in the tracker or a person's move ended their steps.
             Stage::Done | Stage::New | Stage::Ready => true,
             Stage::Refining => agent.role != Role::Refiner,
             _ => match agent.role {
                 Role::Refiner => i.plan.is_some(),
-                // Its issue let them go, as at a close before a reopen, and
-                // holds others now, for a later author.
-                // Or a later step up the escalation ladder replaced what it runs,
-                // or a review round went to a fresh author instead of it.
                 Role::Author => {
                     let holds =
                         |f: &FolderId| i.folder.as_ref() == Some(f) || i.other_folders.contains(f);
@@ -3199,13 +2806,9 @@ impl World {
         }
     }
 
-    /// What starting an agent takes: its id, the machine and folder it runs in,
-    /// and its brief. The id is its role and a number, counting every agent of
-    /// that role this world has started (`author-3`). An author runs in the work
-    /// folder it holds; a refiner, reviewer or arbiter runs in the readers'
-    /// folder of the issue's project on its `machine`, and never waits for a work
-    /// folder. `None` when the issue is unknown. An investigator works for its
-    /// group, not on an issue: it starts through [`World::launch_investigator`].
+    /// What starting an agent takes: its id (`author-3`), the machine and folder
+    /// it runs in, and its brief. An author runs in the work folder it holds, a
+    /// reader in the readers' folder. `None` when the issue is unknown.
     pub fn launch(
         &self,
         group: &GroupId,
@@ -3217,13 +2820,10 @@ impl World {
             return None;
         }
         let i = self.issues.get(issue)?;
-        // Counted, since a store loads only running agents: the ended ones
-        // still hold their numbers.
         let held = self.agents.values().filter(|a| a.role == role).count() as u64;
         let n = held.max(self.counters.agents.get(&role).copied().unwrap_or(0)) + 1;
         let (machine, path) = match folder.and_then(|f| self.folders.get(f)) {
             Some(f) => (f.machine.clone(), Some(std::path::PathBuf::from(&f.path))),
-            // An author runs only in the folders it holds.
             None if role == Role::Author => (MachineId::new(LOCAL), None),
             None => self.reader_place(i, role),
         };
@@ -3232,7 +2832,6 @@ impl World {
         } else {
             crate::placement::ReadersFolder::Empty
         };
-        // An author holding folders in several repositories is told each one.
         let held: Vec<brief::Held> = if role == Role::Author {
             i.folder
                 .iter()
@@ -3252,14 +2851,10 @@ impl World {
         };
         let chosen = self.chosen(group, role, Some(issue));
         let resume = self.start_resume(issue, role, &machine, folder, &chosen);
-        // A resumed session's files are in the lost agent's account folder,
-        // so it carries on under that account, limited or not.
         let account = match &resume {
             Some(r) => self.agents.get(&r.from).and_then(|a| a.account.clone()),
             None => self.start_account(&Scope::Task(issue.clone()), role, &chosen, &machine),
         };
-        // The variant is the one the setting names now, which a resume checked
-        // is the one the lost agent ran.
         let variant = self.variant_of(&Scope::Task(issue.clone()), role);
         let agent = self.agent_id(role, n);
         let variant_folder = self.variant_folder_of(variant.as_ref(), &agent);
@@ -3312,10 +2907,9 @@ impl World {
         })
     }
 
-    /// The session the next agent of `role` on `issue` is to carry on: the
-    /// session of the role's last agent, resumed to hear the messages waiting
-    /// for the role ([`Self::call_resume`]), else the one [`Self::resume_of`]
-    /// takes.
+    /// The session the next agent of `role` on `issue` is to carry on: the role's
+    /// last agent's, resumed to hear the messages waiting for the role
+    /// ([`Self::call_resume`]), else the one [`Self::resume_of`] takes.
     pub fn start_resume(
         &self,
         issue: &IssueId,
@@ -3328,24 +2922,9 @@ impl World {
             .or_else(|| self.resume_of(issue, role, machine, folder, chosen))
     }
 
-    /// The session the next agent of `role` on `issue` is to carry on: that of
-    /// the last agent of the role on it, when that agent's program was lost
-    /// while the issue waited on it and its session id is known. When a fix
-    /// needs an author or a review round a reviewer, the last one is taken
-    /// back too when it ended for any other reason than these: a person
-    /// stopped it, took it off the issue or moved the issue, the runner part
-    /// stopped it after its last reminder, or its context was renewed
-    /// ([`crate::Event::AuthorRenewed`]). The new agent
-    /// must run where it ran (`machine`, and the work folder `folder`, none for
-    /// a reader) with the runtime and model `chosen` now, so a person's change
-    /// of model starts it fresh. An agent whose terminal never ran is passed
-    /// over, unless it was itself a resume, which then failed: the next start is
-    /// fresh. So is the next start after an agent that resumed a session and
-    /// ended again within [`RESUME_LOST_WITHIN_MS`] of its own start, or when
-    /// either time is not known. Agents started before a person moved the issue
-    /// worked on what that replaced, and are not resumed. The resumed session
-    /// first hears what a running agent of the role would hear now: the fixes,
-    /// or the next round; else that its session was started again.
+    /// The session the next agent of `role` on `issue` is to carry on: that of the
+    /// last agent of the role, when it was lost or ended on its own and runs where
+    /// and as `machine`, `folder` and `chosen` say. `None` starts the agent fresh.
     pub fn resume_of(
         &self,
         issue: &IssueId,
@@ -3374,8 +2953,6 @@ impl World {
             return None;
         }
         let i = self.issues.get(issue)?;
-        // The agent the stage needs told: an author what to fix, while fixed
-        // or fixing in review; a reviewer the round, or what changed in it.
         let round = match (i.to_tell(), i.stage) {
             (Some(Role::Author), _) if role == Role::Author => Some(None),
             (Some(Role::Reviewer), Stage::InReview { round }) if role == Role::Reviewer => {
@@ -3391,7 +2968,6 @@ impl World {
         if !last.lost_waited_on && !ended_between {
             return None;
         }
-        // An agent a person moved here must have had this issue's brief.
         if last.moved_from.is_some() && !last.briefed {
             return None;
         }
@@ -3404,8 +2980,6 @@ impl World {
         {
             return None;
         }
-        // A session never carries on under a different corpus: a variant
-        // that changed, in its id or any piece's digest, starts fresh.
         let scope = Scope::Task(issue.clone());
         if !Self::same_variant(
             last.variant.as_ref(),
@@ -3424,7 +2998,6 @@ impl World {
             self.notes_since(&last.id).into_iter().cloned().collect()
         };
         let message = match round {
-            // The fixes, or the round, as a running agent would hear them.
             Some(None) if !i.told => brief::fixes_hearing(i, &self.repos_of(i), &i.fix, &heard()),
             Some(Some(n)) if !i.told => brief::review_hearing(
                 i,
@@ -3470,9 +3043,7 @@ impl World {
     }
 
     /// Sends an issue back to its author with what to fix, and stops its running
-    /// arbiters (`arbiters`, from [`Self::stop`]). An arbiter's work ends with its
-    /// ruling, and its brief names the round and pull requests it was started for,
-    /// so the next final-round block starts a fresh one.
+    /// arbiters (`arbiters`, from [`Self::stop`]).
     fn send_back(
         i: &mut Issue,
         round: u8,
@@ -3507,7 +3078,6 @@ impl World {
         out: &mut Vec<Effect>,
     ) -> bool {
         if was_approve {
-            // Approved, now to be fixed: back to the author, with the person's reason.
             match i.stage {
                 Stage::Arbitration { round } | Stage::InReview { round } => {
                     if matches!(i.stage, Stage::InReview { .. }) {
@@ -3534,15 +3104,12 @@ impl World {
                 _ => {}
             }
         } else {
-            // Sent back, now to merge: the fix finishes, then the checks decide.
             match i.stage {
                 Stage::Fixing { .. } => i.review_waived = true,
                 Stage::InReview { .. } => {
                     out.extend(reviewers);
                     i.review_waived = true;
                     i.review_ok = true;
-                    // The stopped reviewer judges no check, and no one else
-                    // will: as with a send-back, the running ones wait.
                     i.checks_wait();
                     Self::try_merge(i, person, out);
                 }
@@ -3552,10 +3119,9 @@ impl World {
         false
     }
 
-    /// What a send-back the change earned leads to, before it is applied: the
-    /// step its author takes up the escalation ladder ([`World::escalation`]),
-    /// with the author running now, which runs what the step replaces. None
-    /// when no step is due.
+    /// The step up the escalation ladder ([`World::escalation`]) a send-back the
+    /// change earned leads to, with the author running now. None when no step is
+    /// due.
     fn failed_again(
         &self,
         issue: &IssueId,
@@ -3568,11 +3134,9 @@ impl World {
         Some((step, author))
     }
 
-    /// Counts a send-back the change earned, after [`Self::send_back`], and
-    /// takes the step up the ladder that was due ([`Self::failed_again`]). A
-    /// running author cannot change what it runs, so it is stopped instead of
-    /// told the fix: a fresh one starts as the step says once it has ended,
-    /// and hears the fix in its brief.
+    /// Counts a send-back the change earned, after [`Self::send_back`], and takes
+    /// the step up the ladder that was due ([`Self::failed_again`]). A running
+    /// author is stopped instead of told the fix.
     fn step_up(i: &mut Issue, step: Option<(Escalation, Option<AgentId>)>, out: &mut [Effect]) {
         i.send_backs = i.send_backs.saturating_add(1);
         let Some((step, author)) = step else {
@@ -3596,12 +3160,9 @@ impl World {
         }
     }
 
-    /// What a reviewer's verdict on round `round` of `i` says beside approve or
-    /// block, from a verdict line that gives it: each of the plan's checks is
-    /// failed when `failed` names it and passed otherwise, and each point of the
-    /// round before stays open when `open` names it and is resolved otherwise.
-    /// Unlike a ready, such a line marks a check from an older plan too, since
-    /// it names every check.
+    /// Marks each of the plan's checks failed when `failed` names it and passed
+    /// otherwise, and each point of the round before open when `open` names it and
+    /// resolved otherwise, from a reviewer's verdict on round `round` of `i`.
     fn judge(i: &mut Issue, round: u8, failed: Option<&[usize]>, open: Option<&[usize]>) {
         if let Some(failed) = failed {
             for (n, c) in (1..).zip(i.plan.iter_mut().flat_map(|p| p.checks.iter_mut())) {
@@ -3641,13 +3202,9 @@ impl World {
         }
     }
 
-    /// A commit pushed to `repo`'s pull request while `i` is in review moved
-    /// its head on from `before`, at `at` events applied. The round stays and
-    /// waits for CI on the new head; the fixes CI asked for on an older head are
-    /// moot. A reviewer that had heard of the round, or of an earlier such
-    /// commit whose checks are still to pass, judges what changed since the
-    /// head it heard of ([`Issue::revised_from`]); one that had not hears of the
-    /// round itself. A person's overturn that waived the review stands.
+    /// Records that a commit pushed to `repo`'s pull request while `i` is in
+    /// review moved its head on from `before`, at `at` events applied. The round
+    /// stays and waits for CI on the new head ([`Issue::revised_from`]).
     fn revised(i: &mut Issue, repo: &ProjectId, before: &str, at: u64) {
         if i.told || !i.revised_from.is_empty() {
             i.revised_from
@@ -3670,15 +3227,8 @@ impl World {
     }
 
     /// Owes a switch back to its default branch to each main folder among
-    /// `folders` that was prepared for `issue`, which has finished and lets them
-    /// go, so the next author can start there: the one step temet-work takes in
-    /// a person's own checkout. A main folder `issue` held but never had
-    /// prepared is the person's as it was: no author of `issue` ran there. The
-    /// switch back is asked for once no agent that held the folder runs, so it
-    /// never switches the branch under a running author
-    /// ([`Self::switch_backs_due`]). The part that does it leaves a folder with
-    /// anything uncommitted alone and says why. Call it before
-    /// [`Self::release`], which forgets what a folder was prepared for.
+    /// `folders` that was prepared for `issue`, which has finished with them.
+    /// Call it before [`Self::release`], which forgets what a folder was prepared for.
     fn owe_switch_backs(&mut self, issue: &IssueId, folders: &[FolderId]) {
         for id in folders {
             if let Some(f) = self.folders.get_mut(id)
@@ -3714,11 +3264,8 @@ impl World {
     }
 
     /// Whether `issue` has left the scope of the group that took it: the group no
-    /// longer lists its milestone, its project or its area. It is worked out each
-    /// time from the issue and the group, so nothing about it is stored. A done
-    /// issue has not left.
-    /// An issue of a project the configuration no longer lists has not left:
-    /// it finishes in the group that took it.
+    /// longer lists its milestone, its project or its area. A done issue, or one of
+    /// a project the configuration no longer lists, has not left.
     pub fn out_of_scope(&self, issue: &Issue) -> bool {
         issue.stage != Stage::Done
             && !self.project_leaving(issue)
@@ -3731,8 +3278,7 @@ impl World {
 
     /// Whether nothing new starts on `issue` because it left its group's scope,
     /// or the daemon is held ([`World::held`]), before any of its pull requests
-    /// merged. One with a pull request merged is past the agents and finishes,
-    /// and a done one has nothing left to start.
+    /// merged.
     pub fn paused(&self, issue: &Issue) -> bool {
         (self.held || self.out_of_scope(issue))
             && issue.merged.is_empty()
@@ -3753,11 +3299,9 @@ impl World {
         }
     }
 
-    /// Follows the issues whose group no longer covers them. A refining one
-    /// whose refiner has stopped goes back to new: it has no plan, and a refiner
-    /// started when it comes back must wait for a free slot like any other. A
-    /// ready one another group covers goes to that group: it has a plan and holds
-    /// no agent or folder, so nothing ties it to the group that refined it.
+    /// Follows the issues whose group no longer covers them: a refining one whose
+    /// refiner has stopped goes back to new, and a ready one another group covers
+    /// goes to that group.
     fn follow_scope(&mut self) {
         let mut back = Vec::new();
         let mut moved = Vec::new();
@@ -3791,9 +3335,8 @@ impl World {
     }
 
     /// Whether a group works on an issue: one of its projects, and one of its
-    /// milestones when it names any.
-    /// An issue of a project the configuration no longer lists is in no
-    /// group's scope ([`Event::ProjectRemoved`]).
+    /// milestones when it names any. An issue of a project the configuration no
+    /// longer lists is in no group's scope.
     pub(crate) fn in_scope(&self, group: &Group, issue: &Issue) -> bool {
         self.unlisted(group, issue).is_none() && !self.project_leaving(issue)
     }
@@ -3806,10 +3349,8 @@ impl World {
     }
 
     /// What `group` does not list that it would need to for `issue` to be in its
-    /// scope; `None` when it is. Its project or area comes first, since without
-    /// it the milestone does not matter. An issue whose milestone the group does
-    /// not list is in its scope all the same when the group needs it
-    /// ([`World::needed_by`]).
+    /// scope, its project or area before its milestone; `None` when it is in scope,
+    /// as when the group needs it ([`World::needed_by`]).
     pub(crate) fn unlisted(&self, group: &Group, issue: &Issue) -> Option<Unlisted> {
         match self.unlisted_by_lists(group, issue) {
             Some(Unlisted::Milestone(_) | Unlisted::NoMilestone)
@@ -3821,12 +3362,9 @@ impl World {
         }
     }
 
-    /// Whether `group` takes `issue` because work depends on it: an open issue
-    /// some group's lists take, in any project, depends on it, directly or
-    /// through other open issues no group's lists take but some group covers
-    /// the project or area of. `issue` is open, in a project or area `group`
-    /// covers, and no group's lists take it, since the issues an issue waits
-    /// on are worked, first ([`World::order`]), and not left out of every scope.
+    /// Whether `group` takes `issue` because work depends on it: `issue` is open,
+    /// in a project or area `group` covers, no group's lists take it, and an open
+    /// issue some group's lists take depends on it, directly or through others.
     pub(crate) fn needed_by(&self, group: &Group, issue: &Issue) -> bool {
         let by_milestone = |g: &Group, i: &Issue| {
             matches!(
@@ -3864,11 +3402,9 @@ impl World {
         false
     }
 
-    /// The order `group` works its issues in, as each one's place: the open
-    /// issues it holds or would take, in milestone order, then the tracker's
-    /// order, then the key ([`World::rank`]), each after the open issues it
-    /// depends on ([`World::dependencies_first`]). Refining, authors and build
-    /// slots all go by it, so what an issue waits on comes first at each.
+    /// The order `group` works its issues in, as each one's place: the open issues
+    /// it holds or would take, ranked by [`World::rank`], each after the open
+    /// issues it depends on ([`World::dependencies_first`]).
     pub(crate) fn order(&self, group: &Group) -> BTreeMap<IssueId, usize> {
         let mut open: Vec<&Issue> = self
             .issues
@@ -3887,9 +3423,8 @@ impl World {
     }
 
     /// `issues`, in their order, with what each depends on and is still open
-    /// moved ahead of it, followed through open issues that are not among them,
-    /// so what an issue waits on is worked first. A cycle keeps the order it is
-    /// met in.
+    /// moved ahead of it, followed through open issues that are not among them.
+    /// A cycle keeps the order it is met in.
     pub(crate) fn dependencies_first<'a>(&'a self, issues: Vec<&'a Issue>) -> Vec<&'a Issue> {
         let among: BTreeSet<&IssueId> = issues.iter().map(|i| &i.id).collect();
         let mut seen = BTreeSet::new();
@@ -3947,13 +3482,8 @@ impl World {
     }
 
     /// A free work folder `may` allows in each of `repos`, in their order and all
-    /// on one machine, since one author has to reach every one: the machine of the
-    /// first repository's folder. `None` when no such machine has them all, so two
-    /// issues cannot each hold half of what the other needs. A folder no issue
-    /// holds is not free while an agent that held it runs ([`Self::in_use`]), nor
-    /// while its worktree is being removed ([`Folder::removing`]) or its switch
-    /// back is owed ([`Folder::switch_back`]), and one the configuration no
-    /// longer lists is never free.
+    /// on one machine. `None` when no machine has them all. A folder is not free
+    /// while it is in use ([`Self::in_use`]), being removed or owed a switch back.
     pub(crate) fn free_folders(
         &self,
         repos: &[ProjectId],
@@ -3961,12 +3491,6 @@ impl World {
     ) -> Option<Vec<FolderId>> {
         let (first, others) = repos.split_first()?;
         let in_use = self.in_use();
-        // A place an issue holds, that an agent which held it still uses,
-        // whose worktree is being removed, or whose switch back is owed, is
-        // free under no folder's name: two entries for one path on one
-        // machine, as a configuration that moved a worktree may leave, never
-        // give it to two authors, nor to one while the removal may still
-        // delete it or the switch back change its branch.
         let place = |f: &Folder| (f.machine.clone(), f.path.trim_end_matches('/').to_string());
         let taken: BTreeSet<(MachineId, String)> = self
             .folders
@@ -4032,8 +3556,6 @@ impl World {
         }
         let groups: Vec<Group> = self.groups.values().cloned().collect();
         for group in &groups {
-            // A group that refines takes new issues; one that authors places
-            // authors on ready ones (decision 127).
             if group.does(Step::Refine) {
                 out.extend(self.take_for_refining(group));
             }
@@ -4084,11 +3606,9 @@ impl World {
         out
     }
 
-    /// Places an author on each ready issue `group` authors once a work folder
-    /// is free in every repository it changes: the issue moves to the group,
-    /// which holds it from then on. An author starts in a worktree or main
-    /// folder only once that folder is prepared for the issue
-    /// ([`Effect::Prepare`]).
+    /// Places an author on each ready issue `group` authors once a work folder is
+    /// free in every repository it changes. The author starts only once its folder
+    /// is prepared for the issue ([`Effect::Prepare`]).
     fn place_authors(&mut self, group: &Group) -> Vec<Effect> {
         let mut out = Vec::new();
         {
@@ -4115,8 +3635,6 @@ impl World {
                         f.holder = Some(id.clone());
                     }
                 }
-                // The machine of its first folder, where its author builds,
-                // had a free slot ([`World::author_folders`]); it takes it.
                 if let Some(f) = picked.first().and_then(|f| self.folders.get(f)) {
                     self.slot_holders.insert(id.clone(), f.machine.clone());
                 }

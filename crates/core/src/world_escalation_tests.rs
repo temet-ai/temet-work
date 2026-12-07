@@ -1,4 +1,4 @@
-//! The escalation ladder (#310): an issue that keeps going back to be fixed
+//! The escalation ladder:an issue that keeps going back to be fixed
 //! steps its author's effort up, then switches it to the agent its agent
 //! escalates to, and never before the second send-back.
 
@@ -34,10 +34,9 @@ fn escalating(mut from: AgentSpec, to: AgentSpec) -> AgentSpec {
     from
 }
 
-/// A build whose runtimes say what they take. The core names no runtime, so
-/// they are stand-ins: alpha takes opus, sonnet and haiku with an effort from
-/// low to max; beta any gpt- model with one from minimal to xhigh; gamma any
-/// model and no effort.
+/// A build of stand-in runtimes: alpha takes opus, sonnet and haiku with an
+/// effort from low to max; beta any gpt- model with one from minimal to xhigh;
+/// gamma any model and no effort.
 fn catalog() -> BTreeMap<String, Choice> {
     let takes = |models: &[&str], efforts: &[&str]| Takes {
         models: models.iter().map(ToString::to_string).collect(),
@@ -343,8 +342,6 @@ fn the_first_send_back_never_escalates_whatever_sent_it() {
 fn later_send_backs_step_the_effort_up_to_the_cap_then_switch_to_escalate_to_then_hold() {
     let mut run = worked(climber(), &[]);
     run.block();
-    // Round 2: effort medium, on the same agent. The running author cannot
-    // change what it runs, so it is stopped instead of told the fix.
     let author1 = AgentId::new("author-1");
     let effects = run.block();
     assert!(stops(&effects, &author1), "{effects:?}");
@@ -357,8 +354,6 @@ fn later_send_backs_step_the_effort_up_to_the_cap_then_switch_to_escalate_to_the
             .map(|a| a.id),
         Some("coder".into())
     );
-    // Nothing waits on it, nobody tells it the fix, and its stop is asked for
-    // until it ends; no fresh author starts while it runs.
     let old = &run.w.agents[&author1];
     assert!(run.w.over_for_good(old) && !run.w.waiting_on(old));
     let missing = run.w.missing();
@@ -371,7 +366,6 @@ fn later_send_backs_step_the_effort_up_to_the_cap_then_switch_to_escalate_to_the
             .any(|e| matches!(e, Effect::StartAgent { .. })),
         "{missing:?}"
     );
-    // Its step commands are refused.
     let refused = run.w.events(
         Some(&author1),
         &Command::Ready {
@@ -387,8 +381,6 @@ fn later_send_backs_step_the_effort_up_to_the_cap_then_switch_to_escalate_to_the
             .is_err_and(|e| e.contains("a fresh author takes it")),
         "{refused:?}"
     );
-    // Once it has ended, without counting toward starts, a fresh one starts as
-    // the step says and hears the fix in its brief.
     run.end(&author1);
     assert!(!run.w.agents[&author1].ended_waited_on);
     let missing = run.w.missing();
@@ -406,12 +398,10 @@ fn later_send_backs_step_the_effort_up_to_the_cap_then_switch_to_escalate_to_the
     assert_eq!(run.brief(), runs("alpha", "sonnet", Some("medium")));
     let author2 = run.start_author();
     assert!(run.w.waiting_on(&run.w.agents[&author2]));
-    // Round 3: high, the default cap.
     assert!(stops(&run.block(), &author2));
     assert_eq!(run.author(), runs("alpha", "sonnet", Some("high")));
     run.end(&author2);
     run.start_author();
-    // Round 4: at the cap, so the agent coder escalates to, on another runtime.
     run.block();
     assert_eq!(run.author(), runs("beta", "gpt-5", Some("high")));
     assert_eq!(
@@ -423,8 +413,6 @@ fn later_send_backs_step_the_effort_up_to_the_cap_then_switch_to_escalate_to_the
     );
     run.end(&AgentId::new("author-3"));
     let author4 = run.start_author();
-    // Round 5: deep is at the cap too and escalates to nothing: it holds, and
-    // the running author is told the fix as ever.
     let effects = run.block();
     assert!(told_fix(&effects), "{effects:?}");
     assert!(!stops(&effects, &author4), "{effects:?}");
@@ -520,7 +508,6 @@ fn a_conflict_or_a_refused_merge_is_no_failure_of_the_change_and_never_escalates
 
 #[test]
 fn a_persons_effort_for_the_issue_holds_and_their_model_stops_the_switch() {
-    // A person's effort: nothing steps, not even the agent.
     let mut run = worked(climber(), &[]);
     run.set(Scope::Task(watch44()), "effort", "low", "person");
     for _ in 0..3 {
@@ -528,22 +515,18 @@ fn a_persons_effort_for_the_issue_holds_and_their_model_stops_the_switch() {
     }
     assert_eq!(run.author(), runs("alpha", "sonnet", Some("low")));
     assert!(run.w.issues[&watch44()].escalations.is_empty());
-    // A person's model: the effort steps up to the cap, and the agent stays.
     let mut run = worked(climber(), &[]);
     run.set(Scope::Task(watch44()), "model.alpha", "haiku", "person");
     for _ in 0..5 {
         run.block();
     }
     assert_eq!(run.author(), runs("alpha", "haiku", Some("high")));
-    // A person's effort set after a step still wins over it.
     run.set(Scope::Task(watch44()), "effort", "max", "person");
     assert_eq!(run.author(), runs("alpha", "haiku", Some("max")));
 }
 
 #[test]
 fn a_persons_effort_for_every_role_over_a_plans_effort_runs_and_holds_the_ladder() {
-    // The plan lowers the author's effort; then a person sets one for the issue
-    // with no role. The ladder and the author agree on whose value runs.
     let mut run = refining(climber());
     run.command("refiner-1", &plan(&[("effort", "low")]))
         .expect("accepted");
@@ -574,7 +557,6 @@ fn a_plans_lighter_model_climbs_to_the_cap_then_steps_to_escalate_to() {
     assert_eq!(run.author(), runs("alpha", "haiku", Some("medium")));
     run.block();
     assert_eq!(run.author(), runs("alpha", "haiku", Some("high")));
-    // At the cap: the agent coder escalates to, not coder itself.
     run.block();
     assert_eq!(run.author(), runs("beta", "gpt-5", Some("high")));
     let last = run.w.issues[&watch44()].escalations.last().cloned();
@@ -586,7 +568,6 @@ fn a_plans_lighter_model_climbs_to_the_cap_then_steps_to_escalate_to() {
 
 #[test]
 fn a_plan_runs_its_lighter_setting_first_then_climbs_and_gives_way_to_the_groups_agent() {
-    // A plan's effort and model are checked against what the runtime takes.
     let mut run = refining(spec("coder", "alpha", "opus", Some("high")));
     for (settings, refused) in [
         (
@@ -606,16 +587,13 @@ fn a_plan_runs_its_lighter_setting_first_then_climbs_and_gives_way_to_the_groups
     run.command("refiner-1", &plan(&[("model", "haiku"), ("effort", "low")]))
         .expect("accepted");
     run.start_author();
-    // Round 1 runs the lighter setting, and its first send-back keeps it.
     assert_eq!(run.brief(), runs("alpha", "haiku", Some("low")));
     run.block();
     assert_eq!(run.author(), runs("alpha", "haiku", Some("low")));
-    // Then the effort climbs on the plan's model, to the cap.
     run.block();
     assert_eq!(run.author(), runs("alpha", "haiku", Some("medium")));
     run.block();
     assert_eq!(run.author(), runs("alpha", "haiku", Some("high")));
-    // Then the group's own agent takes over, and the plan's values give way.
     run.block();
     assert_eq!(run.author(), runs("alpha", "opus", Some("high")));
     let last = run.w.issues[&watch44()].escalations.last().cloned();
@@ -623,7 +601,6 @@ fn a_plan_runs_its_lighter_setting_first_then_climbs_and_gives_way_to_the_groups
         last.and_then(|e| e.agent).map(|a| a.id),
         Some("coder".into())
     );
-    // Then it holds.
     run.block();
     assert_eq!(run.w.issues[&watch44()].escalations.len(), 3);
 }
@@ -725,7 +702,6 @@ fn a_replay_of_the_log_gives_the_same_steps_runtime_model_effort_and_text() {
     ] {
         assert!(issue.contains(line), "{line} is not in {issue}");
     }
-    // At an effort step, the effort is the one marked.
     let mut run = worked(climber(), &[]);
     run.block();
     run.block();
@@ -768,7 +744,6 @@ fn in_review(tokens: Option<u64>) -> (Run, AgentId) {
         replies: Vec::new(),
         tests: None,
     });
-    // A reviewer starts once CI has passed on the round's change.
     run.apply(Event::ChecksFinished {
         issue: watch44(),
         passed: true,
@@ -831,7 +806,6 @@ fn renewals(run: &Run) -> usize {
 fn a_block_goes_to_a_fresh_author_when_the_running_one_holds_fresh_at_tokens() {
     let (mut run, author1) = in_review(Some(250_000));
     let effects = review_block(&mut run);
-    // The renewal is logged just before the verdict, with the reading.
     let n = run.log.len();
     assert_eq!(
         run.log[n - 2],
@@ -842,7 +816,6 @@ fn a_block_goes_to_a_fresh_author_when_the_running_one_holds_fresh_at_tokens() {
         }
     );
     assert!(matches!(run.log[n - 1], Event::ReviewFinished { .. }));
-    // The running author is stopped, not told the fix.
     assert!(stops(&effects, &author1), "{effects:?}");
     assert!(!told_fix(&effects), "{effects:?}");
     let old = &run.w.agents[&author1];
@@ -864,8 +837,6 @@ fn a_block_goes_to_a_fresh_author_when_the_running_one_holds_fresh_at_tokens() {
             .is_err_and(|e| e.contains("a fresh author takes it from a short brief")),
         "{refused:?}"
     );
-    // Its end counts toward no limit, though starts is 1: a fresh author starts
-    // and hears the block's points in its brief.
     run.end(&author1);
     let missing = run.w.missing();
     assert!(missing.given_up.is_empty(), "{missing:?}");
@@ -893,7 +864,6 @@ fn a_block_goes_to_a_fresh_author_when_the_running_one_holds_fresh_at_tokens() {
     assert!(run.w.waiting_on(&run.w.agents[&author2]));
     assert!(!run.w.over_for_good(&run.w.agents[&author2]));
     assert!(run.w.issues[&watch44()].told);
-    // A replay of the log, which holds no reading, comes to the same place.
     let mut replayed = World {
         catalog: catalog(),
         ..World::default()
@@ -916,7 +886,6 @@ fn a_block_goes_to_the_running_author_below_fresh_at_with_no_reading_or_to_an_ar
         assert!(!stops(&effects, &author1), "{effects:?}");
         assert!(!run.w.over_for_good(&run.w.agents[&author1]));
     }
-    // A person's lower fresh_at renews at 150,000.
     let (mut run, author1) = in_review(Some(150_000));
     run.apply(Event::SettingSet {
         scope: Scope::Global,
@@ -927,7 +896,6 @@ fn a_block_goes_to_the_running_author_below_fresh_at_with_no_reading_or_to_an_ar
     });
     assert!(stops(&review_block(&mut run), &author1));
     assert_eq!(renewals(&run), 1);
-    // A block of the last round goes to an arbiter: no author is renewed.
     let (mut run, _) = in_review(Some(900_000));
     run.apply(Event::SettingSet {
         scope: Scope::Task(watch44()),
@@ -972,7 +940,6 @@ fn the_compaction_size_and_subagent_model_reach_the_roles_they_are_set_for() {
     );
     let reviewer = brief(Role::Reviewer);
     assert_eq!((reviewer.compact_at, reviewer.subagent_model), (None, None));
-    // The size is held to the range the default runtime takes.
     for refused in ["50000", "2000000", "lots"] {
         let why = crate::settings::parse_value("compact_at", refused).expect_err(refused);
         assert!(why.contains("from 100000 to 1000000"), "{why}");

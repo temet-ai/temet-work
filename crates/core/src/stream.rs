@@ -1,7 +1,6 @@
 //! The stream each event belongs to: an issue, a project, or the global
 //! stream for what is under neither. A store numbers each stream's events in
-//! order, and a daemon writes a stream only while it holds the claim on it or
-//! on what covers it: an issue's project covers the issue.
+//! order, and a daemon writes a stream only while it holds the claim covering it.
 
 use crate::event::Event;
 use crate::ids::{IssueId, ProjectId};
@@ -118,7 +117,6 @@ impl World {
             | E::PullHead { issue: i, .. }
             | E::PullClosed { issue: i, .. }
             | E::MergeRefused { issue: i, .. } => issue(i),
-            // An experiment's outcome is the global stream's, as its end is.
             E::DecisionMade { decision }
                 if matches!(decision.kind, crate::model::DecisionKind::Experiment { .. }) =>
             {
@@ -202,7 +200,6 @@ impl World {
             | E::WriteDone { .. }
             | E::WriteFailed { .. }
             | E::MachineSet { .. }
-            // An account is shared by every issue whose agents run there.
             | E::LimitReset { .. }
             | E::AccountProbe { .. }
             | E::UsageRead { .. }

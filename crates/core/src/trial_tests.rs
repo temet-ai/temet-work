@@ -1,7 +1,6 @@
-//! Rules on trial (#78): a proposed rule put on trial ends the briefs of the
-//! next issues its group starts, and is kept when they merge with the measure
-//! no worse than as many issues the group merged before, else reverted. A
-//! person's keep or drop wins over either.
+//! Rules on trial: a rule on trial is kept when the issues it reaches merge no
+//! worse than as many the group merged before, else reverted. A person's keep or
+//! drop wins over either.
 
 use super::*;
 use crate::command::Command;
@@ -173,10 +172,9 @@ impl Run {
         });
     }
 
-    /// Takes `issue` from its refiner's start to its merge: `overturns`
-    /// decisions overturned, `blocks` review rounds blocked before one
-    /// approves, and, when `ci_again`, a failed check that is reviewed again
-    /// in the same round. Its agents end once it is done.
+    /// Takes `issue` from its refiner's start to its merge, with `overturns`
+    /// decisions overturned, `blocks` review rounds blocked, and, when
+    /// `ci_again`, a failed check reviewed again in the same round.
     fn through(&mut self, issue: &IssueId, overturns: usize, blocks: u8, ci_again: bool) {
         let refiner = self.start(Role::Refiner, issue);
         self.finish(issue, refiner, overturns, blocks, ci_again);
@@ -363,7 +361,6 @@ fn a_trial_that_improves_the_measure_ends_kept() {
     assert!(run.w.trial_events().is_empty(), "it ends once");
     run.sync(&watch("5"), false);
     assert!(ends_with_rule(&run.brief(Role::Refiner, &watch("5"))));
-    // Kept, it reaches every brief, of every group.
     run.sync(&id("ankh", "9"), false);
     assert!(ends_with_rule(&run.brief(Role::Refiner, &id("ankh", "9"))));
 }
@@ -409,7 +406,6 @@ fn a_persons_keep_or_drop_wins_over_the_trial() {
     assert!(run.w.trial_events().is_empty(), "the person's drop stands");
     assert_eq!(run.state(1), RuleState::Dropped);
 
-    // A trial that ended reverted, then kept by a person.
     let mut run = before();
     run.trial(1).expect("a person may");
     run.merged(&watch("3"), 0, 2);
@@ -469,8 +465,6 @@ fn trial_members_come_from_the_logged_start_not_the_configuration() {
     let mut run = before();
     run.trial(1).expect("a person may");
     run.merged(&watch("3"), 0, 0);
-    // The configuration changes: core now takes no issue of watch, and night
-    // takes them. Issues already started stay core's.
     for (group, project) in [("core", "ankh"), ("night", "watch")] {
         run.apply(Event::GroupCreated {
             group: GroupId::new(group),
@@ -488,9 +482,6 @@ fn trial_members_come_from_the_logged_start_not_the_configuration() {
     }
     let members = |w: &World| w.rules[&RuleId(1)].trial.clone().expect("trial").issues;
     assert_eq!(members(&run.w), vec![watch("3")]);
-    // night takes watch#4 and watch#5 now. watch#4's logged start names
-    // night, so it does not join core's trial; watch#5's names core, so it
-    // does, though the configuration gives it to night.
     run.sync(&watch("4"), false);
     run.sync(&watch("5"), false);
     assert_eq!(run.w.issues[&watch("5")].group, Some(GroupId::new("night")));
@@ -521,7 +512,6 @@ fn trial_members_come_from_the_logged_start_not_the_configuration() {
 #[test]
 fn every_brief_of_a_trial_issue_ends_with_the_rule() {
     let mut run = before();
-    // Started before the trial: it never joins.
     run.sync(&watch("3"), false);
     let early = run.start(Role::Refiner, &watch("3"));
     run.trial(1).expect("a person may");
@@ -529,7 +519,6 @@ fn every_brief_of_a_trial_issue_ends_with_the_rule() {
     run.sync(&watch("5"), false);
     run.sync(&watch("6"), false);
     run.sync(&id("ankh", "1"), false);
-    // Its brief is written before its start is applied: it joins as it starts.
     assert!(ends_with_rule(&run.brief(Role::Refiner, &watch("4"))));
     run.start(Role::Refiner, &watch("4"));
     run.start(Role::Refiner, &watch("5"));
@@ -616,7 +605,6 @@ fn trial_is_refused_for_an_agent_and_a_rule_not_proposed() {
     .expect("kept");
     let kept = run.trial(1).expect_err("kept");
     assert!(kept.contains("kept, not proposed"), "{kept}");
-    // A rule whose issue no group started here.
     run.propose(2, &watch("99"));
     let unstarted = run.trial(2).expect_err("never started");
     assert!(unstarted.contains("never started"), "{unstarted}");
@@ -660,7 +648,6 @@ fn the_host_ends_a_trial_in_the_batch_of_its_last_merge() {
     run.merged(&watch("3"), 0, 0);
     run.sync(&watch("4"), false);
     let refiner = run.start(Role::Refiner, &watch("4"));
-    // Up to the merge, as the loop gets there; the merge goes through the host.
     let mut last = run.log.len();
     run.finish(&watch("4"), refiner, 0, 0, false);
     while !matches!(run.log[last], Event::Merged { .. }) {

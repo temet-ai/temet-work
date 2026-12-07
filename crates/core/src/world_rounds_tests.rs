@@ -1,5 +1,4 @@
-//! Resuming an author or reviewer that ended at the next fix or review round
-//! (#408): its session hears the fixes or the round as a running one would,
+//! Resuming an author or reviewer that ended at the next fix or review round,
 //! unless a person stopped it, it was stopped after its last reminder or its
 //! context was renewed.
 
@@ -37,7 +36,6 @@ fn a_reviewer_lost_while_its_author_fixed_is_resumed_for_the_next_round() {
         issue: watch_12(),
         upto: 0,
     });
-    // Lost, as to a reboot, while nothing waited on it.
     w.apply(&Event::AgentChanged {
         agent: agent("reviewer-1"),
         state: AgentState::Ended,

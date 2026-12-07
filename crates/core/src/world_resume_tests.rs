@@ -1,4 +1,4 @@
-//! Resuming the session of an agent whose program was lost (#221): the next
+//! Resuming the session of an agent whose program was lost:the next
 //! agent of its role carries on that session when its id is known, it was lost
 //! while its issue waited on it, and the new agent runs where it ran.
 

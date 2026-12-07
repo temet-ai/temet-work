@@ -1,7 +1,6 @@
 //! A held daemon (`temet-work hold`): no issue is taken, and an issue with
-//! nothing merged gets no new agent, fix, review round or merge, and nothing waits
-//! on its agents, until a person resumes it. An issue with a pull request merged
-//! finishes.
+//! nothing merged gets no new agent, fix, review round or merge until a person
+//! resumes it. An issue with a pull request merged finishes.
 
 use std::collections::BTreeMap;
 
@@ -34,8 +33,6 @@ fn a_held_daemon_takes_no_issue_and_places_no_author_until_it_is_resumed() {
     assert_eq!(w.apply(&Event::Resumed), vec![refiner("1")]);
     assert_eq!(stage(&w, "1"), Stage::Refining);
 
-    // A plan that comes in while held places no author, and its issue keeps
-    // no folder.
     w.apply(&Event::Held);
     assert_eq!(w.missing(), Missing::default(), "no refiner either");
     assert_eq!(w.apply(&planned("1")), vec![], "no author");
@@ -49,7 +46,6 @@ fn a_held_daemon_takes_no_issue_and_places_no_author_until_it_is_resumed() {
 
 #[test]
 fn an_agent_at_work_finishes_its_step_and_the_next_step_waits_for_the_resume() {
-    // The author's ready starts no reviewer.
     let mut w = working_on_one();
     w.apply(&started("author-1", Role::Author, "1"));
     w.apply(&Event::Held);
@@ -72,7 +68,6 @@ fn an_agent_at_work_finishes_its_step_and_the_next_step_waits_for_the_resume() {
         }]
     );
 
-    // The reviewer's block sends no fix.
     let mut w = in_review();
     w.apply(&Event::Told {
         issue: issue("1"),
@@ -97,7 +92,6 @@ fn an_agent_at_work_finishes_its_step_and_the_next_step_waits_for_the_resume() {
         }]
     );
 
-    // An approval after passing checks asks for no merge.
     let mut w = in_review();
     w.apply(&Event::Held);
     let approved = w.apply(&verdict(1, Verdict::Approve));
@@ -210,7 +204,6 @@ fn agents_of_an_issue_with_a_pull_request_merged_are_still_waited_on_while_held(
     start(&mut w, "author-9", Role::Author);
     assert!(waited_on(&w, "author-9"), "it finishes the issue");
 
-    // An arbiter at work on such an issue is neither stopped nor replaced.
     let i = w.issues.get_mut(&gld()).expect("there");
     (i.stage, i.review_ok) = (Stage::Arbitration { round: 3 }, false);
     start(&mut w, "arbiter-1", Role::Arbiter);

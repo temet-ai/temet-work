@@ -1,8 +1,5 @@
-//! A group does only the stages its `does` names (decision 127), and an author
-//! starts in a worktree or a person's own checkout only once it is prepared for
-//! its issue: which agents each kind of group starts over an issue's run from
-//! new to merged, why an issue whose next stage no group does waits, which
-//! folder an author may be given, and what is left to do once an issue merges.
+//! A group does only the stages its `does` names, and an author starts in a
+//! worktree or a person's own checkout only once it is prepared for its issue.
 
 use std::collections::VecDeque;
 
@@ -88,12 +85,9 @@ fn planned(key: &str) -> Event {
     }
 }
 
-/// The daemon in miniature: it applies each event, and reports what the parts
-/// would for what the event led to: an agent started for each start, a folder
-/// prepared for each preparation, an agent ended for each stop, a switch back
-/// finished for each switch back. A review with
-/// no reviewer running starts one from the group that reviews the issue, as the
-/// part that starts agents does.
+/// The daemon in miniature: it applies each event and reports what the parts
+/// would for each effect, and starts a reviewer from the reviewing group for a
+/// review with none running.
 struct Run {
     w: World,
     /// Each agent started, as the group that started it and its role.
@@ -296,7 +290,6 @@ fn a_planning_group_refines_and_a_build_group_authors_reviews_and_arbitrates() {
         run.by("build"),
         [Role::Author, Role::Reviewer, Role::Arbiter]
     );
-    // The build group holds the issue from its author on.
     assert_eq!(run.w.issues[&rota("12")].group, Some(GroupId::new("build")));
 }
 
@@ -317,9 +310,7 @@ fn a_build_group_never_takes_a_new_issue_to_refine() {
         run.w.waits(i).as_deref(),
         Some("no group refines rota's Next issues")
     );
-    // Its queue counts no new issue it will never take.
     assert_eq!(run.w.queue(&run.w.groups[&GroupId::new("build")]), 0);
-    // A planning group takes it; the build group then authors it.
     run.apply(group("planning", PLANNING));
     run.apply(planned("12"));
     assert_eq!(
@@ -337,7 +328,6 @@ fn a_group_doing_the_four_stages_starts_every_agent_of_the_run_and_no_investigat
     run.new_to_merged("12");
     assert_eq!(run.by("core"), FOUR_ROLES);
     assert_eq!(run.started.len(), 4, "{:?}", run.started);
-    // It does not investigate, however short its queue.
     assert_eq!(run.w.investigation_events(1_795_784_700_000, true), []);
 }
 
@@ -352,8 +342,6 @@ fn a_research_group_starts_investigators_only_and_counts_every_open_issue_of_its
     run.new_to_merged("12");
     assert_eq!(run.by("core"), FOUR_ROLES);
     assert_eq!(run.by("research"), []);
-    // Its queue is the open issues of rota's Next, whichever group holds them:
-    // here the two core refines.
     run.apply(sync("13"));
     run.apply(sync("14"));
     let research = run.w.groups[&GroupId::new("research")].clone();
@@ -365,7 +353,6 @@ fn a_research_group_starts_investigators_only_and_counts_every_open_issue_of_its
             .filter(|i| i.stage != Stage::Done)
             .all(|i| i.group == Some(GroupId::new("core")))
     );
-    // Only it starts an investigation: its queue of 2 is below 5.
     let due = run.w.investigation_events(1_795_784_700_000, true);
     assert!(
         matches!(due.as_slice(), [Event::InvestigationStarted { group, .. }] if group.0 == "research"),
@@ -398,10 +385,8 @@ fn an_issue_whose_next_stage_no_group_does_says_why_it_waits() {
         waits(&run, "12").as_deref(),
         Some("no group authors rota's Next issues")
     );
-    // The free folder is not given: no group authors it.
     assert_eq!(run.started, [(GroupId::new("planning"), Role::Refiner)]);
     assert!(run.w.missing().start.is_empty());
-    // An issue in no milestone says so.
     run.apply(Event::IssueSynced {
         issue: rota("13"),
         title: "Oil the hinges".into(),
@@ -414,8 +399,6 @@ fn an_issue_whose_next_stage_no_group_does_says_why_it_waits() {
         waits(&run, "13").as_deref(),
         Some("no group refines rota's issues with no milestone")
     );
-    // A group that refines and authors but does not review: its pull request
-    // waits for a reviewer no group starts.
     let mut run = Run::new(&[
         project(),
         group("makers", &[Step::Refine, Step::Author]),
@@ -466,8 +449,6 @@ fn a_held_path_is_never_given_to_a_second_issue() {
     let holder = |run: &Run, f: &str| run.w.folders[&FolderId::new(f)].holder.clone();
     assert_eq!(holder(&run, "f1"), Some(rota("12")));
     assert_eq!(run.w.issues[&rota("13")].stage, Stage::Ready);
-    // The same path listed again under another name, as a configuration that
-    // moved a worktree may leave: not free while rota#12 holds it.
     let again = Event::FolderAdded {
         folder: FolderId::new("f2"),
         project: ProjectId::new("rota"),
@@ -484,8 +465,6 @@ fn a_held_path_is_never_given_to_a_second_issue() {
             |e| matches!(e, Effect::StartAgent { issue, .. } | Effect::Prepare { issue, .. } if issue == &rota("13"))
         )
     );
-    // Once rota#12 merges and its author has ended, rota#13 takes the path,
-    // prepared again for it, and still only one issue holds it.
     run.apply(Event::PullRequestReady {
         issue: rota("12"),
         pull: Some("7".into()),
@@ -552,13 +531,11 @@ fn an_author_starts_in_a_worktree_or_main_folder_only_once_it_is_prepared_for_it
             (i.stage, i.folder.clone()),
             (Stage::Working, Some(FolderId::new("f1")))
         );
-        // Each batch asks again until it is prepared, and starts no author.
         assert_eq!(
             w.missing().start,
             std::slice::from_ref(&prepare),
             "{kind:?}"
         );
-        // A report for another issue is history.
         assert_eq!(
             w.apply(&Event::FolderPrepared {
                 commit: None,
@@ -583,7 +560,6 @@ fn an_author_starts_in_a_worktree_or_main_folder_only_once_it_is_prepared_for_it
             std::slice::from_ref(&author),
             "{kind:?}"
         );
-        // An author that ends is replaced at once: the folder is still prepared.
         let mut run = Run {
             w,
             started: vec![],
@@ -608,7 +584,6 @@ fn an_author_starts_in_a_worktree_or_main_folder_only_once_it_is_prepared_for_it
             run.w.agents
         );
     }
-    // A clone a person made, from an older log, is not prepared.
     let (mut w, _) = World::replay(&[
         project(),
         group("core", FOUR),
@@ -636,8 +611,6 @@ fn from_merge_to_done_the_only_effects_are_the_close_the_release_and_a_main_fold
     for kind in [FolderKind::Clone, worktree(), FolderKind::Main] {
         let mut run = Run::new(&[project(), group("core", FOUR), folder("f1", kind.clone())]);
         let merged = run.new_to_merged("12");
-        // Apart from stopping the issue's own author and reviewer, which still
-        // run: no deploy, no verify, no command after the merge.
         let stops: Vec<Effect> = merged
             .iter()
             .filter(|e| matches!(e, Effect::StopAgent { .. }))
@@ -660,8 +633,6 @@ fn from_merge_to_done_the_only_effects_are_the_close_the_release_and_a_main_fold
             .chain([release])
             .collect();
         assert_eq!(merged, want, "{kind:?}");
-        // A main folder prepared for the issue is switched back once, after its
-        // author's end is reported, never beside the stop.
         let back = Effect::SwitchBack {
             machine: MachineId::new("morpork"),
             path: "/srv/rota/f1".into(),
@@ -681,13 +652,11 @@ fn from_merge_to_done_the_only_effects_are_the_close_the_release_and_a_main_fold
         } else {
             assert_eq!(backs, Vec::<usize>::new(), "{kind:?}");
         }
-        // The folder is free, prepared for no issue, and owes nothing.
         let f = &run.w.folders[&FolderId::new("f1")];
         assert_eq!(
             (f.holder.clone(), f.prepared.clone(), f.switch_back.clone()),
             (None, None, None)
         );
-        // The tracker's close that follows the loop's own merge changes nothing.
         assert_eq!(run.apply(closed("12")), [], "{kind:?}");
     }
 }
@@ -717,7 +686,6 @@ fn a_close_in_the_tracker_switches_a_main_folder_back_as_the_loops_own_merge_doe
             replies: Vec::new(),
             tests: None,
         });
-        // CI passes, and the reviewer starts.
         run.apply(Event::ChecksFinished {
             issue: rota("12"),
             passed: true,
@@ -728,8 +696,6 @@ fn a_close_in_the_tracker_switches_a_main_folder_back_as_the_loops_own_merge_doe
             Stage::InReview { round: 1 },
             "{kind:?}"
         );
-        // A person merges pull request 7 on the code host, and its tracker
-        // closes the issue: the loop never merged it.
         let before = run.log.len();
         let effects = run.apply(closed("12"));
         assert_eq!(run.w.issues[&rota("12")].stage, Stage::Done, "{kind:?}");
@@ -744,7 +710,6 @@ fn a_close_in_the_tracker_switches_a_main_folder_back_as_the_loops_own_merge_doe
         };
         let want: Vec<Effect> = stops.iter().cloned().chain([release]).collect();
         assert_eq!(effects, want, "{kind:?}");
-        // The switch back follows the author's end, once.
         let back = Effect::SwitchBack {
             machine: MachineId::new("morpork"),
             path: "/srv/rota/f1".into(),

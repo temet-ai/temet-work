@@ -1,4 +1,4 @@
-//! Stops that failed or were lost to a restart (#208): `World::missing` asks
+//! Stops that failed or were lost to a restart:`World::missing` asks
 //! again to stop an agent whose step is over for good, and no author is placed
 //! in a folder while an agent that held it runs.
 
@@ -275,17 +275,13 @@ fn merged_12() -> Event {
 #[test]
 fn missing_asks_again_to_stop_the_author_reviewer_and_arbiter_once_the_issue_merged() {
     let mut l = twelve_merging_by_ruling();
-    // The stops the merge asks for fail, or are lost to a restart.
     let effects = l.apply(merged_12());
     for id in ["author-1", "reviewer-1", "arbiter-1"] {
         assert!(effects.contains(&stop(id)), "{id}: {effects:?}");
     }
     let stops = vec![stop("arbiter-1"), stop("author-1"), stop("reviewer-1")];
-    // Done at the merge: each time the log is replayed, the three are asked
-    // again to stop.
     assert_eq!(l.w.issues[&watch("12")].stage, Stage::Done);
     assert_eq!(l.replayed().missing().start, stops);
-    // Once each has ended, none is asked again, and w1 goes to watch#13.
     l.apply_all(["author-1", "reviewer-1", "arbiter-1"].map(ended));
     assert_eq!(l.replayed().missing().start, [author_of(watch("13"), "w1")]);
 }
@@ -304,17 +300,14 @@ fn missing_asks_again_to_stop_the_agents_of_an_issue_closed_in_its_tracker() {
 
 #[test]
 fn missing_asks_again_to_stop_a_refiner_whose_plan_is_in() {
-    // No work folder, so the plan starts no author.
     let mut l = watch_project(&[]);
     l.apply(synced(watch("12"), false));
     l.apply(started("refiner-1", Role::Refiner, Some(watch("12")), None));
-    // While refining it is still needed.
     assert_eq!(l.replayed().missing().start, []);
     assert_eq!(l.apply(plan_of(watch("12"), &[])), [stop("refiner-1")]);
     assert_eq!(l.w.issues[&watch("12")].stage, Stage::Ready);
     assert_eq!(l.replayed().missing().start, [stop("refiner-1")]);
 
-    // It is asked on a paused issue too: the group stops covering it.
     l.apply(Event::GroupCreated {
         group: GroupId::new("watch"),
         name: "Night watch".into(),
@@ -342,7 +335,6 @@ fn missing_asks_again_to_stop_an_investigator_whose_investigation_ended() {
         at_ms: 1_000,
     });
     l.apply(started("investigator-1", Role::Investigator, None, None));
-    // While its investigation runs it is still needed.
     assert_eq!(l.replayed().missing().start, []);
     let effects = l.apply(Event::Investigated {
         group: GroupId::new("watch"),
@@ -369,10 +361,8 @@ fn missing_asks_again_to_stop_no_agent_that_is_still_needed() {
             .filter(|e| matches!(e, Effect::StopAgent { .. }))
             .collect()
     };
-    // The author and reviewer in review.
     let mut l = twelve_in_review();
     assert_eq!(stops(&l.replayed()), []);
-    // Being fixed, after a failed check.
     l.apply(Event::ChecksFinished {
         issue: watch("12"),
         passed: false,
@@ -380,10 +370,7 @@ fn missing_asks_again_to_stop_no_agent_that_is_still_needed() {
     });
     assert_eq!(l.w.issues[&watch("12")].stage, Stage::Fixing { round: 1 });
     assert_eq!(stops(&l.replayed()), []);
-    // Merging, with the arbiter that approved it.
     assert_eq!(stops(&twelve_merging_by_ruling().replayed()), []);
-    // A refiner while its issue is refining, and the investigator of a running
-    // investigation.
     let mut l = watch_project(&["w1"]);
     l.apply(synced(watch("14"), false));
     l.apply(started("refiner-1", Role::Refiner, Some(watch("14")), None));
@@ -413,7 +400,6 @@ fn merged_with_author_running_holds_its_folder() {
         passed: true,
         failing: Vec::new(),
     });
-    // The merge asks for both stops; neither has worked, so both still run.
     let effects = l.apply(merged_12());
     assert!(effects.contains(&stop("author-1")), "{effects:?}");
     assert!(effects.contains(&stop("reviewer-1")), "{effects:?}");
@@ -421,15 +407,11 @@ fn merged_with_author_running_holds_its_folder() {
     assert_eq!(holder(&l.w, "w1"), None, "watch#12 let it go");
     assert_eq!(l.w.issues[&watch("13")].stage, Stage::Ready);
 
-    // After a restart the stops are asked for again, and watch#13 still gets
-    // no author in w1.
     let w = l.replayed();
     assert_eq!(w.missing().start, [stop("author-1"), stop("reviewer-1")]);
     assert_eq!(w.issues[&watch("13")].stage, Stage::Ready);
     assert_eq!(holder(&w, "w1"), None);
 
-    // author-1 ends; reviewer-1, which only read w1, still runs. watch#13's
-    // author starts in w1, in the live world and in the replayed one.
     assert_eq!(l.apply(ended("author-1")), [author_of(watch("13"), "w1")]);
     let w = l.replayed();
     assert_eq!(w.issues[&watch("13")].stage, Stage::Working);
@@ -440,7 +422,6 @@ fn merged_with_author_running_holds_its_folder() {
 #[test]
 fn closed_with_author_running_holds_its_folder() {
     let mut l = twelve_working();
-    // A person closes watch#12 in its tracker; author-1's stop fails.
     let effects = l.apply(synced(watch("12"), true));
     assert_eq!(
         effects,
@@ -455,7 +436,6 @@ fn closed_with_author_running_holds_its_folder() {
     assert_eq!(w.issues[&watch("12")].stage, Stage::Done);
     assert_eq!(w.missing().start, [stop("author-1")]);
     assert_eq!(w.issues[&watch("13")].stage, Stage::Ready);
-    // Nothing else puts an author in w1 while author-1 runs.
     let effects = l.apply(synced(watch("13"), false));
     assert!(!starts_an_author(&effects), "{effects:?}");
     assert_eq!(l.apply(ended("author-1")), [author_of(watch("13"), "w1")]);
@@ -540,12 +520,9 @@ fn author_in_several_repos_holds_every_folder() {
         l.w.agents[&agent("author-1")].held,
         [FolderId::new("ui-1"), FolderId::new("api-1")]
     );
-    // api#7 changes api only, and waits for api-1.
     l.apply(synced(api.clone(), false));
     assert!(!starts_an_author(&l.apply(plan_of(api.clone(), &[]))));
 
-    // GLD-12 is closed in its tracker: both folders are let go, and author-1,
-    // whose stop has not worked, still holds api-1 though it runs in ui-1.
     let effects = l.apply(synced(gld.clone(), true));
     assert!(effects.contains(&stop("author-1")), "{effects:?}");
     assert!(!starts_an_author(&effects), "{effects:?}");
@@ -564,8 +541,6 @@ fn author_in_several_repos_holds_every_folder() {
 #[test]
 fn missing_asks_again_to_stop_the_old_author_of_a_reopened_issue() {
     let mut l = twelve_working();
-    // A person closes watch#12 while author-1 runs, the stop fails, and the
-    // person reopens it: the group refines it again.
     l.apply(synced(watch("12"), true));
     l.apply(synced(watch("12"), false));
     let w = l.replayed();
@@ -587,8 +562,6 @@ fn missing_asks_again_to_stop_the_old_author_of_a_reopened_issue_left_in_new() {
             .filter(|e| matches!(e, Effect::StopAgent { .. }))
             .collect()
     };
-    // Both of the group's refining slots are taken when a person closes
-    // watch#12, author-1's stop fails, and the person reopens it.
     let mut l = twelve_working();
     l.apply_all([synced(watch("14"), false), synced(watch("15"), false)]);
     l.apply(synced(watch("12"), true));
@@ -598,7 +571,6 @@ fn missing_asks_again_to_stop_the_old_author_of_a_reopened_issue_left_in_new() {
     assert_eq!(stops(&w), [stop("author-1")]);
     assert_eq!(holder(&w, "w1"), None);
     assert_eq!(w.issues[&watch("13")].stage, Stage::Ready);
-    // Once author-1 ends, watch#13 takes w1.
     let mut ends = Logged {
         w: w.clone(),
         log: l.log.clone(),
@@ -608,7 +580,6 @@ fn missing_asks_again_to_stop_the_old_author_of_a_reopened_issue_left_in_new() {
         [author_of(watch("13"), "w1")]
     );
 
-    // No group covers it any longer: it stays new, and the stop is still asked.
     l.apply(Event::GroupCreated {
         group: GroupId::new("watch"),
         name: "Night watch".into(),

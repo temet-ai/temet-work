@@ -94,7 +94,6 @@ fn refines_one_issue_at_a_time_by_default() {
     assert_eq!(w.apply(&sync("1", "m1", 1, &[])), vec![refiner("1")]);
     assert_eq!(w.apply(&sync("2", "m1", 2, &[])), vec![]);
     assert_eq!(stage(&w, "2"), Stage::New);
-    // The plan frees the refining slot; no folder exists, so no author starts.
     assert_eq!(w.apply(&planned("1")), vec![refiner("2")]);
     assert_eq!(stage(&w, "1"), Stage::Ready);
 }
@@ -112,7 +111,6 @@ fn takes_issues_in_the_groups_milestone_order_then_tracker_order() {
 
 #[test]
 fn refines_what_an_issue_depends_on_before_it() {
-    // Issue 1 comes first in the group's order but waits on 3, which waits on 2.
     let (_, effects) = World::replay(&[
         sync("1", "m1", 1, &["3"]),
         sync("2", "m1", 2, &[]),
@@ -138,8 +136,6 @@ fn takes_what_its_issues_depend_on_when_no_groups_milestones_take_it() {
     w.apply(&sync("2", "Later", 2, &[]));
     w.apply(&none);
     w.apply(&sync("4", "Later", 4, &[]));
-    // Issue 2 in a milestone the group does not list and 3 in none come before
-    // the issue that needs them; 4, which nothing needs, is left.
     assert_eq!(
         w.apply(&group(&["m1"], 3)),
         vec![refiner("2"), refiner("3"), refiner("1")]
@@ -176,10 +172,8 @@ fn refines_a_ready_issues_dependency_before_unrelated_new_issues() {
     let mut w = World::default();
     w.apply(&group(&["m1"], 1));
     w.apply(&sync("1", "m1", 1, &["3"]));
-    // While issue 1 is refined, issue 2 in m1 and issue 3 in no milestone arrive.
     w.apply(&sync("2", "m1", 2, &[]));
     w.apply(&no_milestone("3", &[]));
-    // Issue 1, ready, waits on 3: 3 is refined before 2.
     assert_eq!(w.apply(&planned("1")), vec![refiner("3")]);
 }
 
@@ -193,7 +187,6 @@ fn starts_an_author_on_a_dependency_before_unrelated_ready_issues() {
     for key in ["1", "2", "3"] {
         w.apply(&planned(key));
     }
-    // One folder: issue 3, which issue 1 waits on, gets it ahead of issue 2.
     assert_eq!(w.apply(&folder("f1")), vec![author("3", "f1")]);
 }
 
@@ -231,11 +224,9 @@ fn takes_a_dependency_of_an_issue_another_group_takes_in_another_project() {
             plan: Plan::default(),
         },
     ]);
-    // ankh#100 in Later, which no group lists, is watch's: it covers ankh.
     let later = &w.issues[&issue("100")];
     assert_eq!(later.stage, Stage::Refining);
     assert_eq!(later.group, Some(GroupId::new("watch")));
-    // klatch#3 waits on it as work in progress, not as out of scope.
     let desert = &w.groups[&GroupId::new("desert")];
     let waits: Vec<String> = w
         .start_waits(desert, &w.issues[&three])
@@ -271,9 +262,7 @@ fn starts_an_author_when_a_folder_is_free_and_its_dependencies_are_done() {
     w.apply(&sync("2", "m1", 2, &[]));
     w.apply(&planned("1"));
     w.apply(&planned("2"));
-    // No folder yet: both wait.
     assert_eq!(stage(&w, "1"), Stage::Ready);
-    // Issue 1 depends on issue 2, so issue 2 starts first although it comes later.
     assert_eq!(w.apply(&folder("f1")), vec![author("2", "f1")]);
     assert_eq!(w.apply(&folder("f2")), vec![]);
     assert_eq!(stage(&w, "1"), Stage::Ready);
@@ -400,7 +389,6 @@ fn merges_once_review_and_checks_pass_in_either_order() {
             failing: vec![],
         };
         if checks_first {
-            // CI passing starts the reviewer, whose approval merges.
             assert_eq!(
                 w.apply(&checks),
                 vec![Effect::StartReview {
@@ -410,7 +398,6 @@ fn merges_once_review_and_checks_pass_in_either_order() {
             );
             assert_eq!(w.apply(&approve), vec![Effect::Merge { issue: issue("1") }]);
         } else {
-            // A person's approval does not wait for CI, and merges once it passes.
             assert_eq!(w.apply(&approve), vec![]);
             assert_eq!(w.apply(&checks), vec![Effect::Merge { issue: issue("1") }]);
         }
@@ -653,7 +640,6 @@ fn overturning_a_send_back_while_it_is_fixed_merges_after_the_checks_pass() {
         Stage::Fixing { round: 3 },
         "the fix finishes"
     );
-    // The author's fix arrives: no review is asked for, the checks decide.
     assert_eq!(
         w.apply(&Event::PullRequestReady {
             issue: issue("1"),
@@ -730,7 +716,6 @@ fn overturning_after_the_merge_changes_no_stage() {
         });
         let before = w.issues[&issue("1")].clone();
         assert_eq!(w.apply(&overturned(usize::from(approve))), vec![]);
-        // Only what came of the ruling changes: kept, now overturned.
         let arbiter = |i: &Issue| -> Vec<(crate::model::Outcome, u64)> {
             i.outcomes
                 .iter()
@@ -977,7 +962,6 @@ fn an_author_replacing_one_that_ended_is_given_the_pull_request_to_fix() {
     });
     let task = replace_author(&mut w, "author-2", "author-3");
     assert!(task.contains(GIVEN_57), "{task}");
-    // ankh's own file names no author's rules: a merge and a push.
     assert!(
         task.contains("merge that branch into your own branch, then push your own branch"),
         "{task}"
@@ -1226,7 +1210,6 @@ fn a_pull_request_a_person_closed_is_dropped_and_the_next_author_opens_another()
         "{task}"
     );
 
-    // 57 is not on record: a ready must name the one that replaces it.
     assert!(
         ready_12(&w, "author-2", None)
             .is_err_and(|e| e.contains("say which pull request: temet-work ready watch#12")),
@@ -1245,7 +1228,6 @@ fn a_pull_request_a_person_closed_is_dropped_and_the_next_author_opens_another()
         .collect();
     assert_eq!(pulls, ["58"]);
 
-    // The loop follows 58: approved and passing, it merges.
     let effects = approve_12(&mut w, 1);
     assert!(
         effects.contains(&Effect::Merge { issue: watch_12() }),
@@ -1253,7 +1235,6 @@ fn a_pull_request_a_person_closed_is_dropped_and_the_next_author_opens_another()
     );
     assert_eq!(w.issues[&watch_12()].stage, Stage::Merging);
 
-    // A later author is given 58 and its branch, and never hears of 57.
     w.apply(&Event::PullBranch {
         issue: watch_12(),
         repo: pid("watch"),
@@ -1303,7 +1284,6 @@ fn an_author_told_of_a_closed_pull_request_is_asked_for_a_number() {
          open a new one\n\
          Then push and run: temet-work ready watch#12 <pull request number>"
     );
-    // A closed pull request that is not the one on record changes nothing.
     let mut w = watch_12_merging_57();
     let before = w.issues[&watch_12()].clone();
     w.apply(&Event::PullClosed {
@@ -1399,8 +1379,6 @@ fn a_reviewer_of_several_repositories_is_given_the_replacement_of_a_closed_one()
     for text in told_a_reviewer(&w, &gld(), round) {
         assert!(text.contains(listed), "missing {listed:?} in:\n{text}");
         assert!(!text.contains("34"), "{text}");
-        // The merged one is not reviewed again, and the reviewer is not sent to
-        // read it on its own: `temet-work change` refuses a merged repository.
         assert!(
             text.contains(
                 "One marked merged already is on the default branch and is not reviewed again."
@@ -1427,7 +1405,6 @@ const READ_EACH_FROM_THE_CODE_HOST: &str = "It changes several repositories. Rev
 fn an_area_reviewer_is_told_to_read_each_pull_request_even_when_one_is_not_on_record() {
     let mut w = two_repos_planned();
     plan_two(&mut w);
-    // Only ui's pull request is on record; the issue still changes ui and api.
     w.apply(&Event::PullRequestReady {
         issue: gld(),
         pull: None,
@@ -1525,8 +1502,6 @@ fn a_single_repository_reviewer_is_told_as_before() {
             ),
             "{text}"
         );
-        // Every reviewer is told `temet-work change`; only one of several
-        // repositories is told to read each pull request in order.
         for not in ["`temet-work change", "REPO", "several repositories"] {
             assert!(!text.contains(not), "{not} in:\n{text}");
         }
@@ -1546,7 +1521,6 @@ fn a_pull_requests_branch_is_kept_by_repository() {
     };
     branch(&mut w, "ui", "12", "gld-12-locks");
     branch(&mut w, "api", "34", "gld-12-keys");
-    // One for a pull request not on record is history.
     branch(&mut w, "api", "33", "gld-12-old");
     let i = &w.issues[&gld()];
     assert_eq!(
@@ -1557,11 +1531,9 @@ fn a_pull_requests_branch_is_kept_by_repository() {
         ]
         .into()
     );
-    // A later read that finds another branch replaces it.
     branch(&mut w, "api", "34", "gld-12-keys-2");
     assert_eq!(w.issues[&gld()].branches[&pid("api")], "gld-12-keys-2");
 
-    // An issue from an older log has neither branches nor closed pull requests.
     let mut old = serde_json::to_value(&w.issues[&gld()]).expect("serializes");
     let fields = old.as_object_mut().expect("an object");
     fields.remove("branches");
@@ -1675,7 +1647,6 @@ fn a_closed_pull_request_in_one_repository_is_reopened_or_replaced_there() {
         "{task}"
     );
 
-    // A ready with no number for api is refused; one with a number is followed.
     let ready = |pulls: &[(&str, &str)]| Command::Ready {
         issue: gld(),
         pull: None,
@@ -1711,7 +1682,6 @@ fn a_closed_pull_request_in_one_repository_is_reopened_or_replaced_there() {
     assert_eq!(i.stage, Stage::Merging, "api is not skipped");
     assert_eq!(i.pulls[&pid("api")], "35");
     assert!(i.merged.contains(&pid("ui")) && !i.merged.contains(&pid("api")));
-    // Done only once api's new pull request merged.
     let effects = merged(&mut w, "api");
     assert!(
         effects.contains(&Effect::Close { issue: gld() }),
@@ -1815,7 +1785,6 @@ fn sent_to_58(w: &World, role: Role) {
 #[test]
 fn a_pull_request_closed_in_review_goes_back_to_its_author_and_stops_the_reviewer() {
     let mut w = watch_12_reviewing_57();
-    // One that is not on record changes nothing.
     let before = w.issues[&watch_12()].clone();
     let other = Event::PullClosed {
         issue: watch_12(),
@@ -1860,8 +1829,6 @@ fn a_pull_request_closed_with_the_arbiter_goes_back_to_its_author_and_stops_the_
     assert!(i.pulls.is_empty());
     assert_eq!(i.closed, closed_57_on_record());
 
-    // Once both have ended and 58 is named, a final-round block starts a fresh
-    // arbiter, which is sent to 58.
     w.apply(&ended("reviewer-1"));
     w.apply(&ended("arbiter-1"));
     let ready = ready_12(&w, "author-1", Some("58")).expect("ready 58");
@@ -1874,8 +1841,6 @@ fn a_pull_request_closed_with_the_arbiter_goes_back_to_its_author_and_stops_the_
 
 #[test]
 fn a_pull_request_closed_while_fixing_adds_its_point_and_keeps_the_stage() {
-    // Back with its author for a failed check, which keeps the round, or for a
-    // block, which uses one up.
     for (back, keeps) in [(failed_rust_12(), true), (block_12(1), false)] {
         let mut w = watch_12_reviewing_57();
         w.apply(&back);
@@ -1966,7 +1931,6 @@ fn a_closed_pull_request_ends_a_persons_review_waiver() {
     assert_eq!(merging.issues[&watch_12()].stage, Stage::Merging);
 
     for mut held in [fixing, in_review, merging] {
-        // One that is not on record leaves the waiver.
         held.apply(&Event::PullClosed {
             issue: watch_12(),
             repo: pid("watch"),
@@ -1977,8 +1941,6 @@ fn a_closed_pull_request_ends_a_persons_review_waiver() {
         held.apply(&closed_57());
         let i = &held.issues[&watch_12()];
         assert!(!i.review_ok && !i.review_waived, "{i:?}");
-        // A replacement is reviewed, and so is 57 reopened: its branch can
-        // have taken new commits.
         for pull in ["58", "57"] {
             ready_asks_for_a_review(&mut held.clone(), pull);
         }
@@ -1987,10 +1949,8 @@ fn a_closed_pull_request_ends_a_persons_review_waiver() {
 
 #[test]
 fn a_replacement_pull_request_ends_a_persons_review_waiver() {
-    // 57 is still on record, never found closed.
     ready_asks_for_a_review(&mut watch_12_overturned_on_57(), "58");
 
-    // The fix the person approved, in 57, merges once the checks pass.
     for pull in [Some("57"), None] {
         let mut w = watch_12_overturned_on_57();
         let ready = ready_12(&w, "author-1", pull).expect("ready");
@@ -2020,17 +1980,12 @@ fn a_reviewer_stopped_for_a_closed_pull_request_does_not_count_against_starts() 
             by: "person".into(),
         });
     };
-    // With one start, a reviewer that ends while it is waited on is the last.
     let mut w = watch_12_reviewing_57();
     one_start(&mut w);
     w.apply(&ended("reviewer-1"));
     assert_eq!(w.missing().start, vec![]);
     assert_eq!(w.missing().given_up.len(), 1);
 
-    // Closed in review, with the arbiter, after a failed check, or while merging:
-    // the reviewer and the arbiter are stopped, and the issue gets a new reviewer
-    // once ready names 58. Outside arbitration the arbiter is one whose stop
-    // failed, so it still runs.
     let in_review = |_: &mut World| {};
     let with_the_arbiter = |w: &mut World| {
         for round in 1..=3 {
@@ -2043,7 +1998,6 @@ fn a_reviewer_stopped_for_a_closed_pull_request_does_not_count_against_starts() 
         }
         assert_eq!(w.issues[&watch_12()].stage, Stage::Arbitration { round: 3 });
     };
-    // CI fails on round 2, while the reviewer of round 1 still runs.
     let fixing = |w: &mut World| {
         w.apply(&block_12(1));
         let ready = ready_12(w, "author-1", None).expect("ready");
@@ -2060,7 +2014,6 @@ fn a_reviewer_stopped_for_a_closed_pull_request_does_not_count_against_starts() 
         let mut w = watch_12_reviewing_57();
         one_start(&mut w);
         to(&mut w);
-        // The round goes on: 3 after arbitration, 2 after the failed check, else 1.
         let (stage, round) = (w.issues[&watch_12()].stage, w.issues[&watch_12()].round);
         w.apply(&on_watch_12(started("arbiter-1", Role::Arbiter, "12")));
         let effects = w.apply(&closed_57());
@@ -2097,12 +2050,10 @@ fn a_pull_request_closed_after_ci_failed_is_dropped_and_ready_58_is_followed() {
     let mut w = watch_12_ci_running_57();
     w.apply(&failed_rust_12());
     assert_eq!(w.issues[&watch_12()].stage, Stage::Fixing { round: 1 });
-    // A person closes 57. No one has heard, and 57 is still on record.
     let ready = ready_12(&w, "author-1", None).expect("57 is on record");
     apply_all(&mut w, &ready);
     assert_eq!(w.issues[&watch_12()].stage, Stage::InReview { round: 1 });
 
-    // The code host's next read finds 57 closed.
     let effects = w.apply(&closed_57());
     let fixes: Vec<&Vec<String>> = effects
         .iter()
@@ -2180,10 +2131,9 @@ mod lost_to_a_shell {
         }
     }
 
-    /// A world whose issue 1 is worked on by author-1, which it waits on, after
-    /// each of `ends` in turn has ended the author running and the one `missing`
-    /// asks for in its place has started: author-2, author-3 and so on. The last
-    /// end is followed by no start.
+    /// A world whose issue 1 was worked on by author-1, after each of `ends` in
+    /// turn has ended the running author and, except after the last, the next
+    /// one `missing` asks for has started.
     fn authors_ending(ends: &[fn(&str) -> Event]) -> World {
         let mut w = working_on_one();
         w.apply(&started("author-1", Role::Author, "1"));
@@ -2355,12 +2305,10 @@ mod lost_to_a_shell {
             replies: Vec::new(),
             tests: None,
         });
-        // In review the issue waits on its reviewer, not on its authors.
         for n in 1..=9 {
             w.apply(&lost(&format!("author-{n}")));
         }
         assert!(w.agents.values().all(|a| !a.lost_waited_on));
-        // The reviewer blocks, and the issue waits on an author again.
         w.apply(&started("reviewer-1", Role::Reviewer, "1"));
         w.apply(&Event::ReviewFinished {
             issue: issue("1"),
@@ -2651,8 +2599,6 @@ fn a_conflict_seen_in_review_or_arbitration_goes_back_with_the_same_round() {
 #[test]
 fn a_conflict_fix_names_the_projects_rules_the_push_and_ready_in_that_order() {
     let mut w = in_review();
-    // ankh's own file names temet-work's briefs: its authors rebase and push
-    // with --force-with-lease.
     w.apply(&Event::ProjectAdded {
         project: ProjectId::new("ankh"),
         tracker: "fake".into(),
@@ -2680,7 +2626,6 @@ fn a_conflict_fix_names_the_projects_rules_the_push_and_ready_in_that_order() {
         .map(|s| told.find(s).unwrap_or_else(|| panic!("no {s:?} in {told}")))
         .collect();
     assert!(at.is_sorted(), "{told}");
-    // The rules are in the brief of the author that hears it.
     w.apply(&ended("author-1"));
     let brief = w
         .launch(
@@ -2729,7 +2674,6 @@ fn waited_on(w: &World, agent: &str) -> bool {
 fn an_approving_reviewer_is_not_waited_on_once_its_approval_is_in() {
     let mut w = in_review();
     assert!(waited_on(&w, "reviewer-1"), "before its verdict");
-    // CI passed before the reviewer started, so its approval merges at once.
     assert_eq!(
         w.apply(&verdict(1, Verdict::Approve)),
         vec![Effect::Merge { issue: issue("1") }]
@@ -2765,7 +2709,6 @@ fn a_round_approved_before_its_running_reviewer_heard_of_it_is_not_told_again() 
         replies: Vec::new(),
         tests: None,
     });
-    // A person's verdict does not wait for the reviewer to have heard the round.
     w.apply(&verdict(2, Verdict::Approve));
     assert!(!w.issues[&issue("1")].told);
     assert_eq!(w.missing().start, vec![]);
@@ -2776,7 +2719,6 @@ fn after_a_ci_failure_the_next_round_waits_on_its_reviewer_again() {
     let mut w = in_review();
     w.apply(&block(1));
     w.apply(&pull_ready());
-    // Red CI on round 2 goes back to the author: the reviewer hears nothing of it.
     let red = w.apply(&checks(false));
     assert!(
         !red.iter().any(|e| matches!(e, Effect::StartReview { .. })),
@@ -2843,8 +2785,6 @@ fn a_repeated_round_1_lost_to_a_restart_is_sent_to_its_running_reviewer_again() 
         let running = w.running(&issue("1"), Role::Reviewer).map(|a| &a.id);
         assert_eq!(running, Some(&reviewer), "{path}");
         assert_eq!(w.missing().start, vec![], "{path}: not told while CI runs");
-        // The effect CI's pass returns is dropped, as a restart drops the
-        // queued message.
         w.apply(&checks(true));
         let again = Effect::StartReview {
             issue: issue("1"),
@@ -2878,7 +2818,6 @@ fn a_repeated_round_1_approved_before_its_running_reviewer_heard_of_it_is_left_a
         repo: None,
     });
     w.apply(&pull_ready());
-    // A person's verdict does not wait for the reviewer to have heard the round.
     w.apply(&verdict(1, Verdict::Approve));
     assert_eq!(stage(&w, "1"), Stage::InReview { round: 1 });
     assert!(w.issues[&issue("1")].review_ok);
@@ -2972,7 +2911,6 @@ fn a_reviewer_still_running_from_round_1_hears_round_2_only_once_ci_has_passed_o
         round: 2,
     };
     assert_eq!(w.apply(&checks(true)), vec![round_2.clone()]);
-    // Lost to a restart, the round is sent to it again.
     assert_eq!(w.missing().start, vec![round_2]);
 }
 
@@ -3113,8 +3051,6 @@ fn every_send_back_from_the_arbiter_stops_it_and_the_next_block_starts_one() {
         issue: issue("1"),
         repo: None,
     };
-    // What comes before the send-back, the send-back, and the round of the next
-    // arbitration: a fix that names a new problem takes a new round.
     let rows: [(&str, Vec<Event>, Event, u8); 6] = [
         ("a conflict", vec![], conflict, 3),
         ("a failed check", vec![], checks(false), 3),
@@ -3167,11 +3103,6 @@ fn a_last_round_block_while_an_arbiter_still_runs_starts_no_second_one() {
         issue: issue("1"),
         repo: None,
     };
-    // The send-back whose stop fails, as an older log that never stopped
-    // arbiter-1 would leave it; the round of the next arbitration; whether the
-    // issue waits on arbiter-1 then; and what `World::missing` asks for while it
-    // runs. One that has not ruled is reminded and stopped like any idle agent.
-    // One that ruled is not, so the loop asks again for its stop.
     let rows: [(&str, Event, u8, bool, Vec<Effect>); 2] = [
         ("a conflict", conflict, 3, true, vec![]),
         (
@@ -3193,7 +3124,6 @@ fn a_last_round_block_while_an_arbiter_still_runs_starts_no_second_one() {
         assert_eq!(waited_on(&w, "arbiter-1"), waits, "{path}");
         let missing = w.missing();
         assert_eq!(missing.start, asked, "{path}");
-        // Once it has ended, a fresh one takes over.
         w.apply(&ended("arbiter-1"));
         let missing = w.missing();
         assert_eq!(missing.start, vec![arbiter()], "{path}");
@@ -3215,7 +3145,6 @@ fn arbiters_stopped_by_a_send_back_do_not_count_toward_the_starts_limit() {
     }
     assert_eq!(stage(&w, "1"), Stage::Arbitration { round: 5 });
     w.apply(&started("arbiter-3", Role::Arbiter, "1"));
-    // The third ends on its own before it rules.
     w.apply(&ended("arbiter-3"));
     let missing = w.missing();
     assert_eq!(missing.start, vec![arbiter()]);
@@ -3229,8 +3158,6 @@ fn a_lost_merge_is_asked_for_again() {
         i.stage = Stage::Merging;
     }
     assert_eq!(w.missing().start, vec![Effect::Merge { issue: issue("1") }]);
-    // Past the merge, the author and reviewer still running are asked to stop,
-    // and nothing else.
     if let Some(i) = w.issues.get_mut(&issue("1")) {
         i.stage = Stage::Done;
     }
@@ -3263,8 +3190,6 @@ fn a_tracker_close_while_merging_does_not_finish_the_issue() {
 
 #[test]
 fn an_older_log_with_a_deploy_and_a_failed_verify_replays_as_done_at_the_merge() {
-    // temet-work no longer deploys: an older log's deploy and verify change
-    // nothing, and the issue is done and closed by the loop at its merge.
     let (w, _) = World::replay(&[
         group(&["m1"], 1),
         folder("f1"),
@@ -3439,8 +3364,6 @@ fn an_area_issue_is_worked_in_the_first_repository_its_plan_names() {
     );
 }
 
-// Stage 2: one issue across several repositories.
-
 fn pid(s: &str) -> ProjectId {
     ProjectId::new(s)
 }
@@ -3517,7 +3440,6 @@ fn merging_two() -> World {
 #[test]
 fn an_issue_holds_a_folder_in_each_repository_its_plan_names_or_none() {
     let mut w = area_world();
-    // Only ui has a free folder: take api's away by holding it for another issue.
     w.apply(&area_issue("guild", "GLD-12"));
     w.folders
         .get_mut(&FolderId::new("api-1"))
@@ -3541,7 +3463,6 @@ fn an_issue_holds_a_folder_in_each_repository_its_plan_names_or_none() {
         "holds nothing"
     );
 
-    // api's folder comes free: the issue takes both, and the author starts in ui's.
     w.folders
         .get_mut(&FolderId::new("api-1"))
         .expect("folder")
@@ -3616,7 +3537,6 @@ fn closing_the_issue_in_the_tracker_releases_every_folder() {
 #[test]
 fn the_reviewers_and_arbiters_briefs_name_every_pull_request_in_merge_order() {
     let mut w = two_repos_planned();
-    // The plan's order is not the alphabet's: ui merges before api.
     plan_two(&mut w);
     ready_both(&mut w);
     for role in [Role::Reviewer, Role::Arbiter] {
@@ -3726,7 +3646,6 @@ fn a_refused_merge_after_the_first_keeps_it_on_record_and_tells_the_author() {
                 .to_string()
         ]
     );
-    // The author fixes forward and names nothing new: the pull requests are on record.
     w.apply(&Event::PullRequestReady {
         issue: gld(),
         pull: None,
@@ -3790,8 +3709,6 @@ fn replaying_mid_sequence_resumes_at_the_second_repository() {
             repo: Some(pid("ui")),
         },
     ]);
-    // A restarted daemon has the log only. It asks for the merge again, with ui's
-    // on record, and keeps both folders.
     let (w, _) = World::replay(&log);
     let i = &w.issues[&gld()];
     assert_eq!(i.stage, Stage::Merging);
@@ -3901,7 +3818,6 @@ fn folder_on(id: &str, project: &str, machine: &str) -> Event {
 
 #[test]
 fn an_issue_takes_every_folder_on_the_first_repositorys_machine_or_none() {
-    // ui's folder is on morpork and api's only one on mac.
     let mut w = area_world();
     w.apply(&folder_on("api-1", "api", "mac"));
     w.apply(&area_issue("guild", "GLD-12"));
@@ -3909,7 +3825,6 @@ fn an_issue_takes_every_folder_on_the_first_repositorys_machine_or_none() {
     assert_eq!(w.issues[&gld()].stage, Stage::Ready);
     assert!(w.folders.values().all(|f| f.holder.is_none()));
 
-    // A ui folder beside api's: both come from that machine, though ui-1 comes first.
     let effects = w.apply(&folder_on("ui-2", "ui", "mac"));
     assert!(effects.contains(&Effect::StartAgent {
         group: GroupId::new("watch"),
@@ -3974,7 +3889,6 @@ fn a_reviewer_runs_in_the_readers_folder_and_is_told_to_leave_it_alone() {
     assert_eq!(before.folder, Some("/srv/readers/ankh".into()));
     assert!(before.task.contains(leave), "{}", before.task);
 
-    // The free folder goes to an author; the reviewer's folder stays the same.
     assert_eq!(w.apply(&planned("2")), vec![author("2", "f2")]);
     let after = reader_launch(&w, Role::Reviewer, "1");
     assert_eq!(after.folder, Some("/srv/readers/ankh".into()));
@@ -3987,7 +3901,6 @@ fn running_readers_do_not_keep_a_ready_issue_from_its_author() {
     w.readers = Some("/srv/readers".into());
     w.apply(&sync("3", "m1", 3, &[]));
     w.apply(&started("refiner-3", Role::Refiner, "3"));
-    // f2 is the only free folder; both running readers are in the readers' folder.
     for (role, key) in [(Role::Reviewer, "1"), (Role::Refiner, "3")] {
         assert_eq!(
             reader_launch(&w, role, key).folder,
@@ -4009,19 +3922,16 @@ fn folder_clones_sets_and_clears_the_flag_and_a_later_folder_added_keeps_it() {
     };
     assert_eq!(w.apply(&clones(true)), Vec::new());
     assert!(w.folders[&FolderId::new("f1")].clones);
-    // The configuration read again lists the folder as it was.
     w.apply(&folder("f1"));
     assert!(w.folders[&FolderId::new("f1")].clones);
     w.apply(&clones(false));
     assert!(!w.folders[&FolderId::new("f1")].clones);
-    // One for a folder the world does not hold changes nothing.
     let before = w.clone();
     w.apply(&Event::FolderClones {
         folder: FolderId::new("f9"),
         clones: true,
     });
     assert_eq!(w.folders, before.folders);
-    // The flag survives the log: an event written and read back is the same.
     let line = serde_json::to_string(&clones(true)).expect("written");
     assert_eq!(
         serde_json::from_str::<Event>(&line).expect("read"),

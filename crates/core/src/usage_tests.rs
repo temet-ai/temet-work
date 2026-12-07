@@ -1,7 +1,6 @@
 //! An account's usage windows: each reading checked before it is kept, the
-//! newer reading winning, a passed reset shown as reset, the Accounts lines of
-//! `status`, a window at 100% holding starts back, and a replay keeping the
-//! same windows. The runtimes are made up (`vimes`, `carrot`).
+//! newer reading winning, the Accounts lines of `status`, a full window holding
+//! starts back, and a replay keeping the same windows.
 
 use std::collections::BTreeMap;
 
@@ -70,7 +69,6 @@ fn a_reset_more_than_a_window_and_an_hour_from_now_is_refused() {
     assert!(check(&in_six_hours, AT_1640).is_ok());
     let past_it = raw(300, 10.0, now_s + 6 * 3600 + 60, AT_1640);
     assert!(check(&past_it, AT_1640).is_err());
-    // A week's window takes a reset four days away.
     assert!(check(&raw(10_080, 10.0, TUE_0900_S, AT_1640), AT_1640).is_ok());
 }
 
@@ -133,10 +131,8 @@ fn an_unchanged_reading_is_not_news() {
     assert!(w.usage_news(&vimes, &first));
     w.apply(&read(&vimes, &first));
     assert!(!w.usage_news(&vimes, &first));
-    // The same figures read later are no news; a new percent is.
     assert!(!w.usage_news(&vimes, &five_hours(42.0, AT_1640 + MINUTE)));
     assert!(w.usage_news(&vimes, &five_hours(43.0, AT_1640 + MINUTE)));
-    // So is another window of the same account.
     let week = check(&raw(10_080, 63.0, TUE_0900_S, AT_1640), AT_1640).expect("week");
     assert!(w.usage_news(&vimes, &week));
 }
@@ -160,13 +156,11 @@ fn the_accounts_line_names_each_window_its_percent_and_its_reset() {
         crate::text::accounts(&w).as_deref(),
         Some("Accounts\n  vimes local: 5h 42% until 17:40, week 63% until Tue 09:00\n")
     );
-    // In a zone two hours east, at the daemon's own time of day.
     let w = read_world(AT_1640 + 5 * MINUTE, 7200);
     assert_eq!(
         crate::text::account_line(&w, &account("vimes", "local")),
         "vimes local: 5h 42% until 19:40, week 63% until Tue 11:00"
     );
-    // The whole status shows the section after the agents.
     let text = crate::text::text(&w, &BTreeMap::new());
     assert!(
         text.contains("Agents\nAccounts\n  vimes local: 5h 42%"),
@@ -204,7 +198,6 @@ fn a_reading_older_than_ten_minutes_shows_its_age() {
         "vimes local: 5h 42% until 17:40 (read 25 min ago), week 63% until Tue 09:00 (read 25 \
          min ago)"
     );
-    // A read that confirmed the five-hour figures five minutes ago counts.
     w.usage_confirmed
         .insert((vimes.clone(), 300), AT_1640 + 20 * MINUTE);
     assert_eq!(
@@ -255,12 +248,10 @@ fn a_window_at_100_holds_starts_on_its_account_until_a_minute_after_its_reset() 
         })
     );
     assert_eq!(w.limit_due_ms(AT_1640), Some(AT_1740 + MINUTE));
-    // An older reading at 100% of a window already read lower is no limit.
     let mut other = World::default();
     other.apply_at(AT_1640, &read(&vimes, &five_hours(50.0, AT_1640 + MINUTE)));
     other.apply_at(AT_1640, &read(&vimes, &five_hours(100.0, AT_1640)));
     assert!(other.limits.is_empty());
-    // Nor is a reading at 100% whose reset has passed when it is logged.
     let mut late = World::default();
     late.apply_at(AT_1740, &read(&vimes, &five_hours(100.0, AT_1640)));
     assert!(late.limits.is_empty());
@@ -277,7 +268,6 @@ fn a_replay_gives_the_same_readings() {
             read(&vimes, &five_hours(42.0, AT_1640 + MINUTE)),
         ),
         (AT_1640 + 2 * MINUTE, read(&vimes, &week)),
-        // An older reading after a newer one changes nothing.
         (
             AT_1640 + 3 * MINUTE,
             read(&vimes, &five_hours(30.0, AT_1640)),
@@ -297,7 +287,6 @@ fn a_replay_gives_the_same_readings() {
         changes.put.get(&ObjectKey::Usage(vimes.clone())),
         Some(&Object::Usage(live.usage[&vimes].clone()))
     );
-    // Through the log's JSON lines, into a fresh world.
     let mut replayed = World::default();
     for (at, e) in &events {
         let line = serde_json::to_string(e).expect("json");
@@ -307,7 +296,6 @@ fn a_replay_gives_the_same_readings() {
     assert_eq!(replayed.usage, live.usage);
     assert_eq!(replayed.limits, live.limits);
     assert_eq!(live.usage[&vimes][&300].used, 42);
-    // And from the objects a store keeps.
     let restarted = World::from_loaded(live.objects(), BTreeMap::new());
     assert_eq!(restarted.usage, live.usage);
 }

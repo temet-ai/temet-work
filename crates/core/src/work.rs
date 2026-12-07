@@ -1,11 +1,5 @@
 //! Work a part asks for, which the daemon runs away from the state owner, and
-//! what it brings back.
-//!
-//! A part decides on the owner: it checks an effect against the world, records
-//! what it has in flight, and hands back the I/O as [`Work`]. The daemon starts
-//! the work once the events before it are on disk, and hands what it returns,
-//! a [`Note`], to the same part's [`crate::Part::settled`]. The core runs no
-//! work itself except in [`Work::wait`], for tests and one-shot runs.
+//! the [`Note`] it brings back to the same part's [`crate::Part::settled`].
 
 use std::any::Any;
 use std::future::Future;
@@ -133,10 +127,9 @@ impl Work {
         })
     }
 
-    /// What it brings back without being run, as when the store did not keep
-    /// the change it rests on: the part's own note for work made with
-    /// [`Work::blocking_or`] or [`Work::future_or`], so the part frees what it
-    /// held in flight for it, else [`Lost`] with `why`.
+    /// What it brings back without being run: the part's own note for work made
+    /// with [`Work::blocking_or`] or [`Work::future_or`], else [`Lost`] with
+    /// `why`.
     pub fn lose(self, why: String) -> Note {
         let lost = match &self {
             Self::Blocking(c) => c.lost.as_ref(),
@@ -165,11 +158,9 @@ impl std::fmt::Debug for Work {
     }
 }
 
-/// The note a part gets back when work made with [`Work::blocking`] or
-/// [`Work::future`] ended without bringing anything, as when it panicked or
-/// was never run: the reason. Work a part holds something in flight for is
-/// made with [`Work::blocking_or`] or [`Work::future_or`], which bring back the
-/// part's own note instead.
+/// The note a part gets back, with the reason, when work made with
+/// [`Work::blocking`] or [`Work::future`] ended without bringing anything, as
+/// when it panicked or was never run.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Lost(pub String);
 
@@ -218,10 +209,9 @@ pub fn block_on<F: Future>(future: F) -> F::Output {
     }
 }
 
-/// Asks the daemon to call a part's [`crate::Part::due`] soon. A service
-/// calls it from a thread of its own when something it follows has news, such
-/// as a terminal's new state, so the part takes it in at once and not at a
-/// time it set. Calling it again before the part is called costs nothing.
+/// Asks the daemon to call a part's [`crate::Part::due`] soon, from a service's
+/// own thread when something it follows has news. Calling it again before the
+/// part is called costs nothing.
 #[derive(Clone)]
 pub struct Wake(Option<Arc<dyn Fn() + Send + Sync>>);
 
@@ -318,8 +308,6 @@ mod tests {
 
     #[test]
     fn a_future_woken_from_another_thread_ends() {
-        // A one-shot channel made of std parts: the future is pending until the
-        // thread sets the value and wakes it.
         #[derive(Default)]
         struct Slot {
             value: Option<u8>,

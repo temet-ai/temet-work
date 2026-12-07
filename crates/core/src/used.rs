@@ -1,9 +1,6 @@
-//! What an issue's agents used, kept after each agent ends. A live agent's
-//! reading ([`crate::model::Reading`]) is not logged, and is gone when its
-//! agent ends or the daemon restarts. The host logs the last one just before
-//! the end, as [`Event::AgentUsed`], which is in no prune; the world keeps it
-//! on the agent ([`crate::model::Agent::used`]) and adds it up by role, runtime
-//! and model ([`by_role`]), for `temet-work issue` and `status --json`.
+//! What an issue's agents used, kept after each agent ends as
+//! [`Event::AgentUsed`] on the agent ([`crate::model::Agent::used`]) and added
+//! up by role, runtime and model ([`by_role`]).
 
 use std::collections::BTreeMap;
 
@@ -36,11 +33,9 @@ pub struct RoleUse {
     pub cost_cents: Option<u64>,
 }
 
-/// The `AgentUsed` event for `event` when it ends an agent that is still live,
-/// has no `used` yet and has a reading in the world; none otherwise. The host
-/// logs it right before the end, so the reading is taken while the world still
-/// has it, and applying it sets `used`, so the end that follows builds no
-/// second one.
+/// The `AgentUsed` event to log just before `event` when it ends an agent that
+/// is still live, has no `used` yet and has a reading in the world; none
+/// otherwise.
 pub(crate) fn at_end(world: &World, event: &Event) -> Option<Event> {
     let Event::AgentChanged {
         agent,
@@ -63,10 +58,8 @@ pub(crate) fn at_end(world: &World, event: &Event) -> Option<Event> {
 }
 
 /// Keeps `tokens` and `cost_cents` as what `agent` used, replacing any figure
-/// it had. An agent that carried on a lost agent's session reads that session
-/// from its start, so what it added is its reading less its predecessor's
-/// (never below zero; the cost only when both are known). With no reading of
-/// the predecessor's, the whole reading counts.
+/// it had. An agent that carried on a lost agent's session keeps its reading
+/// less its predecessor's, never below zero.
 pub(crate) fn record(world: &mut World, agent: &AgentId, tokens: u64, cost_cents: Option<u64>) {
     let Some(from) = world.agents.get(agent).map(|a| a.resumed_from.clone()) else {
         return;

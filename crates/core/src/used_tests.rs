@@ -1,7 +1,6 @@
 //! What an issue's agents used, kept when each ends: the last reading logged
-//! just before the end, what a resumed agent added over its predecessor, the
-//! reading an end that waits for its issue's rows had when it waited, and the
-//! sums by role. The names are made up (Discworld).
+//! just before the end, what a resumed agent added over its predecessor, and the
+//! sums by role.
 
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
@@ -226,7 +225,6 @@ fn a_resumed_agent_counts_only_what_it_added() {
     let second = w.agents[&agent("author-2")].used.expect("used");
     assert_eq!(second.tokens, 200_000);
     assert_eq!(second.added_tokens, 80_000);
-    // The predecessor gave no cost: the whole of the resumed agent's counts.
     assert_eq!(second.added_cents, Some(900));
     assert_eq!(
         by_role(w, &ankh("1")),
@@ -258,7 +256,6 @@ fn the_cost_a_resumed_agent_added_is_taken_only_when_both_are_known_and_never_be
     let second = w.agents[&agent("author-2")].used.expect("used");
     assert_eq!(second.added_tokens, 0, "saturating");
     assert_eq!(second.added_cents, Some(550));
-    // A reading of the same agent replaces the first, and is not added to it.
     let mut again = events.clone();
     again.push(used("author-2", 130_000, None));
     let (w, _) = World::replay(&again);
@@ -270,7 +267,6 @@ fn the_cost_a_resumed_agent_added_is_taken_only_when_both_are_known_and_never_be
 
 #[test]
 fn a_parked_end_logs_the_reading_it_had_when_parked() {
-    // Issue 1 done, its rows left in the store, and a live author on it.
     let mut events = setup();
     events.push(started("author-1", Role::Author, "vimes", "sonnet"));
     events.push(Event::IssueSynced {
@@ -298,8 +294,6 @@ fn a_parked_end_logs_the_reading_it_had_when_parked() {
     let mut h = Host::new(loaded, vec![Box::new(part)]);
     h.rows_left_in_store();
 
-    // Reopened in its tracker, it waits for its rows; the end comes after, and
-    // waits behind it.
     h.handle(
         1,
         Event::IssueSynced {
@@ -318,7 +312,6 @@ fn a_parked_end_logs_the_reading_it_had_when_parked() {
         !logged(&h).contains(&ended("author-1", false)),
         "it waits for the rows"
     );
-    // The reading is gone by the time the rows come back.
     readings.lock().expect("lock").clear();
     h.advance(3).expect("advance");
     assert!(h.world().readings.is_empty());
@@ -367,10 +360,8 @@ fn an_agent_that_already_ended_or_already_has_used_logs_no_second_one() {
         .expect("started");
     h.handle(1, started("reviewer-1", Role::Reviewer, "carrot", "gpt-5"))
         .expect("started");
-    // Its reading was already logged: the end builds no second.
     h.handle(1, used("reviewer-1", 40_000, None)).expect("used");
     h.advance(2).expect("the end");
-    // It ended already: another end of it builds none.
     h.advance(3).expect("the end again");
     h.advance(4).expect("the reviewer's end");
     let counts = |who: &str| {

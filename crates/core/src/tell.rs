@@ -1,11 +1,6 @@
-//! Messages between the agents of one issue (`temet-work tell`): its refiner,
-//! author, reviewer and arbiter ask each other what they need to know, answer,
-//! and say what they changed. A message moves no stage. The runner part types
-//! it into the recipient's terminal once its turn ends; when the role has no
-//! agent running and its issue's stage needs none, the session of its last
-//! agent is resumed with the message as its first prompt, and that agent is
-//! stopped once its turn ends with no message waiting for it. Agents of other
-//! issues, investigators and people send none.
+//! Messages between the agents of one issue (`temet-work tell`). A message moves
+//! no stage; it is typed into the recipient's terminal once its turn ends, or
+//! resumes the session of the role's last agent when none of it runs.
 
 use crate::command::Command;
 use crate::effect::Effect;
@@ -42,13 +37,8 @@ impl World {
     }
 
     /// Whether `issue`'s stage needs an agent of `role` now, so the loop starts
-    /// one when none runs: a refiner while it is refining, an author while it is
-    /// worked on or fixed, or while it fixes in review what CI found on a commit
-    /// pushed during the review ([`Issue::fixing_in_review`]), a reviewer in
-    /// review and an arbiter with the arbiter, until the approval is in. In
-    /// review the loop starts the reviewer once CI has passed on the round's
-    /// change ([`World::missing`]), and a message to the reviewer waits for that
-    /// one rather than resuming an earlier session.
+    /// one when none runs: a refiner while refining, an author while worked on
+    /// or fixed, a reviewer in review and an arbiter with the arbiter.
     pub fn needs(&self, issue: &Issue, role: Role) -> bool {
         match (issue.stage, role) {
             (Stage::Refining, Role::Refiner)
@@ -60,12 +50,9 @@ impl World {
         }
     }
 
-    /// The message a `tell` from `by` records, or why it is refused. Any agent
-    /// working on the issue may tell the agent of another of its roles, as
-    /// `choose` allows; a person, an agent of another issue and an investigator
-    /// are refused. A role with no agent running whose stage needs none hears
-    /// it in the resumed session of its last agent, so a tell that cannot
-    /// resume that session is refused with the reason.
+    /// The message a `tell` from `by` records, or why it is refused. Only an
+    /// agent working on the issue may tell another of its roles, and a tell
+    /// that needs a session it cannot resume is refused with the reason.
     pub(crate) fn tell(&self, by: Option<&AgentId>, command: &Command) -> Result<Message, String> {
         let Command::Tell { issue, role, text } = command else {
             return Err(format!("{} is not tell", command.name()));
@@ -142,7 +129,6 @@ impl World {
                     to.name()
                 ));
             }
-            // It hears it once its turn ends.
             Some(_) => {}
             None if self.stopped_issues.contains_key(issue) => {
                 return Err(format!(
@@ -150,7 +136,6 @@ impl World {
                     to.name()
                 ));
             }
-            // The loop starts one, which hears it once it runs.
             None if self.needs(i, to) => {}
             None => {
                 self.call_of(issue, to)?;
@@ -171,9 +156,7 @@ impl World {
 
     /// The last agent of `role` on `issue`, whose session a message to the role
     /// resumes when no agent of it runs and its stage needs none; or why it
-    /// cannot be resumed. The session is resumed where it ran, with the runtime
-    /// and model it ran: its machine and work folder, or the readers' folder
-    /// on the machine the issue's readers start on now.
+    /// cannot be resumed where it ran.
     pub fn call_of(&self, issue: &IssueId, role: Role) -> Result<&Agent, String> {
         let refused = |why: String| {
             Err(format!(
@@ -266,11 +249,8 @@ impl World {
     }
 
     /// The session the next agent of `role` on `issue` resumes to hear the
-    /// messages waiting for the role, when none of it runs and its stage needs
-    /// none; its first prompt holds the oldest message, and the rest queue
-    /// for later turns, keeping the first prompt within its byte budget. `None`
-    /// when there is no such message, or the session cannot be resumed where
-    /// the agent is to start (`machine`, `folder`).
+    /// messages waiting for the role, its first prompt holding the oldest. `None`
+    /// when there is none, or it cannot be resumed at `machine` and `folder`.
     pub fn call_resume(
         &self,
         issue: &IssueId,
@@ -299,13 +279,9 @@ impl World {
         })
     }
 
-    /// What delivers the messages waiting on `issue`: each to its role's
-    /// running agent, typed once its turn ends; for a role with none running
-    /// whose stage needs none, the start that resumes its last agent's session
-    /// to hear them. A role its stage needs gets its agent from the loop, which
-    /// hears them once it runs. Nothing goes to an agent a person stopped or
-    /// to one a person moved here that has not had its brief, nor on a done or
-    /// paused issue.
+    /// What delivers the messages waiting on `issue`: each typed to its role's
+    /// running agent once its turn ends, or a start that resumes the role's last
+    /// session. Nothing goes on a done or paused issue.
     pub(crate) fn deliveries(&self, issue: &IssueId) -> Vec<Effect> {
         let Some(i) = self.issues.get(issue) else {
             return Vec::new();
@@ -356,10 +332,8 @@ impl World {
     }
 
     /// Whether `agent` waits on an answer from another agent of its issue: a
-    /// message it sent has had no message back from that role that reached it,
-    /// and the agent of that role is working. Nothing reminds it meanwhile
-    /// ([`Self::reminds`]); once the answer reaches it, or the one it asked
-    /// stops working, its reminders start again.
+    /// message it sent has had no reply from that role, and that role's agent is
+    /// working. Nothing reminds it meanwhile ([`Self::reminds`]).
     pub fn awaits_answer(&self, agent: &Agent) -> bool {
         let Some(issue) = &agent.issue else {
             return false;
@@ -387,9 +361,8 @@ impl World {
     }
 
     /// Whether `agent`, started to hear a message ([`Agent::called`]), has done
-    /// what it was started for: its turn on the last message that reached it
-    /// has ended, no message waits for it, and its issue's stage still needs
-    /// no agent of its role. The loop stops it.
+    /// so: its turn on the last message has ended, no message waits for it, and
+    /// its issue's stage needs no agent of its role. The loop stops it.
     pub fn call_over(&self, agent: &Agent) -> bool {
         agent.called
             && agent.state == AgentState::Idle
