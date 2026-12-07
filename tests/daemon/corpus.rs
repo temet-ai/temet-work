@@ -93,8 +93,7 @@ fn entry(path: &str, text: &str) -> (String, String, u64) {
 
 #[test]
 fn an_agents_manifest_lists_the_files_its_fixture_holds() {
-    let dir = test_folder("corpus");
-    let _ = std::fs::remove_dir_all(&dir);
+    let dir = socket_folder();
     let config = dir.join("claude-night");
     let slug = "-srv-worktrees-ankh-1";
     write(&config, "CLAUDE.md", CLAUDE_MD);

@@ -28,6 +28,19 @@ impl ShortDir {
     }
 }
 
+impl std::ops::Deref for ShortDir {
+    type Target = Path;
+    fn deref(&self) -> &Path {
+        &self.0
+    }
+}
+
+impl AsRef<Path> for ShortDir {
+    fn as_ref(&self) -> &Path {
+        &self.0
+    }
+}
+
 impl Default for ShortDir {
     fn default() -> Self {
         Self::new()

@@ -19,12 +19,9 @@ use temet_work_core::view::StageWord;
 
 use super::*;
 
-/// A folder of the test's own under the target folder, emptied first.
-fn scratch(name: &str) -> PathBuf {
-    let dir = crate::test_folder(&format!("tcp-{name}"));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).expect("a folder");
-    dir
+/// A folder of the test's own: [`crate::short_dir::ShortDir`].
+fn scratch() -> crate::short_dir::ShortDir {
+    crate::socket_folder()
 }
 
 /// A token file made as `temet-work token` makes it, with `dir` as its
@@ -113,7 +110,7 @@ fn tcp(at: SocketAddr, token: &str) -> Tcp {
 
 #[test]
 fn a_connection_without_the_right_token_first_is_closed_with_nothing_sent_or_delivered() {
-    let dir = scratch("refused");
+    let dir = scratch();
     let (path, token) = token_in(&dir);
     let (at, requests) = loopback(&path);
     let build = temet_work::BUILD;
@@ -159,7 +156,7 @@ fn a_connection_without_the_right_token_first_is_closed_with_nothing_sent_or_del
 
 #[test]
 fn a_connection_that_sends_no_first_line_in_time_is_closed_with_nothing_sent() {
-    let dir = scratch("silent");
+    let dir = scratch();
     let (path, _) = token_in(&dir);
     let (at, requests) = loopback_within(&path, Duration::from_millis(20));
     let started = Instant::now();
@@ -179,7 +176,7 @@ fn a_connection_that_sends_no_first_line_in_time_is_closed_with_nothing_sent() {
 
 #[test]
 fn listening_is_refused_in_one_line_naming_a_missing_token_file_an_open_one_or_a_taken_address() {
-    let dir = scratch("start");
+    let dir = scratch();
     let any: SocketAddr = "127.0.0.1:0".parse().expect("an address");
     let missing = dir.join("temet-work/token");
     let e = socket::listen_tcp(any, &missing).err().expect("refused");
@@ -209,7 +206,7 @@ fn listening_is_refused_in_one_line_naming_a_missing_token_file_an_open_one_or_a
 
 #[test]
 fn a_right_token_at_another_build_gets_the_relays_refusal_and_nothing_reaches_the_loop() {
-    let dir = scratch("build");
+    let dir = scratch();
     let (path, token) = token_in(&dir);
     let (at, requests) = loopback(&path);
     let back = sent_back(at, &format!("{}{STATUS}", hello(&token, Some("other"))));
@@ -236,7 +233,7 @@ fn a_right_token_at_another_build_gets_the_relays_refusal_and_nothing_reaches_th
 
 #[test]
 fn a_tcp_request_is_a_persons_only_with_the_person_token() {
-    let dir = scratch("relayed");
+    let dir = scratch();
     let (path, token) = token_in(&dir);
     let (at, requests) = loopback(&path);
     let (mut host, starts) = host();
@@ -351,12 +348,12 @@ fn cli(at: SocketAddr, xdg: &Path, token: Option<&str>, args: &[&str]) -> std::p
 
 #[test]
 fn the_command_line_runs_status_over_tcp_with_the_token_from_its_file_or_its_variable() {
-    let dir = scratch("cli");
+    let dir = scratch();
     let (path, token) = token_in(&dir);
     let (at, requests) = loopback(&path);
     let (mut host, _) = host();
     host.advance(0).expect("advance");
-    let other = scratch("cli-other");
+    let other = scratch();
     token_in(&other);
     for (xdg, variable) in [(&dir, None), (&other, Some(token.as_str()))] {
         let child = cli(at, xdg, variable, &["status"]);
@@ -389,7 +386,7 @@ fn the_command_line_runs_status_over_tcp_with_the_token_from_its_file_or_its_var
         )
     );
 
-    let none = scratch("cli-none");
+    let none = scratch();
     let silent = TcpListener::bind("127.0.0.1:0").expect("bound");
     silent.set_nonblocking(true).expect("non-blocking");
     let quiet = silent.local_addr().expect("its address");
@@ -415,13 +412,13 @@ fn the_command_line_runs_status_over_tcp_with_the_token_from_its_file_or_its_var
 
 #[test]
 fn temet_work_token_makes_a_file_only_its_user_reads_refuses_a_second_and_new_replaces_it() {
-    let dir = scratch("token-cli");
+    let dir = scratch();
     let path = dir.join("temet-work/token");
     let token = |args: &[&str]| {
         std::process::Command::new(env!("CARGO_BIN_EXE_temet-work"))
             .arg("token")
             .args(args)
-            .env("XDG_CONFIG_HOME", &dir)
+            .env("XDG_CONFIG_HOME", dir.path())
             .output()
             .expect("it runs")
     };
@@ -873,7 +870,7 @@ fn one_of_each() -> Vec<Command> {
 
 #[test]
 fn the_same_request_gets_equal_replies_through_the_socket_and_through_tcp() {
-    let dir = scratch("equal");
+    let dir = scratch();
     let (path, token) = token_in(&dir);
     let (at, over_tcp) = loopback(&path);
     let sock = dir.join("d.sock");
@@ -950,7 +947,7 @@ fn second_daemon(url: &str, dir: &Path, extra: &str) -> std::process::Child {
 #[cfg(feature = "store-postgres")]
 #[test]
 fn a_daemon_with_listen_and_no_token_file_does_not_start_and_says_to_run_temet_work_token() {
-    let dir = scratch("daemon-no-token");
+    let dir = scratch();
     let out = {
         let daemon = second_daemon(
             crate::with_database::NOWHERE,

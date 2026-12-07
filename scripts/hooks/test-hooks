@@ -183,6 +183,14 @@ git config --unset-all branch.core-work.scope
     echo "ok   scope --all shows every worktree's folders and the shared ones" ||
     { echo "FAIL scope --all shows every worktree's folders and the shared ones: $("$scope" --all | tr '\n' ' ')"; fails=$((fails + 1)); }
 git worktree remove --force "$work/core-wt"
+git checkout -q -b root-work main
+expect pass "naming the root Cargo.toml" session "$scope" Cargo.toml
+change Cargo.toml
+change Cargo.lock
+expect pass "Cargo.lock with the root Cargo.toml" session git commit -q -m "change"
+git config --worktree --unset-all branch.root-work.scope
+git reset -q --hard
+git checkout -q runner-work
 
 # scripts/clean-worktrees: worktrees whose work is on origin/main go, the rest stay.
 clean="$here/../clean-worktrees"
