@@ -76,7 +76,6 @@ fn server(
             reader.read_exact(&mut body).expect("the body");
             let path = first.split_whitespace().nth(1).unwrap_or("").to_string();
             let (status, answer) = route(&path);
-            // The client may stop reading an answer that is too long.
             let _ = write!(
                 stream,
                 "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
@@ -117,8 +116,6 @@ fn mike_answers(path: &str) -> (&'static str, Vec<u8>) {
                           "rationale": "It mended the wrong clock first",
                           "judge_model": "judge-model", "rubric_id": "session-end"}],
         })),
-        // mike's SessionLessonsDto as of temet-ai/mike 74c1dca, which added
-        // the top-level `arm` from memory.lesson_delivery_arms.
         "lessons" => json(serde_json::json!({
             "injected": [{"lesson_id": 3728, "lesson_text": "Read the issue before the code",
                           "kind": "correction", "injection_count": 2, "origins": []}],
@@ -196,7 +193,6 @@ fn each_list_keeps_twenty() {
         ),
         (20, 20, 20)
     );
-    // No arm in the answer, as mike gives none today.
     assert_eq!(found.arm, None);
 }
 

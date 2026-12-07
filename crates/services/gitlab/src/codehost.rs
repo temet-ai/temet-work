@@ -1,8 +1,5 @@
-//! GitLab merge requests and their pipelines, through the `glab` command, so it
-//! uses the sign-in `glab` already has. Tests replay recorded `glab` output
-//! through [`Transport`] (`crate::fixture`); the conformance crate's live run
-//! reads a public project and never writes. How `glab` is run is in
-//! [`crate::glab`].
+//! GitLab merge requests and their pipelines, through the `glab` command
+//! ([`crate::glab`]). Tests replay recorded `glab` output through [`Transport`].
 
 pub use crate::glab::{Cli, Transport};
 use crate::glab::{Failure, classify, encode, host_name};
@@ -76,7 +73,6 @@ pub fn checks_of(status: &str, jobs: &[Value], name: &str) -> Checks {
         "failed" | "canceled" => Checks::Failed {
             failing: vec![name.to_string()],
         },
-        // running, pending, created, waiting_for_resource, preparing, scheduled
         _ => Checks::Pending,
     }
 }
@@ -127,7 +123,6 @@ fn run_state(status: &str) -> RunState {
         "manual" => RunState::Waiting,
         "skipped" => RunState::Skipped,
         "canceled" => RunState::Cancelled,
-        // running, pending, created, preparing, waiting_for_resource, scheduled
         _ => RunState::Running,
     }
 }
@@ -141,10 +136,9 @@ fn pipeline_name(pipeline: &Value, id: Option<u64>) -> String {
     }
 }
 
-/// The merged merge request whose merge made `commit`, among the merge
-/// requests GitLab links to it (`listed`): the one whose merge or squash
-/// commit it is, else the only merged one, as for a fast-forward merge; with
-/// its description.
+/// The merged merge request whose merge made `commit`, among the merge requests
+/// GitLab links to it (`listed`): the one whose merge or squash commit it is, else
+/// the only merged one; with its description.
 fn merged_by(listed: &[Value], commit: &str) -> Option<PullOfCommit> {
     let merged: Vec<&Value> = listed
         .iter()
@@ -192,8 +186,6 @@ impl BlockingCodeHost for GitLab {
             .get("head_pipeline")
             .filter(|p| p.is_object())
             .or_else(|| v.get("pipeline").filter(|p| p.is_object()));
-        // The pipeline's state comes with the merge request; its failed jobs are
-        // asked for only with its CI.
         let checks = match pipeline {
             _ if !ci => None,
             None => Some(Checks::None),
@@ -201,7 +193,6 @@ impl BlockingCodeHost for GitLab {
                 let status = p.get("status").and_then(Value::as_str).unwrap_or("pending");
                 let id = p.get("id").and_then(Value::as_u64);
                 let jobs = match (id, status) {
-                    // Every job passed or was skipped: nothing to name.
                     (Some(_), "success" | "manual" | "skipped") | (None, _) => Vec::new(),
                     (Some(id), _) => {
                         let runs_in = runs_in(&v, p, &project);
@@ -216,7 +207,6 @@ impl BlockingCodeHost for GitLab {
             state,
             checks,
             conflicting: v.get("has_conflicts").and_then(Value::as_bool) == Some(true),
-            // Draft merge requests are not read yet.
             draft: false,
             branch: v
                 .get("source_branch")
@@ -245,8 +235,6 @@ impl BlockingCodeHost for GitLab {
                 )));
             }
         };
-        // Without `--auto-merge=false`, `glab` leaves a request whose pipeline
-        // still runs to be merged later and reports success.
         let mut args = vec![
             "mr",
             "merge",
@@ -257,8 +245,6 @@ impl BlockingCodeHost for GitLab {
             "--auto-merge=false",
         ];
         args.extend(flag);
-        // With `--sha`, GitLab merges only while the source branch's head is
-        // that commit.
         if let Some(head) = head {
             args.extend(["--sha", head]);
         }
@@ -276,8 +262,6 @@ impl BlockingCodeHost for GitLab {
             &format!("projects/{project}/repository/commits/{commit}/merge_requests"),
         ]) {
             Ok(out) => out,
-            // A commit GitLab does not have is one no merge request made; a
-            // project it does not have is still an error.
             Err(CodeHostError::NotFound(why))
                 if why.to_lowercase().contains("commit not found") =>
             {
@@ -338,7 +322,6 @@ impl BlockingCodeHost for GitLab {
                 (_, Some(name)) => name.to_string(),
                 _ => "a job without a name".into(),
             };
-            // A failed job that may fail still reads as failed, and says so.
             let summary = if state == RunState::Failed
                 && job.get("allow_failure").and_then(Value::as_bool) == Some(true)
             {
@@ -346,8 +329,6 @@ impl BlockingCodeHost for GitLab {
             } else {
                 String::new()
             };
-            // The trace is the whole log. One that cannot be read leaves the
-            // check without it, not the read of every check failed.
             let log = match (state, job.get("id").and_then(Value::as_u64)) {
                 (RunState::Failed, Some(job_id)) => self
                     .run(&["api", &format!("projects/{runs_in}/jobs/{job_id}/trace")])
@@ -373,8 +354,6 @@ impl BlockingCodeHost for GitLab {
                 "merge request {number} has not merged"
             )));
         }
-        // The commit the target branch got: a merge commit, else the squashed
-        // one, else (a fast-forward) the request's own last commit.
         let text = |k: &str| v.get(k).and_then(Value::as_str);
         let sha = text("merge_commit_sha")
             .or_else(|| text("squash_commit_sha"))
@@ -391,7 +370,6 @@ impl BlockingCodeHost for GitLab {
         ])?;
         let pipelines: Vec<Value> =
             serde_json::from_str(&out).map_err(|e| parse_error("glab api pipelines", e))?;
-        // Newest first: a pipeline run again decides.
         let Some(p) = pipelines.first() else {
             return Ok(Checks::None);
         };
@@ -403,8 +381,6 @@ impl BlockingCodeHost for GitLab {
         };
         let name = pipeline_name(p, id);
         match checks_of(status, &jobs, &name) {
-            // On the main branch a pipeline held at a manual job has not run what
-            // comes after it, such as tests of a deploy, and only a person moves it.
             Checks::Passed if status == "manual" => {
                 let at = p
                     .get("web_url")
@@ -481,12 +457,10 @@ mod tests {
             found.text,
             "Adds the rota the night watch keeps.\n\nCloses #3"
         );
-        // A commit GitLab does not have is one no merge request made.
         assert_eq!(
             host.pull_of_commit(REPO, crate::fixture::NO_COMMIT),
             Ok(None)
         );
-        // A project GitLab does not have is an error.
         let seen = Seen::default();
         let mut missing = GitLab::with(Box::new(Spy(
             Arc::clone(&seen),
@@ -513,7 +487,6 @@ mod tests {
             })
         };
         let of = |listed: Vec<Value>| merged_by(&listed, "c0ffee").map(|p| p.number);
-        // The merged one whose squash commit it is, before any other.
         assert_eq!(
             of(vec![
                 request(7, "merged", Some("beef"), None),
@@ -522,7 +495,6 @@ mod tests {
             .as_deref(),
             Some("8")
         );
-        // Else the only merged one, as for a fast-forward merge.
         assert_eq!(
             of(vec![
                 request(7, "closed", Some("c0ffee"), None),
@@ -786,7 +758,6 @@ mod tests {
             want.extend(extra);
             assert_eq!(*seen.lock().expect("lock"), vec![want], "{how}");
         }
-        // At a head, the merge holds GitLab to it.
         let seen = Seen::default();
         let mut host = GitLab::with(Box::new(Spy(seen.clone(), Ok(String::new()))));
         host.merge(REPO, "7", "squash", Some("c0ffee"))

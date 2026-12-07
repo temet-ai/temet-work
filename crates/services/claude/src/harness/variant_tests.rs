@@ -1,4 +1,4 @@
-//! Claude Code under a corpus variant (#393): where each piece goes, and which
+//! Claude Code under a corpus variant: where each piece goes, and which
 //! folder each program and each reader names, with and without an account.
 
 use std::path::{Path, PathBuf};
@@ -9,7 +9,6 @@ use ::harness::{Corpus, Do, Effect, Harness, Launch, Piece, Place, Resume, run};
 use super::{Claude, status_folder, variant_edits};
 
 fn temp(name: &str) -> PathBuf {
-    // Under the build folder, which belongs to the person running the tests.
     let dir = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../../../target/tw-test")
         .join(format!("claude-variant-{name}-{}", std::process::id()));
@@ -100,7 +99,6 @@ fn get(map: &[(&str, &str)]) -> impl Fn(&str) -> Option<String> {
 
 #[test]
 fn the_status_line_reads_the_folder_the_login_lives_in() {
-    // Set to a folder: that folder, though CLAUDE_CONFIG_DIR names the variant's.
     let set = get(&[
         (
             "CLAUDE_SECURESTORAGE_CONFIG_DIR",
@@ -113,7 +111,6 @@ fn the_status_line_reads_the_folder_the_login_lives_in() {
         status_folder(set),
         Some(PathBuf::from("/home/vimes/.claude-work"))
     );
-    // Set to empty: the home folder's own, from the same lookup.
     let empty = get(&[
         ("CLAUDE_SECURESTORAGE_CONFIG_DIR", ""),
         ("CLAUDE_CONFIG_DIR", "/srv/variants/author-2"),
@@ -123,7 +120,6 @@ fn the_status_line_reads_the_folder_the_login_lives_in() {
         status_folder(empty),
         Some(PathBuf::from("/home/vimes/.claude"))
     );
-    // Not set: CLAUDE_CONFIG_DIR, as before; else the home folder's.
     let own = get(&[
         ("CLAUDE_CONFIG_DIR", "/home/vimes/.claude-home"),
         ("HOME", "/home/vimes"),
@@ -151,8 +147,6 @@ fn without_an_account_the_login_base_and_readings_are_one_folder() {
     )];
     let launch = launch(None, &dest, &pieces, true);
 
-    // The daemon's CLAUDE_CONFIG_DIR is the login folder, the build's base and
-    // the readings' folder; the variant folder replaces it for the session.
     let login = dir.join("daemon-claude");
     let Effect::Run {
         program,
@@ -198,8 +192,6 @@ fn without_an_account_the_login_base_and_readings_are_one_folder() {
         [login.as_str()]
     );
 
-    // With no CLAUDE_CONFIG_DIR in the program, both are empty: Claude Code
-    // reads ~/.claude, and the build takes it from HOME.
     let Effect::Run {
         program, before, ..
     } = run(&Claude, Some(&Claude), start(&launch, None), launch.clone())
@@ -300,7 +292,6 @@ fn a_withheld_project_rules_file_lands_in_claude_md_excludes_with_the_base_setti
         dest.join("rules/vimes.md").exists(),
         "the account's rules stay linked"
     );
-    // The work folder and the account's settings are as they were.
     assert_eq!(
         std::fs::read_to_string(work.join("AGENTS.md")).expect("read"),
         "Sam Vimes' rules"

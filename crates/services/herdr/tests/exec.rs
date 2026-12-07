@@ -45,7 +45,6 @@ fn answer(stream: UnixStream, asked: &Asked) {
 }
 
 fn stand_in(case: &str) -> (PathBuf, Asked, Herdr) {
-    // mike-keep: rust-temp-dir the folder is made new with mode 0700 below; a path that exists fails the test
     let folder = std::env::temp_dir().join(format!(
         "temet-work-herdr-exec-{case}-{}",
         std::process::id()
@@ -78,7 +77,6 @@ fn a_program_given_longer_is_sent_that_time_within_the_cores_600_seconds() {
         herdr.exec_within(Some("mac"), &program, Duration::from_secs(600)),
         herdr.exec_within(None, &program, Duration::from_secs(3600)),
         herdr.exec_within(None, &program, Duration::from_secs(1)),
-        // On a connection a longer wait was set on, a plain exec as before.
         herdr.exec(None, &program),
     ];
     let _ = std::fs::remove_dir_all(&folder);

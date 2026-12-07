@@ -1,25 +1,6 @@
-//! A Codex session's context and usage, read from its rollout file:
-//! `sessions/YYYY/MM/DD/rollout-*.jsonl` under the folder `CODEX_HOME` names,
-//! else `~/.codex`. Codex takes no session id at the start, so the rollout is
-//! found by what its first lines say. The fields are those of Codex 0.172.0
-//! (`docs/findings/session-usage.md`):
-//!
-//! - The first line is `session_meta`: its `payload.cwd` is the agent's folder,
-//!   its `payload.timestamp` is when the session began, at or after the agent's
-//!   start. A rollout whose `payload.source` names a `subagent`, such as the
-//!   reviewer `--approve-for-me` starts, is not the agent's own.
-//! - Its first user message is the agent's task: an `event_msg` whose
-//!   `payload.type` is `item_completed` with a `UserMessage` item, its
-//!   `content[].text` joined (0.172.0), or a `user_message` with
-//!   `payload.message` (older versions). It is compared by its digest
-//!   ([`::harness::task_sha256`]); an agent started before the daemon's last
-//!   restart has none, and the earliest rollout that fits the rest is read.
-//! - The last `event_msg` whose `payload.type` is `token_count` with a non-null
-//!   `info` gives the context (`info.last_token_usage.total_tokens`), the window
-//!   (`info.model_context_window`) and the usage
-//!   (`info.total_token_usage.total_tokens`).
-//!
-//! Neither file says what a session cost.
+//! A Codex session's context and usage, read from its rollout file
+//! `sessions/YYYY/MM/DD/rollout-*.jsonl` under the folder `CODEX_HOME` names, else
+//! `~/.codex`, found by its first lines (`docs/findings/session-usage.md`).
 
 use std::io::BufRead;
 use std::path::{Path, PathBuf};
@@ -78,10 +59,8 @@ pub fn session_id(file: &Path) -> Option<String> {
     ::harness::is_uuid(id).then(|| id.to_string())
 }
 
-/// The rollout of session `id` under `home` that ran in `folder`:
-/// `sessions/YYYY/MM/DD/rollout-<time>-<id>.jsonl` whose `session_meta` names
-/// that folder as its `cwd` and that id. None for an id that is not a UUID, so
-/// it can name no other file.
+/// The rollout of session `id` under `home` that ran in `folder`, whose
+/// `session_meta` names that folder and that id. None for an id that is not a UUID.
 pub fn rollout_of(home: &Path, folder: &Path, id: &str) -> Option<PathBuf> {
     if !::harness::is_uuid(id) {
         return None;
@@ -164,10 +143,9 @@ fn entries(dir: &Path) -> Vec<PathBuf> {
     all
 }
 
-/// When the session in `file` began, in milliseconds since 1970, when it is
-/// the agent's: it ran in `folder`, began at or after `started_ms`, is no
-/// subagent's, and its first user message has the digest `task` when one is
-/// given.
+/// When the session in `file` began, in milliseconds since the Unix epoch, when it
+/// is the agent's: it ran in `folder`, began at or after `started_ms`, is no
+/// subagent's, and its first user message has the digest `task` when one is given.
 fn fits(file: &Path, folder: &Path, started_ms: u64, task: Option<&str>) -> Option<u64> {
     let mut lines = std::io::BufReader::new(std::fs::File::open(file).ok()?)
         .lines()
@@ -347,7 +325,6 @@ mod tests {
                 NO_INFO.into(),
             ],
         );
-        // The reviewer that --approve-for-me starts in the same folder.
         write(
             &home,
             "rollout-2026-11-30T07-29-09-c.jsonl",
@@ -377,7 +354,6 @@ mod tests {
             .map(|r| r.total_tokens),
             Some(9_000)
         );
-        // A session from before the agent started is not its own.
         let later = Session {
             started_ms: Some(STARTED + 60_000),
             ..session(Some("Review watch#14: the bells."))
@@ -400,7 +376,6 @@ mod tests {
             ],
         );
         assert_eq!(read(&home, &session(Some("Light the lamps."))), None);
-        // No rollout at all fits a folder elsewhere.
         let elsewhere = Session {
             folder: Some("/srv/unseen".into()),
             ..session(None)

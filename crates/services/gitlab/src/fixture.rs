@@ -1,7 +1,6 @@
-//! Recorded `glab` output for tests: this crate's own, and the conformance
-//! crate's runs of the code-host contract against [`crate::codehost::GitLab`]
-//! and of the tracker contract against [`crate::tracker::GitLab`]. Behind the
-//! `fixture` feature, which no build of temet-work turns on.
+//! Recorded `glab` output for tests of [`crate::codehost::GitLab`] and
+//! [`crate::tracker::GitLab`]. Behind the `fixture` feature, which no build of
+//! temet-work turns on.
 
 #[cfg(feature = "codehost")]
 pub use code::{NO_COMMIT, REPO, Recorded};
@@ -70,7 +69,6 @@ mod code {
             if args == ["api", &format!("{base}/jobs/70002/trace")] {
                 return Ok(include_str!("../tests/fixtures/job-70002-trace.txt").into());
             }
-            // The trace of job 70003 is not recorded: reading it fails.
             Err("glab: 404 Not Found".into())
         }
     }
@@ -124,10 +122,9 @@ mod issues {
         call
     }
 
-    /// GitLab issues replayed from output recorded in the shape `glab api` prints, for
-    /// the made-up project `ankh-morpork/watch`: its open issues 3, 5 and 8, a
-    /// closed issue 1, and its milestones and its group's. A write changes what
-    /// later reads give, as GitLab does. Every run is noted.
+    /// GitLab issues replayed for the made-up project `ankh-morpork/watch`: open
+    /// issues 3, 5 and 8, a closed issue 1, and its milestones and its group's. A write
+    /// changes what later reads give, and every run is noted.
     #[derive(Clone)]
     pub struct Issues {
         seen: Seen,

@@ -1,12 +1,6 @@
-//! Jira Cloud issues and fix versions, through the REST API v3, called with
-//! `curl`. The site and the sign-in come from the environment, never from the
-//! configuration: `JIRA_URL` (`https://your-site.atlassian.net`), `JIRA_USER`
-//! (the account's email) and `JIRA_TOKEN` (an API token). Tests replay recorded
-//! JSON through [`Transport`] (`crate::fixture`); the conformance crate's live
-//! run reads one project and never writes.
-//!
-//! While `TEMET_WORK_SANDBOX` is set to anything but empty, as it is in every
-//! test run, the real transport runs nothing.
+//! Jira Cloud issues and fix versions, through the REST API v3 called with `curl`,
+//! signed in from `JIRA_URL`, `JIRA_USER` and `JIRA_TOKEN`. Tests replay recorded
+//! JSON through [`Transport`]; in the sandbox the real transport runs nothing.
 
 use ::tracker::{
     BlockingTracker, TrackedIssue, TrackedMilestone, TrackerError, depends_on, is_date,
@@ -108,8 +102,6 @@ impl Transport for Curl {
                 "JIRA_URL must start with https://, so the token is never sent in the clear".into(),
             ));
         }
-        // The sign-in goes to curl on its standard input, not in its arguments,
-        // where any user on the machine could read it.
         let mut config = format!(
             "url = {}\nuser = {}\nrequest = {}\nheader = \"Accept: application/json\"\n",
             quote(&format!("{site}{}", request.path)),
@@ -299,7 +291,6 @@ impl Jira {
                 .and_then(Value::as_array)
                 .ok_or_else(|| TrackerError::Other("Jira search: no issues list".into()))?;
             all.extend(issues.iter().cloned());
-            // A full list may be cut short; a cut-short list would read as issues closed.
             if all.len() >= LIMIT {
                 return Err(TrackerError::Other(format!(
                     "{project} has {LIMIT} or more open issues; temet-work reads at most {LIMIT}"
@@ -618,7 +609,6 @@ impl BlockingTracker for Jira {
             .next()
             .and_then(|n| n.parse().ok())
             .unwrap_or_default();
-        // As Jira will list it: its description read back as plain text.
         let body = flatten(&doc);
         Ok(TrackedIssue {
             key: key.to_string(),
@@ -732,7 +722,6 @@ mod tests {
         );
         assert_eq!(a.depends_on, ["DEMO-7", "DEMO-9"]);
         let b = &issues[1];
-        // "is blocked by" counts; "blocks" and "relates to" do not.
         assert_eq!(b.depends_on, ["DEMO-41"]);
         assert_eq!((b.body.as_str(), b.milestone.as_deref()), ("", None));
         assert_eq!(issues[2].depends_on, ["DEMO-12"]);
@@ -907,7 +896,6 @@ mod tests {
             (r.method, r.path.as_str()),
             ("POST", "/rest/api/3/issue/DEMO-99/transitions")
         );
-        // Archive leads to another Done status and comes first.
         assert_eq!(r.body.as_deref(), Some(r#"{"transition":{"id":"41"}}"#));
     }
 

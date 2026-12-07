@@ -1,11 +1,6 @@
-//! Fakes of GitHub's REST API on a local socket, for tests: this crate's own,
-//! and the conformance crate's runs of the tracker and code-host contracts
-//! against [`crate::tracker::GitHub`] ([`Issues`]) and
-//! [`crate::codehost::GitHub`] ([`Pulls`]). Each answers with what was recorded
-//! from GitHub on 29 November 2026, cut to the fields the services read. Every
-//! answer gets an ETag made from its body, and a request that carries the same
-//! one gets 304 and no body, as GitHub does. Behind the `fixture` feature, which
-//! no build of temet-work turns on.
+//! Fakes of GitHub's REST API on a local socket, for tests: [`Issues`] for the
+//! tracker and [`Pulls`] for the code host. Behind the `fixture` feature, which no
+//! build of temet-work turns on.
 
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
@@ -95,8 +90,8 @@ mod issues {
     use std::collections::BTreeSet;
 
     /// What [`Issues`] holds: temet-ai/radar's open issues and milestones as
-    /// recorded from GitHub's REST API on 29 November 2026, cut to the fields
-    /// the service reads, with what writes change.
+    /// recorded from GitHub's REST API, cut to the fields the service reads,
+    /// with what writes change.
     pub struct State {
         /// The issues, open and closed, as GitHub gives them.
         pub issues: Vec<Value>,
@@ -131,8 +126,6 @@ mod issues {
             let mut issues: Vec<Value> =
                 serde_json::from_str(include_str!("../tests/fixtures/radar-issues-rest.json"))
                     .expect("recorded issues");
-            // GitHub gives each issue a numeric id besides its number; the
-            // recording was cut to the fields the service read then.
             for i in &mut issues {
                 i["id"] = id_of(i["number"].as_u64().unwrap_or(0)).into();
             }
@@ -216,7 +209,6 @@ mod issues {
                 .iter()
                 .position(|i| i["number"].as_u64() == Some(n))
         };
-        // An issue as GitHub gives it, with its blocked-by links counted.
         let summed = |state: &State, issue: &Value| {
             let mut issue = issue.clone();
             let n = issue["number"].as_u64().unwrap_or(0);
@@ -293,8 +285,6 @@ mod issues {
                 state.issues.push(issue.clone());
                 (201, issue)
             }
-            // Links issue `n` as blocked by the issue whose id the body
-            // names; a link already made is refused, as GitHub refuses it.
             ("POST", ["issues", n, "dependencies", "blocked_by"]) => {
                 let Some(n) = number(n) else { return missing };
                 if state.denied.contains(&n) {
@@ -359,11 +349,8 @@ mod pulls {
         Redirect(String),
     }
 
-    /// A fake of GitHub's REST API, answering with what was recorded from
-    /// temet-ai/radar pull request 46 and temet-ai/ask-kit pull request 20 on
-    /// 29 November 2026, the pull requests of radar's merge commit of 46 on
-    /// 7 December 2026, and with any answer a test puts in with
-    /// [`Pulls::reply`].
+    /// A fake of GitHub's REST API for pull requests, answering with recorded answers
+    /// and with any answer a test puts in with [`Pulls::reply`].
     #[derive(Clone)]
     pub struct Pulls {
         replies: Arc<Mutex<BTreeMap<String, Reply>>>,
@@ -426,7 +413,6 @@ mod pulls {
                     "../tests/fixtures/ask-kit-job-137710259021.json"
                 )),
             );
-            // GitHub sends a job's log from somewhere else, by a redirect.
             replies.insert(
                 format!("/repos/temet-ai/ask-kit/actions/jobs/{LOGGED}/logs"),
                 Reply::Redirect(format!("/blobs/{LOGGED}.txt")),
@@ -437,7 +423,6 @@ mod pulls {
                     include_str!("../tests/fixtures/ask-kit-job-137710259021-log.txt").into(),
                 ),
             );
-            // GitHub answers 422 for a commit it does not have.
             replies.insert(
                 format!("/repos/temet-ai/radar/commits/{NO_COMMIT}/pulls?per_page=100"),
                 Reply::Json(

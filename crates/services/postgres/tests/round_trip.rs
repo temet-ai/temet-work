@@ -1,8 +1,6 @@
-//! What goes into PostgreSQL comes back out: the core's batches, cut and
-//! committed in random ways, load as the world their events replay to; a
-//! reader hears each event once and in order, never passing one whose
-//! transaction is still open; and a change to an issue alone leaves its plan
-//! and review rounds as they were.
+//! What goes into PostgreSQL comes back out: batches load as the world their events
+//! replay to, a reader hears each event once and in order, and a change to an issue
+//! alone leaves its plan and review rounds as they were.
 
 mod common;
 
@@ -31,11 +29,7 @@ impl Dice {
     }
 }
 
-/// Every event after `after`, a page of 3 at a time.
-/// Every event after `after` once there are `n`, waiting at most 2 s. A reader
-/// takes only the events of transactions older than every one still open on
-/// the server, in any database, so another test's open transaction holds it
-/// back for as long as that transaction lasts.
+/// Every event after `after` once there are `n`, waiting at most two seconds.
 fn read_n(store: &PgStore, after: Cursor, n: usize) -> Vec<Followed> {
     let until = std::time::Instant::now() + std::time::Duration::from_secs(2);
     loop {
@@ -73,11 +67,7 @@ fn batches_cut_and_committed_at_random_load_as_their_events_replay() {
     let mut dice = Dice(312);
     for round in 0..6 {
         db.run(EMPTY);
-        // The emptied store is a database restored to an earlier copy: the
-        // load sets each stream back to what it holds, so the handle's next
-        // commits are not expected at the numbers of the round before.
         loaded(&store).expect("a load");
-        // Cut the events into batches at random.
         let mut cut: Vec<Vec<Event>> = vec![vec![]];
         for e in &events {
             cut.last_mut().expect("a batch").push(e.clone());
@@ -87,9 +77,7 @@ fn batches_cut_and_committed_at_random_load_as_their_events_replay() {
         }
         cut.retain(|b| !b.is_empty());
         let (made, world) = made(cut);
-        // A follower from the start hears every commit.
         let mut follower = store.follow(Cursor::default(), vec![]).expect("a follower");
-        // Commit them in runs of one to three batches.
         let mut left = made.clone();
         while !left.is_empty() {
             let n = (1 + dice.roll(3) as usize).min(left.len());
@@ -134,7 +122,6 @@ fn batches_cut_and_committed_at_random_load_as_their_events_replay() {
 fn a_reader_never_passes_an_event_whose_transaction_is_still_open() {
     let db = Db::new();
     let store = db.store("vimes");
-    // A transaction that writes an event and stays open.
     let mut held = db.conn();
     let early = serde_json::to_string(&Event::Held).expect("json");
     db.rt
@@ -149,7 +136,6 @@ fn a_reader_never_passes_an_event_whose_transaction_is_still_open() {
             .await
         })
         .expect("the early event is written");
-    // A later transaction commits first.
     let (later, _) = made(vec![vec![Event::Resumed]]);
     block_on(store.commit(later)).expect("a commit");
     assert!(
@@ -179,8 +165,6 @@ fn an_accounts_usage_limit_is_kept_and_its_end_removes_it() {
         name: None,
     };
     let mut events = batches();
-    // An arbiter on hex whose turn ends on its usage limit: the account is
-    // limited until a minute after the reset.
     events.push(vec![
         Event::AgentStarted {
             effort: None,
@@ -214,7 +198,6 @@ fn an_accounts_usage_limit_is_kept_and_its_end_removes_it() {
     assert_eq!(kept.limits, world.limits);
     assert_eq!(kept, world);
 
-    // Its end, logged once the account opens, removes the row.
     let opens_ms = world.limits[&account].opens_ms;
     events.push(vec![Event::LimitReset { account, opens_ms }]);
     let (mut ended, world) = made(events);
@@ -292,7 +275,6 @@ fn variant_round_trips() {
     );
     assert_eq!(kept, world);
 
-    // Declared no more, its row goes.
     events.push(vec![Event::VariantRemoved { id: "lamp".into() }]);
     let (mut removed, world) = made(events);
     assert!(world.variants.is_empty());
@@ -305,16 +287,11 @@ fn a_stage_change_rewrites_neither_the_issues_plan_nor_its_rounds() {
     let db = Db::new();
     let store = db.store("vimes");
     let mut events = batches();
-    // A plan with no checks: a new round sets every check of the plan waiting
-    // again, which is a change to the plan when it has any.
     for e in events.iter_mut().flatten() {
         if let Event::PlanWritten { plan, .. } = e {
             plan.checks.clear();
         }
     }
-    // The author, sent fixes by a blocked review, says it is ready again: the
-    // issue goes from fixing back into review, its plan and its first round
-    // as they were.
     events.push(vec![Event::PullRequestReady {
         issue: IssueId::new("ankh", "12"),
         pull: None,
@@ -333,7 +310,6 @@ fn a_stage_change_rewrites_neither_the_issues_plan_nor_its_rounds() {
         "the core reported {keys:?}"
     );
     block_on(store.commit(made)).expect("a commit");
-    // The store's own read connections, open already.
     let pool = store.read_pool();
     let positions = |table: &str| -> Vec<i64> {
         let sql = match table {
@@ -405,18 +381,15 @@ fn workflows_set_before_a_restart_are_read_after_it_and_a_projects_come_in_one_q
         synced("ankh", "13"),
         synced("quirm", "1"),
         set("ankh", "12", true, Some("build"), 1),
-        // The stage it stops after is kept with Auto off.
         set("ankh", "13", false, Some("plan"), 2),
         set("quirm", "1", true, None, 3),
     ]);
-    // A second set of ankh#12 replaces its row, and with no until clears its stop.
     events.push(vec![set("ankh", "12", false, None, 4)]);
     let (made, world) = made(events);
     assert_eq!(world.workflows.len(), 3, "{:?}", world.workflows);
     block_on(store.commit(made)).expect("a commit");
     drop(store);
 
-    // A daemon started again loads them, every project's, in its one load.
     let again = db.store("vimes");
     block_on(again.load()).expect("the pools connect");
     let mut conn = db.conn();
@@ -480,7 +453,6 @@ fn a_daemon_that_takes_a_claim_over_before_following_its_last_event_is_refused_u
         vec![channel(Channel::Lost)],
         vec![channel(Channel::Off)],
     ]);
-    // Both start on the empty store; vimes holds the project and writes it.
     block_on(carrot.load()).expect("a load");
     let first = block_on(vimes.claim(ankh.clone()))
         .expect("a claim")
@@ -488,9 +460,6 @@ fn a_daemon_that_takes_a_claim_over_before_following_its_last_event_is_refused_u
     block_on(vimes.commit(made[..1].to_vec())).expect("a commit under the claim");
     block_on(vimes.commit(made[1..2].to_vec())).expect("a commit under the claim");
 
-    // The claim lapses and carrot takes it over before its follower brings
-    // vimes's last event: what it would write rests on a stream it has not
-    // applied, so the commit keeps nothing and names the stream.
     db.run(
         "UPDATE temet_work.claims SET until = now() - interval '1 second'
          WHERE kind = 'project' AND key = 'ankh'",
@@ -525,7 +494,6 @@ fn a_daemon_that_takes_a_claim_over_before_following_its_last_event_is_refused_u
         "a stale commit cost the daemon its claim"
     );
 
-    // Loaded again, as the loop reloads after a commit fails, it lands on top.
     block_on(carrot.load()).expect("a load");
     block_on(carrot.commit(vec![behind])).expect("the commit after the load");
     let read = read_all(&carrot, Cursor::default());
@@ -555,7 +523,6 @@ fn a_commit_waits_on_a_stream_another_writer_holds_and_reads_its_number_after() 
         .expect("a free claim");
     block_on(carrot.commit(made[..1].to_vec())).expect("a commit under the claim");
 
-    // Another writer moves the stream on and holds its row until it commits.
     let mut hold = db.conn();
     db.rt
         .block_on(
@@ -571,8 +538,6 @@ fn a_commit_waits_on_a_stream_another_writer_holds_and_reads_its_number_after() 
         let carrot = carrot.clone();
         std::thread::spawn(move || block_on(carrot.commit(vec![next])))
     };
-    // Carrot's commit has read the stream at 1 when it waits for the row: only
-    // a lock taken before the check makes it read the number again after.
     let mut watch = db.conn();
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(4);
     loop {
@@ -650,9 +615,6 @@ fn a_step_written_on_an_issue_another_daemon_wrote_past_keeps_no_row() {
         vec![Event::StepStarted { step: started }],
         vec![Event::StepChanged { step: changed }],
     ]);
-    // Both start on the empty store; vimes writes the step, and carrot, which
-    // has not applied it, changes it: the steps row is written by the same
-    // statement as the event, behind the issue stream's number.
     block_on(carrot.load()).expect("a load");
     block_on(vimes.commit(made[..1].to_vec())).expect("the start");
     let refused = block_on(carrot.commit(made[1..].to_vec())).expect_err("a stale commit");
@@ -745,15 +707,11 @@ fn steps_survive_a_restart_and_a_projects_open_steps_come_in_one_query() {
             step: step("quirm", "1", 1, "plan"),
         },
     ]);
-    // A later batch ends, changes and loses steps, so their rows are written
-    // again.
     events.push(vec![
         Event::StepEnded { step: ended },
         Event::StepChanged { step: changed },
         Event::StepLost { step: lost },
     ]);
-    // The read of a session and the send of an outcome, which change no
-    // version, are written in the step's row too.
     let twelve = IssueId::new("ankh", "12");
     events.push(vec![
         Event::StepFeedback {
@@ -792,7 +750,6 @@ fn steps_survive_a_restart_and_a_projects_open_steps_come_in_one_query() {
     block_on(store.commit(made)).expect("a commit");
     drop(store);
 
-    // A daemon started again loads them, every project's, in its one load.
     let again = db.store("vimes");
     block_on(again.load()).expect("the pools connect");
     let mut conn = db.conn();
@@ -826,8 +783,6 @@ fn steps_survive_a_restart_and_a_projects_open_steps_come_in_one_query() {
             .collect::<Vec<_>>(),
         vec![("ankh#12".to_string(), 2), ("ankh#13".to_string(), 1)]
     );
-    // The columns beside the body say the same, and a project's open steps
-    // are one query on them.
     let rows: Vec<(String, i64, String)> = db
         .rt
         .block_on(
@@ -879,7 +834,6 @@ fn a_lease_survives_a_restart_and_its_holder_keeps_it_with_a_whole_term() {
             lease: lease("hub", "", Some(("pseudopolis", 7)), 1),
         },
     ]);
-    // A later batch gives one, so its row is written again with no holder.
     events.push(vec![Event::LeaseGiven {
         lease: lease("hub", "", None, 1),
     }]);
@@ -888,13 +842,10 @@ fn a_lease_survives_a_restart_and_its_holder_keeps_it_with_a_whole_term() {
     block_on(store.commit(made)).expect("a commit");
     drop(store);
 
-    // A daemon started again loads both, the given one with its epoch.
     let again = db.store("vimes");
     let kept = loaded(&again).expect("a load");
     assert_eq!(kept.client_leases, world.client_leases);
-    // The columns beside the body say the same.
     let mut conn = db.conn();
-    // Kind, key, machine, pid and epoch.
     type LeaseRow = (String, String, Option<String>, Option<i64>, i64);
     let rows: Vec<LeaseRow> = db
         .rt
@@ -930,9 +881,6 @@ fn a_lease_survives_a_restart_and_its_holder_keeps_it_with_a_whole_term() {
             ("hub".to_string(), String::new(), None, None, 1),
         ]
     );
-    // Its holder still holds it, with a whole term from the restart though
-    // the row's term passed long ago, and the given one goes to its next
-    // holder at the next epoch.
     let now = 1_764_780_000_000;
     let mut host = Host::new(kept, Vec::new());
     let take = |kind: &str, key: &str, machine: &str| Command::TakeLease {
@@ -977,7 +925,6 @@ fn a_steps_setup_an_agents_and_a_folders_read_back_and_older_rows_read_back_as_n
     let store = db.store("vimes");
     let twelve = IssueId::new("ankh", "12");
     let mut events = batches();
-    // The author starts with what the daemon keeps of its start.
     for e in events.iter_mut().flatten() {
         if let Event::AgentStarted {
             agent,
@@ -1065,8 +1012,6 @@ fn a_steps_setup_an_agents_and_a_folders_read_back_and_older_rows_read_back_as_n
             .as_deref(),
         Some("f01de70000000000000000000000000000000000")
     );
-    // Full texts accompany the events in the same batch, as the host's
-    // KeepTexts effect does; events alone contain only the immutable marks.
     for text in [
         "Walk the beat",
         "Find who rang the bell",
@@ -1087,9 +1032,7 @@ fn a_steps_setup_an_agents_and_a_folders_read_back_and_older_rows_read_back_as_n
     block_on(store.commit(made)).expect("a commit");
     assert_eq!(loaded(&store).expect("a load"), world);
 
-    // Rows written before the fields existed read back with none of them.
     let mut conn = db.conn();
-    // mike-keep: rust-sql-from-string each statement is a string literal of this array and takes no input
     for sql in [
         "UPDATE temet_work.steps SET body = body - 'brief' - 'runtime' - 'model' - 'effort'
             - 'session' - 'base' - 'issue_text' - 'corpus'",
@@ -1097,7 +1040,6 @@ fn a_steps_setup_an_agents_and_a_folders_read_back_and_older_rows_read_back_as_n
             - 'corpus'",
         "UPDATE temet_work.folders SET body = body - 'prepared_commit'",
     ] {
-        // mike-keep: rust-sql-from-string `sql` is one of the three literals above and takes no input
         db.rt
             .block_on(sqlx::raw_sql(sql).execute(&mut conn))
             .expect("the row is made old");

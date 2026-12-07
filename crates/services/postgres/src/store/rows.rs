@@ -1,7 +1,6 @@
-//! Where each kind of object is kept, and its body: the table, the row's kind
-//! and key (and round, for a review round), and the object's serde form as
-//! JSON. The match over [`ObjectKey`] is exhaustive, so a kind of object the
-//! core adds does not compile until it has a place.
+//! Where each kind of object is kept, and its body: the table, the row's kind and
+//! key (and round, for a review round), and the object's serde form as JSON, by an
+//! exhaustive match over [`ObjectKey`].
 
 use std::collections::BTreeMap;
 
@@ -124,7 +123,6 @@ pub(crate) fn place(key: &ObjectKey) -> Place {
             key: i.to_string(),
             round: Some(i64::from(*n)),
         },
-        // A key holds no space, so the row's `project key` splits at its last.
         ObjectKey::Record(p, kind, key) => Place {
             table: "records",
             kind: kind.clone(),
@@ -133,8 +131,6 @@ pub(crate) fn place(key: &ObjectKey) -> Place {
         },
         ObjectKey::RecordTop(p) => row("record_versions", p),
         ObjectKey::Text(p, key) => row("texts", format!("{p} {key}")),
-        // Keyed `project#key`: neither a project id nor a lease's key holds a
-        // `#`.
         ObjectKey::Lease(p, kind, key) => Place {
             table: "leases",
             kind: kind.clone(),
@@ -196,7 +192,6 @@ pub(crate) fn put(key: &ObjectKey, object: &Object) -> Result<(Place, String), S
         Object::HeldSince(v) => to(v)?,
         Object::Applied(v) => to(v)?,
         Object::Counters(v) => to(v)?,
-        // A map keyed by a pair is a list of pairs: JSON keys are text.
         Object::PlainModels(v) => to(&v.iter().collect::<Vec<_>>())?,
         Object::AsOf(v) => to(v)?,
         Object::Project(v) | Object::Gone(v) => to(v)?,

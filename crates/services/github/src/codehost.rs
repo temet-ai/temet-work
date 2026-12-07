@@ -1,20 +1,6 @@
-//! GitHub pull requests and their CI, through GitHub's REST API with
-//! temet-work's own client ([`crate::rest`]), in the daemon's process. A read is
-//! sent with the ETag of the last answer to it, so one of something unchanged
-//! comes back 304, costs no rate limit and is answered from memory; a merge is
-//! sent once. A pull request's checks are read only when the read asks for its
-//! CI, and the output of a failed job's failed steps is read once and kept
-//! ([`MOST_LOGS`]), since a finished job never changes. The token is
-//! `GITHUB_TOKEN` (or `GH_TOKEN`). Tests run against a fake of the API on a
-//! local socket; the live test reads a public repository and never writes.
-//!
-//! A project's `webhook_channel` is followed through [`crate::channel`]: a
-//! delivery about a pull request, a review or CI says which pull requests to
-//! read, and a push to the default branch says to read each one, for a
-//! conflict, at once and again once GitHub has worked it out ([`Deliveries`]).
-//!
-//! While `TEMET_WORK_SANDBOX` is set to anything but empty, as it is in every
-//! test run, the service that [`GitHub::default`] makes calls nothing.
+//! GitHub pull requests and their CI, through GitHub's REST API with temet-work's
+//! own client ([`crate::rest`]). A project's `webhook_channel` says which pull
+//! requests to read ([`Deliveries`]); in the sandbox it calls nothing.
 
 use crate::rest::{GITHUB, Kind, web_host};
 use crate::{Api, Channels};
@@ -100,11 +86,8 @@ pub const MOST_LOGS: usize = 64;
 /// See [`MOST_LOGS`].
 pub const MOST_LOG_BYTES: usize = 16 * 1024 * 1024;
 
-/// The output of the failed steps of each failed Actions job read, by
-/// repository and job, the newest [`MOST_LOGS`]. A job that has finished never
-/// changes, and a run started again runs as new jobs, so a log is read once
-/// however often `ci` is asked. A log that could not be read is not kept, and is
-/// asked for again the next time.
+/// The output of the failed steps of each failed Actions job read, by repository
+/// and job, the newest [`MOST_LOGS`]. A log that could not be read is not kept.
 #[derive(Default)]
 struct Logs {
     kept: BTreeMap<(String, u64), String>,
@@ -149,10 +132,9 @@ fn error(e: crate::rest::Error) -> CodeHostError {
     }
 }
 
-/// The merged pull request whose merge made `commit`, among the pull
-/// requests GitHub links to it (`listed`): the one whose merge commit it is,
-/// else the only merged one, as for each commit of a rebase merge; with its
-/// description. A list item has `merged_at`, not `merged`.
+/// The merged pull request whose merge made `commit`, among the pull requests
+/// GitHub links to it (`listed`): the one whose merge commit it is, else the only
+/// merged one; with its description.
 fn merged_by(listed: &Value, commit: &str) -> Option<PullOfCommit> {
     let merged: Vec<&Value> = listed
         .as_array()?
@@ -335,7 +317,6 @@ fn pull_of(p: &Value, checks: Option<Checks>) -> Result<Pull, CodeHostError> {
         number: number.to_string(),
         state,
         checks,
-        // Only `dirty` is a conflict; `unknown` means GitHub has not worked it out.
         conflicting: p.get("mergeable_state").and_then(Value::as_str) == Some("dirty"),
         draft: p.get("draft").and_then(Value::as_bool) == Some(true),
         branch: p
@@ -418,10 +399,9 @@ fn line_time(line: &str) -> Option<jiff::Timestamp> {
     line.split_once(' ')?.0.parse().ok()
 }
 
-/// The lines of `log` that the failed steps of `job` wrote: from the first
-/// line at or after a failed step's start to the last line in the second it
-/// ended, a line with no time going with the one before. The whole log when the
-/// job names no failed step with its times.
+/// The lines of `log` that the failed steps of `job` wrote, a line with no time
+/// going with the one before. The whole log when the job names no failed step with
+/// its times.
 fn failed_steps(job: &Value, log: &str) -> String {
     let time = |s: &Value, k: &str| -> Option<jiff::Timestamp> { s.get(k)?.as_str()?.parse().ok() };
     let windows: Vec<(jiff::Timestamp, jiff::Timestamp)> = job
@@ -454,12 +434,9 @@ fn failed_steps(job: &Value, log: &str) -> String {
     out
 }
 
-/// A repository's webhook deliveries, as the code-host part hears them: one
-/// about a pull request, a review or CI names the pull requests to read, or,
-/// when it names none (a status, or CI run from a fork), says to read each;
-/// so does a push to the default branch, which can bring a conflict that
-/// GitHub works out after the push, so it is also `base_moved`. Every
-/// other event is the tracker's, or nobody's.
+/// A repository's webhook deliveries, as the code-host part hears them: the pull
+/// requests a delivery names, or all of them when it names none or is a push to
+/// the default branch.
 pub struct Deliveries(Arc<Channels>);
 
 /// The name the code host follows a channel under.
@@ -496,7 +473,6 @@ impl Channel for Deliveries {
                 heard.every_pull = true;
                 heard.base_moved = true;
             } else if d.default_branch_ci && d.pulls.is_empty() {
-                // CI on the default branch itself concerns no pull request.
             } else if EVENTS.contains(&d.event.as_str()) {
                 if d.pulls.is_empty() {
                     heard.every_pull = true;
@@ -535,7 +511,6 @@ fn check_runs(runs: &[Value], statuses: &[Value]) -> Vec<CheckRun> {
             address: text(run, "/html_url").or_else(|| text(run, "/details_url")),
         });
     }
-    // A status an outside app reports has no log, and says what it can instead.
     for status in statuses {
         out.push(CheckRun {
             name: text(status, "/context").unwrap_or_else(|| "a check without a name".into()),
@@ -578,8 +553,6 @@ impl GitHub {
     ) -> Result<Vec<CheckRun>, CodeHostError> {
         let api = self.api()?;
         for run in &mut runs {
-            // Only a failing check that ran as an Actions job has a log to read,
-            // once: it is kept.
             let job = run
                 .address
                 .as_deref()
@@ -629,8 +602,6 @@ impl CodeHost for GitHub {
                     "no way to merge called {how}; squash, merge or rebase"
                 )));
             }
-            // With `sha`, GitHub merges only while the head is that commit, and
-            // answers 409 when it moved.
             let mut body = json!({ "merge_method": how });
             if let Some(head) = head {
                 body["sha"] = json!(head);
@@ -809,12 +780,10 @@ mod tests {
             .expect("a pull request");
         assert_eq!(found.number, "46");
         assert!(found.text.starts_with("## Summary"), "{}", found.text);
-        // A commit GitHub does not have is one no pull request made.
         assert_eq!(
             wait(gh.pull_of_commit("temet-ai/radar", crate::fixture::NO_COMMIT)),
             Ok(None)
         );
-        // A repository GitHub does not have is an error.
         assert!(matches!(
             wait(gh.pull_of_commit("no-such/repository", merge)),
             Err(CodeHostError::NotFound(_))
@@ -828,17 +797,14 @@ mod tests {
             })
         };
         let of = |items: Vec<Value>| merged_by(&Value::Array(items), "c0ffee").map(|p| p.number);
-        // The merged one whose merge commit it is, before any other.
         assert_eq!(
             of(vec![item(7, true, "beef"), item(8, true, "c0ffee")]).as_deref(),
             Some("8")
         );
-        // Else the only merged one, as for a commit of a rebase merge.
         assert_eq!(
             of(vec![item(7, false, "c0ffee"), item(8, true, "beef")]).as_deref(),
             Some("8")
         );
-        // Two merged, neither of whose merge commit it is, or none merged.
         assert_eq!(of(vec![item(7, true, "beef"), item(8, true, "f00d")]), None);
         assert_eq!(of(vec![item(7, false, "c0ffee")]), None);
         assert_eq!(of(Vec::new()), None);
@@ -991,7 +957,6 @@ mod tests {
                 )
             );
         }
-        // At a head, the merge holds GitHub to it.
         let head = "c".repeat(40);
         wait(gh.merge("temet-ai/radar", "46", "squash", Some(&head))).expect("merges");
         let sent = fake

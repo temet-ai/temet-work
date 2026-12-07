@@ -1,26 +1,6 @@
-//! tmux as a runner ([`::runner::Runner`]): each agent in a detached session of
-//! a tmux server of this daemon's own, on this machine.
-//!
-//! The server's socket is named from the daemon's event log
-//! (`temet-work-` and eight hex digits of an FNV-1a hash of its path), so two
-//! daemons on one machine have a server each, every session on it is this
-//! daemon's, and the same daemon started again with the same log finds its
-//! sessions again ([`socket_for`]). A person attaches with
-//! `tmux -L SOCKET attach -t SESSION`.
-//!
-//! tmux reports no agent's state, so a thread of the runner's own polls once
-//! a second ([`POLL_EVERY`]): one list of the server's sessions, then the
-//! screen of each, read by [`crate::screen::classify`]. A screen it cannot
-//! read is [`Status::Unknown`], never working. Each time a session's status
-//! leaves working its turn count goes up by one and is stored on the session
-//! ([`crate::server::TURNS`]), so it outlives a restart of the daemon. A
-//! session gone from the list, or whose program ended with its pane kept, is
-//! [`Status::Gone`]; tmux cannot tell a program lost to a signal from one that
-//! ended, so nothing is reported [`Status::Lost`], nor [`Status::Error`].
-//!
-//! While `TEMET_WORK_SANDBOX` is set to anything but empty, as it is in every
-//! test run, the runner reaches no tmux and every call fails, unless it was
-//! given a socket or a shell of its own ([`Tmux::socket`], [`Tmux::shell`]).
+//! tmux as a runner ([`::runner::Runner`]): each agent in a detached session of a
+//! tmux server of this daemon's own ([`socket_for`]), whose sessions a thread polls
+//! every [`POLL_EVERY`] and reads with [`crate::screen::classify`].
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
@@ -213,7 +193,6 @@ fn poll_with_clock(server: &Server, shared: &Mutex<Shared>, clock: impl Fn() -> 
         }
         match server.status(&session.name) {
             Ok(c) => read.push((session, status_of(c))),
-            // It ended between the list and the read: the next poll says so.
             Err(ServerError::NoSession) => {}
             Err(_) => read.push((session, Status::Unknown)),
         }
@@ -303,7 +282,7 @@ fn poll_with_clock(server: &Server, shared: &Mutex<Shared>, clock: impl Fn() -> 
 
 impl Tmux {
     /// Gives this runner another id, as a second adapter over the same code
-    /// with its own shell does (an AgentCore runner, #286).
+    /// with its own shell does.
     #[must_use]
     pub fn id(mut self, id: &'static str) -> Self {
         self.id = id;
@@ -366,13 +345,9 @@ impl Tmux {
     /// The server this runner uses.
     pub fn server(&self) -> Server {
         let socket = self.socket_name();
-        // With no log to put them beside, scripts go in the user's own runtime
-        // folder when there is one, else the temporary folder, which is the
-        // user's own on macOS; `Server` refuses a folder it cannot make its own.
         let scripts = self.scripts.clone().unwrap_or_else(|| {
             std::env::var_os("XDG_RUNTIME_DIR")
                 .map(PathBuf::from)
-                // mike-keep: rust-temp-dir the server writes a script only in a real folder whose mode it could set to 0700, which only its owner can, so a folder another user made there fails the start
                 .unwrap_or_else(std::env::temp_dir)
                 .join(format!("{socket}-scripts"))
         });
@@ -573,11 +548,9 @@ impl Runner for Tmux {
         exec_outcome(program, limit, result)
     }
 
-    /// Reads the screen first: at a prompt nothing is typed. With
-    /// `only_if_idle`, a screen in a turn, or one the runner cannot read, is
-    /// refused as busy, since it may be a prompt the runner does not know.
-    /// tmux waits for no turn after the Enter, so whether one started is
-    /// [`Delivery::Unknown`] and the caller reads the input box again.
+    /// Reads the screen first: at a prompt nothing is typed, and with `only_if_idle` a
+    /// screen in a turn or one it cannot read is refused as busy. Whether a turn
+    /// started is [`Delivery::Unknown`].
     fn send(
         &self,
         terminal: &TerminalId,
@@ -823,7 +796,6 @@ mod tests {
         ));
         let b = Tmux::default().log(Path::new("/tmp/second/events.jsonl"));
         assert_ne!(a.socket_name(), b.socket_name());
-        // A changed hash fails here: a daemon would lose its sessions.
         assert_eq!(a.socket_name(), "temet-work-56c026ee");
         assert_eq!(fnv1a(b"a"), 0xe40c_292c, "FNV-1a's published value");
         assert_eq!(Tmux::default().socket_name(), "temet-work");
@@ -967,7 +939,6 @@ mod tests {
             tmux.screen("author-1-1").as_deref(),
             Some("❯ \nfix it\nand test it\n")
         );
-        // An Enter on its own, for text a send left in the box: one key, no text.
         assert_eq!(runner.enter(&t), Ok(()));
         let calls = tmux.calls();
         let last = calls.last().expect("a call");

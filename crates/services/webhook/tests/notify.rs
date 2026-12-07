@@ -214,7 +214,6 @@ fn an_answer_that_is_not_a_success_fails_by_its_status_and_a_closed_port_by_its_
 
 #[test]
 fn an_attempt_with_no_answer_in_time_fails_as_a_timeout() {
-    // A listener that takes the connection and never answers.
     let socket = TcpListener::bind("127.0.0.1:0").expect("bind");
     let address = format!("http://{}/hook", socket.local_addr().expect("address"));
     std::thread::spawn(move || {

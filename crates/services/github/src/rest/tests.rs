@@ -350,8 +350,6 @@ fn a_list_that_changes_while_it_is_read_is_read_again_then_refused() {
         "link".to_string(),
         format!("<{}{}>; rel=\"next\"", fake.base, page(2)),
     )];
-    // The first page changes after each read of it, as when an issue closes
-    // between pages.
     let turns: Vec<Reply> = (0..10)
         .map(|n| Reply::Json(200, json!([{"n": 1}, {"turn": n}]), next.clone()))
         .collect();
@@ -359,7 +357,6 @@ fn a_list_that_changes_while_it_is_read_is_read_again_then_refused() {
     fake.json(&page(2), json!([{"n": 3}]));
     let refused = wait(fake.api().list(&page(1), None, 100)).expect_err("never still");
     assert_eq!(refused.kind, Kind::Changed);
-    // Steady after one change: the second read stands.
     let still = Fake::new();
     let next = vec![(
         "link".to_string(),
@@ -555,8 +552,6 @@ fn closes_idle_connections() -> (String, Arc<Mutex<usize>>) {
                         break;
                     }
                 }
-                // One answer on a kept-alive connection, which is closed a moment
-                // later while the client is idle.
                 let body = r#"{"n":1}"#;
                 let mut out = stream.try_clone().expect("clone");
                 let _ = write!(
@@ -578,7 +573,6 @@ fn a_kept_alive_connection_closed_while_idle_is_not_used_again() {
     let (base, taken) = closes_idle_connections();
     let api = Api::new(&base, None).expect("api");
     assert_eq!(wait(api.get("/a")), Ok(json!({"n": 1})));
-    // Idle, as between two syncs, while the far end closes the connection.
     std::thread::sleep(std::time::Duration::from_millis(300));
     assert_eq!(
         wait(api.get("/b")),
@@ -702,8 +696,6 @@ fn a_later_answer_never_shortens_a_hold() {
     let (api, clock) = on_clock(&fake);
     wait(api.get("/repos/ankh-morpork/watch/issues")).expect_err("limited");
 
-    // A request already in flight comes back with a secondary limit, which
-    // alone would hold the token for a minute.
     set(&clock, T + 1_000);
     api.hold_after(&Answer {
         status: StatusCode::FORBIDDEN,

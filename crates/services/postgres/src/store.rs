@@ -1,15 +1,6 @@
-//! PostgreSQL as the store part's [`Store`]: [`PgStore`] commits each run of
-//! batches in one statement, loads every object in one, reads events after a
-//! cursor, follows them through `LISTEN`, and takes, renews and checks claims.
-//!
-//! A store holds three connection pools, each with timeouts of its own: two
-//! connections for commits, claims and renewals (5 s to get one, 5 s per
-//! statement and per transaction), four for reads (3 s, 15 s and 15 s), and
-//! one for following, which never opens a transaction. That is seven a daemon,
-//! so eight daemons stay under PostgreSQL's default of 100.
-//!
-//! Every call runs on the tokio runtime the store was opened on, so a caller
-//! on any executor can await it.
+//! PostgreSQL as the store part's [`Store`]: [`PgStore`] commits batches, loads
+//! objects, reads events after a cursor, follows them through `LISTEN`, and takes,
+//! renews and checks claims, over three connection pools.
 
 mod follow;
 pub mod migrate;
@@ -190,8 +181,6 @@ impl Params {
                         .map_err(|e| StoreError(format!("an event did not encode: {e}")))?,
                 );
             }
-            // The objects take the place of the batch's last event; one changed
-            // by a batch with none has no event.
             let last = i64::try_from(p.bodies.len()).unwrap_or(i64::MAX);
             for key in &b.changes.removed {
                 p.put.remove(key);
@@ -266,10 +255,9 @@ impl PgStore {
         Ok(out)
     }
 
-    /// Keeps `now` as a sample, lets go of those an hour old but the newest of
-    /// them, and gives the oldest kept, the one the figures count from, and
-    /// how many minutes ago it was taken. With no earlier sample it is an
-    /// empty one, and no minutes: the counts since PostgreSQL last reset them.
+    /// Keeps `now` as a sample, drops those an hour old but the newest, and gives the
+    /// oldest kept and how many minutes ago it was taken; with no earlier sample, an
+    /// empty one and no minutes.
     fn base(&self, now: &Costs) -> (Costs, Option<u64>) {
         let at = Instant::now();
         let mut samples = self.0.samples.lock().unwrap_or_else(|e| e.into_inner());
@@ -380,7 +368,6 @@ impl PgStore {
             }
             match followed(&r, position)? {
                 Ok(f) => events.push(f),
-                // A reader stops in front of an event it cannot read.
                 Err(u) => unread = Some(u),
             }
         }
@@ -465,10 +452,7 @@ fn commit_query(
         put.4.push(body);
         put.5.push(*ev);
     }
-    // The parts' kept answers go in `facts` under their kind, after `kept `.
     let mut del = (vec![], vec![], vec![], vec![]);
-    // One statement may write a row once, so each kept answer goes in its
-    // last version across the batches.
     let mut facts = std::collections::BTreeMap::new();
     for f in batches.iter().flat_map(|b| &b.facts) {
         facts.insert((format!("{KEPT}{}", f.kind), f.key.clone()), f.body.clone());
@@ -562,8 +546,6 @@ fn numbered(text: &str) -> Option<(Stream, u64)> {
     Some((Stream::parse(kind, key)?, n.parse().ok()?))
 }
 
-/// The objects, and the done issues held out, of rows of (tbl, kind, key, n,
-/// body) as `load.sql` and `issue.sql` give them.
 /// The rows a history read asks for: one more than a page holds, so
 /// [`Paged::of`] knows whether another follows.
 const PAGE_LIMIT: i64 = PAGE_ROWS as i64 + 1;
@@ -666,7 +648,6 @@ fn cost_lines(base: &Costs, now: &Costs, minutes: Option<u64>) -> Vec<String> {
         .iter()
         .filter_map(|(id, (calls, ms, text))| {
             let (c0, m0) = base.get(id).map_or((0, 0.0), |(c, m, _)| (*c, *m));
-            // Counts that went down were reset: the whole count is since then.
             let (c, m) = if *calls < c0 {
                 (*calls, *ms)
             } else {
@@ -742,8 +723,6 @@ impl Store for PgStore {
                 |window: u64| i64::try_from(keep.now_ms.saturating_sub(window)).unwrap_or(0);
             let mut pruned = Pruned::default();
             let mut streams = BTreeSet::new();
-            // Each run deletes up to a thousand rows in a transaction of its
-            // own, so no lock is held for long.
             loop {
                 me.sent();
                 let rows = sqlx::query(sql::PRUNE_AGENT_CHANGES)
@@ -776,9 +755,6 @@ impl Store for PgStore {
                 }
             }
             if !streams.is_empty() {
-                // A notification without a transaction moves no follower on;
-                // it tells a reader that keeps what it read of a stream that
-                // some of it is gone.
                 let notes: Vec<String> = streams
                     .into_iter()
                     .map(|s| serde_json::json!({"stream": s, "pruned": true}).to_string())
@@ -796,8 +772,6 @@ impl Store for PgStore {
     fn import(&self, batches: Vec<Batch>) -> Call<'_, Result<(), StoreError>> {
         let me = self.clone();
         self.spawn(async move {
-            // One connection of its own, with room for a long history: the
-            // whole import is one transaction, so a failure keeps nothing.
             let options = me.0.options.clone().options([
                 ("statement_timeout", "10min"),
                 ("transaction_timeout", "30min"),
@@ -819,7 +793,6 @@ impl Store for PgStore {
                 ));
             }
             let none = BTreeMap::new();
-            // Each batch rests on the streams as the ones before it left them.
             let mut seen = BTreeMap::new();
             for batch in batches {
                 me.sent();
@@ -858,8 +831,7 @@ impl Store for PgStore {
                 Ok(now) => {
                     let (base, minutes) = me.base(&now);
                     out.extend(cost_lines(&base, &now, minutes));
-                } // Before any sample: the counts since PostgreSQL last reset
-                  // them, which the heading says.
+                }
             }
             Ok(out)
         })
@@ -903,17 +875,11 @@ impl Store for PgStore {
                 let notes: Option<Vec<String>> = row.try_get("notes").unwrap_or_default();
                 if let Some(notes) = notes.filter(|n| !n.is_empty()) {
                     me.sent();
-                    // The batches are kept whether or not this reaches the
-                    // followers: one that misses it reads these events from
-                    // its cursor at the next notification it hears.
                     let _ = sqlx::query(sql::NOTIFY)
                         .bind(notes)
                         .execute(&me.0.pools.write)
                         .await;
                 }
-                // The commit is kept whatever this reads: a number it cannot
-                // read leaves that stream where it was, so the next commit of
-                // it is refused as stale and the reload that follows reads it.
                 saw(&mut me.seen(), last_seqs(&row));
                 return Ok(());
             }
@@ -928,7 +894,6 @@ impl Store for PgStore {
             let Some(first) = lost.unwrap_or_default().into_iter().next() else {
                 let texts: Option<Vec<String>> = row.try_get("stale").map_err(db("committing"))?;
                 let texts = texts.unwrap_or_default();
-                // Each `kind key seq expected`.
                 let behind: Vec<(Stream, u64, u64)> = texts
                     .iter()
                     .filter_map(|t| {
@@ -1274,7 +1239,6 @@ impl Store for PgStore {
                 kept.push(claim_row(&r, on)?);
             }
             let mut mine = me.held();
-            // A claim taken while the renewal ran was not in it, and stays.
             mine.retain(|on, _| !held.contains_key(on) || kept.iter().any(|c| &c.on == on));
             Ok(kept)
         })

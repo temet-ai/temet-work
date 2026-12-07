@@ -1,15 +1,6 @@
-//! The tmux commands a runner needs, on one tmux server, through a [`Shell`].
-//! Every call is `tmux -L SOCKET -f /dev/null ...`: a server of temet-work's
-//! own, which keeps a person's own sessions out of every list and stop, and
-//! never reads the person's `~/.tmux.conf`, whose options would change what a
-//! pane does when its program ends and what its screen shows. Each tmux call
-//! runs with its environment cleared ([`crate::shell::KEPT`]), so the server's
-//! environment never holds the daemon's tokens.
-//!
-//! A program and its environment reach a pane through a script file, never
-//! through tmux's command line ([`Server::start`]). Nothing here names a runner
-//! type: another runner that reaches a shell some other way uses the same
-//! calls.
+//! The tmux commands a runner needs, through a [`Shell`]: every call is
+//! `tmux -L SOCKET -f /dev/null ...` with its environment cleared
+//! ([`crate::shell::KEPT`]), and a program reaches a pane through a script file.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -204,17 +195,12 @@ impl Server {
             .mode(0o700)
             .create(&self.scripts)
             .map_err(failed)?;
-        // The folder must be a folder of this user's: a symlink is refused, and
-        // only the folder's owner can set its mode, so a folder another user
-        // made in a shared place fails here and no script is written in it.
         let real = std::fs::symlink_metadata(&self.scripts).map_err(failed)?;
         if !real.file_type().is_dir() {
             return Err(failed(std::io::Error::other("it is not a folder")));
         }
         std::fs::set_permissions(&self.scripts, std::fs::Permissions::from_mode(0o700))
             .map_err(failed)?;
-        // A script of this name is another start's, whose pane may not have read
-        // it yet: the name is taken, and that script is left as it is.
         let path = self.script_path(name);
         let mut file = std::fs::OpenOptions::new()
             .write(true)
@@ -229,13 +215,9 @@ impl Server {
         Ok(path)
     }
 
-    /// Starts `argv` with `env` added in a new detached session `name`, in
-    /// `cwd`, labelled with `labels`. The program and its environment go in a
-    /// script file of mode 0600 that the pane's `sh` removes as it reads it,
-    /// so no tmux command line holds them. The labels and the turn count are
-    /// set in the same tmux call that makes the session. A start that fails
-    /// removes its script, which is its own: a name whose script is already
-    /// there is [`ServerError::Taken`] before anything is written.
+    /// Starts `argv` with `env` added in a new detached session `name`, in `cwd`,
+    /// labelled with `labels`, through a script file of mode 0600 that the pane's `sh`
+    /// removes. A name whose script is already there is [`ServerError::Taken`].
     pub fn start(
         &self,
         name: &str,
@@ -404,10 +386,8 @@ impl Server {
         .map(|_| ())
     }
 
-    /// Removes each start script whose session `keep` does not name, as one
-    /// left by a daemon that ended between writing it and its pane reading it.
-    /// `keep` is asked for each script as it is found, so a caller can name a
-    /// session whose start began after its list of sessions was read.
+    /// Removes each start script whose session `keep` does not name, asking `keep` for
+    /// each script as it is found.
     pub fn sweep(&self, keep: impl Fn(&str) -> bool) {
         let Ok(entries) = std::fs::read_dir(&self.scripts) else {
             return;
@@ -429,7 +409,6 @@ mod tests {
     use crate::emulated::Emulated;
 
     fn folder(name: &str) -> PathBuf {
-        // mike-keep: rust-temp-dir a test's scripts folder; Server::write_script refuses one that is a symlink or whose mode it cannot set, which a folder another user made is
         let dir = std::env::temp_dir().join(format!("tmux-server-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         dir
@@ -541,8 +520,6 @@ mod tests {
         start().expect("start");
         let script = server.script_path("a-1");
         let written = std::fs::read_to_string(&script).expect("its script");
-        // Its pane has not read its script yet: a second start of the name is
-        // taken, and leaves that script as it was.
         let again = server.start(
             "a-1",
             Path::new("/srv"),
@@ -552,8 +529,6 @@ mod tests {
         );
         assert_eq!(again, Err(ServerError::Taken));
         assert_eq!(std::fs::read_to_string(&script).ok(), Some(written));
-        // Its pane has read it: tmux finds the name taken, and the second
-        // start's own script goes.
         std::fs::remove_file(&script).expect("read by its pane");
         assert_eq!(start(), Err(ServerError::Taken));
         assert!(!script.exists());

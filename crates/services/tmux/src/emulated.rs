@@ -1,8 +1,5 @@
-//! A [`Shell`] that answers the tmux commands [`crate::server::Server`] sends
-//! from memory and runs nothing: for tests, here and in other crates, that
-//! need a tmux runner without tmux. A session's screen shows what was pasted
-//! into it, or the screen a test set. A program run to its end exits 0, but
-//! `false`, which exits 1.
+//! A [`Shell`] that answers the tmux commands [`crate::server::Server`] sends from
+//! memory and runs nothing, for tests that need a tmux runner without tmux.
 
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, PoisonError};
@@ -222,7 +219,6 @@ impl Shell for Emulated {
         if call.argv.get(1).is_some_and(|a| a == "-V") {
             return Ok(ran(0, "tmux 3.8\n", ""));
         }
-        // tmux -L SOCKET -f /dev/null COMMAND ... [; COMMAND ...]
         let rest = call.argv.get(5..).unwrap_or_default();
         let mut last = ran(0, "", "");
         for args in rest.split(|a| a == ";") {

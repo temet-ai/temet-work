@@ -32,8 +32,6 @@ fn a_store_with_a_thousand_done_issues_loads_the_same_work_as_one_with_none() {
         store::history::import_batches(&done_history(1_700_000_000_000), Default::default());
     block_on(store.import(batches)).expect("an import");
     let before = work(&store);
-    // A thousand more done issues, each with the done issue's agents, plan,
-    // decisions and notes copied onto it, in one statement per table.
     db.run(
         "INSERT INTO temet_work.issues (key, body, updated_at)
          SELECT 'ankh#' || g, jsonb_set(body, '{issue,key}', to_jsonb(g::text)), now()

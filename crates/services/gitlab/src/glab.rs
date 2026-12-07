@@ -1,9 +1,6 @@
-//! Running `glab`, for the code host and the tracker alike: one way to run it,
-//! one way to name a project in an API path, one way to read the host, and one
-//! way to read what `glab` said went wrong.
-//!
-//! While `TEMET_WORK_SANDBOX` is set to anything but empty, as it is in every
-//! test run, the real transport runs nothing.
+//! Running `glab`, for the code host and the tracker alike: running it, naming a
+//! project in an API path, reading the host and reading its errors. In the sandbox
+//! the real transport runs nothing.
 
 /// Runs `glab` with arguments and returns what it printed.
 pub trait Transport: Send {
@@ -78,7 +75,6 @@ pub enum Failure {
 /// "unauthorized" is denied; anything else is other.
 pub fn classify(e: String) -> Failure {
     let lower = e.to_lowercase();
-    // A status stands alone: a number inside a URL is not one.
     let status = |code: &str| {
         lower
             .split_whitespace()

@@ -1,13 +1,6 @@
-//! What Codex's input box shows, from its screen's text: its check for the
-//! runner part, before and after the daemon types into an agent
+//! What Codex's input box shows, from its screen's text: the last line that starts
+//! with `›`, or a dialog when a numbered option follows that mark
 //! ([`::harness::Harness::input_check`]).
-//!
-//! Codex draws its input box as a line that starts with `›`, with a line or
-//! two of status under it and no rules. A dialog that offers a choice marks
-//! its first option with the same `›`, followed by the option's number, so a
-//! numbered line under the mark, with a dialog's words, is a dialog. The
-//! conversation's earlier prompts also start with `›`: the box is the last
-//! such line.
 
 use ::harness::input::{InputBox, after_mark, bottom, lines, shows_any};
 

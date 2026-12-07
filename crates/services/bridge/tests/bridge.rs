@@ -1,7 +1,5 @@
 //! The bridges against the example extensions in `tests/ext/`: `nobby`, a
-//! runtime, and `colon`, a runner, both Python 3 with the standard library
-//! only. The family contracts through the bridges are run by the conformance
-//! crate (`crates/conformance/tests/bridge.rs`).
+//! runtime, and `colon`, a runner.
 
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
@@ -125,7 +123,6 @@ fn a_line_that_is_not_json_rpc_is_skipped_and_the_next_answer_still_arrives() {
 
 #[test]
 fn a_child_that_exits_is_started_again_on_the_next_call() {
-    // discover, takes and takes_session_id, then it exits.
     let nobby = bridge::harness::start("nobby", nobby(&["--exit-after", "3"])).expect("starts");
     let deadline = Instant::now() + Duration::from_secs(5);
     while nobby.rpc().running() && Instant::now() < deadline {
@@ -172,8 +169,6 @@ fn start(item: &str) -> Start {
             argv: vec!["cat".into()],
             env: Vec::new(),
         },
-        // cat writes nothing where it starts; the crate's own folder is one
-        // no other user makes.
         cwd: PathBuf::from(env!("CARGO_MANIFEST_DIR")),
         labels: [("item".to_string(), item.to_string())].into(),
         machine: None,
@@ -231,7 +226,6 @@ fn until_stopped(colon: &bridge::runner::Bridged) {
 
 #[test]
 fn a_terminal_started_just_before_its_program_exits_is_lost_and_the_poll_starts_nothing() {
-    // discover and start, then it exits, before any poll saw the terminal.
     let colon = bridge::runner::start("colon", colon(&["--exit-after", "2"])).expect("starts");
     let t = colon.start(&start("watch#14")).expect("a terminal");
     until_stopped(&colon);
@@ -252,7 +246,6 @@ fn a_terminal_started_just_before_its_program_exits_is_lost_and_the_poll_starts_
         "{:?}",
         feed.problem()
     );
-    // The new program, with the same --exit-after, answers follow.
     colon.follow().expect("follow starts it again");
 }
 
@@ -267,7 +260,6 @@ fn lost(feed: &std::sync::Arc<dyn runner::Feed>) -> Vec<TerminalId> {
 
 #[test]
 fn a_program_that_exits_during_a_poll_is_not_started_again_and_its_terminals_are_lost() {
-    // discover, start and the poll's updates, then it exits before the list.
     let colon = bridge::runner::start("colon", colon(&["--exit-after", "3"])).expect("starts");
     let t = colon.start(&start("watch#15")).expect("a terminal");
     let feed = colon.feed();
@@ -286,8 +278,6 @@ fn a_program_that_exits_during_a_poll_is_not_started_again_and_its_terminals_are
 
 #[test]
 fn a_terminal_of_a_program_started_since_is_not_lost_with_the_old_ones() {
-    // Each program answers two requests: the first discover and start, the
-    // second a start and one poll's updates.
     let colon = bridge::runner::start("colon", colon(&["--exit-after", "2"])).expect("starts");
     let old = colon.start(&start("watch#16")).expect("a terminal");
     until_stopped(&colon);
@@ -313,10 +303,6 @@ fn a_terminal_of_a_program_started_since_is_not_lost_with_the_old_ones() {
 
 #[test]
 fn a_terminal_started_while_a_poll_waits_for_the_list_is_kept() {
-    // discover, the poll's four calls and the start, then it exits. colon
-    // makes its list when asked and holds it back until it has answered the
-    // next request, or 300 ms: a start sent while the poll waits for the list
-    // is answered before it, and the list lacks its terminal.
     let colon = bridge::runner::start(
         "colon",
         colon(&["--hold-listed", "300", "--exit-after", "6"]),
@@ -358,8 +344,6 @@ fn a_program_run_to_its_end_does_not_read_the_runners_input() {
 
 #[test]
 fn a_runner_child_that_exits_reports_its_terminals_lost() {
-    // discover, start and one poll's four calls, then it exits. Nothing
-    // follows, so no thread polls between them.
     let colon = bridge::runner::start("colon", colon(&["--exit-after", "6"])).expect("starts");
     let t = colon.start(&start("watch#13")).expect("a terminal");
     colon.poll();

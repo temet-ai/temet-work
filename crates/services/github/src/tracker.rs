@@ -1,15 +1,6 @@
-//! GitHub issues and milestones, through GitHub's REST API with temet-work's
-//! own client ([`crate::rest`]), in the daemon's process. A read is sent with the
-//! ETag of the last answer to it, so one of something unchanged comes back 304,
-//! costs no rate limit and is answered from memory; a write is sent once. The
-//! token is `GITHUB_TOKEN` (or `GH_TOKEN`). Tests run against a fake of the API
-//! on a local socket; the live test reads a public repository and never writes.
-//!
-//! A project's `webhook_channel` is followed through [`crate::channel`]: an
-//! `issues`, `issue_dependencies`, `milestone` or `label` delivery says to sync it ([`Deliveries`]).
-//!
-//! While `TEMET_WORK_SANDBOX` is set to anything but empty, as it is in every
-//! test run, the service that [`GitHub::default`] makes calls nothing.
+//! GitHub issues and milestones, through GitHub's REST API with temet-work's own
+//! client ([`crate::rest`]). A project's `webhook_channel` says when to sync it
+//! ([`Deliveries`]); in the sandbox it calls nothing.
 
 use std::sync::Arc;
 
@@ -152,10 +143,9 @@ fn issue_of(i: &Value) -> Option<TrackedIssue> {
     })
 }
 
-/// The issues GitHub links `issue` of `project` as blocked by, as keys: the
-/// number of one of `project`'s own, `owner/repo#N` for another repository's.
-/// The list is asked for only when the issue's summary counts any, so a sync
-/// sends no more than its issue list for an issue blocked by nothing.
+/// The issues GitHub links `issue` of `project` as blocked by, as keys: the number
+/// of one of `project`'s own, `owner/repo#N` for another repository's. Asked for
+/// only when the issue's summary counts any.
 async fn blocked_by(
     api: &Calls,
     project: &str,
@@ -213,7 +203,6 @@ fn milestone_of(m: &Value) -> TrackedMilestone {
             .unwrap_or_default()
             .to_string(),
         open: m.get("open_issues").and_then(Value::as_u64).unwrap_or(0),
-        // GitHub gives a time (`2026-12-12T08:00:00Z`); the date is its day.
         due: m
             .get("due_on")
             .and_then(Value::as_str)
@@ -223,10 +212,8 @@ fn milestone_of(m: &Value) -> TrackedMilestone {
     }
 }
 
-/// A repository's webhook deliveries, as the tracker part hears them: an
-/// `issues`, `issue_dependencies`, `milestone` or `label` delivery says its
-/// issues, the links between them or its milestones changed. Every other event
-/// is the code host's, or nobody's.
+/// A repository's webhook deliveries, as the tracker part hears them: an `issues`,
+/// `issue_dependencies`, `milestone` or `label` delivery says to sync.
 pub struct Deliveries(Arc<Channels>);
 
 /// The name the tracker follows a channel under.
@@ -299,7 +286,6 @@ impl Tracker for GitHub {
                     LIMIT,
                 )
                 .await?;
-            // A list cut short at the limit would read as issues closed.
             if listed.len() >= LIMIT {
                 return Err(TrackerError::Other(format!(
                     "{project} has {LIMIT} or more open issues and pull requests; temet-work \
@@ -342,8 +328,6 @@ impl Tracker for GitHub {
 
     fn closed<'a>(&'a self, project: &'a str, key: &'a str) -> Call<'a, bool> {
         Box::pin(async move {
-            // The issues API answers for a pull request's number too, closed once
-            // it has merged.
             let issue = self
                 .api()?
                 .get(&format!("/repos/{project}/issues/{key}"))
@@ -360,7 +344,6 @@ impl Tracker for GitHub {
 
     fn issue<'a>(&'a self, project: &'a str, key: &'a str) -> Call<'a, Option<TrackedIssue>> {
         Box::pin(async move {
-            // A pull request's number reads as an issue too, and is none.
             let api = self.api()?;
             let issue = api.get(&format!("/repos/{project}/issues/{key}")).await?;
             let Some(mut read) = issue_of(&issue) else {
@@ -383,11 +366,7 @@ impl Tracker for GitHub {
         })
     }
 
-    /// Closing an issue already closed, as a pull request that said "Closes #N"
-    /// closes it on merge, is not an error. A close sent while GitHub is closing
-    /// the issue itself can still be refused, as it was with a 422 on 1 Dec
-    /// 2026; the tracker part then asks `closed` and counts a closed issue as
-    /// done.
+    /// Closes an issue. Closing an issue already closed is not an error.
     fn close<'a>(&'a self, project: &'a str, key: &'a str) -> Call<'a, ()> {
         Box::pin(async move {
             self.api()?
@@ -430,10 +409,8 @@ impl Tracker for GitHub {
         true
     }
 
-    /// GitHub links an issue as blocked by another by the blocking issue's
-    /// numeric id, not its number, so that issue is read first. GitHub
-    /// refuses a link it has already with a 422 ("Target issue has already
-    /// been taken"); the issue's blocked-by list then says whether it has it.
+    /// Links an issue as blocked by another, reading the blocking issue first for its
+    /// numeric id. A link GitHub already has is not an error.
     fn block<'a>(&'a self, project: &'a str, key: &'a str, on: &'a str) -> Call<'a, ()> {
         Box::pin(async move {
             let api = self.api()?;
@@ -477,7 +454,6 @@ impl Tracker for GitHub {
         Box::pin(async move {
             let api = self.api()?;
             let mut issue = json!({ "title": title, "body": body });
-            // GitHub files an issue in a milestone by its number.
             if let Some(m) = milestone {
                 let listed = api
                     .all(
@@ -506,7 +482,6 @@ impl Tracker for GitHub {
                 title: title.to_string(),
                 body: body.to_string(),
                 milestone: milestone.map(String::from),
-                // A new issue is blocked by nothing until a link is added.
                 depends_on: Vec::new(),
                 order: number,
                 closed: false,
@@ -713,7 +688,6 @@ mod tests {
             .expect("read")
             .expect("an issue");
         assert_eq!(read.depends_on, oil.depends_on);
-        // Only the issue whose summary counts links has its list asked for.
         let asked: Vec<String> = fake
             .seen()
             .into_iter()
@@ -792,7 +766,6 @@ mod tests {
             Some("Slack sign-in rework"),
         ))
         .expect("created");
-        // A Depends on line in its text links nothing.
         assert_eq!(
             (
                 created.key.as_str(),
@@ -839,12 +812,10 @@ mod tests {
                 json!({ "issue_id": blocking_id })
             )
         );
-        // The same repository's issue may be named as owner/repo#N too.
         assert_eq!(
             wait(gh.block("temet-ai/radar", "44", "temet-ai/radar#12")),
             Ok(())
         );
-        // A link GitHub has already is refused with a 422, and counts as made.
         assert_eq!(wait(gh.block("temet-ai/radar", "44", "43")), Ok(()));
         let statuses: Vec<u16> = fake
             .seen()
@@ -858,7 +829,6 @@ mod tests {
             .expect("read")
             .expect("an issue");
         assert_eq!(read.depends_on, ["43", "12"]);
-        // GitHub refusing the link, and an issue it has none of, are errors.
         assert!(matches!(
             wait(gh.block("temet-ai/radar", "19", "43")),
             Err(TrackerError::Denied(_))
@@ -943,7 +913,6 @@ mod tests {
     fn a_call_from_one_of_the_daemons_work_threads_is_answered() {
         let fake = Fake::new();
         let gh = fake.github();
-        // The daemon's runtime, as temet-workd builds it.
         let runtime = tokio::runtime::Builder::new_multi_thread()
             .enable_time()
             .build()

@@ -1,32 +1,6 @@
 //! Codex sessions: `codex --approve-for-me [--model M] [-c
-//! model_reasoning_effort=E] TASK` starts an interactive session with the task
-//! as its first prompt. The effort is one of `minimal`, `low`, `medium`, `high`
-//! and `xhigh` (decision 124).
-//!
-//! Agents run unattended, as Claude's do under auto mode. For `permission`
-//! `auto`, the default, `--approve-for-me` keeps Codex's workspace-write sandbox
-//! and routes approval requests through its automatic review, so an agent never
-//! stops at a prompt nobody answers and is still not unsandboxed. The other
-//! `permission` values map to Codex's sandbox and approval policy
-//! ([`Codex::permission`]); `docs/settings.md` lists them.
-//!
-//! It is not the default runtime: a group's agent names it, such as `runtime =
-//! "codex"` for reviewers. Like the other runtimes it passes on the daemon's
-//! proxy variables and code-host sign-in (`::harness::PASSED_ON`). Codex's own
-//! sign-in stays in `~/.codex` and is not copied.
-//!
-//! An agent under an account the machine file declares runs with `CODEX_HOME`
-//! set to the account's folder, where the person signed in with `CODEX_HOME`
-//! set ([`Codex::account_var`]). Codex asks whether to trust a folder the
-//! first time it runs there, so for such an agent [`Codex::trust`] writes
-//! `[projects."PATH"] trust_level = "trusted"` into `config.toml` in that
-//! folder. An agent on the daemon's own sign-in is not trusted that way:
-//! `~/.codex/config.toml` is the person's own file, which temet-work does not
-//! write. `codex login status` says whether the folder is signed in
-//! ([`Codex::signed_in`]).
-//!
-//! [`Codex::usage`] reads an agent's context and usage from its session's
-//! rollout file ([`usage`]).
+//! model_reasoning_effort=E] TASK` starts an interactive session with the task as
+//! its first prompt, and [`Codex::usage`] reads its context and usage ([`usage`]).
 
 use std::path::Path;
 
@@ -44,9 +18,7 @@ pub const EFFORTS: [&str; 5] = ["minimal", "low", "medium", "high", "xhigh"];
 
 /// Each `permission` value and the flags it starts Codex with.
 pub const PERMISSIONS: [(&str, &[&str]); 6] = [
-    // Codex's own configuration decides, as Claude Code's default mode does.
     ("default", &[]),
-    // Edits in the workspace go ahead; anything else is asked about.
     (
         "acceptEdits",
         &[
@@ -56,13 +28,11 @@ pub const PERMISSIONS: [(&str, &[&str]); 6] = [
             "on-request",
         ],
     ),
-    // Reads only, and never asks: what needs a write fails and the model is told.
     (
         "plan",
         &["--sandbox", "read-only", "--ask-for-approval", "never"],
     ),
     ("auto", &["--approve-for-me"]),
-    // What the sandbox does not allow fails and the model is told; nothing is asked.
     (
         "dontAsk",
         &[
@@ -288,11 +258,8 @@ impl ::harness::Corpus for Codex {
         "codex"
     }
 
-    /// The variant's `CODEX_HOME`: `config.toml` is a copy, so the trust step
-    /// and Codex write into the copy; `auth.json` is a link to the login
-    /// folder's, which Codex resolves when it refreshes the token; `sessions`
-    /// is the login folder's. The login folder is `CODEX_HOME` for an account,
-    /// else `~/.codex`.
+    /// The variant's `CODEX_HOME`: `config.toml` is a copy, `auth.json` is a link to
+    /// the login folder's, and `sessions` is the login folder's.
     fn corpus_layout(
         &self,
         base: &::harness::corpus::Base,
@@ -323,26 +290,9 @@ impl ::harness::Corpus for Codex {
     }
 }
 
-/// The edits a variant's pieces come to for Codex.
-///
-/// Config pieces are plain edits of the folder. Codex loads one global file
-/// from `CODEX_HOME`, the first of `AGENTS.override.md` and `AGENTS.md` that
-/// is not empty, and the project's `AGENTS.md` files from the work folder.
-/// A work piece on `AGENTS.md` therefore never changes the work folder:
-/// withholding or replacing it sets `project_doc_max_bytes = 0` in the variant's
-/// `config.toml`, which turns off every project doc (nested files, project
-/// overrides and fallback names too), and replacing or adding writes the
-/// replacement into the variant's `AGENTS.override.md`, after the global text
-/// the login folder gives, so it is loaded whichever file the login folder
-/// uses. `cli_auth_credentials_store = "file"` is set always, so Codex reads
-/// the linked `auth.json`, never a keyring entry keyed by the variant's folder.
-///
-/// A variant that changes the global file itself (a config piece on `AGENTS.md`
-/// or `AGENTS.override.md`) together with a work piece on `AGENTS.md` is
-/// refused: Codex loads only one of them, and a variant that needs both is two
-/// variants. So is a config piece that adds to or replaces `AGENTS.md` where
-/// the login folder's `AGENTS.override.md` is not empty, since Codex would never
-/// load it. Every other work path is refused.
+/// The edits a variant's pieces come to for Codex. A work piece on `AGENTS.md` turns
+/// off project docs and writes its text into the variant's `AGENTS.override.md`;
+/// every other work path, and a variant that needs both files, is refused.
 pub fn variant_edits(
     layout: &::harness::corpus::Layout,
     work_folder: Option<&Path>,
@@ -452,12 +402,9 @@ fn with_corpus_config(config: &str, no_project_docs: bool) -> Result<String, Str
     Ok(doc.to_string())
 }
 
-/// Marks `folder` trusted in Codex's `config.toml` at `file`:
-/// `[projects."PATH"] trust_level = "trusted"`, with the folder as the system
-/// resolves it. Only that entry is touched: the file's comments and other keys
-/// stay, a folder already trusted leaves the file as it is, and the file is
-/// replaced whole (a temporary file, then a rename). A file that is not TOML is
-/// an error and is not overwritten.
+/// Marks `folder` trusted in Codex's `config.toml` at `file` with
+/// `[projects."PATH"] trust_level = "trusted"`, touching only that entry and
+/// replacing the file whole. A file that is not TOML is an error.
 pub fn trust_folder(folder: &Path, file: &Path) -> Result<(), String> {
     use toml_edit::{DocumentMut, Item, Table, value};
     let key = std::fs::canonicalize(folder)
@@ -770,7 +717,6 @@ mod tests {
         );
         let session = Session {
             folder: Some(folder.into()),
-            // 2026-12-02 05:40 UTC, before the rollout began at 07:15.
             started_ms: Some(1_796_190_000_000),
             task_sha256: None,
             session_id: None,
@@ -861,7 +807,6 @@ mod trust_tests {
     use super::trust_folder;
 
     fn temp(name: &str) -> PathBuf {
-        // Under the build folder, which belongs to the person running the tests.
         let dir = Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("../../../target/tw-test")
             .join(format!("codex-{name}-{}", std::process::id()));

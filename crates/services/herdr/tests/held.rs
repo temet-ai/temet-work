@@ -83,7 +83,6 @@ fn answer(stream: UnixStream, core: &Core) {
                             let event = json!({"jsonrpc": "2.0", "method": "event",
                                 "params": {"terminal": "t7", "type": "finished", "data": {}}});
                             let _ = writeln!(events, "{event}");
-                            // Kept open: the reader goes on.
                             std::mem::forget(events);
                         }
                         (Ending::Closes, Some(events)) => {
@@ -105,7 +104,6 @@ fn answer(stream: UnixStream, core: &Core) {
 }
 
 fn stand_in(case: &str) -> (PathBuf, Arc<Core>, Herdr) {
-    // mike-keep: rust-temp-dir the folder is made new with mode 0700 below; a path that exists fails the test
     let folder = std::env::temp_dir().join(format!(
         "temet-work-herdr-held-{case}-{}",
         std::process::id()

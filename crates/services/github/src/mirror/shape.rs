@@ -1,7 +1,5 @@
-//! These shape GitHub's REST answers the way TemeT's cache file holds them
-//! (temet-herdr `src/github.rs`), so a client can take a repository's state
-//! as is. Each function takes the answer as a JSON value and gives back the
-//! fields TemeT reads.
+//! GitHub's REST answers shaped the way TemeT's cache file holds them: each
+//! function takes the answer as a JSON value and gives back the fields TemeT reads.
 
 use std::collections::BTreeMap;
 
@@ -63,7 +61,6 @@ pub fn repo_labels(items: &[Value]) -> Vec<Value> {
                 "name": l["name"],
                 "color": format!("#{}", l["color"].as_str().unwrap_or("888888")),
                 "description": l["description"].as_str().unwrap_or(""),
-                // Grows with each label made: the order area labels took their colours in.
                 "id": l["id"],
             })
         })
@@ -180,7 +177,6 @@ fn numbers_on(body: &str, word: &str, keep: impl Fn(&str) -> bool) -> Vec<u64> {
             continue;
         }
         let rest = &t[word.len()..];
-        // `Relatedness` is not `Related`.
         if rest.chars().next().is_some_and(char::is_alphanumeric) {
             continue;
         }
@@ -232,13 +228,11 @@ pub fn pulls(items: &[Value]) -> Vec<Value> {
             Some(json!({
                 "number": p["number"],
                 "title": p["title"],
-                // A schedule's run finds the pull requests it opened by a line in their body.
                 "body": p["body"].as_str().unwrap_or(""),
                 "url": p["html_url"],
                 "state": state,
                 "draft": p["draft"].as_bool().unwrap_or(false),
                 "branch": p["head"]["ref"],
-                // A fork's branch is not origin's, so no worktree is made on it.
                 "head_repo": p["head"]["repo"]["full_name"],
                 "base": p["base"]["ref"],
                 "sha": p["head"]["sha"],
@@ -282,10 +276,8 @@ pub const LINKED_QUERY: &str = "query($owner: String!, $name: String!, $after: S
 issues(states: OPEN, first: 100, after: $after) { pageInfo { hasNextPage endCursor } \
 nodes { number linkedBranches(first: 10) { nodes { ref { name repository { nameWithOwner } } } } } } } }";
 
-/// One answer to `LINKED_QUERY`: the branches on `repo` linked to each issue,
-/// by issue (a branch on a fork is left out, as is an issue with none), and
-/// the cursor of the next page, if there is one. An answer with errors and no
-/// data is an error.
+/// One answer to `LINKED_QUERY`: the branches on `repo` linked to each issue, by
+/// issue, and the cursor of the next page. An answer with errors and no data is an error.
 pub fn linked_branches(answer: &Value, repo: &str) -> Result<(Linked, Option<String>), String> {
     let issues = &answer["data"]["repository"]["issues"];
     if issues.is_null() {

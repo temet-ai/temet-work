@@ -1,12 +1,6 @@
-//! A Codex account's usage windows, asked of Codex's app server: `codex
-//! app-server` is started with its standard input and output piped, sent
-//! `initialize`, `initialized`, `account/rateLimits/read` and `account/read`
-//! (with `refreshToken: false`), and stopped once both answers are in, or after
-//! [`DEADLINE`]. The rate limits answer holds `rateLimits.primary` and
-//! `.secondary`, each with `usedPercent`, `windowDurationMins` and `resetsAt`
-//! (seconds since 1970), either of which may be null. The account answer gives
-//! the login's email, recorded only as a digest. The fields are those of Codex
-//! 0.172.0.
+//! A Codex account's usage windows, asked of `codex app-server` with
+//! `account/rateLimits/read` and `account/read`, which is stopped once both answers
+//! are in or after [`DEADLINE`].
 
 use std::io::{BufRead, BufReader, Write as _};
 use std::process::{Command, Stdio};
@@ -97,7 +91,6 @@ pub fn read(now_ms: u64) -> Result<Vec<RawReading>, String> {
         .stderr(Stdio::null())
         .spawn()
         .map_err(|e| format!("cannot start codex app-server: {e}"))?;
-    // Stopped on every way out of this function, an early one too.
     let mut child = Stopped(child);
     let mut stdin = child
         .0
@@ -110,8 +103,6 @@ pub fn read(now_ms: u64) -> Result<Vec<RawReading>, String> {
         .take()
         .ok_or("codex app-server has no output")?;
     let (tx, rx) = std::sync::mpsc::channel();
-    // The answers are read on a thread of their own, so the deadline holds
-    // however the server stalls.
     std::thread::spawn(move || {
         let mut lines = Vec::new();
         for line in BufReader::new(stdout).lines().map_while(Result::ok) {

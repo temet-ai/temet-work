@@ -1,27 +1,6 @@
-//! GitHub as the mirror part's service: a repository's state as TemeT's cache
-//! file holds it ([`shape`]), read through temet-work's own client
-//! ([`crate::rest`]) in the daemon's process, and the writes TemeT sends, each
-//! made once.
-//!
-//! - A repository is read when a client asks for it and what was read last is
-//!   older than a minute, or, while its webhook channel is connected, when a
-//!   delivery or a reconnect came since, or ten minutes passed. Every read goes
-//!   with its ETag, so an unchanged list costs no rate limit. Reads of one
-//!   repository take turns, so clients that ask at once share one read.
-//! - The branches GitHub links to each open issue come from GraphQL, which
-//!   has no ETag: they are read again only when the open issues or the
-//!   branches changed, or ten minutes passed.
-//! - A write is sent once ([`crate::rest`] never sends one again), and marks
-//!   its repository to be read again. What GitHub's answer says it made is
-//!   laid over every state given after it until GitHub's lists show it, so a
-//!   write that is done is in the lists: those lists can answer from GitHub's
-//!   cache for about a minute after the write. After an answer that never came,
-//!   [`Mirror::find`] looks for what the write made: an issue with its title
-//!   and body made by the token's user since the write was asked for, or the
-//!   pull request merged.
-//!
-//! While `TEMET_WORK_SANDBOX` is set to anything but empty, the service that
-//! the daemon's [`crate::GitHub::from_env`] makes calls nothing.
+//! GitHub as the mirror part's service: a repository's state as TemeT's cache file
+//! holds it ([`shape`]), read through [`crate::rest`], and the writes TemeT sends,
+//! each made once. [`Mirror::find`] looks for what a write without an answer made.
 
 use std::collections::{BTreeMap, HashMap};
 use std::future::Future;
@@ -168,7 +147,6 @@ fn lay_over(state: &mut Value, made: &mut Vec<(u64, Made)>, now: u64) {
 /// An issue from GitHub's answer, shaped as the state's issues are, with no
 /// linked branches yet.
 fn made_issue(answer: &Value) -> Option<Made> {
-    // A new issue is blocked by nothing until a link is added.
     let mut issue = shape::issues(std::slice::from_ref(answer), &Default::default())
         .into_iter()
         .next()?;
@@ -280,10 +258,8 @@ async fn get(api: &Api, route: String) -> Result<Value, Error> {
     api.get(&route).await
 }
 
-/// One answer of the reads beside the lists: none when it failed, which
-/// leaves what it is for unknown, as a sync does; a rate limit fails the read,
-/// since what it read would be missing checks, and a merge would take that
-/// for no CI.
+/// One answer of the reads beside the lists: none when it failed, and an error
+/// when it hit a rate limit.
 fn answer(got: Option<Result<Value, Error>>) -> Result<Option<Value>, Error> {
     match got {
         Some(Ok(v)) => Ok(Some(v)),
@@ -351,8 +327,6 @@ async fn read(api: &Api, repo: &str, held: &mut Held, now: u64) -> Result<Value,
         .unwrap_or("")
         .to_string();
     let heads = shape::branches(&branches);
-    // What each open issue is blocked by, as GitHub links it, asked only for one
-    // whose summary counts any.
     let mut blocked = std::collections::BTreeMap::new();
     for i in issues.iter().filter(|i| shape::links_blockers(i)) {
         let Some(n) = i["number"].as_u64() else {
@@ -364,16 +338,13 @@ async fn read(api: &Api, repo: &str, held: &mut Held, now: u64) -> Result<Value,
     }
     let mut open = shape::issues(&issues, &blocked);
 
-    // The linked branches, read again only when they can have changed.
-    if held.linked_for != (open.clone(), heads.clone())
-        || now.saturating_sub(held.linked_at_ms) >= QUIET_MS
+    if (held.linked_for != (open.clone(), heads.clone())
+        || now.saturating_sub(held.linked_at_ms) >= QUIET_MS)
+        && let Ok(linked) = linked_branches(api, repo).await
     {
-        // A token that may not ask GraphQL keeps the branches last read.
-        if let Ok(linked) = linked_branches(api, repo).await {
-            held.linked = linked;
-            held.linked_at_ms = now;
-            held.linked_for = (open.clone(), heads.clone());
-        }
+        held.linked = linked;
+        held.linked_at_ms = now;
+        held.linked_for = (open.clone(), heads.clone());
     }
     for i in &mut open {
         let names = i["number"]
@@ -385,8 +356,6 @@ async fn read(api: &Api, repo: &str, held: &mut Held, now: u64) -> Result<Value,
     }
 
     let mut pulls = shape::pulls(&pulls);
-    // An open pull request on a branch linked to an issue works on that
-    // issue, whatever its description says.
     for p in pulls
         .iter_mut()
         .filter(|p| p["state"] == "open" && p["issue"].is_null())
@@ -406,8 +375,6 @@ async fn read(api: &Api, repo: &str, held: &mut Held, now: u64) -> Result<Value,
         }
     }
 
-    // Each open pull request on an issue on its own, for whether it can
-    // merge, and its head's check runs; and the default branch's head's.
     let working: Vec<(u64, String, Value)> = pulls
         .iter()
         .filter(|p| p["state"] == "open" && !p["issue"].is_null())
@@ -464,7 +431,6 @@ async fn read(api: &Api, repo: &str, held: &mut Held, now: u64) -> Result<Value,
         );
     }
 
-    // The issues closed since the start of the day a week ago.
     let mut closed_issues = Vec::new();
     for item in &closed {
         let recent = item["closed_at"]
@@ -643,7 +609,6 @@ impl Mirror for GitHub {
                         })
                 }
             };
-            // A write made, or perhaps made, changes what the next read finds.
             match result {
                 Ok((written, made)) => {
                     self.stale(repo, made).await;
@@ -719,7 +684,6 @@ impl Mirror for GitHub {
                         sha: p["merge_commit_sha"].as_str().unwrap_or("").to_string(),
                     }))
                 }
-                // The same change made twice is made once.
                 Write::Labels { .. } | Write::Move { .. } => Ok(None),
             }
         })

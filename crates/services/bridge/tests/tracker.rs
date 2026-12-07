@@ -1,7 +1,5 @@
-//! The tracker bridge against the example tracker in `tests/ext/tracker`:
-//! `clacks`, Python 3 with the standard library only, which serves its
-//! projects from a JSON file. The tracker contract through the bridge is run
-//! by the conformance crate (`crates/conformance/tests/bridge.rs`).
+//! The tracker bridge against the example tracker in `tests/ext/tracker`,
+//! `clacks`, which serves its projects from a JSON file.
 
 use std::path::{Path, PathBuf};
 use std::pin::pin;
@@ -171,7 +169,6 @@ fn addresses_never_call_the_program() {
 
 #[test]
 fn a_tracker_call_after_the_program_exits_starts_it_again() {
-    // discover, then it exits.
     let clacks =
         bridge::tracker::start("clacks", clacks(&["--exit-after", "1"]), None).expect("starts");
     let deadline = Instant::now() + Duration::from_secs(5);
@@ -245,7 +242,6 @@ fn a_secret_file_others_may_read_is_refused() {
 
 #[test]
 fn the_child_has_no_secret_in_its_environment() {
-    // A variable cargo sets for this test, which the bridge does not pass on.
     assert_eq!(std::env::var("CARGO_PKG_NAME").as_deref(), Ok("bridge"));
     let clacks = bridge::tracker::start(
         "clacks",
@@ -253,7 +249,6 @@ fn the_child_has_no_secret_in_its_environment() {
         Some("env:CARGO_PKG_NAME".into()),
     )
     .expect("clacks starts");
-    // clacks answers only when the value reached it in _meta.secret.
     let open = now(clacks.issues("night-watch")).expect("the secret reached clacks");
     let names: Vec<&str> = open[0].title.split(' ').collect();
     assert!(names.contains(&"PATH"), "{names:?}");

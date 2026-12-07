@@ -1,40 +1,6 @@
 //! opencode sessions: `opencode mini --standalone [--agent plan] [--model
-//! PROVIDER/MODEL[#EFFORT]] --prompt TASK` starts opencode's interactive
-//! terminal with its model and the task as its first prompt. A model such as
-//! `openrouter/~google/gemini-pro-latest` reaches OpenRouter through it. It is
-//! written against opencode 2.4.3, from its `--help` and its own code, and a
-//! daemon has started an agent with it on this machine: its screen showed the
-//! model and its effort through OpenRouter (#294).
-//!
-//! `mini` is the interactive command that takes a model: the top-level
-//! `opencode` takes `--auto` and `--prompt` but no model, and `opencode run` sends
-//! one message and does not stay open. `mini` sends `--prompt` as the session's
-//! first prompt.
-//!
-//! `--standalone` starts a server of the agent's own, as a child of its program,
-//! in place of the person's background service: the agent's tools then run under
-//! its terminal, with its environment (the agent's id and secret that its
-//! commands are told apart by, the proxy variables and the code host's
-//! sign-in), and the server reads the permission rules below.
-//!
-//! The effort is the model's variant, `provider/model#effort` (decision 124).
-//! Which variants a model has depends on its provider; opencode 2.4.3 names them
-//! from `none`, `minimal`, `low`, `medium`, `high`, `xhigh` and `max`. A variant
-//! belongs to a model, so an effort goes on only with one.
-//!
-//! `mini` has no `--auto`, so `permission` reaches opencode as configuration:
-//! `OPENCODE_CONFIG_CONTENT`, which opencode reads as one more configuration file
-//! ([`PERMISSIONS`]). For `auto` and `bypassPermissions` it adds one rule that
-//! allows every tool use. opencode adds a file's rules after its own and in
-//! 2.4.3 the last rule that matches wins, so the rule also overrides a rule of
-//! the person's that asks or denies: for opencode, `auto` is `bypassPermissions`.
-//! `plan` starts opencode's plan agent, which changes no file. With `default`
-//! opencode's own rules decide: in 2.4.3 they allow every tool and ask before a
-//! `.env` file is read or a pinned skill runs. It takes neither `acceptEdits` nor
-//! `dontAsk`, and a value it does not take runs as `default`.
-//!
-//! The part gives opencode no session id: one it does not make may not be taken
-//! as a new session's. There is no reader of its usage yet.
+//! PROVIDER/MODEL[#EFFORT]] --prompt TASK` starts opencode's interactive terminal
+//! with its model and the task as its first prompt ([`PERMISSIONS`]).
 
 use ::harness::{Brief, Harness, Program, Takes};
 
@@ -112,10 +78,8 @@ impl Harness for Opencode {
 }
 
 /// The sign-in of the provider a model names (`openrouter/...` reads
-/// `OPENROUTER_API_KEY`), passed on when the daemon has it: a terminal gets its
-/// terminal service's environment, not the daemon's, so an agent started from
-/// the daemon would not reach its provider otherwise. Only that provider's key
-/// is passed on, never another's.
+/// `OPENROUTER_API_KEY`), passed on when the daemon has it. Only that provider's
+/// key is passed on.
 pub fn provider_key(
     model: Option<&str>,
     get: impl Fn(&str) -> Option<String>,
@@ -187,7 +151,6 @@ mod tests {
             Opencode.program(&with).argv[3..5],
             ["--model", "openrouter/google/gemini-2.5-pro#high"]
         );
-        // A variant belongs to a model: with none, the effort goes nowhere.
         let alone = Brief {
             model: None,
             ..with

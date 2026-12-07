@@ -1,12 +1,6 @@
-//! The notify part's poster: reads the address from the reference at each
-//! post, so a changed secret needs no restart, and posts `{"text": ...}` with
-//! `Content-Type: application/json`, the body Slack's incoming webhooks and
-//! those made like them show as it is. `&`, `<` and `>` in the text are
-//! escaped as Slack asks, so a title of `<!channel>` mentions no one.
-//!
-//! Each attempt has its own timeout ([`TIMEOUT`]) and is sent once: the part
-//! tries again on its own timer. An error names the kind of failure or the
-//! status, never the address.
+//! The notify part's poster: reads the address at each post and posts
+//! `{"text": ...}` as JSON, with `&`, `<` and `>` escaped as Slack asks. Each
+//! attempt has its own timeout ([`TIMEOUT`]) and is sent once.
 
 use std::future::Future;
 use std::sync::OnceLock;
@@ -36,7 +30,6 @@ impl Webhook {
     /// tests, which may not change the process's environment.
     pub fn with_env(env: Env) -> Self {
         let http = reqwest::Client::builder()
-            // A redirect would carry the body somewhere the reference does not name.
             .redirect(reqwest::redirect::Policy::none())
             .user_agent(concat!("temet-work/", env!("CARGO_PKG_VERSION")))
             .build()

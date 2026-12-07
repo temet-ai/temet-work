@@ -1,20 +1,6 @@
-//! Claude Code's status line, used to read an account's usage windows before
-//! an agent meets a limit. Each agent starts with a status line command of
-//! temet-work's, `temet-work statusline claude`, given through `--settings`
-//! ([`settings_arg`]), which Claude Code applies above the person's own
-//! settings files and below managed settings, key by key, so only the status
-//! line changes. Claude Code runs the command with JSON on standard input; its
-//! `rate_limits` holds `five_hour` and `seven_day`, each with
-//! `used_percentage` (0 to 100) and `resets_at` (seconds since 1970). It is
-//! there only for subscription logins and only after the session's first
-//! response, and either window may be missing.
-//!
-//! [`run`] keeps the windows in a small file, one for each Claude home
-//! ([`readings_file`]), and then runs the person's own status line command,
-//! when their settings name one, with the same input, so their line looks as
-//! before. [`read`] gives the file's windows to `temet-work account-limits
-//! claude`, which the daemon runs once a minute while an agent of the account
-//! works.
+//! Claude Code's status line, which keeps an account's usage windows in a small
+//! file ([`run`], [`readings_file`]) and then runs the person's own status line
+//! command; [`read`] gives the kept windows back.
 
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
@@ -22,11 +8,8 @@ use std::path::{Path, PathBuf};
 use ::harness::{RawReading, StatusLine};
 use serde_json::Value;
 
-/// The status line command each agent is started with.
-/// It names the daemon's own `temet-work` through `TEMET_WORK_BIN`
-/// ([`::harness::BIN_VAR`]), since Claude Code runs it through the person's
-/// login shell, which rebuilds `PATH`; an agent on another machine has no such
-/// variable and runs the `temet-work` on that machine's `PATH`.
+/// The status line command each agent is started with, naming the daemon's own
+/// `temet-work` through `TEMET_WORK_BIN` ([`::harness::BIN_VAR`]).
 pub const COMMAND: &str = r#""${TEMET_WORK_BIN:-temet-work}" statusline claude"#;
 
 /// Whether `command` is a status line command of temet-work's, which the
@@ -58,10 +41,7 @@ pub fn settings_arg() -> String {
 }
 
 /// The file the windows of the Claude home `claude_dir` are kept in, under
-/// `state`, temet-work's state folder on the machine:
-/// `limits/claude-<16 hex digits of the home's SHA-256>.json`. The daemon's
-/// reader and the agents' status lines find the home alike, from
-/// `CLAUDE_CONFIG_DIR` or `~/.claude`.
+/// `state`: `limits/claude-<16 hex digits of the home's SHA-256>.json`.
 pub fn readings_file(state: &Path, claude_dir: &Path) -> PathBuf {
     state.join("limits").join(format!(
         "claude-{}.json",
@@ -158,11 +138,8 @@ pub fn claude_json(get: impl Fn(&str) -> Option<String>) -> Option<PathBuf> {
         .map(|d| PathBuf::from(d).join(".claude.json"))
 }
 
-/// The folder the login lives in, which keys the readings file: where Claude
-/// Code finds the sign-in, from the environment `get` reads.
-/// `CLAUDE_SECURESTORAGE_CONFIG_DIR` names it when it is set (empty means
-/// `.claude` under the home folder), which a session that runs a corpus
-/// variant has, since its `CLAUDE_CONFIG_DIR` names the variant's folder; else
+/// The folder the login lives in, which keys the readings file, from the
+/// environment `get` reads: `CLAUDE_SECURESTORAGE_CONFIG_DIR` when set, else
 /// `CLAUDE_CONFIG_DIR`, else `.claude` in the home folder.
 pub fn status_folder(get: impl Fn(&str) -> Option<String>) -> Option<PathBuf> {
     let home = || get("HOME").map(|h| PathBuf::from(h).join(".claude"));
@@ -186,12 +163,9 @@ pub fn identity(claude_json: &Path) -> Option<String> {
     Some(::harness::short_digest(id))
 }
 
-/// The person's own status line command and the folder it runs in, in the
-/// order Claude Code reads it below `--settings`: the project's
-/// `.claude/settings.local.json`, then its `.claude/settings.json`, then
-/// `settings.json` in `claude_dir`. The project is the input's
-/// `workspace.project_dir`, else its `cwd`. A command of temet-work's is no
-/// person's, and none is found then.
+/// The person's own status line command and the folder it runs in, from the
+/// project's `.claude/settings.local.json`, its `.claude/settings.json`, then
+/// `settings.json` in `claude_dir`. A command of temet-work's is not returned.
 pub fn person_command(input: &Value, claude_dir: &Path) -> Option<(String, PathBuf)> {
     let project = input
         .pointer("/workspace/project_dir")
@@ -243,7 +217,6 @@ pub fn run_command(command: &str, dir: &Path, input: &[u8]) -> StatusLine {
         };
     };
     if let Some(mut stdin) = child.stdin.take() {
-        // A command that reads none of its input closes the pipe early.
         let _ = stdin.write_all(input);
     }
     match child.wait_with_output() {
@@ -258,12 +231,9 @@ pub fn run_command(command: &str, dir: &Path, input: &[u8]) -> StatusLine {
     }
 }
 
-/// What the status line command does for `input`: keeps its windows in the
-/// file of `claude_dir` under `state` with the login in `claude_json`, then
-/// runs the person's own command and gives back what it gave. With
-/// [`NESTED_VAR`] set (`nested`) it does neither, since it runs inside the
-/// person's command. A readings file that cannot be written does not hold up
-/// the person's line.
+/// What the status line command does for `input`: keeps its windows in the file of
+/// `claude_dir` under `state`, then runs the person's own command and gives back
+/// its output. With [`NESTED_VAR`] set it does neither.
 pub fn run(
     input: &[u8],
     state: &Path,
@@ -353,16 +323,13 @@ mod tests {
                 .all(|r| r.seen_ms == NOW && r.confirmed_ms == NOW + 60_000)
         );
         assert_eq!(kept[0].identity.as_deref(), Some("a1b2c3d4e5f60718"));
-        // New figures for the week: it is seen anew, the five hours are not.
         let week = BOTH.replace("\"used_percentage\": 63", "\"used_percentage\": 64");
         keep(&json(&week), &file, Some("a1b2c3d4e5f60718"), NOW + 120_000).expect("kept");
         let seen = |file: &Path| read(file).iter().map(|r| r.seen_ms).collect::<Vec<_>>();
         assert_eq!(seen(&file), [NOW, NOW + 120_000]);
-        // Another login sees both anew.
         keep(&json(&week), &file, Some("ffffeeeeddddcccc"), NOW + 180_000).expect("kept");
         assert_eq!(seen(&file), [NOW + 180_000, NOW + 180_000]);
         let kept = read(&file);
-        // An input before the first response leaves the file as it was.
         keep(&json(NONE), &file, None, NOW + 240_000).expect("kept");
         assert_eq!(read(&file), kept);
         let _ = std::fs::remove_dir_all(&dir);
@@ -408,7 +375,6 @@ mod tests {
                 "00000000-0000-4000-8000-00000000cafe"
             ))
         );
-        // The project's local settings win over the user's.
         std::fs::write(
             project.join(".claude/settings.local.json"),
             r#"{"statusLine":{"type":"command","command":"echo Carrot"}}"#,
@@ -423,7 +389,6 @@ mod tests {
             NOW,
         );
         assert_eq!((out.output.as_slice(), out.code), (&b"Carrot\n"[..], 0));
-        // Run inside the person's command, it does nothing.
         let nested = run(&input, &state, &home, &home.join(".claude.json"), true, NOW);
         assert_eq!(nested, StatusLine::default());
         let _ = std::fs::remove_dir_all(&dir);
@@ -461,8 +426,6 @@ mod tests {
     #[test]
     fn the_command_runs_the_temet_work_the_daemon_names_whatever_path_the_shell_has() {
         let dir = temp("bin");
-        // The daemon's build, which says what it was asked; another on PATH
-        // fails as an older build without the command does.
         let bin = dir.join("daemon-temet-work");
         std::fs::write(&bin, "#!/bin/sh\necho \"daemon's build: $*\"\n").expect("bin");
         let old = dir.join("old");
@@ -489,7 +452,6 @@ mod tests {
             String::from_utf8_lossy(&named.stdout),
             "daemon's build: statusline claude\n"
         );
-        // With no variable, as on another machine, the one on PATH runs.
         assert_eq!(run(false).status.code(), Some(2));
         assert!(
             settings_arg().contains("TEMET_WORK_BIN"),
@@ -521,7 +483,6 @@ mod tests {
             claude_json(env(None)),
             Some(PathBuf::from("/home/vimes/.claude.json"))
         );
-        // Two homes with two logins give two digests.
         let dir = temp("login");
         for (name, id) in [
             ("a", "00000000-0000-4000-8000-0000000000aa"),

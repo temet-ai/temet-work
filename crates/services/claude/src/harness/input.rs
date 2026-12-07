@@ -1,12 +1,6 @@
-//! What Claude Code's input box shows, from its screen's text: its check
-//! for the runner part, before and after the daemon types into an agent
-//! ([`::harness::Harness::input_check`]).
-//!
-//! Claude Code draws its input box between two rules of `─`, with `❯` (or
-//! `>` inside an older framed box) at the start of its first line, and a
-//! line or two of status under it. A dialog takes the box's place, so it
-//! counts only when the bottom of the screen shows no box: one quoted higher
-//! up in the conversation does not.
+//! What Claude Code's input box shows, from its screen's text: the box between
+//! two rules of `─` that starts with `❯`, or a dialog when the bottom of the screen
+//! shows no box ([`::harness::Harness::input_check`]).
 
 use ::harness::input::{
     InputBox, after_mark, bottom, box_text, is_rule, lines, shows_all, shows_any,
@@ -58,12 +52,9 @@ pub fn input_box(screen: &str) -> InputBox {
     }
 }
 
-/// The text of the box at the bottom of `lines`: the lines between its last
-/// two rules, when at most [`UNDER`] lines follow the lower one and the first
-/// line between them starts with a prompt mark. A box so tall that its upper
-/// rule is above the screen, as when an interrupt put a long brief back, is
-/// the lines above the one rule there is, unless a dialog's words are under
-/// it. `None` when no such box is there, as while a dialog shows.
+/// The text of the box at the bottom of `lines`: the lines between its last two
+/// rules, when at most [`UNDER`] lines follow the lower one and the first starts
+/// with a prompt mark. `None` when no such box is there.
 fn boxed(lines: &[&str]) -> Option<String> {
     let rules: Vec<usize> = (0..lines.len()).filter(|&i| is_rule(lines[i])).collect();
     let close = *rules.last()?;
@@ -170,8 +161,6 @@ mod tests {
 
     #[test]
     fn a_box_taller_than_the_screen_is_a_draft() {
-        // An interrupted brief fills the screen: its upper rule and prompt mark
-        // are above the top.
         let rule = "─".repeat(80);
         let screen = format!(
             "  review round 2 of ankh-morpork/watch#12\n  the clock in the Watch House\n{rule}\n  \
