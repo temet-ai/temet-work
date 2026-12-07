@@ -120,6 +120,7 @@ fn ready(key: &str) -> Event {
         pull: Some(format!("5{key}")),
         pulls: Default::default(),
         replies: Vec::new(),
+        tests: None,
     }
 }
 

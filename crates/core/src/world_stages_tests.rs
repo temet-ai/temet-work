@@ -217,6 +217,7 @@ impl Run {
             pull: Some("7".into()),
             pulls: Default::default(),
             replies: Vec::new(),
+            tests: None,
         });
         self.apply(Event::ReviewFinished {
             issue: rota(key),
@@ -427,6 +428,7 @@ fn an_issue_whose_next_stage_no_group_does_says_why_it_waits() {
         pull: Some("7".into()),
         pulls: Default::default(),
         replies: Vec::new(),
+        tests: None,
     });
     assert!(
         !effects
@@ -484,6 +486,7 @@ fn a_held_path_is_never_given_to_a_second_issue() {
         pull: Some("7".into()),
         pulls: Default::default(),
         replies: Vec::new(),
+        tests: None,
     });
     run.apply(Event::ReviewFinished {
         issue: rota("12"),
@@ -707,6 +710,7 @@ fn a_close_in_the_tracker_switches_a_main_folder_back_as_the_loops_own_merge_doe
             pull: Some("7".into()),
             pulls: Default::default(),
             replies: Vec::new(),
+            tests: None,
         });
         assert_eq!(
             run.w.issues[&rota("12")].stage,

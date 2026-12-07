@@ -27,6 +27,7 @@ use crate::model::{
 };
 use crate::placement::Unlisted;
 use crate::settings::{self, FILE, Scope, Value};
+use crate::tests_changed::TestReport;
 use crate::view::StateWord;
 
 /// What [`World::missing`] finds.
@@ -879,6 +880,7 @@ impl World {
                     measured: None,
                     outcomes: Vec::new(),
                     messages: Vec::new(),
+                    tests: None,
                 });
                 entry.was_open |= !*closed;
                 entry.title = title.clone();
@@ -1372,6 +1374,7 @@ impl World {
                 pull,
                 pulls,
                 replies,
+                tests,
             } => {
                 let first = self
                     .issues
@@ -1419,17 +1422,60 @@ impl World {
                         i.told = false;
                         i.fix_keeps_round = false;
                         if !i.review_waived {
+                            // What the change does to its tests, as the ready
+                            // check read it, for the reviewer and the round's
+                            // record.
+                            i.tests = Some(TestReport {
+                                round,
+                                changes: tests.as_ref().map(|t| t.changes.clone()),
+                                // Empty when the first repository's pull
+                                // request was not read.
+                                base: tests
+                                    .as_ref()
+                                    .map(|t| t.base.clone())
+                                    .filter(|c| !c.is_empty()),
+                                head: tests
+                                    .as_ref()
+                                    .map(|t| t.head.clone())
+                                    .filter(|c| !c.is_empty()),
+                                bug: None,
+                            });
                             // The author reports that every check holds, all at
                             // once; CI and the reviewer check that now. With the
                             // review waived no one will judge them, so they keep
                             // their state.
                             i.set_checks(CheckState::Running);
+                            // A round that waits on the plan's bug test starts
+                            // once it has run ([`World::waits_for_bug_test`]).
+                            if i.plan.as_ref().is_some_and(|p| p.bug_test.is_some()) {
+                                out.push(Effect::RunBugTest {
+                                    issue: issue.clone(),
+                                    round,
+                                });
+                            }
                             out.push(Effect::StartReview {
                                 issue: issue.clone(),
                                 round,
                             });
                         }
                     }
+                }
+            }
+            Event::BugTestRan { issue, round, run } => {
+                // Only the round that waits on it: a late or repeated run of an
+                // earlier round changes nothing.
+                let due = self.issues.get(issue).and_then(|i| self.bug_test_due(i));
+                if due == Some(*round)
+                    && let Some(i) = self.issues.get_mut(issue)
+                    && let Some(tests) = i.tests.as_mut()
+                {
+                    tests.bug = Some(run.clone());
+                    // What it shows is the reviewer's to judge: the round starts
+                    // whatever the runs found.
+                    out.push(Effect::StartReview {
+                        issue: issue.clone(),
+                        round: *round,
+                    });
                 }
             }
             Event::AuthorRenewed { issue, .. } => {
@@ -1471,6 +1517,8 @@ impl World {
                         Verdict::Approve => Vec::new(),
                         Verdict::Block { points } => points.clone(),
                     };
+                    // The round's record keeps what its change did to its tests.
+                    let tests = i.tests.clone().filter(|t| t.round == *round);
                     i.reviews.push(Review {
                         round: *round,
                         reviewer,
@@ -1484,6 +1532,7 @@ impl World {
                         replies: Vec::new(),
                         outcome: None,
                         ran_as,
+                        tests,
                     });
                     // The latest verdict counts: a block takes an approval back.
                     i.review_ok = matches!(verdict, Verdict::Approve);
@@ -1816,6 +1865,10 @@ impl World {
                 head,
             } => {
                 let person = self.person_merges(issue);
+                let first = self
+                    .issues
+                    .get(issue)
+                    .and_then(|i| self.repos_of(i).into_iter().next());
                 // Only the pull request on record: a late read of one since
                 // closed or replaced is history.
                 if let Some(i) = self.issues.get_mut(issue)
@@ -1833,6 +1886,23 @@ impl World {
                         i.review_waived = false;
                         i.checks_ok = None;
                         i.set_checks(CheckState::Running);
+                        // No ready check reads the change for this round, so
+                        // its removed and skipped tests are not listed; the
+                        // bug test runs at the first repository's head, from
+                        // the merge base the runner finds.
+                        i.tests = Some(TestReport {
+                            round,
+                            changes: None,
+                            base: None,
+                            head: first.and_then(|r| i.heads.get(&r).cloned()),
+                            bug: None,
+                        });
+                        if i.plan.as_ref().is_some_and(|p| p.bug_test.is_some()) {
+                            out.push(Effect::RunBugTest {
+                                issue: issue.clone(),
+                                round,
+                            });
+                        }
                         out.push(Effect::StartReview {
                             issue: issue.clone(),
                             round,
@@ -2114,6 +2184,7 @@ impl World {
                 && !self.waits_for_unassigned(e)
                 && !self.waits_for_disk(e)
                 && !self.waits_for_slot(e)
+                && !self.waits_for_bug_test(e)
         });
         let mut out = self.retarget(out);
         // The account of a start is that of the group the stage runs in, which
@@ -2558,6 +2629,16 @@ impl World {
         out.start.extend(self.deliveries_again());
         out.start.extend(self.missing_investigators());
         for i in self.issues.values().filter(|i| !self.paused(i)) {
+            // A bug test lost to a restart or a failure is asked for again
+            // while its round waits on it; the runner part runs one at a time.
+            if let Some(round) = self.bug_test_due(i)
+                && !self.stopped_issues.contains_key(&i.id)
+            {
+                out.start.push(Effect::RunBugTest {
+                    issue: i.id.clone(),
+                    round,
+                });
+            }
             // A merge lost to a restart or a failure is asked for again; the
             // code-host part does not repeat a merge already done or running.
             let id = i.id.clone();
@@ -2713,6 +2794,7 @@ impl World {
                 && !self.waits_for_unassigned(e)
                 && !self.waits_for_disk(e)
                 && !self.waits_for_slot(e)
+                && !self.waits_for_bug_test(e)
         });
         out.start = self.retarget(std::mem::take(&mut out.start));
         // After `retarget`, so a start's account is that of the group the stage
@@ -3360,6 +3442,7 @@ impl World {
             Effect::StartAgent { issue, .. }
             | Effect::RequestFix { issue, .. }
             | Effect::StartReview { issue, .. }
+            | Effect::RunBugTest { issue, .. }
             | Effect::Merge { issue } => self.issues.get(issue).is_some_and(|i| self.paused(i)),
             _ => false,
         }

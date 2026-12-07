@@ -183,6 +183,7 @@ fn two_in_review_events() -> Vec<Event> {
             pull: Some(format!("5{key}")),
             pulls: BTreeMap::new(),
             replies: Vec::new(),
+            tests: None,
         });
         events.push(started(&format!("reviewer-{key}"), Role::Reviewer, key));
     }
@@ -214,6 +215,7 @@ fn two_with_the_arbiter() -> World {
                     pull: None,
                     pulls: BTreeMap::new(),
                     replies: vec!["it rings nine times now".into()],
+                    tests: None,
                 });
             }
         }

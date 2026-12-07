@@ -680,6 +680,7 @@ fn a_done_third(fake: &Fake, note: &temet_work_core::model::Note) {
             pull: Some("53".into()),
             pulls: Default::default(),
             replies: Vec::new(),
+            tests: None,
         },
         Event::PullHead {
             issue: three.clone(),

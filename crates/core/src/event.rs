@@ -531,6 +531,22 @@ pub enum Event {
         /// answers; empty when it sent none, and in older logs.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         replies: Vec<String>,
+        /// What the ready check read of the change's tests: those removed or
+        /// skipped, and the merge base and head it read at. None when no part
+        /// read the change, and in older logs.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        tests: Option<crate::tests_changed::ReadyTests>,
+    },
+    /// The plan's bug test of an issue ran, or could not run, at the merge
+    /// base and at the head of a review round's change. The round's review,
+    /// held for it, starts; one for a round no longer waiting changes nothing.
+    BugTestRan {
+        /// The issue.
+        issue: IssueId,
+        /// The review round it ran for.
+        round: u8,
+        /// The two runs.
+        run: crate::tests_changed::BugRun,
     },
     /// What an issue's agent was to hear reached it: the fixes, or a new round.
     Told {
@@ -1094,6 +1110,7 @@ kinds!(
     PlanWritten,
     Refined,
     PullRequestReady,
+    BugTestRan,
     Told,
     MessageSent,
     MessageHeard,

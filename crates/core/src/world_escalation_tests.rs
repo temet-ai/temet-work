@@ -146,6 +146,7 @@ impl Run {
             pull: Some("7".into()),
             pulls: Default::default(),
             replies: Vec::new(),
+            tests: None,
         });
         let round = self.w.issues[&watch44()].round;
         self.apply(Event::ReviewFinished {
@@ -166,6 +167,7 @@ impl Run {
             pull: Some("7".into()),
             pulls: Default::default(),
             replies: Vec::new(),
+            tests: None,
         });
         self.apply(Event::ChecksFinished {
             issue: watch44(),
@@ -277,6 +279,7 @@ fn plan(settings: &[(&str, &str)]) -> Command {
                 .iter()
                 .map(|(k, v)| (k.to_string(), Value::Text(v.to_string())))
                 .collect(),
+            bug_test: None,
         },
     }
 }
@@ -504,6 +507,7 @@ fn a_conflict_or_a_refused_merge_is_no_failure_of_the_change_and_never_escalates
         pull: Some("7".into()),
         pulls: Default::default(),
         replies: Vec::new(),
+        tests: None,
     });
     let effects = run.apply(Event::PullConflicts {
         issue: watch44(),
@@ -762,6 +766,7 @@ fn in_review(tokens: Option<u64>) -> (Run, AgentId) {
         pull: Some("7".into()),
         pulls: Default::default(),
         replies: Vec::new(),
+        tests: None,
     });
     run.apply(Event::AgentStarted {
         effort: None,

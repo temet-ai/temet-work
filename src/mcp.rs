@@ -560,6 +560,7 @@ fn command(name: &str, args: &Value) -> Result<Command, String> {
                         })
                     })
                     .collect::<Result<_, String>>()?,
+                bug_test: None,
             },
         },
         "ready" => Command::Ready {

@@ -464,6 +464,7 @@ fn an_author_runs_in_its_folder_and_a_refiner_in_the_readers_folder_of_the_proje
                 proven_by: "listening at midnight".into(),
                 state: None,
             }],
+            bug_test: None,
         },
     });
     let group = GroupId::new("watch");
@@ -1253,6 +1254,7 @@ fn ready_for_review() -> Event {
         pull: None,
         pulls: Default::default(),
         replies: Vec::new(),
+        tests: None,
     }
 }
 

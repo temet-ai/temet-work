@@ -1147,6 +1147,7 @@ fn ready(number: &str) -> Event {
         pull: None,
         pulls: [(watch_project(), number.to_string())].into(),
         replies: Vec::new(),
+        tests: None,
     }
 }
 
@@ -1157,6 +1158,19 @@ fn config_reason(clauses: &str, them: &str) -> String {
         "{clauses}; only a person changes the project's configuration under .temet-work/, so \
          take {them} out of the pull request and run ready again"
     )
+}
+
+/// `outcome` with what a ready read of the change's tests left out: the tests
+/// that are not about them compare the ready alone.
+fn without_tests(mut outcome: Outcome) -> Outcome {
+    if let Outcome::Done { events, .. } = &mut outcome {
+        for e in events {
+            if let Event::PullRequestReady { tests, .. } = e {
+                *tests = None;
+            }
+        }
+    }
+    outcome
 }
 
 fn refusal(clauses: &str, them: &str) -> Outcome {
@@ -1205,7 +1219,7 @@ fn ready_is_refused_for_a_pull_request_that_changes_the_projects_configuration()
         )
     );
     assert_eq!(
-        check(&w, ready("59")),
+        without_tests(check(&w, ready("59"))),
         Outcome::Done {
             events: vec![ready("59")],
             effects: Vec::new()
@@ -1222,6 +1236,7 @@ fn ready_is_refused_for_a_pull_request_that_changes_the_projects_configuration()
         pull: None,
         pulls: BTreeMap::new(),
         replies: Vec::new(),
+        tests: None,
     };
     assert_eq!(
         check(&w, fixed),
@@ -1236,6 +1251,129 @@ fn ready_is_refused_for_a_pull_request_that_changes_the_projects_configuration()
         check(&w, ready("59")),
         Outcome::Failed("watch#12 is in review, round 2, not being worked on".into())
     );
+}
+
+/// The watch repository with two tests in tests/watch.rs on main, and two pull
+/// requests from there: 61 deletes the test `ankh_morpork_watch_counts_patrols`
+/// and an `assert_eq!` line of the other, and 62 changes only the rota.
+fn tested(dir: &Path) -> (Origin, String, String) {
+    const WATCH_TESTS: &str = "use watch::rota;
+
+#[test]
+fn ankh_morpork_watch_counts_patrols() {
+    assert!(rota::patrols() > 0);
+}
+
+#[test]
+fn the_bell_rings_at_midnight() {
+    let bell = rota::bell();
+    assert_eq!(bell.hour(), 0);
+    assert!(bell.rings());
+}
+";
+    const FEWER_TESTS: &str = "use watch::rota;
+
+#[test]
+fn the_bell_rings_at_midnight() {
+    let bell = rota::bell();
+    assert!(bell.rings());
+}
+";
+    let origin = Origin::new(dir, "watch");
+    let ids = origin.import(&[
+        (
+            None,
+            &[
+                ("src/rota.rs", "pub fn rota() {}\n"),
+                ("tests/watch.rs", WATCH_TESTS),
+            ],
+            "The watch house",
+            "refs/heads/main",
+        ),
+        (
+            Some(":1"),
+            &[("tests/watch.rs", FEWER_TESTS)],
+            "Fewer patrols to count",
+            "refs/pull/61/head",
+        ),
+        (
+            Some(":1"),
+            &[("src/rota.rs", "pub fn rota() { night() }\n")],
+            "A night shift",
+            "refs/pull/62/head",
+        ),
+    ]);
+    (origin, ids[0].clone(), ids[1].clone())
+}
+
+#[test]
+fn the_ready_check_lists_a_removed_test_and_assertion_and_the_reviewer_is_told_them() {
+    use temet_work_core::brief::{self, Workplace};
+    use temet_work_core::model::Role;
+    let dir = scratch("ready-tests");
+    let (origin, main, fewer) = tested(&dir);
+    let mut w = world(&[("watch", "ankh-morpork/watch")]);
+    let i = w.issues.get_mut(&watch_12()).expect("issue");
+    i.stage = Stage::Working;
+    i.pulls.clear();
+    let mut part = codehosts(&dir, &[("ankh-morpork/watch", &origin)]);
+    // The reviewer's brief from the event the ready check gives, applied.
+    let mut review = |number: &str| {
+        let outcome = carry_out_here(
+            &mut part,
+            &Effect::CheckReady {
+                event: Box::new(ready(number)),
+            },
+            &w,
+            0,
+        );
+        let Outcome::Done { events, .. } = outcome else {
+            panic!("the ready goes through: {outcome:?}");
+        };
+        let [event] = events.as_slice() else {
+            panic!("one event: {events:?}");
+        };
+        let mut after = w.clone();
+        after.apply(event);
+        let i = &after.issues[&watch_12()];
+        let task = brief::write(
+            Role::Reviewer,
+            i,
+            None,
+            &after.repos_of(i),
+            Workplace::default(),
+            &after.pulled(i),
+            &[],
+        )
+        .task;
+        (event.clone(), task)
+    };
+    let (event, task) = review("61");
+    let Event::PullRequestReady {
+        tests: Some(tests), ..
+    } = &event
+    else {
+        panic!("the ready carries what it read of the tests: {event:?}");
+    };
+    assert_eq!(
+        (tests.base.as_str(), tests.head.as_str()),
+        (main.as_str(), fewer.as_str())
+    );
+    assert!(
+        task.contains(
+            "The change removes or skips these tests; judge each:\n\
+             - removes the test ankh_morpork_watch_counts_patrols in tests/watch.rs\n\
+             - removes the assertion `assert!(rota::patrols() > 0);` in tests/watch.rs\n\
+             - removes the assertion `assert_eq!(bell.hour(), 0);` in tests/watch.rs\n"
+        ),
+        "{task}"
+    );
+    let (_, task) = review("62");
+    assert!(
+        task.contains("The change removes no test or assertion and skips no test.\n"),
+        "{task}"
+    );
+    assert!(!task.contains("removes the test"), "{task}");
 }
 
 /// Pull request `number` of watch, open, at `head` as its code host names it.
@@ -1296,7 +1434,7 @@ fn a_merge_reads_the_change_again_at_the_head_it_merges_and_refuses_one_a_commit
         carry_out_here(part, &Effect::Merge { issue: watch_12() }, w, now_ms)
     };
     assert_eq!(
-        ready_59(&mut part, &w),
+        without_tests(ready_59(&mut part, &w)),
         Outcome::Done {
             events: vec![ready("59")],
             effects: Vec::new()

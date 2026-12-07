@@ -1259,6 +1259,7 @@ fn the_stream_sends_the_page_again_when_an_issue_moves_and_not_when_nothing_chan
         pull: None,
         pulls: [(ProjectId::new("watch"), "41".to_string())].into(),
         replies: Vec::new(),
+        tests: None,
     });
     let second = stream
         .next(Duration::from_secs(5))

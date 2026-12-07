@@ -3850,6 +3850,7 @@ mod tests {
                     pull: None,
                     pulls: Default::default(),
                     replies: Vec::new(),
+                    tests: None,
                 },
                 Event::ReviewFinished {
                     issue: ankh_1.clone(),

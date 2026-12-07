@@ -108,6 +108,7 @@ fn a_persons_overturn_leaves_it_waiting() {
         pull: None,
         pulls: Default::default(),
         replies: Vec::new(),
+        tests: None,
     });
     w.apply(&Event::ChecksFinished {
         issue: issue("1"),

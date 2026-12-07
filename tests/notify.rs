@@ -213,6 +213,7 @@ fn ready(at: &str) -> Event {
         pull: None,
         pulls: BTreeMap::from([(ProjectId::new("watch"), at.to_string())]),
         replies: vec!["PLANTED-REPLY".into()],
+        tests: None,
     }
 }
 
@@ -494,6 +495,7 @@ fn ready_both() -> Event {
             (ProjectId::new("clocks"), "3".to_string()),
         ]),
         replies: vec![],
+        tests: None,
     }
 }
 

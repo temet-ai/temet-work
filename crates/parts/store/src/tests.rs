@@ -151,6 +151,7 @@ pub fn batches() -> Vec<Vec<Event>> {
                 pull: None,
                 pulls: [(ankh(), "57".to_string())].into(),
                 replies: vec![],
+                tests: None,
             },
             started("reviewer-1", Role::Reviewer, None),
             Event::ReviewFinished {

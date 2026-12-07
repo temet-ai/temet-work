@@ -467,6 +467,7 @@ fn reviewed_to(to: Stage) -> World {
                         pull: None,
                         pulls: Default::default(),
                         replies: vec!["a lamp is added".into()],
+                        tests: None,
                     });
                 }
             }

@@ -254,6 +254,8 @@ fn under(path: &str, folder: &str) -> bool {
 pub struct TouchedAt {
     /// The commit at the pull request's head when it was read.
     pub head: String,
+    /// Where its branch left the default branch: the merge base of the two.
+    pub base: String,
     /// Each file under the folder that the change adds, edits or removes.
     pub files: Vec<(String, Touch)>,
 }
@@ -307,7 +309,35 @@ pub fn touched(copies: Arc<Copies>, pull: Pull, folder: &str) -> Result<TouchedA
             };
             found.push((path.to_string(), touch));
         }
-        Ok(TouchedAt { head, files: found })
+        Ok(TouchedAt {
+            head,
+            base,
+            files: found,
+        })
+    })
+}
+
+/// The diff of the Rust and Python files of `repo`'s copy from `base` to
+/// `head`, with renames found, as [`crate::tests_diff::test_changes`] reads it.
+/// Both commits are in the copy: [`touched`] read them just before.
+pub fn test_diff(
+    copies: Arc<Copies>,
+    repo: &Repo,
+    base: &str,
+    head: &str,
+) -> Result<String, String> {
+    repo.with(&copies, |copy| {
+        Ok(text(copy.read(&[
+            "diff",
+            "-M",
+            "--no-ext-diff",
+            "--no-color",
+            base,
+            head,
+            "--",
+            "*.rs",
+            "*.py",
+        ])?))
     })
 }
 

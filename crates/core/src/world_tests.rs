@@ -313,6 +313,7 @@ fn review_blocks_go_back_to_the_author_then_to_an_arbiter_after_three_rounds() {
         pull: None,
         pulls: Default::default(),
         replies: Vec::new(),
+        tests: None,
     };
     let block = |round| Event::ReviewFinished {
         issue: issue("1"),
@@ -360,6 +361,7 @@ fn a_verdict_for_an_old_round_changes_nothing() {
         pull: None,
         pulls: Default::default(),
         replies: Vec::new(),
+        tests: None,
     });
     let stale = Event::ReviewFinished {
         issue: issue("1"),
@@ -381,6 +383,7 @@ fn merges_once_review_and_checks_pass_in_either_order() {
             pull: None,
             pulls: Default::default(),
             replies: Vec::new(),
+            tests: None,
         });
         let approve = Event::ReviewFinished {
             issue: issue("1"),
@@ -412,6 +415,7 @@ fn failed_checks_go_back_to_the_author() {
         pull: None,
         pulls: Default::default(),
         replies: Vec::new(),
+        tests: None,
     });
     let effects = w.apply(&Event::ChecksFinished {
         issue: issue("1"),
@@ -437,6 +441,7 @@ fn merged_closes_the_issue_and_frees_the_folder_for_the_next() {
             pull: None,
             pulls: Default::default(),
             replies: Vec::new(),
+            tests: None,
         },
         Event::ReviewFinished {
             issue: issue("1"),
@@ -479,6 +484,7 @@ fn an_arbiters_ruling_approves_or_sends_the_change_back() {
             pull: None,
             pulls: Default::default(),
             replies: Vec::new(),
+            tests: None,
         });
         for round in 1..=3 {
             w.apply(&Event::ReviewFinished {
@@ -494,6 +500,7 @@ fn an_arbiters_ruling_approves_or_sends_the_change_back() {
                     pull: None,
                     pulls: Default::default(),
                     replies: Vec::new(),
+                    tests: None,
                 });
             }
         }
@@ -544,6 +551,7 @@ fn arbitrating() -> World {
         pull: None,
         pulls: Default::default(),
         replies: Vec::new(),
+        tests: None,
     });
     for round in 1..=3 {
         w.apply(&Event::ReviewFinished {
@@ -559,6 +567,7 @@ fn arbitrating() -> World {
                 pull: None,
                 pulls: Default::default(),
                 replies: Vec::new(),
+                tests: None,
             });
         }
     }
@@ -641,6 +650,7 @@ fn overturning_a_send_back_while_it_is_fixed_merges_after_the_checks_pass() {
             pull: None,
             pulls: Default::default(),
             replies: Vec::new(),
+            tests: None,
         }),
         vec![]
     );
@@ -665,6 +675,7 @@ fn overturning_a_send_back_still_in_review_merges_when_the_checks_have_passed() 
         pull: None,
         pulls: Default::default(),
         replies: Vec::new(),
+        tests: None,
     });
     w.apply(&Event::ChecksFinished {
         issue: issue("1"),
@@ -688,6 +699,7 @@ fn overturning_after_the_merge_changes_no_stage() {
                 pull: None,
                 pulls: Default::default(),
                 replies: Vec::new(),
+                tests: None,
             });
             w.apply(&Event::ReviewFinished {
                 issue: issue("1"),
@@ -834,6 +846,7 @@ fn the_same_events_give_the_same_state_and_effects() {
             pull: None,
             pulls: Default::default(),
             replies: Vec::new(),
+            tests: None,
         },
     ];
     assert_eq!(World::replay(&events), World::replay(&events));
@@ -1404,6 +1417,7 @@ fn an_area_reviewer_is_told_to_read_each_pull_request_even_when_one_is_not_on_re
         pull: None,
         pulls: [(pid("ui"), "12".to_string())].into(),
         replies: Vec::new(),
+        tests: None,
     });
     let i = &w.issues[&gld()];
     let again = crate::brief::next_round(i, 1, &w.pulled(i), &[]);
@@ -2298,6 +2312,7 @@ mod lost_to_a_shell {
             pull: Some("57".into()),
             pulls: Default::default(),
             replies: Vec::new(),
+            tests: None,
         });
         // In review the issue waits on its reviewer, not on its authors.
         for n in 1..=9 {
@@ -2397,6 +2412,7 @@ fn an_author_that_has_not_heard_its_fixes_is_told_again_until_it_has() {
         pull: Some("57".into()),
         pulls: Default::default(),
         replies: Vec::new(),
+        tests: None,
     });
     w.apply(&started("reviewer-1", Role::Reviewer, "1"));
     let points = vec!["no test for a stopped clock".to_string()];
@@ -2433,6 +2449,7 @@ fn a_new_author_on_an_issue_being_fixed_hears_the_fixes_in_its_brief() {
         pull: Some("57".into()),
         pulls: Default::default(),
         replies: Vec::new(),
+        tests: None,
     });
     w.apply(&Event::ReviewFinished {
         issue: issue("1"),
@@ -2500,6 +2517,7 @@ fn in_review() -> World {
         pull: Some("57".into()),
         pulls: Default::default(),
         replies: Vec::new(),
+        tests: None,
     });
     w.apply(&started("reviewer-1", Role::Reviewer, "1"));
     w
@@ -2519,6 +2537,7 @@ fn a_ci_failure_or_a_refused_merge_does_not_use_up_a_review_round() {
         pull: None,
         pulls: Default::default(),
         replies: Vec::new(),
+        tests: None,
     });
     assert_eq!(
         stage(&w, "1"),
@@ -2689,6 +2708,7 @@ fn a_round_approved_before_its_running_reviewer_heard_of_it_is_not_told_again() 
         pull: None,
         pulls: Default::default(),
         replies: Vec::new(),
+        tests: None,
     });
     // A person's verdict does not wait for the reviewer to have heard the round.
     w.apply(&verdict(2, Verdict::Approve));
@@ -2706,6 +2726,7 @@ fn after_a_ci_failure_the_next_round_waits_on_its_reviewer_again() {
         pull: None,
         pulls: Default::default(),
         replies: Vec::new(),
+        tests: None,
     };
     let next = Effect::StartReview {
         issue: issue("1"),
@@ -2824,6 +2845,7 @@ fn a_block_after_an_approval_in_the_last_round_leaves_the_arbiter_to_rule() {
             pull: None,
             pulls: Default::default(),
             replies: Vec::new(),
+            tests: None,
         });
     }
     w.apply(&verdict(3, Verdict::Approve));
@@ -2844,6 +2866,7 @@ fn pull_ready() -> Event {
         pull: None,
         pulls: Default::default(),
         replies: Vec::new(),
+        tests: None,
     }
 }
 
@@ -3243,6 +3266,7 @@ fn an_area_issue_is_worked_in_the_first_repository_its_plan_names() {
             repos: vec![ProjectId::new("api"), ProjectId::new("ui")],
             settings: Default::default(),
             checks: vec![],
+            bug_test: None,
         },
     });
     assert!(effects.contains(&Effect::StartAgent {
@@ -3268,6 +3292,7 @@ fn two_repo_plan() -> Plan {
         repos: vec![pid("ui"), pid("api")],
         settings: Default::default(),
         checks: vec![],
+        bug_test: None,
     }
 }
 
@@ -3299,6 +3324,7 @@ fn ready_both(w: &mut World) -> Vec<Effect> {
         ]
         .into(),
         replies: Vec::new(),
+        tests: None,
     })
 }
 
@@ -3548,6 +3574,7 @@ fn a_refused_merge_after_the_first_keeps_it_on_record_and_tells_the_author() {
         pull: None,
         pulls: Default::default(),
         replies: Vec::new(),
+        tests: None,
     });
     w.apply(&Event::ReviewFinished {
         issue: gld(),
@@ -3586,6 +3613,7 @@ fn replaying_mid_sequence_resumes_at_the_second_repository() {
             ]
             .into(),
             replies: Vec::new(),
+            tests: None,
         },
         Event::ReviewFinished {
             issue: gld(),
@@ -3623,6 +3651,7 @@ fn an_old_single_pull_event_is_the_first_repositorys_and_an_old_merged_is_all_of
         pull: Some("12".into()),
         pulls: Default::default(),
         replies: Vec::new(),
+        tests: None,
     });
     assert_eq!(
         w.issues[&gld()].pulls.get(&pid("ui")).map(String::as_str),
@@ -3672,6 +3701,7 @@ fn a_new_pull_request_in_a_merged_repository_merges_again_and_the_same_one_does_
             pull: None,
             pulls: [(pid("ui"), number.to_string())].into(),
             replies: Vec::new(),
+            tests: None,
         })
     };
     let mut same = w.clone();
@@ -3762,6 +3792,7 @@ fn in_review_with_a_second_folder() -> World {
             pull: Some("57".into()),
             pulls: Default::default(),
             replies: Vec::new(),
+            tests: None,
         },
         started("reviewer-1", Role::Reviewer, "1"),
     ]);
@@ -3848,6 +3879,9 @@ mod hold;
 
 #[path = "world_disk_tests.rs"]
 mod disk;
+
+#[path = "tests_changed_tests.rs"]
+mod tests_changed;
 
 #[path = "world_readers_tests.rs"]
 mod readers;

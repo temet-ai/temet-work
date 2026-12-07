@@ -1975,6 +1975,7 @@ Problems
             pull: Some("7".into()),
             pulls: Default::default(),
             replies: Vec::new(),
+            tests: None,
         });
         let status = text(&w, &BTreeMap::new());
         // Only authors wait: the reviewer runs in the readers' folder on mac2.
@@ -2678,6 +2679,7 @@ mod review_rounds {
             pull: Some("41".into()),
             pulls: BTreeMap::new(),
             replies: replies.iter().map(ToString::to_string).collect(),
+            tests: None,
         });
     }
 
@@ -3318,6 +3320,7 @@ pub(crate) mod stages {
                 pull: Some("7".into()),
                 pulls: Default::default(),
                 replies: Vec::new(),
+                tests: None,
             },
             sync("30", Some("Next")),
             sync("40", None),

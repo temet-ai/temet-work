@@ -1591,6 +1591,7 @@ mod tests {
                 states: vec![PointState::Resolved, PointState::Open],
                 outcome: None,
                 ran_as: None,
+                tests: None,
             },
             model::Review {
                 round: 2,
@@ -1601,6 +1602,7 @@ mod tests {
                 states: vec![PointState::Open],
                 outcome: None,
                 ran_as: None,
+                tests: None,
             },
         ];
         // The addresses the tracker and code host give, put in after each batch.

@@ -2752,6 +2752,7 @@ mod unknown_adapter {
                 }],
                 repos: Vec::new(),
                 settings: [(key.to_string(), Value::Text("x".into()))].into(),
+                bug_test: None,
             },
         };
         lacking(

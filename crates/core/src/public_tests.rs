@@ -201,6 +201,7 @@ fn log() -> Vec<(u64, Event)> {
             ]
             .into(),
             replies: vec![format!("{MARK}-reply")],
+            tests: None,
         },
     ));
     log.push((
@@ -210,6 +211,7 @@ fn log() -> Vec<(u64, Event)> {
             pull: None,
             pulls: [(ProjectId::new("watch"), "52".to_string())].into(),
             replies: Vec::new(),
+            tests: None,
         },
     ));
     log.push((next(), decided(1, "3", 0)));
@@ -272,6 +274,7 @@ fn world() -> World {
         states: Vec::new(),
         outcome: None,
         ran_as: None,
+        tests: None,
     }];
     w.issues.get_mut(&watch("5")).expect("synced").fix = vec![format!("{MARK}-fix")];
     w.addresses = [

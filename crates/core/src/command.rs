@@ -1887,6 +1887,16 @@ impl World {
                         c.done_when, c.proven_by
                     ));
                 }
+                // The bug test is a command run in a work folder: cleaned like a
+                // check, and refused when nothing is left to run.
+                if let Some(command) = plan.bug_test.as_mut() {
+                    *command = clean(command).trim().to_string();
+                    if command.is_empty() {
+                        return Err("the plan's bug_test is empty; give the shell command that \
+                                    runs only the test that shows the bug, or leave it out"
+                            .into());
+                    }
+                }
                 // No change has been checked yet.
                 for c in &mut plan.checks {
                     c.state = Some(CheckState::Waiting);
@@ -1955,6 +1965,8 @@ impl World {
                             pull: None,
                             pulls: named,
                             replies,
+                            // The code-host part's ready check reads them.
+                            tests: None,
                         }
                     }
                     now => return refuse(issue, now, "being worked on"),
@@ -2470,6 +2482,7 @@ mod tests {
                 proven_by: "listening at midnight".into(),
                 state: None,
             }],
+            bug_test: None,
         }
     }
 
@@ -3899,6 +3912,7 @@ mod plan_settings {
                     proven_by: "listening at midnight".into(),
                     state: None,
                 }],
+                bug_test: None,
             },
         }
     }
@@ -5094,6 +5108,7 @@ mod ready_in_several_repositories {
                 ]
                 .into(),
                 replies: Vec::new(),
+                tests: None,
             }
         );
     }
@@ -5139,6 +5154,7 @@ mod ready_in_several_repositories {
             ]
             .into(),
             replies: Vec::new(),
+            tests: None,
         });
         w.apply(&Event::ReviewFinished {
             issue: gld(),
