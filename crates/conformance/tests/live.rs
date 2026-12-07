@@ -41,8 +41,9 @@ impl tracker::Harness for ReadsProject {
     }
 }
 
-/// A pull request to read and nothing to merge.
-struct ReadsPull(&'static str, &'static str);
+/// A merged pull request to read, by repository, number and the commit its
+/// merge made, and nothing to merge.
+struct ReadsPull(&'static str, &'static str, &'static str);
 
 impl codehost::Harness for ReadsPull {
     fn repo(&self) -> String {
@@ -53,6 +54,9 @@ impl codehost::Harness for ReadsPull {
     }
     fn mergeable(&self) -> Option<String> {
         None
+    }
+    fn merge_commit(&self) -> Option<String> {
+        Some(self.2.into())
     }
 }
 
@@ -71,7 +75,14 @@ fn github_passes_the_tracker_contract() {
 fn github_passes_the_code_host_contract() {
     let gh = github::codehost::GitHub::default();
     assert_eq!(
-        codehost::check(&gh, &ReadsPull("temet-ai/radar", "46")),
+        codehost::check(
+            &gh,
+            &ReadsPull(
+                "temet-ai/radar",
+                "46",
+                "eb7f7a2ed029b4426d58361d4b10e4d3fff86aca"
+            )
+        ),
         Ok(())
     );
 }
@@ -91,10 +102,18 @@ fn jira_passes_the_tracker_contract() {
 #[test]
 #[ignore = "reaches GitLab: run with --features live --run-ignored only and TEMET_WORK_SANDBOX unset"]
 fn gitlab_passes_the_code_host_contract() {
-    // A public project and a merged merge request in it (its iid).
+    // A public project, a merged merge request in it (its iid) and its merge
+    // commit.
     let mut glab = gitlab::codehost::GitLab::default();
     assert_eq!(
-        codehost::check_blocking(&mut glab, &ReadsPull("gitlab-org/cli", "4594")),
+        codehost::check_blocking(
+            &mut glab,
+            &ReadsPull(
+                "gitlab-org/cli",
+                "4594",
+                "0d6a9ce0442286ba563cfc6571681e766cd609a6"
+            )
+        ),
         Ok(())
     );
 }

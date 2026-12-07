@@ -56,6 +56,10 @@ pub const RENEW_EVERY: std::time::Duration = std::time::Duration::from_secs(10);
 /// cost, for `temet-work status`: five minutes.
 const SAMPLE_EVERY: u64 = 30;
 
+/// How many events a page of the log `scores` reads holds.
+#[cfg(feature = "store")]
+const SCORES_PAGE: usize = 1000;
+
 /// How long between two prunes.
 const PRUNE_EVERY_MS: u64 = 24 * 60 * 60 * 1000;
 
@@ -163,6 +167,45 @@ impl Keep {
             });
         }
         let _ = command;
+        Box::pin(async { Ok(None) })
+    }
+
+    /// The answer to `scores`: every kept event, oldest first, folded with
+    /// `catalog`, the build's, and grouped by `by` from `since_ms`
+    /// ([`temet_work_core::scores`]). None without a store. It is not cached:
+    /// each call reads the whole log.
+    pub fn scores(
+        &self,
+        catalog: std::collections::BTreeMap<String, temet_work_core::settings::Choice>,
+        by: temet_work_core::scores::By,
+        since_ms: Option<u64>,
+    ) -> Kept<Option<String>> {
+        #[cfg(feature = "store")]
+        if let Some(store) = self.store.clone() {
+            return Box::pin(async move {
+                use temet_work_core::scores;
+                let mut scorer = scores::Scorer::new(catalog);
+                let mut after = store::contract::Cursor::default();
+                loop {
+                    let page = store
+                        .events_after(after, Vec::new(), SCORES_PAGE)
+                        .await
+                        .map_err(|e| e.to_string())?;
+                    for f in &page.events {
+                        scorer.apply(f.at_ms, &f.event);
+                    }
+                    if page.events.is_empty() || !page.more {
+                        break;
+                    }
+                    after = page.next;
+                }
+                let (issues, steps) = scorer.score();
+                Ok(Some(scores::text(&scores::group(
+                    &issues, &steps, by, since_ms,
+                ))))
+            });
+        }
+        let _ = (catalog, by, since_ms);
         Box::pin(async { Ok(None) })
     }
 

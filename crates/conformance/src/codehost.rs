@@ -16,7 +16,14 @@ pub trait Harness {
     /// writes. A live code host's harness answers `None`: the contract never
     /// changes a real repository.
     fn mergeable(&self) -> Option<String>;
+
+    /// The commit the merge of pull request [`Harness::pull`] made on the
+    /// default branch, when it has merged; none when it has not.
+    fn merge_commit(&self) -> Option<String>;
 }
+
+/// A commit no repository has.
+pub const NO_COMMIT: &str = "0000000000000000000000000000000000000000";
 
 fn ensure(ok: bool, what: &str) -> Result<(), String> {
     if ok { Ok(()) } else { Err(what.to_string()) }
@@ -128,6 +135,18 @@ pub fn check(host: &dyn CodeHost, harness: &dyn Harness) -> Result<(), String> {
             "the main pipeline of a pull request that has not merged is an error",
         )?;
     }
+    if let Some(commit) = harness.merge_commit() {
+        let made = block_on(host.pull_of_commit(&repo, &commit))
+            .map_err(|e| format!("pull of commit: {e}"))?;
+        ensure(
+            made.is_some_and(|p| p.number == number),
+            "a merged pull request's merge commit gives its number",
+        )?;
+    }
+    ensure(
+        matches!(block_on(host.pull_of_commit(&repo, NO_COMMIT)), Ok(None)),
+        "a commit no pull request made gives none",
+    )?;
     if let Some(n) = harness.mergeable() {
         block_on(host.merge(&repo, &n, "squash", None)).map_err(|e| format!("merge: {e}"))?;
         let after =

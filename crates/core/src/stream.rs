@@ -157,6 +157,7 @@ impl World {
             | E::AgentAccount { agent: a, .. }
             | E::AgentVariant { agent: a, .. } => agent(a),
             E::ProjectFileRead { project: p, .. }
+            | E::Landed { project: p, .. }
             | E::ProjectRemoved { project: p }
             | E::ProjectAdded { project: p, .. }
             | E::ProjectCommandsSet { project: p, .. }

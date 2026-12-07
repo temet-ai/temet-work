@@ -6,7 +6,9 @@
 
 pub use crate::glab::{Cli, Transport};
 use crate::glab::{Failure, classify, encode, host_name};
-use ::codehost::{BlockingCodeHost, CheckRun, Checks, CodeHostError, Pull, PullState, RunState};
+use ::codehost::{
+    BlockingCodeHost, CheckRun, Checks, CodeHostError, Pull, PullOfCommit, PullState, RunState,
+};
 use serde_json::Value;
 
 /// The GitLab service.
@@ -139,6 +141,36 @@ fn pipeline_name(pipeline: &Value, id: Option<u64>) -> String {
     }
 }
 
+/// The merged merge request whose merge made `commit`, among the merge
+/// requests GitLab links to it (`listed`): the one whose merge or squash
+/// commit it is, else the only merged one, as for a fast-forward merge; with
+/// its description.
+fn merged_by(listed: &[Value], commit: &str) -> Option<PullOfCommit> {
+    let merged: Vec<&Value> = listed
+        .iter()
+        .filter(|m| m.get("state").and_then(Value::as_str) == Some("merged"))
+        .collect();
+    let made = merged.iter().copied().find(|m| {
+        ["merge_commit_sha", "squash_commit_sha"].iter().any(|k| {
+            m.get(*k)
+                .and_then(Value::as_str)
+                .is_some_and(|sha| sha.eq_ignore_ascii_case(commit))
+        })
+    });
+    let request = made.or(match merged.as_slice() {
+        [only] => Some(*only),
+        _ => None,
+    })?;
+    Some(PullOfCommit {
+        number: request.get("iid").and_then(Value::as_u64)?.to_string(),
+        text: request
+            .get("description")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_string(),
+    })
+}
+
 impl BlockingCodeHost for GitLab {
     fn id(&self) -> &'static str {
         "gitlab"
@@ -231,6 +263,31 @@ impl BlockingCodeHost for GitLab {
             args.extend(["--sha", head]);
         }
         self.run(&args).map(|_| ())
+    }
+
+    fn pull_of_commit(
+        &mut self,
+        repo: &str,
+        commit: &str,
+    ) -> Result<Option<PullOfCommit>, CodeHostError> {
+        let project = encode(repo);
+        let out = match self.run(&[
+            "api",
+            &format!("projects/{project}/repository/commits/{commit}/merge_requests"),
+        ]) {
+            Ok(out) => out,
+            // A commit GitLab does not have is one no merge request made; a
+            // project it does not have is still an error.
+            Err(CodeHostError::NotFound(why))
+                if why.to_lowercase().contains("commit not found") =>
+            {
+                return Ok(None);
+            }
+            Err(e) => return Err(e),
+        };
+        let listed: Vec<Value> = serde_json::from_str(&out)
+            .map_err(|e| parse_error("glab api merge requests of a commit", e))?;
+        Ok(merged_by(&listed, commit))
     }
 
     fn address(&self, repo: &str) -> Option<String> {
@@ -410,6 +467,78 @@ mod tests {
             host.pull_address("ankh-morpork/watch").as_deref(),
             Some("https://git.example.com/ankh-morpork/watch/-/merge_requests/{}")
         );
+    }
+
+    #[test]
+    fn a_merge_commit_gives_the_merged_merge_request_that_made_it() {
+        let mut host = GitLab::with(Box::new(Recorded));
+        let found = host
+            .pull_of_commit(REPO, "4b1d0c7e")
+            .expect("recorded")
+            .expect("a merge request");
+        assert_eq!(found.number, "7");
+        assert_eq!(
+            found.text,
+            "Adds the rota the night watch keeps.\n\nCloses #3"
+        );
+        // A commit GitLab does not have is one no merge request made.
+        assert_eq!(
+            host.pull_of_commit(REPO, crate::fixture::NO_COMMIT),
+            Ok(None)
+        );
+        // A project GitLab does not have is an error.
+        let seen = Seen::default();
+        let mut missing = GitLab::with(Box::new(Spy(
+            Arc::clone(&seen),
+            Err("glab: 404 Project Not Found (HTTP 404)".into()),
+        )));
+        assert!(matches!(
+            missing.pull_of_commit("ankh-morpork/watch", "4b1d0c7e"),
+            Err(CodeHostError::NotFound(_))
+        ));
+        assert_eq!(
+            seen.lock().expect("lock")[0],
+            [
+                "api",
+                "projects/ankh-morpork%2Fwatch/repository/commits/4b1d0c7e/merge_requests"
+            ]
+        );
+        let request = |iid: u64, state: &str, merge: Option<&str>, squash: Option<&str>| {
+            json!({
+                "iid": iid,
+                "state": state,
+                "merge_commit_sha": merge,
+                "squash_commit_sha": squash,
+                "description": format!("Closes #{iid}"),
+            })
+        };
+        let of = |listed: Vec<Value>| merged_by(&listed, "c0ffee").map(|p| p.number);
+        // The merged one whose squash commit it is, before any other.
+        assert_eq!(
+            of(vec![
+                request(7, "merged", Some("beef"), None),
+                request(8, "merged", None, Some("c0ffee")),
+            ])
+            .as_deref(),
+            Some("8")
+        );
+        // Else the only merged one, as for a fast-forward merge.
+        assert_eq!(
+            of(vec![
+                request(7, "closed", Some("c0ffee"), None),
+                request(8, "merged", None, None),
+            ])
+            .as_deref(),
+            Some("8")
+        );
+        assert_eq!(
+            of(vec![
+                request(7, "merged", Some("beef"), None),
+                request(8, "merged", None, None),
+            ]),
+            None
+        );
+        assert_eq!(of(vec![request(7, "opened", None, None)]), None);
     }
 
     #[test]

@@ -19,8 +19,8 @@
 use crate::rest::{GITHUB, Kind, web_host};
 use crate::{Api, Channels};
 use ::codehost::{
-    Call, Channel, CheckRun, Checks, CodeHost, CodeHostError, Heard, Pull, PullState, RunState,
-    Wake,
+    Call, Channel, CheckRun, Checks, CodeHost, CodeHostError, Heard, Pull, PullOfCommit, PullState,
+    RunState, Wake,
 };
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, VecDeque};
@@ -47,6 +47,20 @@ impl Calls {
 
     async fn put(&self, route: &str, body: &Value) -> Result<Value, CodeHostError> {
         self.0.put(route, body).await.map_err(error)
+    }
+
+    /// The pull requests GitHub links to commit `sha` of `repo`; none when
+    /// GitHub does not have the commit, which it answers with 422.
+    async fn pulls_of(&self, repo: &str, sha: &str) -> Result<Option<Value>, CodeHostError> {
+        match self
+            .0
+            .get(&format!("/repos/{repo}/commits/{sha}/pulls?per_page=100"))
+            .await
+        {
+            Ok(listed) => Ok(Some(listed)),
+            Err(e) if e.status == Some(422) => Ok(None),
+            Err(e) => Err(error(e)),
+        }
     }
 
     /// The whole log of the Actions job `job` of `repo`, as text.
@@ -133,6 +147,35 @@ fn error(e: crate::rest::Error) -> CodeHostError {
         Kind::Denied => CodeHostError::Denied(why),
         _ => CodeHostError::Other(why),
     }
+}
+
+/// The merged pull request whose merge made `commit`, among the pull
+/// requests GitHub links to it (`listed`): the one whose merge commit it is,
+/// else the only merged one, as for each commit of a rebase merge; with its
+/// description. A list item has `merged_at`, not `merged`.
+fn merged_by(listed: &Value, commit: &str) -> Option<PullOfCommit> {
+    let merged: Vec<&Value> = listed
+        .as_array()?
+        .iter()
+        .filter(|p| p.get("merged_at").is_some_and(Value::is_string))
+        .collect();
+    let made = merged.iter().copied().find(|p| {
+        p.get("merge_commit_sha")
+            .and_then(Value::as_str)
+            .is_some_and(|sha| sha.eq_ignore_ascii_case(commit))
+    });
+    let pull = made.or(match merged.as_slice() {
+        [only] => Some(*only),
+        _ => None,
+    })?;
+    Some(PullOfCommit {
+        number: pull.get("number").and_then(Value::as_u64)?.to_string(),
+        text: pull
+            .get("body")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_string(),
+    })
 }
 
 /// The GitHub service.
@@ -599,6 +642,17 @@ impl CodeHost for GitHub {
         })
     }
 
+    fn pull_of_commit<'a>(
+        &'a self,
+        repo: &'a str,
+        commit: &'a str,
+    ) -> Call<'a, Option<PullOfCommit>> {
+        Box::pin(async move {
+            let listed = self.api()?.pulls_of(repo, commit).await?;
+            Ok(listed.and_then(|l| merged_by(&l, commit)))
+        })
+    }
+
     fn address(&self, repo: &str) -> Option<String> {
         Some(format!("https://{}/{repo}", self.host))
     }
@@ -743,6 +797,51 @@ mod tests {
             pull_of(&closed, None).expect("reads").state,
             PullState::Closed
         );
+    }
+
+    #[test]
+    fn a_merge_commit_gives_the_merged_pull_request_that_made_it() {
+        let fake = Fake::new();
+        let gh = fake.github();
+        let merge = "eb7f7a2ed029b4426d58361d4b10e4d3fff86aca";
+        let found = wait(gh.pull_of_commit("temet-ai/radar", merge))
+            .expect("recorded")
+            .expect("a pull request");
+        assert_eq!(found.number, "46");
+        assert!(found.text.starts_with("## Summary"), "{}", found.text);
+        // A commit GitHub does not have is one no pull request made.
+        assert_eq!(
+            wait(gh.pull_of_commit("temet-ai/radar", crate::fixture::NO_COMMIT)),
+            Ok(None)
+        );
+        // A repository GitHub does not have is an error.
+        assert!(matches!(
+            wait(gh.pull_of_commit("no-such/repository", merge)),
+            Err(CodeHostError::NotFound(_))
+        ));
+        let item = |number: u64, merged: bool, sha: &str| {
+            json!({
+                "number": number,
+                "merged_at": merged.then_some("2026-11-20T10:02:11Z"),
+                "merge_commit_sha": sha,
+                "body": format!("Closes #{number}"),
+            })
+        };
+        let of = |items: Vec<Value>| merged_by(&Value::Array(items), "c0ffee").map(|p| p.number);
+        // The merged one whose merge commit it is, before any other.
+        assert_eq!(
+            of(vec![item(7, true, "beef"), item(8, true, "c0ffee")]).as_deref(),
+            Some("8")
+        );
+        // Else the only merged one, as for a commit of a rebase merge.
+        assert_eq!(
+            of(vec![item(7, false, "c0ffee"), item(8, true, "beef")]).as_deref(),
+            Some("8")
+        );
+        // Two merged, neither of whose merge commit it is, or none merged.
+        assert_eq!(of(vec![item(7, true, "beef"), item(8, true, "f00d")]), None);
+        assert_eq!(of(vec![item(7, false, "c0ffee")]), None);
+        assert_eq!(of(Vec::new()), None);
     }
 
     #[test]

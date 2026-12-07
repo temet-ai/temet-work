@@ -210,22 +210,7 @@ pub fn linked_issue(pr: &Value) -> Option<u64> {
             .then(|| digits.parse().ok())
             .flatten()
     });
-    from_branch.or_else(|| {
-        let body = pr["body"].as_str()?.to_ascii_lowercase();
-        let words = [
-            "close", "closes", "closed", "fix", "fixes", "fixed", "resolve", "resolves", "resolved",
-        ];
-        words.iter().find_map(|w| {
-            body.match_indices(&format!("{w} #")).find_map(|(at, m)| {
-                let starts_word = at == 0 || !body.as_bytes()[at - 1].is_ascii_alphanumeric();
-                let digits: String = body[at + m.len()..]
-                    .chars()
-                    .take_while(char::is_ascii_digit)
-                    .collect();
-                starts_word.then(|| digits.parse().ok()).flatten()
-            })
-        })
-    })
+    from_branch.or_else(|| ::mirror::closes_in(pr["body"].as_str()?).first().copied())
 }
 
 /// The pull requests that work on an issue, and every open one: number,

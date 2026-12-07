@@ -562,6 +562,17 @@ pub enum Command {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         after: Option<String>,
     },
+    /// Scores of issues and steps, read from the whole log and grouped
+    /// ([`crate::scores`]). Anyone may ask; it changes nothing.
+    Scores {
+        /// What the steps are grouped by; by stage when none.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        by: Option<crate::scores::By>,
+        /// Only issues whose first event, and steps that started, on or after
+        /// the start of this day, `YYYY-MM-DD`, in the daemon's time zone.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        since: Option<String>,
+    },
     /// The decisions made on an issue, done or open, oldest first.
     Decisions {
         /// The issue.
@@ -841,6 +852,7 @@ impl Command {
             | Self::RenewLease { .. }
             | Self::GiveLease { .. }
             | Self::Leases { .. }
+            | Self::Scores { .. }
             | Self::Stop { .. } => None,
             Self::Notes { issue, .. }
             | Self::Workflow { issue, .. }
@@ -1785,6 +1797,12 @@ impl World {
             | Command::Timeline { issue, .. }
             | Command::Decisions { issue, .. } => {
                 at(issue)?;
+                return Ok(None);
+            }
+            Command::Scores { since, .. } => {
+                if let Some(date) = since {
+                    crate::scores::since_ms(date, 0)?;
+                }
                 return Ok(None);
             }
             Command::Notes {

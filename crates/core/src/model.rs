@@ -2012,6 +2012,29 @@ pub struct WasStep {
     pub step: u32,
 }
 
+/// A commit that came onto a project's default branch, as the code host part
+/// reports it in [`crate::Event::Landed`].
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct LandedCommit {
+    /// Its id.
+    pub commit: String,
+    /// Its committer time, in milliseconds since 1970.
+    pub at_ms: u64,
+    /// Whether it is on the default branch's first-parent line; false for a
+    /// commit of a merged branch, kept only because it reverts one.
+    pub landed: bool,
+    /// The number of the merged pull request whose merge made it; none for a
+    /// commit no pull request made, and for one not on the first-parent line.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pull: Option<String>,
+    /// The issue numbers that pull request's description closes, in its order.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub closes: Vec<u64>,
+    /// The commits it reverts, from git's `This reverts commit <id>.` lines.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub reverts: Vec<String>,
+}
+
 /// A step, by its issue and number, as `renew_steps` names it.
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct StepRef {

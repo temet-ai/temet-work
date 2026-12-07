@@ -389,6 +389,7 @@ fn index(c: &Command) -> usize {
         Command::Leases { .. } => 55,
         Command::Depend { .. } => 56,
         Command::Tell { .. } => 57,
+        Command::Scores { .. } => 58,
     }
 }
 
@@ -671,6 +672,10 @@ fn commands() -> Vec<Command> {
             issue: issue(),
             role: "author".into(),
             text: "Does the rota cover Pseudopolis Yard?".into(),
+        },
+        Command::Scores {
+            by: None,
+            since: None,
         },
     ]
 }
