@@ -94,9 +94,9 @@ pub fn column_widths(
         .collect()
 }
 
-/// The scroll that brings `column` out from under a pane over the board's right, at a column's
-/// start, or `None` when it shows beside it. `starts` and `widths` are the columns', `scroll` how
-/// far the board has scrolled, and `edge` where the pane's left edge rests, all from its left.
+/// The scroll position that brings `column` clear of a pane whose left edge is at `edge` from the
+/// board's left in view, the board scrolled by `scroll`, stopping only where a column starts;
+/// `None` when the column is clear already. `starts` and `widths` are the columns', from its left.
 pub fn scroll_beside_pane(
     starts: &[Pixels],
     widths: &[Pixels],

@@ -73,7 +73,8 @@ fn c(token: Rgba) -> Hsla {
 }
 
 /// gpui-component's colour slots, each set from the token for its role. `base` matters only to
-/// the tests: every slot is overwritten.
+/// the tests: every slot is overwritten. Blueprint's ramps hold other hues here: blue holds the
+/// accent, green holds blue and orange holds yellow.
 pub fn colours(t: &Tokens, base: ThemeColor) -> ThemeColor {
     let mut s = base;
 

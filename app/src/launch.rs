@@ -1,6 +1,6 @@
-//! Starting the app with the text rendering the window is drawn with. GPUI reads its text gamma
-//! and contrast from the environment when it starts, so when `ZED_FONTS_GAMMA` or
-//! `ZED_FONTS_GRAYSCALE_ENHANCED_CONTRAST` is unset the app runs itself again with it set.
+//! Starting the app with the text rendering the window is drawn with: when `ZED_FONTS_GAMMA` or
+//! `ZED_FONTS_GRAYSCALE_ENHANCED_CONTRAST` is unset, the app runs itself again with the unset
+//! ones set from [`TEXT_RENDERING`].
 
 use std::ffi::OsString;
 use std::process::Command;

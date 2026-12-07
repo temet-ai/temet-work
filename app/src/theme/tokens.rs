@@ -9,7 +9,8 @@ use super::values::{
     Rgba, Shadow, StageView, State, StatusView, Step,
 };
 
-/// One theme: a value for every token, and its parts' measured looks.
+/// One theme: a value for every token, and its parts' measured looks. Blueprint's ramps hold
+/// other hues here: blue holds the accent, green holds blue and orange holds yellow.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Tokens {
     /// `--bp-emphasis-ease-bounce`
