@@ -11,7 +11,8 @@ pub const FAMILY: &str = "codehost";
 /// becomes required, or a field's type changes.
 pub const MAJOR: u32 = 1;
 
-/// The contract's minor version. Raised when a method or an optional field is added.
+/// The contract's minor version, raised for any change that is not major, such as an added
+/// method or optional field or a changed description.
 pub const MINOR: u32 = 1;
 
 /// The trait methods no request names: the service's id, its channel, whether
