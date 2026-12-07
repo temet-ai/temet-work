@@ -85,6 +85,8 @@ for line in '/// The note on `ankh#3`.' "/// The board's width, measured after l
 done
 printf '%s\n' '// Copyright 2020 The Authors.' '// Licensed under the MIT licence.' 'fn i() {}' > e.rs && git add e.rs
 expect pass "a licence notice" git commit -q -m "change"
+printf '%s\n' 'fn m() {' '    // mike-keep: rust-sql-from-string each statement is a literal' '}' > e.rs && git add e.rs
+expect pass "a mike-keep directive" git commit -q -m "change"
 git checkout -q -b comments-side
 printf '// on the side\n' >> e.rs && git add e.rs && git commit -q --no-verify -m "side"
 git checkout -q main
