@@ -28,6 +28,41 @@ pub struct Folder {
     spawner: std::sync::Arc<dyn Spawner>,
 }
 
+/// Makes a session's run folder and scores an implement run in it.
+pub trait Workshop: Send + Sync {
+    /// The run folder for a session that starts from `commit`; an earlier run's is gone.
+    fn folder(&self, opts: &Opts, commit: &str) -> Result<Folder, String>;
+    /// Scores an implement run in `folder` once its session has stopped; `renew` is
+    /// called while a scoring command runs.
+    fn score(
+        &self,
+        opts: &Opts,
+        folder: &Folder,
+        whole: &CaseWhole,
+        renew: &mut dyn FnMut(),
+    ) -> Scored;
+}
+
+/// The [`Workshop`] of `temet-work replay`: a git clone of the checkout at the commit,
+/// and the case's hidden tests rebuilt from its diff and run.
+pub struct Git;
+
+impl Workshop for Git {
+    fn folder(&self, opts: &Opts, commit: &str) -> Result<Folder, String> {
+        Folder::make(opts, commit)
+    }
+
+    fn score(
+        &self,
+        opts: &Opts,
+        folder: &Folder,
+        whole: &CaseWhole,
+        renew: &mut dyn FnMut(),
+    ) -> Scored {
+        folder.score_implement(opts, whole, renew)
+    }
+}
+
 /// What scoring a run gave.
 pub enum Scored {
     /// Its scores, and the measures it is left out of with why.
@@ -37,34 +72,37 @@ pub enum Scored {
 }
 
 impl Folder {
-    /// The run folder for a session that starts from `commit`, fetched from the checkout;
-    /// an earlier run's folder is removed first.
-    pub fn make(opts: &Opts, commit: &str) -> Result<Self, String> {
+    /// The run folder with its work and config folders made and empty; an earlier run's
+    /// folder is removed first.
+    pub fn plain(opts: &Opts, commit: &str) -> Result<Self, String> {
         let root = opts.state.join("replays").join("run");
         let _ = std::fs::remove_dir_all(&root);
-        std::fs::create_dir_all(&root).map_err(|e| format!("making {}: {e}", root.display()))?;
         let folder = Self {
             work: root.join("work"),
             config: root.join("xdg"),
             result: root.join("result.md"),
             start: commit.to_string(),
-            root: root.clone(),
+            root,
             spawner: opts.spawner.clone(),
         };
-        std::fs::create_dir_all(&folder.config).map_err(|e| e.to_string())?;
-        let source = root.join("source.git");
-        let s = source.to_string_lossy().into_owned();
+        for dir in [&folder.work, &folder.config] {
+            std::fs::create_dir_all(dir).map_err(|e| format!("making {}: {e}", dir.display()))?;
+        }
+        Ok(folder)
+    }
+
+    /// The run folder for a session that starts from `commit`: a repository holding that
+    /// commit and its history from the checkout, with no remote, on the branch `work`.
+    pub fn make(opts: &Opts, commit: &str) -> Result<Self, String> {
+        let folder = Self::plain(opts, commit)?;
         let checkout = opts.checkout.to_string_lossy().into_owned();
         let spec = format!("{commit}:refs/heads/work");
-        folder.git(&root, &["init", "-q", "--bare", &s])?;
-        folder.git(&source, &["fetch", "-q", "--no-tags", &checkout, &spec])?;
-        let w = folder.work.to_string_lossy().into_owned();
+        folder.git(&folder.work, &["init", "-q"])?;
         folder.git(
-            &root,
-            &["clone", "-q", "--single-branch", "--branch", "work", &s, &w],
+            &folder.work,
+            &["fetch", "-q", "--no-tags", &checkout, &spec],
         )?;
-        folder.git(&folder.work, &["remote", "remove", "origin"])?;
-        std::fs::remove_dir_all(&source).map_err(|e| e.to_string())?;
+        folder.git(&folder.work, &["checkout", "-q", "work"])?;
         Ok(folder)
     }
 
@@ -106,7 +144,7 @@ impl Folder {
         let mut scores = BTreeMap::new();
         let mut left = Vec::new();
         if let Err(why) = self
-            .git(&self.work, &["checkout", "-q", "--force", "HEAD"])
+            .git(&self.work, &["reset", "-q", "--hard", "HEAD"])
             .and_then(|_| self.git(&self.work, &["clean", "-q", "-fd"]))
         {
             left.push((
@@ -170,13 +208,22 @@ impl Folder {
         if whole.case.tests.is_empty() {
             return Err("the case names no test file".into());
         }
-        for path in &whole.case.tests {
-            let at = format!("{base}:{path}");
-            if self.git(&self.work, &["cat-file", "-e", &at]).is_ok() {
-                self.git(&self.work, &["checkout", "-q", base, "--", path])?;
-            } else {
-                let _ = std::fs::remove_file(self.work.join(path));
-            }
+        let mut listing = vec!["ls-tree", "--name-only", "-r", base, "--"];
+        listing.extend(whole.case.tests.iter().map(String::as_str));
+        let at_base = self.git(&self.work, &listing)?;
+        let at_base: Vec<&str> = at_base.lines().collect();
+        for path in whole
+            .case
+            .tests
+            .iter()
+            .filter(|p| !at_base.contains(&p.as_str()))
+        {
+            let _ = std::fs::remove_file(self.work.join(path));
+        }
+        if !at_base.is_empty() {
+            let mut back = vec!["checkout", "-q", base, "--"];
+            back.extend(at_base.iter().copied());
+            self.git(&self.work, &back)?;
         }
         let includes: Vec<String> = whole
             .case

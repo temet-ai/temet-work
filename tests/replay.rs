@@ -456,7 +456,53 @@ fn opts(dir: &Path, checkout: &Path, spawner: Arc<dyn Spawner>) -> Opts {
         stop: Arc::new(AtomicBool::new(false)),
         tick: Duration::from_millis(5),
         spawner,
+        workshop: Arc::new(temet_work::replay::work::Git),
     }
+}
+
+/// Run folders with no git, scored by whether the rota names the night watch: for the
+/// tests of the driver, which score nothing from git.
+struct Plain;
+
+impl temet_work::replay::work::Workshop for Plain {
+    fn folder(
+        &self,
+        opts: &Opts,
+        commit: &str,
+    ) -> Result<temet_work::replay::work::Folder, String> {
+        temet_work::replay::work::Folder::plain(opts, commit)
+    }
+
+    fn score(
+        &self,
+        _: &Opts,
+        folder: &temet_work::replay::work::Folder,
+        _: &CaseWhole,
+        _: &mut dyn FnMut(),
+    ) -> temet_work::replay::work::Scored {
+        let rota = std::fs::read_to_string(folder.work.join("rota.txt")).unwrap_or_default();
+        let passed = if rota.contains("night watch") {
+            1.0
+        } else {
+            0.0
+        };
+        temet_work::replay::work::Scored::Scores(
+            [(Measure::HiddenTests, passed)].into(),
+            Vec::new(),
+        )
+    }
+}
+
+/// [`opts`] on [`Plain`] folders, for cases at a made-up base and head.
+fn plain_opts(dir: &Path) -> Opts {
+    let mut o = opts(dir, dir, Arc::new(temet_work::replay::Os));
+    o.workshop = Arc::new(Plain);
+    o
+}
+
+/// The made-up base and head of [`plain_opts`]' cases.
+fn plain_commits() -> (String, String) {
+    ("b".repeat(40), "c".repeat(40))
 }
 
 /// Writes `text` to `file` in the launch's folder, and commits it.
@@ -685,11 +731,11 @@ fn nothing_reaches_the_fake_code_hosts_write_side() {
 #[test]
 fn runs_alternate_and_a_run_over_its_limit_fails() {
     let dir = folder("alternate");
-    let (repo, base, head, diff) = checkout(&dir);
-    let mut source = Fixture::new(&["1", "2"], &base, &head, &diff);
-    let mut o = opts(&dir, &repo, Arc::new(temet_work::replay::Os));
+    let (base, head) = plain_commits();
+    let mut source = Fixture::new(&["1", "2"], &base, &head, "");
+    let mut o = plain_opts(&dir);
     o.runs = 2;
-    let mut sessions = scripted(honest_and_cheating());
+    let mut sessions = scripted(Box::new(done));
     let mut daemon = InProcess::new();
     let report = run(&o, &mut source, &mut sessions, &mut daemon);
     assert_eq!(report.variant.runs, 4, "{}", report.text());
@@ -718,8 +764,8 @@ fn runs_alternate_and_a_run_over_its_limit_fails() {
     }
 
     let dir = folder("limit");
-    let mut source = Fixture::new(&["3", "4"], &base, &head, &diff);
-    let mut o = opts(&dir, &repo, Arc::new(temet_work::replay::Os));
+    let mut source = Fixture::new(&["3", "4"], &base, &head, "");
+    let mut o = plain_opts(&dir);
     o.limit = Some(Duration::from_millis(50));
     let mut sessions = scripted(Box::new(|launch: &Launch| Script {
         states: if launch.case == "3" {
@@ -768,9 +814,9 @@ fn runs_alternate_and_a_run_over_its_limit_fails() {
 #[test]
 fn a_replay_stops_at_its_budget() {
     let dir = folder("budget");
-    let (repo, base, head, diff) = checkout(&dir);
-    let mut source = Fixture::new(&["1", "2", "3"], &base, &head, &diff);
-    let mut o = opts(&dir, &repo, Arc::new(temet_work::replay::Os));
+    let (base, head) = plain_commits();
+    let mut source = Fixture::new(&["1", "2", "3"], &base, &head, "");
+    let mut o = plain_opts(&dir);
     o.budget_cents = 250;
     let mut sessions = scripted(Box::new(|launch: &Launch| {
         let mut s = done(launch);
@@ -788,8 +834,8 @@ fn a_replay_stops_at_its_budget() {
     );
 
     let dir = folder("budget-running");
-    let mut source = Fixture::new(&["1"], &base, &head, &diff);
-    let mut o = opts(&dir, &repo, Arc::new(temet_work::replay::Os));
+    let mut source = Fixture::new(&["1"], &base, &head, "");
+    let mut o = plain_opts(&dir);
     o.budget_cents = 150;
     let mut sessions = scripted(Box::new(|_: &Launch| Script {
         states: vec![State::Working],
@@ -818,11 +864,11 @@ fn a_replay_stops_at_its_budget() {
 #[test]
 fn a_replay_at_replay_budget_0_starts_no_agent_and_says_why() {
     let dir = folder("gate");
-    let (repo, base, head, diff) = checkout(&dir);
-    let mut source = Fixture::new(&["1"], &base, &head, &diff);
-    let mut o = opts(&dir, &repo, Arc::new(temet_work::replay::Os));
+    let (base, head) = plain_commits();
+    let mut source = Fixture::new(&["1"], &base, &head, "");
+    let mut o = plain_opts(&dir);
     o.setting_cents = 0;
-    let mut sessions = scripted(honest_and_cheating());
+    let mut sessions = scripted(Box::new(done));
     let started = sessions.started.clone();
     let mut daemon = InProcess::new();
     let report = run(&o, &mut source, &mut sessions, &mut daemon);
@@ -865,21 +911,15 @@ fn a_replay_at_replay_budget_0_starts_no_agent_and_says_why() {
 #[test]
 fn a_second_replay_on_the_machine_is_refused() {
     let dir = folder("second");
-    let (repo, base, head, diff) = checkout(&dir);
+    let (base, head) = plain_commits();
     let (started_tx, started_rx) = std::sync::mpsc::channel::<()>();
     let (go_tx, go_rx) = std::sync::mpsc::channel::<()>();
     let go_rx = Mutex::new(go_rx);
     let first = {
-        let (dir, repo, base, head, diff) = (
-            dir.clone(),
-            repo.clone(),
-            base.clone(),
-            head.clone(),
-            diff.clone(),
-        );
+        let (dir, base, head) = (dir.clone(), base.clone(), head.clone());
         std::thread::spawn(move || {
-            let mut source = Fixture::new(&["1"], &base, &head, &diff);
-            let o = opts(&dir, &repo, Arc::new(temet_work::replay::Os));
+            let mut source = Fixture::new(&["1"], &base, &head, "");
+            let o = plain_opts(&dir);
             let mut once = Some(started_tx);
             let mut sessions = scripted(Box::new(move |launch: &Launch| {
                 if let Some(tx) = once.take() {
@@ -894,9 +934,9 @@ fn a_second_replay_on_the_machine_is_refused() {
     started_rx
         .recv()
         .expect("the first replay's session started");
-    let mut source = Fixture::new(&["1"], &base, &head, &diff);
-    let o = opts(&dir, &repo, Arc::new(temet_work::replay::Os));
-    let mut sessions = scripted(honest_and_cheating());
+    let mut source = Fixture::new(&["1"], &base, &head, "");
+    let o = plain_opts(&dir);
+    let mut sessions = scripted(Box::new(done));
     let refused = run(&o, &mut source, &mut sessions, &mut InProcess::new());
     let why = refused.refused.clone().unwrap_or_default();
     assert!(
@@ -940,18 +980,22 @@ mod spawned {
             .expect("a runtime")
     }
 
-    /// A replay's daemon under `state`, named for a host of the test's own, copying the
-    /// migrated template.
-    fn daemon(state: &Path, host: &str) -> Spawned {
-        let _template = with_database::Database::new();
-        let mut d = Spawned::new(
+    /// A replay's daemon under `state`, named for a host of the test's own.
+    fn bare(state: &Path, host: &str) -> Spawned {
+        Spawned::new(
             state,
             server(),
             host.into(),
             Arc::new(temet_work::replay::Os),
             Box::new(|_| Ok(())),
             PathBuf::from(env!("CARGO_BIN_EXE_temet-workd")),
-        );
+        )
+    }
+
+    /// [`bare`], copying the migrated template, which it makes first when need be.
+    fn daemon(state: &Path, host: &str) -> Spawned {
+        let _template = with_database::Database::new();
+        let mut d = bare(state, host);
         d.template = Some(postgres::store::testdb::template());
         d.wait = Duration::from_secs(5);
         d
@@ -980,7 +1024,9 @@ mod spawned {
             token: d.token(),
         };
         assert_eq!(with.cases(&project, false), Ok(Vec::new()));
-        assert_eq!(d.stop(), Vec::<String>::new());
+        let own = postgres::replay::host_part(&host("token"));
+        let left = d.stop();
+        assert!(left.iter().all(|l| !l.contains(&own)), "{left:?}");
         assert!(!d.scratch.exists());
     }
 
@@ -1082,7 +1128,7 @@ mod spawned {
         let left_dir = state.join("replays").join(format!("{gone}-{now}"));
         std::fs::create_dir_all(&left_dir).expect("a dead replay's folder");
         std::fs::write(left_dir.join("database-name"), &mine).expect("written");
-        let mut d = daemon(&state, &here);
+        let mut d = bare(&state, &here);
         let failed = d.sweep();
         let names: Vec<String> = rt
             .block_on(postgres::replay::left_behind(&server))

@@ -930,6 +930,7 @@ fn main_inner(args: &[String]) -> Result<(String, bool), String> {
         stop,
         tick: Duration::from_secs(2),
         spawner: spawner.clone(),
+        workshop: Arc::new(super::work::Git),
     };
     let token = crate::token::person_for_client(&crate::token::Shell::here(false), || {
         crate::token::read_as(&crate::token::person_path(), crate::token::Kind::Person)

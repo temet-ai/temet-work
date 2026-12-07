@@ -167,6 +167,8 @@ pub struct Opts {
     pub tick: Duration,
     /// Starts every child process.
     pub spawner: Arc<dyn Spawner>,
+    /// Makes run folders and scores implement runs.
+    pub workshop: Arc<dyn work::Workshop>,
 }
 
 /// Runs a replay: refused before anything starts while `replay_budget` is 0, else each
@@ -412,7 +414,7 @@ impl<'a> Replay<'a> {
             cost_cents: 0,
             elapsed_ms: 0,
         };
-        let folder = match work::Folder::make(opts, start) {
+        let folder = match opts.workshop.folder(opts, start) {
             Ok(f) => f,
             Err(why) => return (failed(why), None),
         };
@@ -656,7 +658,11 @@ impl<'a> Replay<'a> {
                             });
                         }
                     };
-                    match folder.score_implement(self.opts, whole, &mut renew) {
+                    match self
+                        .opts
+                        .workshop
+                        .score(self.opts, &folder, whole, &mut renew)
+                    {
                         work::Scored::Scores(scores, left) => {
                             run.scores = scores;
                             run.left_out = left;
