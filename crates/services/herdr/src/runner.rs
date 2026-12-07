@@ -174,7 +174,16 @@ fn rpc(e: RpcError) -> RunnerError {
     if e.kind == UNSENT {
         return RunnerError::Unreached(e.message);
     }
-    RunnerError::Other(format!("herdr-core: {} ({})", e.message, e.kind))
+    let why = format!("herdr-core: {} ({})", e.message, e.kind);
+    // herdr-core refuses with `unavailable` before it acts: a terminal still
+    // starting ("its output has not settled", with the hint "nothing was
+    // typed") or the core restarting. Nothing was sent, so the call can be
+    // tried again; as `Other`, a message to a reviewer that had just started
+    // was dropped after one try and never heard.
+    if e.kind == "unavailable" {
+        return RunnerError::Unreached(why);
+    }
+    RunnerError::Other(why)
 }
 
 /// A failure while a connection was being opened, before any request of the
@@ -1575,6 +1584,17 @@ mod tests {
             "after the kill was sent"
         );
         assert!(matches!(mapped(&t, e("io")), RunnerError::Other(_)));
+        let starting = RpcError {
+            kind: "unavailable".into(),
+            message: "t7 is still starting: its output has not settled".into(),
+        };
+        assert_eq!(
+            mapped(&t, starting),
+            RunnerError::Unreached(
+                "herdr-core: t7 is still starting: its output has not settled (unavailable)".into()
+            ),
+            "a terminal still starting typed nothing, so the send is tried again"
+        );
     }
 
     #[test]
