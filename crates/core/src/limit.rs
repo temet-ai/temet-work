@@ -1,12 +1,6 @@
-//! Usage limits on accounts. Every agent of one runtime on one machine shares
-//! that runtime's sign-in there, or the declared account it was started under
-//! ([`crate::accounts`]), so when one agent's turn ends on a usage limit with a
-//! reset time, every other agent on that account would meet it too. The world
-//! records the limit for the account from the agent's error, starts no agent on
-//! the account until a minute after the reset, and logs the end of the limit
-//! from the clock ([`crate::Event::LimitReset`]). Both times are in the log, so
-//! a replay holds the same limits, and the store keeps them with the world's
-//! other objects.
+//! Usage limits on accounts. The world records an account's limit from an
+//! agent's limit error, starts no agent on the account until a minute after the
+//! reset, and logs the end of the limit ([`crate::Event::LimitReset`]).
 
 use crate::accounts::Pick;
 use crate::effect::Effect;
@@ -20,14 +14,9 @@ use crate::world::World;
 pub const RESET_GRACE_MS: u64 = 60_000;
 
 impl World {
-    /// Records the limit `event` names for its agent's account, when it is an
-    /// agent's turn ending on a limit error with a reset time that the agent
-    /// has not already been continued after ([`AgentState::limit_reset`]). The
-    /// account opens [`RESET_GRACE_MS`] after the later of the reset and
-    /// `at_ms`, the time the error was logged, so an agent started at the
-    /// opening that meets the limit again shuts the account for another
-    /// minute. A limit already recorded that opens later stays. An agent with
-    /// no recorded runtime, from an older log, records nothing.
+    /// Records the limit `event` names for its agent's account, when its turn
+    /// ended on a limit error with a reset it was not continued after. The
+    /// account opens [`RESET_GRACE_MS`] after the later of the reset and `at_ms`.
     pub(crate) fn record_limit(&mut self, at_ms: Option<u64>, event: &Event) {
         if let Event::UsageRead { account, window } = event {
             self.record_full(at_ms, account, window);
@@ -71,17 +60,9 @@ impl World {
         );
     }
 
-    /// The account an effect would start an agent on: the runtime the agent
-    /// would run ([`World::chosen`], else the build's default) on the machine
-    /// it would run on ([`World::start_machine`]), as [`World::launch`] and the
-    /// harness work them out, under the account the `account` setting picks
-    /// ([`World::account_pick`]); with every listed account limited, the first
-    /// of them, so the start waits. A start that carries on a lost agent's
-    /// session ([`World::resume_of`]) is under that agent's own account, as
-    /// [`World::launch`] starts it, so it waits for that account's reset only.
-    /// A review round starts a reviewer only when none runs, from the group
-    /// that reviews the issue. `None` for an effect that starts no agent, and
-    /// for a start whose runtime is not known.
+    /// The account an effect would start an agent on: its runtime on its
+    /// machine, under the account [`World::account_pick`] picks. `None` for an
+    /// effect that starts no agent, and for a start whose runtime is not known.
     pub fn account_of_start(&self, effect: &Effect) -> Option<Account> {
         let (group, role, issue, folder) = match effect {
             Effect::StartAgent {
@@ -130,10 +111,7 @@ impl World {
     }
 
     /// Whether `effect` would start an agent on an account whose usage limit
-    /// has not reset ([`World::limits`]). The loop drops it, and
-    /// [`World::missing`] asks again after each batch, so it starts once the
-    /// account opens ([`Event::LimitReset`]). The issue keeps what it holds, so
-    /// the waiting issues start in their usual order.
+    /// has not reset ([`World::limits`]).
     pub(crate) fn waits_for_limit(&self, effect: &Effect) -> bool {
         !self.limits.is_empty()
             && self
@@ -154,10 +132,8 @@ impl World {
             .collect()
     }
 
-    /// When the next account opens after `now_ms`, so the daemon is called
-    /// then and not on a clock; `None` when no account waits on the time. A
-    /// limit whose time has come waits on its end being logged, by this daemon
-    /// or by the one that holds the global stream, not on the clock.
+    /// When the next account opens after `now_ms`; `None` when no account
+    /// waits on the time.
     pub fn limit_due_ms(&self, now_ms: u64) -> Option<u64> {
         self.limits
             .values()

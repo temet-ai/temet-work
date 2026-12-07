@@ -1,11 +1,6 @@
-//! Which group does each stage of an issue. A group does only the stages its
-//! `does` names (decision 127): a group that refines takes new issues and starts
-//! refiners, one that authors places authors on ready issues and then holds
-//! them, and reviewers and arbiters come from the group that reviews or
-//! arbitrates the issue's project and milestone. The machine file refuses two
-//! groups that do one stage for the same project and milestone, so at most one
-//! group does each. An issue whose next stage no group does says so
-//! ([`World::waits`]).
+//! Which group does each stage of an issue: a group does only the stages its
+//! `does` names, and at most one group does each stage for a project and
+//! milestone. An issue whose next stage no group does says so ([`World::waits`]).
 
 use crate::effect::Effect;
 use crate::ids::{GroupId, IssueId, ProjectId};
@@ -38,17 +33,12 @@ impl World {
     }
 
     /// The group whose agent does `step` on `issue` now: the group that holds
-    /// it, when that group does the step and still covers the issue (a group
-    /// the configuration no longer lists finishes what it holds), else the one
-    /// that does the step for the issue's project and milestone.
+    /// it, when that group does the step and still covers the issue, else the
+    /// one that does the step for the issue's project and milestone.
     pub fn stage_group(&self, issue: &Issue, step: Step) -> Option<GroupId> {
         if let Some(id) = &issue.group {
             match self.groups.get(id) {
-                // A group the world does not hold names no stages: its issue
-                // goes on as it did before groups named them.
                 None => return Some(id.clone()),
-                // An issue of a project the configuration no longer lists
-                // finishes in the group that took it.
                 Some(g)
                     if g.does(step) && (self.in_scope(g, issue) || self.project_leaving(issue)) =>
                 {
@@ -60,10 +50,8 @@ impl World {
         self.group_for(issue, step).map(|g| g.id.clone())
     }
 
-    /// The step `issue` waits on next: refining for a new or refining one, an
-    /// author for a ready one or one being worked on, a reviewer in review and an
-    /// arbiter with the arbiter, while its approval is not in. None once it
-    /// merges, and for an issue past its agents.
+    /// The step `issue` waits on next, by its stage, while its approval is not
+    /// in. None once it merges, and for an issue past its agents.
     pub fn next_step(&self, issue: &Issue) -> Option<Step> {
         match issue.stage {
             Stage::New | Stage::Refining => Some(Step::Refine),
@@ -74,13 +62,9 @@ impl World {
         }
     }
 
-    /// The pull request a person is to merge next for `issue`, which is merging
-    /// by a person (`merged_by`): the first one not yet merged, in the order
-    /// the daemon merges them ([`World::repos_of`]). Its repository, its number
-    /// and its address on the code host, when the host gave the repository's.
-    /// None for an issue that is not merging, or merges by the daemon. The
-    /// daemon's wait for the main pipeline between repositories does not apply:
-    /// a person merges when they judge it fit.
+    /// The pull request a person is to merge next for `issue`: the first one not
+    /// yet merged ([`World::repos_of`]), with its repository, number and address.
+    /// None unless the issue is merging by a person.
     pub fn person_to_merge(&self, issue: &Issue) -> Option<(ProjectId, String, Option<String>)> {
         if issue.stage != Stage::Merging || !self.person_merges(&issue.id) {
             return None;
@@ -97,10 +81,9 @@ impl World {
         Some((repo.clone(), number.clone(), url))
     }
 
-    /// Why `issue` never moves on, when no group does its next step: "no group
-    /// authors rota's Next issues"; or, merging by a person, "a person to merge
-    /// https://example.com/ankh-morpork/rota/pull/57". None while a group does
-    /// the step, and for an issue that is done or merging by the daemon.
+    /// Why `issue` never moves on, when no group does its next step or a person
+    /// is to merge it. None while a group does the step, and for an issue that
+    /// is done or merging by the daemon.
     pub fn waits(&self, issue: &Issue) -> Option<String> {
         if let Some((repo, number, url)) = self.person_to_merge(issue) {
             return Some(match url {
@@ -127,8 +110,7 @@ impl World {
 
     /// Each effect that starts an agent on an issue, started by the group that
     /// does that agent's stage of the issue now ([`World::stage_group`]); one
-    /// no group does is dropped, and the issue says why it waits
-    /// ([`World::waits`]).
+    /// no group does is dropped.
     pub(crate) fn retarget(&self, effects: Vec<Effect>) -> Vec<Effect> {
         effects
             .into_iter()
@@ -168,12 +150,8 @@ impl World {
     }
 
     /// The runtime, model and effort an agent of `role` that `group` starts on
-    /// `issue` runs (decision 125): a value a person set for the issue, else the
-    /// last step its author took up the escalation ladder ([`crate::escalate`]),
-    /// else a value a plan set for the issue, else the group's agent for the
-    /// role. Once a step switched the author's agent, a plan's values give way
-    /// to that agent's. A model or effort the agent gives is its runtime's, so
-    /// it goes only with that runtime.
+    /// `issue` runs: a person's value for the issue, else the escalation ladder
+    /// ([`crate::escalate`]), else a plan's value, else the group's agent.
     pub fn chosen(&self, group: &GroupId, role: Role, issue: Option<&IssueId>) -> Chosen {
         let step = issue
             .and_then(|id| self.issues.get(id))
@@ -188,14 +166,11 @@ impl World {
         });
         let given = |key: &str| self.task_setting(issue?, role, key);
         let person = |key: &str| given(key).filter(|(_, person)| *person).map(|(v, _)| v);
-        // Once a step switched the agent, a plan's value gives way to it.
         let task = |key: &str| {
             given(key)
                 .filter(|(_, person)| *person || switched.is_none())
                 .map(|(v, _)| v)
         };
-        // An experiment's variant, under the issue's own values; once a step
-        // switched the agent, it gives way to that agent as a plan's does.
         let experiment = |key: &str| {
             self.experiment_value(issue?, role, key)
                 .filter(|_| switched.is_none())
@@ -210,8 +185,6 @@ impl World {
         let own = agent
             .as_ref()
             .filter(|a| runs.as_deref() == Some(a.runtime.as_str()));
-        // A variant's model goes only with the runtime it names, when it names
-        // one.
         let variant_model = || {
             experiment("model").filter(|_| {
                 experiment("runtime").is_none_or(|r| runs.as_deref() == Some(r.as_str()))
@@ -239,8 +212,6 @@ impl World {
 
     /// The value of `key` set for `issue` that an agent of `role` runs, the
     /// role's own before the one for every role, and whether a person set it.
-    /// [`World::chosen`] reads the issue's runtime, model and effort with it,
-    /// and the escalation ladder asks it whose value would run.
     pub(crate) fn task_setting(
         &self,
         issue: &IssueId,

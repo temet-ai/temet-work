@@ -46,9 +46,8 @@ pub enum Reply {
         workflows: Vec<crate::model::IssueWorkflow>,
     },
     /// Steps, for `start_step`, `change_step`, `end_step`, `import_steps`
-    /// and `steps`; a client that follows the view is sent one, with the
-    /// step alone, for each step started, changed, ended or lost, and with
-    /// every step of the issue for each import ([`news`]).
+    /// and `steps`; a client that follows the view is sent one for each step
+    /// that changes ([`news`]).
     Steps {
         /// The steps, by issue and number; empty when there are none.
         steps: Vec<crate::model::IssueStep>,
@@ -61,9 +60,8 @@ pub enum Reply {
         notes: Vec<crate::model::Note>,
     },
     /// Records, for `set_record` (the record set) and `records` (one kind,
-    /// newest write first); a client that follows the view is sent one, with
-    /// the record alone, for each set and removal kept, a removal with no
-    /// body ([`news`]).
+    /// newest write first); a client that follows the view is sent one for
+    /// each set and removal kept ([`news`]).
     Records {
         /// The records; empty when there are none.
         records: Vec<crate::records::Record>,

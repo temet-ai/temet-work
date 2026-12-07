@@ -1,22 +1,6 @@
-//! Who sent a request, and whether the daemon takes the sender at its word.
-//!
-//! Every agent the daemon starts gets a random secret of its own in
-//! [`SECRET_VAR`](crate::launch::SECRET_VAR); the event log keeps only the
-//! secret's SHA-256 digest, in [`Event::AgentStarted`](crate::Event). A request
-//! that names an agent must carry that agent's secret.
-//!
-//! A request that names no agent and changes something is a person's only when
-//! it carries the person token ([`PERSON_VAR`](crate::launch::PERSON_VAR)), the
-//! one in the daemon's person-token file, and no agent's secret. The daemon
-//! checks the token the same way on every transport (its socket, the relay over
-//! SSH, TCP) and on every system, and reads no other process. Agents run as the
-//! person's own user, so they can reach any socket the person can: a credential
-//! the agent does not hold is the only line a channel can keep, and the person
-//! holds it.
-//!
-//! The core only compares digests and is told whether the person token matched.
-//! Making a secret, hashing one and reading the token file are I/O: the part that
-//! starts agents and the daemon do them.
+//! Who sent a request, and whether the daemon takes the sender at its word: an
+//! agent by its secret ([`SECRET_VAR`](crate::launch::SECRET_VAR)), and a person
+//! by the person token ([`PERSON_VAR`]).
 
 use serde::{Deserialize, Serialize};
 
@@ -84,15 +68,9 @@ impl World {
             .find(|a| a.secret_digest.as_ref() == Some(digest))
     }
 
-    /// Why the daemon does not take `sender` at its word for `command`.
-    ///
-    /// A request that names an agent needs that agent's secret, for every
-    /// command, reads included; an agent started before secrets existed (no
-    /// digest on record) is taken by its id until it ends. A request that names
-    /// an agent whose session has ended is refused. A request that names no
-    /// agent may read anything; one that changes something is refused when it
-    /// carries an agent's secret, and otherwise unless it carried the person
-    /// token ([`Peer::Person`]).
+    /// Why the daemon does not take `sender` at its word for `command`. A
+    /// request that names a live agent needs its secret; one that names no agent
+    /// and changes something needs the person token ([`Peer::Person`]).
     pub fn admit(&self, sender: &Sender, command: &Command) -> Result<(), String> {
         let carried = sender.proof.as_ref().and_then(|p| self.holder(p));
         let Some(by) = &sender.by else {
@@ -123,8 +101,6 @@ impl World {
         let Some(agent) = self.agents.get(by) else {
             return Err(format!("{by} is not an agent this daemon started"));
         };
-        // Nothing speaks for a session that is over: not a process it left
-        // behind, and not another agent naming an older agent that has no digest.
         if agent.state == AgentState::Ended {
             return Err(format!(
                 "{by} has ended, so no request may name it; an agent the issue still needs \
@@ -144,7 +120,6 @@ impl World {
                 "the request names {by} but its secret is wrong: {by}'s commands need the \
                  TEMET_WORK_AGENT_TOKEN it was started with"
             )),
-            // The right secret, or an agent started before secrets, taken by its id.
             _ => Ok(()),
         }
     }
@@ -488,7 +463,6 @@ mod tests {
                 )
             );
         }
-        // A secret no agent of this daemon holds is no agent's.
         assert_eq!(
             w.admit(&sender(None, Some("f"), Peer::Person), &Command::Hold),
             Ok(())
@@ -520,7 +494,6 @@ mod tests {
         );
         let unknown = review(sender(Some("reviewer-9"), Some("b"), Peer::NONE)).expect_err("no");
         assert_eq!(unknown, "reviewer-9 is not an agent this daemon started");
-        // Reads too: any request that names an agent.
         let unnamed = sender(Some("reviewer-1"), None, Peer::NONE);
         assert!(w.admit(&unnamed, &Command::Status).is_err());
         assert_eq!(
@@ -529,7 +502,6 @@ mod tests {
         );
         let named = sender(Some("reviewer-1"), Some("b"), Peer::NONE);
         assert_eq!(w.admit(&named, &Command::View), Ok(()));
-        // The person token makes no agent's request the person's.
         let person = sender(Some("reviewer-1"), None, Peer::Person);
         assert_eq!(review(person), Err(missing));
     }
@@ -561,7 +533,6 @@ mod tests {
                 )
             );
         }
-        // An ended agent with a digest, even with its own secret, and for a read.
         let why = w
             .admit(
                 &sender(Some("reviewer-2"), Some("e"), Peer::NONE),

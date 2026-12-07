@@ -1,7 +1,6 @@
-//! Scores of issues and steps read from what happened to them (#387). The
-//! histories here are logged as the loop and a client log them; the core
-//! names no runtime, so `alpha` stands in for one whose efforts run from low
-//! to max.
+//! Scores of issues and steps read from what happened to them, from histories
+//! logged as the loop and a client log them. `alpha` stands in for a runtime
+//! whose efforts run from low to max.
 
 use std::collections::BTreeMap;
 
@@ -664,7 +663,6 @@ fn three_issues_score_as_their_history_says() {
     let log = three_issues();
     let (issues, steps) = log.scorer().score();
 
-    // A: merged, reverted, three rounds, one CI failure, two escalations.
     let ia = issue_of(&issues, &a());
     let a_done = log
         .events
@@ -735,7 +733,6 @@ fn three_issues_score_as_their_history_says() {
         vec![judged(true, Some(Outcome::Overturned), false)]
     );
 
-    // B: steps only, merged by the pull request that closes it.
     let ib = issue_of(&issues, &b());
     assert_eq!(
         ib.workflow,
@@ -836,7 +833,6 @@ fn three_issues_score_as_their_history_says() {
     assert_eq!(s(8).agent, "alpha/sonnet/high");
     assert_eq!(s(8).brief.as_deref(), Some("brief-implement"));
 
-    // C: closed with no merge, after a person's move.
     let ic = issue_of(&issues, &c());
     assert_eq!(
         (ic.merged, ic.reverted, ic.done),
@@ -869,7 +865,6 @@ fn three_issues_score_as_their_history_says() {
 #[test]
 fn scoring_starts_no_agent() {
     let log = three_issues();
-    // `Log::scorer` asserts that each apply passed no effect on.
     let scorer = log.scorer();
     assert!(
         scorer.dropped_starts() > 0,
@@ -1061,7 +1056,6 @@ fn a_merge_reverted_within_14_days_reads_reverted() {
         !reverted(&[(T0 + 15 * DAY, "r", "m"), (T0 + 13 * DAY, "r", "m")]),
         "the same revert counts once, at its first report"
     );
-    // A loop issue is linked by its own pull request's number.
     let mut log = Log::new();
     log.setup();
     log.synced(&a(), false);
@@ -1084,7 +1078,6 @@ fn a_merge_reverted_within_14_days_reads_reverted() {
 fn merged_and_reverted_are_unknown_for_an_issue_done_before_the_first_landed() {
     let mut log = Log::new();
     log.setup_before_counting();
-    // B, a client's steps only, closed: it may have merged unseen.
     log.synced(&b(), false);
     log.step(
         &b(),
@@ -1105,7 +1098,6 @@ fn merged_and_reverted_are_unknown_for_an_issue_done_before_the_first_landed() {
         None,
     );
     log.synced(&b(), true);
-    // A, merged by the loop: merged, but its merge commit is not known.
     log.synced(&a(), false);
     log.planned(&a());
     log.start(&a(), "author-1", Role::Author, "low");
@@ -1118,13 +1110,10 @@ fn merged_and_reverted_are_unknown_for_an_issue_done_before_the_first_landed() {
         repo: None,
     });
     assert_eq!(log.w.issues[&a()].stage, Stage::Done);
-    // C, a loop issue closed in the tracker: it may have merged unseen.
     log.synced(&c(), false);
     log.synced(&c(), true);
     log.start_counting(&ankh());
     log.start_counting(&sto_lat());
-    // sto-lat#8, closed after counting starts with nothing that landed for
-    // it: known not merged.
     let d = IssueId::new("sto-lat", "8");
     log.synced(&d, false);
     log.synced(&d, true);

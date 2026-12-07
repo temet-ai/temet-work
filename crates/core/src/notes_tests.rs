@@ -122,10 +122,8 @@ fn an_agent_on_an_open_issue_records_a_note_once_with_its_session_and_heads() {
         note_kept.heads,
         BTreeMap::from([(ProjectId::new("ankh"), "c0ffee".to_string())])
     );
-    // Sent again after a lost answer: nothing more is recorded.
     assert_eq!(send(&mut world, Some("author-1"), &sent), Ok(Vec::new()));
     assert_eq!(world.notes_on(&ankh("1")).len(), 1);
-    // The same id with another text names another note, and is refused.
     let other = note("1", 1, "finding", "The lamp oil is fine");
     assert!(send(&mut world, Some("author-1"), &other).is_err());
 }
@@ -177,7 +175,6 @@ fn a_note_it_cannot_keep_is_refused_with_the_reason() {
         let why = send(&mut world, Some(by), &command).expect_err(says);
         assert!(why.contains(says), "{says}: {why}");
     }
-    // A done issue takes none from its agents, and a person's as its history.
     world.issues.get_mut(&ankh("2")).expect("issue 2").stage = Stage::Done;
     let why = send(
         &mut world,
@@ -431,7 +428,6 @@ fn a_reopened_issue_loaded_without_its_rows_is_worked_again_with_its_earlier_not
     host.rows_left_in_store();
     assert!(host.world().notes_on(&ankh("2")).is_empty());
 
-    // Reopened in its tracker: it waits for the rows its store keeps.
     host.handle(1, synced("2", false)).expect("handled");
     assert_eq!(host.world().issues[&ankh("2")].stage, Stage::Done);
     assert_eq!(
@@ -457,7 +453,6 @@ fn a_reopened_issue_loaded_without_its_rows_is_worked_again_with_its_earlier_not
         .collect();
     assert_eq!(brief, ["The lamp needs oil"]);
 
-    // An issue done while the daemon runs keeps its notes, and is not held.
     let mut host = crate::host::Host::new(world, Vec::new());
     host.handle(1, synced("2", false)).expect("handled");
     assert!(host.wanted_rows().is_empty());
@@ -476,8 +471,6 @@ fn a_note_on_a_done_issue_loaded_without_its_notes_waits_for_them_and_is_kept_on
     host.rows_left_in_store();
     assert!(host.world().notes_on(&ankh("2")).is_empty());
 
-    // A person's note asks for the issue's rows and waits for them; an
-    // agent's is not asked for, as the issue refuses it.
     assert_eq!(
         host.rows_wait(Some(&AgentId::new("author-2")), &first),
         None
@@ -492,7 +485,6 @@ fn a_note_on_a_done_issue_loaded_without_its_notes_waits_for_them_and_is_kept_on
     host.rows_read(2, &ankh("2"), Some(kept)).expect("read");
     assert!(host.wanted_rows().is_empty());
     assert_eq!(host.rows_wait(None, &first), None);
-    // The rows read are the store's: the next batch writes none of them.
     let flushed = host.flush(3).expect("flushed");
     assert!(
         !flushed
@@ -505,7 +497,6 @@ fn a_note_on_a_done_issue_loaded_without_its_notes_waits_for_them_and_is_kept_on
         flushed.batch.changes
     );
 
-    // Sent again, the same note records nothing; a new one is kept.
     assert_eq!(host.world().note(None, &first), Ok(None));
     let second = note("2", 2, "finding", "The oil came from the Ankh");
     assert!(matches!(host.world().note(None, &second), Ok(Some(_))));
@@ -543,7 +534,6 @@ fn a_world_loaded_without_a_done_issues_agents_and_decisions_numbers_on_past_the
     assert!(loaded.decisions.is_empty());
     assert_eq!(loaded.counters.agents.get(&Role::Author), Some(&2));
     assert_eq!(loaded.next_decision(), 8);
-    // Its status lists neither.
     let status = crate::text::text(&loaded, &BTreeMap::new());
     assert!(!status.contains("author-2"), "{status}");
 }
@@ -649,7 +639,6 @@ fn a_note_names_the_step_that_wrote_it() {
     let notes: Vec<Note> = on.into_iter().cloned().collect();
     let page = crate::text::notes_page(&notes, "notes ankh#1", None);
     assert!(page.contains(", step 3"), "{page}");
-    // Sent again with another step, the same id is refused.
     let why = send(
         &mut world,
         None,
@@ -668,7 +657,6 @@ fn a_note_naming_a_step_its_issue_does_not_have_is_refused() {
         why,
         "there is no step 4 on ankh#1: a note's step names a step of its issue"
     );
-    // Another issue's step is not this issue's.
     let why = send(&mut world, None, &{
         let mut c = note("2", 2, "result", "Carrot's report");
         if let Command::Note { step, .. } = &mut c {
@@ -707,7 +695,6 @@ fn a_note_may_not_name_an_imported_step_an_import_can_renumber() {
     .expect("imported");
     let why = send(&mut world, None, &note_of_step(1, 1, "Planned by Angua")).expect_err("refused");
     assert!(why.contains("an import can number it again"), "{why}");
-    // Once a step starts on the daemon, no number changes, and the note is kept.
     send(
         &mut world,
         None,

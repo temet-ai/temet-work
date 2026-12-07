@@ -1,24 +1,6 @@
-//! A project's client leases: a lock an outside client takes on a project,
-//! under a name and key of its own (`kind` and `key`), so that one process on
-//! one machine at a time does what the lease is for. The core reads neither
-//! name. A person or an outside client takes, renews and gives a lease;
-//! anyone may read them.
-//!
-//! A take is granted when the lease is free, lapsed, or held by the same
-//! holder already, and refused, naming its holder, otherwise. Each new holder
-//! gets the next epoch, which is never used again, and names it to renew or
-//! give the lease, so a holder that lost it cannot renew the next one's.
-//!
-//! A holder renews its lease (`renew_lease`), which makes no event and writes
-//! nothing: the daemon that keeps the project's leases holds the term in
-//! memory ([`Terms`]) and ends a lease whose term passed
-//! ([`World::lapsed_leases`]). A daemon that loads, or comes to keep a
-//! project's leases, cannot know the renewals another daemon took, so it first
-//! gives each held lease there a whole term from then
-//! ([`World::raise_client_leases`]).
-//!
-//! The daemon that writes the project's stream ([`World::writes`]), with its
-//! work there not paused, keeps the project's leases ([`World::keeps_leases`]).
+//! A project's client leases: a lock an outside client takes on a project under
+//! a `kind` and `key` of its own, so that one process at a time does what the
+//! lease is for. Each new holder gets the next epoch and names it to renew.
 
 use std::collections::BTreeSet;
 
@@ -356,11 +338,8 @@ impl World {
         self.lease_terms.next_after(now_ms)
     }
 
-    /// Gives each held lease on `projects` (every project when none) that
-    /// this daemon keeps the leases of a term of at least [`LEASE_MOST_MS`]
-    /// from `now_ms`: the renewals another daemon, or this one before it
-    /// stopped, took were kept in its memory alone, and the record keeps no
-    /// term its holder asked for.
+    /// Gives each held lease on `projects` (every project when none) that this
+    /// daemon keeps a term of at least [`LEASE_MOST_MS`] from `now_ms`.
     pub fn raise_client_leases(&mut self, now_ms: u64, projects: Option<&BTreeSet<ProjectId>>) {
         let keys: Vec<LeaseKey> = self
             .client_leases
@@ -417,11 +396,8 @@ impl World {
 
 impl crate::Host {
     /// The daemon's answer to a lease command from `by` (`take_lease`,
-    /// `renew_lease`, `give_lease` and `leases`), or none for another
-    /// command. A take or a renewal answers the lease with its term, a give
-    /// `done`. Each lease whose term passed is ended first, so a watcher hears
-    /// the lapse before the take that follows it. The error stops the daemon:
-    /// an event could not be logged.
+    /// `renew_lease`, `give_lease` and `leases`), or none for another command.
+    /// Each lease whose term passed is ended first.
     pub fn lease_command(
         &mut self,
         now_ms: u64,

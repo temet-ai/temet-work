@@ -1,8 +1,6 @@
-//! Settings at every level, from global down to one task (`docs/settings.md`).
-//!
-//! Each level's values are built from `SettingSet` and `SettingUnset` events, and
-//! one resolver answers "what is this setting for this issue and role, and which
-//! level set it". Nothing here reads a file or a clock.
+//! Settings at every level, from global down to one task, built from
+//! `SettingSet` and `SettingUnset` events, and the resolver that answers what a
+//! setting is for an issue and role, and which level set it.
 
 use crate::command::PERSON;
 use crate::ids::{IssueId, ProjectId};
@@ -151,7 +149,6 @@ impl Resolved {
         if self.level == Level::Agent {
             return format!("agent {}", self.by.as_deref().unwrap_or_default());
         }
-        // `by` is "experiment N".
         if self.level == Level::Experiment {
             return self.by.clone().unwrap_or_else(|| "experiment".into());
         }
@@ -182,8 +179,7 @@ pub struct Choice {
     /// runtime, the ones that keep their sign-in in a folder a variable names.
     pub accounts: Vec<String>,
     /// The services that carry on an agent's session by its id, for a
-    /// runtime: the ones whose harness gives the program that resumes it. A
-    /// message to an ended agent of another runtime is refused
+    /// runtime: the ones whose harness gives the program that resumes it
     /// ([`crate::World::call_of`]).
     pub resumes: Vec<String>,
 }
@@ -834,12 +830,8 @@ pub(crate) fn recorded_role(role: Option<Role>, key: &str, by: &str) -> Option<R
 }
 
 /// The role the loop keeps a logged change under, or `None` when it leaves the
-/// change out. Older logs hold a role's value of a setting that is not read per
-/// role, which never had an effect and is left out. Logs from before agents were
-/// refused hold changes an agent made for one issue that it may no longer make:
-/// of a setting only a person sets, left out, and of a setting that is now the
-/// author's only, for every role (read as the author's) or for another role (left
-/// out).
+/// change out: a role's value of a setting not read per role, or an agent's
+/// change it may not make.
 pub(crate) fn kept_role(
     scope: &Scope,
     role: Option<Role>,
@@ -956,7 +948,6 @@ impl World {
                     .settings
                     .contains_key(&(Scope::Global, None, c.key.clone()))
             })
-            // A runtime is needed only for a role no group's agent names.
             .filter(|c| {
                 c.key != "runtime"
                     || self
@@ -1056,21 +1047,13 @@ impl World {
         out
     }
 
-    /// The setting `key` over `scope`'s chain for `role` (none: the values for
-    /// every role only), and which level set it. Within a level the role's own
-    /// value comes before the value for every role; across levels the nearer one
-    /// comes first. The build's own value is the last resort. `model` answers
-    /// for the runtime that runs there ([`World::keys_read`]). A key that is not
-    /// read per role is answered as for no role, and a level that does not read
-    /// the key is passed over: an older log may hold a value there.
+    /// The setting `key` over `scope`'s chain for `role`, and which level set
+    /// it: the role's own value before the one for every role, the nearer level
+    /// first, and the build's own value last.
     pub fn resolve(&self, scope: &Scope, role: Option<Role>, key: &str) -> Option<Resolved> {
         let role = role.filter(|_| per_role(key));
         let keys = self.keys_read(scope, role, key);
         let chain = self.chain(scope).into_iter();
-        // The experiment that reaches the issue, under the task level, for
-        // the keys a variant gives through the chain: a brief and a corpus
-        // variant. Runtime, model and effort go through the group's agent
-        // ([`World::chosen`]).
         let mut experiment = match (scope, role) {
             (Scope::Task(issue), Some(r)) if key == "brief" || key == crate::variants::VARIANT => {
                 self.experiment_value(issue, r, key)
@@ -1113,17 +1096,12 @@ impl World {
         })
     }
 
-    /// The key that answers `key` over `scope` for `role`. A model belongs to a
-    /// runtime: for `model` that is `model.<runtime>` of the runtime that runs
-    /// there, so a model written for one runtime never reaches another. A plain
-    /// `model` is bound when it is written ([`World::model_key`]), so only a
-    /// world that knows no runtime at all, and so binds none, reads one.
+    /// The key that answers `key` over `scope` for `role`: for `model` that is
+    /// `model.<runtime>` of the runtime that runs there.
     fn keys_read(&self, scope: &Scope, role: Option<Role>, key: &str) -> Vec<String> {
         if key != "model" {
             return vec![key.to_string()];
         }
-        // At one issue, the runtime its agent of that role runs, which its
-        // group's agent names when the task sets none (decision 125).
         if let Scope::Task(issue) = scope {
             return match self.task_runtime(issue, role) {
                 Some(runtime) => vec![format!("model.{runtime}")],
@@ -1137,10 +1115,7 @@ impl World {
     }
 
     /// The runtime a plain `model` outside one issue is for: the global
-    /// `runtime` for every role, else the build's default. No agent reads a
-    /// global runtime now (decision 125), but an older log's plain model is
-    /// bound to the one that was global where the log set it, as it replays,
-    /// so a model written for one runtime never reaches another's agents.
+    /// `runtime` for every role, else the build's default.
     pub fn global_runtime(&self) -> Option<Value> {
         self.settings
             .get(&(Scope::Global, None, "runtime".to_string()))
@@ -1153,8 +1128,7 @@ impl World {
 
     /// The key a plain `model` is bound to now: `model.<the global runtime>`.
     /// Every other key, and a plain `model` in a world that knows no runtime,
-    /// is its own. A logged change is bound this way when it is applied, so an
-    /// older log's plain model is the runtime's that was global at that point.
+    /// is its own.
     pub fn bound_key(&self, key: &str) -> String {
         match self.global_runtime() {
             Some(runtime) if key == "model" => format!("model.{runtime}"),
@@ -1162,22 +1136,15 @@ impl World {
         }
     }
 
-    /// The key a change of `key` at `scope` for `role` is recorded under, as it
-    /// is written: a plain `model` is bound to the global runtime
-    /// ([`World::bound_key`]), so the log says which runtime it is for and a
-    /// later change of the global runtime does not move it. Refused, naming
-    /// `model.<runtime>`, where the runtime in effect for that scope and role is
-    /// not the global one: refiners and the docs read a plain model as the
-    /// global runtime's, and binding it to that one would leave it unread.
+    /// The key a change of `key` at `scope` for `role` is recorded under: a plain
+    /// `model` is bound to the global runtime ([`World::bound_key`]), and refused
+    /// where the runtime in effect there is another.
     pub fn model_key(
         &self,
         scope: &Scope,
         role: Option<Role>,
         key: &str,
     ) -> Result<String, String> {
-        // One issue's model is its agent's runtime's (decision 125): a plain
-        // one is recorded for the runtime that agent runs, and one that runtime
-        // does not take is refused.
         if let Scope::Task(issue) = scope
             && (key == "model" || model_runtime(key).is_some())
         {
@@ -1287,10 +1254,7 @@ impl World {
 
     /// The runtime in effect at `scope` for `role` (none: for every role), with
     /// who set it, when it is neither `bound`, the runtime a plain `model` there
-    /// was bound to, nor the global runtime. A model bound to the runtime in
-    /// effect reaches its agents. One bound before a change of the global
-    /// runtime carries the old runtime's name, so naming the new runtime's key
-    /// would point at the wrong fix.
+    /// was bound to, nor the global runtime.
     pub fn runtime_unlike_model(
         &self,
         scope: &Scope,
@@ -1397,14 +1361,10 @@ impl World {
     }
 
     /// Every setting in effect over `scope` for `role`, in the order of [`specs`].
-    /// A runtime, model or effort is in effect only where one issue sets it:
-    /// otherwise the agent its group names for the role says what runs
-    /// ([`World::chosen`]), which `temet-work issue` lists, and the build's
-    /// default runtime only for a group that names none.
+    /// A runtime, model or effort is in effect only where one issue sets it;
+    /// otherwise the group's agent says what runs ([`World::chosen`]).
     pub fn in_effect(&self, scope: &Scope, role: Option<Role>) -> Vec<(&'static str, Resolved)> {
         specs()
-            // A setting about the whole store is in effect over the global
-            // level alone: no issue or project reads it.
             .filter(|s| s.levels != ONLY_GLOBAL || matches!(scope, Scope::Global))
             .filter_map(|s| match s.key {
                 "runtime" | "model" | "effort" => {
@@ -1415,11 +1375,8 @@ impl World {
             .collect()
     }
 
-    /// The runtime, model or effort an agent of `role` (the author's for every
-    /// role) on the issue `scope` names runs ([`World::chosen`]): a value the
-    /// issue sets, else its group's agent's, else, for a runtime, the build's
-    /// default. None for a scope wider than one issue, where each group's agents
-    /// say what runs.
+    /// The runtime, model or effort an agent of `role` on the issue `scope`
+    /// names runs ([`World::chosen`]). None for a scope wider than one issue.
     fn agents_value(&self, scope: &Scope, role: Option<Role>, key: &str) -> Option<Resolved> {
         let Scope::Task(issue) = scope else {
             return None;
@@ -1429,7 +1386,6 @@ impl World {
             .issues
             .get(issue)
             .and_then(|i| self.stage_group(i, crate::model::Step::of(role)));
-        // With no group, the issue's own values and the build's default.
         let none = crate::ids::GroupId::new("");
         let chosen = self.chosen(group.as_ref().unwrap_or(&none), role, Some(issue));
         let value = match key {
@@ -1461,7 +1417,6 @@ impl World {
                 by: Some(e.by.clone()),
             });
         }
-        // A step up the escalation ladder set it, for the author.
         let escalated = self
             .issues
             .get(issue)
@@ -1482,7 +1437,6 @@ impl World {
                 });
             }
         }
-        // An experiment's variant set it, under the issue's own values.
         if let Some(v) = &value
             && let Some((given, id)) = self.experiment_value(issue, role, key)
             && given == *v
@@ -1529,11 +1483,8 @@ impl World {
         }
     }
 
-    /// Takes away the plain `model` an older log set at `scope` for `role`,
-    /// under the `model.<runtime>` it was bound to, which may be another
-    /// runtime's than the global one now, and says which key that was. A plain
-    /// change by a person or the file for every role also takes away an agent's
-    /// plain model for the author there, as when both were the one key `model`.
+    /// Takes away the plain `model` set at `scope` for `role`, under the
+    /// `model.<runtime>` it was bound to, and says which key that was.
     pub(crate) fn drop_plain_model(
         &mut self,
         scope: &Scope,
@@ -1675,7 +1626,6 @@ mod level {
             assert!(check_value("machine", &Value::Text(empty.into())).is_err());
         }
         assert!(check_value("machine", &Value::Number(2)).is_err());
-        // Any name: a folder on it may be listed later.
         assert_eq!(
             parse_value("machine", "mac2"),
             Ok(Value::Text("mac2".into()))
@@ -1777,7 +1727,6 @@ mod level {
             (r.value, r.level),
             (Value::Text("plan".into()), Level::Project)
         );
-        // The project names its reviewers too, and then they run with the other.
         events.push(set(
             Scope::Project(ProjectId::new("radar")),
             Some(Role::Reviewer),
@@ -1973,7 +1922,6 @@ mod milestone {
             machine("44").map(|r| r.value.to_string()).as_deref(),
             Some("morpork")
         );
-        // An issue with no milestone, or another one, is not touched by it.
         let mut events = events.clone();
         events.push(Event::IssueSynced {
             issue: IssueId::new("radar", "45"),
@@ -2114,9 +2062,7 @@ mod area {
             w.setting(&IssueId::new("guild", "GLD-1"), None, "machine")
                 .map(|r| (r.value.to_string(), r.level))
         };
-        // No plan: the area's first repository.
         assert_eq!(machine(&w), Some(("radar's".into(), Level::Project)));
-        // The plan names the repository the change is worked in.
         let mut w = world(&events);
         w.issues
             .get_mut(&IssueId::new("guild", "GLD-1"))
@@ -2217,7 +2163,6 @@ mod replay {
             "bypassPermissions",
             "refiner-3",
         ));
-        // A refiner's runtime was once recorded for the author.
         events.push(set(
             task(),
             Some(Role::Author),
@@ -2225,15 +2170,12 @@ mod replay {
             "beta",
             "refiner-3",
         ));
-        // Nor does an agent's unset take away what a person set.
         events.push(Event::SettingUnset {
             scope: task(),
             role: None,
             key: "review_rounds".into(),
             by: "refiner-3".into(),
         });
-        // The build's default is the runtime a plain model is for, so the daemon
-        // puts the build's choices in before it replays the log.
         let (w, _) = World {
             catalog: [(
                 "runtime".to_string(),
@@ -2257,9 +2199,6 @@ mod replay {
         let is = |value: &str, source: &str| Some((value.to_string(), source.to_string()));
         assert_eq!(at("permission"), is("plan", "project, set by person"));
         assert_eq!(at("ci"), is("true", "built in"));
-        // The runtime is read for one issue only now (decision 125): the
-        // project's, which a person set before groups named agents, stays
-        // unread, and the build's own default is used.
         assert_eq!(at("runtime"), is("alpha", "built in"));
         assert!(
             w.settings
@@ -2268,7 +2207,6 @@ mod replay {
         assert_eq!(at("runner"), None);
         assert_eq!(at("review_rounds"), is("4", "task, set by person"));
         assert_eq!(at("model"), is("opus", "task, set by refiner-3"));
-        // `temet-work settings` and `status` read these, so neither lists the rest.
         let agents: Vec<&str> = w
             .settings
             .iter()
@@ -2309,8 +2247,6 @@ mod replay {
             read(&w, Role::Author),
             is("sonnet", "task, set by refiner-14")
         );
-        // A model is read for one issue only now (decision 125): the project's
-        // for reviewers, which a person set before groups named agents, is not.
         assert_eq!(read(&w, Role::Reviewer), None);
         for role in [Role::Arbiter, Role::Refiner, Role::Investigator] {
             assert_eq!(read(&w, role), None, "{role:?}");
@@ -2320,7 +2256,6 @@ mod replay {
             1,
             "one value, for the author"
         );
-        // An agent's unset for every role takes the author's value away.
         let mut unset = events.clone();
         unset.push(Event::SettingUnset {
             scope: task(),
@@ -2329,7 +2264,6 @@ mod replay {
             by: "refiner-14".into(),
         });
         assert_eq!(read(&world(&unset), Role::Author), None);
-        // A person's later value for every role overturns it for every role.
         events.push(set(task(), None, "model", "fable", "person"));
         let w = world(&events);
         for role in [Role::Author, Role::Reviewer, Role::Arbiter] {
@@ -2388,7 +2322,6 @@ mod replay {
         let radar = || Scope::Project(ProjectId::new("radar"));
         let task = || Scope::Task(IssueId::new("radar", "44"));
         let mut events = base();
-        // No global runtime yet, so the build's default: alpha.
         events.push(Event::GroupCreated {
             group: crate::ids::GroupId::new("watch"),
             name: "Night watch".into(),
@@ -2405,7 +2338,6 @@ mod replay {
         let guild = || Scope::Area(ProjectId::new("guild"));
         events.push(set(guild(), None, "model", "haiku", "person"));
         events.push(unset(guild(), None, "model", "person"));
-        // Before #93 this was the only way to give reviewers on beta a model.
         events.push(set(
             Scope::Global,
             Some(Role::Reviewer),
@@ -2422,7 +2354,6 @@ mod replay {
         ));
         events.push(set(task(), None, "model", "opus", "refiner-3"));
         events.push(set(Scope::Global, None, "runtime", "beta", "person"));
-        // From here a plain model is beta's.
         events.push(set(
             radar(),
             Some(Role::Arbiter),
@@ -2430,7 +2361,6 @@ mod replay {
             "gpt-y",
             "person",
         ));
-        // The person takes gpt-x away: it was bound to alpha when it was set.
         events.push(unset(
             Scope::Global,
             Some(Role::Reviewer),
@@ -2442,9 +2372,6 @@ mod replay {
             w.setting(&IssueId::new("radar", "44"), Some(role), "model")
                 .map(|r| r.value.to_string())
         };
-        // No agent reads the global runtime now (decision 125), so with no
-        // group's agent the author runs the build's default, alpha, whose model
-        // opus was; only a task's model is read, so neither sonnet nor gpt-y is.
         assert_eq!(read(Role::Author).as_deref(), Some("opus"));
         assert_eq!(read(Role::Reviewer), None, "gpt-x was taken away");
         assert_eq!(read(Role::Arbiter), None, "gpt-y is the project's");
@@ -2489,7 +2416,6 @@ mod replay {
             !status.contains("global, reviewer: model.alpha = gpt-x"),
             "{status}"
         );
-        // Reviewers put back on alpha do not get it again.
         events.push(set(
             Scope::Global,
             Some(Role::Reviewer),
@@ -2502,7 +2428,6 @@ mod replay {
             w.setting(&IssueId::new("radar", "44"), Some(Role::Reviewer), "model"),
             None
         );
-        // Where the log set no plain model, the unset is the global runtime's now.
         events.push(set(
             radar(),
             Some(Role::Reviewer),
@@ -2549,7 +2474,6 @@ mod replay {
         let radar = || Scope::Project(ProjectId::new("radar"));
         let guild = || Scope::Area(ProjectId::new("guild"));
         let mut events = base();
-        // No global runtime yet, so the build's default: alpha.
         events.push(Event::GroupCreated {
             group: crate::ids::GroupId::new("watch"),
             name: "Night watch".into(),
@@ -2587,7 +2511,6 @@ mod replay {
             models(&on_two_runtimes(&events)),
             [(radar(), reviewers(), "model.beta", "gpt-y".into())]
         );
-        // A model.alpha written by name over the plain one there is that model.
         let mut events = base();
         events.push(set(Scope::Global, None, "runtime", "alpha", "person"));
         events.push(set(radar(), reviewers(), "model", "gpt-x", "person"));
@@ -2612,7 +2535,6 @@ mod replay {
         let mut unset_it = events.clone();
         unset_it.push(unset(task(), None, "model", "person"));
         assert_eq!(models(&on_two_runtimes(&unset_it)), []);
-        // A person's plain model for every role takes it away too.
         events.push(set(task(), None, "model", "gpt-y", "person"));
         assert_eq!(
             models(&on_two_runtimes(&events)),
@@ -2639,7 +2561,6 @@ mod replay {
         });
         let once = world(&events);
         assert_eq!(once.settings.len(), 1);
-        // Through the log's own format, event by event.
         let lines: Vec<String> = events
             .iter()
             .map(|e| serde_json::to_string(e).expect("serialises"))
@@ -2683,7 +2604,6 @@ mod unknown_adapter {
     #[test]
     fn a_command_naming_an_adapter_the_build_lacks_is_refused_with_the_ones_it_has() {
         let w = with_catalog();
-        // A runtime is set for one issue only (decision 125).
         let set = |value: &str| Command::Set {
             target: Target::parse("radar#44"),
             role: None,
@@ -2702,7 +2622,6 @@ mod unknown_adapter {
     fn a_model_for_a_runtime_the_build_lacks_is_refused_with_the_ones_it_has() {
         use crate::event::Event;
         let mut w = with_catalog();
-        // A model is set for one issue only (decision 125).
         let set = |key: &str| Command::Set {
             target: Target::parse("radar#44"),
             role: None,
@@ -2725,7 +2644,6 @@ mod unknown_adapter {
             w.check(None, &unset("model.nonesuch"))
                 .expect_err("refused"),
         );
-        // A value left from a build that had the runtime can still be taken away.
         w.put(
             &Scope::Task(IssueId::new("radar", "44")),
             None,
@@ -2735,7 +2653,6 @@ mod unknown_adapter {
         );
         assert!(w.check(None, &unset("model.nonesuch")).is_ok());
         assert!(w.check(None, &set("model.nonesuch")).is_err());
-        // With no group's agent the author runs the build's default, alpha.
         for event in w.events(None, &set("model.alpha")).expect("accepted") {
             w.apply(&event);
         }
@@ -2744,8 +2661,6 @@ mod unknown_adapter {
             let why = w.check(None, &set(empty)).expect_err("no such setting");
             assert!(why.starts_with(&format!("no setting {empty}")), "{why}");
         }
-        // A refiner's plan is held to the same runtimes. The group's author is
-        // on beta, so a model for beta is the author's.
         w.apply(&Event::GroupCreated {
             group: crate::ids::GroupId::new("watch"),
             name: "Night watch".into(),
@@ -2820,7 +2735,6 @@ mod unknown_adapter {
         let mut w = with_catalog();
         assert!(w.unready().is_empty());
         w.catalog.get_mut("runtime").expect("there").default = None;
-        // Only a group whose roles name no agent needs the build's default.
         assert!(w.unready().is_empty(), "no group starts an agent");
         w.apply(&crate::Event::GroupCreated {
             group: crate::ids::GroupId::new("watch"),

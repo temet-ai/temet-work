@@ -126,7 +126,6 @@ impl World {
         if matches!(a.state, AgentState::Errored { .. }) {
             return;
         }
-        // A timed usage limit interrupts a streak, but is not proof of recovery.
         if resets_ms.is_some() && !self.account_failing(&account) {
             self.health.remove(&account);
             return;
@@ -141,7 +140,6 @@ impl World {
         h.line.clone_from(line);
         if h.retry_ms.is_some() || (h.failures >= 3 && h.issues.len() >= 2) {
             h.retry_ms = Some(retry_ms);
-            // Another agent's error cannot release a probe still at work.
             if h.agent.is_none() || h.agent.as_ref() == Some(id) {
                 h.agent = None;
                 h.probe = None;
@@ -159,7 +157,6 @@ impl World {
         let account = self.account_of(a);
         for (key, h) in &mut self.health {
             if account.as_ref() != Some(key) {
-                // AgentAccount follows AgentStarted in the same batch.
                 if h.agent.as_ref() == Some(id) {
                     h.agent = None;
                 }
@@ -205,7 +202,6 @@ impl World {
                     .iter()
                     .find(|e| self.account_of_start(e).as_ref() == Some(account))
                     .and_then(Probe::of);
-                // If the admitted issue is paused or moved, choose another one.
                 (probe != h.probe).then(|| Event::AccountProbe {
                     account: account.clone(),
                     retry_ms: h.retry_ms.expect("failing"),

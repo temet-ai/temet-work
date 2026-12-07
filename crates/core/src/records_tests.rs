@@ -92,7 +92,6 @@ fn a_set_at_a_version_another_write_moved_on_from_is_refused_with_the_version_ke
     )
     .expect("set");
     assert_eq!(version(&second), 2);
-    // A client that read version 1 sends it after the second write.
     let why = w
         .record_event(None, &set("milestones", json!({"m": []}), Some(1)))
         .expect_err("stale");
@@ -100,7 +99,6 @@ fn a_set_at_a_version_another_write_moved_on_from_is_refused_with_the_version_ke
         why,
         "the record order/milestones of ankh is at version 2, not 1"
     );
-    // One that read none, when there is one.
     let why = w
         .record_event(None, &set("milestones", json!({"m": []}), Some(0)))
         .expect_err("stale");
@@ -108,7 +106,6 @@ fn a_set_at_a_version_another_write_moved_on_from_is_refused_with_the_version_ke
         why,
         "the record order/milestones of ankh is at version 2, not 0"
     );
-    // A removal and a text keep compare too.
     let why = w
         .record_event(None, &remove("milestones", Some(1)))
         .expect_err("stale");
@@ -234,7 +231,6 @@ fn a_key_set_again_after_its_removal_takes_a_version_above_the_removed_one() {
     let removed = run(&mut w, &remove("milestones", Some(3))).expect("removed");
     assert_eq!(version(&removed), 3);
     assert!(w.record(&ankh(), "order", "milestones").is_none());
-    // A removal of what is gone says so.
     let why = w
         .record_event(None, &remove("milestones", Some(0)))
         .expect_err("gone");
@@ -242,8 +238,6 @@ fn a_key_set_again_after_its_removal_takes_a_version_above_the_removed_one() {
         why,
         "the record order/milestones of ankh is not kept, so there is nothing to remove"
     );
-    // Set again from none, it is above every version given, and so is the
-    // counter a load starts from.
     let again = run(&mut w, &set("milestones", json!({"m": 3}), Some(0))).expect("set");
     assert_eq!(version(&again), 4);
     run(&mut w, &remove("milestones", Some(4))).expect("removed");
@@ -252,7 +246,6 @@ fn a_key_set_again_after_its_removal_takes_a_version_above_the_removed_one() {
     let mut loaded = loaded;
     let after_load = run(&mut loaded, &set("milestones", json!({}), Some(0))).expect("set");
     assert_eq!(version(&after_load), 5);
-    // Another project counts on its own.
     let quirm = Command::SetRecord {
         project: ProjectId::new("quirm"),
         kind: "order".into(),
@@ -337,7 +330,6 @@ fn a_daemon_that_does_not_write_the_projects_stream_refuses_and_names_its_holder
         w.record_event(None, &set("milestones", json!({}), Some(0)))
             .is_ok()
     );
-    // The machine's own records are the global stream's holder's.
     let own = Command::KeepText {
         project: ProjectId::new(""),
         key: "tabs".into(),
@@ -410,7 +402,6 @@ fn the_batch_carries_a_writes_body_and_text_and_the_world_keeps_neither() {
         put.get(&ObjectKey::RecordTop(ankh())),
         Some(&Object::RecordTop(1))
     );
-    // A text's event carries no text.
     let kept = batch
         .events
         .iter()
@@ -418,7 +409,6 @@ fn the_batch_carries_a_writes_body_and_text_and_the_world_keeps_neither() {
         .expect("kept");
     assert!(!serde_json::to_string(&kept.1).unwrap().contains("bell"));
 
-    // Set and removed within one batch, the record puts no body.
     host.record_command(T0, None, &set("issues/6", json!({"i": 6}), Some(0)))
         .expect("a record command")
         .expect("logged");
@@ -430,8 +420,6 @@ fn the_batch_carries_a_writes_body_and_text_and_the_world_keeps_neither() {
     assert!(!batch.changes.put.contains_key(&six), "{:?}", batch.changes);
     assert!(batch.changes.removed.contains(&six), "{:?}", batch.changes);
 
-    // A record removed in a later batch is removed from the store, and the
-    // project's top stays.
     host.record_command(T0, None, &remove("milestones", Some(1)))
         .expect("a record command")
         .expect("logged");
@@ -449,8 +437,6 @@ fn the_batch_carries_a_writes_body_and_text_and_the_world_keeps_neither() {
         "{:?}",
         batch.changes
     );
-    // A batch that writes no record puts none: the world's records are not
-    // compared.
     let batch = host.flush(T0).expect("flushed").batch;
     assert!(
         !batch.changes.put.keys().any(|k| matches!(
@@ -461,8 +447,6 @@ fn the_batch_carries_a_writes_body_and_text_and_the_world_keeps_neither() {
         batch.changes
     );
 
-    // Removed and set again within one batch, the record is put with its new
-    // body and not removed.
     let reply = host
         .record_command(T0, None, &set("issues/7", json!({"i": 7}), Some(0)))
         .expect("a record command")
@@ -561,7 +545,6 @@ fn the_wire_forms_are_the_contracts() {
         let command: Command = serde_json::from_str(line).expect(line);
         assert_eq!(serde_json::to_string(&command).unwrap(), line);
     }
-    // `after` null is no cursor.
     let first: Command = serde_json::from_str(
         r#"{"command":"records","project":"ankh","kind":"order","prefix":"issues/","after":null}"#,
     )
@@ -601,7 +584,6 @@ fn keep_text_refuses_a_key_that_starts_with_sha256() {
         why.contains("sha256:") && why.contains("the daemon's own"),
         "{why}"
     );
-    // Another key is kept as before, and so is one that only holds the word.
     w.record_event(None, &keep("sha256", "ok", Some(0)))
         .expect("kept");
     w.record_event(None, &keep("not-sha256:abc", "ok", Some(0)))

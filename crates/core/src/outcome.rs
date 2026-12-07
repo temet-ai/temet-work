@@ -1,24 +1,6 @@
-//! What came of a review verdict or an arbiter's ruling, once its issue settles
-//! it: [`Outcome`]. The outcome is set on the verdict or ruling and counted on
-//! its issue ([`Issue::outcomes`]) by role and by the `[[agent]]` the agent ran
-//! as, so a load that holds out a done issue's rounds and decisions still
-//! counts them. Nothing here picks an agent, a step or a round: the counts are
-//! only read by the status view.
-//!
-//! Every rule acts on an outcome that is still none, so a verdict or ruling is
-//! counted once. The arms of [`World::change`] that call these name when each
-//! outcome is set:
-//!
-//! - an approval reads sent back when CI fails, an arbiter rules to fix, a
-//!   person's block, overturn, move or refine with send takes it back, or a
-//!   later block does; it reads merged when the issue merges with no later
-//!   send-back;
-//! - a block reads borne out at a later approval, and overruled at the merge;
-//! - a ruling reads overturned when a person overturns it, and kept at the
-//!   merge.
-//!
-//! A conflict, a closed pull request and a refused merge say nothing about the
-//! change and settle nothing.
+//! What came of a review verdict or an arbiter's ruling once its issue settles
+//! it ([`Outcome`]), set once on the verdict or ruling and counted on its issue
+//! ([`Issue::outcomes`]) by role and by the `[[agent]]` the agent ran as.
 
 use crate::ids::{AgentId, DecisionId, IssueId};
 use crate::model::{DecisionKind, Issue, Outcome, OutcomeCount, Role};
@@ -89,8 +71,7 @@ impl Issue {
 impl World {
     /// The `[[agent]]` id `agent` runs as: its group's agent for its role
     /// ([`World::chosen`]), when the runtime and model the agent started with
-    /// are that agent's. A person's id, an agent from an older log, and an
-    /// agent a person's or plan's setting made run something else have none.
+    /// are that agent's.
     pub(crate) fn ran_as(&self, agent: &AgentId) -> Option<String> {
         let a = self.agents.get(agent)?;
         let spec = self.chosen(&a.group, a.role, a.issue.as_ref()).agent?;
@@ -161,9 +142,7 @@ impl World {
 
     /// A person moved `issue` back, or sent it to a refiner, and its rounds go:
     /// its unsettled approvals read sent back, a ruling to merge reads
-    /// overturned, and a ruling to fix reads kept. A block left unsettled was
-    /// neither borne out by an approval after a fix nor merged past, so it stays
-    /// out of the counts.
+    /// overturned, and a ruling to fix reads kept.
     pub(crate) fn settle_taken_back(&mut self, issue: &IssueId) {
         if let Some(i) = self.issues.get_mut(issue) {
             i.settle_approvals(Outcome::SentBack);
