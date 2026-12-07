@@ -386,23 +386,15 @@ fn authors_work(issue: &IssueId, held: &[Held], pulls: &[Pulled]) -> (String, St
     )
 }
 
-/// Said beside every fetch a brief asks for: an agent told to change no file
-/// would otherwise skip it and read a stale default branch.
-const FETCHING_IS_ALLOWED: &str =
-    "Fetching is allowed: it moves no branch and changes no file an author works on.";
-
-/// Sends a reader to a default branch's head, since the files in a folder may be
-/// on another issue's branch or an older one. `read` says what to read there,
-/// `stand` whose files not to read it from, and `outside` where a separate
-/// checkout goes.
-fn at_the_default_branch(read: &str, stand: &str, outside: &str) -> String {
-    format!(
-        "{read}, not as the files in {stand} stand: fetch, then read with git show from the \
-         remote-tracking branch the fetch updated (a local branch may be behind), or in a separate \
-         checkout of that commit {outside}, which you remove when you are done. \
-         {FETCHING_IS_ALLOWED}"
-    )
-}
+/// How an investigator reads each repository: through temet-work's read
+/// commands at the head of its default branch, as the other readers do, never
+/// in a checkout of its own.
+const INVESTIGATOR_READS: &str = "Read each repository's docs and code at the head of its \
+default branch with temet-work show and temet-work search, not as the files in a checkout stand: \
+temet-work show PROJECT PATH prints a file, or a folder's entries, and temet-work search PROJECT \
+PATTERN prints each line that matches PATTERN (a regular expression, as grep -E takes it) as \
+path:line:text. There PROJECT is a project above or one of an area's repositories. Make no \
+checkout or clone of any repository, build nothing and run no tests.";
 
 /// What a refiner's plain `model` becomes (`docs/settings.md`, "A model belongs
 /// to a runtime").
@@ -1298,9 +1290,9 @@ pub struct Covered {
     pub tracker: String,
     /// Whether it is an area.
     pub area: bool,
-    /// The repositories whose issues it holds, each with a checkout's path when
-    /// one is known.
-    pub repos: Vec<(ProjectId, Option<String>)>,
+    /// The repositories whose issues it holds, by the id `temet-work show` and
+    /// `temet-work search` take.
+    pub repos: Vec<ProjectId>,
 }
 
 /// What an investigator is told about its group.
@@ -1332,15 +1324,8 @@ pub fn investigate(what: &Investigating, place: Workplace, rules: &[String]) -> 
         .covered
         .iter()
         .map(|c| {
-            let repos: Vec<String> = c
-                .repos
-                .iter()
-                .map(|(r, path)| match path {
-                    Some(p) => format!("{r} (a checkout to fetch in is at {p})"),
-                    None => r.to_string(),
-                })
-                .collect();
             if c.area {
+                let repos: Vec<String> = c.repos.iter().map(ToString::to_string).collect();
                 format!(
                     "- {}: {} in its tracker, for the area's repositories {}\n",
                     c.source,
@@ -1348,14 +1333,7 @@ pub fn investigate(what: &Investigating, place: Workplace, rules: &[String]) -> 
                     repos.join(", ")
                 )
             } else {
-                let at = c
-                    .repos
-                    .first()
-                    .and_then(|(_, p)| p.as_deref())
-                    .map_or_else(String::new, |p| {
-                        format!("; a checkout to fetch in is at {p}")
-                    });
-                format!("- {}: {} in its tracker{at}\n", c.source, c.tracker)
+                format!("- {}: {} in its tracker\n", c.source, c.tracker)
             }
         })
         .collect();
@@ -1408,12 +1386,7 @@ pub fn investigate(what: &Investigating, place: Workplace, rules: &[String]) -> 
              2. {read_open}\n\
              Then file one issue for each planned item no open issue covers:\n",
             name = g.name,
-            docs_and_code = at_the_default_branch(
-                "Read each repository's docs and code at the current head of that repository's \
-                 default branch",
-                "a checkout",
-                "outside the checkouts named above and outside the folder you run in",
-            ),
+            docs_and_code = INVESTIGATOR_READS,
         )),
         Part::Command(format!(
             "temet-work file PROJECT \"<title>\" - <<'BODY'\n\
@@ -3353,14 +3326,15 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn an_investigator_reads_each_checkout_at_its_default_branch() {
-        let docs_and_code = "Read each repository's docs and code at the current head of that \
-                             repository's default branch, not as the files in a checkout stand: \
-                             fetch, then read with git show from the remote-tracking branch the \
-                             fetch updated (a local branch may be behind), or in a separate \
-                             checkout of that commit outside the checkouts named above and outside \
-                             the folder you run in, which you remove when you are done. Fetching is \
-                             allowed: it moves no branch and changes no file an author works on.";
+    fn an_investigator_reads_through_temet_work_not_a_checkout() {
+        let docs_and_code = "Read each repository's docs and code at the head of its default \
+                             branch with temet-work show and temet-work search, not as the files \
+                             in a checkout stand: temet-work show PROJECT PATH prints a file, or a \
+                             folder's entries, and temet-work search PROJECT PATTERN prints each \
+                             line that matches PATTERN (a regular expression, as grep -E takes it) \
+                             as path:line:text. There PROJECT is a project above or one of an \
+                             area's repositories. Make no checkout or clone of any repository, \
+                             build nothing and run no tests.";
         for held in [false, true] {
             let mut world = investigating();
             world.apply(&Event::FolderAdded {
@@ -3396,17 +3370,26 @@ pub(crate) mod tests {
                 Some(PathBuf::from("/var/lib/temet-work/readers/ankh"))
             );
             let task = launch.brief.task;
-            // The lines that name a path give it as a place to fetch in.
-            let named: Vec<&str> = task.lines().filter(|l| l.contains("/srv/")).collect();
-            assert_eq!(
-                named,
-                [
-                    "- ankh: city/ankh in its tracker; a checkout to fetch in is at /srv/ankh/1",
-                    "- guild: GLD in its tracker, for the area's repositories ui (a checkout to \
-                     fetch in is at /srv/ui/1)",
-                ],
-                "held {held}:\n{task}"
-            );
+            // Each place it files in names its repositories by id, and no
+            // checkout's path.
+            for line in [
+                "- ankh: city/ankh in its tracker\n",
+                "- guild: GLD in its tracker, for the area's repositories ui\n",
+            ] {
+                assert!(
+                    task.contains(line),
+                    "held {held}: missing {line:?} in:\n{task}"
+                );
+            }
+            for gone in [
+                "/srv/",
+                "checkout to fetch in",
+                "separate checkout",
+                "git show",
+                "fetch,",
+            ] {
+                assert!(!task.contains(gone), "held {held}: {gone:?} in:\n{task}");
+            }
             assert!(
                 task.contains(&format!(
                     "{docs_and_code}\nRead, in this order:\n1. Each project's docs at that head, "
@@ -3487,7 +3470,7 @@ pub(crate) mod tests {
         for line in [
             "Investigate for group Night watch (watch): its work queue is short.",
             "It takes issues from:\n\
-             - ankh: city/ankh in its tracker; a checkout to fetch in is at /srv/ankh/1\n\
+             - ankh: city/ankh in its tracker\n\
              - guild: GLD in its tracker, for the area's repositories ui\n",
             "Each issue you file goes in milestone Second, the last the group takes; to file one \
              in another the group takes, add --milestone M. The group takes, first to last: First, \
