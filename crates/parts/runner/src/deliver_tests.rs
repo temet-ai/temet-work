@@ -1,7 +1,6 @@
 //! A send's checks of the agent's input box, with the fake runner: held while
-//! the box holds text or a dialog is open, listed under Problems after
-//! [`deliver::HOLD_POLLS`] holds, Enter pressed again when the sent text stays
-//! in the box, and never typed a second time.
+//! the box holds text or a dialog, listed under Problems after
+//! [`deliver::HOLD_POLLS`] holds, and Enter pressed again, never typed twice.
 
 use super::*;
 use crate::fake::{FakeRunner, Keyed};
@@ -235,7 +234,6 @@ fn a_draft_holds_the_message_and_the_third_hold_in_a_row_is_a_problem() {
     );
     assert_eq!(typed(&fake), vec![], "nothing was typed");
 
-    // The person sends or clears their text: the message goes, and the line with it.
     fake.show_input(&t1, Some(""));
     fake.work(&t1);
     due_here(&mut part, &w, 4 * SEND_AGAIN_MS);
@@ -378,7 +376,6 @@ fn a_terminal_gone_at_the_screen_read_types_nothing_and_ends_the_agent() {
 fn a_screen_the_check_does_not_recognise_is_sent_to() {
     let mut w = world(true);
     let (mut part, fake) = started(&mut w);
-    // The fake draws no box: its check does not recognise the screen.
     assert_eq!(carry_out_here(&mut part, &fix(), &w, 0), told(&w));
     assert_eq!(sends(&fake), 1);
 }
@@ -434,7 +431,6 @@ fn a_held_continue_is_no_problem_once_a_person_sends_the_box_and_the_agent_works
     );
     assert_eq!(typed(&fake), vec![], "no continue was typed");
 
-    // The person presses Enter on their draft: the box empties and a turn starts.
     fake.show_input(&t1, Some(""));
     fake.work(&t1);
     let after = due_applied(&mut part, &mut w, due + 3 * SEND_AGAIN_MS);

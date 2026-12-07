@@ -1,18 +1,6 @@
 //! Runners: where agent sessions run. A runner starts a labelled terminal, sends
 //! it text, reads its screen, stops it, and reports how each terminal's status
-//! changes through its [`Feed`].
-//!
-//! This crate holds the [`Runner`] contract, its [`wire`] types and the schema
-//! made from them, and a deterministic [`fake::FakeRunner`]. The checks every
-//! runner runs are in the `temet-work-conformance` crate. A service depends on
-//! the parts it serves only.
-//!
-//! The part decides on the daemon's loop and calls a runner only from
-//! [`Work`], which the daemon runs away from the loop. A runner takes its
-//! calls on `&self` and keeps them apart itself, so several run at once, as
-//! five agents' starts do; what it has seen comes in through its feed, which
-//! the loop reads without waiting on any call. A call that waits on a
-//! terminal service holds up nothing on the loop.
+//! changes through its [`Feed`]. The part calls runners only from [`Work`].
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
@@ -49,17 +37,11 @@ pub mod wire;
 pub const CONTINUE: &str = "continue";
 
 /// How long after the reset time an error line gives the daemon sends
-/// [`CONTINUE`]. The line gives minutes only and clocks drift, and a continue
-/// sent too early comes straight back with the same error. New agents start on
-/// the limited account after the same time ([`temet_work_core::limit`]).
+/// [`CONTINUE`].
 pub const CONTINUE_AFTER_MS: u64 = temet_work_core::limit::RESET_GRACE_MS;
 
-/// How long the runner part waits after a failed stop before it tries again:
-/// a stop the loop asked for ([`Effect::StopAgent`]), the stop after an agent's
-/// last reminder, or the stop of an ended agent's terminal. It tries once this
-/// long (a minute) has passed after the first failure, doubling the delay
-/// after each consecutive failure up to thirty minutes. A stop of an agent that has not
-/// ended is listed under Problems while it keeps failing.
+/// How long the runner part waits after a failed stop before it tries again,
+/// the delay doubling after each consecutive failure up to thirty minutes.
 pub const STOP_AGAIN_MS: u64 = 60_000;
 
 /// Consecutive operation failures double their wait, up to thirty minutes.
@@ -70,19 +52,14 @@ fn retry_delay(base: u64, failures: u32) -> u64 {
         .min(RETRY_MAX_MS)
 }
 
-/// How long the runner part waits after a terminal failed to start on a
-/// runner and machine before it starts another there: initially a minute,
-/// doubling after each failure up to thirty minutes. A start asked
-/// for before then is refused with the reason the last one failed, so a runner
-/// that cannot be reached is not asked again at every batch.
+/// How long the runner part waits after a terminal failed to start on a runner
+/// and machine before it starts another there, the delay doubling after each
+/// failure up to thirty minutes.
 pub const START_AGAIN_MS: u64 = 60_000;
 
 /// How long the runner part waits after a work folder's preparation for an
-/// issue failed, or found a main folder not clean on its default branch,
-/// before it prepares that folder for that issue again: initially a minute,
-/// doubling after each failure up to thirty minutes. The loop
-/// asks after every batch; an ask before then is answered with the last
-/// reason. Starts of terminals on the folder's machine are not held back.
+/// issue failed, or found a main folder not clean, before it prepares that
+/// folder for that issue again, doubling after each failure up to thirty minutes.
 pub const PREPARE_AGAIN_MS: u64 = 60_000;
 
 /// The initial wait before sending again. Busy input waits until a new idle
@@ -101,19 +78,15 @@ struct SendFailure {
 }
 
 /// How long after a try to open a runner's feed ([`Runner::follow`]) the next
-/// try waits, while the feed says its updates are not coming in. Each try that
-/// fails doubles the wait, up to [`FOLLOW_AGAIN_MAX_MS`]; one that opens the
-/// feed, or a feed found open, brings it back to this.
+/// try waits. Each failed try doubles the wait, up to [`FOLLOW_AGAIN_MAX_MS`];
+/// one that opens the feed brings it back to this.
 pub const FOLLOW_AGAIN_MS: u64 = 5_000;
 
 /// The longest the part waits between tries to open a feed that stays closed.
 pub const FOLLOW_AGAIN_MAX_MS: u64 = 60_000;
 
 /// How long after the runner part asked for a live agent's reading it asks
-/// again: a minute. The read runs the program the world holds for the agent
-/// ([`World::usage_programs`]) on the agent's machine, which starts a process
-/// there, and a reading moves once per turn, so a minute loses nothing a
-/// person would see and is never asked at every batch.
+/// again ([`World::usage_programs`]).
 pub const READ_USAGE_EVERY_MS: u64 = 60_000;
 
 /// How often the free space on each machine's work disk is read: a disk fills
@@ -273,10 +246,8 @@ impl fmt::Display for RunnerError {
 
 impl std::error::Error for RunnerError {}
 
-/// One runner, added by a service. Its calls may wait on a terminal
-/// service: the part makes them from work only, and several at once, so a
-/// runner keeps what its calls share safe itself, and lets a call that waits
-/// hold up no other.
+/// One runner, added by a service. The part calls it from work only, several
+/// calls at once, so a runner keeps what its calls share safe itself.
 pub trait Runner: Send + Sync {
     /// A short, stable id: the name of the service that adds it (`herdr`).
     fn id(&self) -> &'static str;
@@ -287,18 +258,13 @@ pub trait Runner: Send + Sync {
         false
     }
 
-    /// Starts a program in a new labelled terminal. A start that fails after
-    /// it may have reached the runner, as one that got no answer, is
-    /// [`RunnerError::Other`]: the part ends the agent and stops a terminal
-    /// that reports for it later.
+    /// Starts a program in a new labelled terminal. A start that fails after it
+    /// may have reached the runner is [`RunnerError::Other`].
     fn start(&self, start: &Start) -> Result<TerminalId, RunnerError>;
 
     /// Runs `program` to its end on `machine` (this one when `None`), with no
-    /// terminal, its arguments as given and no shell, and returns what it wrote
-    /// to standard output. A program that cannot be started, ends with a
-    /// nonzero exit or runs out of time is an error that says why in one line:
-    /// what happened, with the first line it wrote to standard error, or what to
-    /// do about it.
+    /// terminal and no shell, and returns its standard output. A program that cannot
+    /// start, exits nonzero or runs out of time is an error that says why in one line.
     fn exec(&self, machine: Option<&str>, program: &Program) -> Result<String, RunnerError> {
         let _ = (machine, program);
         Err(RunnerError::NotBuilt(
@@ -306,11 +272,8 @@ pub trait Runner: Send + Sync {
         ))
     }
 
-    /// Runs `program` as [`Runner::exec`] does, giving it up to `limit` to
-    /// finish: for a program that may take longer than the runner's own limit
-    /// on `exec`, such as a worktree's fetch and the project's setup
-    /// ([`prepare::WITHIN`]). A runner whose `exec` has no limit of its own
-    /// runs it with `exec`.
+    /// Runs `program` as [`Runner::exec`] does, giving it up to `limit` to finish.
+    /// A runner whose `exec` has no limit of its own runs it with `exec`.
     fn exec_within(
         &self,
         machine: Option<&str>,
@@ -321,11 +284,9 @@ pub trait Runner: Send + Sync {
         self.exec(machine, program)
     }
 
-    /// Types `text` and presses Enter, and says whether the program started a
-    /// turn ([`Delivery`]). With `only_if_idle`, a terminal in a turn refuses
-    /// with [`RunnerError::Busy`]; otherwise the text waits for the next turn.
-    /// A terminal at a prompt always refuses with [`RunnerError::Blocked`]. A
-    /// refusal types nothing.
+    /// Types `text`, presses Enter and says whether a turn started ([`Delivery`]). A
+    /// terminal at a prompt refuses with [`RunnerError::Blocked`], and with `only_if_idle`
+    /// one in a turn refuses with [`RunnerError::Busy`]; a refusal types nothing.
     fn send(
         &self,
         terminal: &TerminalId,
@@ -346,20 +307,16 @@ pub trait Runner: Send + Sync {
     /// Ends the terminal's program and removes the terminal.
     fn stop(&self, terminal: &TerminalId) -> Result<(), RunnerError>;
 
-    /// Opens what brings this runner's updates into its feed when it is not
-    /// open, such as an event subscription. The part calls it from work when
-    /// the feed says its updates are not coming in ([`Feed::following`]), and
-    /// again after each try while it still says so, after [`FOLLOW_AGAIN_MS`] and
-    /// then twice as long each time, up to [`FOLLOW_AGAIN_MAX_MS`]. A
-    /// runner whose updates need nothing opened does nothing.
+    /// Opens what brings this runner's updates into its feed when it is not open,
+    /// such as an event subscription. A runner whose updates need nothing opened
+    /// does nothing.
     fn follow(&self) -> Result<(), RunnerError> {
         Ok(())
     }
 
-    /// Where this runner's updates come in. The part takes it once, when the
-    /// runner is added, and reads it on the daemon's loop while a call of this
-    /// runner's may be running, so it touches only what the runner's own
-    /// thread fills, never what a call holds.
+    /// Where this runner's updates come in, read on the daemon's loop while a call
+    /// may be running: it touches only what the runner's own thread fills, never
+    /// what a call holds.
     fn feed(&self) -> Arc<dyn Feed>;
 }
 
@@ -370,19 +327,15 @@ pub trait Feed: Send + Sync {
     fn updates(&self) -> Vec<Update>;
 
     /// The terminals it has listed in full since the last call, each with its
-    /// labels, if it has: on connecting, a runner lists every terminal it holds,
-    /// and one that is not on the list is gone. The list stands on its own, so it
-    /// does not matter which call to `updates` its terminals' states arrive in.
+    /// labels, if it has. A runner lists every terminal it holds when it connects,
+    /// and a terminal that is not on the list is gone.
     fn listed(&self) -> Option<Vec<Update>> {
         None
     }
 
-    /// The latest status of `terminal` among the updates it holds that
-    /// `updates` has not handed back yet, read without taking them: the next
-    /// call to `updates` still returns them. As [`latest_of`] picks it: the
-    /// first that ends the terminal, gone or lost, else the newest. `None` when
-    /// it holds none for the terminal, and for a feed that does not keep
-    /// updates between calls.
+    /// The latest status of `terminal` among the updates `updates` has not handed
+    /// back yet, read without taking them, as [`latest_of`] picks it. `None` when
+    /// it holds none for the terminal.
     fn latest(&self, terminal: &TerminalId) -> Option<Status> {
         let _ = terminal;
         None
@@ -409,9 +362,8 @@ pub trait Feed: Send + Sync {
 }
 
 /// The status [`Feed::latest`] answers for `terminal` from `updates`, oldest
-/// first: the first that ends the terminal, gone or lost, as the next `due`
-/// ends its agent with that one; else the newest. `None` when none is
-/// `terminal`'s.
+/// first: the first that ends the terminal, gone or lost, else the newest.
+/// `None` when none is `terminal`'s.
 pub fn latest_of(updates: &[Update], terminal: &TerminalId) -> Option<Status> {
     let mut newest = None;
     for u in updates.iter().filter(|u| &u.terminal == terminal) {
@@ -477,10 +429,7 @@ struct Message {
     sending: bool,
 }
 
-/// The count of reminders to an agent its issue waits on. A reminder's turn
-/// that ends in an error after it was seen working for at least `remind_after`
-/// (ten minutes by default) has recovered: a new count starts at that error. A
-/// shorter one counts toward the stop, timed from the last reminder.
+/// The count of reminders to an agent its issue waits on.
 #[derive(Clone)]
 struct Count {
     /// When its clock last started: when the count began (at the error, after
@@ -490,10 +439,9 @@ struct Count {
     nudges: u32,
     /// What the latest `due` saw the agent doing.
     saw: Saw,
-    /// Whether the agent is held as starting: idle, and neither seen working
-    /// by this daemon nor reported by its runner to have finished a turn. Such
-    /// a count is never reminded or stopped, and gives way to a fresh one once
-    /// the agent is past starting.
+    /// Whether the agent is held as starting: idle, and neither seen working nor
+    /// reported by its runner to have finished a turn. Such a count is never
+    /// reminded or stopped.
     starting: bool,
     /// Whether it has been held as starting for `remind_after` ×
     /// [`STARTING_FOR`] or longer, so it is listed under Problems as never
@@ -505,11 +453,8 @@ struct Count {
     stop_failures: u32,
     /// Why that try failed.
     refusal: Option<RunnerError>,
-    /// Whether a refused try of that stop may have reached the runner, which
-    /// may then have carried it out: any refusal but
-    /// [`RunnerError::Unreached`]. A loss of the agent reported after it is
-    /// the daemon's own doing, so it ends the agent as an ordinary end. Once
-    /// set it stays set, whatever later tries answer.
+    /// Whether a refused try of that stop may have reached the runner: any
+    /// refusal but [`RunnerError::Unreached`]. Once set it stays set.
     may_have_stopped: bool,
 }
 
@@ -520,10 +465,8 @@ struct Refused {
     at_ms: u64,
     /// Why it failed.
     why: String,
-    /// Whether any refused try of it may have reached the runner, which may
-    /// then have carried it out: any refusal but [`RunnerError::Unreached`].
-    /// As with [`Count::may_have_stopped`], a loss reported after it is the
-    /// daemon's own doing and ends the agent as an ordinary end.
+    /// Whether any refused try of it may have reached the runner: any refusal but
+    /// [`RunnerError::Unreached`].
     reached: bool,
 }
 
@@ -573,11 +516,8 @@ enum Saw {
     Idle,
     /// Stopped on an error, with no limit reset to wait for.
     Errored,
-    /// In a turn that followed a reminder and an error, first seen working by
-    /// the `due` at `from`. The count is kept until the turn shows how it
-    /// ends. It has recovered if it ends between turns, or in an error
-    /// `remind_after` or more after `from`; an earlier error counts toward the
-    /// stop, timed from the last reminder.
+    /// In a turn that followed a reminder and an error, first seen working by the
+    /// `due` at `from`. The count is kept until the turn shows how it ends.
     Retrying { from: u64 },
 }
 
@@ -727,9 +667,7 @@ struct SignInCheck {
 
 /// What an account's sign-in check found, from what its program printed: one
 /// [`temet_work_core::launch::SignIn`] as JSON. Only that answer saying no is
-/// "not signed in"; a program that could not run, as on a machine that cannot
-/// be reached or with a `temet-work` older than this daemon, or that printed
-/// anything else, is a check that could not be made.
+/// "not signed in"; anything else is a check that could not be made.
 fn sign_in_found(result: Result<String, RunnerError>) -> Result<(), String> {
     let out = result.map_err(|e| format!("cannot check the sign-in: {e}"))?;
     let line = out
@@ -832,28 +770,9 @@ impl Next {
     }
 }
 
-/// The runner part: the runners compiled into this build, in the order they were added.
-///
-/// It starts each agent's program in a labelled terminal with the runner its `runner`
-/// setting names (the build's default when none does), turns runner updates into agent events, and delivers text to an
-/// agent between its turns, holding it while the agent is working. A terminal
-/// reported gone or lost ends its agent, and is stopped so nothing stays under
-/// the agent's labels, such as the shell herdr-core puts in place of a lost
-/// program. Only the end of a lost one says its program was lost, so that it
-/// uses up no start, and only when the daemon did not cause the loss: a loss
-/// reported after the daemon asked for the agent's stop, and the runner may
-/// have carried it out, is an ordinary end ([`Runners::remind`]). A stop the
-/// loop asks for that fails is tried again with increasing delays, until
-/// it works or the runner says the terminal is gone or unknown, and the agent
-/// is then reported ended.
-///
-/// Every runner call is work: a start, a stop, a send and a screen read. An
-/// agent is recorded as started when the part decides to start it, before
-/// its terminal is up, so the next start in the same batch is numbered after
-/// it; one whose terminal then fails to start is recorded as not started
-/// ([`Event::AgentNotStarted`]). While an agent's stop or send runs, asking
-/// for another starts nothing; a result that comes back after its agent has
-/// ended reports nothing.
+/// The runner part: the runners compiled into this build, in the order they
+/// were added. It starts agents' programs in labelled terminals, turns runner
+/// updates into agent events, and delivers text to an agent between its turns.
 #[derive(Default)]
 pub struct Runners {
     adapters: Vec<Adapter>,
@@ -867,40 +786,27 @@ pub struct Runners {
     /// The reminder count of each idle or errored agent its issue waits on.
     counts: BTreeMap<String, Count>,
     /// Whether each agent whose terminal has reported to this daemon is past
-    /// starting: the terminal has reported working or an error, or its runner
-    /// a finished turn. One that is not is held as starting while idle
-    /// ([`Runners::remind`]). An agent missing here has had no report since
-    /// this daemon started, as just after a restart before its runner
-    /// connects, and is timed by its state on record.
+    /// starting: the terminal has reported working or an error, or its runner a
+    /// finished turn.
     begun: BTreeMap<String, bool>,
     /// Agents whose terminal this daemon has stopped, so the update saying
     /// it is gone is not taken for a terminal left behind.
     stopped: BTreeSet<String>,
     /// The terminals of ended agents whose stop failed: the runner that holds
-    /// each and when it was last tried. Each is tried again
-    /// after a growing delay beginning at [`STOP_AGAIN_MS`], until it is stopped or its runner says it is
-    /// gone or unknown.
+    /// each and when it was last tried.
     unstopped: BTreeMap<String, (usize, TerminalId, u64, u32)>,
-    /// The agents whose stop the loop asked for ([`Effect::StopAgent`]) and
-    /// whose last try failed. Each is tried again
-    /// after its growing delay, by `due` or when the
-    /// loop asks again, until the stop works or its runner says the terminal is
-    /// gone or unknown; an ask before then answers with that try's reason.
-    /// One its issue waits on again is dropped; one a person stopped never is,
-    /// since nothing waits on it.
+    /// The agents whose stop the loop asked for ([`Effect::StopAgent`]) and whose
+    /// last try failed, each tried again after its growing delay until the stop
+    /// works or its runner says the terminal is gone or unknown.
     refused: BTreeMap<String, Refused>,
     /// The agents whose terminal is starting, by the runner starting it.
     starting: BTreeMap<String, usize>,
     /// The agents whose start is to resume an earlier agent's session: that
-    /// agent, the session's id and the numbers of the messages on its issue
-    /// the resume was started to hear (none for any other resume), until the
-    /// start comes back.
+    /// agent, the session's id and the numbers of the messages the resume was
+    /// started to hear, until the start comes back.
     resuming: BTreeMap<String, (AgentId, String, Vec<u32>)>,
     /// The agents whose terminal resumed a session and has not yet shown it is
-    /// past starting ([`Runners::begun`]): one that ends before it does, as
-    /// when the runtime finds no such session, is reported as not started, so
-    /// the next start is fresh. In memory only: after a restart such an end is
-    /// an ordinary one.
+    /// past starting. One that ends before it does is reported as not started.
     resumed: BTreeSet<String>,
     /// The agents recorded as not started whose start reached the runner and
     /// failed with no answer: a terminal reported for one later is stopped.
@@ -963,10 +869,9 @@ pub struct Runners {
     limits_failed: BTreeMap<Account, Failure>,
     /// The accounts whose usage windows a read's work is reading.
     limit_reads: BTreeSet<Account>,
-    /// Each declared account's sign-in check ([`World::sign_in_programs`]):
-    /// when it was last asked, with the program asked, and what the last
-    /// check that came back found. Checked again [`CHECK_SIGN_IN_EVERY_MS`]
-    /// later, or at once when its program changes. Not logged.
+    /// Each declared account's sign-in check ([`World::sign_in_programs`]): when it
+    /// was last asked, with the program asked, and what the last check found. Not
+    /// logged.
     sign_ins: BTreeMap<Account, SignInCheck>,
     /// The accounts whose sign-in a check's work is checking.
     sign_in_reads: BTreeSet<Account>,
@@ -983,24 +888,17 @@ pub struct Runners {
     /// How long one run of a bug test may take; [`bug_test::LIMIT`] when not
     /// set.
     bug_test_limit: Option<Duration>,
-    /// The last preparation of each folder for each issue that failed, or
-    /// found a main folder not clean on its default branch. That folder is
-    /// prepared for that issue again after its growing retry delay;
-    /// an ask before then, or while the next try runs, is answered with its
-    /// reason.
+    /// The last preparation of each folder for each issue that failed, or found a
+    /// main folder not clean on its default branch.
     unprepared: BTreeMap<(FolderId, IssueId), Failure>,
     /// The last failed preparation of the readers' folder of each checkout on
     /// each machine; that folder's readers start no sooner than its retry delay.
     readers_unprepared: BTreeMap<(MachineId, String), Failure>,
-    /// A lock for each person's checkout on each machine, held while a
-    /// program adds, fetches into or removes one of its worktrees: two such
-    /// programs at once would each need a ref the other holds locked, as
-    /// `refs/remotes/origin/main` in a fetch, and git refuses the second.
+    /// A lock for each person's checkout on each machine, held while a program
+    /// adds, fetches into or removes one of its worktrees.
     checkouts: BTreeMap<(MachineId, String), Arc<Mutex<()>>>,
-    /// Main folders a switch back after a merge left where they were, by
-    /// machine and path, with why. Each is listed under Problems until the
-    /// folder is next found clean on its default branch, by a switch back or
-    /// a preparation.
+    /// Main folders a switch back after a merge left where they were, by machine
+    /// and path, with why.
     not_switched: BTreeMap<(MachineId, String), String>,
     /// A line for each agent whose state its runner has not been able to
     /// tell for [`STARTING_FOR`] times its `remind_after`, as the last `due`
@@ -1024,13 +922,10 @@ pub struct Runners {
     unremoved: BTreeMap<FolderId, Failure>,
     /// The pauses between the steps of a send ([`deliver::Pauses`]).
     pauses: deliver::Pauses,
-    /// The agents whose last sends were held, typing nothing, because the
-    /// input box held text or a dialog was open. One held
-    /// [`deliver::HOLD_POLLS`] times in a row is listed under Problems, until
-    /// a send goes or its terminal reports a turn. In memory only.
+    /// The agents whose last sends were held, typing nothing, because the input
+    /// box held text or a dialog was open.
     held: BTreeMap<String, Hold>,
-    /// Held input is checked after 30 then 60 seconds, then paused until a
-    /// new turn demonstrates that the person sent their input.
+    /// When each agent's held input is next checked.
     hold_until: BTreeMap<String, u64>,
     /// The agents whose last message stayed in their input box after the
     /// extra Enter presses, with the problem line, until a send to the agent
@@ -1053,11 +948,8 @@ impl Default for Programs {
     }
 }
 
-/// New agents' secrets. 256 bits are read from the system's random source once,
-/// when the part is made; each secret is then the SHA-256 of those bits and a
-/// count, so making one on the loop reads no file. The bits stay in this
-/// process only, so a secret cannot be worked out from the ones before it or
-/// from the digests the log keeps.
+/// New agents' secrets: each is the SHA-256 of random bits read once, when
+/// the part is made, and a count. The bits stay in this process only.
 struct Secrets {
     seed: Result<[u8; 32], String>,
     made: u64,
@@ -1234,8 +1126,7 @@ impl Runners {
 
     /// Work that types `text` into `agent`'s terminal, only if it is idle,
     /// checking its input box with `check` before and after
-    /// ([`deliver::deliver_one`]); the agent is marked as being sent to until
-    /// it comes back.
+    /// ([`deliver::deliver_one`]).
     fn send_work(
         &mut self,
         agent: &str,
@@ -1275,11 +1166,9 @@ impl Runners {
         )
     }
 
-    /// Whether `agent` takes no send now: a send or a stop of it is running,
-    /// its screen is being read for the error its turn ended in, which may be
-    /// a limit that a send would be lost to, or its last send failed and
-    /// neither its terminal has reported since nor [`SEND_AGAIN_MS`] has
-    /// passed.
+    /// Whether `agent` takes no send now: a send or a stop of it is running, its
+    /// screen is being read, or its last send failed and neither its terminal has
+    /// reported since nor [`SEND_AGAIN_MS`] has passed.
     fn cannot_send(&self, agent: &str, now_ms: u64) -> bool {
         self.sending.contains(agent)
             || self.stopping.contains(agent)
@@ -1296,70 +1185,9 @@ impl Runners {
                 .is_some_and(|f| f.again.is_none_or(|at| now_ms < at))
     }
 
-    /// Reminds an idle agent its issue waits on, `reminders` times (two by default),
-    /// `remind_after` minutes (ten) apart; that long after the last reminder it stops
-    /// the agent's session, so the loop starts a fresh one. An agent whose turn
-    /// ended in an error is idle here, unless it waits for its limit to reset.
-    /// A reminder to such an agent starts a turn that may end on the error again,
-    /// so its count is kept while it works. The count starts again if that turn
-    /// ends between turns. It also starts again, at the error, if the turn ends
-    /// in one after it was seen working for at least `remind_after`. A shorter
-    /// turn that ends in an error counts toward the stop, timed from the last
-    /// reminder. The reminders are queued for [`Runners::deliver`]; returns the
-    /// stops' work, whose results end the agents, and notes in `next` when the
-    /// next reminder, stop or starting limit is due.
-    ///
-    /// An agent is counted idle here only once it is past starting: its
-    /// terminal has reported working, or its runner reports a finished turn
-    /// (a turn count of one or more, or an error). herdr-core can report a
-    /// working session idle at turn 0 and never report it working
-    /// (`docs/findings/herdr-core.md`), which reads the same as an agent that
-    /// finished and stopped. An idle agent not past starting is held as
-    /// starting for `remind_after` × [`STARTING_FOR`] (thirty minutes at the
-    /// default ten), timed like the reminders from the first `due` that saw it
-    /// idle, and is neither reminded nor stopped. After that it is listed
-    /// under Problems as never reported working, and is still neither
-    /// reminded nor stopped: the daemon cannot tell such an agent working from
-    /// stuck, so a person decides. `temet-work status` still shows it idle.
-    /// Once it reports working or a finished turn its count starts afresh, so
-    /// an agent that leaves starting by working and then goes idle is reminded
-    /// `remind_after` after it went idle. The line goes then too, and when the
-    /// agent ends or its issue stops waiting on it. An agent whose runner has
-    /// reported nothing since this daemon started, as just after a restart, is
-    /// timed by its state on record until the first report.
-    ///
-    /// An agent ends here only once its stop works, or its runner says the
-    /// terminal is gone or unknown. After any other error it may still be
-    /// running: it is not ended, so no fresh agent starts beside it, it keeps
-    /// its terminal and its queued messages, and the stop is tried again, with
-    /// no further reminder, after a growing delay starting at [`STOP_AGAIN_MS`] since
-    /// the last try. It is listed under Problems while it keeps failing, until
-    /// the stop works or the count is dropped. Between tries an agent in a turn,
-    /// at a prompt or waiting on a limit, or one its issue no longer waits on, is
-    /// not stopped, and the rules above say whether its count is kept. An agent
-    /// with no terminal here, as before its runner has reported any after a
-    /// restart, is not ended either.
-    ///
-    /// Whether it ends as lost, which uses up no start, turns on whether the
-    /// daemon may have caused the loss. A refused try may have reached the
-    /// runner, which may have ended the program before the refusal (herdr-core
-    /// carries out the kill, then its `rm` times out or finds the terminal
-    /// still live): a loss reported after that, by `due` or here, is the
-    /// daemon's doing, and the agent ends as an ordinary end that uses a
-    /// start, even when a later try is refused unreached. Otherwise it ends as
-    /// lost when its runner's feed holds a loss of the terminal not yet taken
-    /// in ([`Feed::latest`]): just before the stop, and again just after one
-    /// answered with the terminal gone or unknown, as when herdr-core
-    /// restarted and the stop's own call was the first to see it. A stop that
-    /// worked is not read again: a loss after the daemon's own kill is the
-    /// daemon's.
-    ///
-    /// Decision: a refusal that never reached the runner
-    /// ([`RunnerError::Unreached`], such as herdr-core's socket refusing the
-    /// connection) spares the start. Nothing was sent, so no kill of the
-    /// daemon's can have ended the program, and its likely cause is
-    /// herdr-core going down or a reboot, which is the restart case a lost
-    /// end is for, and which must not use up starts.
+    /// Reminds an idle agent its issue waits on, `reminders` times, `remind_after`
+    /// minutes apart, then stops its session so the loop starts a fresh one. Returns
+    /// the stops' work and notes in `next` when the next reminder or stop is due.
     fn remind(
         &mut self,
         world: &World,
@@ -1394,9 +1222,6 @@ impl Runners {
     ) -> Option<Work> {
         let issue = a.issue.as_ref();
         let agent = &a.id.0;
-        // A turn that ended in an error whose line is being read is timed
-        // from now, as an error with no reset; nothing is sent or stopped
-        // until the line says whether it waits on a limit.
         let read = self.reading.contains_key(agent);
         let errored = AgentState::Errored {
             line: String::new(),
@@ -1424,12 +1249,8 @@ impl Runners {
             _ => return None,
         };
         let starting = saw == Saw::Idle && self.begun.get(agent) == Some(&false);
-        // An investigator works on no issue: its group's settings answer.
         let scope = world.agent_scope(&a.group, issue);
         let after_ms = world.number_at(&scope, Some(a.role), "remind_after") * 60_000;
-        // A retry that ends between turns, or that worked for `remind_after`
-        // before its error, has left the old error behind. An agent that
-        // has left starting is timed from now.
         let mut count = before
             .filter(|c| c.starting == starting)
             .filter(|c| match c.saw {
@@ -1468,7 +1289,6 @@ impl Runners {
         if u64::from(count.nudges) < reminders {
             count.since = now_ms;
             count.nudges += 1;
-            // The last reminder before the stop also asks for a handoff note.
             let last = u64::from(count.nudges) == reminders;
             next.at(now_ms + after_ms);
             self.counts.insert(agent.clone(), count);
@@ -1488,7 +1308,6 @@ impl Runners {
             });
             return None;
         }
-        // A stop running already: what it brings back says what follows.
         if self.stopping.contains(agent) {
             self.counts.insert(agent.clone(), count);
             return None;
@@ -1504,10 +1323,6 @@ impl Runners {
             self.counts.insert(agent.clone(), count);
             return None;
         };
-        // A loss its runner received after this `due` took the updates in,
-        // which no stop of the daemon's may have caused: the agent ends as
-        // lost, so it does not use up a start, and its terminal, where a
-        // shell may now be, is still stopped.
         let spared = !count.may_have_stopped;
         let lost_before = spared && self.adapters[i].feed.latest(&terminal) == Some(Status::Lost);
         self.counts.insert(agent.clone(), count);
@@ -1565,10 +1380,8 @@ impl Runners {
         }))
     }
 
-    /// A line for each agent held as starting for its limit or longer, in
-    /// agent order ([`Runners::remind`]). As with [`Runners::stop_problems`],
-    /// a count that is dropped or starts afresh takes its line with it, and an
-    /// agent whose terminal is gone has none.
+    /// A line for each agent held as starting for its limit or longer, in agent
+    /// order ([`Runners::remind`]).
     fn starting_problems(&self) -> impl Iterator<Item = String> {
         self.counts
             .iter()
@@ -1583,16 +1396,9 @@ impl Runners {
             })
     }
 
-    /// A line for each agent whose state has been unknown
-    /// ([`AgentState::Unknown`]) for [`STARTING_FOR`] times its
-    /// `remind_after` or longer, timed from when its state word last changed
-    /// ([`temet_work_core::activity::Activity::since_ms`]), in agent order.
-    /// Such an agent is neither reminded nor stopped, so a person hears of it
-    /// here: it may be working unseen, or stuck at a prompt its runner does
-    /// not know. This holds for every runner, herdr included, whose agents
-    /// are unknown while herdr-core, after a restart, has no state for them.
-    /// An agent whose change to unknown is not applied yet, or whose state
-    /// began at an event with no time, has no line.
+    /// A line for each agent whose state has been unknown ([`AgentState::Unknown`])
+    /// for [`STARTING_FOR`] times its `remind_after` or longer, timed from when its
+    /// state word last changed, in agent order.
     fn unreadable_problems(
         &self,
         world: &World,
@@ -1641,12 +1447,8 @@ impl Runners {
     }
 
     /// Tries again each stop the loop asked for that failed [`STOP_AGAIN_MS`] or
-    /// more before `now_ms`, and returns the stops' work, whose results end
-    /// the agents. A try that fails is the next one's start. An agent that has
-    /// ended otherwise, as when its terminal was reported gone, has no terminal
-    /// here and is dropped. So is one its issue waits on again, as a reviewer
-    /// whose stop failed and that has since heard the next round: the loop put
-    /// it back to work, and the reminders take over.
+    /// more before `now_ms`, and returns the stops' work. An agent with no terminal
+    /// here, or one its issue waits on again, is dropped.
     fn stop_refused_again(
         &mut self,
         world: &World,
@@ -1674,9 +1476,6 @@ impl Runners {
                 self.refused.insert(agent, refused);
                 continue;
             }
-            // As at the stop after the last reminder: a loss its runner holds
-            // and this `due` has not taken in ends the agent as lost, unless a
-            // refused try may have caused it.
             let spared = !refused.reached;
             let lost_before =
                 spared && self.adapters[i].feed.latest(&terminal) == Some(Status::Lost);
@@ -1727,14 +1526,9 @@ impl Runners {
         }
     }
 
-    /// Starts sending what is waiting, at most one message per agent and none
-    /// to an agent being sent to or stopped ([`Runners::cannot_send`]), and
-    /// keeps what the agent cannot take yet and what is about a paused issue
-    /// ([`World::paused`]). What waits for an agent a person stopped is
-    /// dropped: it is told nothing more, even while its stop keeps failing.
-    /// Returns the sends' work, whose results report each issue whose message
-    /// arrived. `seen` holds the states this `due` has seen that `world` does
-    /// not have yet; `only` limits it to one agent's messages.
+    /// Starts sending what is waiting, at most one message per agent and none to an
+    /// agent that cannot take it yet ([`Runners::cannot_send`]). `seen` holds the states
+    /// this `due` has seen that `world` does not have yet; `only` limits it to one agent.
     fn deliver(
         &mut self,
         world: &World,
@@ -1754,9 +1548,6 @@ impl Runners {
                 keep.push(m);
                 continue;
             }
-            // A person moved the agent's issue after it started: its step is over
-            // and the loop asks its stop each round. A fix or a round queued for
-            // it before the move would put it back to work, so it is dropped.
             if world
                 .agents
                 .get(&AgentId::new(m.agent.clone()))
@@ -1768,9 +1559,6 @@ impl Runners {
                 keep.push(m);
                 continue;
             };
-            // A message about an issue its agent no longer works on is dropped:
-            // a person moved the agent to another issue or took it off this
-            // one, and its commands for this one are refused.
             if let Some(issue) = &m.issue
                 && world
                     .agents
@@ -1779,9 +1567,6 @@ impl Runners {
             {
                 continue;
             }
-            // A message about a paused issue, as while the daemon is held, waits
-            // until the issue is no longer paused: the loop sends no fix or
-            // round to one, and one queued before the pause waits the same.
             if m.issue
                 .as_ref()
                 .and_then(|i| world.issues.get(i))
@@ -1790,8 +1575,6 @@ impl Runners {
                 keep.push(m);
                 continue;
             }
-            // A send to a session that waits on its limit is lost to the error;
-            // it goes after continue.
             if world
                 .agents
                 .get(&AgentId::new(m.agent.clone()))
@@ -1800,9 +1583,6 @@ impl Runners {
                 keep.push(m);
                 continue;
             }
-            // Its runner cannot tell its state: it may be in a turn, or at a
-            // prompt the runner does not know, so nothing is typed into it
-            // until its runner reads a state again.
             let id = AgentId::new(m.agent.clone());
             if seen
                 .get(&id)
@@ -1812,8 +1592,6 @@ impl Runners {
                 keep.push(m);
                 continue;
             }
-            // Busy, at a prompt or unreachable last time, or a send already
-            // going: it waits its turn.
             if self.cannot_send(&m.agent, now_ms) {
                 keep.push(m);
                 continue;
@@ -1824,12 +1602,8 @@ impl Runners {
             work.push(self.send_work(&m.agent, i, terminal, text, Sending::Message(m.id), check));
             keep.push(m);
         }
-        // Messages queued while this ran, by none of the above, keep their place
-        // after the ones it went through.
         keep.append(&mut self.outbox);
         self.outbox = keep;
-        // A hold counts while a message still waits for its agent, or while
-        // a continue waits on it.
         let outbox = &self.outbox;
         self.held
             .retain(|agent, h| h.continues || outbox.iter().any(|m| m.agent == *agent));
@@ -1839,10 +1613,8 @@ impl Runners {
     }
 
     /// Queues the brief for the issue a person moved `agent` to
-    /// ([`World::moved_brief`]), built from the issue as it is now, in place of
-    /// any other brief or next-round message still waiting for it. Nothing is
-    /// queued for an agent whose brief has reached it, or that no longer works
-    /// on `issue`.
+    /// ([`World::moved_brief`]), in place of any other brief or next-round message
+    /// still waiting for it.
     fn brief_moved(&mut self, world: &World, agent: &AgentId, issue: &IssueId) {
         let Some(text) = world
             .agents
@@ -1880,12 +1652,8 @@ impl Runners {
     }
 
     /// Starts typing [`CONTINUE`] into each agent whose limit has reset, once
-    /// [`CONTINUE_AFTER_MS`] has passed since the time its error line gave, once
-    /// per limit; never into an agent a person stopped. Returns the sends'
-    /// work, whose results report a `Continued` event for each and end an
-    /// agent whose terminal is gone, and notes in `next` when the next limit
-    /// is due. An agent whose terminal is busy or cannot be reached is tried
-    /// again once it reports, or [`SEND_AGAIN_MS`] later.
+    /// [`CONTINUE_AFTER_MS`] has passed since the time its error line gave, and
+    /// returns the sends' work. Notes in `next` when the next limit is due.
     fn continue_after_reset(
         &mut self,
         world: &World,
@@ -1893,8 +1661,6 @@ impl Runners {
         now_ms: u64,
         next: &mut Next,
     ) -> Vec<Work> {
-        // Not one started before a person moved its issue: `continue` would put
-        // it back to work on a step the issue has left.
         let due: Vec<(AgentId, u64)> = world
             .agents
             .values()
@@ -1928,13 +1694,9 @@ impl Runners {
         work
     }
 
-    /// Starts each read of a live agent's session that is due: once
-    /// [`READ_USAGE_EVERY_MS`] has passed since the last was asked for, with the
-    /// program the world holds for the agent ([`World::usage_programs`]), run to
-    /// its end on the agent's machine by the runner that holds its terminal. An
-    /// agent with no program, one that has ended, one whose read is running and
-    /// one no runner holds a terminal for yet is not read, and the reading of an
-    /// agent no longer read is dropped.
+    /// Starts each read of a live agent's session that is due, once
+    /// [`READ_USAGE_EVERY_MS`] has passed since the last, with the program the world
+    /// holds for the agent ([`World::usage_programs`]).
     fn read_usage(
         &mut self,
         world: &World,
@@ -1986,8 +1748,6 @@ impl Runners {
                 .map(|a| a.machine.0.clone())
                 .filter(|m| m != LOCAL);
             let mut program = program.clone();
-            // On this machine the daemon's own `temet-work` reads it, as the
-            // program that trusts a folder does; another machine runs its own.
             if machine.is_none()
                 && let Ok(env) = daemon_env(None, None, self.programs.0.as_deref())
             {
@@ -2011,13 +1771,9 @@ impl Runners {
         work
     }
 
-    /// Starts each read of an account's usage windows that is due: at once for
-    /// an account with a live agent that has not been read in the last
-    /// [`READ_USAGE_EVERY_MS`], then once that has passed, with the program the
-    /// world holds for it ([`World::account_programs`]), run to its end on the
-    /// account's machine by the runner that holds one of its live agents'
-    /// terminals. An account no longer read keeps its windows in the world and
-    /// is asked again at once when an agent runs on it.
+    /// Starts each read of an account's usage windows that is due, with the
+    /// program the world holds for it ([`World::account_programs`]), on the
+    /// account's machine.
     fn read_limits(
         &mut self,
         world: &World,
@@ -2036,7 +1792,6 @@ impl Runners {
             if self.limit_reads.contains(account) {
                 continue;
             }
-            // The runner that holds a live agent of the account's terminal.
             let Some(i) = world
                 .agents
                 .values()
@@ -2068,8 +1823,6 @@ impl Runners {
             self.limit_reads.insert(account.clone());
             let machine = Some(account.machine.0.clone()).filter(|m| m != LOCAL);
             let mut program = program.clone();
-            // On this machine the daemon's own `temet-work` reads it, as for a
-            // session's reading; another machine runs its own.
             if machine.is_none()
                 && let Ok(env) = daemon_env(None, None, self.programs.0.as_deref())
             {
@@ -2093,13 +1846,9 @@ impl Runners {
         work
     }
 
-    /// Takes in what an account's reader printed: one JSON line for each
-    /// window ([`temet_work_core::usage::RawReading`]). Each is checked at
-    /// `now_ms`, and when its figures are news to the world
-    /// ([`World::usage_news`]) it is logged as [`Event::UsageRead`]; the time
-    /// it was last given is kept either way. A line that does not parse or
-    /// fails the check is left out. A read that failed or printed nothing logs
-    /// nothing and keeps what the world holds.
+    /// Takes in what an account's reader printed: one JSON line for each window
+    /// ([`temet_work_core::usage::RawReading`]). Each reading the world has not
+    /// seen ([`World::usage_news`]) is logged as [`Event::UsageRead`].
     fn after_limits(
         &mut self,
         account: Account,
@@ -2144,12 +1893,9 @@ impl Runners {
         }
     }
 
-    /// Starts each check of a declared account's sign-in that is due: the
-    /// program the world holds for it ([`World::sign_in_programs`]), when it
-    /// is new or changed, and again [`CHECK_SIGN_IN_EVERY_MS`] after the last.
-    /// It runs on the account's machine by the runner that reads that
-    /// machine's disk. One check per account runs at a time; an account no
-    /// longer declared loses its check and its line under Problems.
+    /// Starts each check of a declared account's sign-in that is due
+    /// ([`World::sign_in_programs`]): when its program is new or changed, and again
+    /// [`CHECK_SIGN_IN_EVERY_MS`] after the last. One check per account runs at a time.
     fn check_sign_ins(&mut self, world: &World, now_ms: u64, next: &mut Next) -> Vec<Work> {
         self.sign_ins
             .retain(|a, _| world.sign_in_programs.contains_key(a));
@@ -2193,8 +1939,6 @@ impl Runners {
             next.at(now_ms.saturating_add(CHECK_SIGN_IN_EVERY_MS));
             self.sign_in_reads.insert(account.clone());
             let mut program = program.clone();
-            // On this machine the daemon's own `temet-work` checks it, as for
-            // an account's usage; another machine runs its own.
             if account.machine.0 == LOCAL
                 && let Ok(env) = daemon_env(None, None, self.programs.0.as_deref())
             {
@@ -2238,12 +1982,9 @@ impl Runners {
             })
     }
 
-    /// Starts each read of a machine's work disk that is due: every machine
-    /// the world reads ([`World::disk_machines`]), with or without a limit,
-    /// once [`READ_DISK_EVERY_MS`] has passed since the last was asked for, or
-    /// at once for one never read or whose limit changed. One read per machine
-    /// runs at a time, given [`disk::WITHIN`]. The readings of machines no
-    /// longer read are dropped.
+    /// Starts each read of a machine's work disk that is due
+    /// ([`World::disk_machines`]): once [`READ_DISK_EVERY_MS`] has passed since the
+    /// last, or at once for one never read or whose limit changed.
     fn read_disk(&mut self, world: &World, now_ms: u64, next: &mut Next) -> Vec<Work> {
         let machines = world.disk_machines();
         self.disks.retain(|m, _| machines.contains(m));
@@ -2303,10 +2044,8 @@ impl Runners {
         work
     }
 
-    /// The runner that reads `machine`'s disk: for a machine with work
-    /// folders, the one that runs the git programs on them, the first project's
-    /// in id order with a folder there (as a worktree's removal picks it); for
-    /// this machine with none, the global one.
+    /// The runner that reads `machine`'s disk: the one that runs the git programs
+    /// on its work folders, or for this machine with none, the global one.
     fn disk_runner(&self, world: &World, machine: &MachineId) -> Result<usize, String> {
         let scope = world
             .folders
@@ -2318,10 +2057,9 @@ impl Runners {
         self.pick(world, &scope, Role::Author)
     }
 
-    /// Starts work that opens each runner's feed whose updates are not coming
-    /// in, once the wait after the last try has passed ([`FOLLOW_AGAIN_MS`],
-    /// doubled by each failed try up to [`FOLLOW_AGAIN_MAX_MS`]), and notes the
-    /// next try in `next`.
+    /// Starts work that opens each runner's feed whose updates are not coming in,
+    /// once the wait after the last try has passed, and notes the next try in
+    /// `next`.
     fn follow(&mut self, now_ms: u64, next: &mut Next) -> Vec<Work> {
         let mut work = Vec::new();
         for (i, a) in self.adapters.iter_mut().enumerate() {
@@ -2338,7 +2076,6 @@ impl Runners {
             }
             a.following = true;
             let held = Arc::clone(&a.runner);
-            // A runner's feed says what stops its updates.
             work.push(Work::blocking_or(
                 move || {
                     let _ = held.follow();
@@ -2351,10 +2088,8 @@ impl Runners {
     }
 
     /// Starts `launch`'s program in a terminal of the runner its settings name:
-    /// the agent is logged as started now, so the next start is numbered after
-    /// it, and the terminal starts in work. Refused with the reason when the
-    /// last start on that runner and machine failed less than
-    /// [`START_AGAIN_MS`] ago.
+    /// the agent is logged as started now and the terminal starts in work. Refused
+    /// when the last start on that runner and machine failed within [`START_AGAIN_MS`].
     fn run(
         &mut self,
         world: &World,
@@ -2483,9 +2218,6 @@ impl Runners {
         }
         let mut program = program.clone();
         let mut before = before.cloned();
-        // Commands the agent runs are recorded as its own, carry a secret
-        // only it was given, and reach this daemon with this daemon's own
-        // command line.
         let secret = match self.secrets.next() {
             Ok(s) => s,
             Err(e) => {
@@ -2493,8 +2225,6 @@ impl Runners {
             }
         };
         let secret_digest = digest(&secret);
-        // The person token, set to empty: it tells the command line that it runs
-        // in an agent's shell, and must send no person token and read no file.
         let mut added = vec![
             (AGENT_VAR.to_string(), launch.agent.0.clone()),
             (SECRET_VAR.to_string(), secret),
@@ -2507,9 +2237,6 @@ impl Runners {
             self.programs.0.as_deref(),
         ) {
             Ok(env) => {
-                // The programs run first on this machine, which make and trust
-                // the folder and check a session with `temet-work`, find the
-                // daemon's own command line as the agent does.
                 let path: Vec<(String, String)> =
                     env.iter().filter(|(k, _)| k == "PATH").cloned().collect();
                 if let Some(before) = before.as_mut() {
@@ -2521,12 +2248,7 @@ impl Runners {
             Err(why) => return Outcome::Failed(why),
         };
         program.env.extend(added.iter().cloned());
-        // A resume runs its check, then the program that resumes the session,
-        // which is the agent as the fresh program would be: the same id,
-        // secret and way back to the daemon.
         let mut not_resumed = None;
-        // A resume started only to hear messages never falls back to a fresh
-        // start, which would know nothing they ask about.
         let hears = launch
             .resume
             .as_ref()
@@ -2622,7 +2344,6 @@ impl Runners {
                     readers_ready: readers.filter(|r| !r.in_use).map(|r| r.key),
                 }
             },
-            // Whether its terminal started is not known.
             move |why| {
                 let (agent, machine) = lost;
                 Called::Started {
@@ -2647,17 +2368,14 @@ impl Runners {
             model: brief.model.clone(),
             effort: brief.effort.clone(),
             session_id: brief.session_id.clone(),
-            // The host fills these in from the world it applies the event to.
             brief: None,
             base: None,
             issue_text: None,
         };
-        // The account it starts under, logged with its start.
         let under = launch.account.clone().map(|account| Event::AgentAccount {
             agent: launch.agent.clone(),
             account,
         });
-        // The variant it runs, by digests and never its text, in the same batch.
         let variant = launch.variant.as_ref().map(|v| Event::AgentVariant {
             agent: launch.agent.clone(),
             variant: temet_work_core::variants::VariantUsed::of(v),
@@ -2673,9 +2391,8 @@ impl Runners {
     }
 
     /// Stops `agent`'s terminal for the loop ([`Effect::StopAgent`]). One whose
-    /// terminal is still starting ends now, and its terminal is stopped once it
-    /// is up. While its stop runs, or before a failed try is due again, it
-    /// answers with that try's reason, and `due` makes the next try.
+    /// terminal is still starting ends now, and its terminal is stopped once it is
+    /// up.
     fn stop_asked(&mut self, agent: &AgentId) -> Outcome {
         if self.starting.contains_key(&agent.0) {
             return Outcome::Done {
@@ -2708,15 +2425,9 @@ impl Runners {
         Outcome::later(self.stop_work(&agent.0, i, terminal, Stop::Asked))
     }
 
-    /// Takes in a start that came back. A terminal that started for an agent
-    /// that has ended meanwhile, as when the loop asked for its stop, is
-    /// stopped, so nothing runs under its labels. A terminal that did not start
-    /// ends its agent as not started, and holds back the next start on that
-    /// runner and machine for [`START_AGAIN_MS`]. One whose start reached the
-    /// runner and failed with no answer, as on a timeout, may be up all the
-    /// same: if its terminal has reported already it stands, and otherwise
-    /// the agent ends as not started and a terminal later reported for it is
-    /// stopped, so a fresh agent is not the second session in its folder.
+    /// Takes in a start that came back. A terminal that started for an agent that
+    /// has ended meanwhile is stopped; a terminal that did not start ends its agent
+    /// as not started.
     fn after_start(
         &mut self,
         agent: String,
@@ -2744,7 +2455,6 @@ impl Runners {
                 self.started_here.insert(agent);
                 Outcome::done()
             }
-            // Its terminal has reported to the feed: it is up.
             Err(NotUp { sent: true, .. }) if !ended && self.terminals.contains_key(&agent) => {
                 self.start_failed.remove(&(runner, machine.clone()));
                 Outcome::done()
@@ -2766,10 +2476,8 @@ impl Runners {
         }
     }
 
-    /// Takes in a stop that came back. One that ended the terminal, or found
-    /// it gone or unknown, ends its agent; one of an agent that has ended
-    /// already reports nothing, and is tried again with increasing delays if it
-    /// failed. A failed stop of a running agent is recorded for its next try.
+    /// Takes in a stop that came back. One that ended the terminal, or found it
+    /// gone or unknown, ends its agent; a failed stop is recorded for its next try.
     fn after_stop(&mut self, stopped: Stopped, world: &World, now_ms: u64) -> Outcome {
         let Stopped {
             agent,
@@ -2812,9 +2520,6 @@ impl Runners {
             }
             return Outcome::done();
         }
-        // A loss that its runner's feed holds, read now: one the stop's own
-        // call brought in, as when it reached a restarted herdr-core, is not
-        // its doing.
         let lost_now = || self.adapters[runner].feed.latest(&terminal) == Some(Status::Lost);
         let reminded = matches!(stop, Stop::Reminded { .. });
         let lost = match (stop, how) {
@@ -2884,8 +2589,6 @@ impl Runners {
         self.end_session(&agent);
         self.refused.remove(&agent);
         self.counts.remove(&agent);
-        // Stopped for sitting idle after its last reminder: the next agent of
-        // its role starts fresh.
         let idle = (reminded && !lost).then(|| Event::StoppedAfterReminders { agent: id.clone() });
         Outcome::Done {
             events: idle
@@ -2900,13 +2603,9 @@ impl Runners {
         }
     }
 
-    /// Takes in a send that came back. A message that arrived reports its
-    /// issue told, or its agent briefed, and the next message waiting for the
-    /// agent goes; one dropped meanwhile, with its agent's end or by a later
-    /// one in its place, reports nothing. A terminal found gone ends its
-    /// agent. Any other failure keeps the message, to go once the terminal
-    /// reports or [`SEND_AGAIN_MS`] later. A send that comes back for an agent
-    /// that has ended changes nothing.
+    /// Takes in a send that came back. A message that arrived reports its issue
+    /// told, or its agent briefed, and the next message waiting for the agent goes.
+    /// A terminal found gone ends its agent; any other failure keeps the message.
     fn after_send(&mut self, sent: Sent, world: &World, now_ms: u64) -> Outcome {
         let Sent {
             agent,
@@ -2932,9 +2631,6 @@ impl Runners {
             d.how
         });
         match result {
-            // Nothing was typed: the box holds text or a dialog is open. The
-            // checks back off; after three holds they pause and name the
-            // issue under Problems until the person's input starts a turn.
             Ok(deliver::How::Held(reason)) => {
                 if let Some(at) = queued {
                     self.outbox[at].sending = false;
@@ -2973,9 +2669,6 @@ impl Runners {
                 self.send_again.remove(&agent);
                 self.held.remove(&agent);
                 self.hold_until.remove(&agent);
-                // The text stays in the box and is not typed again. It still
-                // counts as told, so the loop does not ask for it again: a
-                // person's Enter sends it.
                 if how == deliver::How::Stuck && !ended {
                     self.stuck.insert(
                         agent.clone(),
@@ -3024,8 +2717,6 @@ impl Runners {
                         effects: Vec::new(),
                     };
                 }
-                // After `continue` it waits on no limit, although the world
-                // hears so only from the event above.
                 let mut seen = BTreeMap::new();
                 if let Sending::Continue { .. } = what {
                     seen.insert(
@@ -3043,8 +2734,6 @@ impl Runners {
                     },
                 }
             }
-            // The terminal is gone, so its agent has ended; the loop starts and
-            // tells the next one.
             Err(RunnerError::Gone | RunnerError::Unknown(_)) => {
                 if let Some(at) = queued {
                     self.outbox.remove(at);
@@ -3066,8 +2755,6 @@ impl Runners {
                     effects: Vec::new(),
                 }
             }
-            // A normal wait for idle is not a failure. Only a new deliverable
-            // status can end that wait early, including one seen during send.
             Err(RunnerError::Busy | RunnerError::Blocked) => {
                 if let Some(at) = queued {
                     self.outbox[at].sending = false;
@@ -3103,8 +2790,6 @@ impl Runners {
                     });
                 failure.count = failure.count.saturating_add(1);
                 failure.reason = error.to_string();
-                // Unreached guarantees nothing was typed. Other failures may
-                // have delivered text, so repeating them could send it twice.
                 failure.again = (matches!(error, RunnerError::Unreached(_))
                     && failure.count < SEND_ATTEMPTS)
                     .then(|| {
@@ -3142,11 +2827,9 @@ impl Runners {
         }
     }
 
-    /// Takes in the error line read from a terminal's screen: the agent's
-    /// errored state, with the reset time the line gives in the daemon's time
-    /// zone, unless the agent has reported another state since, has ended, or
-    /// is already recorded as errored. What waited on the read is sent, unless
-    /// the line names a limit.
+    /// Takes in the error line read from a terminal's screen: the agent's errored
+    /// state, with the reset time the line gives. What waited on the read is sent,
+    /// unless the line names a limit.
     fn after_read(
         &mut self,
         agent: String,
@@ -3172,8 +2855,6 @@ impl Runners {
             state: state.clone(),
             lost: false,
         }];
-        // Its reminders and stop are timed from the error, and what waited on
-        // the read goes now, unless the line names a limit.
         let seen = BTreeMap::from([(id.clone(), state)]);
         let stop = world
             .agents
@@ -3192,10 +2873,9 @@ impl Runners {
         }
     }
 
-    /// Work that calls `run` with the runner at `runner` and `machine` (none
-    /// for this one), holding the lock of the person's checkout at `checkout`
-    /// on that machine when one is given, and brings back what `run` returns,
-    /// or `lost` with why the work panicked.
+    /// Work that calls `run` with the runner at `runner` and `machine`, holding the
+    /// lock of the person's checkout at `checkout` when one is given, and brings
+    /// back what `run` returns, or `lost` with why the work panicked.
     fn git_work<T: std::any::Any + Send>(
         &mut self,
         runner: usize,
@@ -3225,12 +2905,8 @@ impl Runners {
     }
 
     /// Makes `folder` ready for `issue`'s author ([`Effect::Prepare`]), on its
-    /// machine, in work: a worktree is made when missing, fetched and put at
-    /// its default branch's head, detached, with nothing uncommitted; a main
-    /// folder is checked to be clean on its default branch and is not
-    /// changed. Then the project's `setup` runs there. While the folder's
-    /// preparation runs, or within [`PREPARE_AGAIN_MS`] of one for this issue
-    /// that failed, it is answered with that one's reason and nothing runs.
+    /// machine, in work, then runs the project's `setup` there. Within
+    /// [`PREPARE_AGAIN_MS`] of a failed one, it answers with that one's reason.
     fn prepare(
         &mut self,
         world: &World,
@@ -3251,7 +2927,6 @@ impl Runners {
             return Outcome::Failed(format!("no work folder {folder} is known"));
         };
         let (git, checkout) = match &f.kind {
-            // A hand-made clone is given to its author as it is.
             FolderKind::Clone => return Outcome::done(),
             FolderKind::Worktree { checkout } => (
                 prepare::worktree(checkout, &f.path, &worktrees_of(world)),
@@ -3265,12 +2940,8 @@ impl Runners {
         let command = world
             .text_at(&Scope::Project(f.project.clone()), None, "setup")
             .filter(|s| !s.trim().is_empty());
-        // A checkout the daemon clones when it is missing is cloned, and set
-        // up, before the folder's own steps. Neither refusal is kept for a
-        // minute: the core asks again after the event that ends it.
         let clone = if f.clones {
             let checkout = checkout.unwrap_or(&f.path);
-            // A main folder's own setup runs in the same folder straight after.
             let base = match f.kind {
                 FolderKind::Main => None,
                 _ => command.as_deref(),
@@ -3321,8 +2992,6 @@ impl Runners {
                         .map(|out| prepare::said(&out)),
                     other => other,
                 };
-                // The commit is the folder's once its git program is done; the
-                // setup after it says only whether it passed.
                 let result = match git {
                     Ok(Some(prepare::Said::Done { commit })) => match &setup {
                         Some(setup) => held
@@ -3351,11 +3020,8 @@ impl Runners {
     }
 
     /// Runs the plan's bug test of `issue` for review round `round`
-    /// ([`Effect::RunBugTest`]) in its first work folder, on that folder's
-    /// machine, in work, at the merge base and the head the round's ready read
-    /// ([`bug_test::run`]). Where it cannot run, as with no work folder or in
-    /// the person's own checkout, it is reported not run at once, so the round
-    /// starts. A round no longer waiting, or one whose run is running, is left.
+    /// ([`Effect::RunBugTest`]) in its first work folder, in work
+    /// ([`bug_test::run`]). Where it cannot run, it is reported not run at once.
     fn run_bug_test(&mut self, world: &World, issue: &IssueId, round: u8) -> Outcome {
         let Some(i) = world.issues.get(issue) else {
             return Outcome::done();
@@ -3447,10 +3113,8 @@ impl Runners {
         Outcome::later(work)
     }
 
-    /// Takes in a bug test's run that came back: reported with what it found.
-    /// One whose program ended badly, as at its runner's time limit, may have
-    /// left the folder at the merge base: the folder is put back first
-    /// ([`bug_test::restore`]), and it is reported not run once that is done.
+    /// Takes in a bug test's run that came back. One whose program ended badly
+    /// has its folder put back first ([`bug_test::restore`]) and is reported not run.
     fn after_bug_test(&mut self, tested: BugTested) -> Outcome {
         let said = tested.result.as_deref().ok().and_then(bug_test::said);
         let Some(said) = said else {
@@ -3536,10 +3200,8 @@ impl Runners {
     }
 
     /// Reads the config half of a manifest ([`Effect::ReadConfig`]): the files
-    /// `rules` take in `dir` on `machine`, in work, with the runner that runs
-    /// the project's git programs. A read that cannot start, or fails, still
-    /// ends in the half, with the reason in it, so the manifest says it was not
-    /// read ([`corpus::read`]).
+    /// `rules` take in `dir` on `machine`, in work. A read that fails still ends in
+    /// the half, with the reason in it ([`corpus::read`]).
     fn read_config(
         &mut self,
         world: &World,
@@ -3585,10 +3247,8 @@ impl Runners {
         ))
     }
 
-    /// Takes in a preparation that came back: the folder is reported prepared
-    /// for the issue, or the reason it is not is kept through its growing
-    /// retry delay and the effect fails with it, listed under
-    /// Problems.
+    /// Takes in a preparation that came back: the folder is reported prepared for
+    /// the issue, or the effect fails with the reason, listed under Problems.
     fn after_prepare(&mut self, prepared: Prepared, now_ms: u64) -> Outcome {
         let Prepared {
             folder,
@@ -3618,8 +3278,6 @@ impl Runners {
                 branch,
                 uncommitted,
             })) => {
-                // Back on its default branch: a switch back's line is out of
-                // date, and this one says what the folder still waits on.
                 if branch.as_deref() == Some(default.as_str()) {
                     self.not_switched.remove(&(machine.clone(), path.clone()));
                 }
@@ -3639,11 +3297,9 @@ impl Runners {
         Outcome::Failed(why)
     }
 
-    /// Switches the main folder at `path` on `machine` back to its default
-    /// branch after its issue merged ([`Effect::SwitchBack`]), in work, when
-    /// nothing there is uncommitted. While its switch back runs, or within
-    /// [`PREPARE_AGAIN_MS`] of one that failed, it is answered with that one's
-    /// reason and nothing runs.
+    /// Switches the main folder at `path` on `machine` back to its default branch
+    /// after its issue merged ([`Effect::SwitchBack`]), in work, when nothing there
+    /// is uncommitted.
     fn switch_back(
         &mut self,
         world: &World,
@@ -3691,13 +3347,9 @@ impl Runners {
         ))
     }
 
-    /// Takes in a switch back that came back. One that ran to its end is
-    /// reported finished ([`Event::SwitchBackFinished`]), whether it switched
-    /// the folder or left it where it was because something there is
-    /// uncommitted; one that left it is listed under Problems, with why, until
-    /// the folder is next found clean on its default branch. One that failed
-    /// is not reported: its reason is kept during its growing retry delay and the
-    /// effect fails with it, listed under Problems.
+    /// Takes in a switch back that came back. One that ran to its end is reported
+    /// finished ([`Event::SwitchBackFinished`]); one that failed makes the effect
+    /// fail with its reason, listed under Problems.
     fn after_switch_back(
         &mut self,
         machine: MachineId,
@@ -3755,11 +3407,9 @@ impl Runners {
         Outcome::Failed(why)
     }
 
-    /// Removes the worktree of `folder` at `path` of the checkout at
-    /// `checkout` on `machine` ([`Effect::RemoveWorktree`]), in work,
-    /// whatever it holds, and prunes the checkout's list of worktrees. While
-    /// its removal runs, or within [`PREPARE_AGAIN_MS`] of one that failed,
-    /// it is answered with that one's reason and nothing runs.
+    /// Removes the worktree of `folder` at `path` of the checkout at `checkout` on
+    /// `machine` ([`Effect::RemoveWorktree`]), in work, whatever it holds, and
+    /// prunes the checkout's list of worktrees.
     #[allow(clippy::too_many_arguments)]
     fn remove_worktree(
         &mut self,
@@ -3848,11 +3498,8 @@ impl Runners {
     }
 
     /// Takes in a removal that came back: the worktree is reported removed
-    /// ([`Event::WorktreeRemoved`]), or the reason it is not is kept for
-    /// [`PREPARE_AGAIN_MS`] and the effect fails with it, listed under
-    /// Problems. One that failed while the configuration lists no work folder
-    /// on its machine, which may be retired, would fail for good: it is
-    /// reported given up ([`Event::WorktreeLeft`]) and not tried again.
+    /// ([`Event::WorktreeRemoved`]), or the effect fails with the reason, or, with no
+    /// work folder left on its machine, it is reported given up ([`Event::WorktreeLeft`]).
     fn after_remove(
         &mut self,
         world: &World,
@@ -3930,12 +3577,9 @@ fn not_heard(issue: &IssueId, hears: &[u32], why: &str) -> Vec<Event> {
         .collect()
 }
 
-/// Starts `start`'s terminal for `agent` through `held`, after running
-/// `before` to its end on its machine when there is one: the terminal, or why
-/// it did not start. With `resume`, a check and the program that resumes a
-/// session, the check runs next, and when it succeeds that program starts in
-/// place of `start`'s; the second value says whether it did, or why the fresh
-/// program started. Run in work: each call may wait on the runner.
+/// Starts `start`'s terminal for `agent` through `held`, after running `before`
+/// on its machine, or with `resume` the program that resumes a session when its
+/// check succeeds. Run in work.
 fn start_terminal(
     held: &Held,
     agent: &str,
@@ -3945,8 +3589,6 @@ fn start_terminal(
     fresh: bool,
 ) -> (Result<TerminalId, NotUp>, Option<Result<(), String>>) {
     let place = start.machine.as_deref().unwrap_or("this machine");
-    // The folder is trusted on its own machine first; an agent started in a
-    // folder that is not would stop at the runtime's prompt.
     if let Some(before) = before {
         if let Err(e) = held.exec(start.machine.as_deref(), before) {
             let why = format!("cannot trust {} on {place}: {e}", start.cwd.display());
@@ -3972,8 +3614,6 @@ fn start_terminal(
             }
         },
     );
-    // A resume started only to hear messages starts nothing when its check
-    // fails.
     if let (Some(Err(why)), false) = (&resumed, fresh) {
         let why = format!("cannot resume its session: {why}");
         return (
@@ -4039,22 +3679,15 @@ fn limit_reset(
         .limit_reset(agent.continued)
 }
 
-/// What an agent needs to reach the daemon that started it. A local agent gets
-/// the folder of the daemon's own programs first on `PATH`, so `temet-work` is the
-/// matching command line, the path of that `temet-work` in `TEMET_WORK_BIN` for
-/// what runs through a login shell that rebuilds `PATH` (a Claude Code status
-/// line), and the daemon's socket when it was given one. An agent
-/// on another machine gets `TEMET_WORK_DAEMON=ssh://HOST` instead: a path on the
-/// daemon's machine means nothing there, and the other machine needs `temet-work`
-/// on its own `PATH`.
+/// What an agent needs to reach the daemon that started it: for a local agent
+/// the daemon's programs on `PATH`, `TEMET_WORK_BIN` and its socket, and for an
+/// agent on another machine `TEMET_WORK_DAEMON=ssh://HOST`.
 fn daemon_env(
     remote_daemon_host: Option<&str>,
     socket: Option<&str>,
     programs: Option<&Path>,
 ) -> Result<Vec<(String, String)>, String> {
     if let Some(host) = remote_daemon_host {
-        // The daemon's own socket rides in the address, so a second daemon on the
-        // same machine is reached too; none means the default there.
         let socket = socket.unwrap_or_default();
         if !socket.is_empty() && !socket.starts_with('/') {
             return Err(format!(
@@ -4179,13 +3812,10 @@ fn state_of(status: &Status, doing: Option<&str>) -> Option<AgentState> {
         Status::Working => Some(AgentState::Working {
             doing: doing.unwrap_or_default().to_string(),
         }),
-        // What it asks for says more than the kind of prompt.
         Status::Blocked { kind } => Some(AgentState::Blocked {
             reason: doing.map_or_else(|| kind.clone(), String::from),
         }),
         Status::Gone | Status::Lost => Some(AgentState::Ended),
-        // An error's state needs its line, which may need its screen, and the
-        // time: `due` makes it.
         Status::Error { .. } | Status::Unknown => None,
     }
 }
@@ -4256,22 +3886,15 @@ impl Part for Runners {
         (!problems.is_empty()).then(|| problems.join("; "))
     }
 
-    /// Takes in what each runner's feed has brought, in memory, and starts as
-    /// work every runner call that is due: stops, sends, continues, the screen
-    /// read of a turn that ended in an error, and the opening of a feed whose
-    /// updates are not coming in.
+    /// Takes in what each runner's feed has brought, in memory, and starts as work
+    /// every runner call that is due.
     fn due(&mut self, world: &World, now_ms: u64) -> Due {
         self.due_ms = now_ms;
         let mut events = Vec::new();
         let mut work = Vec::new();
         let mut next = Next::after(now_ms);
-        // Each agent's state as this `due` has seen it, so a quick turn (idle,
-        // working, idle) ends on idle and not on working.
         let mut seen: BTreeMap<AgentId, AgentState> = BTreeMap::new();
-        // Every runner's updates first, so each agent's terminal is known to the
-        // runner that holds it before any runner's full list is read.
         let mut lists: Vec<(usize, Vec<Update>)> = Vec::new();
-        // The terminals to stop, by agent, once every runner's updates are in.
         let mut stops: BTreeMap<String, (usize, TerminalId)> = BTreeMap::new();
         for i in 0..self.adapters.len() {
             let feed = Arc::clone(&self.adapters[i].feed);
@@ -4283,7 +3906,6 @@ impl Part for Runners {
                 let Some(agent) = u.labels.get("agent").cloned() else {
                     continue;
                 };
-                // Another log's terminal, or an agent this log never started.
                 let other_log = world
                     .log
                     .as_ref()
@@ -4292,8 +3914,6 @@ impl Part for Runners {
                 if other_log || !world.agents.contains_key(&id) {
                     continue;
                 }
-                // A wait for idle can end when the terminal is deliverable.
-                // Actual delivery failures keep their separate backoff.
                 *self.heard.entry(agent.clone()).or_default() += 1;
                 if matches!(u.status, Status::Between | Status::Error { .. }) {
                     self.send_again.remove(&agent);
@@ -4304,11 +3924,6 @@ impl Part for Runners {
                     .is_some_and(|a| a.state == AgentState::Ended)
                     || seen.get(&id) == Some(&AgentState::Ended);
                 if ended {
-                    // A gone or lost terminal of an agent that has ended, which
-                    // this daemon has not stopped, as when a restart lost the
-                    // stop of a shell herdr-core put in place of its program;
-                    // and any terminal of one whose start may have come up
-                    // after it was recorded as not started.
                     if (matches!(u.status, Status::Gone | Status::Lost)
                         || self.unknown.contains(&agent))
                         && !self.stopped.contains(&agent)
@@ -4320,22 +3935,13 @@ impl Part for Runners {
                     continue;
                 }
                 if matches!(u.status, Status::Gone | Status::Lost) {
-                    // Nothing more is sent to it: text typed now would go to
-                    // whatever holds the terminal, such as a shell.
                     self.terminals.remove(&agent);
                     self.outbox.retain(|m| m.agent != agent);
                     self.reading.remove(&agent);
                     seen.insert(id.clone(), AgentState::Ended);
-                    // A loss after a stop that may have reached the runner, a
-                    // refused one or one still running, is that stop's doing:
-                    // an ordinary end.
                     let killed = self.counts.get(&agent).is_some_and(|c| c.may_have_stopped)
                         || self.refused.get(&agent).is_some_and(|r| r.reached)
                         || self.stopping.contains(&agent);
-                    // A resumed session that ended before it showed any work,
-                    // as when its runtime found no such session, never ran:
-                    // the next start is fresh, and this one counts toward no
-                    // limit.
                     let at_once = self.resumed.remove(&agent)
                         && u.status == Status::Gone
                         && !killed
@@ -4363,16 +3969,12 @@ impl Part for Runners {
                     }
                     continue;
                 }
-                // Working, an error or a finished turn: past starting.
                 let past = matches!(u.status, Status::Working | Status::Error { .. })
                     || u.turns.is_some_and(|n| n > 0);
                 *self.begun.entry(agent.clone()).or_default() |= past;
                 if past {
                     self.resumed.remove(&agent);
                 }
-                // A turn began, as after a person pressed Enter on what a
-                // send left in the box, or on their own draft that held a
-                // send: neither the stuck text nor the hold is there now.
                 if u.status == Status::Working {
                     self.stuck.remove(&agent);
                     self.held.remove(&agent);
@@ -4384,10 +3986,6 @@ impl Part for Runners {
                     .get(&id)
                     .or_else(|| world.agents.get(&id).map(|a| &a.state));
                 let state = match &u.status {
-                    // The line is read once, when the error appears: the same
-                    // error listed again, as after a restart, keeps the line and
-                    // reset time on record, and so does one whose screen is
-                    // being read.
                     Status::Error { .. }
                         if matches!(before, Some(AgentState::Errored { .. }))
                             || self.reading.contains_key(&agent) =>
@@ -4400,8 +3998,6 @@ impl Part for Runners {
                                 line: line.to_string(),
                                 resets_ms: reset::reset_time(line, now_ms, &self.zone.0),
                             },
-                            // The runner says nothing of the error: the line
-                            // naming it is read from the screen, in work.
                             None => {
                                 self.serial += 1;
                                 let read = self.serial;
@@ -4423,7 +4019,6 @@ impl Part for Runners {
                                             line,
                                         }
                                     },
-                                    // The line could not be read: the error has none.
                                     move |_| Called::Read {
                                         agent: lost,
                                         read,
@@ -4435,17 +4030,12 @@ impl Part for Runners {
                             }
                         }
                     }
-                    // Its runner cannot tell, as a screen it does not know or
-                    // herdr-core after a restart: an agent seen working is
-                    // shown unknown, so it is never shown working unseen. Any
-                    // other state stays as it was.
                     Status::Unknown if matches!(before, Some(AgentState::Working { .. })) => {
                         self.reading.remove(&agent);
                         AgentState::Unknown
                     }
                     status => match state_of(status, u.doing.as_deref()) {
                         Some(state) => {
-                            // Another state since the error: its read is out of date.
                             self.reading.remove(&agent);
                             state
                         }
@@ -4463,11 +4053,6 @@ impl Part for Runners {
                 });
             }
         }
-        // A full list from a runner: an agent of this log whose terminal that runner
-        // holds, and which is not on its list and was not started since, is gone. An
-        // agent no runner holds yet, as after a restart, is judged by the list of the
-        // runner its settings name now, else the first runner's: never by another
-        // runner's list, which cannot hold its terminal.
         let listed_any = !lists.is_empty();
         let mut judges: BTreeMap<String, usize> = BTreeMap::new();
         if listed_any {
@@ -4516,7 +4101,6 @@ impl Part for Runners {
             }
         }
         if listed_any {
-            // An agent whose terminal is still starting is not on any list yet.
             let starting = &self.starting;
             self.started_here.retain(|a| starting.contains_key(a));
         }
@@ -4543,10 +4127,6 @@ impl Part for Runners {
         for at in self.send_failures.values().filter_map(|f| f.again) {
             next.at(at);
         }
-        // A folder's next preparation for an issue whose last one failed: the
-        // loop asks for it again in the batch this wakes. A reason is kept
-        // while its issue holds the folder, so an ask while the next try runs
-        // is answered with it.
         self.unprepared.retain(|(f, i), fail| {
             now_ms < fail.next(PREPARE_AGAIN_MS)
                 || world
@@ -4557,8 +4137,6 @@ impl Part for Runners {
         for fail in self.unprepared.values() {
             next.at(fail.next(PREPARE_AGAIN_MS));
         }
-        // A worktree's next removal after one that failed, the same way: its
-        // reason is kept while the loop still asks for the removal.
         self.unremoved.retain(|f, fail| {
             now_ms < fail.next(PREPARE_AGAIN_MS)
                 || world.folders.get(f).is_some_and(|f| f.removing.is_some())
@@ -4566,7 +4144,6 @@ impl Part for Runners {
         for fail in self.unremoved.values() {
             next.at(fail.next(PREPARE_AGAIN_MS));
         }
-        // A main folder's next switch back after one that failed, the same way.
         self.unswitched.retain(|(m, p), fail| {
             now_ms < fail.next(PREPARE_AGAIN_MS)
                 || world
@@ -4602,8 +4179,6 @@ impl Part for Runners {
 
     fn settled(&mut self, note: Note, world: &World, now_ms: u64) -> Outcome {
         let Ok(called) = note.downcast::<Called>() else {
-            // Work that ended with nothing: every call here catches its panic,
-            // so it is none of this part's.
             return Outcome::done();
         };
         match *called {
@@ -4653,8 +4228,6 @@ impl Part for Runners {
                     self.readers_unprepared.remove(&key);
                 }
                 let resuming = self.resuming.remove(&agent);
-                // A lost start reply may already have been recovered through
-                // the terminal feed. That session received its first prompt too.
                 let up = result.is_ok() || self.terminals.contains_key(&agent);
                 let ended = world
                     .agents
@@ -4662,10 +4235,6 @@ impl Part for Runners {
                     .is_some_and(|a| a.state == AgentState::Ended);
                 let outcome =
                     self.after_start(agent.clone(), runner, machine, result, world, now_ms);
-                // A terminal that came up for an agent still running says
-                // whether it resumed the session; one that did not come up, or
-                // came up for an agent that has ended, is stopped or reported
-                // as not started.
                 let issue = world
                     .agents
                     .get(&AgentId::new(agent.clone()))
@@ -4688,7 +4257,6 @@ impl Part for Runners {
                             why: format!("cannot resume its session {session_id}: {why}"),
                         },
                     }];
-                    // Its first prompt held the messages it was resumed to hear.
                     if let Some(issue) = issue {
                         events.extend(hears.into_iter().map(|n| Event::MessageHeard {
                             issue: issue.clone(),
@@ -4702,8 +4270,6 @@ impl Part for Runners {
                         effects: Vec::new(),
                     };
                 }
-                // A message-only resume that could not start cannot hear its
-                // first prompt, whether its check or its terminal start failed.
                 if let (Some((_, _, hears)), Some(issue)) = (resuming, issue)
                     && !hears.is_empty()
                     && let Outcome::Done {
@@ -4736,8 +4302,6 @@ impl Part for Runners {
                 let live = known.is_some_and(|a| a.state != AgentState::Ended);
                 let mut events = Vec::new();
                 match result {
-                    // A read that failed, as on a machine that cannot be
-                    // reached, keeps the last reading: it is shown, not acted on.
                     Err(e) => {
                         if live {
                             remember_failure(&mut self.usage_failed, agent, now_ms, &e.to_string());
@@ -4758,9 +4322,6 @@ impl Part for Runners {
                                 self.readings.remove(&agent);
                             }
                         }
-                        // The session's id, for a runtime that could not be
-                        // given one, is logged once, so a lost program's
-                        // replacement can resume it.
                         let found = line
                             .and_then(|l| serde_json::from_str::<serde_json::Value>(l).ok())
                             .and_then(|v| v.get("session_id")?.as_str().map(String::from))
@@ -4806,7 +4367,6 @@ impl Part for Runners {
                 result,
             } => {
                 self.disk_reads.remove(&machine);
-                // A failed read keeps the last reading and exposes its retry.
                 if !world.disk_machines().contains(&machine) {
                     return Outcome::done();
                 }
@@ -4944,8 +4504,6 @@ impl Part for Runners {
                 resume.as_deref(),
             ),
             Effect::RequestFix { issue, points } => {
-                // With no author running there is nothing to send: the loop starts
-                // one, and it hears the fixes in its brief.
                 let (Some(author), Some(i)) =
                     (world.running(issue, Role::Author), world.issues.get(issue))
                 else {
@@ -4961,9 +4519,6 @@ impl Part for Runners {
                         .cloned()
                         .collect::<Vec<_>>(),
                 );
-                // Fixes still waiting were written with the notes known then:
-                // these take their place, with any note written since. One
-                // being sent stays, and so does a reminder.
                 self.outbox.retain(|m| {
                     !(m.agent == author.id.0 && m.tells && !m.sending && m.text != text)
                 });
@@ -4980,10 +4535,6 @@ impl Part for Runners {
                 });
                 self.deliver_to(world, &author.id.0)
             }
-            // A reviewer still running hears of the next round, with the pull
-            // requests to review now, or, after a commit was pushed during the
-            // round, what changed since the head it last heard of; with none, a
-            // new one is started elsewhere.
             Effect::StartReview { issue, round } => {
                 let (Some(reviewer), Some(i)) = (
                     world.running(issue, Role::Reviewer),
@@ -4991,16 +4542,10 @@ impl Part for Runners {
                 ) else {
                     return Outcome::NotMine;
                 };
-                // A reviewer a person moved here hears the round in its brief,
-                // built now, so it names the round and pull requests to review.
                 if reviewer.awaits_brief() {
                     self.brief_moved(world, &reviewer.id, issue);
                     return self.deliver_to(world, &reviewer.id.0);
                 }
-                // A next-round message still waiting may name a pull request
-                // since replaced, which the reviewer must not act on: this one
-                // takes its place. A reminder stays, and so does the same
-                // message, waiting or being sent.
                 let notes = world.brief_notes_on(issue, &world.repos_of(i), Role::Reviewer);
                 let heard: Vec<_> = world
                     .notes_since(&reviewer.id)
@@ -5030,15 +4575,10 @@ impl Part for Runners {
                 });
                 self.deliver_to(world, &reviewer.id.0)
             }
-            // A person moved a running agent onto `issue`: it hears the brief a
-            // fresh agent there would start with once its turn ends.
             Effect::Brief { agent, issue } => {
                 self.brief_moved(world, agent, issue);
                 self.deliver_to(world, &agent.0)
             }
-            // A message from another agent of its issue: typed in once its turn
-            // ends. One whose session is being resumed to hear its messages
-            // waits for that start; the loop asks again after it.
             Effect::Tell {
                 agent,
                 issue,
@@ -5302,7 +4842,6 @@ mod tests {
             (w, events)
         };
 
-        // One batch: the start, the account, then the variant by its digests.
         let (mut w, events) = start(Some(variant.clone()), true);
         let [
             Event::AgentStarted { .. },
@@ -5328,7 +4867,6 @@ mod tests {
             Some("work")
         );
 
-        // None gives no AgentVariant.
         let (_, events) = start(None, true);
         assert!(
             events
@@ -5345,7 +4883,6 @@ mod tests {
         let agent = run(&mut part, &mut w, &["cat"]);
         assert_eq!(agent.0, "author-1");
         assert_eq!(w.agents[&agent].state, AgentState::Idle);
-        // The terminal's first update says it is between turns: the agent already is.
         assert_eq!(due_here(&mut part, &w, 0).events, vec![]);
     }
 
@@ -5414,9 +4951,6 @@ mod tests {
             "{screen}"
         );
 
-        // An author at a prompt hears the fixes once its turn ends. A note
-        // written while they wait is not in them, and so is not heard: the next
-        // message carries it.
         let mut w = world();
         at_stage(&mut w, temet_work_core::model::Stage::Fixing { round: 1 });
         let (mut part, handle) = shared();
@@ -5431,7 +4965,6 @@ mod tests {
             "0193a1b2-7c3d-4e4f-8a5b-6c7d8e9f0a1c",
             "The pendulum is missing",
         );
-        // The same fixes asked for again wait once, now with that note too.
         carry(&mut part, &fix, &w);
         assert_eq!(part.waiting(), 1, "the fixes wait once");
         noted(
@@ -5564,7 +5097,6 @@ mod tests {
 
     #[test]
     fn a_running_reviewer_hears_of_the_next_round_and_none_is_not_this_parts() {
-        // Round 1 is repeated after a failed check, a conflict or a refused merge.
         for round in [1, 2] {
             let next = Effect::StartReview {
                 issue: IssueId::new("ankh", "1"),
@@ -5749,7 +5281,6 @@ mod tests {
                 None,
             )
             .expect("launch");
-        // At a prompt, so nothing reaches it yet.
         let run = Effect::Run {
             launch: Box::new(launch),
             before: None,
@@ -5782,7 +5313,6 @@ mod tests {
         w.apply(&Event::LogStarted { id: "b".into() });
         let mut part = runners();
         let agent = run(&mut part, &mut w, &[fake::PROMPT_PROGRAM]);
-        // The same agent id under another log: its terminal's updates are not this log's.
         let mut other = world();
         other.apply(&Event::LogStarted { id: "a".into() });
         other.apply(&Event::AgentStarted {
@@ -5893,7 +5423,6 @@ mod tests {
 
     fn shared() -> (Runners, Shared) {
         let handle = Shared::default();
-        // Reset times in these tests are read in UTC, whatever the machine's zone.
         let mut part = Runners::default().zone(jiff::tz::TimeZone::UTC);
         part.add(Box::new(handle.clone()));
         (part, handle)
@@ -5910,7 +5439,6 @@ mod tests {
     /// reviewer-1 on ankh#1 in terminal t1, reviewer-2 on ankh#2 in t2.
     fn two_in_review(part: &mut Runners) -> World {
         let mut w = world();
-        // A path of its own: no two issues ever hold one path.
         w.apply(&Event::FolderAdded {
             folder: FolderId::new("f2"),
             project: ProjectId::new("ankh"),
@@ -5985,7 +5513,6 @@ mod tests {
         let mut w = two_in_review(&mut part);
         let t1 = TerminalId("t1".into());
         let moved = AgentId::new("reviewer-1");
-        // reviewer-1 is in a turn on ankh#1.
         handle.fake.lock().expect("lock").keep_working(&t1);
         let round = Effect::StartReview {
             issue: IssueId::new("ankh", "1"),
@@ -6014,8 +5541,6 @@ mod tests {
             "it waits for the turn to end"
         );
         assert_eq!(part.waiting(), 1);
-        // A next round of ankh#2 while it waits gives way to the brief, built
-        // again: the brief names the round.
         let next = Effect::StartReview {
             issue: IssueId::new("ankh", "2"),
             round: 1,
@@ -6046,7 +5571,6 @@ mod tests {
         assert!(text.starts_with("A person moved you from ankh#1 to ankh#2"));
         let taken = w.events(Some(&moved), &approve);
         assert!(taken.is_ok(), "taken after it: {taken:?}");
-        // Delivered once: the loop asks for no brief again.
         assert!(!w.missing().start.contains(&brief));
     }
 
@@ -6067,7 +5591,6 @@ mod tests {
             1,
             "a second next-round message waits for reviewer-2"
         );
-        // A person moves reviewer-1 onto ankh#2, so reviewer-2 is unassigned.
         w.apply(&Event::Assigned {
             issue: IssueId::new("ankh", "2"),
             agent: AgentId::new("reviewer-1"),
@@ -6095,10 +5618,7 @@ mod tests {
     #[test]
     fn after_a_restart_an_agent_missing_from_the_first_list_has_ended() {
         let mut w = world();
-        // A daemon before this one started an author; its terminal is gone since.
         let gone = run(&mut runners(), &mut w, &["cat"]);
-        // This daemon's runner lists what it holds on connecting: nothing. An agent
-        // it starts after that is not on the list, and has not ended.
         let (mut part, handle) = shared();
         *handle.list.lock().expect("list") = Some(vec![]);
         let fresh = run(&mut part, &mut w, &["cat"]);
@@ -6118,7 +5638,6 @@ mod tests {
         let mut w = world();
         let live = run(&mut runners(), &mut w, &["cat"]);
         let (mut part, handle) = shared();
-        // The list names the agent; no update for it comes in this poll.
         let mut labels = BTreeMap::new();
         labels.insert("agent".to_string(), live.0.clone());
         *handle.list.lock().expect("list") = Some(vec![Update {
@@ -6204,7 +5723,6 @@ mod tests {
             points: vec!["no test".into()],
         };
         carry(&mut part, &fix, &w);
-        // The fake takes the text in one quick turn: working, then idle.
         let states: Vec<AgentState> = due_here(&mut part, &w, 0)
             .events
             .into_iter()
@@ -6287,7 +5805,6 @@ mod tests {
         }
         assert!(!screen_of(&handle.fake).contains("stopped clock"));
         assert_eq!(part.waiting(), 1);
-        // Its runner reads it between turns again: the fix goes.
         handle.fake.lock().expect("fake").unblock(&t1);
         let polled = step(&mut part, &mut w, 6 * 60_000);
         assert!(
@@ -6326,8 +5843,6 @@ mod tests {
             states_at(&mut part, &mut w, &author, 0),
             vec![working_now()]
         );
-        // The daemon starts again, and herdr-core, restarted too, lists the
-        // terminal with no state for it yet.
         let mut restarted = Runners::default();
         restarted.add(Box::new(handle.clone()));
         let mut labels = BTreeMap::new();
@@ -6368,14 +5883,12 @@ mod tests {
             states_at(&mut part, &mut w, &author, 1_000),
             vec![AgentState::Unknown]
         );
-        // Three times the default ten minutes of `remind_after`.
         let limit = 1_000 + 3 * 600_000;
         assert_eq!(states_at(&mut part, &mut w, &author, limit - 1), vec![]);
         assert!(!unreadable(&part), "{:?}", part.problem());
         assert_eq!(states_at(&mut part, &mut w, &author, limit), vec![]);
         assert!(unreadable(&part), "{:?}", part.problem());
         assert_eq!(w.agents[&author].state, AgentState::Unknown);
-        // Working again, then unknown again: the count starts afresh.
         set(&|f| f.work(&t1));
         assert_eq!(
             states_at(&mut part, &mut w, &author, limit + 1),
@@ -6400,7 +5913,6 @@ mod tests {
     fn an_idle_agent_its_issue_waits_on_is_reminded_twice_then_stopped() {
         let mut w = world();
         let mut part = runners();
-        // ankh#1 is being worked on by its author, who sits idle.
         if let Some(i) = w.issues.get_mut(&IssueId::new("ankh", "1")) {
             i.stage = temet_work_core::model::Stage::Working;
         }
@@ -6487,7 +5999,6 @@ mod tests {
                 does: None,
                 agents: Default::default(),
             },
-            // One reminder, a minute apart, read at the group's first project.
             Event::SettingSet {
                 scope: temet_work_core::settings::Scope::Project(ProjectId::new("ankh")),
                 role: Some(Role::Investigator),
@@ -6575,7 +6086,6 @@ mod tests {
         let mut w = world();
         let mut part = runners();
         let id = IssueId::new("ankh", "1");
-        // ankh#1 is in review; the reviewer started here has heard the round.
         w.issues.get_mut(&id).expect("there").stage =
             temet_work_core::model::Stage::InReview { round: 1 };
         let launch = w
@@ -6596,7 +6106,6 @@ mod tests {
             panic!("not started");
         };
         apply(&mut w, &events);
-        // It approved, and the checks are still running.
         w.issues.get_mut(&id).expect("there").review_ok = true;
         for n in 0..=4 {
             let polled = due_here(&mut part, &w, n * 600_000).events;
@@ -6650,7 +6159,6 @@ mod tests {
         });
         let second = run(&mut part, &mut w, &["cat"]);
         assert_eq!(held_by(&part, &second), "second");
-        // Each agent's terminal is read from the runner that holds it.
         assert!(part.screen(&second.0).is_ok());
         assert!(part.screen(&first.0).is_ok());
     }
@@ -6668,7 +6176,6 @@ mod tests {
             by: "file".into(),
         });
         let second = run(&mut part, &mut w, &["cat"]);
-        // Neither runner lists anything, and nothing is judged gone.
         assert_eq!(due_here(&mut part, &w, 0).events, vec![]);
         assert_eq!(w.agents[&first].state, AgentState::Idle);
         assert_eq!(w.agents[&second].state, AgentState::Idle);
@@ -6698,8 +6205,6 @@ mod tests {
         let agent = run(&mut before, &mut w, &["cat"]);
         step(&mut before, &mut w, 0);
         drop(before);
-        // A restart: the part holds no terminal, and no update for the agent
-        // comes in. The first runner lists what it holds, none of this agent's.
         let mut part = both();
         first.list(vec![]);
         let polled = step(&mut part, &mut w, 60_000);
@@ -6713,8 +6218,6 @@ mod tests {
             !ended(&polled, &agent),
             "its own runner lists it: {polled:?}"
         );
-        // Another restart, after its program ended: its own runner's list
-        // does not hold it.
         let mut part = both();
         second.list(vec![]);
         let polled = step(&mut part, &mut w, 62_000);
@@ -6837,8 +6340,6 @@ mod tests {
 
     #[test]
     fn a_reminder_follows_the_settings_of_its_agents_issue() {
-        // remind_after and reminders are read per issue: one minute, no reminders,
-        // so a single idle minute stops the agent.
         let mut w = world();
         let mut part = runners();
         let agent = run(&mut part, &mut w, &["cat"]);
@@ -6939,7 +6440,6 @@ mod tests {
     /// `machine`, with `before` run first.
     fn run_on(part: &mut Runners, machine: &str, before: Option<Program>) -> Outcome {
         let mut w = world();
-        // The daemon's name as other machines reach it; a local agent ignores it.
         w.daemon_host = Some("omit".into());
         w.apply(&Event::FolderAdded {
             folder: FolderId::new("f2"),
@@ -6995,8 +6495,6 @@ mod tests {
         let calls = fake.calls();
         let mut part = Runners::default();
         part.add(Box::new(fake));
-        // Twice: a folder trusted by an earlier start is trusted again, and the
-        // agent still starts.
         for round in 1..=2 {
             let outcome = run_on(&mut part, "far", Some(trust_far()));
             assert!(
@@ -7172,7 +6670,6 @@ mod tests {
             let Outcome::Later { events, work } = part.carry_out(&run, &w, 0) else {
                 panic!("the start is work");
             };
-            // The host commits the new agent before settling its terminal start.
             apply(&mut w, &events);
             let Outcome::Done { events, .. } = part.settled(work.wait(), &w, 0) else {
                 panic!("the failed resume is reported");
@@ -7201,7 +6698,6 @@ mod tests {
         };
         apply(&mut w, &events);
         let note = work.wait();
-        // Its terminal reports before the failed start reply arrives.
         step(&mut part, &mut w, 0);
         let Outcome::Done { events, .. } = part.settled(note, &w, 0) else {
             panic!("the feed recovered the start");
@@ -7302,7 +6798,6 @@ mod tests {
         else {
             panic!("{events:?}");
         };
-        // The runtime finds no such session and exits before any work.
         handle.end_program(&t1);
         let ended = step(&mut part, &mut w, 1_000);
         assert_eq!(
@@ -7568,7 +7063,6 @@ mod tests {
                 "{operation}: recovered: {:?}",
                 part.problem()
             );
-            // A healthy read restores the usual cadence and resets later errors.
             let base = if operation == "sign-in" {
                 CHECK_SIGN_IN_EVERY_MS
             } else {
@@ -7602,7 +7096,6 @@ mod tests {
         part.add(Box::new(fake));
         let mut w = world();
         let agent = run(&mut part, &mut w, &["cat"]);
-        // Read only for an agent whose runtime has a reader: none yet.
         due_here(&mut part, &w, 1_000);
         assert_eq!(reads(&calls), 0);
         w.usage_programs = [(agent.clone(), usage_program(&agent.0))].into();
@@ -7617,8 +7110,6 @@ mod tests {
                 cost_cents: None,
             }
         );
-        // No batch before the minute is up reads it again; the one at the
-        // minute does, and the part asks to be called then.
         for now in [1_001, 30_000, 60_999] {
             let Due { next_ms, .. } = part.due(&w, now);
             assert!(next_ms.is_some_and(|t| t <= 61_000), "{next_ms:?}");
@@ -7627,7 +7118,6 @@ mod tests {
         assert_eq!(reads(&calls), 1);
         due_here(&mut part, &w, 61_000);
         assert_eq!(reads(&calls), 2);
-        // An ended agent is read no more, and its reading goes.
         w.apply(&Event::AgentChanged {
             agent: agent.clone(),
             state: AgentState::Ended,
@@ -7693,7 +7183,6 @@ mod tests {
         part.add(Box::new(fake));
         let mut w = world();
         run(&mut part, &mut w, &["cat"]);
-        // Read only for an account whose runtime has a reader: none yet.
         due_here(&mut part, &w, AT_1640);
         assert_eq!(limit_reads(&calls), 0);
         w.account_programs = [(fake_local(), limits_program())].into();
@@ -7703,8 +7192,6 @@ mod tests {
         for e in &first {
             w.apply(e);
         }
-        // Not again before the minute; at the minute the same figures log
-        // nothing, and a new percent logs a second reading.
         due_here(&mut part, &w, AT_1640 + 30_000);
         assert_eq!(limit_reads(&calls), 1);
         let same = due_here(&mut part, &w, AT_1640 + 61_000).events;
@@ -7757,15 +7244,12 @@ mod tests {
                 AT_1640 + CHECK_SIGN_IN_EVERY_MS
             ))
         );
-        // Not again before ten minutes, then again, and a yes clears the line.
         let _ = handle.clone().prints("signed-in", "{\"signed_in\":true}\n");
         due_here(&mut part, &w, AT_1640 + CHECK_SIGN_IN_EVERY_MS - 1);
         assert_eq!(sign_in_checks(&calls), 1);
         due_here(&mut part, &w, AT_1640 + CHECK_SIGN_IN_EVERY_MS);
         assert_eq!(sign_in_checks(&calls), 2);
         assert_eq!(part.problem(), None);
-        // A changed folder is checked at once; an account no longer declared
-        // loses its check and its line.
         let _ = handle.prints("signed-in", "{\"signed_in\":false}\n");
         w.sign_in_programs = [(work_account(), sign_in_program("/home/vimes/.fake-new"))].into();
         due_here(&mut part, &w, AT_1640 + CHECK_SIGN_IN_EVERY_MS + 1);
@@ -7809,7 +7293,6 @@ mod tests {
         let handle = handle.exec_works().prints("account-limits", "");
         let empty = due_here(&mut part, &w, AT_1640 + 61_000).events;
         assert!(usage_events(&empty).is_empty());
-        // A line that fails the check is left out too: a reset in milliseconds.
         let _ = handle.prints(
             "account-limits",
             &limits_line(42.0, AT_1640).replace("1795801200", "1795801200000"),
@@ -8378,7 +7861,6 @@ mod tests {
                 .any(|(k, v)| k == "PATH" && v.starts_with("/opt/watch/bin:")),
             "{env:?}"
         );
-        // An agent on another machine runs the `temet-work` on its own PATH.
         let remote =
             daemon_env(Some("omit"), None, Some(Path::new("/opt/watch/bin"))).expect("env");
         assert!(
@@ -8428,7 +7910,6 @@ mod tests {
             )
             .expect("launch");
         let mut events = Vec::new();
-        // Two agents on this machine and one on another.
         for (id, machine) in [
             ("author-1", LOCAL),
             ("reviewer-1", LOCAL),
@@ -8457,7 +7938,6 @@ mod tests {
             .iter()
             .map(|s| env_of(s)[SECRET_VAR].to_string())
             .collect();
-        // Each, here and on the other machine, is told its shell is an agent's.
         for s in &starts {
             assert_eq!(env_of(s).get(PERSON_VAR), Some(&""), "{s:?}");
         }
@@ -8483,7 +7963,6 @@ mod tests {
             digests,
             secrets.iter().map(|s| Some(digest(s))).collect::<Vec<_>>()
         );
-        // Neither the events nor any Debug form shows a secret.
         let shown = format!("{events:?} {starts:?}");
         for secret in &secrets {
             assert!(!shown.contains(secret.as_str()), "{shown}");
@@ -8640,12 +8119,10 @@ mod tests {
         );
         assert!(text.contains(&said[0]), "{text}");
 
-        // A person typed into it and its turn ended: it has left the state.
         fake.lock().expect("lock").unblock(&t1);
         host.advance(nov27(16, 51)).expect("advance");
         assert!(host.problems().is_empty(), "{:?}", host.problems());
 
-        // An error with no reset time is listed the same way, until the agent ends.
         fake.lock()
             .expect("lock")
             .end_in_error(&t1, "API Error: 529 overloaded");
@@ -8687,8 +8164,6 @@ mod tests {
             }
         );
         let limited = screen_of(&fake);
-        // Every minute up to 17:40 nothing is typed, not even a reminder,
-        // although its issue waits on it.
         for minute in 51..=100 {
             host.advance(nov27(16, 0) + minute * 60_000)
                 .expect("advance");
@@ -8707,7 +8182,6 @@ mod tests {
             host.advance(nov27(17, minute)).expect("advance");
         }
         assert_eq!(continues(&fake), 1, "once");
-        // The same one author, never ended, and no start since: `starts` is untouched.
         let events = logged(&host);
         assert!(
             !events.iter().any(|e| matches!(
@@ -8881,7 +8355,6 @@ mod tests {
             }),
             "{ended:?}"
         );
-        // The loop starts a fresh author, as after an idle one is stopped.
         assert!(
             w.missing().start.iter().any(|e| matches!(
                 e,
@@ -8972,8 +8445,6 @@ mod tests {
         let polled = poll_after_due(&mut part, &mut w, 1_000);
         assert_eq!(stops(&handle), 1);
         assert!(!ended(&polled.events, &author), "{polled:?}");
-        // Every 2 s up to a minute after the stop came due, and just before the
-        // next try.
         for after in (2..=60).step_by(2).map(|s| s * 1_000).chain([60_999]) {
             let polled = poll_after_due(&mut part, &mut w, after);
             assert_eq!(stops(&handle), 1, "tried again at {after} ms");
@@ -9002,7 +8473,6 @@ mod tests {
             refuse_stop(&handle, why);
         }
         let tries = [1_000, 61_000, 181_000, 421_000];
-        // A poll every 2 s for nine minutes.
         for after in (1..=541).step_by(2).map(|s| s * 1_000) {
             let polled = poll_after_due(&mut part, &mut w, after);
             let tried = tries.iter().filter(|t| after >= **t).count();
@@ -9030,7 +8500,6 @@ mod tests {
     fn a_failed_stop_after_the_last_reminder_is_a_runner_problem_until_the_stop_works() {
         let (mut w, mut part, handle, author) = reminded_twice_with_a_fix_waiting();
         refuse_stop(&handle, TIMED_OUT);
-        // The poll at 1 s makes the try that fails.
         for after in [1_000]
             .into_iter()
             .chain((2..=60).step_by(2).map(|s| s * 1_000))
@@ -9046,8 +8515,6 @@ mod tests {
         assert!(ended(&polled.events, &author), "{polled:?}");
         assert_eq!(polled.problem, None);
 
-        // Two authors whose stops fail, beside a problem of the runner's own:
-        // the runner's first, then a line for each agent.
         let mut w = world();
         at_stage(&mut w, temet_work_core::model::Stage::Working);
         let (mut part, handle) = shared();
@@ -9080,14 +8547,12 @@ mod tests {
             (w, part, handle, author)
         };
 
-        // The issue stops waiting on the agent.
         let (mut w, mut part, handle, _) = failed();
         at_stage(&mut w, Stage::InReview { round: 1 });
         assert_eq!(poll_after_due(&mut part, &mut w, 3_000).problem, None);
         assert_eq!(poll_after_due(&mut part, &mut w, 61_000).problem, None);
         assert_eq!(stops(&handle), 1);
 
-        // The terminal is reported gone.
         let t1 = TerminalId("t1".into());
         let (mut w, mut part, handle, author) = failed();
         handle.fake.lock().expect("lock").end_program(&t1);
@@ -9095,8 +8560,6 @@ mod tests {
         assert!(ended(&polled.events, &author), "{polled:?}");
         assert_eq!(polled.problem, None);
 
-        // Its program is reported lost, to a shell: the refused stop may have
-        // ended it, so it is an ordinary end that uses a start.
         let (mut w, mut part, handle, author) = failed();
         handle.fake.lock().expect("lock").lose_to_shell(&t1);
         let polled = poll_after_due(&mut part, &mut w, 3_000);
@@ -9105,7 +8568,6 @@ mod tests {
         assert!(w.agents[&author].ended_waited_on, "it uses a start");
         assert_eq!(polled.problem, None);
 
-        // A send is answered with the terminal gone.
         let (mut w, mut part, handle, author) = failed();
         handle
             .fake
@@ -9175,8 +8637,6 @@ mod tests {
     #[test]
     fn stop_agent_that_fails_is_tried_again_after_a_minute() {
         let (mut w, mut part, handle, author, stop) = stop_refused(&[timed_out()]);
-        // A poll at 30 s, then the same stop again, as `World::missing` asks
-        // for it at every round: no try, and the first try's reason.
         assert!(!ended(&step(&mut part, &mut w, 30_000), &author));
         assert_eq!(
             carry(&mut part, &stop, &w),
@@ -9186,7 +8646,6 @@ mod tests {
         assert_eq!(stops(&handle), 1, "not tried again within the minute");
         assert!(part.screen(&author.0).is_ok(), "it keeps its terminal");
 
-        // The poll at the minute tries again; the stop works and ends author-1.
         let events = step(&mut part, &mut w, 60_000);
         assert_eq!(stops(&handle), 2);
         assert_eq!(
@@ -9198,7 +8657,6 @@ mod tests {
             }]
         );
         assert_eq!(w.agents[&author].state, AgentState::Ended);
-        // Nothing tries to stop it after that.
         for at in [62_000, 120_000, 180_000, 240_000] {
             assert_eq!(step(&mut part, &mut w, at), [], "at {at} ms");
         }
@@ -9242,8 +8700,6 @@ mod tests {
         let stop = Effect::StopAgent {
             agent: author.clone(),
         };
-        // The loop asks again each round: within the minute the answer is the
-        // last try's reason, which Problems lists as `stop author-1`.
         assert_eq!(w.missing().start, std::slice::from_ref(&stop));
         assert_eq!(
             carry(&mut part, &stop, &w),
@@ -9252,8 +8708,6 @@ mod tests {
         assert_eq!(stop.describe(), "stop author-1");
         assert!(!ended(&step(&mut part, &mut w, 59_999), &author));
         assert_eq!(stops(&handle), 1, "not tried again within the minute");
-        // Its issue would wait on an author, but not on one a person stopped:
-        // the tries are not dropped.
         assert!(!ended(&step(&mut part, &mut w, 60_000), &author));
         assert_eq!(stops(&handle), 2, "tried at the minute, and refused");
         assert_eq!(
@@ -9348,14 +8802,11 @@ mod tests {
             carry(&mut part, &stop, &w),
             Outcome::Failed(TIMED_OUT.into())
         );
-        // The loop sends it no fix, as it is a person's stopped agent.
         assert!(!w.missing().start.contains(&fix), "{:?}", w.missing());
         terminals
             .lock()
             .expect("lock")
             .unblock(&TerminalId("t1".into()));
-        // Between turns for half an hour, its stop failing at every try: no
-        // fix, no reminder and no continue.
         for (minutes, refuse) in [(0, false), (11, true), (21, true), (31, true)] {
             if refuse {
                 handle
@@ -9407,8 +8858,6 @@ mod tests {
     #[test]
     fn stop_agent_retry_is_dropped_once_the_issue_waits_on_the_agent_again() {
         let (mut w, mut part, handle, author, _) = stop_refused(&[timed_out()]);
-        // The loop puts author-1 back to work before the minute is up, as it
-        // does a reviewer whose stop failed when it hears the next round.
         at_stage(&mut w, temet_work_core::model::Stage::Working);
         for at in [60_000, 120_000, 180_000] {
             assert!(!ended(&step(&mut part, &mut w, at), &author), "at {at} ms");
@@ -9448,8 +8897,6 @@ mod tests {
         });
         let (mut part, handle) = shared();
         let author = run(&mut part, &mut w, &["claude"]);
-        // A person closed its issue, the stop failed, the person reopened it,
-        // and the issue works again in f2, since author-1 still holds f1.
         at_stage(&mut w, temet_work_core::model::Stage::Working);
         if let Some(i) = w.issues.get_mut(&IssueId::new("ankh", "1")) {
             i.folder = Some(FolderId::new("f2"));
@@ -9461,7 +8908,6 @@ mod tests {
             agent: author.clone(),
         };
         let asked = |w: &World| w.missing().start.contains(&stop);
-        // Each 2 s for 58 s: a poll, then the stop `World::missing` asks for.
         for at in (0..=58).step_by(2).map(|s| s * 1_000) {
             if at > 0 {
                 assert!(!ended(&step(&mut part, &mut w, at), &author), "at {at} ms");
@@ -9484,8 +8930,6 @@ mod tests {
         let still_live = RunnerError::Other(STILL_LIVE.into());
         let (mut w, mut part, handle, author, stop) =
             stop_refused(&[timed_out(), still_live.clone()]);
-        // The retry at the minute fails with another reason, which an ask
-        // right after it and one at 90 s answer with, without a try.
         assert!(!ended(&step(&mut part, &mut w, 60_000), &author));
         assert_eq!(stops(&handle), 2);
         assert_eq!(
@@ -9497,7 +8941,6 @@ mod tests {
             carry(&mut part, &stop, &w),
             Outcome::Failed(STILL_LIVE.into())
         );
-        // The next try is two minutes after that retry, not after the first.
         assert!(!ended(&step(&mut part, &mut w, 179_999), &author));
         assert_eq!(stops(&handle), 2);
         assert!(ended(&step(&mut part, &mut w, 180_000), &author));
@@ -9515,7 +8958,6 @@ mod tests {
             step(&mut part, &mut w, minute * 60_000);
         }
         assert_eq!(reminders(&handle), 2);
-        // The poll at the stop reads the updates, and the loss comes in after.
         *handle.lose_after_read.lock().expect("lock") = Some(t1.clone());
         let polled = step(&mut part, &mut w, STOP_DUE);
         assert!(ended_lost(&polled, &author), "{polled:?}");
@@ -9534,7 +8976,6 @@ mod tests {
         assert!(!a.ended_waited_on, "it does not use up a start");
         assert!(a.lost_waited_on, "it counts toward the lost limit");
         assert!(starts_an_author(&w), "{:?}", w.missing());
-        // The next poll reads the loss and the stop, and changes nothing.
         assert_eq!(step(&mut part, &mut w, STOP_DUE + 2_000), vec![]);
         assert_eq!(stops(&handle), 1, "stopped once");
     }
@@ -9554,9 +8995,6 @@ mod tests {
 
     #[test]
     fn an_author_lost_after_its_refused_last_reminder_stop_three_times_leaves_no_fourth_to_start() {
-        // herdr-core kills the idle author's program, then its `rm` times out
-        // or finds the terminal still live, and it puts a shell in its place:
-        // as the issue saw it every 31 minutes.
         let mut w = world();
         at_stage(&mut w, temet_work_core::model::Stage::Working);
         let (mut part, handle) = shared();
@@ -9605,7 +9043,6 @@ mod tests {
         refuse_stop(&handle, TIMED_OUT);
         let polled = poll_after_due(&mut part, &mut w, 1_000);
         assert!(!ended(&polled.events, &author), "{polled:?}");
-        // The retry's poll reads the updates, and the loss comes in after.
         *handle.lose_after_read.lock().expect("lock") = Some(t1.clone());
         let polled = poll_after_due(&mut part, &mut w, 61_000);
         assert!(
@@ -9656,9 +9093,6 @@ mod tests {
     #[test]
     fn a_stop_answered_unknown_after_its_call_brought_a_loss_in_ends_the_agent_lost() {
         let t1 = TerminalId("t1".into());
-        // herdr-core restarted: the poll's update read found nothing, the stop's
-        // call reconnects and reads the terminal lost, and the kill answers
-        // that it has no such terminal.
         let (mut w, mut part, handle, author) = reminded_twice_with_a_fix_waiting();
         *handle.lose_on_stop.lock().expect("lock") = Some(t1.clone());
         handle
@@ -9673,11 +9107,9 @@ mod tests {
         );
         assert_eq!(stops(&handle), 1);
         assert_eq!(polled.problem, None);
-        // The next poll reads the loss and changes nothing.
         assert_eq!(poll_after_due(&mut part, &mut w, 2_000).events, vec![]);
         assert_eq!(stops(&handle), 1, "stopped once");
 
-        // A stop that works is not read again: the loss is its own kill's.
         let (mut w, mut part, handle, author) = reminded_twice_with_a_fix_waiting();
         *handle.lose_on_stop.lock().expect("lock") = Some(t1.clone());
         let polled = poll_after_due(&mut part, &mut w, 0);
@@ -9686,8 +9118,6 @@ mod tests {
             "{polled:?}"
         );
 
-        // After a refusal that may have reached the runner, the loss is that
-        // stop's.
         let (mut w, mut part, handle, author) = reminded_twice_with_a_fix_waiting();
         refuse_stop(&handle, TIMED_OUT);
         poll_after_due(&mut part, &mut w, 1_000);
@@ -9712,8 +9142,6 @@ mod tests {
         let author = run(&mut before, &mut w, &["claude"]);
         step(&mut before, &mut w, 0);
         drop(before);
-        // This daemon's runner cannot reach its terminal service: it reports
-        // nothing, past the time of the stop.
         let mut part = Runners::default();
         part.add(Box::new(handle.clone()));
         for minute in [0, 10, 20, 30, 40] {
@@ -9721,7 +9149,6 @@ mod tests {
             assert!(!ended(&polled, &author), "at {minute} min: {polled:?}");
         }
         assert!(!starts_an_author(&w), "{:?}", w.missing());
-        // It connects: the session was running all along, and is stopped.
         handle.fake.lock().expect("lock").reconnect();
         let polled = step(&mut part, &mut w, 41 * 60_000);
         assert!(ended(&polled, &author), "{polled:?}");
@@ -9745,7 +9172,6 @@ mod tests {
                 resets_ms: nov27(17, 40)
             })
         );
-        // The same limit comes straight back.
         fake.lock().expect("lock").end_in_error(&t1, LIMIT);
         step(&mut part, &mut w, nov27(17, 42));
         assert_eq!(
@@ -9774,7 +9200,6 @@ mod tests {
             })
         );
 
-        // A later reset, such as a weekly limit after a 5-hour one, is waited for again.
         let mut w = world();
         at_stage(&mut w, temet_work_core::model::Stage::Working);
         let (mut part, handle) = shared();
@@ -9831,7 +9256,6 @@ mod tests {
             .lock()
             .expect("lock")
             .unblock(&TerminalId("t1".into()));
-        // Between turns for over half an hour: no fix, no reminder and no stop.
         for minutes in [0, 11, 21, 31] {
             let polled = step(&mut part, &mut w, minutes * 60_000);
             assert!(
@@ -9869,7 +9293,6 @@ mod tests {
         let (mut part, handle) = shared();
         let fake = handle.fake;
         run(&mut part, &mut w, &["claude"]);
-        // The fixes came after it started, so its brief did not have them.
         w.issues.get_mut(&issue).expect("there").told = false;
         fake.lock()
             .expect("lock")
@@ -9924,8 +9347,6 @@ mod tests {
         log.extend(step(&mut part, &mut w, nov27(16, 50)));
         drop(part);
 
-        // The daemon restarts: its state is the log replayed, and its runner
-        // lists the terminals it holds again.
         let mut again = base;
         apply(&mut again, &log);
         assert_eq!(again, w, "replaying the log gives the same state");
@@ -10008,7 +9429,6 @@ mod tests {
         let statuses = |fake: &mut FakeRunner| -> Vec<Status> {
             fake.updates().into_iter().map(|u| u.status).collect()
         };
-        // Not marked: a send ends between turns at once.
         fake.send(&t1, "again", true).expect("send");
         assert_eq!(statuses(&mut fake), [Status::Working, Status::Between]);
 
@@ -10045,7 +9465,6 @@ mod tests {
         assert_eq!(fake.send(&t1, "more", true), Err(RunnerError::Busy));
         fake.end_in_error(&t1, OVERLOADED);
         assert_eq!(statuses(&mut fake), [Status::Error { message: None }]);
-        // Unmarked, a send ends between turns at once again.
         fake.unblock(&t1);
         fake.updates();
         fake.send(&t1, "again", true).expect("send");
@@ -10068,7 +9487,6 @@ mod tests {
             assert_eq!(reminders(&handle), n);
             step(&mut part, &mut w, at + 2_000);
             assert!(working(&w.agents[&author].state), "{:?}", w.agents[&author]);
-            // The turn retries for half a minute, which does not move the clock.
             step(&mut part, &mut w, at + 30_000);
             assert_eq!(
                 w.agents[&author].state,
@@ -10102,7 +9520,6 @@ mod tests {
         let (mut w, mut part, handle, author) = overloaded_author(0);
         handle.fake.lock().expect("lock").keep_failing(&t1);
         let minute = |n: u64| n * 60_000;
-        // The first reminder's turn fails within 30 seconds.
         step(&mut part, &mut w, minute(10));
         assert_eq!(reminders(&handle), 1);
         step(&mut part, &mut w, minute(10) + 2_000);
@@ -10111,7 +9528,6 @@ mod tests {
             w.agents[&author].state,
             AgentState::Errored { .. }
         ));
-        // The second one's gets through and works for an hour.
         handle.fake.lock().expect("lock").keep_working(&t1);
         step(&mut part, &mut w, minute(20));
         assert_eq!(reminders(&handle), 2);
@@ -10149,8 +9565,6 @@ mod tests {
         use temet_work_core::settings::{Scope, Value};
         let t1 = TerminalId("t1".into());
         let minute = |n: u64| n * 60_000;
-        // The author's `remind_after` when set, how long the second reminder's
-        // turn is seen working before its error, and whether that is recovery.
         for (set, worked, recovers) in [
             (None, minute(10) - 1_000, false),
             (None, minute(10), true),
@@ -10176,7 +9590,6 @@ mod tests {
             handle.fake.lock().expect("lock").keep_working(&t1);
             step(&mut part, &mut w, 2 * after);
             assert_eq!(reminders(&handle), 2, "{case}");
-            // The time runs from here, not from the reminder a second before.
             let first_seen = 2 * after + 1_000;
             step(&mut part, &mut w, first_seen);
             assert!(working(&w.agents[&author].state), "{case}");
@@ -10206,7 +9619,6 @@ mod tests {
         step(&mut part, &mut w, minute(10));
         step(&mut part, &mut w, minute(11));
         assert!(working(&w.agents[&author].state));
-        // This time the turn gets through and ends.
         handle.fake.lock().expect("lock").unblock(&t1);
         step(&mut part, &mut w, minute(15));
         assert_eq!(w.agents[&author].state, AgentState::Idle);
@@ -10255,7 +9667,6 @@ mod tests {
             let polled = step(&mut part, &mut w, at(hh, mm));
             assert!(!ended(&polled, &author), "stopped at {hh}:{mm:02}");
             assert_eq!(reminders(&handle), n, "at {hh}:{mm:02}");
-            // The reminder's turn: working, then the 529 again.
             step(&mut part, &mut w, at(hh, mm) + 2_000);
             step(&mut part, &mut w, at(hh, mm) + 4_000);
         }
@@ -10305,7 +9716,6 @@ mod tests {
         step(&mut part, &mut w, minute(10));
         step(&mut part, &mut w, minute(11));
         assert!(working(&w.agents[&author].state));
-        // The issue goes to review while the turn runs, and comes back later.
         at_stage(&mut w, Stage::InReview { round: 1 });
         step(&mut part, &mut w, minute(12));
         at_stage(&mut w, Stage::Fixing { round: 1 });
@@ -10395,10 +9805,9 @@ mod tests {
         assert!(!starts_an_author(&w), "{:?}", w.missing());
     }
 
-    /// Loses `author`'s terminal t1 to a shell, polls at `at_ms`, then every
-    /// minute for 70 minutes, and checks the author ended in that first poll,
-    /// a new author is due, the terminal was stopped once and nothing was
-    /// typed into the shell.
+    /// Loses `author`'s terminal t1 to a shell, polls at `at_ms` and then every
+    /// minute for 70 minutes, and checks the author ended once, a new author is due,
+    /// the terminal was stopped once and nothing was typed into the shell.
     fn lose_to_a_shell_and_watch(
         mut w: World,
         mut part: Runners,
@@ -10443,7 +9852,6 @@ mod tests {
     #[test]
     fn an_idle_or_limited_author_whose_terminal_comes_back_as_a_shell_is_neither_reminded_nor_continued()
      {
-        // Idle: it would be reminded at ten minutes.
         let mut w = world();
         at_stage(&mut w, temet_work_core::model::Stage::Working);
         let (mut part, handle) = shared();
@@ -10452,7 +9860,6 @@ mod tests {
         assert_eq!(w.agents[&author].state, AgentState::Idle);
         lose_to_a_shell_and_watch(w, part, &handle, &author, 60_000);
 
-        // At its usage limit: it would be continued at 17:41.
         let mut w = world();
         at_stage(&mut w, temet_work_core::model::Stage::Working);
         let (mut part, handle) = shared();
@@ -10475,7 +9882,6 @@ mod tests {
         {
             let mut fake = handle.fake.lock().expect("lock");
             fake.lose_to_shell(&t1);
-            // herdr-core will not remove a terminal it is still recovering.
             fake.fail_next_stop(RunnerError::Other("t1 is still live after kill".into()));
         }
         let polled = step(&mut part, &mut w, 1_000);
@@ -10502,12 +9908,10 @@ mod tests {
         {
             let mut fake = handle.fake.lock().expect("lock");
             fake.lose_to_shell(&t1);
-            // A core that refuses three times in a row, then removes it.
             for _ in 0..3 {
                 fake.fail_next_stop(RunnerError::Other("t1 is still live after kill".into()));
             }
         }
-        // The first try at 1 s, later tries with doubling delays.
         let tries = [1_000, 61_000, 181_000, 421_000];
         assert!(
             tries
@@ -10515,7 +9919,6 @@ mod tests {
                 .enumerate()
                 .all(|(n, pair)| pair[1] - pair[0] == STOP_AGAIN_MS * (1 << n))
         );
-        // A poll every 10 s for nine minutes, and one just before each retry.
         let mut polls: Vec<u64> = (0..54).map(|k| 1_000 + k * 10_000).collect();
         polls.extend(tries[1..].iter().map(|t| t - 1));
         polls.sort_unstable();
@@ -10556,8 +9959,6 @@ mod tests {
         at_stage(&mut w, temet_work_core::model::Stage::Working);
         let (mut before, handle) = shared();
         let author = run(&mut before, &mut w, &["claude"]);
-        // The daemon before this one saw the program lost and ended the author,
-        // then restarted before it stopped the shell.
         handle.fake.lock().expect("lock").lose_to_shell(&t1);
         handle.fake.lock().expect("lock").updates();
         w.apply(&Event::AgentChanged {
@@ -10566,7 +9967,6 @@ mod tests {
             lost: true,
         });
         drop(before);
-        // This daemon connects, and the runner lists the terminal, lost.
         let mut part = Runners::default();
         part.add(Box::new(handle.clone()));
         handle.fake.lock().expect("lock").reconnect();
@@ -10617,8 +10017,6 @@ mod tests {
     #[test]
     fn an_author_lost_to_a_shell_three_times_with_the_daemon_restarting_each_time_leaves_a_fourth()
     {
-        // As on a reboot: herdr-core and the daemon both come back, and the
-        // daemon has only its log.
         let mut log = vec![
             Event::GroupCreated {
                 group: GroupId::new("watch"),
@@ -10667,7 +10065,6 @@ mod tests {
             drop(part);
             let author = AgentId::new(format!("author-{n}"));
             {
-                // The reboot: nothing reaches the daemon that was running.
                 let mut fake = handle.fake.lock().expect("lock");
                 fake.lose_to_shell(&TerminalId(format!("t{n}")));
                 fake.updates();
@@ -10757,7 +10154,6 @@ mod tests {
      {
         let t1 = TerminalId("t1".into());
         let minute = |n: u64| n * 60_000;
-        // Working and idle reported in separate polls, then in one.
         for separate in [true, false] {
             let (mut w, mut part, handle, author) = unseen_author();
             step(&mut part, &mut w, 0);
@@ -10834,14 +10230,10 @@ mod tests {
     fn after_a_restart_an_agent_idle_at_turn_1_never_seen_working_is_reminded_at_remind_after() {
         let mut w = world();
         at_stage(&mut w, temet_work_core::model::Stage::Working);
-        // A daemon before this one started the author, whose launch turn
-        // ended: its terminal is idle at turn 1.
         let (mut before, handle) = shared();
         let author = run(&mut before, &mut w, &["claude"]);
         drop(before);
         handle.fake.lock().expect("lock").updates();
-        // This daemon's runner lists it on connecting, idle at turn 1, and
-        // never sees it working.
         let mut part = Runners::default();
         part.add(Box::new(handle.clone()));
         handle.fake.lock().expect("lock").reconnect();
@@ -10999,9 +10391,6 @@ mod tests {
         part.add(Box::new(watched.clone()));
         let mut w = two_in_review(&mut part);
         step(&mut part, &mut w, 0);
-        // reviewer-1's turn ends in an error its runner names no line for, so
-        // the line is read from its screen; reviewer-2's program ends, so its
-        // terminal is removed; and the feed has stopped following.
         let mut fake = watched.fake.clone();
         fake.end_in_error(&TerminalId("t1".into()), OVERLOADED);
         fake.end_program(&TerminalId("t2".into()));
@@ -11054,7 +10443,6 @@ mod tests {
         has_begun
             .recv_timeout(std::time::Duration::from_secs(5))
             .expect("the send holds its runner");
-        // The loop, on a thread of its own so a wait shows as a timeout.
         let (answered, answers) = std::sync::mpsc::channel();
         let loop_world = w.clone();
         let stopped = author.clone();
@@ -11147,7 +10535,6 @@ mod tests {
             waits,
             [5_000, 10_000, 20_000, 40_000, 60_000, 60_000, 60_000]
         );
-        // The feed opens: the wait after the next failure is the first again.
         watched.stopped_following.store(false, SeqCst);
         assert!(part.due(&w, now).work.is_empty());
         watched.stopped_following.store(true, SeqCst);
@@ -11278,7 +10665,6 @@ mod tests {
         )
         .defer();
         let mut events = group_of(5, &["1", "2", "3", "4", "5"]);
-        // The group is created last: that one event leads to all five.
         let created = events.pop().expect("the group");
         for e in events {
             h.handle(0, e).expect("setup");
@@ -11372,7 +10758,6 @@ mod tests {
                 .count()
         };
         assert_eq!(starts(), 1);
-        // A start asked for within the minute is refused, with nothing logged.
         let launch = w
             .launch(
                 &GroupId::new("watch"),
@@ -11437,7 +10822,6 @@ mod tests {
                 .filter(|c| matches!(c, fake::Call::Start(_)))
                 .count()
         };
-        // More failed starts than the `starts` limit of three, with growing delays.
         for n in 0..5_u64 {
             let at = ((1 << n) - 1) * START_AGAIN_MS;
             h.flush(at).expect("flush");
@@ -11445,7 +10829,6 @@ mod tests {
             let resting = h.flush(at + 30_000).expect("flush");
             assert_eq!(starts(), (n + 1) as usize, "none while the runner rests");
             if n < 4 {
-                // Other periodic reads may wake the host before the start is due.
                 let next_start = at + (1 << n) * START_AGAIN_MS;
                 assert!(resting.next_ms.is_some_and(|next| next <= next_start));
                 h.flush(next_start - 1).expect("before retry");
@@ -11494,7 +10877,6 @@ mod tests {
             panic!("the start is work");
         };
         apply(&mut w, &events);
-        // The loop asks for its stop before its terminal is up: it ends now.
         let stop = Effect::StopAgent {
             agent: agent.clone(),
         };
@@ -11549,7 +10931,6 @@ mod tests {
         ) else {
             panic!("the stop is work");
         };
-        // Its program ended by itself first.
         w.apply(&Event::AgentChanged {
             agent,
             state: AgentState::Ended,
@@ -11579,7 +10960,6 @@ mod tests {
             .end_in_error(&t1, OVERLOADED);
         let due = part.due(&w, 1);
         let [read] = <[Work; 1]>::try_from(due.work).expect("one read");
-        // It is working again before the read comes back.
         handle.fake.lock().expect("fake").unblock(&t1);
         handle.fake.lock().expect("fake").keep_working(&t1);
         let _ = handle
@@ -11671,7 +11051,6 @@ mod tests {
             ] if *agent == author && why.contains("no answer")),
             "{events:?}"
         );
-        // Its terminal reports: it is stopped, and nothing is said of it.
         let polled = step(&mut part, &mut w, 0);
         assert_eq!(polled, [], "nothing to report: author-1 has ended");
         let stopped: Vec<fake::Call> = calls
@@ -11699,7 +11078,6 @@ mod tests {
         };
         apply(&mut w, &events);
         let note = work.wait();
-        // The terminal reported before the start came back.
         step(&mut part, &mut w, 0);
         assert_eq!(part.settled(note, &w, 0), Outcome::done());
         assert_eq!(
@@ -11762,8 +11140,6 @@ mod tests {
         let mut w = world();
         disks_read(&mut part, &w);
         let agent = run(&mut part, &mut w, &["cat"]);
-        // The stop panics: it fails, nothing stays stopping, and it is tried
-        // again a minute later.
         runner.stop.store(true, std::sync::atomic::Ordering::SeqCst);
         let stop = Effect::StopAgent {
             agent: agent.clone(),
@@ -11779,9 +11155,6 @@ mod tests {
             ended(&settle_all(&mut part, &w, STOP_AGAIN_MS, work), &agent),
             "the second try ends it"
         );
-        // A start that panics ends its agent as not started and frees the
-        // start; it may have reached the runner, so a terminal reported for
-        // it later is to be stopped.
         runner
             .start
             .store(true, std::sync::atomic::Ordering::SeqCst);

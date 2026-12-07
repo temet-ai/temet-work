@@ -1,14 +1,6 @@
-//! A deterministic runner for tests: terminals live in memory, a send echoes its
-//! text onto the screen and runs one turn, and tests can put a terminal at a
-//! prompt, end its turn in an error, once or after every send, keep it in the
-//! turn a send starts, have it report no status, lose its program to a shell,
-//! let its program end by itself, make its next stop fail, or stop it. Each
-//! terminal counts the turns it has finished, as herdr-core does: a launch
-//! turn that has ended at once, and one more each time it leaves working.
-//!
-//! Its terminals are shared by every clone of it and by its feed, so a test
-//! can drive them after the runner is boxed into a part, and the feed is read
-//! without the part's lock on the runner.
+//! A deterministic runner for tests: terminals live in memory, shared by every
+//! clone and by its feed, a send echoes its text onto the screen and runs one
+//! turn, and tests can set how each terminal behaves.
 
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -148,10 +140,9 @@ pub const BOX: &str = "box> ";
 /// `input_checks`.
 pub const CHECK: InputCheck = InputCheck(input_box);
 
-/// What a fake terminal's input box shows: its last line, [`BOX`] and the
-/// text. No text is empty, `dialog: WHY` a dialog, `pasted: TEXT` pasted
-/// text, and anything else a draft. A screen with no such line is not
-/// recognised.
+/// What a fake terminal's input box shows, read from its last line after
+/// [`BOX`]: no text is empty, `dialog: WHY` a dialog, `pasted: TEXT` pasted
+/// text, anything else a draft, and a screen with no such line unrecognised.
 pub fn input_box(screen: &str) -> InputBox {
     let Some(text) = screen.lines().last().and_then(|l| l.strip_prefix(BOX)) else {
         return InputBox::Unrecognised;
@@ -237,18 +228,14 @@ impl FakeRunner {
         self
     }
 
-    /// Makes the next `stop` fail with `error` and change nothing, as
-    /// herdr-core does when it will not remove a terminal it is still
-    /// putting a shell into. Each call adds one failure, so calling it three
-    /// times fails the next three stops in that order; the stop after the
-    /// last failure works.
+    /// Makes the next `stop` fail with `error` and change nothing. Each call
+    /// adds one failure, in order; the stop after the last failure works.
     pub fn fail_next_stop(&mut self, error: RunnerError) {
         self.fake().stop_errors.push_back(error);
     }
 
-    /// Makes the next `start` fail with `error` and start nothing, as a
-    /// terminal service that cannot be reached does. Each call adds one
-    /// failure, as with [`FakeRunner::fail_next_stop`]; the call is still
+    /// Makes the next `start` fail with `error` and start nothing. Each call adds
+    /// one failure, as with [`FakeRunner::fail_next_stop`]; the call is still
     /// recorded.
     pub fn fail_next_start(&mut self, error: RunnerError) {
         self.fake().start_errors.push_back(error);
@@ -265,9 +252,8 @@ impl FakeRunner {
         self.fake().delivery = delivery;
     }
 
-    /// Makes a send that answers other than [`Delivery::Started`] leave its
-    /// text in the terminal's input box, as when the program took its Enter
-    /// as part of the paste. The text goes, and the turn starts, at the
+    /// Makes a send that answers other than [`Delivery::Started`] leave its text
+    /// in the terminal's input box. The text goes, and the turn starts, at the
     /// `presses`th press of Enter; it never goes when `None`.
     pub fn leave_sent_text(&mut self, presses: Option<usize>) {
         self.fake().leaves = Some(presses);
@@ -297,11 +283,9 @@ impl FakeRunner {
         self.fake().typed.clone()
     }
 
-    /// Makes each terminal started from now on report idle at turn 0, as
-    /// herdr-core did for sessions that were working through a launch turn it
-    /// never saw (`docs/findings/herdr-core.md`, "How agent state shows up"):
-    /// it reports no working and no finished turn until a send, or a test,
-    /// starts and ends a turn in it.
+    /// Makes each terminal started from now on report idle at turn 0, with no
+    /// working and no finished turn until a send, or a test, starts and ends a
+    /// turn in it.
     pub fn miss_launch_turns(&mut self) {
         self.fake().miss_launches = true;
     }
@@ -335,10 +319,9 @@ impl FakeRunner {
         self.fake().set(terminal, Status::Unknown);
     }
 
-    /// Loses a terminal's program to a shell, as herdr-core does for a kept
-    /// terminal whose program a signal or a reboot ended: the terminal is
-    /// reported lost, stays listed with its labels, and takes typed text into
-    /// the shell until it is stopped.
+    /// Loses a terminal's program to a shell: the terminal is reported lost,
+    /// stays listed with its labels, and takes typed text into the shell until it
+    /// is stopped.
     pub fn lose_to_shell(&mut self, terminal: &TerminalId) {
         self.fake().lose_to_shell(terminal);
     }
@@ -349,18 +332,16 @@ impl FakeRunner {
         self.fake().set(terminal, Status::Gone);
     }
 
-    /// Makes a terminal that ended in an error keep failing, as a session does
-    /// while its API is overloaded: a send to it is working on the next call to
-    /// `updates`, and only the call after that reports the error it last ended
-    /// in, with its line on the screen again. It no longer keeps working.
+    /// Makes a terminal that ended in an error keep failing: a send to it is
+    /// working on the next call to `updates`, and the call after that reports the
+    /// error again. It no longer keeps working.
     pub fn keep_failing(&mut self, terminal: &TerminalId) {
         self.fake().keep_failing(terminal);
     }
 
-    /// Makes the turn each send starts stay working, call after call to
-    /// `updates`, until the test ends it with [`FakeRunner::end_in_error`],
-    /// [`FakeRunner::block`] or [`FakeRunner::unblock`]. It no longer keeps
-    /// failing.
+    /// Makes the turn each send starts stay working until the test ends it with
+    /// [`FakeRunner::end_in_error`], [`FakeRunner::block`] or
+    /// [`FakeRunner::unblock`]. It no longer keeps failing.
     pub fn keep_working(&mut self, terminal: &TerminalId) {
         if let Some(t) = self.fake().terms.get_mut(terminal) {
             t.turns = Turns::Stay;
@@ -438,10 +419,9 @@ impl Fake {
         self.set(terminal, Status::Error { message: None });
     }
 
-    /// Loses a terminal's program to a shell, as herdr-core does for a kept
-    /// terminal whose program a signal or a reboot ended: the terminal is
-    /// reported lost, stays listed with its labels, and takes typed text into
-    /// the shell until it is stopped.
+    /// Loses a terminal's program to a shell: the terminal is reported lost,
+    /// stays listed with its labels, and takes typed text into the shell until it
+    /// is stopped.
     fn lose_to_shell(&mut self, terminal: &TerminalId) {
         if let Some(t) = self.terms.get_mut(terminal) {
             t.shell = true;
@@ -450,10 +430,9 @@ impl Fake {
         self.set(terminal, Status::Lost);
     }
 
-    /// Makes a terminal that ended in an error keep failing, as a session does
-    /// while its API is overloaded: a send to it is working on the next call to
-    /// `updates`, and only the call after that reports the error it last ended
-    /// in, with its line on the screen again. It no longer keeps working.
+    /// Makes a terminal that ended in an error keep failing: a send to it is
+    /// working on the next call to `updates`, and the call after that reports the
+    /// error again. It no longer keeps working.
     fn keep_failing(&mut self, terminal: &TerminalId) {
         if let Some(t) = self.terms.get_mut(terminal) {
             t.turns = if t.error.is_some() {
@@ -506,7 +485,6 @@ impl Fake {
         if let Some(e) = self.start_errors.pop_front() {
             return Err(e);
         }
-        // A terminal on another machine is addressed `machine/t1`, as herdr-core does.
         let id = TerminalId(match &start.machine {
             Some(m) => format!("{m}/t{}", self.next),
             None => format!("t{}", self.next),
@@ -539,10 +517,9 @@ impl Fake {
         Ok(id)
     }
 
-    /// Runs nothing: it records the call, and fails as told to by
-    /// [`FakeRunner::exec_fails`], or when the program is [`FAIL_PROGRAM`];
-    /// otherwise it answers with what [`FakeRunner::prints`] set for the
-    /// program's second argument, or nothing.
+    /// Runs nothing: it records the call, fails as [`FakeRunner::exec_fails`] set
+    /// or when the program is [`FAIL_PROGRAM`], and otherwise answers with what
+    /// [`FakeRunner::prints`] set for the program's second argument.
     fn exec(&mut self, machine: Option<&str>, program: &Program) -> Result<String, RunnerError> {
         if let Ok(mut calls) = self.calls.lock() {
             calls.push(Call::Exec {
@@ -574,7 +551,6 @@ impl Fake {
             .get_mut(terminal)
             .ok_or_else(|| RunnerError::Unknown(terminal.clone()))?;
         if t.shell {
-            // The shell takes it as a command line; nothing reports a turn.
             t.screen.push(text.to_string());
             return Ok(Delivery::Unknown);
         }
@@ -651,7 +627,6 @@ impl Fake {
             return Err(e.clone());
         }
         let mut lines = t.screen.clone();
-        // The box is one line, as a program draws text it holds in a line.
         lines.extend(
             t.input
                 .as_ref()

@@ -1,9 +1,6 @@
 //! The config half of a corpus manifest, read by the program in
 //! `runner::corpus` with a real `sh` against a fixture tree in a temporary
-//! folder: the rules decide the same files here as in the code host's listing,
-//! the hashes are the core's, a file that cannot be kept is listed and not
-//! kept, a read that cannot be made says why, and a text with a mark is not
-//! sent again. Every file holds made-up Discworld lines.
+//! folder.
 
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
@@ -134,7 +131,6 @@ fn the_rules_decide_the_same_files_in_the_script_and_in_the_code_hosts_listing()
         .filter(|p| matches(&rules, p))
         .map(|p| p.to_string())
         .collect();
-    // The table itself: what the rules take, said once by hand.
     assert_eq!(
         expected,
         BTreeSet::from(
@@ -156,7 +152,6 @@ fn the_rules_decide_the_same_files_in_the_script_and_in_the_code_hosts_listing()
     )
     .expect("a listing");
     assert_eq!(paths(&found), expected);
-    // A file the listing names carries its own text, as the tree holds it.
     for f in &found {
         let want = format!("{}: Sam Vimes walks the Watch\n", f.path);
         assert_eq!(f.text.as_deref(), Some(want.as_bytes()), "{}", f.path);
@@ -271,7 +266,6 @@ fn the_script_falls_back_to_shasum_when_sha256sum_is_not_on_path() {
         found[0].text.as_deref(),
         Some(&b"The Librarian says ook\n"[..])
     );
-    // It called `shasum -a 256`, once for the one file.
     assert_eq!(std::fs::read_to_string(log).expect("log"), "-a 256\n");
 }
 
@@ -301,7 +295,6 @@ fn a_file_that_is_not_utf_8_and_one_over_the_limit_are_listed_and_not_kept() {
     t.put("rules/b-big.md", b"The Patrician sees all of it, always");
     t.put("rules/c-empty.md", b"");
     let dir = Dir::Path(t.config().display().to_string());
-    // The limit is small so the test needs no big file.
     let out = sh(
         &corpus::script_limited(&dir, &rules(), 10),
         &system_path(),
@@ -310,7 +303,6 @@ fn a_file_that_is_not_utf_8_and_one_over_the_limit_are_listed_and_not_kept() {
     let big = b"The Patrician sees all of it, always";
     let bin = [0xff, 0xfe, 0x00, b'x'];
     let found = corpus::parse(&out).expect("a listing");
-    // Its text is not sent over the limit, and arrives whole under it.
     assert_eq!(
         found.iter().map(|f| f.text.is_some()).collect::<Vec<_>>(),
         [true, true, false, true]
@@ -343,7 +335,6 @@ fn a_file_that_is_not_utf_8_and_one_over_the_limit_are_listed_and_not_kept() {
 fn bytes_that_do_not_hash_to_the_listed_hash_are_listed_without_their_text() {
     let good = hash_of(b"abc");
     let wrong = hash_of(b"abd");
-    // base64 of "abc" is YWJj.
     let out = format!(
         "F {good} 3 a.md\nT YWJj\nF {wrong} 3 b.md\nT YWJj\nF {good} 4 c.md\nT YWJj\nend\n"
     );
@@ -381,7 +372,6 @@ fn a_missing_folder_a_failed_read_and_a_listing_that_ends_early_keep_their_reaso
     );
     assert_eq!(read.half.from, missing.to_string());
 
-    // Under HOME: a folder that is there is read, one that is not is gone.
     t.put("CLAUDE.md", b"Ook\n");
     let home = t.root.clone();
     let there = Dir::Home("ankh-config".into());
@@ -394,8 +384,6 @@ fn a_missing_folder_a_failed_read_and_a_listing_that_ends_early_keep_their_reaso
         Err("gone".into())
     );
 
-    // A program that failed to run, one that printed something else and one
-    // cut short say why and list nothing.
     for (result, said) in [
         (
             Err("sh exited Some(127): not found".to_string()),
@@ -548,7 +536,6 @@ fn the_part_reads_a_config_folder_and_sends_only_the_texts_the_world_has_no_mark
     let effect = read_config(Dir::Home("ankh-config".into()), LOCAL);
 
     let outcome = carry_out_here(&mut part, &effect, &world, 0);
-    // No text of a file is in anything printed of the outcome, but its keys are.
     assert!(!format!("{outcome:?}").contains("Librarian"));
     let (half, kept) = finished(outcome);
     assert_eq!(half.from, "~/ankh-config");
@@ -565,7 +552,6 @@ fn the_part_reads_a_config_folder_and_sends_only_the_texts_the_world_has_no_mark
             ("rules/two.md", true)
         ]
     );
-    // The same text under two names is sent once.
     assert_eq!(
         kept,
         vec![
@@ -574,7 +560,6 @@ fn the_part_reads_a_config_folder_and_sends_only_the_texts_the_world_has_no_mark
         ]
     );
 
-    // With the first text marked as kept, only the second is sent.
     world.apply(&Event::TextKept {
         project: project(),
         key: key_of(&hash_of(a.as_bytes())),
@@ -584,7 +569,6 @@ fn the_part_reads_a_config_folder_and_sends_only_the_texts_the_world_has_no_mark
     let (_, kept) = finished(carry_out_here(&mut part, &effect, &world, 1));
     assert_eq!(kept, vec![(key_of(&hash_of(b.as_bytes())), b.to_string())]);
 
-    // With both marked, no keep is asked for at all.
     world.apply(&Event::TextKept {
         project: project(),
         key: key_of(&hash_of(b.as_bytes())),
@@ -615,7 +599,6 @@ fn the_part_reports_a_folder_it_cannot_read_with_its_reason_and_no_files() {
     let why = half.why.expect("a reason");
     assert!(why.ends_with(" on mac is not there"), "{why}");
 
-    // No runner at all: the half says so, and starts nothing.
     let mut none = Runners::default();
     let (half, _) = finished(carry_out_here(&mut none, &effect, &world, 0));
     assert!(half.files.is_empty());

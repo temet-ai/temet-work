@@ -1,14 +1,6 @@
 //! A plan's bug test run by the runner part in an issue's work folder at the
-//! merge base and at the head, on real git repositories in a temporary
-//! folder, by the runner of `tests/local` that runs each program on this
-//! machine. The bug test is a plain shell check, so each case takes
-//! milliseconds.
-//!
-//! Each case makes its own repositories, on tmpfs (`/dev/shm`) where the
-//! machine has it: a bare `origin.git` whose `main` has the bug, and the
-//! author's clone `watch` on branch `watch-12`, whose one commit fixes it and
-//! adds a test file. Every git command runs with no global or system
-//! configuration.
+//! merge base and at the head, on real git repositories in a temporary folder,
+//! by the runner of `tests/local` that runs each program on this machine.
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -230,7 +222,6 @@ fn a_test_that_passes_at_both_does_not_show_the_bug() {
 #[test]
 fn the_test_files_alone_go_to_the_merge_base_and_the_output_is_kept() {
     let r = repos("output");
-    // It prints what it found; the fix itself stays at the head.
     let command = "cat src/watch.txt; test -f tests/watch_test.txt && grep -q fixed src/watch.txt";
     let run = bug_run(&mut part(Local::new(&r.root)), &clone_world(&r, command));
     assert_eq!(run.at_base.tail, "broken");
@@ -297,9 +288,7 @@ fn a_live_lock_of_another_run_leaves_the_folder_untouched() {
     let git_dir = r.watch.join(".git");
     let lock = git_dir.join("temet-work-bug-test.lock");
     std::fs::create_dir(&lock).expect("lock");
-    // This test's own process: alive while the run looks.
     std::fs::write(lock.join("pid"), std::process::id().to_string()).expect("pid");
-    // A marker that run wrote: put back only by the run that holds the lock.
     std::fs::write(git_dir.join("temet-work-bug-test"), "branch watch-12\n").expect("marker");
     git(&r.watch, &["checkout", "--quiet", "--detach", &r.base]);
     let run = bug_run(
@@ -322,7 +311,6 @@ fn a_folder_left_at_the_merge_base_by_a_killed_run_is_put_back_before_the_next_r
         &["checkout", "--quiet", &r.head, "--", "tests/watch_test.txt"],
     );
     std::fs::write(git_dir.join("temet-work-bug-test"), "branch watch-12\n").expect("marker");
-    // Its lock is left too, by a pid long gone.
     let lock = git_dir.join("temet-work-bug-test.lock");
     std::fs::create_dir(&lock).expect("lock");
     std::fs::write(lock.join("pid"), "999999999").expect("pid");
@@ -337,7 +325,6 @@ fn a_folder_left_at_the_merge_base_by_a_killed_run_is_put_back_before_the_next_r
 #[test]
 fn a_run_over_its_time_limit_is_ended_and_the_folder_put_back() {
     let r = repos("late");
-    // At the merge base it waits far past its limit; at the head it passes.
     let command = "grep -q fixed src/watch.txt || sleep 5";
     let mut part = part(Local::new(&r.root)).bug_test_limit(Duration::from_millis(300));
     let run = bug_run(&mut part, &clone_world(&r, command));

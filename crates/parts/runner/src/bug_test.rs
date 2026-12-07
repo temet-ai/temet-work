@@ -1,35 +1,6 @@
 //! The program that runs a plan's bug test in an issue's work folder at the
 //! merge base and at the head of a review round's change, and how the runner
 //! part reads what it prints ([`temet_work_core::Effect::RunBugTest`]).
-//!
-//! It runs on the folder's machine as `sh -c SCRIPT sh ARGS...`, like the
-//! programs of [`crate::prepare`], and never harms the author's folder:
-//!
-//! 1. It takes a lock first, a directory under the folder's git dir holding
-//!    its pid (`mkdir`, as macOS has no `flock` command). A lock whose pid is
-//!    alive is another run's: it touches nothing and says so.
-//! 2. Holding the lock, it puts back a folder a run killed part way left at
-//!    the merge base, from the marker that run left under the git dir.
-//! 3. It runs only in a folder that is clean, untracked files counted, and at
-//!    the head the ready read; it never forces over anything of the author's.
-//! 4. It writes the marker (the branch or commit the folder is on), checks
-//!    out the merge base, brings the test files the change adds or edits from
-//!    the head (else every new test fails at the base), and runs the test;
-//!    then checks out the head and runs it again; then puts the folder back on
-//!    its branch and removes the marker and the lock. A trap does the same on
-//!    exit and on HUP, INT and TERM.
-//!
-//! Each run of the test may take [`LIMIT`]; one that runs longer is ended and
-//! counts as not run. The script prints, and always exits 0:
-//!
-//! | Line | Meaning |
-//! |---|---|
-//! | `notrun WHY` | the test ran at neither commit, for `WHY` |
-//! | `failed WHAT` | a step of [`crate::prepare`]'s prelude failed: not run |
-//! | `@@base OUTCOME` then `\| LINE`... | the run at the merge base: `passed`, `failed` or `notrun`, then its last lines |
-//! | `@@head OUTCOME` then `\| LINE`... | the run at the head, the same way |
-//! | `@@commits BASE HEAD` | the commits it ran at |
-//! | `@@back yes` or `@@back no WHY` | whether the folder is back on its branch |
 
 use std::time::Duration;
 
@@ -37,19 +8,15 @@ use temet_work_core::tests_changed::{BugRun, RunOutcome, TestRun, tail};
 
 use crate::Program;
 
-/// How long one run of the test may take before the script ends it. Two runs
-/// and the checkouts fit in herdr-core's 600 s limit on a program
-/// ([`WITHIN`]), so the script always gets to put the folder back.
+/// How long one run of the test may take before the script ends it, so that two
+/// runs and the checkouts fit within [`WITHIN`].
 pub const LIMIT: Duration = Duration::from_secs(270);
 
 /// How long the whole program may run before its runner ends it.
 pub const WITHIN: Duration = crate::prepare::WITHIN;
 
-/// The shell functions both programs use, after [`crate::prepare::PRELUDE`]:
-/// `notrun WHY` prints the verdict and exits; `lock` takes the lock or exits
-/// saying who holds it; `restore` puts the folder back from the marker, when
-/// there is one, setting `back` to `yes` or to why not; `unlock` removes the
-/// lock.
+/// The shell functions both programs use, after `prepare::PRELUDE`: `notrun`,
+/// `lock`, `restore` and `unlock`.
 const COMMON: &str = r#"notrun() {
 	printf 'notrun %s\n' "$1"
 	exit 0
@@ -269,7 +236,6 @@ pub fn said(stdout: &str) -> Option<Said> {
     let mut at_head: Option<TestRun> = None;
     let mut commits = None;
     let mut back: Option<Result<(), String>> = None;
-    // The run whose lines follow.
     let mut current: Option<(bool, RunOutcome, Vec<String>)> = None;
     let finish = |current: &mut Option<(bool, RunOutcome, Vec<String>)>,
                   at_base: &mut Option<TestRun>,

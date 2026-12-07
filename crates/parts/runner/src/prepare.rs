@@ -1,46 +1,21 @@
 //! The programs that make a work folder ready for an issue's author, and a
-//! project's readers' folder ready for its next reader, switch a main folder
-//! back to its default branch after a merge and remove a worktree, and how the
-//! runner part reads what they print.
-//!
-//! Each program is `sh -c SCRIPT sh ARGS...`, run to its end on the folder's
-//! machine with [`crate::Runner::exec_within`], so the same script runs on this
-//! machine and on another one herdr-core reaches. A script keeps the output of
-//! each command it runs, prints one verdict on standard output and exits 0, so
-//! the part reads the verdict whatever a runner does with standard error:
-//!
-//! | Verdict | Meaning |
-//! |---|---|
-//! | `done` or `done COMMIT` | the folder is ready, switched back or removed; a worktree's preparation and a main folder's check add the commit its HEAD is at |
-//! | `waits DEFAULT BRANCH COUNT` | a main folder is not clean on its default branch: it is on `BRANCH` (`-` with HEAD detached) and has `COUNT` uncommitted files |
-//! | `failed WHAT` | the step `WHAT` failed; the last lines it printed follow |
-//!
-//! Its first line on standard error says what it is doing, so a runner that
-//! ends it at its time limit says what was running.
+//! project's readers' folder ready for its next reader, switch a main folder back
+//! after a merge and remove a worktree, and how the runner part reads their verdicts.
 
 use std::time::Duration;
 
 use crate::Program;
 
-/// How long one of these programs may run before its runner ends it: a fetch,
-/// and a setup command such as `uv sync`, can take minutes. herdr-core ends a
-/// program after 600 s at most.
+/// How long one of these programs, a fetch and the project's setup, may run
+/// before its runner ends it.
 pub const WITHIN: Duration = Duration::from_secs(600);
 
 /// How many of the last lines a failed step printed its problem names.
 pub const LAST_LINES: usize = 5;
 
-/// The shell functions every script uses. `run WHAT COMMAND...` runs a command
-/// with its output kept in `out` and fails as `WHAT` when it exits nonzero;
-/// `default_branch PATH` sets `default` to the branch `origin/HEAD` names,
-/// setting `origin/HEAD` from the remote first when it is missing;
-/// `uncommitted PATH` sets `count` to the number of lines `git status
-/// --porcelain` prints there; `worktree_of PATH CHECKOUT` holds when the
-/// folder at `PATH` is a worktree of the checkout at `CHECKOUT`, its git common
-/// folder being the checkout's own; `remove_folder PATH ROOT` removes the folder
-/// at `PATH`, whatever it holds, only where it lies under the worktrees folder
-/// `ROOT` once resolved, with no trailing slash and no symbolic link, and fails
-/// saying why for anything else.
+/// The shell functions every script uses: `run`, `default_branch`,
+/// `uncommitted`, `worktree_of`, and `remove_folder`, which removes a folder
+/// only under the resolved worktrees folder.
 const PRELUDE: &str = r#"set -u
 fail() {
 	printf 'failed %s\n' "$1"
@@ -194,14 +169,8 @@ echo "done $(git -C "$path" rev-parse HEAD 2>/dev/null)"
 "#;
 
 /// Clones the repository at `$4` into the checkout `$1` when nothing is there,
-/// then runs the project's setup `$5` in a new clone. The clone is made in the
-/// working folder `$3` beside it in `$2` (`folders_in`), marked to be set up
-/// and only then moved into place, so the checkout path holds a whole clone or
-/// nothing: one ended part way leaves the working folder, which the next try
-/// removes. The working folder is `.<id>.cloning` directly in `$2`, a name no
-/// project id has, so the removal reaches nothing else. A clone that still carries the marker, its setup not yet passed,
-/// is set up before anything else; the marker goes once the setup passes. A
-/// checkout that was there with no marker is used as it is.
+/// through the working folder `$3` in `$2`, and runs the project's setup `$5`
+/// on a clone still marked to be set up. A checkout with no marker is used as is.
 const CLONE: &str = r#"checkout=$1
 folders_in=$2
 work=$3
@@ -271,11 +240,8 @@ echo done
 "#;
 
 /// Removes the worktree at `$2` of the checkout at `$1`, whatever it holds,
-/// then prunes the checkout's list of worktrees. Anything else at the path,
-/// which is not a worktree of this checkout (the checkout is gone, or was
-/// cloned again in place or elsewhere, or the path holds a plain folder or
-/// another repository), is removed as a folder, only within the worktrees
-/// folder `$3`, and nothing else.
+/// then prunes the checkout's list of worktrees. Anything else at the path is
+/// removed as a folder, only within the worktrees folder `$3`.
 const REMOVE: &str = r#"checkout=$1
 path=$2
 worktrees=$3
@@ -520,7 +486,6 @@ mod tests {
                 commit: Some(sha.into())
             })
         );
-        // Not a commit: no commit, and still done.
         assert_eq!(said("done abc\n"), Some(Said::Done { commit: None }));
         assert_eq!(
             said("waits main watch-12 3\n"),
