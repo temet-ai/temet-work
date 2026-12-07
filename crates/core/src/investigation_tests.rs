@@ -165,8 +165,6 @@ fn a_group_below_queue_low_starts_one_investigator() {
 
 #[test]
 fn untaken_new_issues_count_toward_the_queue() {
-    // Issue 1 is refining, issue 2 waits as new in the group's milestone, and
-    // issue 3 is outside it.
     let mut w = short(Some(2));
     for e in [
         sync("1", Some("First")),
@@ -179,7 +177,6 @@ fn untaken_new_issues_count_toward_the_queue() {
     let g = w.groups[&watch()].clone();
     assert_eq!(w.queue(&g), 2, "refining 1 and new 2; not 3");
     assert!(tick(&mut w, 0).is_empty());
-    // Taken by another group, a new issue is that group's work, not this one's.
     w.apply(&sync("2", Some("Later")));
     assert_eq!(w.queue(&g), 1);
     assert_eq!(tick(&mut w, 0).len(), 1);
@@ -256,7 +253,6 @@ fn out_of_scope_by_project_or_area_leaves_the_queue() {
         takes(&["ankh"], &["guild"], &["First", "Second"]),
     ])
     .0;
-    // A ready issue of the project, one of the area, and one still refining.
     for (source, key) in [("ankh", "1"), ("guild", "2")] {
         let issue = IssueId::new(source, key);
         w.apply(&Event::IssueSynced {
@@ -445,7 +441,6 @@ fn ready_issues_on_an_out_of_scope_dependency_leave_the_queue() {
             )
         })
         .collect();
-    // The day watch refines ankh#100, so it waits on nothing.
     assert!(
         status.contains(&format!("Waiting\n{lines}Agents\n")),
         "{status}"
@@ -454,9 +449,6 @@ fn ready_issues_on_an_out_of_scope_dependency_leave_the_queue() {
 
 #[test]
 fn a_dependency_no_group_covers_keeps_a_ready_issue_out_of_the_queue() {
-    // In a project no group covers, with and without a milestone watch takes.
-    // One in watch's own project that no group's milestones take is watch's
-    // (`a_dependency_no_groups_milestones_take_is_refined_first_then_waited_on`).
     let klatch = IssueId::new("klatch", "3");
     for (on, milestone) in [(&klatch, None), (&klatch, Some("First"))] {
         let mut w = unstaffed();
@@ -479,7 +471,6 @@ fn a_dependency_no_groups_milestones_take_is_refined_first_then_waited_on() {
     let mut w = unstaffed();
     let (later, one) = (ankh_issue("100"), ankh_issue("1"));
     w.apply(&sync_on(&later, Some("Later"), &[]));
-    // Nothing needs it yet, so it is no group's.
     assert_eq!(w.issues[&later].stage, Stage::New);
     assert!(
         status(&w).contains("  ankh#100 waits: no group refines ankh's Later issues\n"),
@@ -487,7 +478,6 @@ fn a_dependency_no_groups_milestones_take_is_refined_first_then_waited_on() {
         status(&w)
     );
 
-    // ankh#1 in First needs it: watch takes it and refines it first.
     w.apply(&sync_on(&one, Some("First"), &[&later]));
     assert_eq!(w.issues[&later].stage, Stage::Refining);
     assert_eq!(w.issues[&one].stage, Stage::New);
@@ -511,7 +501,6 @@ fn a_dependency_no_groups_milestones_take_is_refined_first_then_waited_on() {
         "ankh#100, ready to start once a folder is free"
     );
 
-    // Once nothing needs it, it leaves watch's scope.
     w.apply(&Event::IssueSynced {
         issue: one.clone(),
         title: "issue 1".into(),
@@ -525,8 +514,6 @@ fn a_dependency_no_groups_milestones_take_is_refined_first_then_waited_on() {
 
 #[test]
 fn a_dependency_on_a_repository_nothing_matches_keeps_a_ready_issue_out_of_the_queue() {
-    // The tracker keeps a name no project or area matches as the key of an issue
-    // in the project that names it, and never syncs it.
     let (short, long) = (ankh_issue("nowhere#5"), ankh_issue("desert/elsewhere#12"));
     let mut w = unstaffed();
     for key in 1..=8 {
@@ -547,7 +534,6 @@ fn a_dependency_on_a_repository_nothing_matches_keeps_a_ready_issue_out_of_the_q
         assert!(status.contains(line), "{line}{status}");
     }
 
-    // Dropping the line counts the issue again.
     w.apply(&sync_on(&ankh_issue("1"), Some("First"), &[]));
     assert_eq!(queued(&w), 1);
 }
@@ -592,7 +578,6 @@ fn done_dependencies_keep_a_ready_issue_in_the_queue() {
         order: 50,
         closed: true,
     });
-    // The one work folder goes to ankh#7, so the others stay ready.
     make_ready(&mut w, "7", &[]);
     w.apply(&folder("f1", "ankh"));
     make_ready(&mut w, "1", &[&working]);
@@ -607,7 +592,6 @@ fn done_dependencies_keep_a_ready_issue_in_the_queue() {
     let waiting = [wait("ankh#1", "ankh#7"), wait("ankh#3", "ankh#999")];
     assert_eq!(waits(&w), waiting);
 
-    // One refining and one new, both on the dependency in Later: they count.
     w.apply(&sync_on(&ankh_issue("4"), Some("First"), &[&later]));
     w.apply(&sync_on(&ankh_issue("5"), Some("First"), &[&later]));
     assert_eq!(w.issues[&ankh_issue("4")].stage, Stage::Refining);
@@ -615,7 +599,6 @@ fn done_dependencies_keep_a_ready_issue_in_the_queue() {
     assert_eq!(queued(&w), 3);
     assert_eq!(waits(&w), waiting);
     let status = status(&w);
-    // ankh#100 in Later is the day watch's to refine.
     assert!(
         status.contains(
             "Waiting\n  \
@@ -650,7 +633,6 @@ fn closing_the_dependency_or_dropping_the_line_counts_the_issue_again() {
     assert_eq!(queued(&w), 0);
     assert_eq!(waits(&w), [wait("ankh#1", "ankh#100")]);
 
-    // Moved into scope, the dependency counts and the issue waits on it there.
     let mut moved = w.clone();
     moved.apply(&sync_on(&later, Some("First"), &[]));
     assert_eq!(queued(&moved), 1, "ankh#100, now refining");
@@ -678,8 +660,6 @@ fn closing_the_dependency_or_dropping_the_line_counts_the_issue_again() {
 
     for w in [closed, dropped] {
         assert_eq!(waits(&w), []);
-        // No ready issue waits to start; at most ankh#100 waits on a group
-        // that refines Later.
         assert_eq!(named(&status(&w)), BTreeSet::new(), "{}", status(&w));
     }
 }
@@ -704,8 +684,6 @@ fn an_out_of_scope_dependency_through_another_issue_leaves_the_queue() {
         "{chained}"
     );
 
-    // Longer chains name each issue on the way, and one that closes on itself
-    // still ends.
     make_ready(&mut w, "6", &[&near]);
     make_ready(&mut w, "2", &[&far]);
     make_ready(&mut w, "3", &[&ankh_issue("2")]);
@@ -723,9 +701,6 @@ fn an_out_of_scope_dependency_through_another_issue_leaves_the_queue() {
         "{longer}"
     );
 
-    // A cycle with nothing out of scope waits on itself too: each of its two
-    // issues names the other, and an issue that leads to it names the first of
-    // them it meets.
     w.apply(&sync_on(&near, Some("First"), &[&ankh_issue("1")]));
     assert_eq!(queued(&w), 0);
     assert_eq!(
@@ -762,7 +737,6 @@ fn named(status: &str) -> BTreeSet<String> {
         .map(|(section, _)| section)
         .unwrap_or_default()
         .lines()
-        // Not the lines of issues whose next stage no group does.
         .filter(|l| !l.contains(" waits: ") && !l.contains(" wait: "))
         .filter_map(|l| l.split_whitespace().next())
         .map(str::to_string)
@@ -771,8 +745,6 @@ fn named(status: &str) -> BTreeSet<String> {
 
 #[test]
 fn a_never_synced_dependency_keeps_a_ready_issue_out_of_the_queue() {
-    // An issue of a known project, two of its own (#149's merged pull request
-    // among them), and a name nothing matches; the world holds none of them.
     let mut w = unstaffed();
     w.apply(&project("klatch", "desert/klatch"));
     let never = [
@@ -817,8 +789,6 @@ fn the_status_names_a_never_synced_dependency() {
 
 #[test]
 fn a_chain_onto_a_never_synced_dependency_leaves_the_queue() {
-    // ankh#2 needs ankh#1, which is in scope and ready, and ankh#1 needs
-    // klatch#5, which the world never synced.
     let mut w = unstaffed();
     w.apply(&project("klatch", "desert/klatch"));
     make_ready(&mut w, "1", &[&IssueId::new("klatch", "5")]);
@@ -865,7 +835,6 @@ fn eight_ready_issues_on_a_never_synced_dependency_start_an_investigator() {
 #[test]
 fn a_ready_issue_on_an_open_dependency_in_scope_waits() {
     let mut w = unstaffed();
-    // ankh#7 takes the one work folder; ankh#6 waits for it, and for nothing else.
     make_ready(&mut w, "7", &[]);
     w.apply(&folder("f1", "ankh"));
     make_ready(&mut w, "6", &[]);
@@ -875,9 +844,7 @@ fn a_ready_issue_on_an_open_dependency_in_scope_waits() {
     make_ready(&mut w, "3", &[&four]);
     make_ready(&mut w, "4", &[&three]);
     make_ready(&mut w, "5", &[&ankh_issue("6")]);
-    // One that names itself.
     make_ready(&mut w, "10", &[&ankh_issue("10")]);
-    // On an issue that is refining and on one still new.
     make_ready(&mut w, "8", &[&ankh_issue("80")]);
     make_ready(&mut w, "9", &[&ankh_issue("90")]);
     w.apply(&sync_on(&ankh_issue("80"), Some("First"), &[]));
@@ -921,7 +888,6 @@ fn a_ready_issue_out_of_scope_says_so_under_waiting() {
         "{later}"
     );
 
-    // With no milestone, and once the group no longer lists the project.
     w.apply(&sync_on(&ankh_issue("3"), None, &[]));
     let none = status(&w);
     assert!(
@@ -948,7 +914,6 @@ fn a_ready_issue_out_of_scope_says_so_under_waiting() {
         "{moved}"
     );
 
-    // Another group that covers it takes it, and it waits no more.
     w.apply(&Event::GroupCreated {
         group: GroupId::new("guard"),
         name: "Day watch".into(),
@@ -971,8 +936,6 @@ fn a_ready_issue_out_of_scope_says_so_under_waiting() {
 
 #[test]
 fn every_ready_issue_starts_once_a_folder_is_free_or_says_why() {
-    // watch covers ankh and lancre in First; no group covers klatch. ankh has no
-    // work folder, and lancre#71 is being worked on in lancre's.
     let (mut w, _) = World::replay(&[
         project("ankh", "city/ankh"),
         project("lancre", "ramtops/lancre"),
@@ -1010,7 +973,6 @@ fn every_ready_issue_starts_once_a_folder_is_free_or_says_why() {
         order: 50,
         closed: true,
     });
-    // One ready issue of each shape, by what it depends on.
     let shapes: [(&str, Option<IssueId>); 11] = [
         ("1", None),
         ("2", Some(ankh_issue("50"))),
@@ -1027,9 +989,6 @@ fn every_ready_issue_starts_once_a_folder_is_free_or_says_why() {
     for (key, on) in &shapes {
         make_ready(&mut w, key, &on.iter().collect::<Vec<_>>());
     }
-    // A chain through each of them, a cycle of two, one on an issue moved to the
-    // day watch's Later, and one out of scope itself: moved to a milestone no
-    // group lists, with nothing depending on it.
     for (key, _) in &shapes {
         make_ready(&mut w, &format!("2{key}"), &[&ankh_issue(key)]);
     }
@@ -1040,8 +999,6 @@ fn every_ready_issue_starts_once_a_folder_is_free_or_says_why() {
     make_ready(&mut w, "43", &[&ankh_issue("42")]);
     make_ready(&mut w, "44", &[]);
     w.apply(&sync_on(&ankh_issue("44"), Some("Someday"), &[]));
-    // Its dependencies that are refining and new come last: watch refines one at
-    // a time.
     w.apply(&sync_on(&ankh_issue("72"), Some("First"), &[]));
     w.apply(&sync_on(&ankh_issue("73"), Some("First"), &[]));
     assert_eq!(w.issues[&ankh_issue("72")].stage, Stage::Refining);
@@ -1063,8 +1020,6 @@ fn every_ready_issue_starts_once_a_folder_is_free_or_says_why() {
     assert!(!w.folders.values().any(|f| f.project == ankh()));
     let shown = status(&w);
     let mut before = named(&shown);
-    // ankh#42, moved to Later, is the day watch's, which authors nothing, and
-    // says so.
     before.extend(
         shown
             .lines()
@@ -1117,7 +1072,6 @@ fn queue_low_defaults_to_twice_the_groups_work_folders() {
         6,
         "klatch's folder is not the group's"
     );
-    // The projects of the group's areas count too.
     let mut area = three.clone();
     area.apply(&Event::AreaDefined {
         area: ProjectId::new("desert"),
@@ -1160,7 +1114,6 @@ fn the_investigator_holds_no_folder() {
     );
     assert_eq!(launch.machine, MachineId::new(crate::world::LOCAL));
     assert_eq!(w.folders[&FolderId::new("f1")].holder, None);
-    // So an author still gets the folder.
     w.apply(&sync("1", Some("First")));
     let effects = w.apply(&Event::PlanWritten {
         issue: IssueId::new("ankh", "1"),
@@ -1187,8 +1140,6 @@ fn no_second_investigator_while_one_runs() {
             "still running at {later}"
         );
     }
-    // Idle, it is waited on: reminded and then stopped like any agent whose step
-    // is due.
     let agent = &w.agents[&AgentId::new("investigator-1")];
     assert!(w.waiting_on(agent));
 }
@@ -1273,7 +1224,6 @@ fn no_investigator_at_or_above_queue_low() {
     );
     let mut off = short(Some(0));
     assert!(tick(&mut off, 0).is_empty(), "0 starts none");
-    // Below it again once the queue empties.
     w.apply(&Event::PlanWritten {
         issue: IssueId::new("ankh", "1"),
         plan: Plan::default(),
@@ -1315,7 +1265,6 @@ fn investigated_ends_the_investigation_and_stops_it() {
     }
     assert_eq!(w.investigating(&watch()), None);
     assert_eq!(w.investigations[&watch()].ended_ms, Some(5));
-    // Nobody else may say so for it, and it may say so only once.
     let why = w.events(Some(&me), &done).expect_err("over");
     assert!(why.contains("is over"), "{why}");
     let mut w = short(None);
@@ -1407,7 +1356,6 @@ fn an_investigator_whose_terminal_never_started_gives_way_to_a_fresh_one_in_the_
         w.launch_investigator(&watch()).expect("launch").agent,
         AgentId::new("investigator-2")
     );
-    // Replayed from the log, the world says the same.
     let started = Event::AgentStarted {
         effort: None,
         brief: None,
@@ -1551,13 +1499,10 @@ fn file_takes_the_groups_last_milestone_by_default() {
         .filing(Some(&me), &file("ankh", "Wind the clock", Some("First")))
         .expect("a milestone the group takes");
     assert!(matches!(named, Effect::File { milestone: Some(m), .. } if m.0 == "First"));
-    // The command becomes no event of its own: the daemon files it and logs what
-    // the tracker answered.
     assert_eq!(
         w.events(Some(&me), &file("ankh", "Wind the clock", None)),
         Ok(vec![])
     );
-    // A group that names no milestone files with none.
     let mut every = World::replay(&[project("ankh", "city/ankh"), group(&[], None, None)]).0;
     tick(&mut every, 0);
     assert!(matches!(
@@ -1605,7 +1550,6 @@ fn the_investigator_may_link_an_issue_its_running_investigation_filed_and_no_oth
             on: IssueId::new("ankh", "1"),
         }])
     );
-    // An issue it did not file is the refiner's, the author's or a person's.
     let other = IssueId::new("ankh", "1");
     let refused = w
         .depending(
@@ -1620,10 +1564,8 @@ fn the_investigator_may_link_an_issue_its_running_investigation_filed_and_no_oth
         refused.contains("investigator-1 is the investigator of watch"),
         "{refused}"
     );
-    // Once its investigation is over, it links nothing.
     end(&mut w, 1);
     assert!(w.depending(Some(&me), &depend(&filed)).is_err());
-    // The link, once made, is the issue's dependency and kept with its time.
     w.apply(&Event::DependencyLinked {
         issue: filed.clone(),
         on: IssueId::new("ankh", "1"),
@@ -1684,7 +1626,6 @@ fn file_is_refused_for_a_person_and_for_another_agent() {
         stranger.contains("not an agent this daemon started"),
         "{stranger}"
     );
-    // An investigator whose investigation is over files no more.
     let mut over = w.clone();
     end(&mut over, 1);
     let ended = over
@@ -1735,7 +1676,6 @@ fn file_is_refused_for_an_open_issue_with_the_same_title() {
         .filing(Some(&me), &file("ankh", " ", None))
         .expect_err("no title");
     assert_eq!(empty, "an issue needs a title");
-    // An issue the loop closed after its merge is no duplicate.
     let mut w = w;
     close_by_loop(&mut w, "ankh", "1");
     assert!(w.filing(Some(&me), &file("ankh", "issue 1", None)).is_ok());
@@ -1793,18 +1733,12 @@ fn the_brief_lists_the_issues_a_person_closed() {
     assert_eq!(closed_list(&none), None, "{none}");
     assert!(!none.contains("a person closed"), "{none}");
 
-    // The tracker's order, not the keys': 3 is older than 12, whose key sorts
-    // first as text.
     close_by_person(&mut w, "ankh", "12", "Oil the gate", 30);
     close_by_person(&mut w, "ankh", "3", "Wind the clock", 20);
-    // Closed by the loop after verifying.
     titled(&mut w, "ankh", "4", "Sweep the yard", 40, false);
     close_by_loop(&mut w, "ankh", "4");
-    // A closed dependency the loop never saw open.
     titled(&mut w, "ankh", "5", "", 0, true);
-    // A project the group does not take.
     close_by_person(&mut w, "klatch", "6", "Roast the beans", 10);
-    // Closed and then reopened.
     close_by_person(&mut w, "ankh", "8", "Paint the door", 50);
     titled(&mut w, "ankh", "8", "Paint the door", 50, false);
 
@@ -1855,7 +1789,6 @@ fn the_brief_lists_a_persons_closes_in_the_groups_areas() {
         does: None,
         agents: Default::default(),
     });
-    // Listed whatever its milestone: these have none.
     close_by_person(&mut w, "guild", "2", "Count the purses", 1);
     close_by_person(&mut w, "klatch", "6", "Roast the beans", 2);
     let brief = brief_of(&w);
@@ -1882,14 +1815,12 @@ fn file_is_refused_for_an_issue_a_person_closed() {
         "ankh#3 was closed by a person with the title \"Wind the clock\"; do not file it again: a \
          person who wants it built reopens it"
     );
-    // The same title of an issue the loop closed after verifying it is filed.
     titled(&mut w, "ankh", "4", "Sweep the yard", 4, false);
     close_by_loop(&mut w, "ankh", "4");
     assert!(
         w.filing(Some(&me), &file("ankh", "Sweep the yard", None))
             .is_ok()
     );
-    // A close in another project says nothing about this one.
     close_by_person(&mut w, "klatch", "6", "Roast the beans", 6);
     assert!(
         w.filing(Some(&me), &file("ankh", "Roast the beans", None))
@@ -1945,7 +1876,6 @@ fn an_issue_closed_after_its_pull_request_merged_is_not_a_persons_close() {
     ] {
         w.apply(&e);
     }
-    // The pull request closed the issue as it merged, and the loop closed it.
     sync(&mut w, true);
     assert_eq!(w.issues[&issue].stage, Stage::Done);
     assert!(w.issues[&issue].closed_by_loop);
@@ -1958,8 +1888,6 @@ fn an_issue_closed_after_its_pull_request_merged_is_not_a_persons_close() {
             .is_ok()
     );
 
-    // Reopened and closed again in the tracker, it stays the loop's: a close
-    // of an issue the loop closed is not a person's no.
     sync(&mut w, false);
     sync(&mut w, true);
     let brief = brief_of(&w);
@@ -2014,9 +1942,6 @@ fn keep_rules(w: &mut World, texts: &[String]) {
 #[test]
 fn a_long_closed_list_leaves_the_kept_rules_their_room() {
     let mut w = investigating();
-    // 110 KB of titles. The tracker's order runs against the keys'.
-    // Each is a copy of one a person closed, since 2,200 syncs would take
-    // seconds.
     close_by_person(&mut w, "ankh", "3", "Wind the clock", 3);
     let one = w.issues.remove(&ankh_issue("3")).expect("closed");
     let entries: Vec<String> = (0..1100)
@@ -2036,8 +1961,6 @@ fn a_long_closed_list_leaves_the_kept_rules_their_room() {
             .map(|n| format!("{:x<bytes$}", format!("Prefer rule {n:02} ")))
             .collect()
     };
-    // A brief cuts a rule by its characters, so one of 2 KB in 692 of them is
-    // printed whole.
     let wide: Vec<String> = (1..=20)
         .map(|n| format!("Prefer rule {n:02}{}", "\u{2713}".repeat(678)))
         .collect();
@@ -2071,8 +1994,6 @@ fn a_long_closed_list_leaves_the_kept_rules_their_room() {
             assert!(!brief.contains(left), "{case}: {left}");
         }
 
-        // The first entries that fit, each whole, and then the line counting
-        // the others.
         let listed = closed_list(&brief).expect("the list");
         let n = listed.len();
         assert!(n > 0 && n < entries.len(), "{case}: {n} listed");
@@ -2089,7 +2010,6 @@ fn a_long_closed_list_leaves_the_kept_rules_their_room() {
             entries.len() - n
         );
         assert_eq!(next, Some(left.as_str()), "{case}");
-        // No room for another entry is left unused.
         assert!(
             brief.len() + entries[n].len() >= crate::fit::LIMIT,
             "{case}: {} bytes",
@@ -2204,7 +2124,6 @@ fn a_projects_investigate_lines_end_up_in_the_brief() {
 #[test]
 fn utc_writes_a_date_and_time() {
     assert_eq!(utc(0), "1970-01-01 00:00 UTC");
-    // 27 November 2026, 13:05 UTC.
     assert_eq!(utc(1_795_784_700_000), "2026-11-27 13:05 UTC");
     assert_eq!(utc(951_825_600_000), "2000-02-29 12:00 UTC");
 }
@@ -2216,8 +2135,6 @@ fn no_investigation_or_investigator_starts_while_the_daemon_is_held() {
     assert_eq!(w.investigation_events(0, true), [], "none starts");
     assert!(tick(&mut w, 0).is_empty());
 
-    // One running when the hold came finishes: nothing reminds its
-    // investigator, and it still ends.
     w.apply(&Event::Resumed);
     let launch = next(&mut w, 0);
     w.apply(&Event::Held);
@@ -2231,11 +2148,8 @@ fn no_investigation_or_investigator_starts_while_the_daemon_is_held() {
         "it ends"
     );
 
-    // An investigation whose investigator never started gets one only once
-    // the daemon is resumed.
     let mut w = short(None);
     for event in w.investigation_events(0, true) {
-        // Its start is lost: the Investigate effect is not carried out.
         w.apply(&event);
     }
     w.apply(&Event::Held);

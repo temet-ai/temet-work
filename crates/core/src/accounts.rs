@@ -1,17 +1,6 @@
-//! Accounts kept in separate config folders (temet-work#215). The machine file
-//! declares each account (`[[account]]`): a name, a runtime, a machine and the
-//! folder the runtime keeps that sign-in in ([`crate::model::AccountFolder`]).
-//! The `account` setting lists the accounts an agent may start under, in order,
-//! at every level of the settings chain and for one runtime as
-//! `account.<runtime>`. An agent starts under the first listed account of its
-//! runtime on its machine whose usage limit has not been reached
-//! ([`crate::limit`]); with every one of them limited it waits, and starts on
-//! the first that opens. With no list, or none that fits, it starts with the
-//! daemon's own sign-in, as before accounts.
-//!
-//! The core names no variable: the brief carries the account's name and folder
-//! ([`crate::launch::Launch::account`]), and the part that makes programs puts
-//! the folder in the variable its runtime reads.
+//! Accounts kept in separate config folders, and which one an agent starts
+//! under: the first account the `account` setting lists for its runtime and
+//! machine whose usage limit has not been reached.
 
 use crate::ids::MachineId;
 use crate::model::{Account, Agent, AgentAccount, Role};
@@ -53,9 +42,8 @@ pub enum Pick {
 
 impl World {
     /// The accounts the `account` setting lists for an agent of `role` that
-    /// runs `runtime`, over `scope`'s chain: at each level, nearest first,
-    /// `account.<runtime>` before `account`, and within each the role's own
-    /// value before the one for every role. `None` when no level sets one.
+    /// runs `runtime`, over `scope`'s chain, nearest level first. `None` when
+    /// no level sets one.
     pub fn account_list(&self, scope: &Scope, role: Role, runtime: &str) -> Option<Vec<String>> {
         let own = format!("{ACCOUNT}.{runtime}");
         self.chain(scope).into_iter().find_map(|(_, at)| {
@@ -69,9 +57,8 @@ impl World {
     }
 
     /// The account an agent of `role` at `scope` that runs `runtime` on
-    /// `machine` starts under: of the accounts [`World::account_list`] gives,
-    /// those the machine file declares for that runtime and machine, the first
-    /// not limited ([`World::limits`]).
+    /// `machine` starts under: the first account [`World::account_list`] gives
+    /// that the machine file declares for them and that is not limited.
     pub fn account_pick(
         &self,
         scope: &Scope,

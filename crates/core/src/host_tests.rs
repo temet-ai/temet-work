@@ -159,7 +159,6 @@ fn each_event_is_applied_at_the_time_it_is_logged_with() {
     let issue = IssueId::new("ankh", "1");
     h.handle(5_000, synced("1")).expect("handle");
     assert_eq!(h.world().updated.at(&issue), Some(5_000));
-    // The same again changes nothing, so the time stays.
     h.handle(7_000, synced("1")).expect("handle");
     assert_eq!(h.world().updated.at(&issue), Some(5_000));
     let renamed = Event::IssueSynced {
@@ -219,8 +218,6 @@ fn each_round_the_parts_addresses_are_put_in_the_world_and_the_first_part_wins()
     ];
     let mut h = host(parts);
     let ankh = ProjectId::new("ankh");
-    // The project came from the configuration after the host started: the next
-    // round has it.
     assert!(!h.world().addresses.contains_key(&ankh));
     h.advance(0).expect("tick");
     assert_eq!(
@@ -243,7 +240,6 @@ fn a_synced_issue_starts_a_refiner_through_the_parts_and_logs_it() {
         .get(&AgentId::new("refiner-1"))
         .expect("refiner-1");
     assert_eq!(agent.issue, Some(IssueId::new("ankh", "1")));
-    // A reader with no `machine` setting runs on this machine.
     assert_eq!(agent.machine, MachineId::new(crate::world::LOCAL));
     assert!(h.problems().is_empty(), "{:?}", h.problems());
     let logged = logged(&h);
@@ -286,7 +282,6 @@ fn a_tick_starts_one_investigator_for_a_group_short_of_work_and_logs_its_start_a
         ],
         "one start, the second tick none"
     );
-    // Its word ends the investigation at once, stamped with the host's clock.
     h.handle(
         3_000,
         Event::Investigated {
@@ -571,8 +566,6 @@ fn stop_problem_goes_when_the_agent_ends() {
         Box::new(Terms::default()),
         Box::new(unstoppable),
     ]);
-    // refiner-1's stop after its plan fails, and author-1's after a person
-    // closes the issue in its tracker.
     feed(&mut h, [synced("1"), planned(&ankh_one())]);
     feed(
         &mut h,
@@ -590,13 +583,10 @@ fn stop_problem_goes_when_the_agent_ends() {
     assert_eq!(line(&h, "author-1"), timed_out);
     assert_eq!(line(&h, "refiner-1"), timed_out);
 
-    // A tick asks for both stops again; both fail, and both lines stay.
     h.advance(2).expect("tick");
     assert_eq!(line(&h, "author-1"), timed_out);
     assert_eq!(line(&h, "refiner-1"), timed_out);
 
-    // The next poll reports author-1 ended, with no stop of it carried out:
-    // its line goes, and refiner-1's, which still runs, stays.
     let tried = stops.lock().expect("stops").len();
     h.advance(3).expect("tick");
     assert_eq!(line(&h, "author-1"), None, "{:?}", h.problems());
@@ -651,7 +641,6 @@ fn an_unassigned_agents_failing_stop_is_asked_each_round_and_listed_until_it_end
     let line = |h: &Host| h.problems().get("stop author-1").cloned();
     assert_eq!(line(&h), Some("the request timed out".to_string()));
 
-    // The next round asks for its stop again and starts no other author.
     h.advance(2).expect("tick");
     assert_eq!(line(&h), Some("the request timed out".to_string()));
     let asked = |author: &AgentId| {
@@ -669,8 +658,6 @@ fn an_unassigned_agents_failing_stop_is_asked_each_round_and_listed_until_it_end
     );
     assert!(!h.world().agents.contains_key(&AgentId::new("author-2")));
 
-    // Once it has ended its line goes, and a fresh author starts in the
-    // issue's folder, with none of `starts` used.
     h.advance(3).expect("tick");
     assert_eq!(line(&h), None, "{:?}", h.problems());
     assert!(!h.world().agents[&author].ended_waited_on);
@@ -900,9 +887,6 @@ fn a_command_whose_work_is_lost_with_a_reload_is_answered_with_why() {
     let Performed::Later(ticket) = h.perform(1, &close).expect("perform") else {
         panic!("waits on work");
     };
-    // The batch was not kept: the daemon starts again from what was, and the
-    // work it decided on is settled as lost, never run.
-    // The refiner's start and the close.
     let jobs = h.reload(World::from_loaded(h.world().objects(), BTreeMap::new()));
     assert_eq!(jobs.len(), 2);
     let why = "the work of slow was not started, because the store did not keep the change it \
@@ -946,7 +930,6 @@ fn work_that_fails_lists_its_effect_as_a_problem_until_it_is_done() {
     let close = |key: &str| Effect::Close {
         issue: IssueId::new("ankh", key),
     };
-    // Offered by the loop, not a command: what fails is listed.
     let (part, outcome) = h.offer(&close("13"), 0);
     let mut stack = Vec::new();
     h.take(
@@ -1053,7 +1036,6 @@ fn a_project_file_that_was_not_applied_is_listed_until_one_is() {
     let key = "ankh's .temet-work/config.toml at bad222222222";
     let line = h.problems().get(key).cloned().expect("listed");
     assert!(line.ends_with("; every key keeps its default"), "{line}");
-    // Status and the view list it under Problems, as they list a given-up issue.
     let status = crate::text::text(h.world(), h.problems());
     assert!(
         status.contains(&format!("Problems\n  {key}: {line}\n")),
@@ -1061,7 +1043,6 @@ fn a_project_file_that_was_not_applied_is_listed_until_one_is() {
     );
     let view = crate::view::View::new(h.world(), h.problems());
     assert_eq!(view.problems.get(key), Some(&line));
-    // A later file that does not parse either takes its place, at its commit.
     h.handle(3, read("bad3333333333333", "[merge]\nhow = \"fast\"\n"))
         .expect("logged");
     h.advance(4).expect("advanced");
@@ -1071,7 +1052,6 @@ fn a_project_file_that_was_not_applied_is_listed_until_one_is() {
         .filter(|k| crate::files::of_a_project_file(k))
         .collect();
     assert_eq!(listed, ["ankh's .temet-work/config.toml at bad333333333"]);
-    // A file that is applied takes the line away.
     h.handle(5, read("c0ffee55555555", "[checks]\nci = false\n"))
         .expect("logged");
     h.advance(6).expect("advanced");
@@ -1486,7 +1466,6 @@ fn a_problem_line_that_appears_gives_one_notice_and_one_that_stays_none() {
     set(Some("the tracker cannot be reached"));
     h.advance(13).expect("advance");
     assert_eq!(told(), 2, "a line that came back after it was cleared");
-    // The delivering part's own problem never gives a notice.
     *bell.problem.lock().expect("problem") = Some("notify env:HOOK: status 500".into());
     h.advance(14).expect("advance");
     assert_eq!(told(), 2);
@@ -1521,7 +1500,6 @@ fn an_issue_that_starts_waiting_on_a_person_to_merge_gives_one_notice() {
             by: "person".into(),
         },
     );
-    // The author names pull request 57; the daemon does not merge it.
     for e in &mut events {
         if let Event::PullRequestReady { pulls, .. } = e {
             pulls.insert(ProjectId::new("ankh"), "57".into());
@@ -1550,7 +1528,6 @@ fn an_issue_that_starts_waiting_on_a_person_to_merge_gives_one_notice() {
             number: "57".into(),
         }]
     );
-    // Further batches while it waits tell nothing more; the merge is a stage change.
     h.advance(1_000).expect("advance");
     h.handle(2_000, merged).expect("merged");
     assert_eq!(waits(&bell.told()).len(), 1);
@@ -1595,7 +1572,6 @@ fn a_machine_below_its_disk_limit_is_listed_under_problems_until_it_has_room_aga
     *free.lock().expect("lock") = 25 * crate::disk::GB;
     h.advance(2).expect("tick");
     assert_eq!(h.problems().get("disk on local"), None);
-    // A machine with no limit is never listed, however full.
     *free.lock().expect("lock") = 0;
     h.set_disk_limits(BTreeMap::new());
     h.advance(3).expect("tick");

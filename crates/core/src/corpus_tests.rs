@@ -63,7 +63,6 @@ fn a_manifest_adds_its_files_in_tokens_rounded_up_per_file() {
             why: None,
         }),
     };
-    // 5 bytes make 2 tokens, 4 make 1, 1 makes 1.
     assert_eq!(corpus.tokens(), 4);
 }
 
@@ -78,7 +77,6 @@ fn unkept_leaves_out_what_the_world_marks_and_what_is_not_kept() {
     w.keep_text_mark(&project, &known.key(), 1, 1);
     let all = [known, new.clone(), binary, new.clone()];
     assert_eq!(unkept(&w, &project, &all), vec![&new]);
-    // Another project marks nothing of this one's.
     assert_eq!(unkept(&w, &ProjectId::new("quirm"), &all).len(), 2);
 }
 

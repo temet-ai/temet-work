@@ -1,9 +1,6 @@
 //! What this daemon may write and decide when several daemons share one
-//! store. Every daemon applies every event of the projects it works on, its
-//! own and the others', so their worlds agree; each writes the rows of the
-//! streams it holds, and decides only for those: it starts agents, merges and
-//! investigations only under its own claims. Nothing here changes what an
-//! event does to the world, only what comes out of the loop.
+//! store: each writes the rows of the streams it holds, and starts agents,
+//! merges and investigations only under its own claims.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -13,11 +10,9 @@ use crate::objects::{Object, ObjectKey};
 use crate::stream::Stream;
 use crate::world::World;
 
-/// The claims this daemon holds, as its store last granted or renewed them,
-/// and what pauses its work. The daemon puts it in the world
-/// ([`crate::Host::set_claims`]); it is not built from events and not kept.
-/// A world without it is a lone daemon's, which writes and decides
-/// everything.
+/// The claims this daemon holds, as its store last granted or renewed them, and what pauses its
+/// work. It is not built from events and not stored. A world without it is a lone daemon's,
+/// which writes and decides everything.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Claims {
     /// The name this daemon goes by in the store, which the ids of the agents
@@ -43,10 +38,7 @@ pub struct Claims {
 
 impl Claims {
     /// Whether this daemon writes the events and rows of `stream`: it holds
-    /// it, or no other daemon does and it holds what covers it. The holder of
-    /// the global stream covers a project no daemon holds, as a new one its
-    /// configuration adds, and a project's holder covers its issues no daemon
-    /// holds, as a new one its tracker brings, until the claimer takes them.
+    /// it, or no other daemon does and it holds what covers it.
     pub fn writes(&self, stream: &Stream) -> bool {
         let free = |s: &Stream| !self.others.contains_key(s);
         let project = |p: &ProjectId| {
@@ -105,8 +97,7 @@ impl World {
 
     /// Whether this daemon carries `effect` out: one about an issue only under
     /// that issue's claim, one about a group under the global claim, and
-    /// worktree upkeep under its project's. A notice, a note and a released
-    /// folder follow from this daemon's own events, and always go.
+    /// worktree upkeep under its project's.
     pub fn acts_on(&self, effect: &Effect) -> bool {
         if self.claims.is_none() {
             return true;
@@ -130,7 +121,6 @@ impl World {
             Effect::RemoveWorktree { project, .. } | Effect::RemoveReaders { project, .. } => {
                 self.decides(&Stream::Project(project.clone()))
             }
-            // Its sync goes on its project's stream.
             Effect::ReadIssue { issue } => self.writes(&Stream::Project(issue.project.clone())),
             Effect::SwitchBack { machine, path } => self.decides(
                 &self
@@ -139,13 +129,10 @@ impl World {
                     .find(|f| &f.machine == machine && &f.path == path)
                     .map_or(Stream::Global, |f| Stream::Project(f.project.clone())),
             ),
-            // A step's manifest is read under the claim of its issue; an agent's
-            // follows the start this daemon decided on, as do the reads it leads to.
             Effect::ReadCorpus { ask } => match &ask.subject {
                 crate::corpus::Subject::Step { issue: i, .. } => issue(i),
                 crate::corpus::Subject::Agent { .. } => true,
             },
-            // A program to run follows a start this daemon already decided on.
             Effect::Run { .. }
             | Effect::ReadConfig { .. }
             | Effect::ReadWork { .. }
@@ -156,23 +143,15 @@ impl World {
         }
     }
 
-    /// The stream of `agent`'s issue, or the global stream for one on none,
-    /// as an investigator, or one the world does not know.
     /// Whether this daemon looks after `agent`: nudges it, stops it and
-    /// continues it after a usage limit. Only the daemon that decides for its
-    /// issue does, or for the global stream when it has none.
+    /// continues it after a usage limit.
     pub fn looks_after(&self, agent: &crate::ids::AgentId) -> bool {
         self.decides(&self.agent_stream(agent))
     }
 
     /// The stops this daemon owes for agents it started on a stream another
     /// daemon now holds: an issue's agents once that issue's claim moved, and
-    /// those on no issue once the global claim did. The new holder starts its
-    /// own, so these must not run beside them. A daemon learns that a claim
-    /// moved from a commit the store refused, a renewal that no longer holds
-    /// it, or its first claims after a start; a pause keeps every claim and
-    /// stops nothing. Each is offered to the parts past [`World::acts_on`],
-    /// which leaves a stream to its holder ([`crate::Host::recover`]).
+    /// those on no issue once the global claim did.
     pub fn let_go(&self) -> Vec<Effect> {
         let Some(claims) = &self.claims else {
             return Vec::new();
@@ -199,6 +178,8 @@ impl World {
                 .is_some_and(|n| n.parse::<u64>().is_ok())
     }
 
+    /// The stream of `agent`'s issue, or the global stream for one on none,
+    /// as an investigator, or one the world does not know.
     fn agent_stream(&self, agent: &crate::ids::AgentId) -> Stream {
         self.agents
             .get(agent)
@@ -206,11 +187,9 @@ impl World {
             .map_or(Stream::Global, Stream::Issue)
     }
 
-    /// The stream whose holder writes the row of `key`: an issue's own rows,
-    /// its agents', notes and decisions under the issue; a project's own rows
-    /// and its folders under the project; the rest under the global stream.
-    /// `object` is the row's value, which names the issue of an agent or a
-    /// decision the world may no longer hold.
+    /// The stream whose holder writes the row of `key`: an issue's rows under the issue, a
+    /// project's under the project, the rest under the global stream. `object` is the row's value,
+    /// naming the issue of an agent or decision the world may no longer hold.
     pub fn owner(&self, key: &ObjectKey, object: Option<&Object>) -> Stream {
         let issue = |i: &IssueId| Stream::Issue(i.clone());
         let project = |p: &ProjectId| Stream::Project(p.clone());
@@ -262,8 +241,6 @@ impl World {
                     .get(f)
                     .map_or(Stream::Global, |x| project(&x.project)),
             },
-            // An experiment's outcome is written with its end, in the global
-            // stream.
             ObjectKey::Decision(d) => {
                 let of = |x: &crate::model::Decision| match x.kind {
                     crate::model::DecisionKind::Experiment { .. } => Stream::Global,

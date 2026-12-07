@@ -1,31 +1,6 @@
-//! Experiments (temet-work#390): a change is tried on a share of one
-//! project's new issues, and kept or reverted by how those issues score
-//! against the rest ([`crate::scores`]).
-//!
-//! An experiment names a [`Variant`], the share of new issues that get it,
-//! the score it is judged by and in which direction, how many issues each arm
-//! needs, and a budget. An issue joins when it first starts at or after the
-//! experiment began, by wall-clock milliseconds ([`World::first_start_ms`]).
-//! Its arm is a hash of the experiment's and the issue's ids
-//! ([`arm_for`]), and the host logs it as [`Event::ExperimentAssigned`]: the
-//! apply records the logged arm and never works it out again, so a replay of
-//! the log, and a restart from stored rows, give the same members and arms.
-//!
-//! The variant reaches an issue through the settings chain, at a level of its
-//! own between the task and the milestone ([`crate::settings::Level::Experiment`]):
-//! a person's or a plan's value for the issue still wins.
-//!
-//! The judgement needs #387's per-issue scores, which are a fold over the
-//! whole log ([`crate::scores::Scorer`]). The core says which experiments are
-//! due ([`World::experiments_due`]); the daemon folds the stored log and hands
-//! the scores to [`World::experiment_end`], whose [`Event::ExperimentEnded`]
-//! carries every value it judged by, so a replay applies the logged result.
-//! The end is recorded as a decision a person can overturn
-//! ([`DecisionKind::Experiment`]), in the global stream.
-//!
-//! A rule on trial ([`crate::trial`]) is the other kind of experiment: its
-//! rule is the variant, its state stays in [`crate::model::Rule::trial`], it
-//! is listed as `rule-N`, and its end records the same decision.
+//! Experiments: a change is tried on a share of one project's new issues, and
+//! kept or reverted by how those issues score against the rest, its end a
+//! decision a person can overturn.
 
 use std::collections::BTreeMap;
 
@@ -56,7 +31,7 @@ pub enum Variant {
         /// The text, at most [`crate::model::WORKFLOW_BYTES`].
         text: String,
     },
-    /// A corpus variant the machine file declares (temet-work#393), named for
+    /// A corpus variant the machine file declares, named for
     /// a role as the `variant` setting names one.
     Corpus {
         /// The role.
@@ -218,9 +193,8 @@ impl Better {
     }
 }
 
-/// What an experiment is judged by: one of #387's per-issue score keys
-/// ([`crate::scores::ISSUE_KEYS`]), and which way it is better. Kept on the
-/// experiment, so a later change to the scores changes no running judgement.
+/// What an experiment is judged by: one of the per-issue score keys
+/// ([`crate::scores::ISSUE_KEYS`]), and which way it is better.
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Judge {
     /// The score key.
@@ -249,7 +223,7 @@ pub struct Budget {
 pub enum Origin {
     /// A person, by name.
     Person(String),
-    /// A gate (temet-work#394), by the id of the record that started it.
+    /// A gate, by the id of the record that started it.
     Gate(String),
 }
 
@@ -361,11 +335,8 @@ pub struct Experiment {
     /// Its members, in the order they joined, each with its logged arm.
     #[serde(default)]
     pub members: Vec<Member>,
-    /// What its members' agents have cost while it ran, in cents: the cents
-    /// each one added, counted as its [`Event::AgentUsed`] is applied (or as
-    /// its issue joins, for one that reported before). Kept with the
-    /// experiment, so a restart that loads no ended agent of a done issue
-    /// still knows when the budget's spend is reached.
+    /// What its members' agents have cost while it ran, in cents, counted as
+    /// each [`Event::AgentUsed`] is applied.
     #[serde(default)]
     pub spent_cents: u64,
     /// Where it is.
@@ -499,10 +470,8 @@ impl World {
     }
 
     /// When `issue` first started, in milliseconds since 1970: the earlier of
-    /// its first agent's start ([`crate::model::Start::at_ms`], when known)
-    /// and its first step's. None for an issue that has not started; an issue
-    /// started by an agent before this build, with no step, counts as started
-    /// at 0.
+    /// its first agent's start and its first step's. None for an issue that has
+    /// not started.
     pub fn first_start_ms(&self, issue: &IssueId) -> Option<u64> {
         let i = self.issues.get(issue)?;
         let agent = i.started_by.as_ref().map(|s| s.at_ms);
@@ -519,14 +488,9 @@ impl World {
         }
     }
 
-    /// The experiment whose variant reaches `issue`, and the variant: while it
-    /// runs, a member of its variant arm, and an open issue of its project
-    /// that has not started, or started since it began and is not assigned
-    /// yet, whose [`arm_for`] is the variant; once it ends
-    /// kept, its variant-arm members and every open issue of its project in no
-    /// arm whose first start is none or at or after it began; once it ends
-    /// reverted, its variant-arm members only. Members keep their arm. Among
-    /// several, the newest wins.
+    /// The experiment whose variant reaches `issue`, and the variant: a member of its variant arm;
+    /// while it runs, an unassigned open issue not started, or started since it began, whose
+    /// [`arm_for`] is the variant; once kept, its project's open issues in no arm. Newest wins.
     pub fn experiment_for(&self, issue: &IssueId) -> Option<(&Experiment, &Variant)> {
         let i = self.issues.get(issue)?;
         self.experiments
@@ -539,8 +503,6 @@ impl World {
                 None => {
                     let first = self.first_start_ms(issue);
                     match e.state {
-                        // Not yet assigned: read by the same hash the
-                        // assignment will log.
                         State::Running => {
                             first.is_none_or(|t| t >= e.started_ms)
                                 && arm_for(e.id, issue, e.share) == Arm::Variant
@@ -553,10 +515,8 @@ impl World {
             .map(|e| (e, &e.variant))
     }
 
-    /// What the experiments page reads of this world, and nothing else: the
-    /// experiments, the rules, the experiments' decisions and their members'
-    /// and the rule trials' issues ([`crate::text::experiments_page`]). A
-    /// reader that answers away from the loop takes this, not the world.
+    /// What the experiments page reads of this world, and nothing else
+    /// ([`crate::text::experiments_page`]).
     pub fn experiments_part(&self) -> World {
         let mut issues: Vec<&IssueId> = self
             .experiments
@@ -647,12 +607,9 @@ impl World {
         }
     }
 
-    /// The event that starts an experiment, or why it cannot start: the share
-    /// is 1 to 99, the score is one of #387's per-issue keys, each arm takes
-    /// at least [`LEAST_SIZE`], the variant is well formed, the project is
-    /// known, and no other experiment runs over its issues. A brief, corpus or
-    /// agent variant needs a group that takes the project: only agents the
-    /// loop starts read them.
+    /// The event that starts an experiment, or why it cannot: the share must be 1
+    /// to 99, the score a per-issue key, each arm at least [`LEAST_SIZE`], the variant
+    /// well formed, the project known, and no other experiment running over it.
     pub(crate) fn experiment_start(&self, start: &Start) -> Result<Event, String> {
         if !(1..=99).contains(&start.share) {
             return Err(format!(
@@ -723,7 +680,6 @@ impl World {
             effort,
         } = &start.variant
         {
-            // Each is checked as a person's `set` of that key for the role is.
             for (key, _) in [("runtime", runtime), ("model", model), ("effort", effort)] {
                 crate::settings::check_role(key, &format!("the {} variant", role.name()))?;
             }
@@ -776,11 +732,8 @@ impl World {
     }
 
     /// What the host logs for experiments after each batch: an
-    /// [`Event::ExperimentAssigned`] for each issue of a running experiment's
-    /// project that first started at or after it began and is no member yet,
-    /// then the end of each rule trial whose issues have all merged
-    /// ([`World::trial_events`]), each followed by the decision that records
-    /// it. A split experiment ends through [`World::experiment_end`].
+    /// [`Event::ExperimentAssigned`] for each new member, then the end of each
+    /// rule trial whose issues have all merged ([`World::trial_events`]).
     pub fn experiment_events(&self) -> Vec<Event> {
         let mut out = Vec::new();
         for e in self
@@ -872,8 +825,6 @@ impl World {
 
     /// The running experiments that may end now: each arm's first `size`
     /// members are done, or what their members cost has reached the budget.
-    /// The daemon that decides the global stream folds the log for them and
-    /// passes the scores to [`World::experiment_end`].
     pub fn experiments_due(&self) -> Vec<ExperimentId> {
         self.experiments
             .values()
@@ -886,14 +837,9 @@ impl World {
             .collect()
     }
 
-    /// The end of experiment `id` from #387's per-issue `scores`: its
+    /// The end of experiment `id` from the per-issue `scores`: its
     /// [`Event::ExperimentEnded`] and the [`Event::DecisionMade`] that records
-    /// it, or nothing when it is not due by them. With each arm's first `size`
-    /// members done, the variant is kept when the 95% interval of the
-    /// improvement on the score lies above zero and its mean cost per issue is
-    /// within the budget's percent of the control's; else reverted, with why.
-    /// Before that, it ends reverted when its members' cost reaches the
-    /// budget's spend.
+    /// it, or nothing when it is not due by them.
     pub fn experiment_end(&self, id: ExperimentId, scores: &[IssueScore]) -> Vec<Event> {
         let Some(e) = self
             .experiments

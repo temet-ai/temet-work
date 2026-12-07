@@ -1,4 +1,4 @@
-//! Several daemons on one store (#312): each applies every event, writes the
+//! Several daemons on one store: each applies every event, writes the
 //! rows of the streams it holds, and starts agents only for its own issues.
 
 use super::*;
@@ -102,8 +102,6 @@ fn an_event_on_another_daemons_issue_is_left_to_it_but_its_projects_sync_is_not(
     )
     .unwrap();
     assert!(h.logged().is_empty(), "lancre writes watch#13");
-    // The project's claimant reads its tracker, so the sync of an issue
-    // lancre holds is ankh's to write, as is a new issue's.
     h.handle(NOW, synced(watch("13"), 9)).unwrap();
     h.handle(NOW, synced(watch("14"), 9)).unwrap();
     assert_eq!(h.logged().len(), 2);

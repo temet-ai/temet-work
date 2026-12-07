@@ -1,5 +1,5 @@
-//! Experiments (#390): a change tried on a share of one project's new issues,
-//! kept or reverted by #387's scores, its outcome a decision a person can
+//! Experiments: a change tried on a share of one project's new issues,
+//! kept or reverted by their scores, its outcome a decision a person can
 //! overturn; a rule trial is one kind.
 
 use super::*;
@@ -283,7 +283,7 @@ impl Run {
         }
     }
 
-    /// #387's per-issue scores, folded from this run's log.
+    /// The per-issue scores, folded from this run's log.
     fn scores(&self) -> Vec<crate::scores::IssueScore> {
         let mut s = Scorer::new(Default::default());
         for (at, e) in &self.log {
@@ -359,7 +359,6 @@ fn with_cost(arm: [(u8, Option<u64>); 5], cents: Option<u64>) -> [(u8, Option<u6
 #[test]
 fn assignment_is_the_same_on_a_replay_of_the_log() {
     let mut run = Run::new();
-    // Started before the experiment began: it never joins.
     let early = watch("1");
     run.sync(&early);
     run.start(Role::Refiner, &early);
@@ -389,11 +388,9 @@ fn assignment_is_the_same_on_a_replay_of_the_log() {
     assert_eq!(run.w.experiments[&id].arm_of(&early), None);
     assert!(run.pass().is_empty(), "each is assigned once");
 
-    // A replay of the log gives the same experiments.
     let (replayed, _) = World::default().replay_at(run.log.iter().map(|(t, e)| (*t, e)));
     assert_eq!(replayed.experiments, run.w.experiments);
 
-    // A log that names the other arm replays to the logged arm.
     let flipped = &issues[0];
     let other = match arm_for(id, flipped, 50) {
         Arm::Control => Arm::Variant,
@@ -424,7 +421,6 @@ fn assignment_is_the_same_on_a_replay_of_the_log() {
         "the variant follows the logged arm"
     );
 
-    // A restart from stored rows logs an assignment a start left missing.
     let late = watch("30");
     run.sync(&late);
     run.start(Role::Refiner, &late);
@@ -438,9 +434,6 @@ fn assignment_is_the_same_on_a_replay_of_the_log() {
         }]
     );
 
-    // Two clocks: a start with a larger applied count from another daemon but
-    // an earlier time does not join; one with a smaller count and a later
-    // time does.
     let (a, b) = (watch("40"), watch("41"));
     for (i, at, at_ms) in [(&a, 1_000_000, started - 1), (&b, 1, started + 1)] {
         restarted.apply(&Event::IssueSynced {
@@ -472,7 +465,6 @@ fn assignment_is_the_same_on_a_replay_of_the_log() {
 
 #[test]
 fn an_experiment_past_its_issue_count_keeps_a_variant_above_zero_and_reverts_one_spanning_zero() {
-    // Above zero: kept, and an unstarted issue gets the variant's brief.
     let mut run = Run::new();
     let id = run.experiment(start(brief_variant())).expect("started");
     let end = judged(&mut run, id, WORSE, BETTER);
@@ -495,7 +487,6 @@ fn an_experiment_past_its_issue_count_keeps_a_variant_above_zero_and_reverts_one
     );
     assert!(!run.brief(&fresh).contains(OWN_BRIEF));
 
-    // Spanning zero: reverted, and an unstarted issue gets the project's own.
     let mut run = Run::new();
     let id = run.experiment(start(brief_variant())).expect("started");
     let end = judged(&mut run, id, MIXED_A, MIXED_B);
@@ -512,7 +503,6 @@ fn an_experiment_past_its_issue_count_keeps_a_variant_above_zero_and_reverts_one
     );
     assert!(!run.brief(&fresh).contains(BRIEF));
 
-    // An arm with too few scored members reverts, with why.
     let mut run = Run::new();
     let mut s = start(brief_variant());
     s.judge.score = "corrections".into();
@@ -526,8 +516,6 @@ fn an_experiment_past_its_issue_count_keeps_a_variant_above_zero_and_reverts_one
 
 #[test]
 fn a_persons_overturn_of_the_outcome_restores_the_other_setup() {
-    // A reverted stages experiment, overturned: unstarted issues get the
-    // variant's stages; members keep their arm.
     let mut run = Run::new();
     let id = run
         .experiment(start(Variant::Stages { stages: stages() }))
@@ -567,7 +555,6 @@ fn a_persons_overturn_of_the_outcome_restores_the_other_setup() {
         "no overturn on the member issue"
     );
 
-    // A kept brief experiment, overturned: unstarted issues get the control's.
     let mut run = Run::new();
     let id = run.experiment(start(brief_variant())).expect("started");
     judged(&mut run, id, WORSE, BETTER);
@@ -613,7 +600,6 @@ fn an_experiment_decision_is_in_the_global_stream() {
             .owner(&crate::objects::ObjectKey::Decision(decision), None),
         Stream::Global
     );
-    // A ruling on the same issue stays in the issue's stream.
     let ruling = Decision {
         id: DecisionId(99),
         issue: member.clone(),
@@ -687,7 +673,6 @@ fn on_trial(run: &mut Run) {
 
 #[test]
 fn an_existing_rule_trial_runs_as_an_experiment() {
-    // (a) The same end as before, and its decision.
     let mut run = Run::new();
     on_trial(&mut run);
     run.through(&watch("3"), 0, None);
@@ -718,8 +703,6 @@ fn an_existing_rule_trial_runs_as_an_experiment() {
     );
     assert!(page.contains("outcome decision"), "{page}");
 
-    // A person overturns the kept outcome to revert: an unstarted issue no
-    // longer gets the rule, and the overturn proposes no rule.
     let fresh = watch("9");
     run.sync(&fresh);
     let has_rule = |w: &World| {
@@ -748,8 +731,6 @@ fn an_existing_rule_trial_runs_as_an_experiment() {
     assert!(rule.trial.as_ref().is_some_and(|t| t.answered));
     assert!(!has_rule(&run.w), "a reverted rule does not");
 
-    // (b) A rule on trial in stored rows, with no experiment objects, loads
-    // and ends with the same result.
     let mut run = Run::new();
     on_trial(&mut run);
     run.w = World::from_loaded(run.w.objects(), Default::default());
@@ -799,13 +780,11 @@ fn one_experiment_at_a_time_over_a_projects_issues() {
 #[test]
 fn a_variant_over_its_budget_is_reverted() {
     let budgeted = |run: &mut Run| {
-        // A done issue with a cost, so a cost limit can be judged.
         run.through(&watch("1"), 0, Some(100));
         let mut s = start(brief_variant());
         s.budget.cost_percent = Some(120);
         run.experiment(s).expect("started")
     };
-    // Over: reverted with why.
     let mut run = Run::new();
     let id = budgeted(&mut run);
     let end = judged(
@@ -820,7 +799,6 @@ fn a_variant_over_its_budget_is_reverted() {
     );
     let page = crate::text::experiments_page(&run.w, None);
     assert!(page.contains("over 120%"), "{page}");
-    // Within: kept.
     let mut run = Run::new();
     let id = budgeted(&mut run);
     let end = judged(
@@ -833,7 +811,6 @@ fn a_variant_over_its_budget_is_reverted() {
         matches!(&end[0], Event::ExperimentEnded { result, .. } if result.kept),
         "{end:?}"
     );
-    // An arm with no cost fails.
     let mut run = Run::new();
     let id = budgeted(&mut run);
     let end = judged(&mut run, id, with_cost(WORSE, Some(100)), BETTER);
@@ -841,7 +818,6 @@ fn a_variant_over_its_budget_is_reverted() {
         matches!(&end[0], Event::ExperimentEnded { result, .. } if result.why == "no cost recorded for the variant arm"),
         "{end:?}"
     );
-    // Refused at start while no done issue has a cost.
     let mut run = Run::new();
     let mut s = start(brief_variant());
     s.budget.cost_percent = Some(120);
@@ -864,8 +840,6 @@ fn an_experiment_whose_spent_cost_reaches_its_budget_assigns_no_more_issues_and_
     }
     assert_eq!(run.w.experiments[&id].spent_cents, 300);
     assert_eq!(run.w.experiments_due(), vec![id]);
-    // A restart loads no ended agent of a done issue, and still knows the
-    // spend: the end is due, and the same.
     let restarted = World::from_loaded(run.w.objects().without_done_plans(), Default::default());
     assert!(
         !restarted.agents.values().any(|a| a.used.is_some()),
@@ -888,7 +862,6 @@ fn an_experiment_whose_spent_cost_reaches_its_budget_assigns_no_more_issues_and_
     run.sync(&later);
     run.start(Role::Refiner, &later);
     assert!(run.pass().is_empty(), "no more assignments");
-    // Overturned: unstarted issues get the variant.
     let fresh = watch("900");
     run.sync(&fresh);
     assert!(!run.brief(&fresh).contains(BRIEF));
@@ -904,7 +877,6 @@ fn an_experiment_whose_spent_cost_reaches_its_budget_assigns_no_more_issues_and_
 
 #[test]
 fn each_arm_starts_with_its_setup() {
-    // A brief variant.
     let mut run = Run::new();
     let id = run.experiment(start(brief_variant())).expect("started");
     let v = keys(id, Arm::Variant, 1, 100).remove(0);
@@ -915,8 +887,6 @@ fn each_arm_starts_with_its_setup() {
     assert!(run.brief(&v).contains(BRIEF) && !run.brief(&v).contains(OWN_BRIEF));
     assert!(run.brief(&c).contains(OWN_BRIEF) && !run.brief(&c).contains(BRIEF));
 
-    // An agent variant: the variant's runtime, model and effort, under a
-    // person's value for the issue; the settings text names the experiment.
     let mut run = Run::new();
     let id = run
         .experiment(start(Variant::Agent {
@@ -978,8 +948,6 @@ fn each_arm_starts_with_its_setup() {
         "{listed}"
     );
 
-    // A stages variant: before and after the first step; a kept workflow's
-    // own stages win; the control gets none.
     let mut run = Run::new();
     let id = run
         .experiment(start(Variant::Stages { stages: stages() }))
@@ -1055,7 +1023,6 @@ fn a_corpus_variant_reaches_its_arm_under_the_task_level_and_after_a_restart() {
         run.start(Role::Refiner, i);
     }
     run.pass();
-    // A person's value for the second variant-arm issue.
     run.apply(Event::SettingSet {
         scope: Scope::Task(v[1].clone()),
         role: None,

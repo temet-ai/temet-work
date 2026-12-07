@@ -1,7 +1,6 @@
-//! When each agent's state word changed, from the times events were applied at
-//! ([`crate::World::apply_at`]): how long an agent has been in its state, and
-//! which state it held in each of the last [`SERIES_MINUTES`] minutes. A world
-//! replayed without times has none of it.
+//! When each agent's state word changed, from the times events were applied at:
+//! how long an agent has been in its state, and which state it held in each of
+//! the last [`SERIES_MINUTES`] minutes.
 
 use std::collections::BTreeMap;
 
@@ -36,8 +35,8 @@ pub struct Track {
     /// applied with one.
     since_ms: Option<u64>,
     /// Each change of its word applied with a time, oldest first. Those the
-    /// series no longer needs are dropped: the last one at or before the
-    /// series' first minute is kept, since it says what the agent held then.
+    /// series no longer needs are dropped, keeping the last one at or before
+    /// the series' first minute.
     changes: Vec<(u64, StateWord)>,
 }
 
@@ -85,7 +84,6 @@ impl Activity {
         if let Some(t) = at_ms {
             track.changes.push((t, word));
             let first = first_minute(t) * MINUTE_MS;
-            // Drop what lies wholly before the series' first minute.
             let before = track
                 .changes
                 .iter()
@@ -132,10 +130,8 @@ impl Activity {
     }
 
     /// `agent`'s state in each of the last [`SERIES_MINUTES`] minutes, oldest
-    /// first, ending with the minute of [`Activity::as_of_ms`]. A minute holds
-    /// the state that most needs a person among those the agent held in it
-    /// (blocked, errored, working, idle, ended), and none before the agent
-    /// started. Empty when no event with a time named the agent.
+    /// first, each minute holding the state that most needs a person among
+    /// those the agent held in it. Empty when no event with a time named it.
     pub fn series(&self, agent: &AgentId) -> Vec<Option<StateWord>> {
         let (Some(now), Some(track)) = (self.last_ms, self.agents.get(agent)) else {
             return Vec::new();
@@ -147,7 +143,6 @@ impl Activity {
         (first_minute(now)..=last)
             .map(|m| {
                 let (from, to) = (m * MINUTE_MS, (m + 1) * MINUTE_MS);
-                // The word held as the minute began, then each it changed to in it.
                 let held = track.changes.iter().rev().find(|(t, _)| *t <= from);
                 let during = track.changes.iter().filter(|(t, _)| *t > from && *t < to);
                 held.into_iter()

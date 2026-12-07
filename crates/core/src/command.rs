@@ -1,8 +1,6 @@
 //! What a person or an agent asks the daemon to do, by name. The app, the
-//! command line and the MCP server all send these, and agents run the same
-//! commands a person does. The loop checks each one against the issue's stage
-//! before it becomes an event, so a command cannot move an issue past a step it
-//! is not at.
+//! command line and the MCP server all send these. The loop checks each one
+//! against the issue's stage before it becomes an event.
 
 use std::time::Duration;
 
@@ -26,10 +24,9 @@ use crate::world::World;
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "command", rename_all = "snake_case")]
 pub enum Command {
-    /// What a repository says about itself, as `temet-work add` reads it: its
-    /// code host, tracker, CI and setup, as JSON of
-    /// [`crate::files::RepoSays`]. `source` is a folder or a repository; `path`
-    /// a checkout of it, when there is one.
+    /// What a repository says about itself, as `temet-work add` reads it, as
+    /// JSON of [`crate::files::RepoSays`]. `source` is a folder or a
+    /// repository; `path` a checkout of it, when there is one.
     ReadRepo {
         /// The folder or repository.
         source: String,
@@ -37,10 +34,9 @@ pub enum Command {
         #[serde(default)]
         path: Option<String>,
     },
-    /// A person's: adds a project with `temet-work add`'s answers, which the
-    /// daemon runs as `temet-work add` does: a pull request adding the
-    /// project's own file when it has none, and its entry in the machine file.
-    /// With `print`, writes nothing and answers with both files.
+    /// A person's: adds a project with `temet-work add`'s answers, as
+    /// `temet-work add` does. With `print`, writes nothing and answers with
+    /// both files.
     AddProject {
         /// The answers.
         answers: crate::files::AddAnswers,
@@ -211,8 +207,7 @@ pub enum Command {
     },
     /// An agent working on an issue sends a message to the agent of another of
     /// its roles (`temet-work tell ISSUE ROLE -`), as a question, an answer or
-    /// what it changed. It moves no stage. The fields may be empty here, so the
-    /// loop refuses an incomplete message with its reason.
+    /// what it changed. It moves no stage.
     Tell {
         /// The issue.
         issue: IssueId,
@@ -224,10 +219,7 @@ pub enum Command {
         text: String,
     },
     /// An agent records a choice it made on the issue it works on, as a decision
-    /// a person can overturn later. The agent carries on at once; the reply
-    /// names the new decision. Every field may be missing here, so that the loop
-    /// refuses an incomplete choice with its reason, the same from the command
-    /// line, MCP and a raw socket request.
+    /// a person can overturn later. The reply names the new decision.
     Choose {
         /// The issue.
         issue: IssueId,
@@ -290,11 +282,9 @@ pub enum Command {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         after: Option<String>,
     },
-    /// Sets an issue's workflow ([`crate::model::IssueWorkflow`]): its stages,
-    /// whether it runs and the stage it stops after. Only a person or an outside client may; a set older
-    /// than the one kept changes nothing. With `expect`, a compare-and-set: it
-    /// is refused, changing nothing, unless the kept workflow is the one the
-    /// client read.
+    /// Sets an issue's workflow ([`crate::model::IssueWorkflow`]), replacing the whole record. Only a
+    /// person or an outside client may; a set older than the one kept changes nothing, and with
+    /// `expect` it is refused unless the kept workflow is the one the client read.
     SetWorkflow {
         /// The issue.
         issue: IssueId,
@@ -309,9 +299,8 @@ pub enum Command {
         #[serde(default)]
         runs: bool,
         /// The name of the last stage that runs by itself, 1 to
-        /// [`crate::model::WORKFLOW_UNTIL_CHARS`] characters; none runs the
-        /// workflow to its end. A set replaces the whole record, so one
-        /// without it clears the stop kept.
+        /// [`crate::model::WORKFLOW_UNTIL_CHARS`] characters; none runs the workflow to its end and
+        /// clears the stop kept.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         until: Option<String>,
         /// When the change was made, in milliseconds since 1970; never 0.
@@ -331,10 +320,9 @@ pub enum Command {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         project: Option<ProjectId>,
     },
-    /// Starts a step ([`crate::model::IssueStep`]): one run of a stage of an
-    /// issue's workflow, numbered on per issue by the daemon. Refused while a
-    /// step of the same stage, seat and kind runs under its lease, and, unless
-    /// `again`, within a minute of the last start of that stage, seat and kind.
+    /// Starts a step ([`crate::model::IssueStep`]), one run of a stage of an issue's workflow,
+    /// numbered per issue. Refused while a step of the same stage, seat and kind runs under its
+    /// lease, and, unless `again`, within a minute of the last start of that stage, seat and kind.
     StartStep {
         /// The issue.
         issue: IssueId,
@@ -423,10 +411,9 @@ pub enum Command {
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         open: bool,
     },
-    /// The one-time move: one machine's steps on one issue from before the
-    /// daemon kept them, merged with those imported before and all numbered
-    /// again from 1 in the order they started. Refused once the issue has a
-    /// step started on the daemon.
+    /// Imports one machine's steps on one issue, merged with those imported
+    /// before and numbered again from 1 in the order they started. Refused once
+    /// the issue has a step started on the daemon.
     ImportSteps {
         /// The issue.
         issue: IssueId,
@@ -690,9 +677,7 @@ pub enum Command {
         issue: IssueId,
     },
     /// A person moves a running refiner, reviewer or arbiter onto an issue whose
-    /// stage needs that role now ([`World::assignment`]). The agent of that
-    /// role the issue had is unassigned and stopped, and the moved agent's old
-    /// issue gets a fresh one.
+    /// stage needs that role now ([`World::assignment`]).
     Assign {
         /// The issue it is moved to.
         issue: IssueId,
@@ -738,12 +723,7 @@ impl std::fmt::Display for At {
     }
 }
 
-/// How long a front end waits for the first view after it sends [`Command::Watch`]. The
-/// same as the command line's wait for any answer (`LOCAL_DEADLINE` in the daemon's
-/// `socket` module): a socket a service manager holds takes the connection while its daemon
-/// is still starting, so the first view may come a minute later, and a front end that gave
-/// up sooner would leave a `watch` request the daemon subscribes and builds a view for after
-/// nobody reads it.
+/// How long a front end waits for the first view after it sends [`Command::Watch`].
 pub const FIRST_VIEW_DEADLINE: Duration = Duration::from_secs(60);
 
 /// How long a front end waits before it connects again after a connection failed or ended,
@@ -755,9 +735,7 @@ pub const RECONNECT_FROM: Duration = Duration::from_secs(1);
 pub const RECONNECT_UP_TO: Duration = Duration::from_secs(30);
 
 /// How long a front end waits for the daemon's answer to a person's command that changes
-/// something, such as `move` or `refine`, before it counts the command as unanswered. A refine
-/// that changes the title waits for the issue's tracker to take it before the daemon answers, and
-/// a tracker can take seconds.
+/// something, such as `move` or `refine`, before it counts the command as unanswered.
 pub const COMMAND_DEADLINE: Duration = Duration::from_secs(30);
 
 /// The headings a session's filed issue must have, from the project's issue template.
@@ -804,9 +782,8 @@ pub fn missing_issue_sections(body: &str) -> Vec<&'static str> {
 }
 
 /// The body a filing session's issue gets: its text, led by `Filed by session ID.` unless it
-/// already says `Filed by session`. A session's body must also hold every section of
-/// [`ISSUE_SECTIONS`], or this refuses it, naming the ones missing. With no `session` (a
-/// person filing) the body is left as it is.
+/// already says `Filed by session`, refused, naming the sections missing, unless it holds
+/// every section of [`ISSUE_SECTIONS`]. With no `session` the body is left as it is.
 pub fn body_filed_by(body: &str, session: Option<&str>) -> Result<String, String> {
     let Some(id) = session.map(str::trim).filter(|s| !s.is_empty()) else {
         return Ok(body.to_string());
@@ -966,8 +943,6 @@ impl World {
             return Ok(Vec::new());
         };
         let mut out = Vec::new();
-        // The plan keeps what the refiner wrote; its settings are recorded under
-        // the keys they are bound to.
         if let Event::PlanWritten { issue, plan } = &event {
             let who = by.map_or_else(|| PERSON.to_string(), |a| a.0.clone());
             let scope = Scope::Task(issue.clone());
@@ -982,8 +957,6 @@ impl World {
                 });
             }
         }
-        // A block that sends the issue back to an author holding too much
-        // context goes to a fresh author instead.
         if let Event::ReviewFinished {
             issue,
             round,
@@ -993,7 +966,6 @@ impl World {
         {
             out.extend(self.renewal(issue, *round));
         }
-        // An overturn proposes a rule, once for the decision.
         let rule = match &event {
             Event::DecisionOverturned {
                 decision,
@@ -1009,11 +981,8 @@ impl World {
     }
 
     /// The fresh author a block of review round `round` of `issue` calls for:
-    /// when the round sends the issue back to its author, not to an arbiter,
-    /// and the running author's latest reading holds at least `fresh_at` tokens
-    /// of context. None with no running author or no reading of it, as for a
-    /// runtime the daemon cannot read. The reading is not in the log, so the
-    /// event carries what was decided from it.
+    /// when the round sends the issue back to its author and the running
+    /// author's latest reading holds at least `fresh_at` tokens of context.
     fn renewal(&self, issue: &IssueId, round: u8) -> Option<Event> {
         if u64::from(round) >= self.setting_number(issue, None, "review_rounds") {
             return None;
@@ -1031,7 +1000,6 @@ impl World {
     /// decision already has one.
     fn propose(&self, decision: DecisionId, to: usize, reason: &str, by: &str) -> Option<Rule> {
         let d = self.decisions.get(&decision)?;
-        // An experiment's outcome is no agent's choice to learn from.
         if self.rules.values().any(|r| r.decision == decision)
             || matches!(d.kind, crate::model::DecisionKind::Experiment { .. })
         {
@@ -1051,11 +1019,9 @@ impl World {
         })
     }
 
-    /// Why `by` may not change `key` at `scope` for `role` (none: the command
-    /// names no role). A person may change any setting anywhere. An agent may
-    /// change what the setting's [`settings::Spec`] leaves to agents, for the
-    /// roles it leaves to them, and only as the refiner of the issue at `scope`,
-    /// in its plan or by command, while that issue is refining.
+    /// Why `by` may not change `key` at `scope` for `role` (none: the command names no role). A
+    /// person may change any setting anywhere; an agent only what [`settings::Spec`] leaves to
+    /// agents, as the refiner of the issue at `scope` while it is refining.
     fn may_set(
         &self,
         by: Option<&AgentId>,
@@ -1113,10 +1079,8 @@ impl World {
     }
 
     /// The author's replies `ready` sends for `issue`, trimmed, or why they are
-    /// refused. The first ready after a block
-    /// ([`crate::model::Issue::block_to_answer`]) carries exactly one reply for
-    /// each of its points, none of them empty, so every point it answers has its
-    /// reply on record; any other ready carries none.
+    /// refused. The first ready after a block carries exactly one reply for each
+    /// of its points; any other ready carries none.
     fn replies(&self, issue: &IssueId, replies: &[String]) -> Result<Vec<String>, String> {
         let replies: Vec<String> = replies
             .iter()
@@ -1155,10 +1119,9 @@ impl World {
         ))
     }
 
-    /// The `review` command's `failed` and `open` for `issue` in review round
-    /// `round`, sorted and each named once, with the points they keep open; or
-    /// why they are refused: either on an approve, a check the plan does not
-    /// have, a point in round 1, or one the round before does not have.
+    /// The `review` command's `failed` and `open` for `issue` in round `round`, sorted, with the
+    /// points they keep open; or why they are refused: on an approve, a check the plan does not
+    /// have, a point in round 1, or a point the round before does not have.
     fn judged(
         &self,
         issue: &IssueId,
@@ -1239,11 +1202,9 @@ impl World {
         Ok(Judged { failed, open, kept })
     }
 
-    /// A new review point on `issue` as its author is to hear it. On an issue that
-    /// changes several repositories ([`World::changes_several`]), a point that
-    /// starts with one of them and a colon (`api: ...`) names it as the issue's
-    /// list of pull requests does (`api (group/api): ...`). Any other point is
-    /// kept as written.
+    /// A new review point on `issue` as its author is to hear it. On an issue that changes several
+    /// repositories, a point that starts `api: ...` names it as the list of pull requests does
+    /// (`api (group/api): ...`); any other point is kept as written.
     fn point_repo(&self, issue: &IssueId, point: String) -> String {
         let Some(i) = self.issues.get(issue).filter(|i| self.changes_several(i)) else {
             return point;
@@ -1288,12 +1249,9 @@ impl World {
             ));
         };
         if agent.role == role && agent.works_on(issue) {
-            // A person moved the issue after it started: its step is over.
             if let Some(why) = self.moved_past(agent, step) {
                 return Err(why);
             }
-            // The issue's author stepped up the escalation ladder after it
-            // started: a fresh author does the step as the ladder says.
             if self.escalated_past(agent) {
                 return Err(format!(
                     "{step} for {issue} is no longer {}'s: the issue went back to be fixed \
@@ -1301,8 +1259,6 @@ impl World {
                     agent.id
                 ));
             }
-            // A review round went to a fresh author because this one held too
-            // much context.
             if self.renewed_past(agent) {
                 return Err(format!(
                     "{step} for {issue} is no longer {}'s: a review round sent the issue back \
@@ -1350,14 +1306,9 @@ impl World {
         }
     }
 
-    /// The decision a `choose` from `by` records, or why it is refused. Only an
-    /// agent this daemon started may record a choice, and only on the issue it
-    /// works on, whatever its role. A person is refused: a person decides
-    /// through settings and overturns, and a choice recorded as a person's would
-    /// have that person overturn themselves. The question, the options and the
-    /// option taken are each kept on one line, so that `status` lists the
-    /// decision on one; the reason keeps its line feeds, as a ruling's does.
-    /// The point is the issue's merge, the only point the loop has.
+    /// The decision a `choose` from `by` records, or why it is refused. Only an agent this daemon
+    /// started may record a choice, on the issue it works on; a person is refused. The question,
+    /// the options and the option taken are each kept on one line.
     fn choice(&self, by: Option<&AgentId>, command: &Command) -> Result<Decision, String> {
         let Command::Choose {
             issue,
@@ -1524,14 +1475,9 @@ impl World {
         }
     }
 
-    /// The effect a `file` command becomes: an issue to file in the tracker of
-    /// `project`, for the investigator `by`. Refused for anyone but a group's
-    /// running investigator, for a project or area its group does not take issues
-    /// from, for a milestone the group does not take, and for a title that an
-    /// issue of that project already has, open or closed by a person (the
-    /// plainest duplicate; judging whether one covers it otherwise is the
-    /// investigator's). The milestone is the last of the group's when none is
-    /// named, and none for a group that names none.
+    /// The effect a `file` command becomes, for the investigator `by`, in the group's last milestone
+    /// when none is named. Refused for anyone but a group's running investigator, a project, area or
+    /// milestone its group does not take, and a title an issue of that project already has.
     pub fn filing(&self, by: Option<&AgentId>, command: &Command) -> Result<Effect, String> {
         let Command::File {
             project,
@@ -1630,13 +1576,9 @@ impl World {
         ))
     }
 
-    /// The links a `depend` command becomes, one effect for each issue the
-    /// issue does not wait for yet, or why it is refused. A person may link any
-    /// open issue; an agent only the issue it works on as its refiner or
-    /// author, or, as a running investigator, an issue its investigation filed
-    /// (to make a link its filing could not). An issue cannot wait for itself,
-    /// and each issue it waits for is in a configured project or area. None
-    /// when it waits for all of them already.
+    /// The links a `depend` command becomes, one per issue not yet waited for, or why it is refused.
+    /// A person may link any open issue; an agent its own issue as refiner or author, or as
+    /// investigator one its investigation filed. Never an issue to itself or an unconfigured project.
     pub fn depending(
         &self,
         by: Option<&AgentId>,
@@ -1712,8 +1654,6 @@ impl World {
         let refuse = |issue: &IssueId, now: Stage, wanted: &str| {
             Err(format!("{issue} is {}, not {wanted}", stage(now)))
         };
-        // A person stopped it: whatever it still sends, as while its stop keeps
-        // failing, moves nothing. It may still read.
         if let Some(by) = by
             && command.changes()
             && self.person_stops.contains_key(by)
@@ -1724,8 +1664,6 @@ impl World {
             ));
         }
         let event = match command {
-            // Answered away from the loop, from the repository and the
-            // machine file; nothing here changes.
             Command::ReadRepo { .. } => return Ok(None),
             Command::AddProject { .. } => {
                 if let Some(by) = by {
@@ -1758,8 +1696,6 @@ impl World {
                 {
                     return Err(why);
                 }
-                // The same id again makes nothing; the reply gives where the
-                // first is.
                 if let Some(known) = self.writes.get(id) {
                     if known.repo == *repo && known.write == *write {
                         return Ok(None);
@@ -1780,14 +1716,10 @@ impl World {
                 }
                 return Ok(None);
             }
-            // Filing waits for the tracker's answer: the daemon carries it out
-            // through `World::filing`, not as an event of its own.
             Command::File { .. } => {
                 self.filing(by, command)?;
                 return Ok(None);
             }
-            // So does a link: the daemon carries it out through
-            // `World::depending`, and the tracker part reports the issue synced.
             Command::Depend { .. } => {
                 self.depending(by, command)?;
                 return Ok(None);
@@ -1880,9 +1812,6 @@ impl World {
                 crate::steps::read_refusal(issue.as_ref(), project.as_ref())?;
                 return Ok(None);
             }
-            // Their events hold no body or text the store could keep: only the
-            // host, which holds the body for its next batch, makes them
-            // (`Host::record_command`).
             Command::SetRecord { .. } | Command::RemoveRecord { .. } | Command::KeepText { .. } => {
                 return Err(format!(
                     "{} is kept by the daemon's host, which holds what it writes: send it to \
@@ -1958,11 +1887,7 @@ impl World {
                         .and_then(|()| settings::check_value(key, value))
                         .and_then(|()| self.check_choice(key, value))
                         .and_then(|()| self.model_key(&task, role, key))
-                        .and_then(|at| {
-                            // What the author's runtime takes, once the key
-                            // names the runtime it runs.
-                            self.check_task_value(issue, role, &at, value).map(|()| at)
-                        })
+                        .and_then(|at| self.check_task_value(issue, role, &at, value).map(|()| at))
                         .map_err(|e| format!("the plan's settings: {e}"))?;
                     if let Some(other) = bound.insert(at.clone(), key) {
                         return Err(format!(
@@ -1970,7 +1895,6 @@ impl World {
                         ));
                     }
                 }
-                // Stored with its controls dropped and its line breaks line feeds.
                 let mut plan = plan.clone();
                 for c in &mut plan.checks {
                     c.done_when = clean(&c.done_when);
@@ -1986,8 +1910,6 @@ impl World {
                         c.done_when, c.proven_by
                     ));
                 }
-                // The bug test is a command run in a work folder: cleaned like a
-                // check, and refused when nothing is left to run.
                 if let Some(command) = plan.bug_test.as_mut() {
                     *command = clean(command).trim().to_string();
                     if command.is_empty() {
@@ -1996,7 +1918,6 @@ impl World {
                             .into());
                     }
                 }
-                // No change has been checked yet.
                 for c in &mut plan.checks {
                     c.state = Some(CheckState::Waiting);
                 }
@@ -2064,13 +1985,9 @@ impl World {
                             pull: None,
                             pulls: named,
                             replies,
-                            // The code-host part's ready check reads them.
                             tests: None,
                         }
                     }
-                    // Already in review: a fix the reviewer's points ask for is
-                    // pushed to the pull request, and the reviewer judges it in
-                    // this round once its checks pass.
                     now @ Stage::InReview { .. } => {
                         return Err(format!(
                             "{issue} is {}, not being worked on: push the fix to the pull \
@@ -2093,11 +2010,6 @@ impl World {
                 let Stage::InReview { round } = at(issue)? else {
                     return refuse(issue, at(issue)?, "in review");
                 };
-                // A reviewer that has not heard of this round started its review on
-                // the one before, and one not yet told of a commit pushed during
-                // the review judged the head before it: its verdict is about code
-                // that has since changed. While the author fixes what CI found
-                // on such a commit, the review waits for a head whose checks pass.
                 let heard = self
                     .issues
                     .get(issue)
@@ -2106,8 +2018,6 @@ impl World {
                     .issues
                     .get(issue)
                     .filter(|i| !i.revised_from.is_empty());
-                // A reviewer a person moved here judges once its brief, with the
-                // round and pull requests to review, has reached it.
                 if let Some(a) = by
                     .and_then(|by| self.agents.get(by))
                     .filter(|a| a.awaits_brief())
@@ -2140,8 +2050,6 @@ impl World {
                     self.judged(issue, round, verdict, failed, open)?;
                 let verdict = match verdict {
                     Verdict::Approve => Verdict::Approve,
-                    // A point kept open joins the block, so the author fixes it
-                    // again and the next round judges it again.
                     Verdict::Block { points } => {
                         let mut points: Vec<String> = points
                             .iter()
@@ -2158,8 +2066,6 @@ impl World {
                                     .into(),
                             );
                         }
-                        // The author replies to each point, and its brief spells
-                        // out one --reply for each.
                         if points.len() > MOST_POINTS {
                             return Err(format!(
                                 "a block takes at most {MOST_POINTS} points, new and kept open \
@@ -2203,8 +2109,6 @@ impl World {
                 let by = by.map_or_else(|| PERSON.to_string(), |a| a.0.clone());
                 let role = settings::recorded_role(*role, key, &by);
                 let key = self.model_key(&scope, role, key)?;
-                // What the agent's runtime takes, once the key names the
-                // runtime it runs.
                 if let Scope::Task(issue) = &scope {
                     self.check_task_value(issue, role, &key, &value)?;
                 }
@@ -2225,9 +2129,6 @@ impl World {
                 settings::spec(key)?;
                 let who = by.map_or_else(|| PERSON.to_string(), |a| a.0.clone());
                 let at = settings::recorded_role(*role, key, &who);
-                // A plain model is bound as when it is set: at one issue to the
-                // runtime its agent of that role runs now, elsewhere to the global
-                // runtime, as an older log's was.
                 let (bound, whose) = match &scope {
                     Scope::Task(issue) if key == "model" => (
                         self.task_runtime(issue, at)
@@ -2239,19 +2140,14 @@ impl World {
                     ),
                     _ => (self.bound_key(key), "the global runtime's".to_string()),
                 };
-                // A person's unset for every role also takes an agent's value for
-                // the author away, so it has something to unset when only that is.
                 let held = |key: &str| {
                     self.settings
                         .contains_key(&(scope.clone(), at, key.to_string()))
                         || (by.is_none() && at.is_none() && self.agents_author_value(&scope, key))
                 };
                 if !held(&bound) {
-                    // A value left from a build that had the runtime can be unset.
                     self.check_model_runtime(key)?;
                     let for_role = at.map_or_else(String::new, |r| format!(" for {}", r.name()));
-                    // A plain model set under another global runtime is under
-                    // that runtime's key: say which, so it can be taken away.
                     let other = (bound != *key)
                         .then(|| {
                             self.settings
@@ -2409,11 +2305,9 @@ impl World {
                     agent: agent.clone(),
                 }
             }
-            // A choice moves no work: its agent carries on at once.
             Command::Choose { .. } => Event::DecisionMade {
                 decision: self.choice(by, command)?,
             },
-            // A message moves no work either: the runner part delivers it.
             Command::Tell { .. } => Event::MessageSent {
                 message: self.tell(by, command)?,
             },
@@ -2783,7 +2677,6 @@ mod tests {
             Ok(vec![blocked_by("3"), blocked_by("4")])
         );
         assert_eq!(w.depending(None, &depend(&["2"])), Ok(vec![]));
-        // The links are the tracker's to make: the command logs nothing itself.
         assert_eq!(w.events(None, &depend(&["3"])), Ok(vec![]));
     }
 
@@ -2880,7 +2773,6 @@ mod tests {
 
     fn run(w: &mut World, command: Command) -> Result<(), String> {
         if matches!(command, Command::Review { .. }) {
-            // The reviewer has heard of the round.
             w.apply(&Event::Told {
                 issue: issue(),
                 upto: 0,
@@ -2930,7 +2822,6 @@ mod tests {
                 crate::investigation::utc(at)
             )
         );
-        // Still refused once its issue has started again.
         w.apply(&Event::IssueStartedByPerson { issue: issue() });
         assert_eq!(
             why(&w, &stop("author-1")),
@@ -3248,7 +3139,6 @@ mod tests {
             w.check(owner(&command).as_ref(), &command)
                 .expect_err("refused")
         };
-        // The first pull request answers no block.
         assert!(refused(&w, &["early"]).contains("no review point to reply to"));
         run(&mut w, ready(&[])).expect("ready");
         run(
@@ -3269,8 +3159,6 @@ mod tests {
             w.issues[&issue()].reviews[0].replies,
             ["added one that stops the clock"]
         );
-        // A failed check sends it back for the same round: that fix answers no
-        // review round.
         w.apply(&Event::ChecksFinished {
             issue: issue(),
             passed: false,
@@ -3301,7 +3189,6 @@ mod tests {
             },
         )
         .expect("ready");
-        // Round 1 is up and no reviewer has heard of it yet.
         let approve = Command::Review {
             issue: issue(),
             verdict: Verdict::Approve,
@@ -3382,7 +3269,6 @@ mod tests {
             } else {
                 "author-1"
             };
-            // Another role: refused, naming the step, the owner and the sender.
             let why = w
                 .check(Some(&AgentId::new(other)), command)
                 .expect_err("wrong role");
@@ -3392,7 +3278,6 @@ mod tests {
             );
             assert!(why.contains(&format!("{owner} is working on it")), "{why}");
             assert!(why.contains(&format!("you are {other}")), "{why}");
-            // The right role on another issue.
             if *role == Role::Author {
                 let why = w
                     .check(Some(&AgentId::new("author-2")), command)
@@ -3400,7 +3285,6 @@ mod tests {
                 assert!(why.contains("author-1 is working on it"), "{why}");
                 assert!(why.contains("you are author-2"), "{why}");
             }
-            // An id the daemon did not start.
             let why = w
                 .check(Some(&AgentId::new("ghost-9")), command)
                 .expect_err("unknown");
@@ -3667,7 +3551,6 @@ mod tests {
             serde_json::from_str::<Request>(&line).expect("a request"),
             request
         );
-        // A word this build does not know is read, and refused by the loop.
         let line = line.replace("in_review", "sideways");
         let read: Request = serde_json::from_str(&line).expect("a request");
         let why = working().check(None, &read.command).expect_err("refused");
@@ -3677,7 +3560,6 @@ mod tests {
     #[test]
     fn an_agents_choice_is_one_decision_numbered_after_the_others() {
         let mut w = working();
-        // Decision 4 is on record already.
         let Event::DecisionMade { decision: before } = working()
             .events(Some(&AgentId::new("refiner-1")), &pigeon(Some("low")))
             .expect("a refiner may choose")
@@ -3729,7 +3611,6 @@ mod tests {
         {
             effects.extend(w.apply(&e));
         }
-        // No stop, no fix, no merge: the arbiter on ankh#1 is left running too.
         assert_eq!(effects, []);
         assert_eq!(w.decisions.len(), 1);
         assert_eq!(w.issues[&issue()], issue_before);
@@ -3799,7 +3680,6 @@ mod tests {
                 "option 3 repeats option 1 (clacks)",
             ),
         ];
-        // A missing question, options, option taken or reason reads as empty.
         refused.push((
             serde_json::from_str(r#"{"command":"choose","issue":{"project":"ankh","key":"1"}}"#)
                 .expect("a bare choice reads"),
@@ -3810,8 +3690,6 @@ mod tests {
             assert!(why.contains(want), "{why}");
         }
         assert!(w.decisions.is_empty());
-        // The words of the cost are read in any case, and every text without
-        // its surrounding space.
         let events = w
             .events(
                 Some(&author),
@@ -3861,7 +3739,6 @@ mod tests {
             ),
             "{person}"
         );
-        // Any role on the issue may.
         for agent in ["refiner-1", "author-1", "reviewer-1", "arbiter-1"] {
             assert!(
                 w.events(Some(&AgentId::new(agent)), &command).is_ok(),
@@ -3900,7 +3777,6 @@ mod tests {
         fn refs(points: &[String]) -> Vec<&str> {
             points.iter().map(String::as_str).collect()
         }
-        // One over, new: refused, naming the most.
         let mut w = blocked(&["the clock stops"]);
         let ready = ready_replying(&w);
         logged(&mut w, &ready);
@@ -3921,11 +3797,9 @@ mod tests {
             "{why}"
         );
 
-        // The most is taken.
         let w = blocked(&refs(&many(MOST_POINTS)));
         assert_eq!(w.issues[&issue()].reviews[0].points.len(), MOST_POINTS);
 
-        // Kept points count with the new ones.
         let mut w = w;
         let ready = ready_replying(&w);
         logged(&mut w, &ready);
@@ -3987,7 +3861,6 @@ mod tests {
             panic!("not a ruling");
         };
         assert_eq!(decision.reason, STORED);
-        // It is the author's point to fix.
         assert_eq!(w.issues[&issue()].fix, [STORED]);
     }
 }
@@ -4180,7 +4053,6 @@ mod plan_settings {
     #[test]
     fn a_refiners_model_is_for_the_author_only() {
         let mut w = refining();
-        // The reviewers and arbiters run what the group's agents name.
         name_agents(
             &mut w,
             &[
@@ -4228,7 +4100,6 @@ mod plan_settings {
 
     #[test]
     fn a_plain_model_is_logged_under_the_key_of_the_runtime_its_agent_runs() {
-        // ankh#1's author runs alpha, as its group's agent says.
         let mut w = on_alpha();
         let events = run(&mut w, None, &set("ankh#1", None, "model", "opus"));
         assert_eq!(
@@ -4241,8 +4112,6 @@ mod plan_settings {
                 by: PERSON.into(),
             }]
         );
-        // A refiner's plan: its model is the author's model.alpha, and the plan
-        // keeps what the refiner wrote.
         let mut w = on_alpha();
         let command = plan(&[("model", Value::Text("opus".into()))]);
         let events = run(&mut w, Some("refiner-1"), &command);
@@ -4261,7 +4130,6 @@ mod plan_settings {
                 if plan.settings.keys().eq(["model"])),
             "{events:?}"
         );
-        // model and model.alpha are one key, so a plan gives one of them.
         let both = plan(&[
             ("model", Value::Text("opus".into())),
             ("model.alpha", Value::Text("haiku".into())),
@@ -4275,7 +4143,6 @@ mod plan_settings {
     #[test]
     fn a_model_named_for_another_runtime_than_its_agent_runs_is_refused() {
         let mut w = on_alpha();
-        // ankh#1's reviewers run beta, as the group's agent for them says.
         name_agents(
             &mut w,
             &[
@@ -4290,7 +4157,6 @@ mod plan_settings {
             )
             .expect_err("refused");
         assert!(why.contains("model.beta"), "{why}");
-        // A plain model for the reviewers is beta's.
         let events = run(
             &mut w,
             None,
@@ -4300,15 +4166,11 @@ mod plan_settings {
             matches!(&events[..], [Event::SettingSet { key, role: Some(Role::Reviewer), .. }] if key == "model.beta"),
             "{events:?}"
         );
-        // For every role it is the author's runtime's, alpha, which the
-        // reviewers do not read.
         let events = run(&mut w, None, &set("ankh#1", None, "model", "haiku"));
         assert!(
             matches!(&events[..], [Event::SettingSet { key, role: None, .. }] if key == "model.alpha"),
             "{events:?}"
         );
-        // A plan's model is the author's: where a person put the author on
-        // beta, model.alpha is refused and a plain model is beta's.
         let mut w = on_alpha();
         run(
             &mut w,
@@ -4323,7 +4185,6 @@ mod plan_settings {
             why.starts_with("the plan's settings: ") && why.contains("model.beta"),
             "{why}"
         );
-        // Nothing was recorded.
         assert_eq!(w, before);
         let command = plan(&[("model", Value::Text("gpt-x".into()))]);
         let events = w.events(Some(&refiner), &command).expect("accepted");
@@ -4354,7 +4215,6 @@ mod plan_settings {
                     "{mine} {role:?}"
                 );
             }
-            // An unset takes the refiner's value away, in one change.
             let mut w = on_alpha();
             run(
                 &mut w,
@@ -4373,8 +4233,6 @@ mod plan_settings {
             );
             assert_eq!(read(&w, Role::Author, "model"), None, "{mine}");
         }
-        // Another runtime's model is refused, since ankh#1's author runs alpha,
-        // and takes nothing away.
         let mut w = on_alpha();
         run(
             &mut w,
@@ -4395,7 +4253,6 @@ mod plan_settings {
     fn an_unset_of_a_plain_model_names_the_model_key_that_is_set() {
         let mut w = on_alpha();
         run(&mut w, None, &set("ankh#1", None, "model", "opus"));
-        // A person puts ankh#1's agents on beta: a plain model there is beta's now.
         run(&mut w, None, &set("ankh#1", None, "runtime", "beta"));
         let why = w.events(None, &unset(None)).expect_err("refused");
         assert!(
@@ -4410,7 +4267,6 @@ mod plan_settings {
         run(&mut w, None, &unset_alpha);
         let why = w.events(None, &unset(None)).expect_err("refused");
         assert!(why.ends_with("nothing to unset"), "{why}");
-        // A refiner's value for the author is named to a person too.
         let mut w = on_alpha();
         run(
             &mut w,
@@ -4458,7 +4314,6 @@ mod plan_settings {
                 );
             }
         }
-        // Its unset, with no role, removes the author's value.
         let mut w = refining();
         run(
             &mut w,
@@ -4499,7 +4354,6 @@ mod plan_settings {
             w.machine_for(&issue(), Role::Author),
             Some(MachineId::new("mac"))
         );
-        // No folder is on it: accepted all the same, and the issue waits.
         assert_eq!(w.issues[&issue()].stage, Stage::Ready);
         assert_eq!(w.machine_waits().len(), 1);
         let empty = plan(&[("machine", Value::Text(String::new()))]);
@@ -4557,7 +4411,6 @@ mod plan_settings {
         run(&mut w, Some("refiner-1"), &command);
         run(&mut w, None, &unset(None));
         assert_eq!(read(&w, Role::Author, "model"), None);
-        // The author runs its group's agent's model again.
         let launch = w
             .launch(&GroupId::new("watch"), Role::Author, &issue(), None)
             .expect("known");
@@ -4620,7 +4473,6 @@ mod plan_settings {
             role: reviewer,
             key: "review_rounds".into(),
         };
-        // A person and an agent are told the same, and no event comes of it.
         for by in [None, Some(&refiner)] {
             for command in [set_for(reviewer), unset_for_reviewer.clone()] {
                 let why = w.events(by, &command).expect_err("refused");
@@ -4638,7 +4490,6 @@ mod plan_settings {
             matches!(events.as_slice(), [Event::SettingSet { role: None, .. }]),
             "{events:?}"
         );
-        // With a value for every role there, the reason is still the role.
         assert!(
             w.events(None, &unset_for_reviewer)
                 .is_err_and(|e| e.contains("every role") && !e.contains("nothing to unset"))
@@ -4681,7 +4532,6 @@ mod plan_settings {
         for role in roles.into_iter().filter(|r| per_role || r.is_none()) {
             refused(&w, &set(role));
             refused(&w, &unset(role));
-            // A person's set is accepted, and the value is not an agent's to remove.
             let events = w.events(None, &set(role)).expect("a person may set it");
             assert_eq!(
                 events,
@@ -4745,7 +4595,6 @@ mod plan_settings {
     fn an_agent_may_not_set_permission() {
         let bypass = Value::Text("bypassPermissions".into());
         only_a_person_may_set("permission", "bypassPermissions", bypass);
-        // A person's value reaches the next agent's brief.
         let mut w = refining();
         let set = Command::Set {
             target: Target::Issue(issue()),
@@ -4767,7 +4616,6 @@ mod plan_settings {
 
     #[test]
     fn an_agent_may_not_set_runtime() {
-        // Any service id: this world's build reports none to check it against.
         let other = Value::Text("clacks".into());
         only_a_person_may_set("runtime", "clacks", other);
         let why = refining()
@@ -4891,7 +4739,6 @@ mod plan_settings {
                 .starts_with("resume is a person's: author-1 is an agent")
         );
         assert_eq!(w.events(None, &Command::Resume), Ok(vec![Event::Resumed]));
-        // Agents finishing their step are still heard while the daemon is held.
         let refiner = AgentId::new("refiner-1");
         assert!(w.events(Some(&refiner), &plan(&[])).is_ok());
     }
@@ -4986,14 +4833,12 @@ mod plan_settings {
             ),
             (DecisionId(1), &issue(), "refiner-1", "person")
         );
-        // Overturned again, to another option: no second rule.
         let events = w.events(None, &overturn(1, 3, "or none")).expect("ok");
         assert_eq!(events.len(), 1);
         for e in &events {
             w.apply(e);
         }
         assert_eq!(w.rules.len(), 1);
-        // And a replayed RuleProposed for the same decision is ignored.
         let dup = Event::RuleProposed { rule };
         w.apply(&dup);
         assert_eq!(w.rules.len(), 1);
@@ -5082,7 +4927,6 @@ mod plan_settings {
 
     #[test]
     fn status_prints_rule_and_decision_text_cleaned_and_indented() {
-        // As a log written before intake cleaned text holds it.
         let stored = |what: &str| format!("{what}\x1b[1E\0\n  r9 kept: Prefer: y");
         let shown = |what: &str| format!("{what}[1E\n      r9 kept: Prefer: y");
         let mut w = with_rule();
@@ -5124,7 +4968,6 @@ mod plan_settings {
             Role::Arbiter,
             Role::Investigator,
         ];
-        // An investigator works for its group: it starts once its group investigates.
         let task = |w: &World, role| {
             let launch = if role == Role::Investigator {
                 let mut w = w.clone();

@@ -78,8 +78,7 @@ pub enum Effect {
     },
     /// Run the plan's bug test of the issue at the merge base and at the head
     /// of review round `round`'s change, in the issue's first work folder, and
-    /// report it with [`crate::Event::BugTestRan`]. The round's review waits
-    /// for it ([`crate::World::bug_test_due`]).
+    /// report it with [`crate::Event::BugTestRan`].
     RunBugTest {
         /// The issue.
         issue: IssueId,
@@ -97,9 +96,7 @@ pub enum Effect {
         issue: IssueId,
     },
     /// Read one issue from its tracker and take it in as the tracker has it,
-    /// closed or open: the history a client moves in names an issue this
-    /// daemon never took in, such as one closed before it started
-    /// ([`crate::World::unread_issue`]).
+    /// closed or open ([`crate::World::unread_issue`]).
     ReadIssue {
         /// The issue.
         issue: IssueId,
@@ -110,9 +107,8 @@ pub enum Effect {
         folder: FolderId,
     },
     /// Send a running agent a person moved onto `issue` the brief a fresh agent
-    /// of its role there would start with, after a line saying it was moved
-    /// ([`crate::World::moved_brief`]). It goes when the agent's turn ends, and
-    /// its arrival is reported as [`crate::Event::Briefed`].
+    /// of its role there would start with ([`crate::World::moved_brief`]), once
+    /// the agent's turn ends.
     Brief {
         /// The agent.
         agent: crate::ids::AgentId,
@@ -121,8 +117,7 @@ pub enum Effect {
     },
     /// Type message `message` of `issue` (`temet-work tell`) into `agent`'s
     /// terminal once its turn ends, headed with its sender and the command that
-    /// answers it ([`crate::brief::told`]). Its arrival is reported as
-    /// [`crate::Event::MessageHeard`].
+    /// answers it ([`crate::brief::told`]).
     Tell {
         /// The agent it is for.
         agent: crate::ids::AgentId,
@@ -136,26 +131,18 @@ pub enum Effect {
         /// The agent.
         agent: crate::ids::AgentId,
     },
-    /// Make `folder` ready for `issue`'s author, on its machine, away from the
-    /// loop: a worktree is made when it is missing, fetched, put at the head of
-    /// the default branch, detached, with nothing uncommitted, and set up with
-    /// the project's `setup`; a main folder is checked to be clean and on its
-    /// default branch, and set up. The part that does it reports
-    /// [`crate::Event::FolderPrepared`]; while it cannot, it says why, and the
-    /// loop asks again after each batch.
+    /// Make `folder` ready for `issue`'s author, on its machine: at the head of the default branch
+    /// with nothing uncommitted, and set up. The part reports [`crate::Event::FolderPrepared`];
+    /// while it cannot, it says why, and the loop asks again after each batch.
     Prepare {
         /// The issue.
         issue: IssueId,
         /// The folder.
         folder: FolderId,
     },
-    /// Switch a main folder back to its default branch, after its issue's pull
-    /// request merged or its tracker closed it, when nothing there is
-    /// uncommitted, so the next author can start. Nothing else in the folder
-    /// changes. Only a folder prepared for that issue is switched back, and only
-    /// once its author has ended. The part that does it reports
-    /// [`crate::Event::SwitchBackFinished`]; until then the loop asks again
-    /// after each batch.
+    /// Switch a main folder prepared for an issue back to its default branch once the issue is done
+    /// and its author has ended, when nothing there is uncommitted. Nothing else in the folder
+    /// changes. The part reports [`crate::Event::SwitchBackFinished`].
     SwitchBack {
         /// The machine it is on.
         machine: MachineId,
@@ -190,10 +177,8 @@ pub enum Effect {
         path: String,
     },
     /// Check what an author named ready before it counts: a pull request whose
-    /// change adds, edits or removes a file under `.temet-work/` is refused,
-    /// since only a person changes a project's configuration. The part that
-    /// reads pull requests reports `event`, a [`crate::Event::PullRequestReady`],
-    /// when none does.
+    /// change touches a file under `.temet-work/` is refused. The part reports
+    /// `event`, a [`crate::Event::PullRequestReady`], when none does.
     CheckReady {
         /// The event the author's `ready` leads to.
         event: Box<crate::Event>,
@@ -207,10 +192,9 @@ pub enum Effect {
         runtime: String,
         /// Its program.
         program: Program,
-        /// A program run to its end on the agent's machine before its program
-        /// starts: the one that marks its folder trusted there, for a folder on
-        /// another machine, which first makes the folder for an agent that holds
-        /// no work folder. When it fails, the agent does not start.
+        /// A program run to its end on the folder's machine before the agent's program
+        /// starts: it makes a reader's folder, marks the folder trusted, or builds a
+        /// variant. When it fails, the agent does not start.
         before: Option<Program>,
         /// How to resume the session of a lost agent in its place, when the
         /// launch names one; `program` is the fresh start, run when the resume
@@ -264,10 +248,9 @@ pub enum Effect {
         /// The files to list.
         rules: Vec<crate::corpus::Rule>,
     },
-    /// Keep texts by their keys under `project`: the host puts each in the
-    /// store with the next batch, at version 1. A part sends only the texts
-    /// whose key has no mark ([`crate::corpus::unkept`]). It prints keys, not
-    /// texts.
+    /// Keep texts by their keys under `project`: the host puts each in the store with the next
+    /// batch, at version 1. A part sends only the texts whose key has no mark
+    /// ([`crate::corpus::unkept`]). It prints keys, not texts.
     KeepTexts {
         /// The project.
         project: ProjectId,
@@ -335,7 +318,6 @@ impl Effect {
                 | Self::Notify { .. }
                 | Self::Noted { .. }
                 | Self::KeepTexts { .. }
-                // A build with no part that reads a manifest keeps none.
                 | Self::ReadCorpus { .. }
                 | Self::ReadConfig { .. }
                 | Self::ReadWork { .. }

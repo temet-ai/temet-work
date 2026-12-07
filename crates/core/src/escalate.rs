@@ -1,29 +1,6 @@
-//! The escalation ladder (#310): what an issue's author steps up to when the
-//! issue keeps going back to be fixed. Retrying with the same agent at the same
-//! effort tends to give the same result, so from the second send-back on, each
-//! one takes one step:
-//!
-//! 1. the effort, one step along the author's runtime's efforts, up to the
-//!    `effort_cap` setting (`high` when none is set; a runtime that
-//!    lacks it stops at its highest effort below `max`);
-//! 2. once the effort is at that cap, or the runtime takes no effort, the agent
-//!    the author's agent escalates to (`[[agent]] escalate_to`), which may run
-//!    another model or runtime. A plan's lighter model gives way to that agent
-//!    too; where the group's agent names no `escalate_to`, the author goes back
-//!    to the group's agent itself.
-//!
-//! Where the ladder ends, nothing changes: the author fixes the issue as it
-//! runs. The first send-back never escalates, nor does a send-back the change
-//! did not earn: a conflict with the branch it merges into, a pull request a
-//! person closed, a merge the code host refused. A value a person set for the
-//! issue holds: an effort a person set stops step 1, and a runtime, model or
-//! effort a person set stops step 2.
-//!
-//! A step is kept on the issue ([`crate::model::Issue::escalations`]) as the
-//! loop applies the event that sent the issue back, so a replay of the log
-//! takes the same steps. An author started before the last step runs what it
-//! replaced: it is stopped, without counting toward `starts`, and a fresh one
-//! starts as the step says once it has ended.
+//! The escalation ladder: from the second send-back on, an author steps up one effort to
+//! `effort_cap`, then to its agent's `escalate_to`. A send-back the change did not earn (a
+//! conflict, a closed pull request, a refused merge) never escalates.
 
 use crate::ids::IssueId;
 use crate::model::{Agent, AgentSpec, Escalation, Issue, Role, Step};
@@ -33,10 +10,9 @@ use crate::world::World;
 const DEFAULT_CAP: &str = "high";
 
 impl World {
-    /// The step `issue`'s author takes now that a change failed again, for a
-    /// send-back of round `round` for `reason`: none on its first send-back
-    /// unless an arbiter or a person sent it (`judged`), and none where the
-    /// ladder ends.
+    /// The step `issue`'s author takes for a send-back of round `round` for
+    /// `reason`: none on the first unless an arbiter or a person sent it
+    /// (`judged`), and none past a value a person set.
     pub(crate) fn escalation(
         &self,
         issue: &IssueId,
@@ -61,7 +37,6 @@ impl World {
             .runtime
             .clone()
             .or_else(|| self.catalog.get("runtime").and_then(|c| c.default.clone()));
-        // A person's value for the issue holds only where the author runs it.
         let by_person = |key: &str| {
             self.task_setting(&i.id, Role::Author, key)
                 .is_some_and(|(_, person)| person)
@@ -74,7 +49,6 @@ impl World {
             effort,
             agent,
         };
-        // Step 1: the effort, one step along the runtime's own.
         let efforts = runs
             .as_ref()
             .and_then(|r| self.catalog.get("runtime")?.takes.get(r))
@@ -93,8 +67,6 @@ impl World {
                 .effort
                 .as_ref()
                 .and_then(|e| efforts.iter().position(|x| x == e));
-            // An agent that names no effort runs its runtime's own, whose place
-            // on the ladder is not known: it steps to the cap.
             let next = match at {
                 Some(at) if at < top => Some(at + 1),
                 Some(_) => None,
@@ -104,7 +76,6 @@ impl World {
                 return Some(step(Some(efforts[next].clone()), carried));
             }
         }
-        // Step 2: another agent.
         let pinned = ["runtime", "model", "effort"]
             .into_iter()
             .map(String::from)
@@ -117,8 +88,6 @@ impl World {
         if let Some(next) = active.escalate_to.as_deref() {
             return Some(step(next.effort.clone(), Some(next.clone())));
         }
-        // With no agent to escalate to, a plan's lighter model gives way to
-        // the group's agent itself.
         let lighter = now.runtime.as_ref() != Some(&active.runtime)
             || now.model.as_ref() != Some(&active.model);
         (carried.is_none() && lighter).then(|| step(active.effort.clone(), Some(active)))
