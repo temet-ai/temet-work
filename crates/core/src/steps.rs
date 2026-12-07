@@ -577,9 +577,9 @@ impl World {
         }
     }
 
-    /// Every step of `issue` once an `import_steps` from `by` is merged in, or none when it
-    /// changes nothing, or why it is refused. Before any step is started here, the import replaces
-    /// the last and numbers from 1; after, no number changes, a step imported before keeps its record and new ones go last.
+    /// Every step of `issue` once an `import_steps` from `by` is merged in, none when it changes
+    /// nothing, or why it is refused. Before a step starts here the import replaces the last and numbers from 1;
+    /// after, no number changes and new steps go last. A changed step gets a new version, an open one a lease from now.
     pub fn import_steps(
         &self,
         by: Option<&AgentId>,
@@ -1008,9 +1008,9 @@ impl World {
 }
 
 impl crate::Host {
-    /// The daemon's answer to `start_step`, `change_step`, `end_step`, `renew_steps`,
-    /// `import_steps` or `steps` from `by`. A write on an issue whose events wait for its rows is
-    /// refused; the error, an event that could not be logged, stops the daemon.
+    /// The daemon's answer to `start_step`, `change_step`, `end_step`, `renew_steps`, `import_steps`
+    /// or `steps` from `by`: the steps a write wrote as the world kept them, or every step of an import's
+    /// issue; none for another command. A write on an issue whose events wait for its rows is refused.
     pub fn step_command(
         &mut self,
         now_ms: u64,

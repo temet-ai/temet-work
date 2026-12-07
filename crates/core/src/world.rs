@@ -2477,7 +2477,7 @@ impl World {
 
     /// Whether `agent`'s issue waits on it to finish its step: a refiner while refining, an author
     /// while worked on, a reviewer that heard its round, an arbiter with the arbiter, an investigator
-    /// until done; never once approved, over for good ([`Self::over_for_good`]), held, paused, or stopped or taken off by a person.
+    /// until done; never once approved, over for good ([`Self::over_for_good`]), paused, stopped or taken off by a person, or for an investigator while the daemon is held.
     pub fn waiting_on(&self, agent: &Agent) -> bool {
         if self.person_stops.contains_key(&agent.id) {
             return false;
