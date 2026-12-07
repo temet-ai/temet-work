@@ -73,6 +73,8 @@ pub fn parts_with_extensions(
         part.add(Box::new(jira::tracker::Jira::default()));
         #[cfg(feature = "tracker-gitlab")]
         part.add(Box::new(gitlab::tracker::GitLab::default()));
+        #[cfg(feature = "tracker-local")]
+        part.add(Box::new(local::tracker::Local::default()));
         add_tracker_extensions(&mut part, extensions)?;
         parts.push(Box::new(part));
     }
@@ -112,6 +114,8 @@ pub fn parts_with_extensions(
         part.add_async(std::sync::Arc::new(github.codehost()));
         #[cfg(feature = "codehost-gitlab")]
         part.add(Box::new(gitlab::codehost::GitLab::default()));
+        #[cfg(feature = "codehost-local")]
+        part.add(Box::new(local::codehost::Local::default()));
         parts.push(Box::new(part));
     }
     #[cfg(feature = "store")]

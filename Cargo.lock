@@ -1041,6 +1041,16 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "47d9d19d1d6efa0109d2f65ff4c85cddd50bd572e5a00127ab10987290bcefae"
 
 [[package]]
+name = "local"
+version = "0.0.1"
+dependencies = [
+ "codehost",
+ "serde",
+ "serde_json",
+ "tracker",
+]
+
+[[package]]
 name = "lock_api"
 version = "0.4.14"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2013,6 +2023,7 @@ dependencies = [
  "jira",
  "jsonl",
  "listenfd",
+ "local",
  "mike",
  "mirror",
  "nix",
@@ -2050,6 +2061,7 @@ dependencies = [
  "herdr",
  "jira",
  "jsonschema",
+ "local",
  "opencode",
  "runner",
  "serde_json",

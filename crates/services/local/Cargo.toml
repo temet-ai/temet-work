@@ -1,0 +1,27 @@
+[package]
+name = "local"
+description = "A code host and tracker kept in a folder, which refuse and count every write: what a replay's daemon runs against"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+# One feature per part this service serves, each its module of the same name.
+# Both are on here; the root package turns each on with its own feature.
+[features]
+default = ["tracker", "codehost"]
+tracker = ["dep:tracker"]
+codehost = ["dep:codehost"]
+# The folder the service's tests and the conformance crate run it on
+# (src/fixture.rs). Never on in a build of temet-work.
+fixture = ["tracker", "codehost"]
+
+[dependencies]
+tracker = { workspace = true, optional = true }
+codehost = { workspace = true, optional = true }
+serde.workspace = true
+serde_json.workspace = true
+
+[lints]
+workspace = true

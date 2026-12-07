@@ -229,3 +229,22 @@ fn a_tracker_request_in_json_is_answered_by_the_fake_in_json() {
         serde_json::json!({"method": "address", "result": "https://fake.example.com/ankh/morpork/issues"})
     );
 }
+
+#[test]
+fn local_passes_the_tracker_contract_and_counts_each_write_it_refuses() {
+    let root = std::path::PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("local-tracker");
+    let folder = local::fixture::made(&root);
+    let mut tracker = local::tracker::Local::new(folder.clone());
+    assert_eq!(
+        check_blocking(&mut tracker, &read_only(local::fixture::PROJECT)),
+        Ok(())
+    );
+    assert!(folder.refused(local::fixture::PROJECT).is_empty());
+    let writable = On {
+        writable: Some("1"),
+        ..read_only(local::fixture::PROJECT)
+    };
+    let refused = check_blocking(&mut tracker, &writable).expect_err("a write is refused");
+    assert!(refused.contains("retitle"), "{refused}");
+    assert_eq!(folder.refused(local::fixture::PROJECT).len(), 1);
+}
