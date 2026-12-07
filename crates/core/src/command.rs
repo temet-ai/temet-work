@@ -585,7 +585,8 @@ pub enum Command {
         /// One case to print whole, by key.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         case: Option<String>,
-        /// Whether to answer as data, `Reply::Cases` or `Reply::Case`, not as text.
+        /// Whether to answer as data: `Reply::Done` whose text is the JSON of the listed
+        /// [`crate::cases::Case`]s, or of the one [`crate::cases::CaseWhole`].
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         json: bool,
     },

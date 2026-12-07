@@ -1845,9 +1845,9 @@ No case reaches an agent: no case event is sent to a `watch` client, and no view
 text, `timeline` line, MCP tool or read view carries a case. The analyst's read of the
 working set is a later change.
 
-A client that reads cases as data sends `cases` with `json: true`. The list then answers
-`{"reply":"cases","cases":[...]}`, each case as the store keeps it, the holdout's only with
-`holdout`. One case answers `{"reply":"case","case":{...}}`, the case with its diff, text, plan,
+A client that reads cases as data sends `cases` with `json: true`. The answer is then a
+`done` reply whose text is JSON: for the list, an array of the cases as the store keeps
+them, the holdout's only with `holdout`; for one case, the case with its diff, text, plan,
 review rounds, rulings and notes. The same person-only rule holds. `temet-work replay` reads
 cases this way; the command line's `cases` prints text.
 

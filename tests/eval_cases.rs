@@ -519,13 +519,15 @@ fn a_merged_change_whose_test_fails_before_and_passes_after_becomes_a_case_and_a
         };
         daemon.send(command).recv_timeout(AT_ONCE).expect("a reply")
     };
-    let Reply::Cases { cases } = data(None) else {
-        panic!("not the cases as data")
+    let Reply::Done { text } = data(None) else {
+        panic!("not the cases")
     };
+    let cases: Vec<temet_work_core::cases::Case> = serde_json::from_str(&text).expect("data");
     assert!(cases.iter().any(|c| c.key == "1" && c.kept()), "{cases:?}");
-    let Reply::Case { case } = data(Some("1")) else {
-        panic!("not the case as data")
+    let Reply::Done { text } = data(Some("1")) else {
+        panic!("not the case")
     };
+    let case: temet_work_core::cases::CaseWhole = serde_json::from_str(&text).expect("data");
     assert_eq!(case.case.base.as_deref(), Some(commits.base.as_str()));
     assert!(
         case.diff

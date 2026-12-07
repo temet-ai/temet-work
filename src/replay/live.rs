@@ -56,7 +56,9 @@ impl Source for LiveSource {
             case: None,
             json: true,
         })? {
-            Reply::Cases { cases } => Ok(cases),
+            Reply::Done { text } => {
+                serde_json::from_str(&text).map_err(|e| format!("the cases did not read: {e}"))
+            }
             other => Err(format!("the cases came back as {other:?}")),
         }
     }
@@ -68,7 +70,9 @@ impl Source for LiveSource {
             case: Some(key.into()),
             json: true,
         })? {
-            Reply::Case { case } => Ok(*case),
+            Reply::Done { text } => {
+                serde_json::from_str(&text).map_err(|e| format!("case {key} did not read: {e}"))
+            }
             other => Err(format!("case {key} came back as {other:?}")),
         }
     }

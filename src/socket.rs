@@ -1466,8 +1466,11 @@ fn answer_here(
                         })
                         .collect();
                     if *json {
-                        Reply::Cases {
-                            cases: temet_work_core::cases::listed(&rows, *holdout),
+                        match serde_json::to_string(&temet_work_core::cases::listed(
+                            &rows, *holdout,
+                        )) {
+                            Ok(text) => Reply::Done { text },
+                            Err(e) => Reply::Refused { why: e.to_string() },
                         }
                     } else {
                         Reply::Done {
@@ -1856,9 +1859,7 @@ pub fn request_line(request: &Request, reply: &Reply) -> Option<String> {
         | Reply::Notes { .. }
         | Reply::Records { .. }
         | Reply::Text { .. }
-        | Reply::Leases { .. }
-        | Reply::Cases { .. }
-        | Reply::Case { .. } => {
+        | Reply::Leases { .. } => {
             return None;
         }
     };

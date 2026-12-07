@@ -687,10 +687,10 @@ fn after_of(after: Option<&String>) -> Result<Option<u64>, String> {
         .transpose()
 }
 
-/// `reply` as the JSON line a `json` read answers with.
+/// `data` as the JSON text a `json` read answers with.
 #[cfg(feature = "store")]
-fn as_json(reply: &Reply) -> Result<String, String> {
-    serde_json::to_string(reply).map_err(|e| e.to_string())
+fn as_json(data: &impl serde::Serialize) -> Result<String, String> {
+    serde_json::to_string(data).map_err(|e| e.to_string())
 }
 
 /// Reads `command`'s answer from `store`, as [`Keep::history`] gives it.
@@ -770,9 +770,7 @@ async fn read_history(
         } => {
             let rows = store.cases(project.clone()).await.map_err(err)?;
             if *json {
-                as_json(&Reply::Cases {
-                    cases: temet_work_core::cases::listed(&rows, *holdout),
-                })?
+                as_json(&temet_work_core::cases::listed(&rows, *holdout))?
             } else {
                 temet_work_core::cases::list_text(project, &rows, *holdout)
             }
@@ -792,9 +790,7 @@ async fn read_history(
                     "case {key} of {project} is in the holdout: add --holdout to print it"
                 ));
             }
-            Some(whole) if *json => as_json(&Reply::Case {
-                case: Box::new(whole),
-            })?,
+            Some(whole) if *json => as_json(&whole)?,
             Some(whole) => temet_work_core::cases::case_text(&whole),
             None => return Err(format!("{project} has no case {key}")),
         },
