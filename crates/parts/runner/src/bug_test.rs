@@ -138,11 +138,14 @@ attempt() {
 	sh -c "$command" >"$log" 2>&1 </dev/null &
 	pid=$!
 	# The watcher is never waited for, since a signal sent before its subshell is
-	# ready can be lost: its sleep is ended instead, and a done file stops it.
+	# ready can be lost: its sleep is ended by the pid it writes, and a done file
+	# stops it when it wakes.
 	(
-		sleep "$limit"
+		sleep "$limit" &
+		echo $! >"$log.nap"
+		wait $!
 		if [ -f "$log.done" ]; then
-			rm -f "$log.done"
+			rm -f "$log.done" "$log.nap"
 			exit 0
 		fi
 		: >"$log.late"
@@ -153,8 +156,9 @@ attempt() {
 	wait "$pid"
 	code=$?
 	: >"$log.done"
-	pkill -TERM -P "$watch" 2>/dev/null
-	kill -0 "$watch" 2>/dev/null || rm -f "$log.done"
+	nap=$(cat "$log.nap" 2>/dev/null)
+	[ -n "$nap" ] && kill -TERM "$nap" 2>/dev/null
+	kill -0 "$watch" 2>/dev/null || rm -f "$log.done" "$log.nap"
 	case $code in
 	0) outcome=passed ;;
 	# The shell found no such command, or could not run it: the test never
@@ -166,7 +170,7 @@ attempt() {
 	*) outcome=failed ;;
 	esac
 	if [ -f "$log.late" ]; then
-		rm -f "$log.done"
+		rm -f "$log.done" "$log.nap"
 		outcome=notrun
 		printf 'it ran over its limit of %s s and was ended\n' "$limit" >>"$log"
 		rm -f "$log.late"
