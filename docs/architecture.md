@@ -845,7 +845,7 @@ it is the one reason the root package depends on `temet-work-conformance`.
 | Rule | Where it is set |
 |---|---|
 | A test over 2 s is flagged slow and one over 20 s is killed. | `.config/nextest.toml` |
-| A crate's whole suite stays under 15 s; CI fails when one goes over. | `scripts/test-budget`, run in CI |
+| A crate's whole suite stays under 25 s; CI fails when one goes over. | `scripts/test-budget`, run in CI |
 | Most tests are pure core tests: an event goes in, state and effects are checked. They run in milliseconds. | |
 | Services are tested through their family's contract, run by `temet-work-conformance`, with fakes and recorded streams, never live services. | `cargo nextest run -p temet-work-conformance` |
 | Tests against live services run behind the conformance crate's `live` feature. | `crates/conformance/tests/live.rs` |
