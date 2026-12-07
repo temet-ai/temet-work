@@ -1,13 +1,6 @@
-//! DecisionRow: one decision an agent made, with the deadline for
-//! overturning it and the Overturn button. With only the decision it is a short row with the
-//! button at the right, as in NeedsYou. With the agent's question, what was weighed or why, it
-//! lists them, and the deadline and button sit under the list, as in an issue's pane.
-//!
-//! Overturn opens a confirm in the row, its labels in the same column as Took and Why: the other
-//! options as radios (the only one as text, already chosen), a reason, then Cancel and
-//! Overturn. Overturn stays disabled until both are given; Escape or Cancel closes the confirm.
-//! While the app sends it the controls are disabled and Overturn is busy; a send that failed
-//! shows why above the buttons and keeps what was typed.
+//! DecisionRow: one decision an agent made, with the deadline for overturning it, the Overturn
+//! button, and the agent's question, what was weighed or why when given. Overturn opens a confirm
+//! in the row that takes an option and a reason before it sends.
 
 use std::rc::Rc;
 
@@ -298,7 +291,6 @@ impl Form<'_> {
                     .on_click(move |_, window, cx| handler(&choice, window, cx))
                     .into_any_element()
             }
-            // Without the attention colour, which would hide that it is disabled.
             _ => Button::new(confirm_id)
                 .size(Size::Small)
                 .variant(Variant::Outlined)
@@ -363,7 +355,6 @@ impl RenderOnce for DecisionRow {
         } else if can && !open {
             let opening = confirm.clone();
             let options = d.options.clone();
-            // Shown on the row under the pointer, keeping its place.
             Some(
                 reveal(
                     Button::new(SharedString::from(format!("overturn-{id}")))
@@ -397,7 +388,6 @@ impl RenderOnce for DecisionRow {
             Some(at) => format!("{} · {at}", d.by),
             None => d.by.to_string(),
         };
-        // Low is most decisions' cost, so only a costlier one says it.
         let cost = d
             .cost
             .filter(|c| *c != UndoCost::Low)
@@ -407,8 +397,6 @@ impl RenderOnce for DecisionRow {
         } else {
             (deadline, None)
         };
-        // With no deadline of its own to sit beside, a long decision's action goes at the right
-        // of the meta line.
         let (top_action, action) = if detailed && act_deadline.is_none() {
             (action, None)
         } else {
@@ -476,7 +464,6 @@ impl RenderOnce for DecisionRow {
         };
         row = row.child(PropertyList::new(items).label_width(width));
         if act_deadline.is_some() {
-            // The deadline at the left, the action kept at the right.
             row = row.child(
                 div()
                     .flex()

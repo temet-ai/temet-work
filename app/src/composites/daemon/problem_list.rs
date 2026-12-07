@@ -1,6 +1,6 @@
 //! ProblemList: what is wrong now, as the daemon reports it, in a panel
 //! above Needs you: one row each with what it is about and what is wrong. It draws nothing when
-//! there is no problem. Its rows' Send to session buttons come with temet-work#256.
+//! there is no problem.
 
 use gpui::{App, IntoElement, ParentElement, RenderOnce, SharedString, Styled, Window, div};
 
@@ -46,7 +46,6 @@ pub fn count(n: usize) -> String {
 impl RenderOnce for ProblemList {
     fn render(self, _window: &mut Window, _cx: &mut App) -> impl IntoElement {
         if self.problems.is_empty() {
-            // Nothing: out of the layout, so the column keeps no gap for it.
             return div().hidden().into_any_element();
         }
         let title = HeadingTitle::new()

@@ -1,9 +1,6 @@
-//! RefineDialog: an issue's title and the checks of its plan, for the
-//! person to edit. Each check is what has to be true and what proves it; checks are added and
-//! deleted in place. Save keeps the edit; Save and send to refiner also hands the issue to a
-//! refiner. Its close button, Escape and Cancel close it unsaved. Each time it opens it starts
-//! from the title and checks it is given. While what a button sent is answered its buttons are
-//! busy and its fields take no edit; a refusal's reason shows over the fields.
+//! RefineDialog: an issue's title and the checks of its plan, for the person to edit. Save keeps
+//! the edit, and Save and send to refiner also hands the issue to a refiner; its close button,
+//! Escape and Cancel close it unsaved. A refusal's reason shows over the fields.
 
 use std::rc::Rc;
 
@@ -150,7 +147,6 @@ impl RenderOnce for RefineDialog {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let draft: Entity<Draft> =
             window.use_keyed_state(self.id.clone(), cx, |_, _| Draft::default());
-        // A new issue, or the same one opened again, starts from what it has now.
         let (open, key) = {
             let d = draft.read(cx);
             (d.open, d.issue_key.clone())
@@ -189,7 +185,6 @@ impl RenderOnce for RefineDialog {
                     edit(&draft, cx, |d| d.title = text);
                 })
         };
-        // The head shares the rows' grid and leaves the delete button's column empty.
         let head = HeadRow::new(HeadRowKind::Columns)
             .flex()
             .gap(space::s3(cx))

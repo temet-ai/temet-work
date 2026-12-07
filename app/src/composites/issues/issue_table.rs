@@ -1,10 +1,6 @@
-//! IssueTable: issues as a table of key, title, stage, agent and last
-//! change, and the milestone when asked. Every table takes the theme's column widths, so columns
-//! line up from panel to panel; the Key column is as wide as the longest key the page gives it,
-//! so a key shows whole. A narrow table leaves out the Updated column, and a narrower one
-//! the Agent column too. Grouped, each group's row says how many issues it holds. A row says
-//! under its title how many of the issue's decisions are open. With no issues it draws no table
-//! and no head row, only "No issues".
+//! IssueTable: issues as a table of key, title, stage, agent and last change, and the milestone
+//! when asked, at the theme's column widths so columns line up from panel to panel. A narrow table
+//! leaves out Updated, then Agent; with no issues it draws only "No issues".
 
 use std::rc::Rc;
 
@@ -71,7 +67,6 @@ pub fn grouped(
     by: GroupBy,
 ) -> Vec<(Option<Stage>, SharedString, Vec<IssueSummary>)> {
     match by {
-        // The furthest stage first, so the issues closest to shipping come first.
         GroupBy::Stage => Stage::ALL
             .into_iter()
             .rev()
@@ -260,7 +255,6 @@ pub fn colgroup(widths: &IssueColumns, shown: Columns) -> Vec<Option<Pixels>> {
 
 impl RenderOnce for IssueTable {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
-        // With no issues it is not a table, so it draws no head row, only "No issues".
         if self.issues.is_empty() {
             return Text::new(TextRole::Muted)
                 .p(size::section_pad(cx, true))
@@ -272,7 +266,6 @@ impl RenderOnce for IssueTable {
             .key_width
             .unwrap_or_else(|| key_column(&self.issues, cx))
             .max(columns.key);
-        // The table's width, measured after layout; until then it is taken as wide.
         let width: Entity<Pixels> = window.use_keyed_state(self.id.clone(), cx, |_, _| Pixels::MAX);
         let measured = *width.read(cx);
         let show_stage = self.group_by != Some(GroupBy::Stage);
@@ -351,7 +344,6 @@ impl RenderOnce for IssueTable {
             .colgroup(colgroup(&columns, shown))
             .thead(heads);
         if let Some(by) = self.group_by {
-            // Each group is a body of its own, under a row with its stage or name and count.
             for (stage, name, issues) in grouped(self.issues, by) {
                 let label = match stage {
                     Some(stage) => StageTag::new(stage).in_head(true).into_any_element(),

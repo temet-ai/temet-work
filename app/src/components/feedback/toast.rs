@@ -52,16 +52,12 @@ impl Toast {
 
 impl RenderOnce for Toast {
     fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
-        // Every intent's toast was measured with the same ground, text and corner.
         let toast = match self.intent {
             Intent::Success => look::get(cx, "Toast", "intent-success", State::Rest),
             Intent::Warning => look::get(cx, "Toast", "intent-warning", State::Rest),
             Intent::Danger => look::get(cx, "Toast", "intent-danger", State::Rest),
             Intent::Primary => look::get(cx, "Toast", "intent-primary", State::Rest),
             Intent::None => {
-                // No toast without an intent was measured. It has the intent toasts' ground and
-                // text, and the plain ring of the theme's overlays, measured on the Dialog: in
-                // the light theme an intent toast's ring takes the intent's colour.
                 let mut plain = look::get(cx, "Toast", "intent-primary", State::Rest);
                 plain.shadow = look::get(cx, "Dialog", "dialog: default", State::Rest).shadow;
                 plain
@@ -74,12 +70,8 @@ impl RenderOnce for Toast {
         if let Some(handler) = self.on_dismiss {
             close = close.on_click(move |_, window, cx| handler(window, cx));
         }
-        // The sample's close button has no fill but keeps a plain button's edge, the inset ring;
-        // no look was measured for it, so the ring is the plain button's look's.
         let ring = look::get(cx, "Button", "default", State::Rest);
         let close = div().rounded(ring.radius).shadow(ring.shadow).child(close);
-        // `.bp6-toast > .bp6-icon { margin: 12px; margin-right: 0 }`, in the intent's colour, or
-        // muted without one.
         let tint = match self.intent {
             Intent::None => colour::muted(cx),
             intent => colour::intent_text(cx, intent),

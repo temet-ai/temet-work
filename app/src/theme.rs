@@ -1,13 +1,6 @@
-//! The theme module: the window's tokens (`tokens`, in the plain types of `values`), and the
-//! theme in force. It turns that theme's tokens into GPUI values in two ways:
-//!
-//! - gpui-component's `Theme`, so the library's own widgets draw in the temet theme;
-//! - the modules below, which the app's parts read: `colour`, `text`, `shape` and `motion` for
-//!   components, `space` and `size` for composites (`docs/ui.md`). Each function names a role
-//!   and returns the active theme's token for it.
-//!
-//! Every value here is a token. Some library slots are a component's own look (a switch track,
-//! a slider thumb, a tab); until the window has that component, those take the nearest role.
+//! The theme module: the window's tokens and the theme in force, turned into gpui-component's
+//! `Theme` and into the modules below, which the app's parts read. Each function names a role
+//! and returns the active theme's token for it.
 
 use gpui::{App, Global, Hsla, Pixels, SharedString, px, rems, rgba};
 use gpui_base::{Easing, Spring};
@@ -80,11 +73,11 @@ fn c(token: Rgba) -> Hsla {
 }
 
 /// gpui-component's colour slots, each set from the token for its role. `base` matters only to
-/// the tests: every slot is overwritten.
+/// the tests: every slot is overwritten. Blueprint's ramps hold other hues here: blue holds the
+/// accent, green holds blue and orange holds yellow.
 pub fn colours(t: &Tokens, base: ThemeColor) -> ThemeColor {
     let mut s = base;
 
-    // Surfaces, edges and text (Theme/Colours: Surfaces, Text).
     let page = c(t.tm_surface_page);
     let panel = c(t.tm_surface_panel);
     let hover = c(t.tm_surface_hover);
@@ -96,7 +89,6 @@ pub fn colours(t: &Tokens, base: ThemeColor) -> ThemeColor {
     let muted = c(t.bp_typography_color_muted);
     let clear = Hsla::transparent_black();
 
-    // The accent, the selected row and the focus ring (Theme/Colours: Accent and attention).
     let accent_text = c(t.bp_typography_color_primary_rest);
     let selected = c(t.tm_selected_fill);
     let selected_line = c(t.tm_selected_line);
@@ -118,7 +110,6 @@ pub fn colours(t: &Tokens, base: ThemeColor) -> ThemeColor {
     s.drag_border = focus;
     s.drop_target = selected;
 
-    // Intents. There is no info intent; info takes the primary one.
     s.primary = c(t.bp_intent_primary_rest);
     s.primary_hover = c(t.bp_intent_primary_hover);
     s.primary_active = c(t.bp_intent_primary_active);
@@ -144,7 +135,6 @@ pub fn colours(t: &Tokens, base: ThemeColor) -> ThemeColor {
     s.secondary_active = raised;
     s.secondary_foreground = text;
 
-    // Buttons: Button's solid variant in each intent.
     s.button = c(t.bp_intent_default_rest);
     s.button_hover = c(t.bp_intent_default_hover);
     s.button_active = c(t.bp_intent_default_active);
@@ -174,12 +164,10 @@ pub fn colours(t: &Tokens, base: ThemeColor) -> ThemeColor {
     s.button_secondary_active = s.secondary_active;
     s.button_secondary_foreground = s.secondary_foreground;
 
-    // Links.
     s.link = accent_text;
     s.link_hover = c(t.bp_typography_color_primary_hover);
     s.link_active = c(t.bp_typography_color_primary_active);
 
-    // Containers on panels: side columns, menus and popovers, title and status bars.
     s.sidebar = panel;
     s.sidebar_foreground = text;
     s.sidebar_border = edge;
@@ -199,8 +187,6 @@ pub fn colours(t: &Tokens, base: ThemeColor) -> ThemeColor {
     s.status_bar = panel;
     s.status_bar_border = edge;
 
-    // Lists and tables. Rows are never striped; the selected row is an accent wash with a line
-    // above and below (TableRow).
     s.list = clear;
     s.list_even = clear;
     s.list_head = panel;
@@ -219,7 +205,6 @@ pub fn colours(t: &Tokens, base: ThemeColor) -> ThemeColor {
     s.table_active_border = selected_line;
     s.table_row_border = quiet;
 
-    // Tabs: the selected tab's word in the accent.
     s.tab = clear;
     s.tab_foreground = text;
     s.tab_active = clear;
@@ -227,7 +212,6 @@ pub fn colours(t: &Tokens, base: ThemeColor) -> ThemeColor {
     s.tab_bar = clear;
     s.tab_bar_segmented = hover;
 
-    // Controls with a track: ProgressBar and Slider fill in the accent.
     s.progress_bar = s.primary;
     s.slider_bar = s.primary;
     s.slider_thumb = text;
@@ -235,13 +219,10 @@ pub fn colours(t: &Tokens, base: ThemeColor) -> ThemeColor {
     s.switch_thumb = text;
     s.skeleton = hover;
 
-    // Scroll bars: an edge-coloured thumb on a clear track.
     s.scrollbar = clear;
     s.scrollbar_thumb = edge;
     s.scrollbar_thumb_hover = strong;
 
-    // The library's base hues. The tokens have no green, teal or cyan hue (the green ramp
-    // holds blue): those slots take that blue, its success colour.
     s.red = c(t.bp_palette_red_3);
     s.red_light = c(t.bp_palette_red_5);
     s.yellow = c(t.bp_palette_orange_3);
@@ -255,9 +236,6 @@ pub fn colours(t: &Tokens, base: ThemeColor) -> ThemeColor {
     s.cyan = s.blue;
     s.cyan_light = s.blue_light;
 
-    // Charts. The window has no chart part and the tokens no chart palette, so a chart
-    // draws in the muted text colour until it has one. Rising and falling are success and
-    // danger: blue against red.
     s.chart_1 = muted;
     s.chart_2 = muted;
     s.chart_3 = muted;
@@ -530,10 +508,9 @@ pub mod colour {
             a.tokens.bp_palette_gray_3
         })
     }
-    /// A chosen radio's fill, its dot and its edge: `.bp6-control input:checked ~
-    /// .bp6-control-indicator { background-color: var(--bp-intent-primary-rest); box-shadow:
-    /// inset 0 0 0 1px color-mix(in srgb, var(--bp-palette-black) 20%, transparent) }`, white at
-    /// 10% in the dark theme, and the dot in `--bp-intent-primary-foreground`.
+    /// A chosen radio's fill in `--bp-intent-primary-rest`, its dot in
+    /// `--bp-intent-primary-foreground`, and its edge, black at 20% or white at 10% in the dark
+    /// theme, as `.bp6-control input:checked ~ .bp6-control-indicator` draws them.
     pub fn control_checked(cx: &App) -> (Hsla, Hsla, Hsla) {
         let a = cx.global::<Active>();
         let t = &a.tokens;
@@ -548,10 +525,9 @@ pub mod colour {
             edge,
         )
     }
-    /// A disabled radio's fill, and a disabled chosen one's: `.bp6-control input:disabled ~
-    /// .bp6-control-indicator { background: color-mix(in srgb, var(--bp-palette-gray-3) 15%,
-    /// transparent) }`, and `color-mix(in srgb, var(--bp-intent-primary-rest) 50%,
-    /// transparent)` when chosen, its dot at half its alpha.
+    /// A disabled radio's fill, `--bp-palette-gray-3` at 15%, and a disabled chosen one's,
+    /// `--bp-intent-primary-rest` at 50% with its dot at half its alpha, as
+    /// `.bp6-control input:disabled ~ .bp6-control-indicator` draws them.
     pub fn control_disabled(cx: &App) -> (Hsla, Hsla, Hsla) {
         let t = active(cx);
         (
@@ -867,9 +843,6 @@ pub mod size {
         px(active(cx).bp_surface_spacing.0 * n)
     }
 
-    // Blueprint 6 writes the sizes of its controls as multiples of `--bp-surface-spacing`; each
-    // function below quotes the rule it follows.
-
     /// An icon: Blueprint's `IconSize.STANDARD`, the 16 px grid, four spacing steps.
     pub fn icon(cx: &App) -> Pixels {
         steps(cx, 4.)
@@ -898,9 +871,8 @@ pub mod size {
         steps(cx, 0.5)
     }
     /// An Alert's padding, and the space between a toast and the window's edge or the toast
-    /// above it: `.bp6-alert { padding: calc(var(--bp-surface-spacing) * 5) }`,
-    /// `.bp6-toast-container { padding: 0 calc(var(--bp-surface-spacing) * 5)
-    /// calc(var(--bp-surface-spacing) * 5) }`.
+    /// above it: five times `--bp-surface-spacing`, as `.bp6-alert` and `.bp6-toast-container`
+    /// pad.
     pub fn overlay_pad(cx: &App) -> Pixels {
         steps(cx, 5.)
     }
@@ -952,10 +924,8 @@ pub mod size {
     pub fn menu_width(cx: &App) -> Pixels {
         steps(cx, 45.)
     }
-    /// A menu item's padding above and below, and at each side: `.bp6-menu-item { padding:
-    /// var(--bp-surface-spacing) calc(var(--bp-surface-spacing) * 2) }`. The side padding is
-    /// also the space after its icon and its text: `.bp6-menu-item > * { margin-right:
-    /// calc(var(--bp-surface-spacing) * 2) }`.
+    /// A menu item's padding above and below, `--bp-surface-spacing`, and at each side, twice it,
+    /// as `.bp6-menu-item` pads. The side padding is also the space after its icon and its text.
     pub fn menu_item_pad(cx: &App) -> (Pixels, Pixels) {
         (steps(cx, 1.), steps(cx, 2.))
     }
@@ -1034,10 +1004,8 @@ pub mod size {
     pub fn input_icon_pad(cx: &App) -> Pixels {
         steps(cx, 7.5)
     }
-    /// The space between a label and its field, and after a dialog header's icon:
-    /// `.bp6-form-group label.bp6-label { margin-bottom: var(--bp-surface-spacing) }`,
-    /// `.bp6-dialog-header .bp6-icon { margin-right: calc(var(--bp-surface-spacing) * 4 * 0.5) }`
-    /// is two of them.
+    /// The space between a label and its field, `--bp-surface-spacing` as under
+    /// `.bp6-form-group label.bp6-label`; the space after a dialog header's icon is two of them.
     pub fn label_gap(cx: &App) -> Pixels {
         steps(cx, 1.)
     }
@@ -1047,17 +1015,13 @@ pub mod size {
     pub fn form_gap(cx: &App) -> Pixels {
         steps(cx, 4.)
     }
-    /// A radio's circle, the space after it, and the space under each radio: `.bp6-control
-    /// .bp6-control-indicator { font-size: 16px; height: 1em; margin-inline-end:
-    /// calc(var(--bp-surface-spacing) * 2) }`, `.bp6-control { margin-bottom:
-    /// calc(var(--bp-surface-spacing) * 2) }`.
+    /// A radio's circle, 16 px, and the space after it and under each radio, twice
+    /// `--bp-surface-spacing`, as `.bp6-control .bp6-control-indicator` and `.bp6-control` set.
     pub fn control(cx: &App) -> (Pixels, Pixels) {
         (steps(cx, 4.), steps(cx, 2.))
     }
-    /// A chosen radio's dot, across: `.bp6-control.bp6-radio input:checked ~
-    /// .bp6-control-indicator::before { background-image: radial-gradient(fg, fg 28%,
-    /// transparent 32%) }` on the 16 px circle. The gradient's 100% reaches the box's far
-    /// corner, half the diagonal; the dot's edge is taken at 30%, between solid and clear.
+    /// A chosen radio's dot, across: Blueprint's radial gradient on the 16 px circle, solid to 28%
+    /// and clear from 32% of half the circle's diagonal, with the edge taken at 30%.
     pub fn control_dot(cx: &App) -> Pixels {
         steps(cx, 4. * std::f32::consts::SQRT_2 * 0.3)
     }
@@ -1211,10 +1175,9 @@ pub mod size {
     }
 }
 
-/// The parts' looks: each part's values in a variant and state, kept per theme in `tokens`. For
-/// components only. Ask with the part's name and its variant's key as string literals
-/// (`look::get(cx, "Tag", "minimal", State::Rest)`), so the theme's test can find every look the
-/// app asks for and check that each theme has it.
+/// The parts' looks: each part's values in a variant and state, kept per theme in `tokens`. Ask
+/// with the part's name and its variant's key as string literals, as in
+/// `look::get(cx, "Tag", "minimal", State::Rest)`, so the theme's test finds every look asked for.
 pub mod look {
     pub use super::values::State;
     use gpui::{App, BoxShadow, Edges, FontWeight, Hsla, Pixels, point};
@@ -1314,7 +1277,6 @@ mod tests {
 
     #[test]
     fn every_slot_comes_from_a_token_in_every_theme() {
-        // Fill every slot with one colour no token has, then set them: a slot left unset keeps it.
         let mut base = slots(&ThemeColor::default());
         for v in base.values_mut() {
             *v = Value::String("#01020304".into());
@@ -1385,7 +1347,6 @@ mod tests {
                     todo.push(path);
                     continue;
                 }
-                // Code only, with a call that rustfmt split over lines joined up again.
                 let text: String = std::fs::read_to_string(&path)
                     .unwrap_or_default()
                     .lines()

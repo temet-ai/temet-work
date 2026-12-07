@@ -73,7 +73,7 @@ pub enum State {
 pub struct Look {
     /// The part's name: `Tag`, `ListRow`.
     pub component: &'static str,
-    /// The variant's key: still the sorted class list it was first measured under, such as
+    /// The variant's key: the variant's sorted class list, such as
     /// `intent-primary minimal tm-row-end tm-status`; with the sub-element first where a part has
     /// several (`th: default`); or `default`.
     pub variant: &'static str,

@@ -35,7 +35,6 @@ impl RenderOnce for ProjectTile {
     fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
         let ink = colour::project_ink(cx);
         let tiny = text::tiny(cx);
-        // `line-height: 1`: one line as tall as the letters' size.
         let tile = div()
             .flex()
             .flex_none()

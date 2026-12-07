@@ -1,7 +1,5 @@
-//! ReviewRounds: an issue's review rounds: for each round its reviewer
-//! and status, then every point with the author's reply. Only a point in the other state than
-//! most of its round's (open or resolved) says which it is in. With no rounds it says "Not
-//! reviewed yet".
+//! ReviewRounds: an issue's review rounds, each with its reviewer, its status and every point
+//! with the author's reply. With no rounds it says "Not reviewed yet".
 
 use gpui::{App, IntoElement, ParentElement, RenderOnce, SharedString, Styled, Window, div};
 
@@ -66,7 +64,6 @@ impl RenderOnce for ReviewRounds {
                     None => "No reply yet".to_string(),
                 };
                 let row = ListRow::new(p.text).meta(reply);
-                // Only a point in the other state than most of its round's says which it is in.
                 if p.resolved == usual {
                     row
                 } else {

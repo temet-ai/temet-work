@@ -38,7 +38,6 @@ fn main() {
     for path in INPUTS {
         println!("cargo:rerun-if-changed={path}");
     }
-    // A commit that changes no file still moves the checkout's head.
     if let Some(head) = git(&["rev-parse", "--git-path", "HEAD"]).filter(|s| !s.is_empty()) {
         println!("cargo:rerun-if-changed={head}");
     }

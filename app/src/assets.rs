@@ -1,7 +1,6 @@
 //! The app's embedded files: Blueprint's icons as SVG (`app/assets/icons`, Apache-2.0, see its
-//! NOTICE), served to GPUI by path, such as `icons/16/pause.svg`; and the window's faces
-//! as TTF (`app/assets/fonts`, SIL Open Font License 1.1, see its NOTICE), which the window
-//! registers with GPUI's text system before it puts a theme in force.
+//! NOTICE), served to GPUI by path, and the window's faces as TTF (`app/assets/fonts`, SIL Open
+//! Font License 1.1, see its NOTICE), registered with GPUI's text system.
 
 use std::borrow::Cow;
 

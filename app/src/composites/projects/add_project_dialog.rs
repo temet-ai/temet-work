@@ -1,18 +1,6 @@
 //! AddProjectDialog: the window's Add project, in three screens that ask the questions of
-//! `temet-work add`, in its order, and send what `add` runs.
-//!
-//! Source takes the folder or repository; Read asks the daemon what it says (`read_repo`) and the
-//! screen lists it ([`said`]): its code host and name, tracker, and from a checkout its CI, setup
-//! and the lock file the setup comes from, and whether its default branch has the project file.
-//! Nothing on it is asked about. Questions asks the questions of [`QUESTIONS`] that `add` would
-//! ask, in that order, from what the repository says and the groups and agents the machine file
-//! lists, which `read_repo` gives with it ([`asked`]): each field's label is the question and its
-//! help line the comment of the key its answer gives, from `files::KEYS` ([`Question::help`]).
-//! The id is the repository's, as `add` takes it unasked. Files shows both files as the daemon's
-//! answer to `add_project` with `print` gives them; Add sends it without `print` and shows what
-//! the daemon did, or why it did not. A refusal marks the fields whose flags it names
-//! ([`named`]). The page holds the screen, the answers and what is being sent ([`AddDraft`]); the
-//! dialog draws them and hands each press to the page ([`AddEvent`]).
+//! `temet-work add` in its order: Source lists what the repository says ([`said`]), Questions
+//! asks ([`asked`]), and Files shows both files and sends them with Add.
 
 use std::collections::BTreeMap;
 use std::rc::Rc;
@@ -112,11 +100,8 @@ pub enum AddEvent {
 }
 
 /// The questions of [`QUESTIONS`] the Questions screen asks, in that order, as `temet-work add`
-/// asks them: `path` only when the repository has no checkout here (`says.path`); `does` and
-/// `agent` only for a new group, one the machine file does not list (`says.groups`); `runtime`,
-/// `model` and `effort` only when that group's agent is new too, one the machine file does not
-/// list (`says.agents`), and `effort` only when the runtime answered takes one (not in
-/// `says.no_effort`). A question this list does not name is asked.
+/// asks them: `path` with no checkout here, `does` and `agent` for a new group, `runtime`, `model`
+/// and `effort` for a new agent too, and `effort` only when its runtime takes one. Any other is asked.
 pub fn asked(says: &RepoSays, answers: &Answers) -> Vec<&'static Question> {
     let new = |flag: &str, listed: &[String]| {
         let id = answers.get(flag).map_or("", |a| a.trim());
@@ -237,12 +222,9 @@ pub fn answers(source: &str, asked: &[&'static Question], given: &Answers) -> Op
     Some(a)
 }
 
-/// What the repository says, as the Source screen lists it.
-///
-/// Each row is a label, its value, and whether the value is in the code face. The repository's
-/// name is left out when it is what was typed. A repository with no checkout here is read from
-/// nothing: `read_repo` gives its CI, setup, lock file and project file only from a checkout, so
-/// those rows are left out and the checkout row says there is none.
+/// What the repository says, as the Source screen lists it: each row a label, its value, and
+/// whether the value is in the code face. Rows `read_repo` gives only from a checkout are left
+/// out without one, and the name is left out when it is what was typed.
 pub fn said(says: &RepoSays, source: &str) -> Vec<(&'static str, SharedString, bool)> {
     let or_none = |v: &Option<String>| {
         v.as_deref()
@@ -423,8 +405,6 @@ impl RenderOnce for AddProjectDialog {
                                 }
                             })
                     };
-                    // The groups the machine file lists, under the group's field after a muted
-                    // "Existing": one picks it, and the one answered shows as chosen.
                     let groups = (f.flag == "group" && !says.groups.is_empty()).then(|| {
                         let on_event = on_event.clone();
                         let mut control = SegmentedControl::new(
@@ -493,8 +473,6 @@ impl RenderOnce for AddProjectDialog {
                             ),
                         )
                 });
-                // A line stays one line, as in an editor, and the panel scrolls sideways: a
-                // key's comment wrapped under it would read as a line of its own.
                 let files = d.files.clone().map(|files| {
                     CutPanel::new().padded(true).child(
                         div()
@@ -527,8 +505,6 @@ impl RenderOnce for AddProjectDialog {
             }
         };
 
-        // Its own close button is `add-dialog-close`, apart from the footer's `add-close`: two
-        // buttons of one id in one dialog share their click state.
         let mut dialog = Dialog::new("add-dialog")
             .is_open(self.is_open)
             .title(title)

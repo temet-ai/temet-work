@@ -1,7 +1,6 @@
 //! One cell of the board: a lane's cards at one stage, in a column. `empty_column` is a cell of a
-//! stage with no card in any lane, its content in the middle; `ready` a cell a dragged card can
-//! be dropped on, a quiet line round it; `over` the one under the pointer that takes it, the
-//! selected wash and line.
+//! stage with no card in any lane; `ready` a cell a dragged card can be dropped on; `over` the
+//! one under the pointer that takes it.
 
 use gpui::{
     AnyElement, App, Div, IntoElement, ParentElement, RenderOnce, StyleRefinement, Styled, Window,

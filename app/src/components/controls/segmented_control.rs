@@ -67,11 +67,9 @@ impl SegmentedControl {
 impl RenderOnce for SegmentedControl {
     fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
         let rest = State::Rest;
-        // The chosen option is a small button; the others are minimal small buttons.
         let chosen = look::get(cx, "SegmentedControl", "small", rest);
         let other = look::get(cx, "SegmentedControl", "minimal small", rest);
         let other_hover = look::get(cx, "SegmentedControl", "minimal small", State::Hover);
-        // In an intent the chosen button takes the intent's solid button colours.
         let primary = look::get(cx, "Button", "intent-primary", rest);
         let options = self.options.into_iter().enumerate().map(|(i, option)| {
             let on = self.value.as_ref() == Some(&option.value);
@@ -96,8 +94,6 @@ impl RenderOnce for SegmentedControl {
             }
             button
         });
-        // The ground behind the buttons has no measured look: Blueprint's
-        // `.bp6-segmented-control`, a 2 px inset and gap on the theme's ground.
         div()
             .id(self.id)
             .flex()

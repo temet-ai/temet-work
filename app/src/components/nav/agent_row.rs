@@ -1,19 +1,6 @@
-//! AgentRow: an agent, in one of two forms.
-//!
-//! Under its group in the navigation column ([`AgentRow::new`]): its name and what it is on wrap
-//! in the first column; at the right of the first line, how long it has been in its state and
-//! its [`AgentMark`], or what became of the person's stop of it; a failed stop's reason runs
-//! under both, in the danger colour. Its piece of the group's [`Bracket`] sits in the gutter. The
-//! agent switched to takes a wash of its project's colour from one side of the card to the other.
-//!
-//! In GroupList ([`AgentRow::dense`]): one line of columns at the theme's widths
-//! (`--tm-agent-col-*`), so the rows of a list line up: the name and issue with the
-//! shared-folder mark, the model, the state mark and its time in state, the activity cut with an
-//! ellipsis, a 10-cell context gauge with its percentage, usage in tokens or dollars, and the last
-//! 30 minutes, a mark a minute coloured by state. A column draws its value only when it is set and
-//! keeps its width when not, so an agent with no reading has empty context and usage cells. As
-//! the row narrows its columns drop in this order: the series, then the gauge, then usage
-//! ([`room`]); the rest stay.
+//! AgentRow: an agent, under its group in the navigation column ([`AgentRow::new`]), or as one
+//! line of columns at the theme's widths in GroupList ([`AgentRow::dense`]), whose columns drop
+//! as the row narrows ([`room`]).
 
 use std::rc::Rc;
 
@@ -444,7 +431,6 @@ impl AgentRow {
             .text_size(text::small(cx))
             .cursor_pointer();
         row = if self.selected {
-            // The wash reaches the card's sides, past the card's padding.
             row.child(
                 div()
                     .absolute()
@@ -505,13 +491,11 @@ impl AgentRow {
         let id = self.id.clone();
         let columns = size::agent_columns(cx);
         let gap = space::s5(cx);
-        // The row's width, measured after layout; until then it is taken as wide.
         let width: Entity<Pixels> = window.use_keyed_state(
             SharedString::from(format!("agent-width-{id}")),
             cx,
             |_, _| Pixels::MAX,
         );
-        // The measured width holds the row's padding at each side.
         let pad = space::s2(cx);
         let shown = room(*width.read(cx) - pad * 2., &columns, gap);
         let tag = |what: &str| {

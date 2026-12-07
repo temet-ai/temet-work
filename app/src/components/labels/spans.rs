@@ -99,16 +99,9 @@ fn word_width(word: &str, in_code: bool, window: &Window, cx: &App) -> Pixels {
         .width
 }
 
-/// Text in runs, some with a class, flowing and wrapping as one paragraph, as the design
-/// system's composites write `Proven by <span className="tm-mono">...</span>`. Each word is its
-/// own element, measured in its own face: GPUI wraps a run of mixed faces by the widths of its
-/// first face.
-///
-/// With the paragraph's `width` known, its words are laid out in lines as a browser lays them
-/// out, a space at the end of a line taking no room, and with `lines` it shows at most that
-/// many, the last ending in an ellipsis when words are left out, as a long proven-by
-/// shows. Also says whether words were left out. Until the
-/// width is known the words wrap as a flex row.
+/// Text in runs, some with a class, flowing and wrapping as one paragraph, each word its own
+/// element in its own face. With `width` known the words are laid out in lines as a browser lays
+/// them out, and `lines` cuts it with an ellipsis; also says whether words were left out.
 pub fn spans(
     runs: Vec<(SharedString, bool)>,
     width: Option<Pixels>,
@@ -126,7 +119,6 @@ pub fn spans(
             .children(words.into_iter().map(|w| word_element(w, cx)));
         return (flow, false);
     };
-    // Each line's words, and how far its last word's text reaches.
     let mut laid: Vec<(Vec<Word>, Pixels)> = Vec::new();
     let mut used = Pixels::ZERO;
     for word in words {
@@ -150,7 +142,6 @@ pub fn spans(
         let dots: SharedString = "\u{2026}".into();
         let room = width - word_width(&dots, false, window, cx);
         if let Some((these, end)) = laid.last_mut() {
-            // Words come off the last line until the ellipsis fits after the last one.
             while these.len() > 1 && *end > room {
                 these.pop();
                 let mut reach = Pixels::ZERO;
@@ -168,7 +159,6 @@ pub fn spans(
         }
     }
     let rows = laid.into_iter().map(|(mut these, _)| {
-        // A space at the end of a line takes no room.
         if let Some(last) = these.last_mut() {
             last.0 = last.0.trim_end().to_string().into();
         }

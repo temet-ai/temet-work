@@ -52,9 +52,6 @@ impl RenderOnce for HeadingTitle {
                 look::get(cx, "ProblemList", "tm-heading-text tm-problems-title", rest),
             )
         };
-        // An inline-flex box one line of its own tall, at the top of the heading's line, with the
-        // icon centred beside the words. The words take the line a browser would draw them on;
-        // the box keeps the title's line, so the icon stays centred in it.
         type_of(el, &title)
             .flex()
             .items_center()

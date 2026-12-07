@@ -59,7 +59,6 @@ impl NeedsYou {
 impl RenderOnce for NeedsYou {
     fn render(self, _window: &mut Window, _cx: &mut App) -> impl IntoElement {
         if self.decisions.is_empty() {
-            // Nothing: out of the layout, so the column keeps no gap for it.
             return div().hidden().into_any_element();
         }
         let note = self

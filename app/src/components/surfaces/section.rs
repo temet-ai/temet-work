@@ -66,17 +66,11 @@ impl Section {
 impl RenderOnce for Section {
     fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
         use theme::{colour, shape, size, text};
-        // The title has a measured look; the header's rule, height and padding and the
-        // subtitle are Blueprint's and have none, so they take the theme's roles.
         let compact = self.compact;
         let rule = |el: gpui::Div| {
-            // Blueprint's own rule, white at 20% in the dark mode and near black at 15% in the
-            // light one; the nearest token is the panel edge.
             el.border_b(shape::border(cx))
                 .border_color(colour::edge(cx))
         };
-        // The title's look as measured at its level: CutPanel's sample has an h6 title and
-        // MilestonePanel's an h2, the only levels measured.
         let title_look = match self.heading_level.unwrap_or(6) {
             6 => look::get(cx, "CutPanel", "tm-cut-body tm-section-title", State::Rest),
             _ => look::get(

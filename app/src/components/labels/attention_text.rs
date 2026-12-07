@@ -40,7 +40,6 @@ impl Styled for AttentionText {
 
 impl RenderOnce for AttentionText {
     fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
-        // The theme's attention role.
         under(self.base, |el| el.text_color(colour::attention(cx)))
     }
 }

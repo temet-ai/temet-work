@@ -48,11 +48,8 @@ pub fn installed_build(exe: &Path) -> Option<String> {
 }
 
 /// A watch on the executable at `exe`: `changes` gets one message each time the file is
-/// created, replaced, removed or written, and nothing while it stays as it is, so the build
-/// is read only after a change. An install replaces the file by renaming a new one over it,
-/// which a watch on the file itself would not see, so the watch is on its folder and keeps
-/// the events that name the file. Reading or running the file does not count as a change.
-/// Dropping the watch ends it.
+/// created, replaced, removed or written, and not when it is read or run. The watch is on the
+/// file's folder, so a new file renamed over it is seen; dropping the watch ends it.
 pub struct InstalledWatch {
     _watcher: notify::RecommendedWatcher,
     /// One message per change of the file.
@@ -145,15 +142,12 @@ mod tests {
         let mut watch = watch_installed(&exe).expect("a watch");
         assert!(quiet(&mut watch), "nothing changed yet");
 
-        // Reading the file, as running it does, is not a change.
         let _ = std::fs::read(&exe).expect("read");
         assert!(quiet(&mut watch), "a read is not a change");
 
-        // Another file in the folder is not the executable.
         std::fs::write(folder.path().join("other"), "x").expect("write");
         assert!(quiet(&mut watch), "another file is not a change");
 
-        // An install: a new file renamed over the executable.
         let new = folder.path().join("temet-work-app.new");
         std::fs::write(&new, "second").expect("write");
         std::fs::rename(&new, &exe).expect("rename");

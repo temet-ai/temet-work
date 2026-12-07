@@ -1,12 +1,6 @@
-//! IssuePane: the right column: the selected issue's title, key and stage
-//! with its round, its actions menu behind a button, then its facts, plan, pull request, review
-//! rounds and decisions as tabs, each with its count; with only one of those it shows it with no
-//! tab row. A tab shows only when its data is given.
-//!
-//! The head stays put with a quiet rule under it, and the facts, tabs and content scroll in
-//! their own area under it, so the close button is always in view and nothing
-//! passes under the head. With `on_close` the head has a close button, and q closes the pane
-//! unless the focus is in a text field, where q is typed. It goes in AppShell's `side_fit`.
+//! IssuePane: the right column: the selected issue's title, key and stage, its actions menu, then
+//! its facts, plan, pull request, review rounds and decisions as tabs, each shown only when its
+//! data is given. The head stays put while the rest scrolls; q or the close button closes it.
 
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -335,8 +329,6 @@ impl RenderOnce for IssuePane {
                 .icon(IconName::Cross)
                 .on_click(move |_, window, cx| on_close(window, cx))
         });
-        // The head buttons: a small minimal button with More, opening the menu
-        // below it, its right edge on the button's; then the close button.
         let actions_focus = self.actions_focus;
         let on_actions = self.on_actions;
         let actions_open = self.actions_open;
@@ -394,7 +386,6 @@ impl RenderOnce for IssuePane {
                 .child(PropertyList::new(facts))
         });
 
-        // Each tab's panel and its count.
         let mut panels: Vec<(IssueTab, &'static str, Option<usize>, AnyElement)> = Vec::new();
         if let Some(plan) = self.plan {
             let props = [
@@ -466,7 +457,6 @@ impl RenderOnce for IssuePane {
         }
         if let Some(decisions) = self.decisions {
             let plain: Vec<Decision> = decisions.iter().map(|d| d.decision.clone()).collect();
-            // A deadline every open decision shares is said once, over them.
             let shared = one_deadline(&plain);
             let deadline = shared.clone().map(|d| {
                 Text::new(TextRole::Note)
@@ -480,7 +470,6 @@ impl RenderOnce for IssuePane {
             let on_overturn = self.on_overturn;
             let rows = decisions.into_iter().map(|d| {
                 let mut decision = d.decision;
-                // A deadline every decision here shares is said over them, not on each.
                 if shared {
                     decision.overturn_before = None;
                 }
@@ -497,7 +486,6 @@ impl RenderOnce for IssuePane {
                 }
             });
             let panel = div().children(deadline).children(empty).children(rows);
-            // The card says how many; the tab does not say it again.
             panels.push((
                 IssueTab::Decisions,
                 "Decisions",

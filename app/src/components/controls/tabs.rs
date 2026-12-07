@@ -88,8 +88,6 @@ impl Tabs {
 
 impl RenderOnce for Tabs {
     fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
-        // The open tab's title and the line under it are the accent as text; a tab's count is a
-        // minimal tag, primary while its tab is open (Blueprint's TabTitle).
         let plain = look::get(cx, "Tab", "default", State::Rest);
         let chosen = look::get(cx, "Tab", "selected", State::Rest);
         let accent = chosen.text;

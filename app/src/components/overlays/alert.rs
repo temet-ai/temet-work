@@ -99,8 +99,6 @@ impl RenderOnce for Alert {
         if !self.is_open {
             return div().hidden().into_any_element();
         }
-        // The Alert is a Blueprint dialog: its box is the measured dialog's; its padding, width
-        // and footer follow `.bp6-alert`, which has no look of its own.
         let dialog = look::get(cx, "Dialog", "dialog: default", State::Rest);
         let confirm = {
             let mut b = Button::new("alert-confirm")
@@ -118,7 +116,6 @@ impl RenderOnce for Alert {
             }
             b
         });
-        // The question is a paragraph, which keeps Blueprint's paragraph margin under it.
         let body = div()
             .flex()
             .gap(size::overlay_pad(cx))

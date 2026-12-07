@@ -1,8 +1,6 @@
-//! Dialog: a modal window over the page, for a task that needs the person's full attention, such
-//! as editing an issue's plan. A header with its icon, title and close button, the body, and a
-//! footer with its actions at the right, over the backdrop. It closes on its close button, on
-//! Escape and on a click on the backdrop, through `on_close`. A body taller than 70% of the window
-//! scrolls.
+//! Dialog: a modal window over the page, with a header, the body and a footer of actions, over
+//! the backdrop. It closes through `on_close` on its close button, Escape or a click on the
+//! backdrop, and a body taller than 70% of the window scrolls.
 
 use std::rc::Rc;
 
@@ -137,8 +135,6 @@ impl RenderOnce for Dialog {
         let header = look::get(cx, "Dialog", "dialog-header: default", rest);
         let footer = look::get(cx, "Dialog", "dialog-footer: default", rest);
         let screen = window.viewport_size();
-        // RefineDialog is the wide dialog width, or the window's width less a margin of `s6` on each
-        // side when that is narrower; the widest the same at its own width.
         let width = if self.widest {
             size::dialog_widest(cx).min(screen.width - space::s6(cx) * 2.)
         } else if refine {
@@ -154,8 +150,6 @@ impl RenderOnce for Dialog {
             Some(handler) => close.on_click(move |_, window, cx| handler(window, cx)),
             None => close,
         };
-        // `.bp6-dialog-header .bp6-icon { margin-left: calc(var(--bp-surface-spacing) * -1);
-        // margin-right: calc(var(--bp-surface-spacing) * 4 * 0.5) }`, in the muted colour.
         let icon = self.icon.map(|icon| {
             div()
                 .flex()
@@ -164,8 +158,6 @@ impl RenderOnce for Dialog {
                 .mr(size::label_gap(cx) * 2.)
                 .child(Icon::new(icon).color(colour::muted(cx)))
         });
-        // `.bp6-dialog-header .bp6-heading { font-size: 14px; line-height: inherit }`, a
-        // Blueprint heading's bold weight; cut with an ellipsis.
         let title = self.title.map(|title| {
             div()
                 .flex_1()
@@ -185,13 +177,10 @@ impl RenderOnce for Dialog {
             .children(icon)
             .children(title)
             .child(close);
-        // `border-radius: var(--bp-surface-border-radius) var(--bp-surface-border-radius) 0 0`.
         let mut head = head;
         let corners = &mut head.style().corner_radii;
         corners.bottom_left = Some(Pixels::ZERO.into());
         corners.bottom_right = Some(Pixels::ZERO.into());
-        // A body taller than `dialog_body_max` scrolls, as Blueprint's
-        // `.bp6-dialog-body-scroll-container`, such as the files Add project shows.
         let body = div()
             .id(SharedString::from(format!("{}-body", self.id)))
             .flex_1()
@@ -239,7 +228,6 @@ impl RenderOnce for Dialog {
             })
             .child(card);
         if let Some(handler) = on_close {
-            // A click on the backdrop, not on the dialog, which occludes it.
             backdrop = backdrop.on_mouse_down(gpui::MouseButton::Left, move |_, window, cx| {
                 handler(window, cx)
             });

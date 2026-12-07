@@ -14,7 +14,7 @@ use crate::theme::look::{self, State};
 
 type OnClick = Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
 
-/// The small outlined button, the size temet-work uses and the sample measured.
+/// The small outlined button, the size temet-work uses.
 #[derive(IntoElement)]
 pub struct AttentionButton {
     id: ElementId,

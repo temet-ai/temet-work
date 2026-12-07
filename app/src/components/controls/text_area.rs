@@ -71,9 +71,7 @@ impl<M: InputModeKind> Field<M> {
 }
 
 /// The room gpui-base's text editor keeps free at the right of a wrapped line (its private
-/// `RIGHT_MARGIN`), which a browser's text area does not: the editor reaches this far past the
-/// field's padding, so its lines wrap where the browser wraps them. A library value, not a
-/// design one.
+/// `RIGHT_MARGIN`), so the field's lines wrap where a browser's text area wraps them.
 const WRAP_MARGIN: f32 = 10.;
 
 /// How far gpui-component's smallest input already pads its text from the field's edges, at
@@ -180,8 +178,6 @@ impl RenderOnce for TextArea {
             cx,
             move |window, cx| {
                 let state = TextareaState::new(window, cx);
-                // A text area is two lines tall, as HTML's `rows`; Blueprint's `autoResize`
-                // sizes it to its text.
                 if auto {
                     state.auto_grow(1, usize::MAX)
                 } else {
@@ -197,15 +193,11 @@ impl RenderOnce for TextArea {
         } else {
             State::Rest
         };
-        // The export measured the filled text area at rest and in focus; a disabled one takes
-        // the disabled input's look, which Blueprint draws with the same rules
-        // (`.bp6-input:disabled`).
         let look = match state {
             State::Disabled => look::get(cx, "InputGroup", "default", State::Disabled),
             State::Focus => look::get(cx, "TextArea", "fill", State::Focus),
             _ => look::get(cx, "TextArea", "fill", State::Rest),
         };
-        // `textarea.bp6-input { line-height: inherit }`: the body's line, at the field's size.
         let mut field = Textarea::new(&input)
             .appearance(false)
             .with_size(Size::XSmall)

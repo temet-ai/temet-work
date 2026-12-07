@@ -90,7 +90,6 @@ impl RenderOnce for MenuItem {
             |_, _| false,
         );
         let is_open = submenu && *open.read(cx);
-        // `.bp6-menu-item .bp6-menu-item-icon { height: 22px }`, the icon centred in the line.
         let icon = self.icon.map(|icon| {
             div()
                 .flex()
@@ -136,7 +135,6 @@ impl RenderOnce for MenuItem {
             .children(label)
             .children(caret);
         if is_open {
-            // Blueprint's open submenu item keeps the hover surface.
             row = row.bg(hover);
         }
         if submenu {
@@ -153,8 +151,6 @@ impl RenderOnce for MenuItem {
         if !is_open {
             return row.into_any_element();
         }
-        // The submenu's first item level with this one, and its right edge on the menu's left
-        // edge: up by the menu's padding, and left by it from the item's own left edge.
         let pad = size::menu_pad(cx);
         let items: Vec<AnyElement> = self
             .items

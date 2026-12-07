@@ -1,10 +1,6 @@
-//! Starting the app with the text rendering the window is drawn with.
-//!
-//! GPUI's renderer reads its text gamma and contrast only from the environment, once, when it
-//! starts (`ZED_FONTS_GAMMA` and `ZED_FONTS_GRAYSCALE_ENHANCED_CONTRAST`, read by
-//! gpui-pre-wgpu's `RenderingParameters::new`). Setting a variable inside a running process is
-//! unsafe in edition 2024, and the app forbids unsafe code, so when either is unset the app runs
-//! itself again with it set.
+//! Starting the app with the text rendering the window is drawn with: when `ZED_FONTS_GAMMA` or
+//! `ZED_FONTS_GRAYSCALE_ENHANCED_CONTRAST` is unset, the app runs itself again with the unset
+//! ones set from [`TEXT_RENDERING`].
 
 use std::ffi::OsString;
 use std::process::Command;
@@ -12,21 +8,13 @@ use std::process::Command;
 /// The variable GPUI's renderer reads its text gamma from.
 pub const FONTS_GAMMA_VAR: &str = "ZED_FONTS_GAMMA";
 
-/// The text gamma the app runs with. With the contrast below, 1.0 brings each glyph's ink near
-/// what Chromium gives the same words. Measured on them, light-theme text is within 2.5% of
-/// Chromium's and dark-theme text 4 to 6% lighter. GPUI's default of 1.8
-/// draws text about 10% heavier.
+/// The text gamma the app runs with.
 pub const FONTS_GAMMA: &str = "1.0";
 
 /// The variable GPUI's renderer reads the extra contrast of grayscale text from.
 pub const FONTS_CONTRAST_VAR: &str = "ZED_FONTS_GRAYSCALE_ENHANCED_CONTRAST";
 
-/// The extra contrast the app runs with: none. GPUI's default of 1.0 thickens text further; with
-/// gamma 1.0 alone, text measured 4 to 7% heavier than Chromium's in the dark theme and 14 to
-/// 17% in the light one. The setting cannot close the dark theme's gap on its own: the renderer
-/// reads it once, when it starts, so it cannot change with the theme, and its shader scales it
-/// to nothing for text brighter than 75% (`light_on_dark_contrast`), which the dark theme's
-/// text is.
+/// The extra text contrast the app runs with: none.
 pub const FONTS_CONTRAST: &str = "0";
 
 /// The variables the app sets, each with its value.

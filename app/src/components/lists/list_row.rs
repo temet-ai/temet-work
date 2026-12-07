@@ -112,7 +112,6 @@ impl RenderOnce for ListRow {
     fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
         let rest = State::Rest;
         let compact = self.compact;
-        // In a group, a compact row's meta wraps under its title rather than being cut short.
         let wraps = compact && self.wraps;
         let title_look = if self.strong {
             look::get(
@@ -125,13 +124,10 @@ impl RenderOnce for ListRow {
             look::get(cx, "ListRow", "tm-row-main tm-row-title", rest)
         };
         let meta_look = look::get(cx, "ListRow", "tm-row-main tm-row-meta", rest);
-        // Beside the title, the meta sits on the title's baseline.
         let drop = to_baseline(cx, &title_look, &meta_look);
         let meta = self.meta.map(|meta| {
             let line = type_of(div(), &meta_look);
             if wraps {
-                // Moved down to the title's baseline without growing the line, so a meta that
-                // wraps to its own line does not push the row taller.
                 line.flex_grow(1.)
                     .flex_shrink_0()
                     .max_w_full()
@@ -152,8 +148,6 @@ impl RenderOnce for ListRow {
                     .text_ellipsis()
                     .child(meta)
             } else {
-                // A line of its own, whose text wraps; a meta of several items, such as a
-                // decision's, lays them out as a wrapping row of its own.
                 line.child(meta)
             }
         });
@@ -168,7 +162,6 @@ impl RenderOnce for ListRow {
         });
         let mut main = div().flex_1().min_w_0();
         if wraps {
-            // The meta wraps under the title when the two do not fit on one line.
             main = main
                 .flex()
                 .flex_wrap()
@@ -195,7 +188,6 @@ impl RenderOnce for ListRow {
         } else {
             look::get(cx, "ListRow", "tm-row", rest)
         };
-        // The group a revealed action shows on.
         let mut row = box_of(div(), &look)
             .group(ROW_GROUP)
             .flex()
@@ -212,23 +204,14 @@ impl RenderOnce for ListRow {
             );
         }
         row = if compact {
-            // A compact row is one line at the side column's row height, the look's height.
             row.items_center().min_h(look.height)
         } else {
             row.items_start()
         };
         if compact && self.end.is_some() {
-            // The end of a compact row is a tag, centred in the row as the main line is: move
-            // the main line so its baseline meets the tag word's. GPUI rounds line heights to
-            // whole pixels, snaps each box's edges to whole pixels (halves toward zero) and
-            // rounds each glyph's baseline, so the two baselines are worked out on those
-            // snapped positions; on the unsnapped ones they differ by less than a pixel and
-            // still land on different rows.
             let tag = look::get(cx, "StatusTag", "minimal", rest);
             let word = tag.height - tag.padding.top - tag.padding.bottom;
             let inside = look.height - look.border.top - look.padding.top - look.padding.bottom;
-            // Where a box of this height lands when centred in the row; halves go toward zero,
-            // as GPUI snaps them.
             let centred = |height: Pixels| px((f32::from((inside - height) / 2.) - 0.5).ceil());
             let tag_word =
                 centred(tag.height) + tag.padding.top + baseline(cx, tag.font_size, word).round();

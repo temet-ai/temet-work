@@ -1,9 +1,6 @@
-//! Popover: content, such as a menu, floating beside its target. The page holds whether it is
-//! open, a click on the target asks to open or close it, and a press anywhere outside it asks to
-//! close it.
-//!
-//! It is drawn with no arrow, one menu padding from its target, above everything but the window
-//! itself; the content draws its own box.
+//! Popover: content, such as a menu, floating beside its target with no arrow, above everything
+//! but the window. The page holds whether it is open; a click on the target asks to open or close
+//! it, and a press outside it asks to close it.
 
 use std::rc::Rc;
 

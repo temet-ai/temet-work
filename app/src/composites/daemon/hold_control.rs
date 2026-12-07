@@ -1,15 +1,6 @@
-//! HoldControl: whether temet-work's daemon is running or held, and the one
-//! control that holds or resumes it. Holding stops new work in every project (agents at work
-//! finish their turn), so it sits with what spans the window, in a StatusBar.
-//!
-//! The window draws the `inline` form, the one the radar page uses: one line with no heading,
-//! "Daemon", the state and the button. Running shows its status and Hold. Held, it says for how
-//! long, with since when on hover, and Resume in the attention colour. With no daemon answering
-//! it says so and there is nothing to press. While a hold or resume is sent its button is busy; a
-//! failure shows after the button as the Error icon and "Not held" or "Not resumed" in the danger
-//! colour, with its reason on hover. The form with a heading, for a side column, is not built:
-//! the window does not use it. The state and the button's word change at once; the tick that
-//! moves them is not built.
+//! HoldControl: whether temet-work's daemon is running or held, and the one control that holds
+//! or resumes it, in a StatusBar; with no daemon answering it says so. While a hold or resume is
+//! sent its button is busy, and a failure shows after it in the danger colour, reason on hover.
 
 use std::rc::Rc;
 
@@ -127,7 +118,6 @@ impl RenderOnce for HoldControl {
                 .children("Not answering")
                 .into_any_element()
         } else if self.held {
-            // One fact once: how long it has held, with since when on hover.
             let words = match (&self.held_for, &self.held_since) {
                 (Some(held_for), _) => format!("Held for {held_for}"),
                 (None, Some(since)) => format!("Held since {since}"),

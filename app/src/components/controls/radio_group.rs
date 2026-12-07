@@ -104,8 +104,6 @@ impl RenderOnce for RadioGroup {
         let radios = self.options.into_iter().map(|radio| {
             let disabled = self.disabled || radio.disabled;
             let checked = self.selected_value.as_ref() == Some(&radio.value);
-            // `.bp6-control .bp6-control-indicator`: a 16 px circle ringed by an inset line;
-            // chosen, filled with the accent and a dot; disabled, a faint fill and no ring.
             let mut indicator = div()
                 .flex_none()
                 .flex()
@@ -137,7 +135,6 @@ impl RenderOnce for RadioGroup {
                 .child(indicator)
                 .child(radio.label);
             if self.inline {
-                // `.bp6-control.bp6-inline { margin-inline-end: calc(var(--bp-surface-spacing) * 5) }`.
                 row = row.mr(size::section_gap(cx));
             }
             if disabled {

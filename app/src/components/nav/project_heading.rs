@@ -1,7 +1,6 @@
-//! ProjectHeading: a project in the navigation column: its tile, its name in capitals in the code
-//! face and a rule in its colour to the row's end, faint on the rest and full on the project on
-//! screen (`shown`), whose name is brighter. After the rule, what a folded project holds, the
-//! count of what waits on the person, and its fold. A click shows the project.
+//! ProjectHeading: a project in the navigation column: its tile, its name in capitals and a rule
+//! in its colour, full on the project on screen (`shown`), then what a folded project holds, what
+//! waits on the person and its fold. A click shows the project.
 
 use std::cell::Cell;
 use std::rc::Rc;
