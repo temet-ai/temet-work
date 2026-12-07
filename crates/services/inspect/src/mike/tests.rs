@@ -117,6 +117,8 @@ fn mike_answers(path: &str) -> (&'static str, Vec<u8>) {
                           "rationale": "It mended the wrong clock first",
                           "judge_model": "judge-model", "rubric_id": "session-end"}],
         })),
+        // mike's SessionLessonsDto as of temet-ai/mike 74c1dca, which added
+        // the top-level `arm` from memory.lesson_delivery_arms.
         "lessons" => json(serde_json::json!({
             "injected": [{"lesson_id": 3728, "lesson_text": "Read the issue before the code",
                           "kind": "correction", "injection_count": 2, "origins": []}],

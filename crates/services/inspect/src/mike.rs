@@ -6,7 +6,9 @@
 //! - A note is one `POST /api/sessions/SESSION/notes`.
 //! - A read of a session is three GETs: `operator-turns`, of which only the
 //!   turns with outcome `corrected` are kept; `verdicts?limit=500`; and
-//!   `lessons`, its injected lessons and the `arm` if mike gives one. Each
+//!   `lessons`, its injected lessons and the top-level `arm`, the lesson
+//!   arm mike keeps for the session (temet-ai/mike 74c1dca on), which is
+//!   left out when the session has none. Each
 //!   list keeps at most [`FEEDBACK_MOST`] entries and each text at most
 //!   [`::mike::FEEDBACK_TEXT_CHARS`] characters, and each answer is read to
 //!   at most [`ANSWER_BYTES`]. A 404 means mike does not hold the session.
