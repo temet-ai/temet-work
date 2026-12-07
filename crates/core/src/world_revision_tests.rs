@@ -1,8 +1,6 @@
 //! A reviewer and an author settle review points inside one review round: a
-//! commit pushed to the pull request during the review keeps the round, waits
-//! for CI on the new head as the round's start does, and only then is the
-//! reviewer told what changed, so a verdict before that is refused. CI failing
-//! on such a commit goes to the author, and the issue stays in review.
+//! commit pushed during the review keeps the round and waits for CI before the
+//! reviewer is told; CI failing on it goes to the author.
 
 use super::*;
 use crate::command::Command;
@@ -82,7 +80,6 @@ fn a_commit_pushed_during_the_review_keeps_the_round_and_waits_for_ci_on_it() {
         i.revised_from,
         [(ProjectId::new("watch"), HEAD_1.to_string())].into()
     );
-    // Nothing tells the reviewer before CI has passed on the new head.
     assert!(
         !w.missing()
             .start
@@ -103,8 +100,6 @@ fn a_verdict_before_the_reviewer_is_told_of_the_pushed_head_is_refused() {
         refused.contains("a commit was pushed to watch#12 during review round 1"),
         "{refused}"
     );
-    // A message about the head before the push, arriving after it, is not the
-    // tell of the new head: the verdict stays refused.
     let mut stale = w.clone();
     stale.apply(&Event::Told {
         issue: watch_12(),
@@ -132,9 +127,7 @@ fn once_checks_pass_on_the_pushed_head_the_running_reviewer_is_told_what_changed
         ),
         "{text}"
     );
-    // Asked again after each batch until it has reached the reviewer.
     assert!(w.missing().start.contains(&tell), "{:?}", w.missing().start);
-    // Its arrival is the tell: the verdict is taken from now on.
     let upto = w.applied;
     w.apply(&Event::Told {
         issue: watch_12(),
@@ -159,11 +152,9 @@ fn ci_failing_on_the_pushed_head_goes_to_the_author_and_the_issue_stays_in_revie
     let i = &w.issues[&watch_12()];
     assert_eq!(i.stage, Stage::InReview { round: 1 });
     assert!(i.fixing_in_review());
-    // The author is the one waited on, and the reviewer judges nothing yet.
     assert!(w.waiting_on(agent(&w, "author-1")));
     assert!(!w.waiting_on(agent(&w, "reviewer-1")));
     assert!(approve(&w).unwrap_err().contains("CI failed"));
-    // The fix reaching the author does not tell the reviewer anything.
     let upto = w.applied;
     w.apply(&Event::Told {
         issue: watch_12(),
@@ -171,8 +162,6 @@ fn ci_failing_on_the_pushed_head_goes_to_the_author_and_the_issue_stays_in_revie
     });
     assert!(approve(&w).is_err());
     assert!(!w.waiting_on(agent(&w, "reviewer-1")));
-    // The author pushes its fix; CI passes on it, and the reviewer judges what
-    // changed since the head it last heard of.
     w.apply(&head(HEAD_3));
     let i = &w.issues[&watch_12()];
     assert!(i.fix.is_empty() && i.checks_ok.is_none() && !i.fixing_in_review());
@@ -197,7 +186,6 @@ fn no_reminder_for_the_reviewer_while_ci_runs_on_a_head_pushed_during_the_review
     w.apply(&head(HEAD_2));
     let reviewer = agent(&w, "reviewer-1");
     assert!(!w.waiting_on(reviewer) && !w.reminds(reviewer));
-    // Neither is the author, which has pushed and waits as the reviewer does.
     assert!(!w.waiting_on(agent(&w, "author-1")));
 }
 
@@ -227,7 +215,6 @@ fn the_head_a_ready_brings_starts_the_round_and_is_not_a_change_inside_it() {
         w.apply(&e);
     }
     assert_eq!(w.issues[&watch_12()].stage, Stage::InReview { round: 2 });
-    // The first read of the round finds the head the author pushed before it.
     w.apply(&head(HEAD_2));
     assert!(w.issues[&watch_12()].revised_from.is_empty());
     let effects = w.apply(&checks(true));
@@ -263,7 +250,6 @@ fn an_approval_is_taken_back_when_the_merge_finds_a_commit_pushed_after_it() {
         open: None,
     });
     assert!(effects.contains(&Effect::Merge { issue: watch_12() }));
-    // The code host's merge read finds a head the review never judged.
     w.apply(&head(HEAD_2));
     let i = &w.issues[&watch_12()];
     assert_eq!(i.stage, Stage::InReview { round: 1 }, "the same round");
@@ -277,7 +263,6 @@ fn an_approval_is_taken_back_when_the_merge_finds_a_commit_pushed_after_it() {
             .start
             .contains(&Effect::Merge { issue: watch_12() })
     );
-    // Once CI passes on it, the reviewer judges what changed since it approved.
     let effects = w.apply(&checks(true));
     let text = heard_by_reviewer(&w, &effects[0]);
     assert!(
@@ -290,7 +275,6 @@ fn an_approval_is_taken_back_when_the_merge_finds_a_commit_pushed_after_it() {
 #[test]
 fn a_second_ci_failure_on_commits_pushed_in_review_steps_the_author_up() {
     let mut w = pushed_during_review();
-    // alpha takes efforts, so a step up raises the author's.
     w.catalog
         .get_mut("runtime")
         .expect("runtimes")
@@ -315,8 +299,6 @@ fn a_second_ci_failure_on_commits_pushed_in_review_steps_the_author_up() {
     assert_eq!(i.escalations.len(), 1);
     assert_eq!(i.escalations[0].reason, "CI failed");
     assert_eq!(i.stage, Stage::InReview { round: 1 });
-    // The running author cannot change what it runs: it is stopped, and a
-    // fresh one starts as the step says.
     assert!(
         second.contains(&Effect::StopAgent {
             agent: AgentId::new("author-1")
@@ -329,7 +311,6 @@ fn a_second_ci_failure_on_commits_pushed_in_review_steps_the_author_up() {
 fn a_reviewer_that_starts_while_ci_runs_on_a_pushed_head_hears_the_round_once_ci_passes() {
     let mut w = pushed_during_review();
     w.apply(&ended("reviewer-1"));
-    // Asked for while CI had passed, it starts after the push.
     w.apply(&started("reviewer-2", Role::Reviewer));
     assert!(
         !w.issues[&watch_12()].told,
@@ -344,8 +325,6 @@ fn a_reviewer_that_starts_while_ci_runs_on_a_pushed_head_hears_the_round_once_ci
             round: 1
         }]
     );
-    // Fresh, it judges the whole change, not what changed since a head it
-    // never saw.
     let text = heard_by_reviewer(&w, &effects[0]);
     assert!(
         text.starts_with("The author pushed fixes for watch#12; this is review round 1."),
@@ -401,8 +380,6 @@ fn a_reviewers_message_to_an_ended_author_fixing_in_review_waits_for_the_fresh_a
         .events(Some(&AgentId::new("reviewer-1")), &tell)
         .expect("a tell");
     let effects: Vec<Effect> = events.iter().flat_map(|e| w.apply(e)).collect();
-    // No session is resumed only to hear it: the stage needs an author, which
-    // the loop starts, and that one hears it.
     assert!(!effects.iter().any(is_author_start), "{effects:?}");
     assert_eq!(w.unheard(&watch_12(), Role::Author).len(), 1);
     w.apply(&started("author-2", Role::Author));

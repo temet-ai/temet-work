@@ -137,17 +137,14 @@ fn the_persons_checks_are_kept_apart_from_the_plan_replaced_emptied_or_kept() {
     );
     assert_eq!(w.issues[&issue("1")].person_checks, dusk());
 
-    // A plan the refiner writes later leaves them as they are.
     w.apply(&plan_with("the gate shuts"));
     let i = &w.issues[&issue("1")];
     assert_eq!(i.person_checks, dusk());
     assert_eq!(i.plan.as_ref().map(|p| p.checks.len()), Some(1));
 
-    // A refine with neither --check nor --no-checks keeps them.
     run(&mut w, &refine(Some("A gate at dusk"), None, false));
     assert_eq!(w.issues[&issue("1")].person_checks, dusk());
 
-    // --check replaces the list, and --no-checks empties it.
     run(
         &mut w,
         &refine(
@@ -196,8 +193,6 @@ fn a_title_and_checks_are_stored_clean_and_an_empty_title_or_done_when_is_refuse
         w.apply(e);
     }
 
-    // A title equal to the issue's is not written again; with nothing else to
-    // change the refine becomes no event.
     assert_eq!(
         w.events(None, &refine(Some(" The gate shuts at dusk"), None, false)),
         Ok(vec![])
@@ -307,7 +302,6 @@ fn a_send_on_a_new_issue_is_refused_when_no_group_covers_it_or_held() {
         why.contains("temet-work resume") && why.contains("save without send"),
         "{why}"
     );
-    // Saved without send while held: accepted.
     run(&mut w, &refine(Some("A gate"), None, false));
     assert_eq!(w.issues[&issue("1")].title, "A gate");
     assert_eq!(stage(&w, "1"), Stage::New);
@@ -346,7 +340,6 @@ fn a_send_on_a_ready_issue_refines_it_again_with_the_plan_it_replaces_in_the_bri
         ),
         "{task}"
     );
-    // The new plan replaces the old.
     w.apply(&plan_with("the lamp is lit"));
     let i = &w.issues[&issue("1")];
     assert_eq!(i.stage, Stage::Ready);
@@ -372,7 +365,6 @@ fn a_send_while_refining_stops_the_refiner_refuses_its_plan_and_does_not_count_i
     let task = start_refiner(&mut w, "refiner-2");
     assert!(task.contains("- the lamp is lit\n"), "{task}");
 
-    // The stopped refiner's plan, sent before its stop lands, is refused.
     let plan = Command::Plan {
         issue: issue("1"),
         plan: Plan {
@@ -397,7 +389,6 @@ fn a_send_while_refining_stops_the_refiner_refuses_its_plan_and_does_not_count_i
         }
     );
 
-    // Its end counts toward no limit, and the fresh refiner's plan is taken.
     w.apply(&ended("refiner-1"));
     assert!(!w.agents[&AgentId::new("refiner-1")].ended_waited_on);
     assert_eq!(w.missing(), Missing::default());
@@ -506,7 +497,6 @@ fn sent_back(mut w: World, running: &[&str]) {
             }
         )
     );
-    // None is reminded, and their ends count toward no limit.
     for agent in running {
         assert!(
             !w.waiting_on(&w.agents[&AgentId::new(*agent)]),
@@ -537,7 +527,6 @@ fn sent_back(mut w: World, running: &[&str]) {
             "{agent} counted"
         );
     }
-    // The next change starts at round 1.
     w.apply(&started("author-2", Role::Author, "1"));
     let command = Command::Ready {
         issue: issue("1"),
@@ -642,8 +631,6 @@ fn a_send_is_refused_once_a_merge_has_begun_or_the_issue_is_done_and_a_save_stil
         }
     }
 
-    // Being fixed with one repository's pull request merged, as after a person
-    // closed the next one's mid-merge.
     let mut fixing = reviewed_to(Stage::Fixing { round: 1 });
     fixing
         .issues
@@ -726,7 +713,6 @@ fn a_send_on_an_issue_a_build_group_holds_goes_to_the_group_that_refines_it() {
         (i.stage, i.group.clone()),
         (Stage::Refining, Some(GroupId::new("planning")))
     );
-    // Its new plan in, the build group takes it again for a fresh author.
     apply_all(&mut w, &[ended("author-1"), ended("reviewer-1")]);
     assert_eq!(w.apply(&plan_with("the lamp is lit")), [author("1", "f1")]);
     assert_eq!(w.issues[&issue("1")].group, Some(GroupId::new("watch")));
@@ -744,15 +730,12 @@ fn a_send_no_group_refines_is_refused_with_its_waiting_line_before_anything_is_t
         why,
         "ankh#1 is not sent to a refiner: no group refines ankh's m1 issues, so none would plan it"
     );
-    // The same words as the line it would wait with once refining.
     let mut refining = w.issues[&issue("1")].clone();
     refining.stage = Stage::Refining;
     assert!(
         why.contains(&w.waits(&refining).expect("it would wait")),
         "{why}"
     );
-    // A send already in the log, as an older build accepted it, takes nothing
-    // back either: its agents, pull request and review stay.
     let before = w.clone();
     let effects = w.apply(&Event::Refined {
         issue: issue("1"),
@@ -762,15 +745,12 @@ fn a_send_no_group_refines_is_refused_with_its_waiting_line_before_anything_is_t
     });
     assert_eq!(effects, []);
     assert_eq!(w.issues, before.issues);
-    // Saved without send, the title is kept.
     run(&mut w, &refine(Some("A gate"), None, false));
     assert_eq!(w.issues[&issue("1")].title, "A gate");
 }
 
 #[test]
 fn a_send_on_a_new_issue_goes_to_the_group_that_refines_it_not_the_first_that_covers_it() {
-    // `assay` only researches and sorts first; `watch` refines, and refines
-    // issue 2 already, so issue 1 stays new until it is sent.
     let mut w = World::replay(&[
         doing("assay", &[Step::Investigate]),
         doing("watch", &[Step::Refine]),
@@ -782,7 +762,6 @@ fn a_send_on_a_new_issue_goes_to_the_group_that_refines_it_not_the_first_that_co
     assert_eq!(run(&mut w, &refine(None, None, true)), [refiner("1")]);
     assert_eq!(w.issues[&issue("1")].group, Some(GroupId::new("watch")));
 
-    // Covered by groups that do not refine: refused in the waiting line's words.
     let mut w = World::replay(&[
         doing("assay", &[Step::Investigate]),
         doing("watch", BUILD),

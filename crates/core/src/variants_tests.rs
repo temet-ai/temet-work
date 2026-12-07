@@ -1,4 +1,4 @@
-//! Corpus variants (#393): the pieces a variant names, the brief passages it
+//! Corpus variants: the pieces a variant names, the brief passages it
 //! changes, the setting that names it per role, a resume that starts fresh when
 //! the variant changed, and the record of what an agent ran under.
 
@@ -124,17 +124,13 @@ fn author_task(pieces: Vec<Piece>) -> (String, String) {
 
 #[test]
 fn a_variant_withholds_choices_replaces_a_projects_text_and_adds_one_before_stop() {
-    // The passage that records choices is in the plain brief, and gone with it
-    // withheld.
     let (plain, without) = author_task(vec![piece(Place::Brief, "choices", Do::Withhold, None)]);
     assert!(plain.contains("temet-work choose rota#12"), "{plain}");
     assert!(!without.contains("temet-work choose"), "{without}");
-    // What the loop's own steps depend on stays.
     assert!(without.contains("temet-work ready rota#12"), "{without}");
     assert!(without.contains("The plan's checks"), "{without}");
     assert!(without.contains("If a person types"), "{without}");
 
-    // A project's own text is a passage of its own.
     let notes = vec![(ProjectId::new("rota"), "Sam Vimes' rules".to_string())];
     let place = |passages: Passages| crate::brief::Workplace {
         notes: notes.clone(),
@@ -163,7 +159,6 @@ fn a_variant_withholds_choices_replaces_a_projects_text_and_adds_one_before_stop
         "{replaced}"
     );
 
-    // An added paragraph comes before STOP, which stays the last paragraph.
     let added = variant(
         "lamp",
         vec![piece(
@@ -231,7 +226,6 @@ fn a_piece_naming_stop_or_a_command_is_refused() {
 #[test]
 fn a_piece_that_cannot_be_run_is_refused_naming_the_variant_and_the_piece() {
     let check = |p: Piece| variant("lamp", vec![p]).check().unwrap_err();
-    // Session folders hold the transcripts the readers look for.
     let why = check(piece(
         Place::Config,
         "projects/k/memory/MEMORY.md",
@@ -241,7 +235,6 @@ fn a_piece_that_cannot_be_run_is_refused_naming_the_variant_and_the_piece() {
     assert!(why.contains("variant lamp, piece 1"), "{why}");
     assert!(why.contains("session folder"), "{why}");
     assert!(check(piece(Place::Config, "sessions/x", Do::Withhold, None)).contains("sessions"));
-    // But a work piece may name such a path: it is in the work folder.
     assert_eq!(
         variant(
             "lamp",
@@ -285,7 +278,6 @@ fn the_variant_setting_is_read_per_role_nearest_first() {
     assert_eq!(w.variant_for(&task, Role::Author).as_deref(), Some("lamp"));
     assert_eq!(w.variant_of(&task, Role::Author), Some(lamp.clone()));
 
-    // A nearer level wins, and a role's own value wins over the level's.
     set_variant(
         &mut w,
         Scope::Project(ProjectId::new("rota")),
@@ -305,7 +297,6 @@ fn the_variant_setting_is_read_per_role_nearest_first() {
     );
     assert_eq!(w.variant_for(&task, Role::Author).as_deref(), Some("torch"));
 
-    // The launch carries it, and another role's carries its own.
     assert_eq!(author_launch(&w).variant, Some(torch));
     assert_eq!(reviewer_launch(&w).variant, Some(lamp));
 }
@@ -409,7 +400,6 @@ fn a_resume_starts_fresh_when_the_variant_changed() {
     };
     assert!(!run(&lamp, Some(&renamed)), "its id changed");
 
-    // The other way: it ran one, and none is named now.
     let mut w = planned(std::slice::from_ref(&lamp));
     w.apply_at(0, &start("author-1"));
     w.apply_at(
@@ -445,7 +435,6 @@ fn agent_variant_records_digests_and_no_text() {
     assert!(!json.contains("Vimes"), "{json}");
     assert!(json.contains("\"in\":\"config\"") && json.contains("\"do\":\"replace\""));
 
-    // The world keeps it on the agent, from the event.
     let mut w = planned(&[v]);
     w.apply_at(
         0,

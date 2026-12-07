@@ -80,8 +80,6 @@ fn a_ready_issue_moved_out_of_the_groups_milestones_gets_no_author_until_it_move
     assert_eq!(stage(&w, "1"), Stage::Working);
     assert_eq!(holder(&w, "f1"), Some(issue("1")));
 
-    // A pinned issue out of scope keeps no folder free for itself: issue 1 takes
-    // the first free one, which issue 2 would want.
     let mut w = World::default();
     w.apply(&folder_on("f1", "ankh", "uberwald"));
     w.apply(&folder_on("f2", "ankh", "morpork"));
@@ -147,8 +145,6 @@ fn a_refining_issue_moved_out_finishes_its_plan_and_then_waits() {
     );
     assert_eq!(stage(&w, "1"), Stage::Ready);
     assert_eq!(holder(&w, "f1"), None);
-    // Its plan is in, so a refiner still running is asked again to stop, on a
-    // paused issue too.
     assert_eq!(
         w.missing().start,
         [Effect::StopAgent {
@@ -179,7 +175,6 @@ fn an_out_of_scope_refining_issue_frees_its_slot_once_its_refiner_stops() {
     assert_eq!(stage(&w, "1"), Stage::New, "back in the pool, with no plan");
     assert_eq!(w.issues[&issue("1")].group, None);
     assert!(!w.missing().start.contains(&refiner("1")), "no new refiner");
-    // Back in scope, it waits for a free slot like any new issue.
     assert_eq!(w.apply(&moved("1", "m1")), vec![]);
     w.apply(&started("refiner-2", Role::Refiner, "2"));
     assert_eq!(
@@ -195,7 +190,6 @@ fn an_out_of_scope_refining_issue_frees_its_slot_once_its_refiner_stops() {
 
 #[test]
 fn an_issue_in_review_moved_out_starts_nothing_until_it_moves_back() {
-    // No reviewer starts on the pull request its author opens.
     let mut w = working_on_one();
     w.apply(&started("author-1", Role::Author, "1"));
     w.apply(&moved("1", "m9"));
@@ -219,7 +213,6 @@ fn an_issue_in_review_moved_out_starts_nothing_until_it_moves_back() {
         }]
     );
 
-    // A running reviewer is not told of a new round.
     let mut w = in_review();
     w.apply(&block(1));
     w.apply(&Event::Told {
@@ -240,7 +233,6 @@ fn an_issue_in_review_moved_out_starts_nothing_until_it_moves_back() {
         }]
     );
 
-    // A reviewer that has heard its round finishes it; no arbiter starts after.
     let mut w = in_review();
     for round in 1..3 {
         w.apply(&block(round));
@@ -286,7 +278,6 @@ fn an_issue_being_fixed_moved_out_is_not_told_or_nudged_until_it_moves_back() {
         }]
     );
 
-    // An author that heard its fixes before the move finishes them.
     let mut w = in_review();
     w.apply(&block(1));
     w.apply(&Event::Told {
@@ -374,7 +365,6 @@ fn a_ready_issue_moved_into_another_groups_milestones_is_taken_by_that_group() {
         "an author, and no refiner"
     );
 
-    // One past ready holds the watch's agent and folder, so it stays and waits.
     let mut w = in_review();
     w.apply(&guild);
     w.apply(&moved("1", "m2"));
@@ -389,7 +379,6 @@ fn an_issue_that_left_its_groups_scope_shows_its_stage_and_out_of_scope() {
     w.apply(&group(&["m1"], 1));
     w.apply(&sync("2", "m1", 2, &[]));
     w.apply(&planned("2"));
-    // Pinned to a machine with no work folder: in scope it waits for one there.
     w.apply(&pinned("2", "uberwald"));
     assert_eq!(w.machine_waits().len(), 1);
     w.apply(&moved("2", "m9"));
@@ -398,7 +387,6 @@ fn an_issue_that_left_its_groups_scope_shows_its_stage_and_out_of_scope() {
         status.contains("\n  ankh#2  ready, out of scope  issue 2 [m9]\n"),
         "{status}"
     );
-    // It waits on its scope, and not on the machine any more.
     assert!(
         status.contains(
             "Waiting\n  ankh#2 waiting, out of scope (m9 is not a milestone of watch)\nAgents\n"
@@ -432,7 +420,6 @@ fn an_arbiter_that_ruled_is_stopped_and_not_waited_on_when_its_paused_issue_retu
     assert_eq!(w.apply(&block(4)), vec![], "no arbiter");
     assert_eq!(stage(&w, "1"), Stage::Arbitration { round: 4 });
     assert!(!waited_on(&w, "arbiter-1"), "it ruled on the last dispute");
-    // The runner reports the stop; back in scope a fresh arbiter hears the new dispute.
     w.apply(&ended("arbiter-1"));
     assert_eq!(w.missing(), Missing::default());
     w.apply(&moved("1", "m1"));

@@ -1,8 +1,6 @@
 //! The document every family's contract is written as: one JSON Schema made
 //! from the family's wire types, its request, its reply and its error, each
-//! defined once under `$defs`. Each family crate builds its own with
-//! [`document`] (its `wire::schema`), and the conformance crate compares
-//! it with the copy committed at `schema/<family>/v<major>.json`.
+//! defined once under `$defs` ([`document`]).
 
 use schemars::JsonSchema;
 use serde_json::{Value, json};

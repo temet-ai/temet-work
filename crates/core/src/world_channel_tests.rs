@@ -49,7 +49,6 @@ fn a_channel_connects_is_lost_and_goes_off_and_the_view_carries_each() {
 fn a_report_for_a_project_not_configured_changes_nothing() {
     let mut w = World::default();
     w.apply(&added("watch"));
-    // A part's report for a project the configuration has since left out.
     assert_eq!(w.apply(&channel("guild", Channel::Connected)), Vec::new());
     assert!(w.channels.is_empty());
 }

@@ -1,4 +1,4 @@
-//! A person's move of an issue to another stage (#250): back to new is refined
+//! A person's move of an issue to another stage: back to new is refined
 //! again, back to ready means a new author, every other move is refused with
 //! its reason, and no agent started before a move works on the issue again.
 
@@ -374,11 +374,9 @@ fn done() -> Logged {
     l
 }
 
-/// What a move of watch#12 back to new must leave: at new, with no group, no
-/// plan, no folder, no agent running and nothing of its change; each of
-/// `running` stopped and each of `held` released. Then it waits for the
-/// refining slot, and once watch#13's plan frees it, a fresh refiner is started
-/// on it.
+/// What a move of watch#12 back to new must leave: no group, plan, folder,
+/// agent or change; each of `running` stopped and each of `held` released; and
+/// a fresh refiner once watch#13's plan frees the refining slot.
 fn moves_back_to_new(mut l: Logged, running: &[&str], held: &[&str]) {
     let effects = l.person(&move_to(twelve(), StageWord::New));
     let i = &l.w.issues[&twelve()];
@@ -422,8 +420,6 @@ fn moves_back_to_new(mut l: Logged, running: &[&str], held: &[&str]) {
 #[test]
 fn refining_moves_back_to_new_and_waits_for_a_slot() {
     let mut l = refining();
-    // watch#13 is first in the tracker's order, so it takes the slot watch#12
-    // leaves; watch#12 is taken again in its turn.
     let effects = l.person(&move_to(twelve(), StageWord::New));
     assert!(effects.contains(&refiner_of(watch("13"))), "{effects:?}");
     assert!(effects.contains(&stop("refiner-1")), "{effects:?}");
@@ -463,10 +459,9 @@ fn with_the_arbiter_moves_back_to_new() {
     );
 }
 
-/// What a move of watch#12 back to ready must leave, with w1 its project's one
-/// folder: at ready with its plan and group, each check waiting, round 0 and
-/// nothing of its change; each of `running` stopped and w1 released. No author
-/// is placed in w1 until author-1 has ended, and then a fresh one is.
+/// What a move of watch#12 back to ready must leave: its plan and group, each
+/// check waiting, round 0 and no change; each of `running` stopped, folder w1
+/// released, and a fresh author placed there once author-1 has ended.
 fn moves_back_to_ready(mut l: Logged, running: &[&str]) {
     let effects = l.person(&move_to(twelve(), StageWord::Ready));
     let i = &l.w.issues[&twelve()];
@@ -487,7 +482,6 @@ fn moves_back_to_ready(mut l: Logged, running: &[&str]) {
         (0, false, None, false)
     );
     assert!(!starts_on(&effects, &twelve()), "{effects:?}");
-    // The old author may still change w1 until it has ended.
     assert!(l.w.missing().start.contains(&stop("author-1")));
     let effects = l.apply(ended("author-1"));
     assert!(effects.contains(&author_of(twelve(), "w1")), "{effects:?}");
@@ -530,7 +524,6 @@ fn back_to_ready_starts_a_new_author_only_once_the_old_one_has_ended() {
     let mut l = working(&["w1"]);
     let effects = l.person(&move_to(twelve(), StageWord::Ready));
     assert!(!starts_on(&effects, &twelve()), "{effects:?}");
-    // Other events, and every round, place no author while author-1 runs.
     assert!(!starts_on(&l.apply(synced(watch("14"), 9)), &twelve()));
     assert!(!starts_on(&l.w.missing().start, &twelve()));
     assert_eq!(l.w.issues[&twelve()].stage, Stage::Ready);
@@ -848,7 +841,6 @@ fn the_reply_says_the_new_stage_and_names_each_pull_request_left_open() {
         "guild#GLD-12 is ready; the move dropped its pull requests 3 in ui and 4 in api, which \
          are left open on the code host for you to close or reuse"
     );
-    // Taken for refining at once, it says so.
     let mut l = watch_project(&["w1"]);
     l.apply(synced(twelve(), 5));
     assert_eq!(reply(l, twelve(), StageWord::New), "watch#12 is refining");
@@ -890,13 +882,10 @@ fn an_old_refiner_whose_stop_fails_is_asked_again_while_a_fresh_one_refines() {
     let mut l = watch_project(&["w1"]);
     l.apply(synced(twelve(), 5));
     l.apply(started("refiner-1", Role::Refiner, twelve(), None));
-    // The only issue at new: taken for refining again at once.
     let effects = l.person(&move_to(twelve(), StageWord::New));
     assert!(effects.contains(&stop("refiner-1")), "{effects:?}");
     assert!(effects.contains(&refiner_of(twelve())), "{effects:?}");
     assert_eq!(l.w.issues[&twelve()].stage, Stage::Refining);
-    // refiner-1's stop failed and the fresh refiner's start was lost: both are
-    // asked for again.
     let missing = l.w.missing();
     assert!(missing.start.contains(&stop("refiner-1")), "{missing:?}");
     assert!(missing.start.contains(&refiner_of(twelve())), "{missing:?}");
@@ -948,7 +937,6 @@ fn an_old_author_is_refused_and_stopped_again_while_a_new_one_works_in_another_f
     let effects = l.person(&move_to(twelve(), StageWord::Ready));
     assert!(effects.contains(&stop("author-1")), "{effects:?}");
     assert!(effects.contains(&release("w1")), "{effects:?}");
-    // w1 stays with author-1 until it has ended; the new author takes w2.
     assert!(effects.contains(&author_of(twelve(), "w2")), "{effects:?}");
     l.apply(started("author-2", Role::Author, twelve(), Some("w2")));
     assert_eq!(l.w.folders[&FolderId::new("w1")].holder, None);
@@ -981,8 +969,6 @@ fn an_old_author_is_refused_and_stopped_again_while_a_new_one_works_in_another_f
 fn an_old_reviewer_hears_no_round_and_an_old_arbiter_no_dispute() {
     let mut l = arbitration();
     l.person(&move_to(twelve(), StageWord::Ready));
-    // The new author's change is in review: the next round is for a fresh
-    // reviewer, and its block for a fresh arbiter.
     l.apply(ended("author-1"));
     l.apply(started("author-2", Role::Author, twelve(), Some("w1")));
     l.apply(pull_ready(&[("watch", "61")], &[]));
@@ -1077,7 +1063,6 @@ fn the_move_is_in_the_log_and_a_replay_gives_the_same_world() {
     let w = l.replayed();
     assert_eq!(w.issues[&twelve()].stage, Stage::New);
     assert!(w.issues[&twelve()].moved.is_some());
-    // With times, as the daemon replays its log.
     let timed: Vec<(u64, &Event)> = (1_000..).zip(&l.log).collect();
     let (at, _) = World::default().replay_at(timed.iter().copied());
     let mut live = World::default();
@@ -1087,10 +1072,8 @@ fn the_move_is_in_the_log_and_a_replay_gives_the_same_world() {
     assert_eq!(at, live);
 }
 
-// The objects tests use these fixtures.
 #[path = "objects_tests.rs"]
 mod objects;
 
-// The claims tests use them too.
 #[path = "claims_tests.rs"]
 mod claims;

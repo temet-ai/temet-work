@@ -107,8 +107,6 @@ fn two_starts_of_one_stage_from_two_machines_give_one_step_and_one_refusal() {
     assert_eq!(first.started_ms, T0);
     assert_eq!(first.until_ms, Some(T0 + STEP_LEASE_MS));
     assert_eq!(first.result, None);
-    // The second machine, a few seconds on and with again set, is refused
-    // while the first step holds its lease, and is told which step it is.
     w.clock.now_ms = T0 + 5_000;
     let why = run(&mut w, &start(&six, "plan", "pseudopolis", true)).expect_err("refused");
     assert!(why.contains("step 1"), "{why}");
@@ -136,7 +134,6 @@ fn a_start_within_a_minute_of_the_stages_last_is_refused_unless_again() {
     assert!(why.contains("again"), "{why}");
     let two = started(&mut w, &start(&six, "plan", "morpork", true));
     assert_eq!((two.step, two.again), (2, true));
-    // Another stage is not in the way, and a minute on the stage starts again.
     let three = started(&mut w, &start(&six, "review", "morpork", false));
     assert_eq!(three.step, 3);
 }
@@ -191,7 +188,6 @@ fn a_change_to_one_field_keeps_the_others_and_applies_after_the_end() {
         Value::Object(step.body.clone()),
         json!({"prompt": "Sam Vimes walks the beat", "tab": 3, "stale": true})
     );
-    // `null` removes a field; the same set again changes nothing.
     run(&mut w, &change(json!({"tab": null}))).expect("taken");
     assert_eq!(
         run(&mut w, &change(json!({"tab": null}))).expect("taken"),
@@ -221,7 +217,6 @@ fn a_change_to_one_field_keeps_the_others_and_applies_after_the_end() {
             "0193a0c4-5b6e-7f00-8000-000000000001".into()
         ))
     );
-    // It ends once: the same result again changes nothing, another is refused.
     let end = |result| Command::EndStep {
         issue: six.clone(),
         step: one.step,
@@ -244,7 +239,6 @@ fn a_step_not_renewed_for_three_minutes_ends_as_lost() {
     let kept = started(&mut w, &start(&six, "plan", "morpork", false));
     let left = started(&mut w, &start(&seven, "plan", "morpork", false));
     assert_eq!(w.step_due_ms(T0), Some(T0 + STEP_LEASE_MS));
-    // Two minutes on, the machine renews ankh#6's step only.
     let renew = Command::RenewSteps {
         machine: machine("morpork"),
         steps: vec![StepRef {
@@ -264,7 +258,6 @@ fn a_step_not_renewed_for_three_minutes_ends_as_lost() {
         )
         .expect("renewed");
     assert!(text.contains("ankh#6 step 1"), "{text}");
-    // In memory only: the step's record keeps the lease of its start.
     assert_eq!(w.steps[&(six.clone(), kept.step)], kept);
     assert_eq!(
         w.steps_of(Some(&six), None, false)[0].until_ms,
@@ -281,13 +274,11 @@ fn a_step_not_renewed_for_three_minutes_ends_as_lost() {
         w.apply(e);
     }
     assert_eq!(w.steps_of(Some(&seven), None, false), vec![lost]);
-    // The lost step is in no one's way: the stage starts again.
     w.clock.now_ms = T0 + STEP_LEASE_MS;
     assert_eq!(
         started(&mut w, &start(&seven, "plan", "morpork", false)).step,
         2
     );
-    // The renewed step lapses three minutes after its renewal.
     assert!(w.lapsed_steps(T0 + 120_000 + STEP_LEASE_MS - 1).is_empty());
     assert_eq!(w.lapsed_steps(T0 + 120_000 + STEP_LEASE_MS).len(), 1);
 }
@@ -320,7 +311,6 @@ fn a_renewal_from_another_machine_or_of_an_ended_step_renews_nothing() {
         )
         .expect_err("refused");
     assert!(why.contains("there is no step 9"), "{why}");
-    // One it renews, with what it did not: the renewal is taken.
     let text = w
         .renew_steps(
             T0 + 60_000,
@@ -396,7 +386,6 @@ fn two_machines_imports_with_colliding_ids_end_numbered_in_started_order() {
     ];
     assert_eq!(order(&steps), want);
     assert_eq!(order(&w.steps_of(Some(&six), None, false)), want);
-    // The same machine sent again replaces its own steps and adds none.
     run(
         &mut w,
         &import(
@@ -406,7 +395,6 @@ fn two_machines_imports_with_colliding_ids_end_numbered_in_started_order() {
     )
     .expect("taken");
     assert_eq!(order(&w.steps_of(Some(&six), None, false)), want);
-    // An imported step is no lease: a stage starts on the issue, as step 5.
     assert_eq!(
         started(&mut w, &start(&six, "plan", "morpork", false)).step,
         5
@@ -472,7 +460,6 @@ fn an_agents_start_is_refused_and_so_is_an_issue_not_held_or_a_body_over_its_cap
 fn a_step_keeps_a_body_as_large_as_a_stages_gathered_context() {
     let mut w = world();
     let six = issue("ankh", "6");
-    // TemeT's largest on one issue: 132 KB, most of it the pieces it named.
     let gathered = json!({"gathered": {"by_name": "x".repeat(132_000)}, "acted": {"text": "y"}});
     let step = ImportedStep {
         body: body(gathered.clone()),
@@ -613,8 +600,6 @@ fn the_wire_forms_are_the_contracts() {
     assert_eq!(serde_json::to_string(&reply).expect("json"), text);
     let back: Reply = serde_json::from_str(&text).expect("a reply");
     assert_eq!(back, reply);
-    // A follower hears each step started, changed, ended or lost as the same
-    // reply, with the step alone.
     for e in [
         Event::StepStarted { step: step.clone() },
         Event::StepChanged { step: step.clone() },
@@ -623,7 +608,6 @@ fn the_wire_forms_are_the_contracts() {
     ] {
         assert_eq!(news(&e), Some(reply.clone()));
     }
-    // And each import as every step of its issue.
     assert_eq!(
         news(&Event::StepsImported {
             issue: issue("ankh", "6"),
@@ -655,7 +639,6 @@ fn a_start_is_refused_unless_the_stages_last_step_is_the_one_the_client_read() {
         },
     )
     .expect("ended");
-    // Another stage's step is not the plan stage's last.
     started(&mut w, &start(&six, "review", "morpork", false));
     let steps = w.steps.clone();
     let why = run(&mut w, &with(0, true)).expect_err("refused");
@@ -718,7 +701,6 @@ fn two_seats_of_one_stage_each_start_a_step_and_a_seat_starts_one_at_a_time() {
     assert_eq!((one.step, two.step), (1, 2));
     assert_eq!(two.stage, "review");
     assert_eq!(two.seat.as_deref(), Some("reviewer-2"));
-    // A second start of reviewer-2 is refused while its step runs.
     w.clock.now_ms = T0 + 5_000;
     let mut again = start_in(&six, "review", Some("reviewer-2"), StepKind::Session, None);
     if let Command::StartStep { again: a, .. } = &mut again {
@@ -729,7 +711,6 @@ fn two_seats_of_one_stage_each_start_a_step_and_a_seat_starts_one_at_a_time() {
         why.contains("step 2 (review, seat reviewer-2 on ankh#6"),
         "{why}"
     );
-    // Once both end, each seat's last step is its own.
     end(&mut w, &six, 1);
     end(&mut w, &six, 2);
     w.clock.now_ms = T0 + STEP_LEASE_MS;
@@ -777,7 +758,6 @@ fn a_stages_check_is_no_second_start_of_its_session() {
         (check.step, check.kind, check.seat),
         (2, StepKind::Command, None)
     );
-    // A stale read of the check's steps is refused in the words TemeT knows.
     end(&mut w, &six, 2);
     w.clock.now_ms = T0 + STEP_LEASE_MS;
     let why = run(
@@ -861,7 +841,6 @@ fn a_change_or_an_end_is_refused_unless_the_step_is_at_the_version_the_client_re
         panic!("no end")
     };
     assert_eq!(step.version, 3);
-    // A renewal leaves the version; a loss moves it on.
     let two = started(&mut w, &start(&six, "review", "morpork", false));
     w.renew_steps(
         T0 + 60_000,
@@ -945,7 +924,6 @@ fn a_daemon_that_gains_an_issues_claim_gives_its_open_steps_a_whole_lease() {
         issue: six.clone(),
         step: 1,
     }];
-    // Daemon a decides for ankh#6 and starts a step at T0.
     let mut a = Host::new(world(), Vec::new());
     a.set_claims(Some(claims("vimes", std::slice::from_ref(&six), "")));
     a.step_command(T0, None, &start(&six, "plan", "morpork", false))
@@ -953,7 +931,6 @@ fn a_daemon_that_gains_an_issues_claim_gives_its_open_steps_a_whole_lease() {
         .expect("logged");
     let f = a.flush(T0).expect("flushed");
     let started: Vec<Event> = f.batch.events.into_iter().map(|(_, e)| e).collect();
-    // Daemon b follows it, and refuses a renewal, naming the holder.
     let mut b = Host::new(world(), Vec::new());
     b.set_claims(Some(claims("carrot", &[], "vimes")));
     for e in &started {
@@ -963,8 +940,6 @@ fn a_daemon_that_gains_an_issues_claim_gives_its_open_steps_a_whole_lease() {
         .renew_steps(T0 + 60_000, &machine("morpork"), &renew)
         .expect_err("refused");
     assert!(why.contains("worked by vimes"), "{why}");
-    // The machine renews with a every two minutes: in memory only, so no
-    // batch writes the step's row.
     for m in [2, 4, 6, 8] {
         let at = T0 + m * 60_000;
         a.renew_steps(at, &machine("morpork"), &renew)
@@ -979,12 +954,8 @@ fn a_daemon_that_gains_an_issues_claim_gives_its_open_steps_a_whole_lease() {
             "a renewal writes no row"
         );
     }
-    // At T0 + 10 min the claim moves to b, which loses no step and takes the
-    // next renewal.
     let at = T0 + 10 * 60_000;
     b.set_claims(Some(claims("carrot", std::slice::from_ref(&six), "")));
-    // A start sent before b's next flush sees the step its machine renewed
-    // with a, though its record's lease passed seven minutes ago.
     refused_in_the_way(&mut b, at);
     let (events, next) = flushed(&mut b, at);
     assert_eq!(lost(&events), 0, "{events:?}");
@@ -993,7 +964,6 @@ fn a_daemon_that_gains_an_issues_claim_gives_its_open_steps_a_whole_lease() {
         .renew_steps(at + 1_000, &machine("morpork"), &renew)
         .expect("renewed");
     assert!(text.contains("ankh#6 step 1"), "{text}");
-    // A daemon that loads the world does the same.
     let loaded = World::from_loaded(b.world().objects(), Default::default());
     let mut c = Host::new(loaded, Vec::new());
     let (events, next) = flushed(&mut c, at + 20 * 60_000);
@@ -1001,7 +971,6 @@ fn a_daemon_that_gains_an_issues_claim_gives_its_open_steps_a_whole_lease() {
     assert_eq!(next, Some(at + 20 * 60_000 + STEP_LEASE_MS));
     c.renew_steps(at + 21 * 60_000, &machine("morpork"), &renew)
         .expect("renewed");
-    // And one that loads it again after a failed commit, before its flush.
     let reloaded = World::from_loaded(c.world().objects(), Default::default());
     c.reload(reloaded);
     refused_in_the_way(&mut c, at + 30 * 60_000);
@@ -1044,13 +1013,11 @@ fn a_daemon_that_does_not_decide_for_an_issue_neither_takes_nor_lapses_its_steps
     };
     assert!(run(&mut w, &end).is_err());
     assert!(w.lapsed_steps(T0 + 10 * STEP_LEASE_MS).is_empty());
-    // A paused daemon holds the claim and still decides nothing.
     let mut paused = claims("carrot", std::slice::from_ref(&six), "");
     paused.paused = Some("its claims went unrenewed".into());
     w.claims = Some(paused);
     let why = run(&mut w, &end).expect_err("refused");
     assert!(why.contains("decides nothing now"), "{why}");
-    // Holding the claim, it takes them.
     w.claims = Some(claims("carrot", std::slice::from_ref(&six), ""));
     assert!(run(&mut w, &end).expect("taken").is_some());
 }
@@ -1118,7 +1085,6 @@ fn a_done_issues_steps_are_imported_and_changed_under_its_projects_holder_and_no
             },
         ],
     };
-    // Another daemon holds the project, which covers its done issues.
     w.claims = Some(Claims {
         daemon: "carrot".into(),
         others: [(Stream::Project(ankh.clone()), "vimes".to_string())].into(),
@@ -1129,7 +1095,6 @@ fn a_done_issues_steps_are_imported_and_changed_under_its_projects_holder_and_no
         why.contains("ankh#7 is worked by vimes, which holds its claim"),
         "{why}"
     );
-    // Paused, the holder imports nothing.
     let mut held = Claims {
         daemon: "carrot".into(),
         projects: [ankh.clone()].into(),
@@ -1140,7 +1105,6 @@ fn a_done_issues_steps_are_imported_and_changed_under_its_projects_holder_and_no
     w.claims = Some(held.clone());
     let why = run(&mut w, &import).expect_err("paused");
     assert!(why.contains("paused ankh's work"), "{why}");
-    // The holder imports them, though no daemon claims the issue.
     held.paused_projects.clear();
     w.claims = Some(held);
     assert!(
@@ -1148,7 +1112,6 @@ fn a_done_issues_steps_are_imported_and_changed_under_its_projects_holder_and_no
         "imported"
     );
     assert_eq!(w.steps_of(Some(&seven), None, false).len(), 3);
-    // The holder changes and ends them, as a client moving its files does.
     let change = Command::ChangeStep {
         issue: seven.clone(),
         step: 1,
@@ -1173,7 +1136,6 @@ fn a_done_issues_steps_are_imported_and_changed_under_its_projects_holder_and_no
         matches!(run(&mut w, &end), Ok(Some(Event::StepEnded { .. }))),
         "ended"
     );
-    // Under another holder, a change is refused naming it.
     w.claims = Some(Claims {
         daemon: "carrot".into(),
         others: [(Stream::Project(ankh.clone()), "vimes".to_string())].into(),
@@ -1186,7 +1148,6 @@ fn a_done_issues_steps_are_imported_and_changed_under_its_projects_holder_and_no
         projects: [ankh.clone()].into(),
         ..Claims::default()
     });
-    // A stage starts on no done issue, which no daemon decides for.
     let why = run(&mut w, &start(&seven, "plan", "morpork", false)).expect_err("done");
     assert!(why.contains("does not hold the claim on ankh#7"), "{why}");
 }
@@ -1213,8 +1174,6 @@ fn an_import_gives_versions_above_any_the_issue_held_and_refuses_a_step_that_dis
     )
     .expect("changed");
     assert_eq!(w.steps[&(six.clone(), 1)].version, 2);
-    // Imported again, it is the import's record, at a version above 2, so
-    // an `expect` read before the import never matches it.
     run(&mut w, &import(vec![imported(1, "plan", 100)])).expect("taken");
     assert_eq!(w.steps[&(six.clone(), 1)].version, 3);
 
@@ -1232,7 +1191,6 @@ fn an_import_gives_versions_above_any_the_issue_held_and_refuses_a_step_that_dis
     let why = run(&mut w, &import(vec![not_a_note])).expect_err("refused");
     assert!(why.contains("the-lamp is not one"), "{why}");
     assert_eq!(w.steps, steps, "a refused import changes nothing");
-    // An end names a note by its uuid too.
     started(&mut w, &start(&six, "review", "morpork", false));
     let why = run(
         &mut w,
@@ -1275,7 +1233,6 @@ fn an_import_after_a_live_start_is_put_after_it_and_numbers_nothing_again() {
     run(&mut w, &import("morpork", vec![imported(1, "plan", 100)])).expect("taken");
     let live = started(&mut w, &start(&six, "build", "pseudopolis", false));
     assert_eq!(live.step, 2);
-    // Morpork's import, the step it sent before with another, older one.
     let Some(Event::StepsImported { steps, .. }) = run(
         &mut w,
         &import(
@@ -1293,11 +1250,9 @@ fn an_import_after_a_live_start_is_put_after_it_and_numbers_nothing_again() {
         (3, "refine".to_string(), was("morpork", 0)),
     ];
     assert_eq!(numbered(&w), want);
-    // The reply's import holds every step of the issue, the live one as it is.
     assert_eq!(steps.len(), 3);
     assert_eq!(steps[1], w.steps[&(six.clone(), 2)]);
     assert!(w.steps[&(six.clone(), 2)].until_ms.is_some());
-    // The same import again changes nothing.
     let all = w.steps.clone();
     assert_eq!(
         run(
@@ -1311,7 +1266,6 @@ fn an_import_after_a_live_start_is_put_after_it_and_numbers_nothing_again() {
         None
     );
     assert_eq!(w.steps, all);
-    // Another machine's import goes after it, in the order its steps started.
     run(
         &mut w,
         &import(
@@ -1324,7 +1278,6 @@ fn an_import_after_a_live_start_is_put_after_it_and_numbers_nothing_again() {
     want.push((4, "review".to_string(), was("quirm", 3)));
     want.push((5, "merge".to_string(), was("quirm", 4)));
     assert_eq!(numbered(&w), want);
-    // The live step is still step 2, and its machine renews it as that.
     w.renew_steps(
         T0 + 60_000,
         &machine("pseudopolis"),
@@ -1351,7 +1304,6 @@ fn an_import_that_numbers_a_step_again_gives_it_a_version_no_earlier_read_matche
         &import("pseudopolis", vec![imported(1, "build", 200)]),
     )
     .expect("taken");
-    // Morpork's step is changed once, so both are at version 2.
     run(
         &mut w,
         &Command::ChangeStep {
@@ -1364,8 +1316,6 @@ fn an_import_that_numbers_a_step_again_gives_it_a_version_no_earlier_read_matche
     .expect("changed");
     let read: Vec<(u32, u64)> = w.steps_on(&six).map(|s| (s.step, s.version)).collect();
     assert_eq!(read, vec![(1, 2), (2, 2)]);
-    // Quirm's earlier step moves morpork's to 2 and pseudopolis's to 3, each
-    // at a version above every one read.
     run(&mut w, &import("quirm", vec![imported(1, "refine", 50)])).expect("taken");
     for s in w.steps_on(&six) {
         assert!(s.version > 2, "step {} at version {}", s.step, s.version);
@@ -1403,11 +1353,8 @@ fn an_imported_open_step_holds_a_lease_and_ends_as_lost_when_not_renewed() {
         Some(T0 + STEP_LEASE_MS)
     );
     assert_eq!(w.steps_of(Some(&six), None, true).len(), 1);
-    // The same import a minute on changes nothing, its lease too.
     w.clock.now_ms = T0 + 60_000;
     assert_eq!(run(&mut w, &import).expect("taken"), None);
-    // While it holds, its stage's command does not start again; unrenewed,
-    // it is lost.
     let why = run(
         &mut w,
         &start_in(&six, "plan", None, StepKind::Command, None),
@@ -1446,7 +1393,6 @@ fn an_open_step_on_a_done_issue_ends_as_lost_under_its_projects_holder_alone() {
     };
     run(&mut w, &import).expect("taken");
     let mut host = Host::new(w, Vec::new());
-    // Another daemon holds the project: it ends the step, not this one.
     host.set_claims(Some(Claims {
         daemon: "carrot".into(),
         others: [(Stream::Project(ankh.clone()), "vimes".to_string())].into(),
@@ -1454,8 +1400,6 @@ fn an_open_step_on_a_done_issue_ends_as_lost_under_its_projects_holder_alone() {
     }));
     let (events, _) = flushed(&mut host, T0 + 2 * STEP_LEASE_MS);
     assert_eq!(lost(&events), 0);
-    // Given the project, this daemon gives the step a whole lease, then
-    // ends it as lost when its machine does not renew it.
     host.set_claims(Some(Claims {
         daemon: "carrot".into(),
         projects: [ankh].into(),
@@ -1487,7 +1431,6 @@ fn an_import_that_moves_a_renewed_step_moves_its_lease_with_it() {
     };
     answer(&mut host, T0, &import("morpork", open));
     flushed(&mut host, T0);
-    // Renewed at two minutes, its lease runs to five; its record says three.
     host.renew_steps(
         T0 + 120_000,
         &machine("morpork"),
@@ -1497,7 +1440,6 @@ fn an_import_that_moves_a_renewed_step_moves_its_lease_with_it() {
         }],
     )
     .expect("renewed");
-    // Quirm's earlier step moves it to number 2.
     answer(
         &mut host,
         T0 + 150_000,
@@ -1518,7 +1460,6 @@ fn an_import_that_moves_a_renewed_step_moves_its_lease_with_it() {
         None,
         "quirm's step has none"
     );
-    // Past the record's lease and inside the renewed one, nothing is lost.
     let (events, _) = flushed(&mut host, T0 + 240_000);
     assert_eq!(lost(&events), 0, "{events:?}");
     assert!(host.world().steps[&(six, 2)].is_open());
@@ -1583,8 +1524,6 @@ fn history_naming_an_issue_never_taken_in_asks_for_its_read_from_the_projects_tr
         None,
         "no tracker"
     );
-    // Only the daemon that takes in the project's issues reads one, and not
-    // while its work there is paused.
     let holds = Claims {
         daemon: "carrot".into(),
         projects: [ankh.clone()].into(),
@@ -1604,8 +1543,6 @@ fn history_naming_an_issue_never_taken_in_asks_for_its_read_from_the_projects_tr
     });
     assert_eq!(w.unread_issue(None, &import(&nine)), None, "another's");
 }
-
-// A step's setup and its manifest (temet-work#385).
 
 use crate::corpus::{self, Corpus, CorpusFile, Half, Side, Subject, Texts};
 use crate::effect::Effect;
@@ -1784,7 +1721,6 @@ fn a_step_start_keeps_its_setup() {
     assert_eq!(step.session.as_deref(), Some("vimes-1"));
     assert_eq!(step.base.as_deref(), Some(DEFAULT_HEAD));
     assert_eq!(step.issue_text, Some(text_key(ISSUE_TEXT)));
-    // The reads of the two halves are applied, and the world's step holds them.
     let kept = &host.world().steps[&(six.clone(), step.step)];
     let corpus = kept.corpus.as_ref().expect("a manifest");
     assert_eq!(
@@ -1795,7 +1731,6 @@ fn a_step_start_keeps_its_setup() {
         corpus.work.as_ref().map(|h| h.files.clone()),
         Some(vec![file_of("AGENTS.md", AGENTS_MD)])
     );
-    // The first batch holds every text, whole, with the start.
     let texts = texts_put(&mut host);
     for text in ["Walk the beat", ISSUE_TEXT, NIGHT_MD, AGENTS_MD] {
         assert_eq!(texts.get(&text_key(text)).map(String::as_str), Some(text));
@@ -1816,7 +1751,6 @@ fn two_steps_with_one_brief_share_one_text() {
         !second.contains_key(&text_key("Walk the beat")),
         "{second:?}"
     );
-    // Another brief is a text of its own.
     started_on(
         &mut host,
         &setup_start(&six, "arbitrate", "Walk another beat"),
@@ -1842,8 +1776,6 @@ fn two_steps_that_loaded_one_file_share_one_text() {
     let second = texts_put(&mut host);
     assert!(!second.contains_key(&text_key(NIGHT_MD)), "{second:?}");
     assert!(!second.contains_key(&text_key(AGENTS_MD)), "{second:?}");
-    // The second read, filtered by `unkept`, sent nothing, and both manifests
-    // name the file.
     assert_eq!(*sent.lock().expect("lock"), vec![2, 0]);
     let w = host.world();
     let names = |n: u32| -> Vec<String> {
@@ -1929,8 +1861,6 @@ fn unused(_: Agent) {}
 
 #[test]
 fn a_steps_outcome_counts_runs_of_its_stage_whatever_the_seats() {
-    // Three plan-review rounds: two reviewers in each, and an arbiter only in
-    // the second. Each unbroken stretch of plan-review steps is one run.
     let seven = issue("ankh", "7");
     let mut w = world();
     let steps = [
@@ -1964,8 +1894,6 @@ fn a_steps_outcome_counts_runs_of_its_stage_whatever_the_seats() {
         let o = w.step_outcome(&all[n]);
         (o.stage_round, o.stage_ran_again)
     };
-    // reviewer-1 of round 1, reviewer-2 of round 1 (not a run again of
-    // reviewer-1), the arbiter of round 2 and reviewer-2 of round 3.
     assert_eq!(run(1), (1, true));
     assert_eq!(run(2), (1, true));
     assert_eq!(run(6), (2, true));
@@ -2046,12 +1974,9 @@ fn a_steps_feedback_is_kept_on_its_record_and_a_replay_gives_the_same() {
     assert_eq!(kept.feedback, Some(feedback(T0 + 1)));
     assert_eq!(kept.outcome_sent.as_ref().map(|s| s.at_ms), Some(T0 + 2));
 
-    // A replay of the log gives an equal record.
     let replayed = base.replay_onto(&log).0;
     assert_eq!(replayed.steps_on(&six).next(), Some(&kept));
 
-    // A second read, one for an unknown step, and the end applied again
-    // change nothing.
     w.apply(&Event::StepFeedback {
         issue: six.clone(),
         step: 1,
@@ -2078,8 +2003,6 @@ fn a_steps_feedback_is_kept_on_its_record_and_a_replay_gives_the_same() {
 fn sessions_and_outcomes_due_are_listed_only_where_this_daemon_keeps_the_steps() {
     let six = issue("ankh", "6");
     let mut w = world();
-    // 1 ended in a session; 2 still runs; 3 ended and was read; 4 ended
-    // with no session.
     started(&mut w, &session_start(&six, "plan", "a1b2c3d4"));
     ended(&mut w, &six, 1, StepResult::Stopped(()));
     started(&mut w, &session_start(&six, "review", "e5f6a7b8"));
@@ -2099,7 +2022,6 @@ fn sessions_and_outcomes_due_are_listed_only_where_this_daemon_keeps_the_steps()
     ended(&mut w, &six, 4, StepResult::Stopped(()));
     let numbers = |steps: Vec<&IssueStep>| steps.iter().map(|s| s.step).collect::<Vec<_>>();
     assert_eq!(numbers(w.sessions_to_read().collect()), vec![1]);
-    // Not done: no outcome yet.
     assert_eq!(numbers(w.outcomes_to_send().collect()), Vec::<u32>::new());
     w.apply(&Event::IssueSynced {
         issue: six.clone(),
@@ -2119,7 +2041,6 @@ fn sessions_and_outcomes_due_are_listed_only_where_this_daemon_keeps_the_steps()
         },
     });
     assert_eq!(numbers(w.outcomes_to_send().collect()), vec![3]);
-    // Another daemon holds the issue: it reads and sends, not this one.
     w.claims = Some(claims("carrot", &[], "vimes"));
     assert_eq!(numbers(w.sessions_to_read().collect()), Vec::<u32>::new());
     assert_eq!(numbers(w.outcomes_to_send().collect()), Vec::<u32>::new());
@@ -2156,13 +2077,10 @@ fn a_steps_outcome_counts_its_issues_steps() {
             .map(|(s, n)| (s.to_string(), n))
             .into()
     );
-    // Every start was a run again, and one step failed.
     assert_eq!((first.run_again, first.unfinished), (5, 1));
-    // No loop agent worked ankh#7, so the loop kept no counts.
     assert_eq!(first.loop_counts, None);
     let third = w.step_outcome(&steps[2]);
     assert_eq!((third.stage_round, third.stage_ran_again), (2, false));
-    // author-1 works ankh#6: its counts are the loop's, even at nought.
     started(
         &mut w,
         &session_start(&issue("ankh", "6"), "plan", "b1b2c3d4"),

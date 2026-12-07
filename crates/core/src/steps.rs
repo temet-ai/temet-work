@@ -1,24 +1,6 @@
-//! An issue's steps, kept by the daemon so every machine that reaches it sees
-//! one numbering and no stage of an issue runs twice at once. A step is one
-//! run of a stage of the issue's workflow: one session or one command. A
-//! person or an outside client starts, changes, ends, renews and imports
-//! steps; anyone may read them. The body is the client's: the core keeps it
-//! as it came and reads none of it.
-//!
-//! A start is refused while a step of the same stage, seat and kind on the
-//! issue has no result and its lease has not passed, and, unless a person
-//! asked to run the stage again, within a minute of the last start of that
-//! stage, seat and kind: two reviewer seats of one stage run at once, and a
-//! stage's check runs while its session does. A machine
-//! renews the lease of each step it runs (`renew_steps`), which makes no
-//! event and writes nothing: the daemon that decides for the issue keeps
-//! the lease in memory ([`Leases`]) and ends a step whose lease passed as
-//! lost ([`World::lapsed_steps`]). A daemon that loads, or gains an issue's
-//! claim, cannot know the renewals another daemon took, so it first gives
-//! each open step there a whole lease from then ([`World::raise_leases`]).
-//!
-//! Only the daemon that decides for an issue ([`World::decides`]) starts,
-//! changes, ends, renews, imports and lapses its steps: one test for each.
+//! An issue's steps, each one run of a stage, numbered by the daemon that decides for the issue
+//! ([`World::decides`]). A start is refused while a step of that stage, seat and kind is open
+//! under a lease, or within a minute of its last start unless a person asked to run it again.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -39,12 +21,9 @@ use crate::world::World;
 /// A step by its issue and number.
 type Key = (IssueId, u32);
 
-/// The lease of each open step on an issue this daemon decides for, by step
-/// and by when it passes, so the lease loop reads only those that passed.
-/// It is not built from events alone: a renewal moves a lease on in memory
-/// and writes nothing, so a step's record keeps the lease of its start or
-/// its last change. A project's client leases are kept the same way, by
-/// their own key ([`crate::leases::Terms`]).
+/// The lease of each open step on an issue this daemon decides for, by step and
+/// by when it passes. Renewals change it in memory only, so a step's record keeps
+/// the lease of its start or its last change.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Leases<K = Key> {
     until: BTreeMap<K, u64>,
@@ -263,12 +242,9 @@ impl World {
         self.not_holding(issue)
     }
 
-    /// Whether this daemon keeps `issue`'s steps and their leases: it decides
-    /// for the issue, or the issue is done and it writes its stream
-    /// ([`World::writes`]) with its work there not paused. A done issue's
-    /// steps are the history of its work, which no daemon claims: the holder
-    /// of its project imports, changes and ends them, and ends as lost one
-    /// left open whose machine does not renew it.
+    /// Whether this daemon keeps `issue`'s steps and their leases: it decides for
+    /// the issue, or the issue is done and it writes its stream ([`World::writes`])
+    /// with its work there not paused.
     pub(crate) fn keeps_steps(&self, issue: &IssueId) -> bool {
         let on = Stream::Issue(issue.clone());
         if self.decides(&on) {
@@ -289,12 +265,9 @@ impl World {
             .is_none_or(|c| c.paused.is_none() && !c.paused_projects.contains_key(project))
     }
 
-    /// The read from its tracker that a write of history from `by` waits for:
-    /// a person's or outside client's note, workflow set, or change, end or
-    /// import of steps, naming an issue this daemon never took in, as one closed before
-    /// it started, of a project or area with a tracker. Only the daemon that
-    /// takes in the project's issues reads it, with its work there not paused.
-    /// None for any other command, or when the world has the issue.
+    /// The tracker read that a note, workflow set, or step change, end or import from `by`
+    /// waits for when it names an issue this daemon never took in, of a project or area with
+    /// a tracker. None for any other command, or when the world has the issue.
     pub fn unread_issue(&self, by: Option<&AgentId>, command: &Command) -> Option<Effect> {
         let (
             None,
@@ -390,9 +363,6 @@ impl World {
         let Some(i) = self.issues.get(issue) else {
             return Err(format!("there is no issue {issue}"));
         };
-        // A done issue's steps are the history of its work, which no daemon
-        // claims: the one that keeps them imports, changes and ends them, as
-        // a client moving its records does. No stage starts there.
         let history = i.stage == Stage::Done && !matches!(command, Command::StartStep { .. });
         match if history {
             self.not_keeping(issue)
@@ -479,20 +449,14 @@ impl World {
             }
         }
         let now_ms = self.clock.now_ms;
-        // A stage's seats run apart, and so do its session and its check.
         let of_stage = || {
             self.steps_on(issue)
                 .filter(|s| s.stage == *stage && s.seat == *seat && s.kind == *kind)
         };
-        // A compare-and-set: the client read the last step of the stage, seat
-        // and kind as `expect`, or none when 0, and the start is refused
-        // unless it still is.
         let last = of_stage().map(|s| s.step).max().unwrap_or(0);
         if let Some(expect) = *expect
             && expect != last
         {
-            // TemeT knows a start from a stale read by this opening, "the
-            // last step of stage ", so the kind of a command comes after it.
             return Err(format!(
                 "the last step of stage {} on {issue}{} is {last}, not {expect}",
                 stage_seat(stage, seat.as_deref()),
@@ -613,17 +577,9 @@ impl World {
         }
     }
 
-    /// Every step of `issue` once an `import_steps` from `by` is merged in,
-    /// or none when it changes nothing, or why it is refused.
-    ///
-    /// Before the issue has a step started on the daemon, the machine's
-    /// steps replace its earlier import and every step is numbered again
-    /// from 1 in the order they started. After one, no number changes: a
-    /// step imported before from the same machine and number (its `was`)
-    /// keeps its record, and each other is put after the issue's last, in
-    /// the order they started. A step whose number or record the import
-    /// changes gets a version above any the issue has held, so an `expect`
-    /// read before never matches it. An open step gets a lease from now.
+    /// Every step of `issue` once an `import_steps` from `by` is merged in, none when it changes
+    /// nothing, or why it is refused. Before a step starts here the import replaces the last and numbers from 1;
+    /// after, no number changes and new steps go last. A changed step gets a new version, an open one a lease from now.
     pub fn import_steps(
         &self,
         by: Option<&AgentId>,
@@ -643,8 +599,6 @@ impl World {
         }
         let before: Vec<IssueStep> = self.steps_on(issue).cloned().collect();
         let top = before.iter().map(|s| s.version).max().unwrap_or(0) + 1;
-        // An open step gets a lease from now, or keeps the one its earlier
-        // import gave it, and ends as lost if no machine renews it.
         let until = |s: &ImportedStep| {
             s.result.is_none().then(|| {
                 before
@@ -690,7 +644,6 @@ impl World {
         let mut incoming: Vec<&ImportedStep> = steps.iter().collect();
         incoming.sort_by_key(|s| (s.started_ms, s.step));
         if before.iter().any(|s| s.was.is_none()) {
-            // Started on the daemon: what is there keeps its number.
             let mut next = before.iter().map(|s| s.step).max().unwrap_or(0);
             let mut all = before.clone();
             for s in incoming {
@@ -718,9 +671,6 @@ impl World {
         });
         for (n, s) in all.iter_mut().enumerate() {
             s.step = u32::try_from(n + 1).unwrap_or(u32::MAX);
-            // A step the import leaves as it was keeps its version; one whose
-            // number or record it changes gets the new one, so an `expect`
-            // read before never matches another step at that number.
             s.version = match before.iter().find(|b| b.step == s.step) {
                 Some(kept) if same_but_version(kept, s) => kept.version,
                 _ => top,
@@ -730,10 +680,9 @@ impl World {
         Ok((!same).then_some(all))
     }
 
-    /// Renews the lease of each of `steps` that `machine` runs on an issue
-    /// this daemon decides for, to [`STEP_LEASE_MS`] after `now_ms`, in
-    /// memory only, and says which it renewed and why it did not renew any
-    /// other. Refused, with why, when it renews none.
+    /// Renews in memory the lease of each of `steps` that `machine` runs on an
+    /// issue this daemon decides for, to [`STEP_LEASE_MS`] after `now_ms`, and says
+    /// which it renewed and why not the others. Refused when it renews none.
     pub fn renew_steps(
         &mut self,
         now_ms: u64,
@@ -808,8 +757,7 @@ impl World {
     }
 
     /// The ended session steps whose session has not been read yet, on the
-    /// issues this daemon keeps the steps of ([`World::keeps_steps`]): only
-    /// that daemon asks the service that captures sessions.
+    /// issues this daemon keeps the steps of (`World::keeps_steps`).
     pub fn sessions_to_read(&self) -> impl Iterator<Item = &IssueStep> + '_ {
         self.ended_sessions()
             .filter(|s| s.feedback.is_none())
@@ -836,18 +784,13 @@ impl World {
             .filter(|s| s.session.is_some() && !s.is_open())
     }
 
-    /// What came of `step`, from what the world holds of its issue: which run
-    /// of its stage it was in, whether that stage ran again after that run,
-    /// how many steps each stage ran, how many a person ran
-    /// again, how many ended lost, stopped or failed, and the loop's own
-    /// counts when a loop agent worked the issue.
+    /// What came of `step`, from what the world holds of its issue: which run of
+    /// its stage it was in, whether the stage ran again, how many steps each stage ran, a person
+    /// ran again, or ended lost, stopped or failed, and the loop's own counts for a loop agent.
     pub fn step_outcome(&self, step: &IssueStep) -> crate::model::StepOutcome {
         let mut all: Vec<&IssueStep> = self.steps_on(&step.issue).collect();
         all.sort_by_key(|s| (s.started_ms, s.step));
         let count = |n: usize| u32::try_from(n).unwrap_or(u32::MAX);
-        // A run of a stage is an unbroken stretch of its steps in start order,
-        // whatever their seats: the reviewers and the arbiter of one round are
-        // one run, and the stage runs again only after another stage ran.
         let mut runs = 0u32;
         let mut this_run = 0u32;
         let mut later_run = false;
@@ -958,10 +901,8 @@ impl World {
         self.leases.next_after(now_ms)
     }
 
-    /// Gives each open step under a lease on `issues` (every issue when
-    /// none) that this daemon keeps the steps of a lease of at least
-    /// [`STEP_LEASE_MS`] from `now_ms`: the renewals another daemon, or this
-    /// one before it stopped, took were kept in its memory alone.
+    /// Gives each open step on `issues` (every issue when none) whose steps this
+    /// daemon keeps a lease of at least [`STEP_LEASE_MS`] from `now_ms`.
     pub fn raise_leases(&mut self, now_ms: u64, issues: Option<&BTreeSet<IssueId>>) {
         let keys: Vec<Key> = self
             .steps
@@ -1003,11 +944,8 @@ impl World {
         }
     }
 
-    /// Keeps `step` as an event brings it, with its lease. A daemon commits a
-    /// stream only at the version it has applied, so an event never brings
-    /// an older step than the one kept. The read of its session and the send
-    /// of its outcome, which change no version, stay when the event's step
-    /// has none.
+    /// Keeps `step` as an event brings it, with its lease. The read of its session
+    /// and the send of its outcome stay when the event's step has none.
     pub(crate) fn keep_step(&mut self, step: &IssueStep) {
         let key = (step.issue.clone(), step.step);
         let mut step = step.clone();
@@ -1039,10 +977,8 @@ impl World {
         }
     }
 
-    /// Keeps every step of `issue` as an import gave them. The lease this
-    /// daemon holds of each open step goes with it to its new number: an
-    /// imported step's by the machine and number it had there (`was`), and a
-    /// step started on the daemon's by its number, which no import changes.
+    /// Keeps every step of `issue` as an import gave them, each open step's lease
+    /// moving with it to its new number.
     pub(crate) fn keep_imported(&mut self, issue: &IssueId, steps: &[IssueStep]) {
         let held: Vec<(Option<WasStep>, u32, u64)> = self
             .steps_on(issue)
@@ -1072,13 +1008,9 @@ impl World {
 }
 
 impl crate::Host {
-    /// The daemon's answer to a step command from `by` (`start_step`,
-    /// `change_step`, `end_step`, `renew_steps`, `import_steps` and `steps`),
-    /// or none for another command. A write answers the steps it wrote, as
-    /// the world kept them, and an import every step of its issue. A write on
-    /// an issue whose events wait for its rows is refused until they are
-    /// read, so its answer and the next write see the world it made. The
-    /// error stops the daemon: an event could not be logged.
+    /// The answer to a step command from `by`: the steps a write wrote as kept, or every step of an
+    /// import's issue; none for another command. A write on an issue whose events wait for its rows
+    /// is refused. The error stops the daemon: an event could not be logged.
     pub fn step_command(
         &mut self,
         now_ms: u64,
@@ -1086,9 +1018,6 @@ impl crate::Host {
         command: &Command,
     ) -> Option<Result<Reply, String>> {
         let refused = |why| Some(Ok(Reply::Refused { why }));
-        // The leases of steps this daemon has just loaded or come to decide
-        // for are raised first, so no command is checked against a lease the
-        // old holder's renewals moved on.
         self.raise_leases(now_ms);
         let issue = match command {
             Command::Steps {
@@ -1126,9 +1055,6 @@ impl crate::Host {
             Ok(events) => events,
             Err(why) => return refused(why),
         };
-        // A start's texts, the brief and the issue's text at the last sync, go
-        // into the batch before the start that marks them kept. The step names
-        // them by their hash.
         if let Command::StartStep {
             brief, issue: on, ..
         } = command
@@ -1178,8 +1104,6 @@ impl crate::Host {
                 return Some(Err(why));
             }
         }
-        // The manifest is read once the start is applied and kept; it starts
-        // no agent.
         if let Err(why) = self.run_effects(now_ms, reads) {
             return Some(Err(why));
         }

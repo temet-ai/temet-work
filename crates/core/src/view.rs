@@ -1,27 +1,6 @@
-//! The loop's state as data, for a front end: what the text form lists, in the
-//! same order, as plain fields that need none of the loop's logic to draw, and
-//! what the desktop window shows beside it: when each issue last changed, its
-//! plan's checks with each one's state, its review rounds with the author's
-//! reply to each point and whether the next round resolved it, each agent's
-//! runtime and model, milestones with their progress and due dates, what
-//! overturning a decision costs, where each project's issues and code are,
-//! whether a person has held the daemon, which agents a person stopped and
-//! which issues start no agent until a person starts them again, and for each
-//! agent its own line, how long it has been in its state, the state it held in
-//! each of the last 30 minutes, and the latest reading of its session's
-//! context and usage.
-//! A state the log does not hold, as in a log from before states were kept, is
-//! null: the window then draws no status tag, and no word stands in for it.
-//! Times are in milliseconds since 1970 and dates are `YYYY-MM-DD`; the window
-//! works out "4 min ago" with its own clock.
-//!
-//! The desktop app reads it, and `temet-work status --json` prints it. It is
-//! built from named fields, so what the log holds for the loop alone stays out:
-//! an agent's secret digest and limit marks, folder paths, a plan's settings and
-//! repositories, what an author is to fix, settings, rules and the waiting list.
-//! The problem lines, the agents' state lines, the plan's checks, the review
-//! points and the author's replies are free text that may name a work folder's
-//! path, so they are taken without it.
+//! The loop's state as data for a front end and `status --json`. Times are milliseconds since
+//! 1970, dates `YYYY-MM-DD`. Left out: agents' secret digests and limit marks, folder paths, a
+//! plan's settings and repositories, the fix list, settings, rules and the waiting list.
 
 use std::collections::BTreeMap;
 
@@ -34,18 +13,8 @@ use crate::text;
 use crate::world::World;
 
 /// The state, with what is wrong now. Done issues are counted, not listed.
-///
-/// A front end may be built from a newer or an older core than the daemon it
-/// asks, so a change to the view, or to a type it holds, keeps both reading:
-///
-/// - A field added from now on is an `Option` or carries `#[serde(default)]`,
-///   so a view from a daemon that does not send it still parses.
-/// - An enum of words has an `#[serde(other)]` `Unknown` variant, so a word a
-///   newer daemon adds does not cost the whole view.
-/// - A field whose form changes still reads the old form, as [`Review`] does.
-///
-/// The tests parse views older daemons sent (`tests/fixtures/view-*.json`).
-/// Those files are never written again.
+/// A field added to it is an `Option` or defaulted, an enum of words has an `Unknown` variant, and
+/// a field whose form changes still reads its old form, so older and newer views both parse.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct View {
     /// The projects, by id.
@@ -65,20 +34,18 @@ pub struct View {
     pub decisions: Vec<Decision>,
     /// What is wrong now, by where it came from.
     pub problems: BTreeMap<String, String>,
-    /// Whether a person has held the daemon: no issue is taken, no investigation
-    /// starts, and an issue with nothing merged gets no new agent, fix, review or
-    /// merge until a person resumes it. False in a view from a daemon that has no
-    /// hold.
+    /// Whether a person has held the daemon: it takes no issue, starts no investigation, and gives
+    /// an issue with nothing merged no new agent, fix, review or merge until a person resumes it.
+    /// False when the daemon does not send it.
     #[serde(default)]
     pub held: bool,
     /// When the hold began, in milliseconds since 1970; null while the daemon is
     /// not held, or when its log does not say.
     #[serde(default)]
     pub held_since: Option<u64>,
-    /// The time of the last event the daemon applied with a time, in
-    /// milliseconds since 1970: each agent's `recent` ends with its minute, and a
-    /// front end moves the series on from it with its own clock. Null for a world
-    /// replayed without times, and in a view from a daemon that does not send it.
+    /// The time of the last timed event the daemon applied, in milliseconds since 1970;
+    /// each agent's `recent` ends with its minute. Null for a world replayed
+    /// without times, and when the daemon does not send it.
     #[serde(default)]
     pub as_of_ms: Option<u64>,
     /// Each account's limits and usage windows, as the fields `limits` and
@@ -97,9 +64,8 @@ pub struct View {
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Judged {
     /// How many verdicts and rulings came to each outcome, by role and by the
-    /// `[[agent]]` the agent ran as, summed over every issue the daemon holds,
-    /// done ones too. Absent while none is settled, and in a view from a daemon
-    /// that does not count them.
+    /// `[[agent]]` the agent ran as, over every issue the daemon holds, done ones
+    /// too. Absent while none is settled, and when the daemon does not count them.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub outcomes: Vec<OutcomeCount>,
 }
@@ -314,16 +280,14 @@ pub struct Issue {
     /// Its review rounds, in the order they finished.
     #[serde(default)]
     pub reviews: Vec<Review>,
-    /// The stages a person may move it to with `move`, in the loop's order:
-    /// those [`World::may_move`] takes, the rule the command is checked by.
-    /// Empty when the rule refuses every move, and in a view from a daemon that
-    /// has no `move`.
+    /// The stages a person may move it to with `move`, in the loop's order, as
+    /// [`World::may_move`] allows. Empty when every move is refused, and when the
+    /// daemon has no `move`.
     #[serde(default)]
     pub moves: Vec<StageWord>,
-    /// The agent a person stopped on it (`temet-work stop AGENT`), while no
-    /// agent starts on it until a person starts it again (`temet-work start
-    /// ISSUE`): the first stopped since it last started. Null when it is not
-    /// stopped, and in a view from a daemon that has no stop.
+    /// The first agent a person stopped on it since it last started, while no
+    /// agent starts on it until a person starts it again. Null when it is not
+    /// stopped, and when the daemon has no stop.
     #[serde(default)]
     pub stopped: Option<AgentId>,
     /// When that agent was stopped, in milliseconds since 1970; null when the
@@ -558,8 +522,7 @@ pub struct Pull {
     pub merged: bool,
     /// Its address on the code host, only on the pull request a person is to
     /// merge next ([`World::person_to_merge`]) and when the host gave its
-    /// repository's address; null otherwise, and in a view from a daemon that
-    /// does not send it.
+    /// repository's address; null otherwise.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub url: Option<String>,
 }
@@ -701,23 +664,18 @@ pub struct Agent {
     #[serde(default)]
     pub unassigned: bool,
     /// Its own line on what it is doing, without work folders' paths: a working
-    /// agent's line, a blocked agent's reason, an errored agent's line when it
-    /// has one. Null for an idle or ended agent, for an empty line, and in a
-    /// view from a daemon that does not send it. A front end shows this and
-    /// parses no text.
+    /// agent's line, a blocked agent's reason or an errored agent's line. Null
+    /// for an idle or ended agent, an empty line, or when the daemon does not send it.
     #[serde(default)]
     pub activity: Option<String>,
-    /// When its state word last changed, in milliseconds since 1970: the time
-    /// of the event after which it did. A new line from a working agent does
-    /// not change it. Null when that event had no time, and in a view from a
-    /// daemon that does not send it.
+    /// When its state word last changed, in milliseconds since 1970; a new line from a
+    /// working agent does not change it. Null when that event had no time, and
+    /// when the daemon does not send it.
     #[serde(default)]
     pub state_since_ms: Option<u64>,
-    /// Its state in each of the last 30 minutes, oldest first, ending with the
-    /// minute of the view's `as_of_ms`: the state that most needs a person
-    /// among those it held in that minute (blocked, errored, working, idle,
-    /// ended), null before it started. Empty when the view has no time, and
-    /// in a view from a daemon that does not send it.
+    /// Its state in each of the last 30 minutes, oldest first, ending with `as_of_ms`'s: the one
+    /// most needing a person (blocked, errored, working, idle, ended), null before it started.
+    /// Empty when the view has no time, and when the daemon does not send it.
     #[serde(default)]
     pub recent: Vec<Option<StateWord>>,
     /// How full its context is, from the latest reading of its session; null
@@ -840,8 +798,6 @@ impl View {
                 .values()
                 .filter(|i| i.stage == Stage::Done)
                 .count(),
-            // Open work's: a store loads a done issue's ended agents only
-            // when `temet-work issue` reads that issue.
             agents: world
                 .agents
                 .values()
@@ -954,7 +910,6 @@ fn shown(world: &World, problems: &BTreeMap<String, String>) -> BTreeMap<String,
 /// only where a part says it cannot trust it.
 pub(crate) fn without_paths(world: &World, line: &str) -> String {
     let mut folders: Vec<&model::Folder> = world.folders.values().collect();
-    // Longest first, so a folder inside another is replaced whole.
     folders.sort_by_key(|f| std::cmp::Reverse(f.path.len()));
     let mut line = line.to_string();
     for f in folders {
@@ -1218,7 +1173,6 @@ mod tests {
             Some("no group refines rota's Later issues")
         );
         assert_eq!(waits("rota#30"), None, "planning refines it");
-        // A view from a daemon that sends neither still parses.
         let mut json = serde_json::to_value(&view).expect("serializes");
         for g in json["groups"].as_array_mut().expect("groups") {
             g.as_object_mut().expect("a group").remove("does");
@@ -1382,8 +1336,7 @@ mod tests {
 
     /// An area `ankh-morpork` holding `watch`, a project `unseen` outside it, a
     /// group, issues in most stages and agents in every state, each event a
-    /// minute after the one before. `watch`'s tracker lists two open
-    /// milestones, one with a due date.
+    /// minute after the one before, and two open milestones on `watch`.
     fn world() -> World {
         let watch = |key: &str| IssueId::new("watch", key);
         let mut events = vec![
@@ -1474,12 +1427,9 @@ mod tests {
             },
             ruled(3, "4", true),
             ruled(4, "6", false),
-            // A person stopped the idle refiner, so watch#2 starts no agent.
             Event::AgentStoppedByPerson {
                 agent: AgentId::new("refiner-1"),
             },
-            // author-2 finished a turn and started another; its new line in the
-            // same turn leaves the time it went working alone.
             Event::AgentChanged {
                 agent: AgentId::new("author-2"),
                 state: AgentState::Idle,
@@ -1502,8 +1452,6 @@ mod tests {
         ]);
         let (mut w, _) =
             World::default().replay_at(events.iter().enumerate().map(|(n, e)| (minute(n), e)));
-        // Each issue is put where the view is to show it, whatever the loop did
-        // with it on the way.
         let mut at = |id: IssueId, stage: Stage, round: u8| {
             let i = w.issues.get_mut(&id).expect("synced");
             i.stage = stage;
@@ -1518,8 +1466,6 @@ mod tests {
         at(watch("6"), Stage::Done, 1);
         at(watch("7"), Stage::Done, 0);
         at(IssueId::new("unseen", "1"), Stage::Ready, 0);
-        // A person holds watch#3 to checks of their own, one with nothing named
-        // to prove it.
         w.issues.get_mut(&watch("3")).expect("synced").person_checks = vec![
             model::Check::new(
                 "the clock keeps time through the night",
@@ -1527,8 +1473,6 @@ mod tests {
             ),
             model::Check::new("the key hangs by the door", ""),
         ];
-        // Within one round the loop moves all of an issue's checks together, so
-        // watch#5's four states are put in the world directly.
         let check = |done_when: &str, proven_by: &str, state| model::Check {
             state: Some(state),
             ..model::Check::new(done_when, proven_by)
@@ -1573,8 +1517,6 @@ mod tests {
                 ..Plan::default()
             });
         }
-        // Round 2 kept the rope open, and the author replied to it with the ready
-        // that started round 3.
         let reviewed = w.issues.get_mut(&watch("4")).expect("synced");
         reviewed.review_ok = true;
         reviewed.checks_ok = Some(false);
@@ -1605,7 +1547,6 @@ mod tests {
                 tests: None,
             },
         ];
-        // The addresses the tracker and code host give, put in after each batch.
         let address = |issues: Option<&str>, code: Option<&str>| Addresses {
             issues: issues.map(String::from),
             code: code.map(String::from),
@@ -1627,15 +1568,11 @@ mod tests {
         .into();
         let fixing = w.issues.get_mut(&watch("5")).expect("synced");
         fixing.fix = vec!["the broom is missing".into()];
-        // One that left its group's milestones after it was taken.
         w.issues.get_mut(&watch("5")).expect("synced").milestone = None;
         w.agents
             .get_mut(&AgentId::new("author-2"))
             .expect("started")
             .continued = Some(CONTINUED_MS);
-        // The latest readings of the live agents' sessions, put in after each
-        // batch: author-2's runtime knows its model's window, reviewer-3's does
-        // not, author-4's reports a cost, and the stopped refiner has none.
         let reading = |context_tokens, context_window, total_tokens, cost_cents| model::Reading {
             context_tokens,
             context_window,
@@ -1657,7 +1594,6 @@ mod tests {
             ),
         ]
         .into();
-        // The five-hour window hex's runtime last reported on pseudopolis.
         w.usage.insert(
             model::Account {
                 runtime: "hex".into(),
@@ -1717,7 +1653,6 @@ mod tests {
         );
         let ids: Vec<IssueId> = w.issues.keys().take(2).cloned().collect();
         assert_eq!(ids.len(), 2, "two issues");
-        // One is done: its counts still show.
         w.issues.get_mut(&ids[0]).expect("issue").stage = Stage::Done;
         w.issues.get_mut(&ids[0]).expect("issue").outcomes = vec![
             count(Role::Reviewer, Some("vimes"), model::Outcome::Merged, 2),
@@ -1760,10 +1695,9 @@ mod tests {
         );
     }
 
-    /// A host over the snapshot world after one batch, so its problems are the
-    /// ones the daemon reports: among them a line for the blocked reviewer, naming
-    /// its readers' folder, and one for the errored author, naming its work
-    /// folder's path.
+    /// A host over the snapshot world after one batch, whose problems include a
+    /// line for the blocked reviewer naming its readers' folder and one for the
+    /// errored author naming its work folder's path.
     fn ticked() -> Host {
         let world = World {
             readers: Some(READERS_PATH.into()),
@@ -1791,7 +1725,6 @@ mod tests {
         let w = host.world();
         let view = View::new(w, host.problems());
         let json = serde_json::to_string(&view).expect("json");
-        // The two lines are still there, without the folder.
         assert_eq!(
             view.problems["blocked: reviewer-3"],
             "reviewer-3 is blocked: permission; the daemon cannot answer it"
@@ -1807,8 +1740,6 @@ mod tests {
             .map(|a| a.secret_digest.clone().expect("every agent has one").0)
             .collect();
         assert_eq!(digests.len(), 5);
-        // The reset time is sent once, with the account it limits, not with
-        // the agent.
         let reset = w.agents[&AgentId::new("author-4")]
             .limit_reset()
             .expect("the errored agent has a reset time");
@@ -1821,7 +1752,6 @@ mod tests {
             [reset]
         );
         assert_eq!(json.matches(&reset.to_string()).count(), 1, "{json}");
-        // A plan's checks are in it; its settings are not.
         for line in ["the clock strikes thirteen", "listening at midnight"] {
             assert!(json.contains(line), "{line} is not in {json}");
         }
@@ -1854,10 +1784,7 @@ mod tests {
             .unwrap_or_else(|| panic!("{id} is not in the view"))
     }
 
-    /// Views older daemons sent, each kept as it was then: from before
-    /// milestones, checks and reviews (#130), from before each review point held
-    /// its reply (#161), and from when the view took the rule for added fields
-    /// (#156).
+    /// Views older daemons sent, each kept as it was sent.
     const BEFORE_130: &str = include_str!("../tests/fixtures/view-before-130.json");
     const BEFORE_161: &str = include_str!("../tests/fixtures/view-before-161.json");
     const AT_156: &str = include_str!("../tests/fixtures/view-156.json");
@@ -1872,9 +1799,7 @@ mod tests {
         for old in [BEFORE_130, BEFORE_161, AT_156] {
             let view = parsed(old);
             assert!(!view.issues.is_empty(), "{old}");
-            // A daemon from before the hold sends neither field: not held.
             assert_eq!((view.held, view.held_since), (false, None));
-            // Nor, from before a person's stop, any of its fields: nothing stopped.
             assert!(
                 view.issues
                     .iter()
@@ -1885,11 +1810,8 @@ mod tests {
                     .iter()
                     .all(|a| !a.stopped_by_person && a.stopped_at.is_none())
             );
-            // Nor, from before assign, who a person assigned or may assign.
             assert!(view.issues.iter().all(|i| i.assignable.is_empty()));
             assert!(view.agents.iter().all(|a| !a.assigned && !a.unassigned));
-            // Nor, from before #225, any agent's line, time in state, series or
-            // reading, nor the view's time.
             assert_eq!(view.as_of_ms, None);
             assert!(!view.agents.is_empty(), "{old}");
             for a in &view.agents {
@@ -1949,10 +1871,7 @@ mod tests {
         assert_eq!(line("reviewer-3").as_deref(), Some("permission"));
         assert_eq!(line("author-4").as_deref(), Some("usage limit reached"));
         assert_eq!(line("refiner-1"), None, "idle");
-        // Ended on a done issue, so not open work.
         assert!(view.agents.iter().all(|a| a.id.0 != "author-5"));
-        // A path in an agent's line is written as its folder's id, as in
-        // `state_text`; an errored agent with no line has none.
         let mut w = world();
         change_at(
             &mut w,
@@ -2008,8 +1927,7 @@ mod tests {
 
     #[test]
     fn a_minute_shows_the_state_that_most_needs_a_person_and_minutes_before_the_start_none() {
-        // A start on a minute's edge, so each event's minute is plain.
-        let zero: u64 = 1_800_000_000_000; // 30,000,000 whole minutes
+        let zero: u64 = 1_800_000_000_000;
         let mut w = World::default();
         start_at(&mut w, zero + 5_000, "reviewer-1", "4");
         change_at(&mut w, zero + 10_000, "reviewer-1", working("reading"));
@@ -2139,7 +2057,6 @@ mod tests {
             w.agents[&AgentId::new("author-1")].session_id.as_deref(),
             Some("1b4e28ba-2fa1-41d2-883f-0016d3cca427")
         );
-        // An older line has none.
         let old: Event = serde_json::from_str(
             r#"{"AgentStarted":{"agent":"author-9","group":"night-watch","role":"Author","issue":null,"machine":"pseudopolis","folder":null}}"#,
         )
@@ -2200,7 +2117,6 @@ mod tests {
             assert!(remove(&mut json, key) > 0, "no {key}");
             parsed(json)
         };
-        // Only the view's own `milestones`: a group's has been sent since #119.
         let mut json: serde_json::Value = serde_json::from_str(SNAPSHOT).expect("json");
         json.as_object_mut()
             .and_then(|view| view.remove("milestones"))
@@ -2210,10 +2126,8 @@ mod tests {
         assert!(view.issues.iter().all(|i| i.checks.is_empty()));
         let view = without(SNAPSHOT, "reviews");
         assert!(view.issues.iter().all(|i| i.reviews.is_empty()));
-        // A daemon from before refine sends no person's checks.
         let view = without(SNAPSHOT, "person_checks");
         assert!(view.issues.iter().all(|i| i.person_checks.is_empty()));
-        // Only a daemon from before #161 sends `replies`.
         let view = without(BEFORE_161, "replies");
         let mut points = view
             .issues
@@ -2263,7 +2177,6 @@ mod tests {
             added("watch", "fake", "ankh-morpork/watch"),
             synced("watch", "1", "Count the spoons", vec![]),
             synced("watch", "2", "Light the lamps", vec![]),
-            // Takes watch#1 for refining.
             Event::GroupCreated {
                 group: GroupId::new("night-watch"),
                 name: "Night Watch".into(),
@@ -2293,7 +2206,6 @@ mod tests {
                 model: None,
                 session_id: None,
             },
-            // A state change that moves no stage changes no issue.
             Event::AgentChanged {
                 agent: AgentId::new("refiner-1"),
                 state: AgentState::Working {
@@ -2302,7 +2214,6 @@ mod tests {
                 lost: false,
             },
             synced("watch", "2", "Light every lamp", vec![]),
-            // The same again: nothing changes.
             synced("watch", "2", "Light every lamp", vec![]),
         ];
         let (w, _) =
@@ -2310,7 +2221,6 @@ mod tests {
         let view = View::new(&w, &BTreeMap::new());
         assert_eq!(issue_of(&view, "watch#1").updated_ms, Some(minute(3)));
         assert_eq!(issue_of(&view, "watch#2").updated_ms, Some(minute(6)));
-        // A world replayed without times has none.
         let (w, _) = World::replay(&events);
         let view = View::new(&w, &BTreeMap::new());
         assert!(view.issues.iter().all(|i| i.updated_ms.is_none()));
@@ -2319,7 +2229,6 @@ mod tests {
     #[test]
     fn an_agent_shows_the_runtime_and_model_it_was_started_with() {
         let mut w = world();
-        // A person changes the model while the author runs: it still runs its own.
         w.apply(&Event::SettingSet {
             scope: Scope::Project(ProjectId::new("watch")),
             role: None,
@@ -2327,7 +2236,6 @@ mod tests {
             value: Value::Text("octavo".into()),
             by: "person".into(),
         });
-        // An agent from an older log, whose start names neither.
         let old: Event = serde_json::from_str(
             r#"{"AgentStarted":{"agent":"author-9","group":"night-watch","role":"Author","issue":{"project":"watch","key":"7"},"machine":"pseudopolis","folder":null}}"#,
         )
@@ -2353,16 +2261,12 @@ mod tests {
                 .map(|m| (m.done, m.total, m.due.clone()))
         };
         let view = View::new(&w, &BTreeMap::new());
-        // watch#1 to #7 but #5, which left it; #6 and #7 are done.
         assert_eq!(
             of(&view, "watch", "The Clacks"),
             Some((2, 6, Some("2026-12-12".into())))
         );
-        // Listed open with no due date, and no issue in it yet.
         assert_eq!(of(&view, "watch", "Snuff"), Some((0, 0, None)));
-        // Named by an issue; unseen's tracker has not listed it.
         assert_eq!(of(&view, "unseen", "The Clacks"), Some((0, 1, None)));
-        // Closed in the tracker: its issues still name it, and it has no due date.
         w.apply(&Event::MilestoneSynced {
             project: ProjectId::new("watch"),
             milestone: MilestoneId::new("The Clacks"),
@@ -2382,14 +2286,11 @@ mod tests {
             (d.cost, d.point.clone().map(|p| (p.at, p.passed)))
         };
         let view = View::new(&w, &BTreeMap::new());
-        // An approval of watch#4, still in review.
         assert_eq!(
             of(&view, 3),
             (Some(Cost::High), Some((Point::Merge, false)))
         );
-        // A send-back on watch#6, which is done.
         assert_eq!(of(&view, 4), (Some(Cost::Low), Some((Point::Merge, true))));
-        // A choice has its own, on watch#3, which is being worked on.
         assert_eq!(of(&view, 1), (Some(Cost::Low), Some((Point::Merge, false))));
         w.issues
             .get_mut(&IssueId::new("watch", "4"))
@@ -2397,7 +2298,6 @@ mod tests {
             .stage = Stage::Done;
         let view = View::new(&w, &BTreeMap::new());
         assert_eq!(of(&view, 3), (Some(Cost::High), Some((Point::Merge, true))));
-        // A ruling from an older log has neither.
         let old: Event = serde_json::from_str(
             r#"{"DecisionMade":{"decision":{"id":9,"issue":{"project":"watch","key":"3"},"by":"arbiter-6","kind":{"Ruling":{"approve":true}},"question":"Does watch#3 merge?","options":["merge","fix first"],"chosen":0,"reason":"it rings true","overturned_to":null}}}"#,
         )
@@ -2481,7 +2381,6 @@ mod tests {
             watch.area.as_ref().and_then(|a| a.issues_url.as_deref()),
             Some("https://tracker.example.com/browse/AM")
         );
-        // No part gave unseen's.
         let unseen = &view
             .projects
             .iter()
@@ -2515,7 +2414,6 @@ mod tests {
                 state: Some(CheckState::Running),
             }]
         );
-        // No plan yet.
         assert_eq!(issue_of(&view, "watch#1").checks, []);
     }
 
@@ -2649,7 +2547,6 @@ mod tests {
             "author-2",
             ready(&["recast the bell", "the rope stays: it was checked"]),
         );
-        // Round 2 keeps the rope open and raises nothing new.
         command(&mut w, "reviewer-3", block(&[], vec![2]));
         let view = View::new(&w, &BTreeMap::new());
         let point = |text: &str, reply: Option<&str>, state| ReviewPoint {
@@ -2681,8 +2578,6 @@ mod tests {
                         ),
                     ]
                 ),
-                // The kept point is open until round 3 judges it, and has no reply
-                // until the author's next ready.
                 round(2, vec![point("the rope is frayed", None, PointState::Open)]),
             ]
         );
@@ -2695,7 +2590,6 @@ mod tests {
             r#"{"PullRequestReady":{"issue":{"project":"watch","key":"4"},"pull":"41"}}"#,
             r#"{"ReviewFinished":{"issue":{"project":"watch","key":"4"},"round":1,"verdict":{"Block":{"points":["the bell is cracked","the rope is frayed"]}}}}"#,
             r#"{"PullRequestReady":{"issue":{"project":"watch","key":"4"},"pull":"41"}}"#,
-            // A send-back gives a state to no check that had none.
             r#"{"ChecksFinished":{"issue":{"project":"watch","key":"4"},"passed":false}}"#,
             r#"{"PullRequestReady":{"issue":{"project":"watch","key":"4"},"pull":"41"}}"#,
             r#"{"ReviewFinished":{"issue":{"project":"watch","key":"4"},"round":2,"verdict":"Approve"}}"#,
@@ -2714,7 +2608,6 @@ mod tests {
                 .all(|p| p.reply.is_none() && p.state.is_none()),
             "{i:?}"
         );
-        // The view writes null for each, and no word stands in for it.
         let json = serde_json::to_value(i).expect("json");
         assert_eq!(json["checks"][0]["state"], serde_json::Value::Null);
         for field in ["reply", "state"] {
@@ -2728,7 +2621,6 @@ mod tests {
     #[test]
     fn a_folders_path_in_a_parts_line_or_an_agents_is_written_as_the_folders_id() {
         let mut w = world();
-        // A bare name, as a folder's path may be, and a folder inside another.
         for (id, path) in [
             ("bare", "work"),
             ("inner", "/srv/pseudopolis-yard/watch/ui/"),
@@ -2804,8 +2696,6 @@ mod tests {
         assert_eq!(i.checks[0].proven_by, "grep round folder yard-1/clock.rs");
         let json = serde_json::to_string(&view).expect("json");
         assert!(!json.contains(FOLDER_PATH), "{json}");
-        // The world keeps both as written: the author needs the path to find the
-        // line.
         let kept = &w.issues[&watch4].reviews[0];
         assert_eq!((&kept.points, &kept.replies), (&vec![point], &vec![reply]));
     }
@@ -2822,7 +2712,6 @@ mod tests {
             },
         )
         .expect("ended");
-        // The host lists it until its next batch.
         assert!(host.problems().contains_key("blocked: reviewer-3"));
         let view = View::new(host.world(), host.problems());
         assert!(!view.problems.contains_key("blocked: reviewer-3"));
@@ -2838,7 +2727,6 @@ mod tests {
             .iter()
             .map(|p| (p.id.to_string(), p.done))
             .collect();
-        // The world's two done issues are counted once, each under its own project.
         assert_eq!(
             view.projects.iter().map(|p| p.done).sum::<usize>(),
             view.done
@@ -2859,7 +2747,6 @@ mod tests {
         let (w, problems) = (world(), problems());
         let view = View::new(&w, &problems);
         let text = text::text(&w, &problems);
-        // The lines of the section under `head`, without their indent.
         let section = |head: &str| -> Vec<&str> {
             text.lines()
                 .skip_while(|line| *line != head)
@@ -2981,7 +2868,6 @@ mod tests {
         });
         let (mut w, _) = World::replay(&events);
         let i = w.issues.get_mut(&id).expect("synced");
-        // `ui` merges before `api`, though `api` sorts first.
         i.plan = Some(Plan {
             repos: repos.to_vec(),
             ..Plan::default()
@@ -3003,7 +2889,6 @@ mod tests {
             view.issues[0].pulls,
             [pull("ui", "12", true), pull("api", "34", false)]
         );
-        // Its projects keep no tracker of their own.
         for p in &view.projects {
             assert_eq!(p.tracker_name, None);
             assert_eq!(p.area.as_ref().map(|a| a.name.as_str()), Some("The Guild"));

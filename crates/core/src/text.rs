@@ -25,12 +25,9 @@ pub fn stage(stage: Stage) -> String {
     }
 }
 
-/// The `experiments` page: every experiment, newest first, and each rule on
-/// trial or tried as one, `rule-N`. A running experiment shows its arms so
-/// far: members joined and done, and each arm's score over its done members
-/// when `scores` (#387's, folded from the log) are given. A finished one shows
-/// its result and its outcome decision: its number, who made it and whether a
-/// person overturned it.
+/// The `experiments` page: every experiment, newest first, and each rule on trial
+/// or tried as one. A running experiment shows its arms, with each arm's score
+/// when `scores` are given; a finished one shows its result and outcome decision.
 pub fn experiments_page(world: &World, scores: Option<&[crate::scores::IssueScore]>) -> String {
     use crate::experiment::{Arm, ExperimentRef, State, milli};
     let mut out = String::new();
@@ -230,11 +227,9 @@ pub fn experiments_page(world: &World, scores: Option<&[crate::scores::IssueScor
     out
 }
 
-/// The reply to a person's accepted move of `issue`: the stage it is at now,
-/// which is the next one when the loop took it at once (refining, or working),
-/// and each pull request the move dropped, left open on the code host for the
-/// person to close or reuse. `dropped` is what [`World::open_pulls`] gave for
-/// the issue before the move.
+/// The reply to a person's accepted move of `issue`: the stage it is at now, the next one when
+/// the loop took it at once, and each pull request the move dropped, left open. `dropped` is
+/// what [`World::open_pulls`] gave for the issue before the move.
 pub fn moved(
     world: &World,
     issue: &crate::ids::IssueId,
@@ -331,13 +326,9 @@ pub fn held(world: &World) -> Option<String> {
     })
 }
 
-/// The Accounts section: a line for each account [`World::accounts`] lists,
-/// with its usage windows by length and, first, the limit that holds its
-/// starts back: `vimes local: held until 17:40; 5h 100% until 17:40, week 63%
-/// until Tue 09:00`. A window whose reset has passed shows `5h reset`, one last
-/// given more than ten minutes ago its age, and an account with neither a
-/// window nor a limit `no readings`. Times are in the daemon's zone
-/// ([`World::clock`]). None while there is no account to show.
+/// The Accounts section: a line for each account [`World::accounts`] lists, with the limit that
+/// holds its starts back, then each window, `reset` once its reset passed and its age when given
+/// over ten minutes ago, or `no readings`; times in the daemon's zone. None with no account.
 pub fn accounts(world: &World) -> Option<String> {
     let accounts = world.accounts();
     if accounts.is_empty() {
@@ -437,7 +428,6 @@ fn clock_time(clock: crate::usage::Clock, ms: u64) -> String {
     if day == today {
         hm
     } else if day > today && day - today <= 6 {
-        // 1970-01-01 was a Thursday.
         let name = ["Thu", "Fri", "Sat", "Sun", "Mon", "Tue", "Wed"][(day % 7) as usize];
         format!("{name} {hm}")
     } else {
@@ -539,7 +529,6 @@ pub fn text(world: &World, problems: &BTreeMap<String, String>) -> String {
             None => String::new(),
         };
         let leaving = if g.leaving { "; leaving" } else { "" };
-        // What it does, and the counts only those stages read.
         let does: Vec<&str> = g.does.iter().map(|s| s.name()).collect();
         let refines = if g.does(Step::Refine) {
             format!("; refines {} at a time", g.refining_at_once)
@@ -577,7 +566,6 @@ pub fn text(world: &World, problems: &BTreeMap<String, String>) -> String {
             .milestone
             .as_ref()
             .map_or_else(String::new, |m| format!(" [{m}]"));
-        // An issue that changes several repositories shows where each pull request is.
         let pulls = if i.pulls.len() > 1 {
             let each: Vec<String> = world
                 .repos_of(i)
@@ -609,9 +597,6 @@ pub fn text(world: &World, problems: &BTreeMap<String, String>) -> String {
         let _ = writeln!(out, "  and {done} done");
     }
     waiting(&mut out, world);
-    // Open work's agents and decisions: a done issue's are read with
-    // `temet-work issue`, `decisions` and `timeline`, since a store loads only
-    // open work.
     let _ = writeln!(out, "Agents");
     for a in world.agents.values().filter(|a| world.open_agent(a)) {
         let stopped = agent_stopped(world, &a.id).map_or_else(String::new, |s| format!("; {s}"));
@@ -632,8 +617,6 @@ pub fn text(world: &World, problems: &BTreeMap<String, String>) -> String {
         out.push_str(&section);
     }
     let _ = writeln!(out, "Decisions");
-    // A later line of a decision's or a rule's text sits further in than a row,
-    // so none reads as one.
     let inside = |text: &str| indented(text, 4);
     for d in world
         .decisions
@@ -657,8 +640,6 @@ pub fn text(world: &World, problems: &BTreeMap<String, String>) -> String {
             .enumerate()
             .map(|(n, o)| format!("{}={o}", n + 1))
             .collect();
-        // What overturning it costs and the point after which it costs more; a
-        // ruling from an older log has neither.
         let point = d.point.map(|p| {
             let passed = world.issues.get(&d.issue).is_some_and(|i| p.passed(i));
             format!(
@@ -767,9 +748,8 @@ fn trial_words(world: &World, rule: &crate::model::Rule) -> String {
 }
 
 /// Every issue a person closed in the projects and areas `group` takes issues
-/// from, one to a line in the tracker's order, as its investigator's brief lists
-/// them, each cleaned and any later line of it indented; one line saying so when
-/// there is none. `None` when there is no such group.
+/// from, one to a line in the tracker's order, cleaned with later lines indented, or one line
+/// saying there is none. `None` when there is no such group.
 pub fn closed(world: &World, group: &GroupId) -> Option<String> {
     let issues = world.closed_by_persons(world.groups.get(group)?);
     if issues.is_empty() {
@@ -854,10 +834,9 @@ fn switching_back(out: &mut String, world: &World) {
     }
 }
 
-/// The ready issues whose authors wait for a work folder on the machine a setting
-/// names, then the ready ones that would not start once a folder is free, with
-/// each reason, then the issues whose next stage no group does; no section when
-/// there are none.
+/// The ready issues waiting for a work folder on the machine a setting names, the ready ones
+/// that would not start once one is free, with each reason, and the issues whose next stage no
+/// group does; no section when there are none.
 fn waiting(out: &mut String, world: &World) {
     let machines = world.machine_waits();
     let starts: Vec<StartWait> = world
@@ -878,7 +857,6 @@ fn waiting(out: &mut String, world: &World) {
             ))
         })
         .collect();
-    // An issue listed already says why it waits.
     let listed: Vec<&crate::ids::IssueId> = machines
         .iter()
         .map(|w| &w.issue)
@@ -921,10 +899,8 @@ fn waiting(out: &mut String, world: &World) {
 }
 
 /// A line for each issue whose next stage no group does, with why
-/// ([`World::waits`]): `rota#12 waits: no group authors rota's Next issues`. New
-/// issues no group refines share one line for their project and milestone,
-/// which names the first two, so a milestone no group takes is one line. An
-/// issue in `listed` is left out: its line there says why it waits.
+/// ([`World::waits`]); new issues no group refines share one line per project
+/// and milestone. Issues in `listed` are left out.
 fn stage_waits(world: &World, listed: &[&crate::ids::IssueId]) -> Vec<String> {
     let mut lines = Vec::new();
     let mut new: BTreeMap<String, Vec<&crate::ids::IssueId>> = BTreeMap::new();
@@ -974,14 +950,12 @@ fn role_line(world: &World, i: &Issue, step: Step) -> String {
     };
     let chosen = world.chosen(&group, role, Some(&i.id));
     let agent = chosen.agent.as_ref();
-    // The author's last step up the escalation ladder, and what it set.
     let step = i.escalations.last().filter(|_| role == Role::Author);
     let marked =
         |e: &crate::model::Escalation| format!(" (escalated at round {}: {})", e.round, e.reason);
     let switched = step
         .filter(|e| e.agent.is_some() && e.agent.as_ref() == agent)
         .map_or_else(String::new, marked);
-    // A value the group's agent does not give is the issue's own.
     let own = |value: &str, agents: Option<&str>| {
         if agents == Some(value) {
             value.to_string()
@@ -1052,7 +1026,6 @@ fn start_wait(w: &StartWait) -> String {
         }
         Hold::NotDone(at) => format!("not done ({})", stage(*at)),
     };
-    // A name nothing matches is shown as its "Depends on" line writes it.
     let on = on
         .unmatched()
         .map_or_else(|| on.to_string(), str::to_string);
@@ -1075,9 +1048,8 @@ pub fn settings(
 const VALUE_COLUMN: usize = 40;
 
 /// The settings in effect, as lines indented two spaces. A value of several lines,
-/// or of more than [`VALUE_COLUMN`] characters, leaves the value column empty and
-/// is printed below its key, indented further than the keys so that none of it
-/// reads as one.
+/// or of more than [`VALUE_COLUMN`] characters, is printed below its key and
+/// indented further than the keys.
 fn lines(
     world: &World,
     scope: &crate::settings::Scope,
@@ -1122,10 +1094,9 @@ pub(crate) fn review_rounds(issue: &Issue) -> String {
     format!("Review rounds:\n{}{}", blocks.concat(), after_rounds(issue))
 }
 
-/// One block of lines for each of `issue`'s finished review rounds: its verdict
-/// and, for a block, each point with the author's reply to it and what the next
-/// round made of it. Each point and reply is whole, or with `pointer` cut as
-/// [`crate::fit::cut`] cuts it, as a brief prints it.
+/// One block of lines for each of `issue`'s finished review rounds: its verdict,
+/// each point with the author's reply and what the next round made of it, whole
+/// or with `pointer` cut as [`crate::fit::cut`] cuts it.
 pub(crate) fn round_blocks(issue: &Issue, pointer: Option<&str>) -> Vec<String> {
     let said = |text: &str| match pointer {
         None => indented(text, 9),
@@ -1135,13 +1106,9 @@ pub(crate) fn round_blocks(issue: &Issue, pointer: Option<&str>) -> Vec<String> 
         let mut out = String::new();
         let verdict = if r.approve { "approved" } else { "blocked" };
         let _ = writeln!(out, "  Round {}: {verdict}", r.round);
-        // A verdict judges the entry before it, unless it is a round 1's
-        // (`Issue::round_before`).
         let next = issue.reviews.get(at + 1).filter(|n| n.round > 1);
         for (n, point) in r.points.iter().enumerate() {
             let reply = r.replies.get(n).map_or("none on record", String::as_str);
-            // A round from an older log holds no state, and one that no later
-            // round judged is recorded as open: neither was kept open.
             let state = match (r.states.get(n), next) {
                 (None, _) => "not on record".to_string(),
                 (Some(_), None) => "not judged by a later round".into(),
@@ -1151,7 +1118,6 @@ pub(crate) fn round_blocks(issue: &Issue, pointer: Option<&str>) -> Vec<String> 
                         PointState::Resolved => "resolved",
                         PointState::Unknown => "marked with a word this build lacks",
                     };
-                    // A failed check or a conflict keeps the round's number.
                     let later = if next.round == r.round {
                         "the later "
                     } else {
@@ -1176,7 +1142,6 @@ pub(crate) fn round_blocks(issue: &Issue, pointer: Option<&str>) -> Vec<String> 
 /// What is said after an issue's review rounds: for one with its arbiter, that
 /// no round judged the last block. Empty otherwise.
 pub(crate) fn after_rounds(issue: &Issue) -> String {
-    // The latest block is the one that sent an issue to its arbiter.
     if matches!(issue.stage, Stage::Arbitration { .. })
         && let Some(last) = issue
             .reviews
@@ -1206,13 +1171,9 @@ pub(crate) fn lined(text: &str, by: usize) -> String {
     lines.join(&format!("\n{:by$}", ""))
 }
 
-/// `text` with every control character dropped but a line feed and a tab, and
-/// each other line break made a line feed: a carriage return, alone or before a
-/// line feed, NEL (U+0085), and the line and paragraph separators (U+2028 and
-/// U+2029). The controls are those Unicode names: U+0000 to U+001F, DEL and
-/// U+0080 to U+009F, among them ESC, NUL, VT, FF and BS. Text an agent or a
-/// person sends is stored this way, and text from an older log, or from a code
-/// host, is printed this way.
+/// `text` with every control character (U+0000 to U+001F, DEL, U+0080 to U+009F) dropped but a
+/// line feed and a tab, and every other line break (carriage return, NEL, U+2028, U+2029) made a
+/// line feed.
 pub(crate) fn clean(text: &str) -> String {
     cleaned(text).collect()
 }
@@ -1285,7 +1246,6 @@ pub fn issue(
         };
         let _ = writeln!(out, "{label}: {}", folders.join(", "));
     }
-    // One line per repository, in the order they merge.
     for (repo, number) in world.pulls_of(i) {
         let state = if i.merged.contains(repo) {
             ", merged"
@@ -1333,8 +1293,6 @@ pub fn issue(
         .filter(|a| a.issue.as_ref() == Some(id))
     {
         let stopped = agent_stopped(world, &a.id).map_or_else(String::new, |s| format!("; {s}"));
-        // Only a person's assign or unassign is said: every agent listed is on
-        // the issue.
         let by_a_person = if a.assigned() || a.unassigned {
             placed(a)
         } else {
@@ -1370,7 +1328,6 @@ pub fn issue(
             let _ = writeln!(out, "  {}", message_line(m));
         }
     }
-    // Who each stage's agent is, until the issue is past its agents.
     if !matches!(i.stage, Stage::Merging | Stage::Done) {
         let _ = writeln!(out, "Roles:");
         for step in [Step::Refine, Step::Author, Step::Review, Step::Arbitrate] {
@@ -1793,10 +1750,9 @@ pub fn decisions_page(
     out
 }
 
-/// What a person's refine of `id` did, from the world `before` it and the
-/// world after: the new title, the person's checks, and for a send the stage,
-/// the agents it stopped and each pull request it dropped from the record,
-/// which stays open on the code host.
+/// What a person's refine of `id` did, from the world `before` it and the world
+/// after: the new title, the person's checks, and for a send the stage, the
+/// agents it stopped and each pull request it dropped from the record.
 pub fn refined(before: &World, world: &World, id: &crate::ids::IssueId) -> String {
     let (Some(was), Some(now)) = (before.issues.get(id), world.issues.get(id)) else {
         return format!("there is no issue {id}");
@@ -1949,8 +1905,6 @@ mod settings {
     fn lists_each_setting_in_effect_with_the_level_that_set_it() {
         let w = world();
         let target = Target::parse("radar#44");
-        // The global runtime a file set before groups named agents is not read:
-        // with no group's agent, the author runs the build's default.
         let want = "\
 radar#44, author
   runtime        alpha   built in
@@ -2008,8 +1962,6 @@ radar#44, author
             ("sync_every", Value::Number(90), Value::Number(1)),
             ("ci_every", Value::Number(45), Value::Number(1)),
         ];
-        // Even a role's value that is nearer than the one for every role is passed
-        // over.
         for (key, for_all, for_reviewers) in &every {
             w.put(&Scope::Global, None, key, for_all, crate::settings::FILE);
             w.put(
@@ -2042,7 +1994,6 @@ radar#44, author
             w.setting_number(&id, None, "review_rounds")
         );
         assert_eq!(w.setting_number(&id, None, "review_rounds"), 2);
-        // A setting read per role is listed with the role's value.
         assert_eq!(row(&listed, "machine").as_deref(), Some("klatch project"));
     }
 
@@ -2149,7 +2100,6 @@ radar#44, author
                 does: None,
                 agents: Default::default(),
             },
-            // radar#1 takes the Mac folder, radar#2 waits for it, radar#3 for radar#2.
             synced("1", vec![]),
             synced("2", vec![]),
             synced("3", vec![issue("2")]),
@@ -2185,7 +2135,6 @@ Settings
 Problems
 ";
         assert_eq!(text(&w, &BTreeMap::new()), want);
-        // `set` accepts a name no folder uses, and the status says there is none.
         for (key, role) in [("2", None), ("1", Some(Role::Reviewer))] {
             let set = crate::command::Command::Set {
                 target: Target::Issue(issue(key)),
@@ -2205,7 +2154,6 @@ Problems
             tests: None,
         });
         let status = text(&w, &BTreeMap::new());
-        // Only authors wait: the reviewer runs in the readers' folder on mac2.
         assert!(
             status.contains(
                 "Waiting\n  \
@@ -2229,7 +2177,6 @@ Problems
                 by: "person".into(),
             });
         };
-        // A global model from before groups named agents: no longer read.
         set(&mut w, Scope::Global, None, "model", "sonnet");
         let task = || Scope::Task(IssueId::new("radar", "44"));
         set(&mut w, task(), Some(Role::Reviewer), "runtime", "beta");
@@ -2256,7 +2203,6 @@ Problems
             "{reviewer}"
         );
         assert_eq!(listed(&w, Role::Author), author);
-        // The status lists each value kept, read or not, so a person can unset it.
         let status = text(&w, &BTreeMap::new());
         assert!(
             status.contains("  radar#44, reviewer: model.beta = gpt-x, set by person\n"),
@@ -2307,7 +2253,6 @@ Problems
     fn a_multi_line_value_is_printed_below_its_key_and_widens_no_row() {
         let command = "The clacks towers belong to the Grand Trunk:\n  ask before changing them.\n  The semaphore code is theirs\n  too.";
         let without = listings(&world());
-        // The key column is `review_rounds`, the value column `squash`.
         let widest_gap = " ".repeat("review_rounds".len() + "squash".len() + 4);
         for (before, after) in without
             .iter()
@@ -2328,7 +2273,6 @@ Problems
                 );
             }
         }
-        // A line break at the end adds no line, and a blank line gets no indent.
         for (value, want) in [
             ("Mind the clacks\n", vec!["Mind the clacks"]),
             (
@@ -2362,7 +2306,6 @@ Problems
             assert_eq!(below, [long.as_str()], "{after}");
             assert_eq!(&others, before);
         }
-        // The limit counts characters, so the two bytes of the u-umlaut are one.
         let fits = format!("/srv/\u{fc}berwald/{}", "r".repeat(26));
         assert_eq!(fits.chars().count(), 40);
         for after in listings(&with_setting("investigate", &fits)) {
@@ -2549,7 +2492,6 @@ Problems
             order: key,
             closed: false,
         };
-        // Twelve refined in First; the last ten are then moved to Later.
         for key in 1..=12 {
             w.apply(&sync(key, "First"));
             w.apply(&Event::PlanWritten {
@@ -2604,8 +2546,6 @@ Problems
             does: None,
             agents: Default::default(),
         });
-        // The day watch takes ankh's Later issues to author them, refining none,
-        // so watch does not take ankh#100 for ankh#1 and no group refines it.
         w.apply(&Event::GroupCreated {
             group: GroupId::new("guard"),
             name: "Day watch".into(),
@@ -2619,7 +2559,6 @@ Problems
             does: Some(vec![crate::model::Step::Author]),
             agents: Default::default(),
         });
-        // ankh#2 waits for a folder on a machine that has none.
         w.apply(&Event::SettingSet {
             scope: crate::settings::Scope::Task(IssueId::new("ankh", "2")),
             role: Some(Role::Author),
@@ -2644,7 +2583,6 @@ Problems
         for (key, depends_on) in [
             ("1", vec![later.clone(), uncovered.clone()]),
             ("2", Vec::new()),
-            // An open dependency in scope, which counts in its place.
             ("4", vec![IssueId::new("ankh", "2")]),
         ] {
             let issue = IssueId::new("ankh", key);
@@ -2746,8 +2684,6 @@ mod closed_issues {
     #[test]
     fn closed_lists_every_issue_a_person_closed_in_the_briefs_order() {
         let mut w = world();
-        // The tracker's order runs against the keys'. Each is a copy of one a
-        // person closed, since 2,200 syncs would take seconds.
         for is_closed in [false, true] {
             sync(&mut w, 3, "Wind the clock", 3, is_closed);
         }
@@ -2761,7 +2697,6 @@ mod closed_issues {
             expected.push(format!("{} {}", issue.id, issue.title));
             w.issues.insert(issue.id.clone(), issue);
         }
-        // Closed by the loop after its merge.
         sync(&mut w, 4, "Sweep the yard", 2000, false);
         let swept = IssueId::new("ankh", "4");
         w.issues.get_mut(&swept).expect("held").stage = Stage::Merging;
@@ -2769,7 +2704,6 @@ mod closed_issues {
             issue: swept,
             repo: None,
         });
-        // Closed and then reopened.
         for is_closed in [false, true, false] {
             sync(&mut w, 8, "Paint the door", 2001, is_closed);
         }
@@ -2946,7 +2880,6 @@ mod review_rounds {
             &["the hinge squeaks", "the bar is bent"],
             Some(&[]),
         );
-        // Listed while the author fixes it, after what it is to fix.
         let fixing = view(&w);
         assert!(
             fixing.contains(
@@ -2961,7 +2894,6 @@ mod review_rounds {
             "{fixing}"
         );
         ready(&mut w, &["oiled it", "the bar holds"]);
-        // Round 2 keeps the bar open.
         verdict(
             &mut w,
             2,
@@ -2969,7 +2901,6 @@ mod review_rounds {
             Some(&[2]),
         );
         ready(&mut w, &["filed the lock", "straightened the bar"]);
-        // Round 3 keeps the lock open.
         verdict(
             &mut w,
             3,
@@ -2997,7 +2928,6 @@ mod review_rounds {
              not replied to it because review rounds ran out before the author's next ready.\n";
         let shown = view(&w);
         assert!(shown.contains(&format!("{rounds}Agents:\n")), "{shown}");
-        // The arbiter's brief carries the same block.
         let brief = brief::write(
             Role::Arbiter,
             &w.issues[&watch12()],
@@ -3053,7 +2983,6 @@ mod review_rounds {
         verdict(&mut w, 1, &["the hinge squeaks"], Some(&[]));
         ready(&mut w, &["oiled it"]);
         verdict(&mut w, 2, &[], Some(&[]));
-        // A failed check undoes the approval and keeps the round's number.
         w.apply(&Event::ChecksFinished {
             issue: watch12(),
             passed: false,
@@ -3076,7 +3005,6 @@ mod review_rounds {
             ),
             "{shown}"
         );
-        // A block that a second review of its round judged is named as such.
         ready(&mut w, &["straightened it"]);
         verdict(&mut w, 3, &["the chain is short"], Some(&[]));
         w.apply(&Event::ChecksFinished {
@@ -3184,7 +3112,6 @@ mod review_rounds {
         let mut w = working();
         ready(&mut w, &[]);
         verdict(&mut w, 1, &["the hinge squeaks"], Some(&[]));
-        // Applied as an event, as from a log written before the intake dropped them.
         ready(
             &mut w,
             &[
@@ -3338,12 +3265,9 @@ mod decisions {
                  arbiter-1: the bell is cracked",
             ]
         );
-        // Merging is not past the merge; done is.
         let stage = |w: &mut World, s| w.issues.get_mut(&issue()).expect("synced").stage = s;
         stage(&mut w, Stage::Merging);
         assert!(listed(&w)[0].ends_with("; cost high, point merge"));
-        // A done issue's decisions are read with `temet-work decisions`, as a
-        // store loads only open work's.
         stage(&mut w, Stage::Done);
         assert!(listed(&w).is_empty(), "{:?}", listed(&w));
     }
@@ -3447,7 +3371,6 @@ mod person_stops {
             "{shown}"
         );
 
-        // Started again: the issue's line says nothing, the agent's still does.
         let mut w = w;
         w.apply(&Event::IssueStartedByPerson {
             issue: IssueId::new("ankh", "1"),
@@ -3511,11 +3434,9 @@ pub(crate) mod stages {
         }
     }
 
-    /// rota, with a group that plans its Next issues, one that only authors
-    /// them and one that researches; no group reviews or arbitrates. rota#12 is
-    /// in review, so it waits for a reviewer; rota#30 is being refined; four
-    /// issues are in Later, two in Someday and one in no milestone, which no
-    /// group takes.
+    /// rota, with groups that plan, author and research its Next issues but none
+    /// that reviews, so rota#12 waits for a reviewer, and issues in Later,
+    /// Someday and no milestone, which no group takes.
     pub(crate) fn split() -> World {
         let deep = agent("deep", "alpha", "opus", "high");
         let coder = agent("coder", "beta", "gpt-x", "medium");
@@ -3564,7 +3485,6 @@ pub(crate) mod stages {
         assert_eq!(w.issues[&rota("12")].stage, Stage::InReview { round: 1 });
         assert_eq!(w.issues[&rota("30")].stage, Stage::Refining);
         let all = text(&w, &BTreeMap::new());
-        // What each does, with the counts only those stages read.
         assert!(
             all.contains(
                 "Groups\n  \
@@ -3575,8 +3495,6 @@ pub(crate) mod stages {
             ),
             "{all}"
         );
-        // One line for the issue in review, and one for each milestone, or none,
-        // whose new issues no group refines.
         assert!(
             all.contains(
                 "Waiting\n  \
@@ -3610,7 +3528,6 @@ pub(crate) mod stages {
                      reviewer: no group reviews rota's Next issues\n  \
                      arbiter: no group arbitrates rota's Next issues\n";
         assert!(shown.contains(roles), "{shown}");
-        // A value set for the issue is marked as its own.
         w.apply(&Event::SettingSet {
             scope: Scope::Task(rota("12")),
             role: Some(Role::Author),
@@ -3625,8 +3542,6 @@ pub(crate) mod stages {
             ),
             "{shown}"
         );
-        // A refining issue waits on nothing, and a group from an older log names
-        // no agent: the build's default runs.
         let shown = issue(&w, &rota("30"), &unread).expect("known");
         assert!(!shown.contains("Waits:"), "{shown}");
         let mut old = World::replay(&[
@@ -3672,7 +3587,6 @@ pub(crate) mod stages {
             ),
             "{shown}"
         );
-        // Merged, it is past its agents.
         let mut done = old;
         done.issues.get_mut(&rota("12")).expect("synced").stage = Stage::Done;
         let shown = issue(&done, &rota("12"), &unread).expect("known");

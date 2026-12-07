@@ -1,8 +1,6 @@
-//! A machine's build slots cap how many issues have an author or a reviewer
-//! building there at once (`slots` in the machine file's `[[machine]]`). An
-//! issue holds one slot, on the machine where its building agent runs, while
-//! that agent builds; what it would start without one waits, and starts once a
-//! slot there is given back. A machine with no `slots` starts as before.
+//! A machine's build slots (`slots` in the machine file) cap how many issues
+//! have an author or a reviewer building there at once; what would start
+//! without one waits until a slot is given back.
 
 use std::collections::BTreeMap;
 
@@ -234,8 +232,6 @@ fn a_full_machine_starts_the_third_author_only_when_one_of_the_first_two_release
         status.contains("Waiting\n  ankh#3 waiting for a build slot on local (author)\n"),
         "{status}"
     );
-    // Closing the first in its tracker releases its folder and its slot, and
-    // the same event starts the third.
     let effects = w.apply(&closed("1", 1));
     assert_eq!(authors(&effects), vec![issue("3")]);
     assert_eq!(stage(&w, "3"), Stage::Working);
@@ -247,7 +243,6 @@ fn a_full_machine_starts_the_third_author_only_when_one_of_the_first_two_release
 fn a_machine_without_slots_starts_as_many_authors_as_it_has_folders() {
     let (_, effects) = three_ready_on_local(None);
     assert_eq!(authors(&effects), vec![issue("1"), issue("2"), issue("3")]);
-    // Slots set and then taken away: the third starts once they are gone.
     let (mut w, effects) = three_ready_on_local(Some(slots(LOCAL, Some(2))));
     assert_eq!(authors(&effects).len(), 2);
     assert_eq!(authors(&w.apply(&slots(LOCAL, None))), vec![issue("3")]);
@@ -278,8 +273,6 @@ fn a_reviewer_on_the_authors_machine_takes_its_slot_without_waiting() {
         ],
     );
     assert_eq!(stage(&w, "2"), Stage::Ready);
-    // The reviewer runs where the author built: the issue keeps its slot
-    // while CI runs, and its reviewer starts once CI has passed.
     assert_eq!(reviews(&w.apply(&ready("1"))), vec![]);
     assert_eq!(holds(&w, "1"), Some(LOCAL));
     assert_eq!(stage(&w, "2"), Stage::Ready);
@@ -299,7 +292,6 @@ fn a_reviewer_on_the_authors_machine_takes_its_slot_without_waiting() {
         issue: issue("1"),
         upto: 0,
     });
-    // Approved, it merges and builds nothing more: the second starts.
     let effects = w.apply(&verdict("1", 2, true));
     assert_eq!(authors(&effects), vec![issue("2")]);
     assert_eq!(holds(&w, "1"), None);
@@ -333,8 +325,6 @@ fn a_reviewer_on_another_machine_is_counted_where_it_runs() {
     assert_eq!(holds(&w, "1"), Some(MAC));
     assert_eq!(holds(&w, "2"), Some(LOCAL));
     assert_eq!(stage(&w, "3"), Stage::Ready, "mac's one slot is issue 1's");
-    // Issue 1's reviewer runs on this machine, whose one slot issue 2 holds.
-    // It gives up its mac slot, which issue 3 takes in the same event.
     let effects = w.apply(&ready("1"));
     assert!(reviews(&effects).is_empty(), "{effects:?}");
     assert_eq!(authors(&effects), vec![issue("3")]);
@@ -346,10 +336,7 @@ fn a_reviewer_on_another_machine_is_counted_where_it_runs() {
         crate::text::text(&w, &BTreeMap::new())
             .contains("  ankh#1 waiting for a build slot on local (review round 1)\n")
     );
-    // CI passing on issue 1 starts no reviewer while it waits for the slot.
     assert!(reviews(&w.apply(&passed("1"))).is_empty());
-    // Issue 2 is reviewed on this machine too, and keeps the slot until it is
-    // approved; then issue 1's review round starts.
     assert_eq!(reviews(&w.apply(&ready("2"))), vec![]);
     assert_eq!(reviews(&w.apply(&passed("2"))), vec![issue("2")]);
     w.apply(&started("reviewer-2", Role::Reviewer, "2", LOCAL));
@@ -386,14 +373,11 @@ fn two_machines_reviewing_each_others_issues_do_not_deadlock() {
     );
     assert_eq!(holds(&w, "1"), Some(LOCAL));
     assert_eq!(holds(&w, "2"), Some(MAC));
-    // Issue 1 waits for mac, and gives this machine's slot up meanwhile.
     assert!(reviews(&w.apply(&ready("1"))).is_empty());
     assert_eq!(holds(&w, "1"), None);
-    // Issue 2 takes it, and gives mac's up to issue 1.
     assert!(reviews(&w.apply(&ready("2"))).is_empty());
     assert_eq!(holds(&w, "1"), Some(MAC));
     assert_eq!(holds(&w, "2"), Some(LOCAL));
-    // Once CI passes on each, both reviewers start.
     assert_eq!(reviews(&w.apply(&passed("2"))), vec![issue("2")]);
     assert_eq!(reviews(&w.apply(&passed("1"))), vec![issue("1")]);
     assert!(reviews(&w.missing().start).contains(&issue("1")));
@@ -427,7 +411,6 @@ fn an_approved_issue_holds_no_slot_and_a_later_fix_waits_for_one() {
     assert_eq!(authors(&w.apply(&verdict("1", 1, true))), vec![issue("2")]);
     assert_eq!(stage(&w, "1"), Stage::Merging);
     w.apply(&started("author-2", Role::Author, "2", LOCAL));
-    // Its merge is refused while the second works: the fix waits for the slot.
     let refused = Event::MergeRefused {
         issue: issue("1"),
         reason: "the clock tower branch moved".into(),
@@ -444,7 +427,6 @@ fn an_approved_issue_holds_no_slot_and_a_later_fix_waits_for_one() {
         crate::text::text(&w, &BTreeMap::new())
             .contains("  ankh#1 waiting for a build slot on local (fix)\n")
     );
-    // The second is approved: the first's fix goes out.
     w.apply(&ready("2"));
     w.apply(&passed("2"));
     w.apply(&started("reviewer-2", Role::Reviewer, "2", LOCAL));
@@ -506,9 +488,7 @@ fn a_restart_replays_slots_as_they_were() {
     assert_eq!(w.issues, live.issues);
     assert_eq!(holds(&w, "1"), Some(LOCAL));
     assert_eq!(stage(&w, "2"), Stage::Ready);
-    // A file changed while the daemon was stopped raises the limit at start.
     assert_eq!(authors(&w.apply(&slots(LOCAL, Some(2)))), vec![issue("2")]);
-    // Lowering it again stops nothing.
     let effects = w.apply(&slots(LOCAL, Some(1)));
     assert!(
         !effects

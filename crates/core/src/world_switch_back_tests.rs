@@ -1,7 +1,6 @@
-//! A main folder goes back to its default branch after its issue's merge, or
-//! its close in the tracker: only one prepared for that issue, only once no
-//! agent that held it runs, and no other issue is given it until that is done.
-//! Every effect is compared whole, the stops with the rest.
+//! A main folder prepared for an issue goes back to its default branch after
+//! the issue merges or closes, once no agent that held it runs, and no other
+//! issue is given it until that is done.
 
 use super::*;
 use crate::event::{Event, Verdict};
@@ -225,9 +224,6 @@ fn worked(prepared_for_3: bool, author: bool) -> (World, Vec<Event>) {
 
 #[test]
 fn a_main_folder_never_prepared_for_the_issue_is_not_switched_back_on_a_close_or_a_merge() {
-    // Closed in the tracker while its preparation waits on the person's own
-    // branch: no author of ankh#3 ever ran there, and the folder is the
-    // person's as it was. ankh#4 is given it at once.
     let (mut w, _) = worked(false, false);
     assert_eq!(
         w.apply(&Finish::Closed.event()),
@@ -241,8 +237,6 @@ fn a_main_folder_never_prepared_for_the_issue_is_not_switched_back_on_a_close_or
     assert_eq!(w.folders[&main_folder()].switch_back, None);
     assert_eq!(folder_work(&w.missing().start), [&prepare_4()]);
 
-    // An older log's author, started without a preparation, merges: no
-    // switch back either, at the merge or at the author's end.
     for finish in [Finish::Merged, Finish::Closed] {
         let (mut w, _) = worked(false, true);
         if finish == Finish::Merged {
@@ -271,8 +265,6 @@ fn a_main_folder_is_switched_back_once_its_author_has_ended_and_given_out_only_a
                 w.apply(&e);
             }
         }
-        // The author still runs, perhaps mid-turn: it is stopped, and the
-        // branch is not switched under it.
         log.push(finish.event());
         assert_eq!(
             w.apply(&finish.event()),
@@ -291,14 +283,10 @@ fn a_main_folder_is_switched_back_once_its_author_has_ended_and_given_out_only_a
             status(&w)
         );
 
-        // Its end is reported: the switch back, once, and ankh#4 still waits.
         log.push(ended("author-1"));
         assert_eq!(w.apply(&ended("author-1")), [back()], "{finish:?}");
         assert_eq!(w.issues[&issue("4")].stage, Stage::Ready);
         assert_eq!(w.folders[&main_folder()].holder, None);
-        // The next event does not ask again; each batch does until it is
-        // reported, as one that failed or was lost to a restart needs, and a
-        // replay keeps it owed.
         let order = Event::IssueSynced {
             issue: issue("5"),
             title: "Mend clock 5".into(),
@@ -321,7 +309,6 @@ fn a_main_folder_is_switched_back_once_its_author_has_ended_and_given_out_only_a
             status(&w)
         );
 
-        // Reported finished: ankh#4 is given the folder, and nothing is owed.
         assert_eq!(w.apply(&finished()), [prepare_4()], "{finish:?}");
         assert_eq!(w.folders[&main_folder()].switch_back, None);
         assert_eq!(folder_work(&w.missing().start), [&prepare_4()]);
@@ -331,7 +318,6 @@ fn a_main_folder_is_switched_back_once_its_author_has_ended_and_given_out_only_a
 
 #[test]
 fn with_no_agent_left_in_it_a_main_folder_is_switched_back_in_the_batch_that_finishes_its_issue() {
-    // Prepared for ankh#3, whose author has not started yet.
     let (mut w, _) = worked(true, false);
     let mut want = Finish::Closed.effects(None);
     want.push(back());
@@ -342,8 +328,6 @@ fn with_no_agent_left_in_it_a_main_folder_is_switched_back_in_the_batch_that_fin
 
 #[test]
 fn a_main_folder_that_leaves_or_moves_before_its_switch_back_is_not_switched_back() {
-    // Taken out of the configuration: it goes once its author has ended. The
-    // switch back is there so the next author can start, and none will.
     let (mut w, _) = worked(true, true);
     w.apply(&Finish::Closed.event());
     w.apply(&Event::FolderRemoved {
@@ -352,7 +336,6 @@ fn a_main_folder_that_leaves_or_moves_before_its_switch_back_is_not_switched_bac
     assert_eq!(w.apply(&ended("author-1")), []);
     assert!(!w.folders.contains_key(&main_folder()));
 
-    // Moved: what is at the new path was never prepared for ankh#3.
     let (mut w, _) = worked(true, true);
     w.apply(&Finish::Closed.event());
     let moved = Event::FolderAdded {

@@ -1,7 +1,6 @@
 //! A person's stop of one agent (`temet-work stop AGENT`): its terminal is
-//! stopped, nothing waits on it, and no agent starts on its issue until a person
-//! starts the issue again (`temet-work start ISSUE`). Other agents of the issue
-//! carry on, and its merge is still asked for.
+//! stopped, and no agent starts on its issue until a person starts the issue
+//! again. Other agents of the issue carry on.
 
 use super::*;
 use crate::model::AgentState;
@@ -101,16 +100,12 @@ fn a_person_stop_ends_the_agent_and_its_issue_waits_on_it_no_more() {
     );
     assert_eq!(w.person_stopped(&AgentId::new("author-1")), Some(Some(at)));
     assert_eq!(w.stopped_by(&issue("1")), Some(&AgentId::new("author-1")));
-    // Asked for again each round until it ends, since a stop may fail.
     assert_eq!(w.missing().start, vec![stop_effect("author-1")]);
 
-    // Its end, once the runner reports it, does not count toward `starts`: it
-    // did not give up its step.
     w.apply(&ended("author-1"));
     let a = &w.agents[&AgentId::new("author-1")];
     assert!(!a.ended_waited_on && !a.lost_waited_on);
     assert_eq!(w.missing(), Missing::default());
-    // Not even a lost program counts.
     let mut w = working();
     w.apply(&stop("author-1"));
     w.apply(&Event::AgentChanged {
@@ -148,7 +143,6 @@ fn a_person_stop_starts_no_fresh_agent_on_its_issue_whatever_the_role() {
             );
             assert!(missing.given_up.is_empty(), "{what}: {missing:?}");
         }
-        // The issue keeps its stage, folders, plan and rounds.
         let after = &w.issues[&issue("1")];
         assert_eq!(after.stage, before.stage, "{what}");
         assert_eq!(
@@ -173,8 +167,6 @@ fn a_person_stop_starts_no_fresh_agent_on_its_issue_whatever_the_role() {
 
 #[test]
 fn a_person_stop_lets_the_issues_other_agents_carry_on() {
-    // The author is stopped in review: the reviewer still runs and is waited on,
-    // and its block is heard, but no author starts for the fix.
     let mut w = in_review();
     w.apply(&Event::Told {
         issue: issue("1"),
@@ -202,8 +194,6 @@ fn a_person_stop_lets_the_issues_other_agents_carry_on() {
         "no author for the fix"
     );
 
-    // The reviewer is stopped while the author fixes: the author's ready is
-    // taken, and starts no reviewer.
     let mut w = fixing();
     w.apply(&stop("reviewer-1"));
     w.apply(&ended("reviewer-1"));
@@ -220,7 +210,6 @@ fn a_person_stop_lets_the_issues_other_agents_carry_on() {
 
 #[test]
 fn a_person_stop_still_asks_for_the_merge_and_the_close() {
-    // Stopping between repositories would leave main branches that do not match.
     let mut w = in_review();
     w.apply(&Event::Told {
         issue: issue("1"),
@@ -248,7 +237,6 @@ fn a_person_stop_still_asks_for_the_merge_and_the_close() {
 fn a_replay_keeps_a_person_stop_and_asks_again_for_the_stop_of_an_agent_still_running() {
     let mut w = working();
     w.apply(&stop("author-1"));
-    // A replay drops effects, as a restart does: the stop may never have run.
     let (again, _) = World::default().replay_onto(
         [
             group(&["m1"], 1),
@@ -269,8 +257,6 @@ fn a_replay_keeps_a_person_stop_and_asks_again_for_the_stop_of_an_agent_still_ru
 fn a_person_start_lets_the_issue_go_on_with_a_fresh_agent_once_the_stopped_one_ended() {
     let mut w = working();
     w.apply(&stop("author-1"));
-    // Started again while the stopped author still runs, as when its stop keeps
-    // failing: its stop is still asked for, and no fresh one starts beside it.
     assert_eq!(w.apply(&start()), vec![]);
     assert_eq!(w.stopped_by(&issue("1")), None);
     assert!(
@@ -279,11 +265,8 @@ fn a_person_start_lets_the_issue_go_on_with_a_fresh_agent_once_the_stopped_one_e
     );
     assert_eq!(w.missing().start, vec![stop_effect("author-1")]);
     w.apply(&ended("author-1"));
-    // A fresh author, in the issue's folder.
     assert_eq!(w.missing().start, vec![author("1", "f1")]);
 
-    // A stopped reviewer is not told the round once the issue starts again;
-    // a fresh one starts after it has ended, and hears the round in its brief.
     let mut w = fixing();
     w.apply(&stop("reviewer-1"));
     w.apply(&pull_ready());
@@ -303,10 +286,8 @@ fn a_person_start_lets_the_issue_go_on_with_a_fresh_agent_once_the_stopped_one_e
         round: 2
     }));
 
-    // A ready issue a person stopped is placed once started.
     let mut w = refining();
     w.apply(&stop("refiner-1"));
-    // The plan stops the refiner, as ever, and places no author.
     assert_eq!(w.apply(&planned("1")), vec![stop_effect("refiner-1")]);
     assert_eq!(stage(&w, "1"), Stage::Ready);
     w.apply(&ended("refiner-1"));
@@ -372,7 +353,6 @@ fn a_person_stop_of_an_investigator_ends_its_investigation_and_the_next_waits() 
     );
     assert!(!w.waiting_on(&w.agents[&agent]));
     assert!(w.stopped_issues.is_empty(), "it works on no issue");
-    // Running until its session ends, as when the stop keeps failing.
     assert!(w.investigating(&GroupId::new("watch")).is_some());
     assert_eq!(
         w.missing().start,

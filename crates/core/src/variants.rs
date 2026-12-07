@@ -1,16 +1,6 @@
-//! Corpus variants (temet-work#393). The corpus a session runs under is what
-//! its runtime loads: the instruction files and settings in its config
-//! folder, the project's files in its work folder, and the stage brief
-//! temet-work writes. A variant names pieces of it to add, replace or
-//! withhold; a session that runs a variant gets them and nothing else changes,
-//! for it or for any other session.
-//!
-//! The machine file declares each variant (`[[variant]]`, with a
-//! `[[variant.piece]]` for each piece). The `variant` setting names the one a
-//! role's agents run, at every level of the settings chain, as `account`
-//! names accounts. The core keeps the definitions and the brief's passages;
-//! the part that makes programs builds the config folder, and a runtime's
-//! service says where each piece goes.
+//! Corpus variants: pieces of what a session's runtime loads (its config
+//! folder, its work folder and the stage brief) to add, replace or withhold,
+//! declared in the machine file and named by the `variant` setting.
 
 use std::collections::BTreeMap;
 
@@ -138,12 +128,9 @@ impl Variant {
         self.pieces.iter().filter(move |p| p.place == place)
     }
 
-    /// Refuses a variant that cannot be run as it stands, naming the variant
-    /// and the piece and why: a piece's text missing, or given where none is
-    /// taken; a path that is not relative or climbs out with `..`; one that
-    /// names a credentials file, or lies in a session folder, where the
-    /// session's transcripts are; a passage that does not exist or is not
-    /// one; and more text than a variant holds.
+    /// Refuses a variant that cannot be run as it stands, naming the piece and
+    /// why: missing or unwanted text, a path that is absolute, climbs out or
+    /// names credentials or transcripts, an unknown passage, or too much text.
     pub fn check(&self) -> Result<(), String> {
         let mut total = 0usize;
         let mut paths = std::collections::BTreeSet::new();
@@ -260,12 +247,9 @@ fn path_refused(path: &str, place: Place) -> Result<(), String> {
     Ok(())
 }
 
-/// A passage of the stage brief that a variant can withhold, replace or add
-/// to. The parts the loop's own steps depend on are not passages: the line that
-/// names the issue and its pull requests, the lists of checks, points and
-/// fixes, the commands an agent reports its step with, and the STOP paragraph.
-/// A brief without them leaves its issue stalled, and STOP is a person's way
-/// to halt an agent.
+/// A passage of the stage brief that a variant can withhold, replace or add to. Not passages: the
+/// line naming the issue and its pull requests, the lists of checks, points and fixes, the
+/// commands an agent reports its step with, and the STOP paragraph.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Passage {
     /// How to record a choice.
@@ -349,10 +333,9 @@ impl Passages {
         self.0.is_empty()
     }
 
-    /// The text of `which`, which is `original` in the brief as it stands,
-    /// after the variant: nothing when withheld, the replacement when
-    /// replaced, and the original with the added text after it when added to.
-    /// `{issue}` in added or replaced text stands for the issue's id.
+    /// The text of `which`, `original` in the brief as it stands, after the
+    /// variant withholds, replaces or adds to it. `{issue}` in added or replaced
+    /// text stands for the issue's id.
     pub fn shape(&self, which: &Passage, original: String, issue: Option<&str>) -> String {
         let mut text = original;
         for (how, new) in self.changes(which, issue) {
@@ -529,10 +512,8 @@ fn sha256(data: &[u8]) -> [u8; 32] {
 
 impl World {
     /// The name of the variant the `variant` setting gives an agent of `role`
-    /// over `scope`'s chain: at each level, nearest first, the role's own
-    /// value before the one for every role. `None` when no level sets one.
-    /// Under the task level, an experiment's corpus variant that reaches the
-    /// issue names one ([`crate::experiment`]).
+    /// over `scope`'s chain, nearest level first and the role's own value first,
+    /// or an experiment's ([`crate::experiment`]). `None` when nothing sets one.
     pub fn variant_for(&self, scope: &Scope, role: Role) -> Option<String> {
         let at_level = |at: &Scope| {
             self.settings
@@ -556,10 +537,8 @@ impl World {
     }
 
     /// The variant an agent of `role` over `scope` runs: the declared one the
-    /// setting names. `None` when none is named, and when the one named is no
-    /// longer declared: the setting is refused for an undeclared name
-    /// ([`World::check_variants`]), so only a removal leaves one, and an agent
-    /// then runs the corpus it would have without the setting.
+    /// setting names. `None` when none is named or the one named is no longer
+    /// declared ([`World::check_variants`]).
     pub fn variant_of(&self, scope: &Scope, role: Role) -> Option<Variant> {
         let name = self.variant_for(scope, role)?;
         self.variants.get(&name).cloned()

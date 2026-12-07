@@ -1,4 +1,4 @@
-//! Messages between the agents of one issue (`temet-work tell`, #408): who may
+//! Messages between the agents of one issue (`temet-work tell`): who may
 //! send one, how it reaches a running agent or the resumed session of an ended
 //! one, and the wait of an agent whose question is not answered yet.
 
@@ -81,10 +81,9 @@ fn runtimes() -> Choice {
     }
 }
 
-/// watch#12 of the project watch, whose code is ankh-morpork/watch: its plan is
-/// in, written by refiner-1 on `refiner_runtime`, which has ended; author-1
-/// said pull request 57 is ready, CI passed on it, and reviewer-1 reviews round
-/// 1. Returns the world and every event it was built from.
+/// watch#12 in review round 1, its plan written by refiner-1 on
+/// `refiner_runtime`, which has ended, and author-1's pull request 57 passing CI.
+/// Returns the world and every event it was built from.
 fn in_review_with(refiner_runtime: &str) -> (World, Vec<Event>) {
     let mut w = World::default();
     w.catalog.insert("runtime".into(), runtimes());
@@ -476,7 +475,6 @@ fn an_agent_waiting_on_an_answer_is_not_reminded_while_the_one_it_asked_works() 
         !w.reminds(&w.agents[&agent("reviewer-1")]),
         "not reminded while the author works on its question"
     );
-    // Waiting for an answer changes reminders, not crash recovery or limits.
     let mut lost = w.clone();
     lost.apply(&Event::AgentChanged {
         agent: agent("reviewer-1"),

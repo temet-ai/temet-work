@@ -1,7 +1,6 @@
 //! The tests a change removes or skips, and the plan's bug test, as the core
 //! holds a review round for them, keeps them in the round's record and tells
-//! the reviewer. The runner runs the test and the code-host part reads the
-//! change; here their events are given by hand.
+//! the reviewer. The parts' events are given by hand.
 
 use super::*;
 use crate::brief::{self, Workplace};
@@ -128,17 +127,13 @@ fn a_ready_with_a_bug_test_runs_it_and_holds_the_review_until_it_has_run() {
     assert_eq!(w.issues[&watch_12()].stage, Stage::InReview { round: 1 });
     assert!(effects.contains(&run_bug_test(1)), "{effects:?}");
     assert!(!effects.iter().any(reviews), "{effects:?}");
-    // A restart or a lost effect asks for the run again, and for no review.
     let missing = w.missing().start;
     assert!(missing.contains(&run_bug_test(1)), "{missing:?}");
     assert!(!missing.iter().any(reviews), "{missing:?}");
-    // The run is in, but CI has not passed: nothing asks for the run again,
-    // and the round waits for CI.
     let effects = w.apply(&ran(1, run(RunOutcome::Failed, RunOutcome::Passed)));
     assert!(!effects.iter().any(reviews), "{effects:?}");
     assert!(!w.missing().start.contains(&run_bug_test(1)));
     assert!(!w.missing().start.iter().any(reviews));
-    // CI passes: the round starts.
     let effects = w.apply(&ci_passed());
     assert!(effects.iter().any(reviews), "{effects:?}");
     assert_eq!(
@@ -255,25 +250,20 @@ fn the_bug_test_holds_the_build_slot_of_the_first_work_folders_machine() {
     let i = w.issues[&watch_12()].clone();
     assert_eq!(i.folder, Some(FolderId::new("w1")));
     assert_eq!(w.slot_wanted(&i), Some(MachineId::new("morpork")));
-    // It keeps the slot its author's work held there.
     assert_eq!(
         w.slot_holders.get(&watch_12()),
         Some(&MachineId::new("morpork"))
     );
-    // Holding none, with no slot free on its machine, the run waits for one.
     w.slot_holders.remove(&watch_12());
     w.slots.insert(MachineId::new("morpork"), 0);
     assert!(w.waits_for_slot(&run_bug_test(1)));
     w.slots.clear();
     assert!(!w.waits_for_slot(&run_bug_test(1)));
-    // With no work folder there is nothing to hold: the run is not held and
-    // reports that it could not run.
     w.issues.get_mut(&watch_12()).expect("issue").folder = None;
     w.slots.insert(MachineId::new("morpork"), 0);
     let i = w.issues[&watch_12()].clone();
     assert_eq!(w.slot_wanted(&i), None);
     assert!(!w.waits_for_slot(&run_bug_test(1)));
-    // Once it has run, the review wants the reviewer's machine as before.
     w.slots.clear();
     w.issues.get_mut(&watch_12()).expect("issue").folder = Some(FolderId::new("w1"));
     w.apply(&ran(1, run(RunOutcome::Failed, RunOutcome::Passed)));
@@ -362,7 +352,6 @@ fn the_reviewer_is_told_both_runs_of_the_bug_test_and_whether_it_shows_the_bug()
         )),
         "{task}"
     );
-    // One that passes at the merge base, told in the next round's message too.
     let mut w = working(Some(BUG_TEST));
     w.apply(&ready(vec![]));
     w.apply(&ran(1, run(RunOutcome::Passed, RunOutcome::Passed)));
@@ -375,7 +364,6 @@ fn the_reviewer_is_told_both_runs_of_the_bug_test_and_whether_it_shows_the_bug()
         )),
         "{message}"
     );
-    // One that could not run says why.
     let mut w = working(Some(BUG_TEST));
     w.apply(&ready(vec![]));
     w.apply(&ran(
@@ -435,7 +423,6 @@ fn a_plan_may_name_a_bug_test_and_an_empty_one_is_refused() {
         ),
         other => panic!("{other:?}"),
     }
-    // A plan with none is as before.
     match w.check(Some(&refiner), &command(plan(None))) {
         Ok(Some(Event::PlanWritten { plan, .. })) => assert_eq!(plan.bug_test, None),
         other => panic!("{other:?}"),

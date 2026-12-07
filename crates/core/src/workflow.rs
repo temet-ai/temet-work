@@ -1,8 +1,6 @@
-//! An issue's workflow, kept by the daemon so every machine that reaches it
-//! reads and writes one copy: its stages, whether it runs and the stage it
-//! stops after (`until`). A person or an outside client sets it
-//! (`set_workflow`); anyone may read it (`workflow`). The stages are the
-//! client's: the core keeps them as they came and reads none of them.
+//! An issue's workflow, kept by the daemon as one copy: its stages, whether it
+//! runs and the stage it stops after (`until`). A person or an outside client
+//! sets it; the core keeps the stages as they came and reads none of them.
 
 use crate::command::Command;
 use crate::ids::{AgentId, IssueId, ProjectId};
@@ -35,12 +33,9 @@ pub fn read_refusal(issue: Option<&IssueId>, project: Option<&ProjectId>) -> Res
 }
 
 impl World {
-    /// What a `set_workflow` command from `by` does, or why it is refused: an
-    /// agent may not set a workflow, the issue must be one this daemon holds,
-    /// the stages take at most [`WORKFLOW_BYTES`] as JSON, `until` names a
-    /// stage in 1 to [`WORKFLOW_UNTIL_CHARS`] characters, `at_ms` is not 0,
-    /// and a set with `expect` names the workflow kept (its `at_ms`, or 0 for
-    /// none) and is newer than it.
+    /// What a `set_workflow` from `by` does, or why it is refused: from an agent; an issue not held;
+    /// stages over [`WORKFLOW_BYTES`] as JSON; `until` empty or over [`WORKFLOW_UNTIL_CHARS`];
+    /// `at_ms` 0; or `expect` not the kept workflow's `at_ms` (0 for none), or `at_ms` not after it.
     pub fn set_workflow(&self, by: Option<&AgentId>, command: &Command) -> Result<Set, String> {
         let Command::SetWorkflow {
             issue,
@@ -71,7 +66,6 @@ impl World {
                 ));
             }
         }
-        // Characters, not bytes: the name is the client's, in any script.
         if let Some(until) = until {
             let chars = until.chars().count();
             if chars == 0 || chars > WORKFLOW_UNTIL_CHARS {
@@ -81,17 +75,12 @@ impl World {
                 ));
             }
         }
-        // 0 is what `expect` says for none kept, so no set is made at 0.
         if *at_ms == 0 {
             return Err(format!(
                 "a workflow is set at a time after 1970: the set of {issue} says at_ms 0"
             ));
         }
         let kept = self.workflows.get(issue);
-        // A compare-and-set: the client read the workflow set at `expect`, or
-        // none when 0, and it is refused unless that is still the one kept.
-        // It is newer than what it read, so a set at the same time, which
-        // replaces the kept one without `expect`, never passes it.
         if let Some(expect) = *expect {
             if *at_ms <= expect {
                 return Err(format!(
@@ -127,13 +116,9 @@ impl World {
         })
     }
 
-    /// The workflow kept for `issue`, or for every issue of `project`, by
-    /// issue; empty when there is none. An experiment's stages variant that
-    /// reaches an issue gives it those stages where its kept workflow has
-    /// none, and to an open issue with no workflow kept a record of them
-    /// that runs nothing by itself, set at 0, so a client's set after it
-    /// passes as a first set ([`crate::experiment`]). An issue's own stages,
-    /// set by a person or its planner, win.
+    /// The workflow kept for `issue`, or for every issue of `project`, by issue; empty when none.
+    /// An experiment's stages fill in where none is kept, as a record set at 0 that runs nothing
+    /// by itself ([`crate::experiment`]); stages a person or the planner set win.
     pub fn workflows_of(
         &self,
         issue: Option<&IssueId>,

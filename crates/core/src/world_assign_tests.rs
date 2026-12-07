@@ -1,5 +1,4 @@
-//! A person's `assign` and `unassign` (`temet-work assign ISSUE AGENT`,
-//! `temet-work unassign ISSUE AGENT`): which agent may be put on which issue,
+//! A person's `assign` and `unassign`: which agent may be put on which issue,
 //! what moves with it, and what an issue gets once the agent a person took off
 //! it has ended.
 
@@ -265,14 +264,12 @@ fn a_persons_assign_of_a_reviewer_moves_it_and_the_issue_it_left_gets_a_fresh_on
         Some(by("reviewer-1"))
     );
     assert_eq!(w.running(&issue("1"), Role::Reviewer), None);
-    // ankh#1's fresh reviewer uses none of its starts: reviewer-1 did not end.
     assert!(!w.agents.values().any(|a| a.ended_waited_on));
 }
 
 #[test]
 fn no_reviewer_is_assigned_or_handed_to_an_issue_whose_ci_has_not_passed() {
     let mut w = two_in_review();
-    // ankh#2's reviewer blocks round 1, and CI runs on round 2's change.
     w.apply(&Event::ReviewFinished {
         issue: issue("2"),
         round: 1,
@@ -300,13 +297,10 @@ fn no_reviewer_is_assigned_or_handed_to_an_issue_whose_ci_has_not_passed() {
         )
     );
     assert_eq!(w.assignable(&issue("2")), Vec::<AgentId>::new());
-    // reviewer-2, still running from round 1, is handed to ankh#1: ankh#2
-    // gets no fresh reviewer for it while its CI runs.
     assert_eq!(
         person(&mut w, &assign("1", "reviewer-2")),
         vec![stop("reviewer-1"), brief("reviewer-2", "1")]
     );
-    // Once CI passes on ankh#2, its review round starts.
     assert_eq!(w.apply(&ci_passed("2")), vec![round("2", 2)]);
     assert_eq!(
         World::stage_needs(&w.issues[&issue("2")]),
@@ -342,9 +336,6 @@ fn a_moved_reviewers_verdict_waits_for_its_brief_and_its_old_issues_commands_are
                 .into()
         )
     );
-    // Until the brief arrives the loop asks for it each round, and for no
-    // next-round message, which would go to a reviewer that never heard the
-    // issue.
     let missing = w.missing().start;
     assert!(missing.contains(&brief("reviewer-1", "2")), "{missing:?}");
     assert!(!missing.contains(&round("2", 1)), "{missing:?}");
@@ -506,7 +497,6 @@ fn an_assign_of_a_role_the_issues_stage_does_not_need_now_names_the_role_it_need
             crate::text::stage(Stage::InReview { round: 1 })
         )
     );
-    // With its approval in, ankh#2 merges and needs no agent.
     w.apply(&Event::ReviewFinished {
         issue: issue("2"),
         round: 1,
@@ -521,7 +511,6 @@ fn an_assign_of_a_role_the_issues_stage_does_not_need_now_names_the_role_it_need
             crate::text::stage(Stage::Merging)
         )
     );
-    // Being refined, an issue needs a refiner.
     let mut w = two_refining();
     w.apply(&started("reviewer-3", Role::Reviewer, "1"));
     assert_eq!(
@@ -531,7 +520,6 @@ fn an_assign_of_a_role_the_issues_stage_does_not_need_now_names_the_role_it_need
             crate::text::stage(Stage::Refining)
         )
     );
-    // Being fixed, an issue needs its author, which is never assigned.
     let mut w = two_in_review();
     w.apply(&verdict(
         1,
@@ -595,8 +583,6 @@ fn an_unassigned_author_is_stopped_at_once_and_a_fresh_one_starts_in_its_folders
         w.setting_number(&issue("1"), Some(Role::Author), "starts"),
         3
     );
-    // Three unassigns, and a fourth fresh author still starts: an end a person
-    // asked for uses up no start.
     for (old, next) in [
         ("author-1", "author-2"),
         ("author-2", "author-3"),
@@ -694,7 +680,6 @@ fn an_unassigned_reviewer_is_replaced_once_it_has_ended_unless_its_approval_is_i
     w.apply(&ended("reviewer-1"));
     assert_eq!(w.missing().start, vec![round("1", 1)]);
 
-    // With its approval in, the issue merges: no reviewer starts.
     let mut w = two_in_review();
     w.apply(&verdict(1, Verdict::Approve));
     person(&mut w, &unassign("1", "reviewer-1"));
@@ -783,8 +768,6 @@ fn replaying_assigns_and_unassigns_gives_the_same_world_which_asks_again_for_sto
     }
     let (replayed, _) = World::replay(&events);
     assert_eq!(replayed, w);
-    // A replay drops effects: the next round asks again for each unassigned
-    // agent's stop, the moved reviewer's brief and ankh#1's fresh reviewer.
     let start = replayed.missing().start;
     for effect in [
         stop("author-1"),
@@ -881,7 +864,6 @@ fn the_view_and_the_text_say_who_a_person_assigned_and_unassigned_and_who_may_be
 #[test]
 fn an_agent_assigned_to_an_issue_a_person_moved_before_counts_from_its_assign() {
     let mut w = two_refining();
-    // A person sends ankh#1 back to new: refiner-1 started before that, so its step is over.
     person(
         &mut w,
         &Command::Move {
@@ -890,7 +872,6 @@ fn an_agent_assigned_to_an_issue_a_person_moved_before_counts_from_its_assign() 
         },
     );
     assert!(w.before_move(agent(&w, "refiner-1")));
-    // refiner-2 also started before the move, but a person moves it onto ankh#1 after it.
     apply_all(
         &mut w,
         &[Event::Assigned {

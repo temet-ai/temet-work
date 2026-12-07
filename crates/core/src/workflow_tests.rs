@@ -154,10 +154,8 @@ fn an_older_set_changes_nothing_and_says_so() {
     assert_eq!(answer, Set::Older { kept_ms: 20 });
     let text = unchanged(&six, 10, &answer);
     assert!(text.contains("nothing changed"), "{text}");
-    // The same set again makes no event either.
     let same = set(&six, Some(stages()), true, 20);
     assert_eq!(run(&mut w, &same).expect("taken"), None);
-    // An older event applied, as from another daemon, does not replace it.
     w.apply(&Event::WorkflowSet {
         workflow: IssueWorkflow {
             issue: six.clone(),
@@ -169,8 +167,6 @@ fn an_older_set_changes_nothing_and_says_so() {
         },
     });
     assert_eq!(read(&w, &six), before);
-    // An older set that read the kept one is refused: it is not newer than
-    // what it read.
     let read_older = expecting(older, 20);
     assert_eq!(
         run(&mut w, &read_older).expect_err("refused"),
@@ -185,14 +181,12 @@ fn a_compare_and_set_at_the_time_it_read_or_at_0_is_refused() {
     let six = issue("ankh", "6");
     run(&mut w, &set(&six, Some(stages()), true, 20)).expect("kept");
     let before = read(&w, &six);
-    // At the same time as the kept one: without `expect` it would replace it.
     let same = expecting(set(&six, None, false, 20), 20);
     assert_eq!(
         run(&mut w, &same).expect_err("refused"),
         "the set of ankh#6 at 20 is not after the workflow it read, set at 20"
     );
     assert_eq!(read(&w, &six), before);
-    // No set is made at 0, which `expect` says for none, with it or without.
     let seven = issue("ankh", "7");
     for zero in [
         set(&seven, None, true, 0),
@@ -233,19 +227,15 @@ fn expecting(command: Command, read: u64) -> Command {
 fn a_set_that_expects_the_kept_workflow_is_kept_and_one_that_read_another_is_refused() {
     let mut w = world();
     let six = issue("ankh", "6");
-    // None kept: a set that read none is kept.
     run(&mut w, &expecting(set(&six, Some(stages()), true, 20), 0)).expect("kept");
     let first = read(&w, &six);
     assert_eq!(first[0].at_ms, 20);
 
-    // A set that read the kept one replaces it.
     let second = expecting(set(&six, None, false, 30), 20);
     run(&mut w, &second).expect("kept").expect("an event");
     let kept = read(&w, &six);
     assert_eq!((kept[0].at_ms, kept[0].runs), (30, false));
 
-    // One that read the first, since replaced, is refused and changes nothing,
-    // newer though it is.
     let stale = expecting(set(&six, Some(stages()), true, 40), 20);
     let why = run(&mut w, &stale).expect_err("refused");
     assert_eq!(why, "the workflow of ankh#6 was set at 30, not at 20");
@@ -255,13 +245,11 @@ fn a_set_that_expects_the_kept_workflow_is_kept_and_one_that_read_another_is_ref
         r#"{"reply":"refused","why":"the workflow of ankh#6 was set at 30, not at 20"}"#
     );
 
-    // One that read none, while one is kept, is refused too.
     let none = expecting(set(&six, Some(stages()), true, 50), 0);
     assert_eq!(
         run(&mut w, &none).expect_err("refused"),
         "the workflow of ankh#6 was set at 30, not at 0"
     );
-    // And one that read a workflow where none is kept.
     let seven = issue("ankh", "7");
     assert_eq!(
         run(&mut w, &expecting(set(&seven, None, true, 60), 30)).expect_err("refused"),
@@ -341,7 +329,6 @@ fn a_set_with_until_is_read_back_with_it_and_a_set_without_clears_it() {
     );
     assert_eq!(read(&w, &six), vec![kept]);
 
-    // Auto switched off keeps the stop.
     run(&mut w, &until(set(&six, Some(stages()), false, 20), "plan")).expect("taken");
     let off = read(&w, &six);
     assert_eq!(
@@ -349,7 +336,6 @@ fn a_set_with_until_is_read_back_with_it_and_a_set_without_clears_it() {
         (false, Some("plan"))
     );
 
-    // A set that differs only in its stop is kept, not taken as the same.
     run(
         &mut w,
         &until(set(&six, Some(stages()), false, 20), "build"),
@@ -358,7 +344,6 @@ fn a_set_with_until_is_read_back_with_it_and_a_set_without_clears_it() {
     .expect("an event");
     assert_eq!(read(&w, &six)[0].until.as_deref(), Some("build"));
 
-    // A set without one replaces the whole record, so the stop goes.
     run(&mut w, &set(&six, Some(stages()), true, 30)).expect("taken");
     assert_eq!(read(&w, &six)[0].until, None);
 }
@@ -379,7 +364,6 @@ fn an_empty_until_or_one_over_64_characters_is_refused() {
     assert!(why.contains("has 65"), "{why}");
     assert!(w.workflows.is_empty(), "nothing kept");
 
-    // The limit counts characters: 64 of two bytes each are taken.
     let wide = "ü".repeat(WORKFLOW_UNTIL_CHARS);
     assert_eq!(wide.len(), 128);
     run(&mut w, &until(set(&six, None, true, 1), &wide)).expect("taken");
@@ -517,7 +501,6 @@ fn the_wire_forms_are_the_contracts() {
         .expect("json"),
         r#"{"reply":"workflow","workflows":[{"issue":{"project":"p1","key":"6"},"stages":null,"planned":false,"runs":true,"until":"plan","at_ms":1}]}"#
     );
-    // A follower hears each set kept as the same reply, with the set alone.
     assert_eq!(news(&Event::WorkflowSet { workflow }), Some(reply));
     assert_eq!(news(&Event::Held), None);
 }

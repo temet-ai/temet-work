@@ -1,12 +1,6 @@
 //! Rules on trial: a proposed rule ends the briefs of the next issues its
 //! group starts, and is kept or reverted by how those issues compare with as
-//! many the group merged before it.
-//!
-//! An issue's numbers are taken once, when it merges everywhere
-//! ([`crate::model::Measured`]), and the group that started it is the one its
-//! first logged agent was started for ([`crate::model::Start`]), so a replay
-//! gives the same members and the same outcome whatever the configuration says
-//! then.
+//! many the group merged before it ([`crate::model::Measured`]).
 
 use crate::event::Event;
 use crate::ids::{GroupId, IssueId, RuleId};
@@ -44,9 +38,8 @@ impl World {
     }
 
     /// Whether `issue`, starting now for `group`, joins `rule`'s trial: the rule
-    /// is on trial in that group, the issue is neither compared against nor in
-    /// it already, and the trial has room. The caller checks that the issue has
-    /// not started before.
+    /// is on trial in that group, the issue is not already compared against or
+    /// in it, and the trial has room. The caller checks that the issue has not started before.
     pub(crate) fn joins(&self, rule: &Rule, issue: &IssueId, group: &GroupId) -> bool {
         let Some(t) = rule
             .trial
@@ -116,8 +109,7 @@ impl World {
     }
 
     /// The end of each trial whose issues have all merged: its first `size`
-    /// members, each measured. The host logs them after every batch, so a
-    /// trial ends in the batch of its last merge.
+    /// members, each measured.
     pub fn trial_events(&self) -> Vec<Event> {
         self.rules
             .values()
@@ -147,10 +139,9 @@ impl World {
             .collect()
     }
 
-    /// The event that puts `rule` on trial, or why it cannot go on one: it must
-    /// be proposed, its issue must have been started by a group, no other rule
-    /// of that group may be on trial, and the group must have merged as many
-    /// issues as the trial takes (`trial_issues`, read for the rule's issue).
+    /// The event that puts `rule` on trial, or why it cannot: it must be proposed, its issue
+    /// started by a group, that group with no other rule on trial and as many issues merged as
+    /// the trial takes (`trial_issues`, read for the rule's issue).
     pub(crate) fn trial_start(&self, rule: RuleId) -> Result<Event, String> {
         let r = self
             .rules
@@ -183,7 +174,6 @@ impl World {
                 other.id.0
             ));
         }
-        // One experiment at a time over a project's issues.
         self.trial_overlap(&group)?;
         let size = self.setting_number(&r.issue, None, "trial_issues");
         let before = self.trial_before(&group, size);
