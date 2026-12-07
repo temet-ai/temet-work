@@ -865,11 +865,9 @@ pub struct Limit {
     pub opens_ms: u64,
 }
 
-/// The latest reading of an agent's session, from its runtime's own file on the
-/// agent's machine: how full its context is and what it has used. The host puts
-/// each live agent's latest reading in the world ([`crate::World::readings`]).
-/// A live agent's is not logged, so a restart reads them again; the last one of
-/// an agent that ends is, as [`crate::Event::AgentUsed`].
+/// The latest reading of an agent's session from its runtime's file on the agent's
+/// machine: how full its context is and what it has used, kept in [`crate::World::readings`].
+/// A live agent's is not logged; an ended agent's last is, as [`crate::Event::AgentUsed`].
 #[derive(
     Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize, schemars::JsonSchema,
 )]

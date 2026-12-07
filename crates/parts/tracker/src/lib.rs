@@ -31,10 +31,9 @@ pub struct TrackedIssue {
     pub body: String,
     /// Its milestone's title, if any.
     pub milestone: Option<String>,
-    /// Keys of the issues it depends on: those its tracker links it as blocked
-    /// by (GitHub's blocked-by relationship, Jira's "is blocked by" links) and,
-    /// for a tracker that reads them (GitLab, Jira), those its text names on a
-    /// line starting "Depends on". A key of another project is `owner/repo#N`.
+    /// Keys of the issues it depends on: those its tracker links it as blocked by and,
+    /// for a tracker that reads them, those its text names on a line starting "Depends
+    /// on". A key of another project is `owner/repo#N`.
     pub depends_on: Vec<String>,
     /// The tracker's order, oldest first.
     pub order: u64,

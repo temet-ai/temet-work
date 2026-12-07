@@ -44,7 +44,7 @@ pub struct Session {
     pub started_ms: Option<u64>,
     /// The SHA-256 of its task, the first prompt it was given, as 64 lower-case
     /// hex digits ([`task_sha256`]); none for an agent this daemon did not
-    /// start, as after a restart, since no task is logged.
+    /// start, as after a restart.
     pub task_sha256: Option<String>,
     /// The id its runtime was told to give its session, for a runtime that
     /// takes one.

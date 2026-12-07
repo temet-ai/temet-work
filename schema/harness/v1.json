@@ -151,7 +151,7 @@
       "type": "string"
     },
     "Reading": {
-      "description": "The latest reading of an agent's session, from its runtime's own file on the\nagent's machine: how full its context is and what it has used. The host puts\neach live agent's latest reading in the world ([`crate::World::readings`]).\nA live agent's is not logged, so a restart reads them again; the last one of\nan agent that ends is, as [`crate::Event::AgentUsed`].",
+      "description": "The latest reading of an agent's session from its runtime's file on the agent's\nmachine: how full its context is and what it has used, kept in [`crate::World::readings`].\nA live agent's is not logged; an ended agent's last is, as [`crate::Event::AgentUsed`].",
       "properties": {
         "context_tokens": {
           "description": "The tokens in its context now: what its last model call took in and\ngave out.",
@@ -831,11 +831,11 @@
           "description": "The earlier agent whose session is resumed."
         },
         "message": {
-          "description": "What the resumed session is told first: that its program was lost and\nto carry on ([`crate::brief::resume_message`]), what its stage needs it\nto hear (the fixes or the next round), or the messages it was resumed\nto hear.",
+          "description": "What the resumed session is told first: to carry on after its program was lost\n([`crate::brief::resume_message`]), what its stage needs it to hear (the fixes or\nthe next round), or the messages it was resumed to hear.",
           "type": "string"
         },
         "messages": {
-          "description": "The numbers of the messages on its issue (`temet-work tell`) that\n`message` carries, for a session resumed only to hear them. Such a\nresume never falls back to a fresh start: an agent started fresh would\nknow nothing the message asks about. Empty for any other resume.",
+          "description": "The numbers of the messages on its issue (`temet-work tell`) that `message`\ncarries, for a session resumed only to hear them; such a resume never falls back\nto a fresh start. Empty for any other resume.",
           "items": {
             "format": "uint32",
             "minimum": 0,
@@ -912,7 +912,7 @@
           ]
         },
         "task_sha256": {
-          "description": "The SHA-256 of its task, the first prompt it was given, as 64 lower-case\nhex digits ([`task_sha256`]); none for an agent this daemon did not\nstart, as after a restart, since no task is logged.",
+          "description": "The SHA-256 of its task, the first prompt it was given, as 64 lower-case\nhex digits ([`task_sha256`]); none for an agent this daemon did not\nstart, as after a restart.",
           "type": [
             "string",
             "null"
@@ -993,5 +993,5 @@
     "$ref": "#/$defs/Request"
   },
   "title": "temet-work harness contract",
-  "version": "1.3"
+  "version": "1.4"
 }
