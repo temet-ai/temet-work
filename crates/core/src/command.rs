@@ -740,6 +740,46 @@ pub const RECONNECT_UP_TO: Duration = Duration::from_secs(30);
 /// a tracker can take seconds.
 pub const COMMAND_DEADLINE: Duration = Duration::from_secs(30);
 
+/// The headings a session's filed issue must have, from the project's issue template.
+pub const ISSUE_SECTIONS: [&str; 3] = ["What it is for", "Done when", "Out of scope"];
+
+/// The headings of [`ISSUE_SECTIONS`] that `body` lacks, as a line starting `## NAME`.
+pub fn missing_issue_sections(body: &str) -> Vec<&'static str> {
+    ISSUE_SECTIONS
+        .into_iter()
+        .filter(|name| {
+            !body.lines().any(|l| {
+                l.trim_end()
+                    .strip_prefix("## ")
+                    .is_some_and(|h| h.trim().eq_ignore_ascii_case(name))
+            })
+        })
+        .collect()
+}
+
+/// The body a filing session's issue gets: its text, led by `Filed by session ID.` unless it
+/// already says `Filed by session`. A session's body must also hold every section of
+/// [`ISSUE_SECTIONS`], or this refuses it, naming the ones missing. With no `session` (a
+/// person filing) the body is left as it is.
+pub fn body_filed_by(body: &str, session: Option<&str>) -> Result<String, String> {
+    let Some(id) = session.map(str::trim).filter(|s| !s.is_empty()) else {
+        return Ok(body.to_string());
+    };
+    let missing = missing_issue_sections(body);
+    if !missing.is_empty() {
+        let list: Vec<String> = missing.iter().map(|m| format!("## {m}")).collect();
+        return Err(format!(
+            "the issue lacks {}; file it in the issue format: What it is for, What changes, \
+             Done when, Out of scope",
+            list.join(", ")
+        ));
+    }
+    if body.contains("Filed by session") {
+        return Ok(body.to_string());
+    }
+    Ok(format!("Filed by session {id}.\n\n{body}"))
+}
+
 impl Command {
     /// The issue the command is about; `None` for `Status`.
     pub fn issue(&self) -> Option<&IssueId> {
@@ -2471,6 +2511,42 @@ mod tests {
 
     fn issue() -> IssueId {
         IssueId::new("ankh", "1")
+    }
+
+    const WATCH_BODY: &str = "## What it is for\nSam Vimes needs WATCH-12.\n\n## What changes\nx\n\n\
+        ## Done when\n- it works\n\n## Out of scope\nnothing\n";
+
+    #[test]
+    fn a_body_with_the_sections_has_none_missing() {
+        assert!(missing_issue_sections(WATCH_BODY).is_empty());
+    }
+
+    #[test]
+    fn each_missing_section_is_named() {
+        for name in ISSUE_SECTIONS {
+            let body = WATCH_BODY.replace(&format!("## {name}"), "text");
+            assert_eq!(missing_issue_sections(&body), [name], "{name}");
+        }
+        assert_eq!(missing_issue_sections("Wind it").len(), 3);
+    }
+
+    #[test]
+    fn a_session_filing_is_refused_without_sections_and_named_by_its_id() {
+        let why = body_filed_by("Wind it", Some("s-1")).unwrap_err();
+        assert!(
+            why.contains("## What it is for, ## Done when, ## Out of scope"),
+            "{why}"
+        );
+        let body = body_filed_by(WATCH_BODY, Some("s-1")).unwrap();
+        assert_eq!(body, format!("Filed by session s-1.\n\n{WATCH_BODY}"));
+        let said = format!("Filed by session other.\n{WATCH_BODY}");
+        assert_eq!(body_filed_by(&said, Some("s-1")).unwrap(), said);
+    }
+
+    #[test]
+    fn a_person_filing_is_not_refused_or_marked() {
+        assert_eq!(body_filed_by("Wind it", None).unwrap(), "Wind it");
+        assert_eq!(body_filed_by("Wind it", Some(" ")).unwrap(), "Wind it");
     }
 
     fn plan() -> Plan {
