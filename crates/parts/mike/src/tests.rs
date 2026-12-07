@@ -34,32 +34,22 @@ fn noted(n: u32, session: Option<&str>) -> Event {
 
 /// Step `n` of ankh#1, of `stage`, in `session`, started at `at`.
 fn step(n: u32, stage: &str, session: Option<&str>, at: u64) -> IssueStep {
-    IssueStep {
-        issue: ankh(),
-        step: n,
-        stage: stage.into(),
-        seat: None,
-        kind: StepKind::Session,
-        machine: MachineId::new("morpork"),
-        started_ms: at,
-        ended_ms: None,
-        until_ms: Some(at + 3 * MINUTE),
-        result: None,
-        version: 1,
-        again: false,
-        was: None,
-        body: Default::default(),
-        brief: None,
-        runtime: None,
-        model: None,
-        effort: None,
-        session: session.map(String::from),
-        base: None,
-        issue_text: None,
-        corpus: None,
-        feedback: None,
-        outcome_sent: None,
-    }
+    serde_json::from_value(serde_json::json!({
+        "issue": ankh(),
+        "step": n,
+        "stage": stage,
+        "kind": StepKind::Session,
+        "machine": MachineId::new("morpork"),
+        "started_ms": at,
+        "ended_ms": null,
+        "until_ms": at + 3 * MINUTE,
+        "result": null,
+        "version": 1,
+        "was": null,
+        "body": {},
+        "session": session,
+    }))
+    .expect("a step")
 }
 
 /// Starts `step` on `host` and ends it a minute later; returns its end.
